@@ -1727,10 +1727,13 @@ itself, and writes one ledger row per connection (lot C4.1, ADR-0127).
 _Avoid_: "firewall", "allowlist" in copy ("hosts this run may open").
 
 **Code mode runtime** — the runtime process of its own a chat in Code mode
-gets while its run is followed (lot C4.1b, ADR-0127 addendum): its own
-jail profile over the sandboxed home and the run's folder, its run's egress
-proxy, a closed environment, stopped by the reaper when Code mode stops. The
-chats without Code mode keep the shared runtime.
+gets while its run is followed (lot C4.1b, ADR-0127 addenda): its own home
+(`hermes-code-<run id>`, holding its conversation alone, taken in and given
+back by the app), its own jail over that home and the run's folder, its
+run's egress proxy, its own completion proxy and relay token, a closed
+environment, stopped by the reaper when Code mode stops. The chats without
+Code mode keep the shared runtime; a chat in Code mode never falls back to
+it.
 _Avoid_: "sandbox" for it alone (every jailed runtime is sandboxed), "agent
 process" in copy.
 

@@ -440,3 +440,89 @@ switched back on; the home's config shaped on one runtime's trust.
 - The two runtimes share the home's `config.yaml`: a Code mode chat on a
   folder not trusted holds the shared runtime's language servers back for
   as long as it runs.
+
+## Addendum 2026-11-16: its own tokens, a routing that fails closed (lot C4.1b, second pass)
+
+The independent audit (6.4/10) and an automated security review found the
+Code mode runtime reaching the app's SHARED provider proxy, whose web
+routes (search, a page read) contact any address outside the run's list
+and outside its ledger, and whose token (in `hermes-mcp/`) opens the notes,
+the calendar, health and finances; and the routing falling back to the
+shared runtime, unfiltered, on any doubt.
+
+**Decision.**
+
+1. **A completion proxy per run** (`headless::start_provider_proxy_for_app`,
+   the CLI's, with the app's conversation rules and project memory): its
+   own port and token, `GET /v1/models` and `POST /v1/chat/completions`,
+   every other route refused (404). The runtime's config names it, its jail
+   opens its port and not the shared proxy's; the shared proxy's
+   coordinates are outside its jail. The web tools (search, a page read)
+   are not given to a Code mode runtime at all: a page the run needs is
+   read through its run's proxy, with its list and its ledger (measured:
+   `https://example.org` refused and recorded).
+2. **The notes' tools are reads** for a Code mode runtime: a relay token of
+   its own (revoked at its end) whose server runs `--scope=read-only`
+   (notes, a note, dictations, project files, memories), never
+   `create_note`, `append_to_note`, the calendar, health, finances or the
+   other conversations (`search_past_chats`, removed from its list rather
+   than made to see one conversation: its source is the app's history of
+   every chat). The relay keeps room for each runtime (audit D6): a
+   connection has 500 ms to greet, eight wait at most and the oldest is
+   closed to make room, one token holds three servers at most.
+3. **Routing fails closed** (`code_runtime::decide`, audit D4). A chat whose
+   Code mode record is a run of the timeline goes to its own runtime or
+   nowhere: its run not followed, its record unreadable, its home not
+   told (no record and a shared database that cannot be read), its Code
+   mode stopping or from before the runs: refused with a sentence. The
+   webview throws every failure of `code_runtime_connect`, coded or not;
+   only an answer "none" (no Code mode, an unrestricted chat, no jail here)
+   or a page without the app's bridge keeps the runtime of its mode. The
+   card says "filtered" for a chat in Code mode in the sandboxed home even
+   before its proxy opens: nothing of it runs elsewhere.
+4. **Code mode stops in order** (audit D8): while it stops
+   (`code_runtime::stopping`), its runtime is not started again and its
+   messages are refused; the conversation is given back, then the record
+   removed. A drop of a Code mode runtime's socket concerns its chat alone:
+   the shared runtime's recovery, which re-marks every chat's pending
+   approvals, is no longer started for it.
+5. **The trust of one home** (audit D10): each run's home has its own
+   config, shaped by its own folder's trust; nothing of a Code mode chat
+   holds back the shared runtime any more, and nothing is left to relax.
+   The registry of the first pass is removed.
+6. **A dead runtime frees its place** (audit D12, `purge_dead` before the
+   count); the bound itself is tested (`two_runtimes_at_most`).
+7. **Its caches are its home's** (audit D11): the window cache and the
+   catalog cache are written in the run's home, read by its runtime alone.
+
+**Measured (2026-11-16, offline, free).** The pinned runtime in a run's own
+home, under its Code mode profile, its run's proxy and ledger, the app's
+config pointed at a played model, one turn of every tool: the terminal's
+`cat` and writes of the sandboxed home's `state.db`, another run's
+`state.db`, the shared home's and the shared proxy's coordinates refused;
+the conversation search shows no other chat; the notes refused; a program
+ignoring the proxy stopped by the kernel; a page asked of `example.org`
+refused by the run's proxy, its row in the ledger, and **no other row: the
+runtime itself contacted nothing**. Ready in 1.2 s, its group 130 MiB at
+start, 230 MiB after the turn (unchanged by its own home). The completion
+proxy answers the listing and refuses (404) the notes, calendar, health,
+finance, web, media and memory routes with the run's own token.
+
+**The second campaign** (on a copy of the tree, the reaper's barrier checked
+by `cmp` before and after each mutant): 16 mutants, 15 killed. The
+audit's C (a third runtime admitted), its D in this pass's form (a run's
+config shaped as trusted whatever its folder), its E (the notes' server's
+network open), and one per point: the sandboxed home reopened to a Code
+mode runtime, other builds' data open, the shared coordinates given to it,
+a completion proxy route opened, the read-only scope ignored, an
+unfollowed run routed to the shared runtime, the secret conversations'
+list refused to the server, no eviction in the relay's waiting room, any
+program run by the server, a stopping Code mode routed anyway, a dead
+runtime kept in the count. Two webview mutants are killed too (a refusal
+swallowed, a Code mode runtime's drop starting the shared recovery). One
+survives, and is equivalent: `create_note` added to the read-only list is
+still refused, since the read-only scope also clears the proxy's
+coordinates, without which no write tool runs; the scope ignored as a
+whole is killed. Two tests of the first try were wrong and are corrected
+(a probe run from a working folder the server's profile refuses, an
+`ls` that read it): each now checks that its probe works first.

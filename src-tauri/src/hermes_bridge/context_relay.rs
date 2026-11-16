@@ -15,30 +15,44 @@
 //!
 //! - inside the jail, `june_context_relay.py` (the runtime's MCP command)
 //!   connects to the relay's port and says `<token> june_context`;
-//! - the app checks the token (compared in constant time), and the server
-//!   named from a closed list of one, then starts what IT decided for that
-//!   name (`Launch`: the interpreter, the script, the database, the memory
-//!   switches, the proxy's coordinates), and carries bytes both ways;
+//! - the app checks the token (compared in constant time with each it
+//!   issued) and the server named from a closed list of one, then starts
+//!   what IT decided for that token (`Launch`: the interpreter, the script,
+//!   the database, the memory switches, and for the shared runtime the
+//!   proxy's coordinates), and carries bytes both ways;
 //! - when either side ends, the server's whole group is stopped (its pid,
 //!   which the app spawned in a session of its own), and the connection is
-//!   closed. At most [`MAX_LIVE`] connections at once.
+//!   closed.
 //!
-//! What it does NOT do: tell the runtime from its commands. They share one
+//! Second pass (audit D3, D5, D6, D7):
+//! - a token per runtime: the shared runtime's is replaced at each of its
+//!   config writes, a Code mode runtime's is its own, revoked at its end;
+//! - a Code mode runtime's server runs `--scope=read-only`: the closed list
+//!   of read tools (notes, a note, dictations, project files, memories),
+//!   never a write, the calendar, health, finances or the other
+//!   conversations, and no proxy coordinates at all;
+//! - a waiting room: a connection has [`HELLO_WAIT`] to greet, at most
+//!   [`MAX_PENDING`] wait at once and the oldest is closed to make room;
+//!   one token holds at most [`MAX_PER_TOKEN`] servers, so what a runtime's
+//!   commands hold never takes another runtime's place;
+//! - the server's own profile is narrower than the jail that drives it
+//!   (`server_profile`).
+//!
+//! What it does NOT do: tell a runtime from its commands. They share one
 //! sandbox; the token sits in the runtime's `config.yaml`, which the
-//! runtime must read and so its commands can. A command of the agent may
-//! therefore ask the server what the agent's own tools ask it (search the
-//! notes, read one, search the memories), as it could already through the
-//! provider proxy's note routes. It cannot read the database's file: not
-//! its other tables, not the app's settings, not the other files of the
-//! app's data folder.
+//! runtime must read and so its commands can. A command may therefore ask
+//! the server what its runtime's tools ask it: for the shared runtime, as
+//! before; for a Code mode runtime, the read tools alone. It cannot read
+//! the database's file: not its other tables, not the app's settings, not
+//! the other files of the app's data folder.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -52,11 +66,17 @@ pub(super) const TOKEN_ENV: &str = "SUBROSA_CONTEXT_RELAY_TOKEN";
 /// The server's own profile, in the app's data folder (never the jail's to
 /// write).
 pub(super) const PROFILE_FILE: &str = "hermes-context-mcp.sb";
-/// The most connections served at once (a runtime opens one per start).
-pub(super) const MAX_LIVE: usize = 8;
+/// The most connections still in their greeting at once: past it, the
+/// oldest is closed to make room (second pass, D6), so connections held
+/// without a word never keep a runtime out.
+pub(super) const MAX_PENDING: usize = 8;
+/// The most connections one token serves at once: a runtime opens one per
+/// start; what its commands hold with the same token never takes another
+/// runtime's place (each runtime has its own token).
+pub(super) const MAX_PER_TOKEN: usize = 3;
 /// The greeting's longest line, and how long it is waited for.
 const HELLO_MAX: usize = 256;
-const HELLO_WAIT: Duration = Duration::from_secs(5);
+pub(super) const HELLO_WAIT: Duration = Duration::from_millis(500);
 
 /// What the app runs for the server: decided by the app, never named by
 /// the jail. Always under its own profile: without one, nothing runs.
@@ -67,7 +87,7 @@ pub(crate) struct Launch {
     pub(crate) args: Vec<String>,
 }
 
-/// The relay's coordinates, as the runtime's config names them.
+/// The relay's coordinates, as a runtime's config names them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) port: u16,
@@ -75,13 +95,23 @@ pub(crate) struct Entry {
     pub(crate) script: PathBuf,
 }
 
-/// A relay on the loopback: its port, its token, what it runs.
+/// The connections the relay holds.
+#[derive(Default)]
+struct Held {
+    next: u64,
+    /// Still in their greeting, oldest first, each with a way to close it.
+    pending: std::collections::VecDeque<(u64, TcpStream)>,
+    /// Served, by token.
+    served: HashMap<String, usize>,
+}
+
+/// A relay on the loopback: its port, the tokens it knows and what each
+/// runs, the connections it holds.
 pub(crate) struct Relay {
     port: u16,
-    token: String,
-    launch: Arc<Mutex<Option<Launch>>>,
+    tokens: Arc<Mutex<HashMap<String, Launch>>>,
     #[cfg_attr(not(test), allow(dead_code))]
-    live: Arc<AtomicUsize>,
+    held: Arc<Mutex<Held>>,
 }
 
 impl Relay {
@@ -89,63 +119,62 @@ impl Relay {
     pub(crate) fn start() -> std::io::Result<Relay> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
-        let token = super::random_token();
-        let launch: Arc<Mutex<Option<Launch>>> = Arc::new(Mutex::new(None));
-        let live = Arc::new(AtomicUsize::new(0));
-        let (served_token, served_launch, served_live) =
-            (token.clone(), launch.clone(), live.clone());
+        let tokens: Arc<Mutex<HashMap<String, Launch>>> = Arc::new(Mutex::new(HashMap::new()));
+        let held: Arc<Mutex<Held>> = Arc::new(Mutex::new(Held::default()));
+        let (served_tokens, served_held) = (tokens.clone(), held.clone());
         std::thread::Builder::new()
             .name("context-relay".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    // Counted from `accept` on, the greeting included.
-                    if served_live.fetch_add(1, Ordering::SeqCst) >= MAX_LIVE {
-                        served_live.fetch_sub(1, Ordering::SeqCst);
-                        let _ = stream.shutdown(Shutdown::Both);
+                    let Ok(closer) = stream.try_clone() else {
                         continue;
-                    }
-                    let (token, launch, live) = (
-                        served_token.clone(),
-                        served_launch.clone(),
-                        served_live.clone(),
-                    );
+                    };
+                    let id = {
+                        let mut held = lock(&served_held);
+                        held.next += 1;
+                        let id = held.next;
+                        held.pending.push_back((id, closer));
+                        // The oldest silent connection makes room.
+                        while held.pending.len() > MAX_PENDING {
+                            if let Some((_, oldest)) = held.pending.pop_front() {
+                                let _ = oldest.shutdown(Shutdown::Both);
+                            }
+                        }
+                        id
+                    };
+                    let (tokens, held) = (served_tokens.clone(), served_held.clone());
                     let spawned = std::thread::Builder::new()
                         .name("context-relay-conn".into())
-                        .spawn(move || {
-                            let current = lock(&launch).clone();
-                            serve(stream, &token, current.as_ref());
-                            live.fetch_sub(1, Ordering::SeqCst);
-                        });
+                        .spawn(move || serve(stream, id, &tokens, &held));
                     if spawned.is_err() {
-                        served_live.fetch_sub(1, Ordering::SeqCst);
+                        lock(&served_held).pending.retain(|(kept, _)| *kept != id);
                     }
                 }
             })?;
-        Ok(Relay {
-            port,
-            token,
-            launch,
-            live,
-        })
+        Ok(Relay { port, tokens, held })
     }
 
     pub(crate) fn port(&self) -> u16 {
         self.port
     }
 
-    pub(crate) fn token(&self) -> &str {
-        &self.token
+    /// A new token for one runtime, which runs `launch`.
+    pub(crate) fn register(&self, launch: Launch) -> String {
+        let token = super::random_token();
+        lock(&self.tokens).insert(token.clone(), launch);
+        token
     }
 
-    /// What the next connection runs (the app's latest config write).
-    pub(crate) fn set_launch(&self, launch: Launch) {
-        *lock(&self.launch) = Some(launch);
+    /// The token no longer opens anything (its runtime is gone).
+    pub(crate) fn revoke(&self, token: &str) {
+        lock(&self.tokens).remove(token);
     }
 
-    /// Connections served now (tests).
+    /// Connections served now, and still in their greeting (tests).
     #[cfg(test)]
-    pub(crate) fn live(&self) -> usize {
-        self.live.load(Ordering::SeqCst)
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        let held = lock(&self.held);
+        (held.served.values().sum(), held.pending.len())
     }
 }
 
@@ -186,13 +215,21 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
     diff == 0
 }
 
-/// The greeting, read byte by byte up to its end of line: `Some(())`
-/// only for the relay's own token and a server of the closed list.
-fn greeting(stream: &mut TcpStream, token: &str) -> Option<()> {
-    stream.set_read_timeout(Some(HELLO_WAIT)).ok()?;
+/// The greeting, read byte by byte up to its end of line within
+/// [`HELLO_WAIT`]: the token it names, when it names the one server of the
+/// closed list. The token is compared with each known one in constant time.
+fn greeting(
+    stream: &mut TcpStream,
+    tokens: &Mutex<HashMap<String, Launch>>,
+) -> Option<(String, Launch)> {
+    let until = std::time::Instant::now() + HELLO_WAIT;
     let mut line = Vec::with_capacity(64);
     let mut byte = [0u8; 1];
     loop {
+        let left = until.checked_duration_since(std::time::Instant::now())?;
+        stream
+            .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+            .ok()?;
         if stream.read(&mut byte).ok()? == 0 {
             return None;
         }
@@ -207,20 +244,62 @@ fn greeting(stream: &mut TcpStream, token: &str) -> Option<()> {
     stream.set_read_timeout(None).ok()?;
     let text = std::str::from_utf8(&line).ok()?;
     let (given, server) = text.split_once(' ')?;
-    (constant_time_eq(given.as_bytes(), token.as_bytes()) && server == SERVER).then_some(())
+    if server != SERVER {
+        return None;
+    }
+    let tokens = lock(tokens);
+    let mut found = None;
+    for (token, launch) in tokens.iter() {
+        if constant_time_eq(given.as_bytes(), token.as_bytes()) {
+            found = Some((token.clone(), launch.clone()));
+        }
+    }
+    found
 }
 
-/// One connection: the greeting, then the server the app decided, bytes
+/// One connection: the greeting, then the server its token runs, bytes
 /// both ways until either side ends, then the server's group stopped.
-fn serve(mut stream: TcpStream, token: &str, launch: Option<&Launch>) {
-    if greeting(&mut stream, token).is_none() {
-        let _ = stream.shutdown(Shutdown::Both);
-        return;
-    }
-    let Some(launch) = launch else {
+fn serve(
+    mut stream: TcpStream,
+    id: u64,
+    tokens: &Mutex<HashMap<String, Launch>>,
+    held: &Mutex<Held>,
+) {
+    let greeted = greeting(&mut stream, tokens);
+    // Out of the waiting room, whatever the greeting was; a token past its
+    // share of connections is refused.
+    let admitted = {
+        let mut held = lock(held);
+        held.pending.retain(|(kept, _)| *kept != id);
+        match greeted {
+            Some((token, launch)) => {
+                let count = held.served.entry(token.clone()).or_default();
+                if *count < MAX_PER_TOKEN {
+                    *count += 1;
+                    Some((token, launch))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    };
+    let Some((token, launch)) = admitted else {
         let _ = stream.shutdown(Shutdown::Both);
         return;
     };
+    relay_bytes(stream, &launch);
+    let mut held = lock(held);
+    if let Some(count) = held.served.get_mut(&token) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            held.served.remove(&token);
+        }
+    }
+}
+
+/// The server `launch` names, its standard streams joined to `stream`.
+fn relay_bytes(stream: TcpStream, launch: &Launch) {
     let mut command = command_for(launch);
     let Ok(mut child) = command.spawn() else {
         let _ = stream.shutdown(Shutdown::Both);
@@ -282,7 +361,10 @@ fn command_for(launch: &Launch) -> Command {
         .args(&launch.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::null())
+        // Its profile refuses the person's home, where the app's working
+        // folder may be.
+        .current_dir("/");
     crate::child_env::closed(&mut command);
     command
         .env("PYTHONUNBUFFERED", "1")
@@ -291,51 +373,102 @@ fn command_for(launch: &Launch) -> Command {
     command
 }
 
-/// The server's profile (`hermes-context-mcp.sb`): reads open but for the
-/// app's data folder, of which only the notes' database (and its side
-/// files), the built-in servers' scripts and coordinates, and the runtime's
-/// interpreter; no write but the devices; no connection but the provider
-/// proxy's port and the system log; never a credential store.
+/// What the server's profile is given.
 #[cfg(target_os = "macos")]
-pub(crate) fn server_profile(
-    home: &Path,
-    app_data: &Path,
-    database: &Path,
-    mcp_dir: &Path,
-    runtime_dir: &Path,
-    proxy_port: u16,
-) -> String {
+pub(crate) struct ServerJail<'a> {
+    /// The person's home directory: closed but for what follows.
+    pub(crate) home: &'a Path,
+    pub(crate) app_data: &'a Path,
+    pub(crate) database: &'a Path,
+    pub(crate) mcp_dir: &'a Path,
+    pub(crate) runtime_dir: &'a Path,
+    /// The interpreter, the one program it may run.
+    pub(crate) python: &'a Path,
+    /// The provider proxy's port; none for a read-only server.
+    pub(crate) proxy_port: Option<u16>,
+}
+
+/// The server's profile (second pass, D7): narrower than the jail that
+/// drives it. Nothing of the person's home is read but the notes' database
+/// and its side files, the secret conversations' list beside it (for
+/// `search_past_chats`, D5), the servers' scripts, the runtime and the
+/// interpreter's own installation; the system's files stay readable for
+/// the interpreter to start. It writes nothing but devices, runs the
+/// interpreter alone, reaches the measured system services only, signals
+/// no other process, and connects to the provider proxy's port alone (none
+/// for a read-only server) and the system log.
+#[cfg(target_os = "macos")]
+pub(crate) fn server_profile(jail: &ServerJail<'_>) -> String {
     use super::sandbox_profile::sbpl_quote;
     let quote = |path: &Path| sbpl_quote(&path.to_string_lossy());
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let python = canonical(jail.python);
+    // The interpreter's installation: `<root>/bin/python3.x`.
+    let python_root = python
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| python.clone());
     let mut out = String::from("(version 1)\n");
     out.push_str(";; Sub Rosa's notes server (lot C4.1b), generated by the app, do not edit.\n");
     out.push_str("(allow default)\n");
     out.push_str("(deny file-write*)\n");
     out.push_str("(allow file-write*\n  (literal \"/dev/null\")\n  (literal \"/dev/dtracehelper\")\n  (regex #\"^/dev/fd/[0-9]+$\")\n)\n");
+    // The person's home, the app's data and every build's data: closed,
+    // then the closed list.
     out.push_str(&format!(
-        "(deny file-read* file-write* (subpath {}))\n",
-        quote(app_data)
+        "(deny file-read* (subpath {}))\n",
+        quote(&canonical(jail.home))
     ));
     out.push_str(&format!(
-        "(allow file-read-metadata (literal {}))\n",
-        quote(app_data)
+        "(deny file-read* (subpath {}))\n",
+        quote(jail.app_data)
+    ));
+    out.push_str(&format!(
+        "(deny file-read* (regex #\"{}\"))\n",
+        super::sandbox_profile::every_builds_data(&canonical(jail.home))
     ));
     out.push_str("(allow file-read*\n");
     for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut name = database.as_os_str().to_os_string();
+        let mut name = jail.database.as_os_str().to_os_string();
         name.push(suffix);
         out.push_str(&format!("  (literal {})\n", quote(Path::new(&name))));
     }
-    out.push_str(&format!("  (subpath {})\n", quote(mcp_dir)));
-    out.push_str(&format!("  (subpath {})\n", quote(runtime_dir)));
+    if let Some(dir) = jail.database.parent() {
+        out.push_str(&format!(
+            "  (literal {})\n",
+            quote(&dir.join(crate::code::rules::secret_sessions::FILE_NAME))
+        ));
+    }
+    out.push_str(&format!("  (subpath {})\n", quote(jail.mcp_dir)));
+    out.push_str(&format!("  (subpath {})\n", quote(jail.runtime_dir)));
+    out.push_str(&format!("  (subpath {})\n", quote(&python_root)));
     out.push_str(")\n");
+    // A `realpath` stats the folders on the way, never lists them.
+    out.push_str("(allow file-read-metadata)\n");
     out.push_str("(deny file-read*\n");
-    super::sandbox_profile::push_secret_stores(&mut out, home);
+    super::sandbox_profile::push_secret_stores(&mut out, jail.home);
+    out.push_str(")\n");
+    // The interpreter alone runs.
+    out.push_str("(deny process-exec)\n");
+    out.push_str(&format!(
+        "(allow process-exec (literal {}) (literal {}))\n",
+        quote(jail.python),
+        quote(&python)
+    ));
+    out.push_str("(deny signal (target others))\n");
+    out.push_str("(deny mach-lookup)\n(allow mach-lookup\n");
+    for name in super::sandbox_profile::ALLOWED_MACH_SERVICES {
+        out.push_str(&format!("  (global-name {})\n", sbpl_quote(name)));
+    }
     out.push_str(")\n");
     out.push_str("(deny network-outbound)\n");
-    out.push_str(&format!(
-        "(allow network-outbound (remote ip \"localhost:{proxy_port}\"))\n"
-    ));
+    if let Some(port) = jail.proxy_port {
+        out.push_str(&format!(
+            "(allow network-outbound (remote ip \"localhost:{port}\"))\n"
+        ));
+    }
     out.push_str(
         "(allow network-outbound (remote unix-socket (path-literal \"/private/var/run/syslog\")))\n",
     );
@@ -388,6 +521,10 @@ pub(super) fn for_home(
     relayed
 }
 
+/// The shared runtime's token now: a new one at each of its config writes,
+/// the one before it revoked.
+static SHARED_TOKEN: Mutex<Option<String>> = Mutex::new(None);
+
 #[cfg(target_os = "macos")]
 fn prepare(
     hermes_home: &Path,
@@ -399,37 +536,120 @@ fn prepare(
     let app_data = hermes_home
         .parent()
         .ok_or_else(|| std::io::Error::other("no data folder"))?;
-    let canonical =
-        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mcp_dir = config
         .script_path
         .parent()
         .ok_or_else(|| std::io::Error::other("no script folder"))?;
     let script = mcp_dir.join(SCRIPT_NAME);
     std::fs::write(&script, SCRIPT)?;
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .ok_or_else(|| std::io::Error::other("no HOME"))?;
-    let profile = server_profile(
-        &home,
-        &canonical(app_data),
-        &canonical(&config.database_path),
-        &canonical(mcp_dir),
-        &canonical(&app_data.join("hermes-runtime")),
-        proxy_port,
-    );
-    let profile_path = app_data.join(PROFILE_FILE);
-    std::fs::write(&profile_path, profile)?;
-    relay.set_launch(Launch {
+    let profile_path = write_server_profile(
+        app_data,
+        &config.database_path,
+        mcp_dir,
+        Path::new(&config.command),
+        Some(proxy_port),
+        PROFILE_FILE,
+    )?;
+    let token = relay.register(Launch {
         profile: profile_path,
         python: PathBuf::from(&config.command),
         args: server_args(config),
     });
+    if let Some(old) = lock(&SHARED_TOKEN).replace(token.clone()) {
+        relay.revoke(&old);
+    }
     Ok(Entry {
         port: relay.port(),
-        token: relay.token().to_string(),
+        token,
         script,
     })
+}
+
+/// The read-only server's profile file (no proxy port).
+pub(super) const READ_ONLY_PROFILE_FILE: &str = "hermes-context-mcp-read-only.sb";
+
+/// The notes' server for a Code mode runtime of its own (second pass, D3):
+/// a token of its own, the relay's script in `script_dir` (inside its
+/// home), and a server with the closed list of read tools only
+/// (`--scope=read-only`, no proxy coordinates: no write, no calendar, no
+/// other conversation). Revoked with [`revoke`] at the runtime's end.
+#[cfg(target_os = "macos")]
+pub(super) fn read_only_for(
+    app_data: &Path,
+    database: &Path,
+    script_dir: &Path,
+    python: &Path,
+    memory_enabled: bool,
+) -> std::io::Result<Entry> {
+    let relay = app_relay().ok_or_else(|| std::io::Error::other("no relay"))?;
+    let mcp_dir = app_data.join(super::JUNE_CONTEXT_MCP_DIR_NAME);
+    std::fs::create_dir_all(&mcp_dir)?;
+    let server_script = mcp_dir.join(super::JUNE_CONTEXT_MCP_SCRIPT_NAME);
+    std::fs::write(&server_script, super::JUNE_CONTEXT_MCP_SCRIPT)?;
+    std::fs::create_dir_all(script_dir)?;
+    let script = script_dir.join(SCRIPT_NAME);
+    super::home_prep::write_owned(&script, SCRIPT)?;
+    let profile = write_server_profile(
+        app_data,
+        database,
+        &mcp_dir,
+        python,
+        None,
+        READ_ONLY_PROFILE_FILE,
+    )?;
+    let mut args = vec![
+        server_script.to_string_lossy().into_owned(),
+        database.to_string_lossy().into_owned(),
+        "--scope=read-only".to_string(),
+    ];
+    if !memory_enabled {
+        args.push("--memory=off".to_string());
+    }
+    let token = relay.register(Launch {
+        profile,
+        python: python.to_path_buf(),
+        args,
+    });
+    Ok(Entry {
+        port: relay.port(),
+        token,
+        script,
+    })
+}
+
+/// A Code mode runtime's token opens nothing any more.
+pub(super) fn revoke(token: &str) {
+    if let Some(relay) = app_relay() {
+        relay.revoke(token);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn write_server_profile(
+    app_data: &Path,
+    database: &Path,
+    mcp_dir: &Path,
+    python: &Path,
+    proxy_port: Option<u16>,
+    file_name: &str,
+) -> std::io::Result<PathBuf> {
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| std::io::Error::other("no HOME"))?;
+    let profile = server_profile(&ServerJail {
+        home: &home,
+        app_data: &canonical(app_data),
+        database: &canonical(database),
+        mcp_dir: &canonical(mcp_dir),
+        runtime_dir: &canonical(&app_data.join("hermes-runtime")),
+        python,
+        proxy_port,
+    });
+    let path = app_data.join(file_name);
+    std::fs::write(&path, profile)?;
+    Ok(path)
 }
 
 /// The provider proxy's port, from the coordinates file the app wrote

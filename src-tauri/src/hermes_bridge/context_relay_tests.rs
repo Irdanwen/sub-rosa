@@ -9,9 +9,20 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::hermes_bridge::sandbox_profile::{app_jail_profile, AppJail};
+use crate::hermes_bridge::sandbox_profile::{app_jail_profile, AppJail, JailKind};
 
+/// The interpreter of the jail's side (the relay's script), under the jail.
 const PYTHON: &str = "/usr/bin/python3";
+
+/// The interpreter the server runs with outside the jail: the pinned
+/// runtime's, resolved (the app's venv one is a link to it). Its profile
+/// runs that interpreter alone, so the system's `python3` shim, which runs
+/// `xcrun`, cannot serve.
+fn server_python() -> Option<PathBuf> {
+    let venv = PathBuf::from(std::env::var_os("HOME")?)
+        .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent/venv/bin/python3");
+    std::fs::canonicalize(venv).ok()
+}
 
 /// A data folder laid out as the app's, with a notes' database, the
 /// server's and the relay's scripts, and the server's own profile.
@@ -22,11 +33,17 @@ struct Layout {
     database: PathBuf,
     mcp_dir: PathBuf,
     server_profile: PathBuf,
+    python: PathBuf,
+    /// The provider proxy's stand-in, listening.
+    proxy: std::net::TcpListener,
 }
 
 fn layout() -> Option<Layout> {
-    if !Path::new(super::super::SANDBOX_EXEC_PATH).exists() || !Path::new(PYTHON).exists() {
-        eprintln!("sandbox-exec or python3 is not available; skipped");
+    if !Path::new(super::super::SANDBOX_EXEC_PATH).exists()
+        || !Path::new(PYTHON).exists()
+        || server_python().is_none()
+    {
+        eprintln!("sandbox-exec, python3 or the installed runtime is not available; skipped");
         return None;
     }
     let dir = tempfile::Builder::new()
@@ -59,17 +76,23 @@ fn layout() -> Option<Layout> {
         .status()
         .ok()?;
     assert!(made.success());
+    let python = server_python()?;
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    // The provider proxy's port: a listener of the test's own.
+    let proxy = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let proxy_port = proxy.local_addr().ok()?.port();
     let profile_path = root.join(PROFILE_FILE);
     std::fs::write(
         &profile_path,
-        server_profile(
-            &root,
-            &data,
-            &database,
-            &mcp_dir,
-            &data.join("hermes-runtime"),
-            1,
-        ),
+        server_profile(&ServerJail {
+            home: &home,
+            app_data: &data,
+            database: &database,
+            mcp_dir: &mcp_dir,
+            runtime_dir: &data.join("hermes-runtime"),
+            python: &python,
+            proxy_port: Some(proxy_port),
+        }),
     )
     .ok()?;
     Some(Layout {
@@ -79,13 +102,15 @@ fn layout() -> Option<Layout> {
         database,
         mcp_dir,
         server_profile: profile_path,
+        python,
+        proxy,
     })
 }
 
 fn the_server(layout: &Layout) -> Launch {
     Launch {
         profile: layout.server_profile.clone(),
-        python: PathBuf::from(PYTHON),
+        python: layout.python.clone(),
         args: vec![
             layout
                 .mcp_dir
@@ -120,7 +145,7 @@ fn through_the_jail(layout: &Layout, relay: &Relay, token: &str) -> String {
         jail_tmp: Some(&jail_tmp),
         loopback_ports: &[relay.port()],
         listen_ports: &[],
-        media_gallery: false,
+        kind: JailKind::Reader,
     });
     let profile_path = layout.root.join("jail.sb");
     std::fs::write(&profile_path, profile).unwrap();
@@ -156,31 +181,55 @@ fn through_the_jail(layout: &Layout, relay: &Relay, token: &str) -> String {
 }
 
 /// The jail cannot open the notes' database; through the relay, the
-/// server the app started under its own profile reads it.
+/// server the app started under its own profile reads it, for the token
+/// the app issued; once revoked, the token opens nothing.
 #[test]
 fn the_notes_server_reads_the_notes_through_the_app() {
     let Some(layout) = layout() else {
         return;
     };
     let relay = Relay::start().unwrap();
-    relay.set_launch(the_server(&layout));
+    let token = relay.register(the_server(&layout));
     // The jail itself cannot open the database (`sandbox_profile_data_tests`);
     // its relay reaches the server the app runs.
-    let out = through_the_jail(&layout, &relay, relay.token());
+    let out = through_the_jail(&layout, &relay, &token);
     assert!(
         out.contains("Secret plan"),
         "no notes through the relay: {out}"
     );
-    // The connection is gone once the jail's side is.
     let until = Instant::now() + Duration::from_secs(10);
-    while relay.live() > 0 && Instant::now() < until {
+    while relay.counts().0 > 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert_eq!(relay.live(), 0);
+    assert_eq!(relay.counts().0, 0);
+    relay.revoke(&token);
+    let out = through_the_jail(&layout, &relay, &token);
+    assert!(
+        !out.contains("Secret plan"),
+        "a revoked token still opened the notes"
+    );
 }
 
-/// A wrong token, or a server not of the closed list: nothing runs, the
-/// connection is closed, nothing came back.
+/// A server that writes a marker file (an open profile), for the tests of
+/// what runs and what does not.
+fn marker_server(layout: &Layout, marker: &Path, then: &str) -> Launch {
+    let open = layout.root.join("open.sb");
+    std::fs::write(&open, "(version 1)\n(allow default)\n").unwrap();
+    Launch {
+        profile: open,
+        python: PathBuf::from(PYTHON),
+        args: vec![
+            "-c".into(),
+            format!(
+                "open({:?}, 'a').write('x'); {then}",
+                marker.to_string_lossy()
+            ),
+        ],
+    }
+}
+
+/// A wrong token, or a server not of the closed list, or a greeting cut or
+/// too long: nothing runs, the connection is closed, nothing came back.
 #[test]
 fn nothing_runs_without_the_token_or_for_another_server() {
     let Some(layout) = layout() else {
@@ -188,21 +237,12 @@ fn nothing_runs_without_the_token_or_for_another_server() {
     };
     let relay = Relay::start().unwrap();
     let marker = layout.root.join("ran");
-    let open = layout.root.join("open.sb");
-    std::fs::write(&open, "(version 1)\n(allow default)\n").unwrap();
-    relay.set_launch(Launch {
-        profile: open,
-        python: PathBuf::from(PYTHON),
-        args: vec![
-            "-c".into(),
-            format!("open({:?}, 'w').write('x')", marker.to_string_lossy()),
-        ],
-    });
+    let token = relay.register(marker_server(&layout, &marker, "print('SERVED')"));
     for hello in [
         format!("wrong {SERVER}\n"),
-        format!("{} june_personal\n", relay.token()),
-        format!("{} {SERVER} extra\n", relay.token()),
-        format!("{}{SERVER}\n", relay.token()),
+        format!("{token} june_personal\n"),
+        format!("{token} {SERVER} extra\n"),
+        format!("{token}{SERVER}\n"),
         "x".repeat(300),
     ] {
         let mut stream = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
@@ -217,63 +257,133 @@ fn nothing_runs_without_the_token_or_for_another_server() {
     }
     std::thread::sleep(Duration::from_millis(300));
     assert!(!marker.exists(), "something ran without the token");
-    // The right greeting runs it.
-    let mut stream = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
-    stream
-        .write_all(format!("{} {SERVER}\n", relay.token()).as_bytes())
-        .unwrap();
-    let _ = stream.shutdown(std::net::Shutdown::Write);
-    let mut answer = Vec::new();
-    let _ = stream.read_to_end(&mut answer);
+    assert_eq!(served(&relay, &token), "SERVED\n");
     assert!(marker.exists(), "the server did not run for the token");
 }
 
-/// Past `MAX_LIVE` connections, the next is closed at once.
-#[test]
-fn the_relay_serves_a_bounded_number_of_connections() {
-    let relay = Relay::start().unwrap();
-    let held: Vec<TcpStream> = (0..MAX_LIVE)
-        .map(|_| TcpStream::connect(("127.0.0.1", relay.port())).unwrap())
-        .collect();
-    let until = Instant::now() + Duration::from_secs(5);
-    while relay.live() < MAX_LIVE && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(relay.live(), MAX_LIVE);
-    let mut extra = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
-    extra
-        .set_read_timeout(Some(Duration::from_secs(2)))
+/// One greeting with `token`, its server's whole answer.
+fn served(relay: &Relay, token: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+    stream
+        .write_all(format!("{token} {SERVER}\n").as_bytes())
         .unwrap();
-    let started = Instant::now();
-    let mut byte = [0u8; 1];
-    let read = extra.read(&mut byte);
-    assert!(matches!(read, Ok(0) | Err(_)));
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "not closed at once"
-    );
-    drop(held);
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    String::from_utf8_lossy(&answer).into_owned()
 }
 
-/// The server's own profile: the notes' database read, the rest of the
-/// app's data refused, nothing written.
+/// Audit D6: a command holds eight connections without a word, and three
+/// with its runtime's own token (its servers kept waiting); another
+/// runtime, with its token, is still served. A silent connection is closed
+/// past the greeting's wait, and a token past its share is refused.
 #[test]
-fn the_notes_server_reads_the_notes_and_nothing_else_of_the_app() {
+fn a_runtime_is_served_while_a_command_holds_connections() {
     let Some(layout) = layout() else {
         return;
     };
+    let relay = Relay::start().unwrap();
+    let held_marker = layout.root.join("held");
+    let held = relay.register(marker_server(
+        &layout,
+        &held_marker,
+        "import sys; sys.stdin.read()",
+    ));
+    let other_marker = layout.root.join("other");
+    let other = relay.register(marker_server(&layout, &other_marker, "print('SERVED')"));
+    let silent: Vec<TcpStream> = (0..MAX_PENDING)
+        .map(|_| TcpStream::connect(("127.0.0.1", relay.port())).unwrap())
+        .collect();
+    let mut kept: Vec<TcpStream> = Vec::new();
+    for _ in 0..MAX_PER_TOKEN {
+        let mut stream = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+        stream
+            .write_all(format!("{held} {SERVER}\n").as_bytes())
+            .unwrap();
+        kept.push(stream);
+    }
+    let until = Instant::now() + Duration::from_secs(10);
+    while relay.counts().0 < MAX_PER_TOKEN && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(relay.counts().0, MAX_PER_TOKEN, "the held servers");
+    // The same token once more: refused, nothing more runs.
+    assert_eq!(served(&relay, &held), "");
+    // Another runtime: served, whatever is held.
+    assert_eq!(served(&relay, &other), "SERVED\n");
+    // The silent ones were closed past the greeting's wait.
+    std::thread::sleep(HELLO_WAIT + Duration::from_millis(300));
+    for mut stream in silent {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut byte = [0u8; 1];
+        assert!(matches!(stream.read(&mut byte), Ok(0) | Err(_)));
+    }
+    drop(kept);
+    let until = Instant::now() + Duration::from_secs(10);
+    while relay.counts().0 > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(relay.counts(), (0, 0));
+}
+
+/// Past [`MAX_PENDING`] silent connections, the oldest is closed to make
+/// room, at once.
+#[test]
+fn the_oldest_silent_connection_makes_room() {
+    let relay = Relay::start().unwrap();
+    let mut first = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+    let _rest: Vec<TcpStream> = (0..MAX_PENDING)
+        .map(|_| TcpStream::connect(("127.0.0.1", relay.port())).unwrap())
+        .collect();
+    first
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    let started = Instant::now();
+    let mut byte = [0u8; 1];
+    assert!(matches!(first.read(&mut byte), Ok(0)), "not closed");
+    assert!(
+        started.elapsed() < HELLO_WAIT,
+        "closed by its wait, not to make room"
+    );
+}
+
+/// The server's own profile (audit D7, mutant E): the notes' database
+/// read; the rest of the app's data, the person's home, any write, any
+/// other program, another port and a signal to another process refused.
+#[test]
+fn the_notes_server_reads_the_notes_and_nothing_else() {
+    let Some(layout) = layout() else {
+        return;
+    };
+    // Run from `/`, as the relay runs the server: a working folder in the
+    // person's home would be refused to its imports.
     let run = |code: &str| {
         Command::new(super::super::SANDBOX_EXEC_PATH)
             .arg("-f")
             .arg(&layout.server_profile)
-            .arg(PYTHON)
+            .arg(&layout.python)
             .arg("-c")
             .arg(code)
+            .current_dir("/")
             .output()
             .unwrap()
     };
     let notes = layout.database.to_string_lossy().into_owned();
     assert!(run(&format!("open({notes:?}, 'rb').read(16)"))
+        .status
+        .success());
+    // The secret conversations' list beside it (audit D5): read, so
+    // `search_past_chats` answers again.
+    let marks = layout
+        .data
+        .join(crate::code::rules::secret_sessions::FILE_NAME);
+    std::fs::write(&marks, r#"{"sessions": {}}"#).unwrap();
+    assert!(run(&format!("open({:?}).read()", marks.to_string_lossy()))
         .status
         .success());
     let settings = layout.data.join("provider-settings.json");
@@ -285,6 +395,135 @@ fn the_notes_server_reads_the_notes_and_nothing_else_of_the_app() {
     assert!(!run(&format!("open({notes:?}, 'ab').write(b'x')"))
         .status
         .success());
+    // A file of the person's home (a test's own, in the caches).
+    let caches = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches");
+    let personal = tempfile::tempdir_in(caches).unwrap();
+    let document = personal.path().join("document.txt");
+    std::fs::write(&document, "personal").unwrap();
+    assert!(
+        !run(&format!("open({:?}).read()", document.to_string_lossy()))
+            .status
+            .success()
+    );
+    // Another program (which reads nothing); the interpreter itself runs
+    // (the probe works).
+    assert!(
+        run("import subprocess, sys; subprocess.run([sys.executable, '-c', 'pass'], check=True)")
+            .status
+            .success(),
+        "the probe itself fails"
+    );
+    assert!(
+        !run("import subprocess; subprocess.run(['/bin/echo', 'x'], check=True)")
+            .status
+            .success()
+    );
+    // The proxy's port is reached (the probe works); another port is not.
+    let reach = |port: u16| {
+        let out = run(&format!(
+            "import socket\ntry:\n    socket.create_connection(('127.0.0.1', {port}), 3)\n    print('REACHED')\nexcept OSError as error:\n    print('REFUSED', error.errno)"
+        ));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let proxy_port = layout.proxy.local_addr().unwrap().port();
+    assert!(
+        reach(proxy_port).contains("REACHED"),
+        "the probe itself fails"
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let other = reach(port);
+    assert!(other.contains("REFUSED"), "another port: {other}");
+    // A signal to a process of the test's own, in a group of its own: it
+    // must survive.
+    let mut outside = Command::new("/bin/sleep");
+    outside.arg("60");
+    std::os::unix::process::CommandExt::process_group(&mut outside, 0);
+    let mut outside = outside.spawn().unwrap();
+    let signalled = run(&format!(
+        "import os, signal\nos.kill({}, signal.SIGTERM)",
+        outside.id()
+    ));
+    std::thread::sleep(Duration::from_millis(200));
+    let alive = outside.try_wait().unwrap().is_none();
+    let _ = outside.kill();
+    let _ = outside.wait();
+    assert!(
+        !signalled.status.success() && alive,
+        "the notes' server stopped a process outside it"
+    );
+}
+
+/// A Code mode runtime's server lists and runs the read tools alone, whatever
+/// it is asked, even handed proxy coordinates (audit D3).
+#[test]
+fn the_read_only_server_lists_and_runs_the_read_tools_alone() {
+    let Some(layout) = layout() else {
+        return;
+    };
+    let requests = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"create_note","arguments":{"title":"x","content":"y"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_past_chats","arguments":{"query":"x"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_note","arguments":{"id":"n1"}}}"#,
+        "\n",
+    );
+    let mut child = Command::new(&layout.python)
+        .arg(
+            layout
+                .mcp_dir
+                .join(super::super::JUNE_CONTEXT_MCP_SCRIPT_NAME),
+        )
+        .arg(&layout.database)
+        .arg("--scope=read-only")
+        .arg(format!(
+            "--proxy={}",
+            layout.root.join("coords.json").display()
+        ))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(requests.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let lines: Vec<serde_json::Value> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let names: Vec<String> = lines[0]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "search_project_files",
+            "search_meeting_notes",
+            "get_note",
+            "search_dictation_history",
+            "search_user_memories"
+        ]
+    );
+    assert!(lines[1]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown tool"));
+    assert!(lines[2]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown tool"));
+    assert!(lines[3]["result"].is_object());
 }
 
 /// The arguments the relay runs the server with are those the config gave

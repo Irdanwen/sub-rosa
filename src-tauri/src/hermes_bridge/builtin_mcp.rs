@@ -187,7 +187,7 @@ pub(super) fn render_context_mcp_entry(config: &JuneContextMcpConfig) -> String 
 /// The context server through the app's relay (lot C4.1b): the jail runs
 /// only the relay's script, which names the server; what runs for it, the
 /// database included, is the app's to decide (`context_relay`).
-fn render_relayed_context_entry(
+pub(super) fn render_relayed_context_entry(
     config: &JuneContextMcpConfig,
     relay: &super::context_relay::Entry,
 ) -> String {

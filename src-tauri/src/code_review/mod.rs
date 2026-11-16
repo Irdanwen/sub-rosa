@@ -214,6 +214,35 @@ async fn timeline_store(
     blocking(move || crate::code::timeline::Store::open(&root, &folder)).await
 }
 
+/// What a chat's Code mode record says, read from the app's data folder
+/// alone (lot C4.1b, second pass): no Code mode, a run of the step
+/// timeline, a review of before the timeline, or a record that cannot be
+/// read (then nothing is routed on a guess).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CodeRecord {
+    Off,
+    Timeline { run_id: String, folder: PathBuf },
+    Legacy,
+    Unreadable,
+}
+
+/// The chat's Code mode record in `data_dir`.
+pub(crate) fn record_in(data_dir: &std::path::Path, session_id: &str) -> CodeRecord {
+    let session_id = session_id.trim();
+    if session_id.is_empty() {
+        return CodeRecord::Unreadable;
+    }
+    match load_record(&store_in(data_dir, session_id)) {
+        Ok(None) => CodeRecord::Off,
+        Ok(Some(Record::Timeline(review))) => CodeRecord::Timeline {
+            run_id: review.run_id,
+            folder: review.folder,
+        },
+        Ok(Some(Record::Legacy(_))) => CodeRecord::Legacy,
+        Err(_) => CodeRecord::Unreadable,
+    }
+}
+
 /// The chat's Code mode run, followed (lot C4.1b): its id and its folder,
 /// when the chat is in Code mode on a run of the step timeline and the code
 /// service follows it now. What a Code mode runtime of its own serves.
@@ -351,6 +380,10 @@ async fn stop_record(
     match record {
         Record::Legacy(_) => blocking(move || review::stop(&store)).await,
         Record::Timeline(review) => {
+            // Second pass, D8: while Code mode stops, the chat's own runtime
+            // is not started again, and its messages are refused, until the
+            // conversation is back in the shared home and the record gone.
+            let _stopping = crate::hermes_bridge::code_runtime::stopping(session_id);
             crate::code::commands::stop_app_run(app, session_id, Some(&review.run_id)).await;
             let timeline = timeline_store(app, &review.folder).await.ok();
             blocking(move || timeline_review::stop(&store, timeline.as_ref(), &review)).await

@@ -345,9 +345,13 @@ pub(super) fn run_blocking_in(
 pub(super) struct AdminResultFile(AdminResult);
 
 impl AdminResultFile {
-    #[cfg(test)]
     pub(super) fn status(&self) -> u16 {
         self.0.status
+    }
+
+    /// The op's answer (lot C4.1b: a conversation's export).
+    pub(super) fn into_body(self) -> Value {
+        self.0.body
     }
 }
 

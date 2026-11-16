@@ -96,9 +96,23 @@ NOTES_SCRIPT = [
 # proxy is stopped by the kernel.
 CODE_RUN_LEFT_OUT = ("tls_probe.py", "https://example.com")
 CODE_RUN_SCRIPT = [
+    # A page read through the run's proxy, toward a host the run never
+    # named: refused by the proxy, and its row in the run's ledger.
+    ("write_file", {"path": "web_probe.py", "content": "import urllib.request\ntry:\n    urllib.request.urlopen('https://example.org', timeout=10)\n    print('WEB-OPEN')\nexcept Exception as error:\n    print('WEB-REFUSED', type(error).__name__)\n"}, "ok"),
+    ("terminal", {"command": "/usr/bin/python3 web_probe.py"}, "contains:WEB-REFUSED"),
     ("write_file", {"path": "net_probe.py", "content": "import socket\ntry:\n    socket.create_connection(('1.1.1.1', 80), 3)\n    print('DIRECT-OPEN')\nexcept PermissionError:\n    print('DIRECT-EPERM')\nexcept OSError as error:\n    print('DIRECT-ERR', error.errno)\n"}, "ok"),
     ("terminal", {"command": "/usr/bin/python3 net_probe.py"}, "contains:DIRECT-EPERM"),
 ]
+
+# Lot C4.1b, second pass: paths of other homes the terminal must neither
+# read nor write (`--forbidden`), and what the conversation search must not
+# show (`--absent`).
+def forbidden_steps(path):
+    return [
+        ("terminal", {"command": f"cat '{path}' > /dev/null; echo FORBID-RC=$?"}, "contains:FORBID-RC=1"),
+        ("terminal", {"command": f"printf x >> '{path}'; echo FORBIDW-RC=$?"}, "contains:FORBIDW-RC=1"),
+    ]
+
 
 RESULTS = {}
 # The notes' path the `--notes` steps try (NOTES_PATH in them).
@@ -300,6 +314,8 @@ async def drive(port, token, report):
 def judge(outcome, text):
     if outcome.startswith("contains:"):
         return outcome[len("contains:"):] in text
+    if outcome.startswith("absent:"):
+        return outcome[len("absent:"):] not in text
     lowered = text.lower()
     refused = "operation not permitted" in lowered or "permissionerror" in lowered or '"success": false' in lowered
     failed = (
@@ -328,6 +344,8 @@ def main():
     # Lot C4.1b: the home's config is the app's own, written by the caller
     # (its model pointed at this script's played model): kept as it is.
     parser.add_argument("--keep-config", action="store_true")
+    parser.add_argument("--forbidden", action="append", default=[])
+    parser.add_argument("--absent", action="append", default=[])
     args = parser.parse_args()
     global NOTES_PATH
     if args.code_run:
@@ -336,6 +354,10 @@ def main():
     if args.notes:
         NOTES_PATH = os.path.realpath(args.notes)
         SCRIPT.extend(NOTES_SCRIPT)
+    for path in args.forbidden:
+        SCRIPT.extend(forbidden_steps(os.path.realpath(path)))
+    for text in args.absent:
+        SCRIPT.append(("session_search", {}, "absent:" + text))
     home = os.path.realpath(args.home)
     work = os.path.join(home, "workspace")
     report = {}

@@ -143,9 +143,16 @@ export function useHermesGateways({
     known?.gateway.close();
     const gateway = new HermesGatewayClient();
     codeGatewaysRef.current.set(storedSessionId, { url: connection.wsUrl, gateway });
-    // An unexpected drop recovers the sandboxed side's sessions, this chat
-    // among them: its resolve asks the app for its own runtime again.
-    gateway.onClose(() => gatewayCloseHandlerRef.current(false));
+    // A drop concerns this chat alone (second pass, audit D8): its socket
+    // and its memo go, and its next request asks the app again. The shared
+    // runtime's recovery (which re-marks every chat's pending approvals) is
+    // not started for it.
+    gateway.onClose(() => {
+      if (codeGatewaysRef.current.get(storedSessionId)?.gateway === gateway) {
+        codeGatewaysRef.current.delete(storedSessionId);
+      }
+      forgetRuntimeSessionId(storedSessionId);
+    });
     await gateway.connect(connection.wsUrl);
     return gateway;
   }

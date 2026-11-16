@@ -773,13 +773,18 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
         |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let data = canonical(jail.data_dir);
     let hermes_home = canonical(jail.hermes_home);
-    let runtime = data.join("hermes-runtime");
+    // Canonical too: Seatbelt judges the real path, and a runtime reached
+    // by a link (the real-runtime tests link the installed one) would
+    // otherwise fall under the rule that closes every build's data. The
+    // link itself stays readable: the command is started by its path.
+    let runtime_link = data.join("hermes-runtime");
+    let runtime = canonical(&runtime_link);
     let working_dir = canonical(jail.working_dir);
     let jail_tmp = canonical(jail.jail_tmp);
     let temp_roots = super::sandbox_profile::jail_write_temp_roots(Some(&jail_tmp));
     // Lot C4.1b: the data folder closed to reads too, but for the CLI's
     // home, the runtime it runs and its MCP scripts.
-    let reads = super::sandbox_profile::data_reads(
+    let mut reads = super::sandbox_profile::data_reads(
         &data,
         &hermes_home,
         &runtime,
@@ -787,6 +792,9 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
         None,
         None,
     );
+    if runtime_link != runtime {
+        reads.push(runtime_link);
+    }
     let closed = [data.clone()];
     let mut profile =
         super::sandbox_profile::build_sandbox_profile(&super::sandbox_profile::SandboxGrants {
@@ -1061,6 +1069,27 @@ pub(crate) async fn start_provider_proxy_with_window(
     model: String,
     context_length: Option<i64>,
 ) -> Result<HeadlessProxy, AppError> {
+    start_completion_proxy(None, model, context_length).await
+}
+
+/// A Code mode runtime's own proxy in the app (lot C4.1b, second pass,
+/// audit D3): its own port and token, the model listing and chat
+/// completions alone (the app's conversation rules and project memory
+/// applied as on the app's proxy), every other route refused: no notes,
+/// calendar, health, finances, web or media.
+pub(crate) async fn start_provider_proxy_for_app(
+    app: tauri::AppHandle,
+    model: String,
+    context_length: Option<i64>,
+) -> Result<HeadlessProxy, AppError> {
+    start_completion_proxy(Some(app), model, context_length).await
+}
+
+async fn start_completion_proxy(
+    app: Option<tauri::AppHandle>,
+    model: String,
+    context_length: Option<i64>,
+) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|error| AppError::new("june_provider_proxy_failed", error.to_string()))?;
@@ -1070,7 +1099,7 @@ pub(crate) async fn start_provider_proxy_with_window(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model, context_length));
+    let shared = Arc::new((token.clone(), model, context_length, app));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1079,7 +1108,14 @@ pub(crate) async fn start_provider_proxy_with_window(
                     Ok((stream, _)) => {
                         let shared = shared.clone();
                         tokio::spawn(async move {
-                            let _ = handle_connection(stream, &shared.0, &shared.1, shared.2).await;
+                            let _ = handle_connection(
+                                stream,
+                                &shared.0,
+                                &shared.1,
+                                shared.2,
+                                shared.3.as_ref(),
+                            )
+                            .await;
                         });
                     }
                     Err(_) => tokio::time::sleep(std::time::Duration::from_millis(100)).await,
@@ -1099,6 +1135,7 @@ async fn handle_connection(
     token: &str,
     model: &str,
     context_length: Option<i64>,
+    app: Option<&tauri::AppHandle>,
 ) -> io::Result<()> {
     let request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
@@ -1129,7 +1166,7 @@ async fn handle_connection(
             .await
         }
         ("POST", "/v1/chat/completions") => {
-            super::provider_proxy::forward_chat_completions(&mut stream, &request, None).await
+            super::provider_proxy::forward_chat_completions(&mut stream, &request, app).await
         }
         _ => {
             super::write_json_response(

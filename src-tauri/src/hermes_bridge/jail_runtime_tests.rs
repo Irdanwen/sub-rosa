@@ -92,7 +92,7 @@ impl RealJail {
                 jail_tmp: Some(&jail_tmp),
                 loopback_ports: &ports,
                 listen_ports: &ports[1..],
-                media_gallery: true,
+                kind: super::sandbox_profile::JailKind::SharedRuntime,
             });
         // The notes' database, as the app keeps it beside the homes.
         let made = Command::new("/usr/bin/sqlite3")
@@ -527,7 +527,7 @@ fn the_jailed_reader_reads_the_sandboxed_home() {
             jail_tmp: Some(&jail_tmp),
             loopback_ports: &[],
             listen_ports: &[],
-            media_gallery: false,
+            kind: super::sandbox_profile::JailKind::Reader,
         })
     })
     .unwrap();

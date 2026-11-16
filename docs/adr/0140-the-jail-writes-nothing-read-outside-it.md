@@ -1918,3 +1918,90 @@ campaign): the data folder's refusal removed from `push_app_data`, the
 closed list widened to the whole folder, the refusal written after the
 runtime's state, the relay without its token or serving any name, and the
 notes' server reading all of the app's data are each killed.
+
+## Addendum 2026-11-16: a home of its own for a Code mode runtime, every build's data closed (lot C4.1b, second pass)
+
+The independent audit of lot C4.1b (6.4/10) found the notes' file closed
+(about thirty attempts refused) but the Code mode runtime sharing the
+sandboxed home: its commands read and WROTE `state.db`, every conversation
+of the sandboxed side (the auditor injected a message into another chat),
+`sessions/`, `config.yaml` and `mcp-tokens/`; and the built-in
+`session_search` read all of `state.db` in the runtime's own process, so
+narrowing the commands alone could not have closed it.
+
+**Decision.**
+
+1. **A home per Code mode run**, `<data>/hermes-code-<run id>` (the id is
+   one the app makes, `run_` and hexadecimal digits, checked before it
+   names a path: `code_runtime::home_path`). Its `config.yaml` is rendered
+   for it alone (`code_runtime::render_config`: its own completion proxy
+   and token, the code tools, the checks and the notes' read tools; no
+   server of the app's chat), its `state.db` holds its conversation and
+   nothing else, its caches, skills and soul are its own.
+2. **Its jail opens that home alone** (`JailKind::CodeRuntime`): its home,
+   its installation, the projects' references; never the sandboxed home,
+   the shared home, another run's home, `hermes-mcp/` (the shared proxy's
+   coordinates and token) or the gallery. The data folder's refusal does
+   the rest.
+3. **The conversation moves through the app**, never through a shared
+   folder: when its runtime first starts, the app takes the conversation
+   out of the sandboxed home and into the run's home; when Code mode stops
+   (or its run changes), back. Each move is the runtime's own export and
+   import (`subrosa_admin.py`, ops `export_session`, with the compression
+   lineage, and `replace_session`), each run in a jail: under the
+   sandboxed home's reader for that home, under a reader of the run's home
+   (`sandbox_profile::prepare_code_reader`) for the other. The export the
+   jail wrote is data: an import may name only that conversation, its
+   lineage in the home it lands in, or sessions that home does not have;
+   never another conversation of that home, which it would replace. The
+   app's own durable rows do not hold a Hermes conversation unless an
+   account mirrors it, so they cannot be the source; the runtime's own
+   format is.
+4. **Read where it lives.** While Code mode runs, the webview's reads and
+   writes of that conversation go to its run's runtime, or, when that is
+   not running, to a one-off reader of its home (`home_split::api_json`,
+   `code_runtime::route_for`). The list of conversations still shows the
+   sandboxed home's row for it (its title and preview as Code mode found
+   them) until it is given back.
+5. **Kept or removed, by a written rule.** A run's home lives while its run
+   is Code mode's (an app restart takes it up again); when Code mode
+   stops, the conversation is given back and the home removed; a home that
+   could not give its conversation back is kept and said in the log, and
+   `sweep_homes` tries again at the next start of a Code mode runtime. A
+   home whose run is no longer running and was never given a conversation
+   is removed. Past six kept homes, the caches of the oldest no runtime
+   uses are emptied (they are rebuilt; the conversation stays).
+6. **Every build's data folder is closed**, not only this build's
+   (`sandbox_profile::every_builds_data`, audit D1):
+   `~/Library/Application Support/xyz.carpediem.subrosa*` and all they
+   hold, the CLI's `--data-dir` folder, then this build's closed list. The
+   runtime's installation is read wherever it lies (in the app it is this
+   build's own; a test or a CLI run may use another build's), with the
+   metadata of the folders on its way, nothing else of that build. Its
+   path is written canonical in every profile (the CLI's too): Seatbelt
+   judges the real path, and a runtime reached by a link into another
+   build's folder fell under the closing rule; the link itself stays
+   readable, since the command is started by its path (measured, the
+   gate's two real CLI runtimes did not start before it: `execvp` of the
+   linked `hermes` refused).
+7. **The notes' server is narrower than the jail that drives it** (audit
+   D7): the person's home refused but for the database and its side files,
+   the secret conversations' list beside it (`search_past_chats` works for
+   the shared runtime again, D5), the scripts, the runtime and the
+   interpreter's own installation; the interpreter the one program it may
+   run; the measured system services; no signal to another process; the
+   provider proxy's port (none for a read-only server) and the system log.
+8. **A kernel limit, written (audit D9):** inside a refused folder, `stat`
+   answers `EPERM` for a file that exists and `ENOENT` for one that does
+   not; the existence of a name can be told, never its size, its
+   attributes, its content or the folder's listing. Seatbelt has no rule
+   that hides it.
+
+**What it does not do.** The commands of a Code mode runtime still read its
+own home, its own conversation included, and its own tokens (its
+completion proxy's, its relay token): what they can reach with them is its
+model and the notes' read tools. Measured while testing the notes'
+server's profile: `(deny signal (target others))` refuses a `SIGTERM`, but
+a `SIGCONT` sent from under it was not refused; the test holds the
+`SIGTERM`. Whether the kernel mediates `SIGCONT` at all is not settled
+here, and the same rule guards the jail.

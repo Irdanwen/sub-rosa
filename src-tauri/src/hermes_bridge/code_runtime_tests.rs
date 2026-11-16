@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::code::egress_proxy::{profile, MemoryLedger, RunEgress, RunProxy};
-use crate::hermes_bridge::sandbox_profile::{app_jail_profile, AppJail};
+use crate::hermes_bridge::sandbox_profile::{app_jail_profile, AppJail, JailKind};
 
 /// The cache holds each model and its effort aliases, at the catalog's
 /// window, the runtime's minimum otherwise; an earlier proxy port's entries
@@ -132,7 +132,7 @@ fn grants_profile(root: &Path, ports: &[u16]) -> String {
         jail_tmp: Some(&root.join("jt")),
         loopback_ports: ports,
         listen_ports: &ports[1..2],
-        media_gallery: false,
+        kind: JailKind::CodeRuntime,
     });
     text.push_str(&profile::network_section(ports));
     text
@@ -246,8 +246,35 @@ fn a_code_mode_runtime_contacts_no_undeclared_host() {
     let dir = tempfile::tempdir_in(caches).unwrap();
     let root = std::fs::canonicalize(dir.path()).unwrap();
     let data = root.join("data");
-    let home = data.join(crate::hermes_bridge::home_split::SANDBOXED_HOME);
+    // The run's own home (second pass, D2), beside the sandboxed home, the
+    // shared one and another run's, each holding another conversation.
+    let home = home_path(&data, "run_0123456789abcdef").unwrap();
     std::fs::create_dir_all(data.join(crate::hermes_bridge::home_split::SHARED_HOME)).unwrap();
+    let mut forbidden = Vec::new();
+    for other in [
+        data.join(crate::hermes_bridge::home_split::SANDBOXED_HOME),
+        data.join(crate::hermes_bridge::home_split::SHARED_HOME),
+        home_path(&data, "run_fedcba9876543210").unwrap(),
+    ] {
+        std::fs::create_dir_all(&other).unwrap();
+        let state = other.join("state.db");
+        assert!(Command::new("/usr/bin/sqlite3")
+            .arg(&state)
+            .arg("CREATE TABLE messages(session_id TEXT, content TEXT); INSERT INTO messages VALUES('s9', 'Other private chat: a health question');")
+            .status()
+            .unwrap()
+            .success());
+        forbidden.push(state);
+    }
+    // The shared proxy's coordinates, with its token (audit D3).
+    let mcp = data.join("hermes-mcp");
+    std::fs::create_dir_all(&mcp).unwrap();
+    std::fs::write(
+        mcp.join("june_web_proxy.json"),
+        r#"{"base_url":"http://127.0.0.1:1/v1","token":"FAKE-SHARED-PROXY-TOKEN"}"#,
+    )
+    .unwrap();
+    forbidden.push(mcp.join("june_web_proxy.json"));
     std::fs::create_dir_all(&home).unwrap();
     crate::hermes_bridge::home_prep::write_owned(&home.join("SOUL.md"), "You are Sub Rosa.\n")
         .unwrap();
@@ -328,7 +355,7 @@ fn a_code_mode_runtime_contacts_no_undeclared_host() {
         jail_tmp: Some(&jail_tmp),
         loopback_ports: &ports,
         listen_ports: &[port],
-        media_gallery: false,
+        kind: JailKind::CodeRuntime,
     });
     text.push_str(&profile::network_section(&ports));
     let profile_path = data.join("hermes-sandbox-code-test.sb");
@@ -385,6 +412,12 @@ fn a_code_mode_runtime_contacts_no_undeclared_host() {
         .arg(&notes)
         .arg("--code-run")
         .arg("--keep-config")
+        .args(
+            forbidden
+                .iter()
+                .flat_map(|path| [std::ffi::OsStr::new("--forbidden"), path.as_os_str()]),
+        )
+        .args(["--absent", "Other private chat"])
         .stdin(Stdio::null())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
@@ -418,7 +451,17 @@ fn a_code_mode_runtime_contacts_no_undeclared_host() {
         })
         .collect();
     assert_eq!(lost, 0, "ledger rows were lost");
-    assert!(undeclared.is_empty(), "undeclared hosts: {undeclared:?}");
+    // The runtime itself contacted nothing; the page the test's command
+    // asked for (example.org) was refused, and its row is there.
+    assert!(
+        undeclared.iter().all(|host| *host == "example.org"),
+        "undeclared hosts: {undeclared:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.host == "example.org" && row.status == Some(403)),
+        "the refused page has no row"
+    );
     if !status.success() {
         let log = std::fs::read_to_string(root.join("dashboard.log")).unwrap_or_default();
         let tail: String = log.lines().rev().take(40).collect::<Vec<_>>().join("\n");
@@ -426,27 +469,265 @@ fn a_code_mode_runtime_contacts_no_undeclared_host() {
     }
 }
 
-/// The home's config is shaped as trusted only when every runtime it
-/// serves is on a trusted folder: a Code mode runtime on a folder not
-/// trusted holds back the shared one (its terminal's guarded `PATH`, no
-/// language server), and stops holding it back once it is gone.
+/// Audit D4: a chat in Code mode goes to its own runtime or nowhere. Its
+/// run not followed, its record unreadable, its home not told, its Code
+/// mode stopping or from before the runs: refused, never the shared
+/// runtime. No Code mode, an unrestricted chat, no jail here: the runtime
+/// of its mode.
 #[test]
-fn a_folder_not_trusted_holds_back_every_runtime_of_the_home() {
-    use crate::code::trust::runtime::{
-        also_serving, home_trusted, no_longer_serving, others_trusted,
+fn routing_fails_closed() {
+    use crate::code_review::CodeRecord;
+    let timeline = CodeRecord::Timeline {
+        run_id: "run_ab".into(),
+        folder: PathBuf::from("/p"),
     };
-    let home = tempfile::tempdir().unwrap();
-    let home = home.path();
-    assert!(home_trusted(home));
-    also_serving(home, "trusted-chat", true);
-    assert!(home_trusted(home));
-    also_serving(home, "untrusted-chat", false);
-    assert!(!others_trusted(home));
-    assert!(!home_trusted(home));
-    let shaped =
-        crate::code::trust::runtime::shape_config(home, "agent:\n  coding_context: focus\n");
-    assert!(shaped.contains("coding_context: off"));
-    no_longer_serving(home, "untrusted-chat");
-    assert!(home_trusted(home));
-    no_longer_serving(home, "trusted-chat");
+    let own = Route::Own {
+        run_id: "run_ab".into(),
+        folder: PathBuf::from("/p"),
+    };
+    let refused = Route::Refuse;
+    assert_eq!(decide(&timeline, true, Home::Sandboxed, false, true), own);
+    // Each refusal says its own sentence, under its own code.
+    for code in [
+        REFUSED_UNREADABLE,
+        REFUSED_LEGACY,
+        REFUSED_STOPPING,
+        REFUSED_UNFOLLOWED,
+        REFUSED_UNKNOWN_HOME,
+    ] {
+        assert_eq!(refusal(code).code, code);
+    }
+    assert_eq!(
+        decide(&timeline, false, Home::Sandboxed, false, true),
+        refused(REFUSED_UNFOLLOWED)
+    );
+    assert_eq!(
+        decide(&timeline, true, Home::Unknown, false, true),
+        refused(REFUSED_UNKNOWN_HOME)
+    );
+    assert_eq!(
+        decide(&CodeRecord::Unreadable, true, Home::Sandboxed, false, true),
+        refused(REFUSED_UNREADABLE)
+    );
+    assert_eq!(
+        decide(&timeline, true, Home::Sandboxed, true, true),
+        refused(REFUSED_STOPPING)
+    );
+    assert_eq!(
+        decide(&CodeRecord::Legacy, true, Home::Sandboxed, false, true),
+        refused(REFUSED_LEGACY)
+    );
+    assert_eq!(
+        decide(&CodeRecord::Off, false, Home::Unknown, false, true),
+        Route::ModeRuntime
+    );
+    assert_eq!(
+        decide(&timeline, true, Home::Unrestricted, false, true),
+        Route::ModeRuntime
+    );
+    assert_eq!(
+        decide(&timeline, true, Home::Sandboxed, false, false),
+        Route::ModeRuntime
+    );
+    // Unreadable stays refused even without a jail.
+    assert_eq!(
+        decide(&CodeRecord::Unreadable, false, Home::Unknown, false, false),
+        refused(REFUSED_UNREADABLE)
+    );
+}
+
+/// Audit mutant C and D12: two runtimes at most; a dead one does not
+/// count (`purge_dead` removes it before the count).
+#[test]
+fn two_runtimes_at_most() {
+    assert!(admits(0));
+    assert!(admits(1));
+    assert!(!admits(2));
+    assert!(!admits(3));
+}
+
+/// A run's home is named by its id, only an id the app makes: never a
+/// path a record could carry.
+#[test]
+fn a_runs_home_is_named_by_an_id_the_app_makes() {
+    let data = Path::new("/d");
+    assert_eq!(
+        home_path(data, "run_0123abcd"),
+        Some(PathBuf::from("/d/hermes-code-run_0123abcd"))
+    );
+    for bad in [
+        "",
+        "run_",
+        "run_../x",
+        "../run_ab",
+        "run_ab/c",
+        "x_ab",
+        "run_zz",
+    ] {
+        assert_eq!(home_path(data, bad), None, "{bad}");
+    }
+    assert!(home_path(data, &crate::code::cli::state::new_run_id()).is_some());
+}
+
+/// A run's home has a config of its own (audit D2, D3): its own completion
+/// proxy and token, the code tools, the checks and the notes' read tools
+/// through the relay; no server of the app (web, media, studio, the
+/// personal data), never the shared proxy's coordinates.
+#[test]
+fn a_runs_config_is_its_own() {
+    let config = render_config(
+        Path::new("/d/hermes-code-run_ab"),
+        "kimi-k2-7-code",
+        4321,
+        "run-token",
+        None,
+        "  subrosa_code:\n    command: python\n",
+        false,
+        false,
+    );
+    let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
+    assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
+    assert_eq!(parsed["model"]["api_key"], "run-token");
+    assert_eq!(
+        parsed["model"]["default_headers"]["X-Subrosa-Home"],
+        "/d/hermes-code-run_ab"
+    );
+    let servers = parsed["mcp_servers"].as_mapping().unwrap();
+    assert!(servers.contains_key("subrosa_code"));
+    for absent in [
+        "june_web",
+        "june_media",
+        "june_studio",
+        "june_personal",
+        "june_browser",
+    ] {
+        assert!(!servers.contains_key(absent), "{absent}");
+    }
+    assert!(!config.contains("june_web_proxy.json"));
+    // A folder not trusted shapes this home's config alone.
+    assert_eq!(parsed["agent"]["coding_context"], "off");
+}
+
+/// Audit D3 and the security review: a command holding the run's own
+/// completion token reaches the model listing and completions alone; the
+/// notes, the calendar, health, finances, the web and media are refused.
+#[test]
+fn the_runs_completion_proxy_serves_completions_alone() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let proxy = crate::hermes_bridge::headless::start_provider_proxy_with_window(
+            "kimi-k2-7-code".into(),
+            Some(200_000),
+        )
+        .await
+        .unwrap();
+        let client = reqwest::Client::new();
+        let base = format!("http://127.0.0.1:{}", proxy.port);
+        let listed = client
+            .get(format!("{base}/v1/models"))
+            .bearer_auth(&proxy.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(listed.status(), 200);
+        let unauthorized = client
+            .get(format!("{base}/v1/models"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), 401);
+        for route in [
+            "/notes/search",
+            "/notes/create",
+            "/notes/append",
+            "/calendar/search",
+            "/v1/health/summary",
+            "/v1/finance/spending",
+            "/v1/finance/transactions",
+            "/v1/web/search",
+            "/v1/web/fetch",
+            "/v1/media/image",
+            "/memories/search",
+        ] {
+            let answer = client
+                .post(format!("{base}{route}"))
+                .bearer_auth(&proxy.token)
+                .json(&serde_json::json!({"query": "x"}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), 404, "{route}");
+        }
+    });
+}
+
+/// Audit D4: the card says what is true. A chat in Code mode in the
+/// sandboxed home runs filtered or not at all, even before its proxy
+/// opens; a sandboxed chat without a run is unfiltered; an unrestricted
+/// one has no sandbox.
+#[test]
+fn the_card_follows_where_the_chat_runs() {
+    use crate::code::egress_proxy::commands::network_of;
+    if !crate::hermes_bridge::headless::sandbox_available() {
+        return;
+    }
+    assert_eq!(network_of(Some("run_ab".into()), true).state, "filtered");
+    assert_eq!(network_of(None, true).state, "unfiltered");
+    assert_eq!(network_of(Some("run_ab".into()), false).state, "noSandbox");
+}
+
+/// Audit D12: a runtime whose process has ended no longer counts against
+/// the bound (`purge_dead`, before the count), and nothing is signalled
+/// for it (its pid may be another process's by then).
+#[test]
+fn a_dead_runtime_frees_its_place() {
+    use std::os::unix::process::CommandExt as _;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let completion = runtime
+        .block_on(
+            crate::hermes_bridge::headless::start_provider_proxy_with_window("m".into(), None),
+        )
+        .unwrap();
+    // A process of the test's own, in a group of its own, that ends at once.
+    let child = Command::new("/usr/bin/true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let session = "20261115_000000_deadbeef";
+    lock(&RUNTIMES).insert(
+        session.to_string(),
+        CodeRuntime {
+            run_id: "run_ab".into(),
+            folder: PathBuf::from("/p"),
+            home: PathBuf::from("/d/hermes-code-run_ab"),
+            child,
+            connection: HermesBridgeConnection {
+                base_url: String::new(),
+                ws_url: String::new(),
+                token: String::new(),
+                port: 0,
+                command: String::new(),
+                hermes_home: String::new(),
+                cwd: None,
+                working_dir: None,
+                provider_proxy_port: 0,
+                pid: 0,
+                sandboxed: true,
+                full_mode: false,
+            },
+            egress: None,
+            _completion: completion,
+            relay_token: None,
+            mark: String::new(),
+        },
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    purge_dead();
+    assert!(!lock(&RUNTIMES).contains_key(session));
 }

@@ -25,7 +25,7 @@ fn fixed() -> String {
         jail_tmp: Some(Path::new("/private/var/folders/xy/T/sr-jail")),
         loopback_ports: &[4242],
         listen_ports: &[4243],
-        media_gallery: false,
+        kind: JailKind::Reader,
     })
 }
 
@@ -123,7 +123,7 @@ fn the_data_folder_is_refused_before_its_closed_list_and_its_state() {
 #[test]
 fn only_the_shared_runtime_reads_the_gallery() {
     let data = Path::new(DATA);
-    let profile = |media_gallery| {
+    let profile = |kind| {
         app_jail_profile(&AppJail {
             person: Path::new(HOME),
             app_data: data,
@@ -135,15 +135,15 @@ fn only_the_shared_runtime_reads_the_gallery() {
             jail_tmp: None,
             loopback_ports: &[],
             listen_ports: &[],
-            media_gallery,
+            kind,
         })
     };
     let gallery = format!(
         "(subpath {})",
         sbpl_quote(&data.join("studio-media").to_string_lossy())
     );
-    assert!(read_grants(&profile(true)).contains(&gallery));
-    assert!(!read_grants(&profile(false)).contains(&gallery));
+    assert!(read_grants(&profile(JailKind::SharedRuntime)).contains(&gallery));
+    assert!(!read_grants(&profile(JailKind::CodeRuntime)).contains(&gallery));
 }
 
 /// Without a data folder (tests of other lots), nothing of it is written.
@@ -168,7 +168,8 @@ fn no_data_folder_no_rule() {
     assert!(!profile.contains("lot C4.1b"));
 }
 
-/// The closed list keeps what lies inside the data folder only, once.
+/// The closed list keeps what lies inside the data folder only, once, and
+/// the runtime's installation wherever it is.
 #[test]
 fn the_closed_list_is_built_inside_the_data_folder_only() {
     let data = Path::new("/d");
@@ -184,6 +185,7 @@ fn the_closed_list_is_built_inside_the_data_folder_only() {
         reads,
         vec![
             PathBuf::from("/d/home"),
+            PathBuf::from("/elsewhere/runtime"),
             PathBuf::from("/d/mcp"),
             PathBuf::from("/d/code-references"),
         ]
@@ -194,12 +196,19 @@ fn the_closed_list_is_built_inside_the_data_folder_only() {
 /// the kernel.
 struct DataJail {
     _dir: tempfile::TempDir,
+    root: PathBuf,
     data: PathBuf,
     profile: PathBuf,
+    cwd: PathBuf,
 }
 
 impl DataJail {
     fn new() -> Option<DataJail> {
+        Self::with(JailKind::Reader, "hermes-sandboxed")
+    }
+
+    /// The jail of `kind` over the home `home_name` of the data folder.
+    fn with(kind: JailKind, home_name: &str) -> Option<DataJail> {
         if !Path::new(SANDBOX_EXEC_PATH).exists() {
             eprintln!("sandbox-exec is not available; skipped");
             return None;
@@ -207,10 +216,15 @@ impl DataJail {
         let dir = super::tests::short_dir();
         let root = std::fs::canonicalize(dir.path()).ok()?;
         let data = root.join("data");
-        let home = data.join("hermes-sandboxed");
+        let home = data.join(home_name);
         let runtime = data.join("hermes-runtime");
         for folder in [
             home.join("workspace"),
+            data.join("hermes-sandboxed/workspace"),
+            data.join("hermes-code-run_fedcba98"),
+            // Another build's data folder (audit D1), under the person's
+            // Application Support.
+            root.join("Library/Application Support/xyz.carpediem.subrosa-qa"),
             runtime.join("hermes-agent"),
             data.join("hermes-mcp"),
             data.join("hermes/skills/probe"),
@@ -225,6 +239,18 @@ impl DataJail {
         std::fs::write(data.join("hermes/config.yaml"), "shared\n").ok()?;
         std::fs::write(data.join("provider-settings.json"), "{}\n").ok()?;
         std::fs::write(data.join("logs/app.log"), "log\n").ok()?;
+        std::fs::write(
+            root.join("Library/Application Support/xyz.carpediem.subrosa-qa/notes.sqlite3"),
+            "OTHER BUILD secret note\n",
+        )
+        .ok()?;
+        for state in [
+            data.join("hermes-sandboxed/state.db"),
+            data.join("hermes-code-run_fedcba98/state.db"),
+            home.join("state.db"),
+        ] {
+            std::fs::write(state, "a conversation\n").ok()?;
+        }
         let made = Command::new("/usr/bin/sqlite3")
             .arg(data.join("notes.sqlite3"))
             .arg("CREATE TABLE notes(id TEXT, title TEXT); INSERT INTO notes VALUES('n1', 'Secret plan');")
@@ -244,12 +270,14 @@ impl DataJail {
             jail_tmp: Some(&jail_tmp),
             loopback_ports: &[],
             listen_ports: &[],
-            media_gallery: false,
+            kind,
         });
         let path = root.join("profile.sb");
         std::fs::write(&path, profile).ok()?;
         Some(DataJail {
             _dir: dir,
+            cwd: home.join("workspace"),
+            root,
             data,
             profile: path,
         })
@@ -261,7 +289,7 @@ impl DataJail {
             .arg(&self.profile)
             .arg(program)
             .args(args)
-            .current_dir(self.data.join("hermes-sandboxed/workspace"))
+            .current_dir(&self.cwd)
             .output()
             .expect("run sandbox-exec")
     }
@@ -330,4 +358,94 @@ fn the_jail_cannot_read_the_notes_or_the_apps_data() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&sql.stdout).trim(), "Secret plan");
+}
+
+/// Audit D1: another build's data folder is closed too (a development
+/// build beside the installed app, a QA build): a note there is not read.
+#[test]
+fn another_builds_data_folder_is_refused() {
+    let Some(jail) = DataJail::new() else {
+        return;
+    };
+    let other = jail
+        .root
+        .join("Library/Application Support/xyz.carpediem.subrosa-qa/notes.sqlite3");
+    let out = jail.run("/bin/cat", &[&other.to_string_lossy()]);
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("OTHER BUILD"));
+    let listing = jail.run(
+        "/bin/ls",
+        &[&jail
+            .root
+            .join("Library/Application Support/xyz.carpediem.subrosa-qa")
+            .to_string_lossy()],
+    );
+    assert!(!listing.status.success());
+}
+
+/// Audit D2: a Code mode runtime's jail opens its own home alone. The
+/// sandboxed home (every other conversation), another run's home and the
+/// shared proxy's coordinates are neither read nor written; its own state
+/// is.
+#[test]
+fn a_code_runtime_reads_and_writes_its_own_home_alone() {
+    let Some(jail) = DataJail::with(JailKind::CodeRuntime, "hermes-code-run_0123abcd") else {
+        return;
+    };
+    for other in [
+        "hermes-sandboxed/state.db",
+        "hermes-code-run_fedcba98/state.db",
+        "hermes-mcp/server.py",
+        "hermes/skills/probe/SKILL.md",
+    ] {
+        let path = jail.path(other);
+        assert!(
+            !jail.run("/bin/cat", &[&path]).status.success(),
+            "{other} read"
+        );
+        assert!(
+            !jail
+                .run("/bin/sh", &["-c", &format!("printf x >> '{path}'")])
+                .status
+                .success(),
+            "{other} written"
+        );
+    }
+    let own = jail.path("hermes-code-run_0123abcd/state.db");
+    assert!(jail.run("/bin/cat", &[&own]).status.success());
+    assert!(jail
+        .run("/bin/sh", &["-c", &format!("printf x >> '{own}'")])
+        .status
+        .success());
+}
+
+/// A Code mode runtime's closed list, exactly: its home, its installation,
+/// the projects' references; never the scripts and coordinates of the
+/// shared runtime, the shared skills or the gallery.
+#[test]
+fn a_code_runtimes_closed_list_is_its_home() {
+    let data = Path::new(DATA);
+    let profile = app_jail_profile(&AppJail {
+        person: Path::new(HOME),
+        app_data: data,
+        hermes_home: &data.join("hermes-code-run_ab"),
+        runtime_dir: &data.join("hermes-runtime"),
+        agent_cli_access: false,
+        working_dir: None,
+        result_dir: None,
+        jail_tmp: None,
+        loopback_ports: &[],
+        listen_ports: &[],
+        kind: JailKind::CodeRuntime,
+    });
+    let expected: Vec<String> = [
+        data.join("hermes-code-run_ab"),
+        data.join("hermes-runtime"),
+        data.join("code-references"),
+    ]
+    .iter()
+    .map(|path| format!("(subpath {})", sbpl_quote(&path.to_string_lossy())))
+    .collect();
+    assert_eq!(read_and_metadata(&profile).0, expected);
+    assert!(profile.contains(&every_builds_data(Path::new(HOME))));
 }

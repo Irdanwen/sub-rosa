@@ -292,54 +292,6 @@ pub fn folder_trusted(hermes_home: &Path) -> bool {
         .is_none_or(|(_, status)| status.state == State::Trusted)
 }
 
-/// The other runtimes a home serves at once, each by a key of its own, with
-/// whether its folder was trusted (lot C4.1b): a Code mode runtime of its
-/// own shares the sandboxed home, so its `config.yaml`, which the runtime
-/// reads again whenever it changes. A home's config is shaped as trusted
-/// only when every runtime it serves is: a folder not trusted holds back
-/// all of them (its terminal's guarded `PATH`, no language server), never
-/// the other way.
-static ALSO_SERVING: std::sync::LazyLock<Mutex<HashMap<PathBuf, HashMap<String, bool>>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// `key`'s runtime serves `hermes_home` too, on a folder `trusted` or not.
-pub fn also_serving(hermes_home: &Path, key: &str, trusted: bool) {
-    lock(&ALSO_SERVING)
-        .entry(hermes_home.to_path_buf())
-        .or_default()
-        .insert(key.to_string(), trusted);
-}
-
-/// `key`'s runtime no longer serves `hermes_home`.
-pub fn no_longer_serving(hermes_home: &Path, key: &str) {
-    if let Some(keys) = lock(&ALSO_SERVING).get_mut(hermes_home) {
-        keys.remove(key);
-    }
-}
-
-/// Whether every other runtime of `hermes_home` serves a trusted folder.
-#[must_use]
-pub fn others_trusted(hermes_home: &Path) -> bool {
-    lock(&ALSO_SERVING)
-        .get(hermes_home)
-        .is_none_or(|keys| keys.values().all(|trusted| *trusted))
-}
-
-/// Whether the home's config may be shaped as trusted right now: the
-/// runtime about to start there (`folder_trusted`), or when none is about
-/// to, the one running there as it was started; and every other runtime
-/// the home serves (`others_trusted`).
-#[must_use]
-pub fn home_trusted(hermes_home: &Path) -> bool {
-    let starting = lock(&PENDING).contains_key(hermes_home);
-    let own = if starting {
-        folder_trusted(hermes_home)
-    } else {
-        spawned(hermes_home).is_none_or(|spawn| spawn.trusted)
-    };
-    own && others_trusted(hermes_home)
-}
-
 /// The `lsp:` key of the app's runtime about to start in `hermes_home`:
 /// the language servers run the project's code, so they wait for the
 /// folder's trust.
@@ -1151,7 +1103,7 @@ pub fn terminal_config_block(hermes_home: &Path, trusted: bool) -> String {
 /// and the terminal's `PATH` guarded in a folder not trusted.
 #[must_use]
 pub fn shape_config(hermes_home: &Path, config: &str) -> String {
-    shaped(config, hermes_home, home_trusted(hermes_home))
+    shaped(config, hermes_home, folder_trusted(hermes_home))
 }
 
 /// [`shape_config`] for a trust already known (the CLI's).

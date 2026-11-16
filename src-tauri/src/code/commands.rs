@@ -273,12 +273,9 @@ pub(crate) async fn ensure_live(
 pub(crate) async fn stop_app_run(app: &AppHandle, session_id: &str, run_id: Option<&str>) {
     crate::code::guard::commands::detach(session_id);
     // Its runtime of its own (lot C4.1b), through the reaper, its run's
-    // proxy closed after it.
-    let stopping = session_id.to_string();
-    let _ = tokio::task::spawn_blocking(move || {
-        crate::hermes_bridge::code_runtime::stop(&stopping);
-    })
-    .await;
+    // proxy closed after it, its conversation given back to the shared home
+    // and its own home removed (second pass, D2).
+    crate::hermes_bridge::code_runtime::finish(app, session_id, run_id).await;
     if let Some(run) = service::unregister(session_id) {
         let observed = run.clone();
         let _ = blocking(move || {

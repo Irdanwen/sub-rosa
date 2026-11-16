@@ -6,7 +6,6 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import { errorCode } from "../errors";
 import type { HermesBridgeConnection } from "../tauri";
 
 export type CodeRuntimeConnection = {
@@ -14,23 +13,19 @@ export type CodeRuntimeConnection = {
   runId?: string | null;
 };
 
-/** The chat's own runtime, started if it must be; `undefined` when the chat
- * has none (not in Code mode, an unrestricted chat, no jail on this
- * machine). A refusal the app gives (two Code mode chats already run, the
- * jail could not be set up) is thrown: the message is not sent through the
- * shared runtime instead. */
+/** The chat's own runtime, started if it must be; `undefined` only when the
+ * app answers that the chat has none (not in Code mode, an unrestricted
+ * chat, no jail on this machine). Every failure is thrown, with or without
+ * a code (second pass, audit D4): the message is never sent through the
+ * shared runtime on a guess. */
 export async function codeRuntimeConnection(
   sessionId: string,
 ): Promise<HermesBridgeConnection | undefined> {
-  try {
-    const answer = await invoke<CodeRuntimeConnection | undefined>("code_runtime_connect", {
-      request: { sessionId },
-    });
-    return answer?.connection ?? undefined;
-  } catch (err) {
-    // The app answered with a refusal: it holds. Anything else (no such
-    // command in this shell) means no runtime of its own.
-    if (errorCode(err)) throw err;
-    return undefined;
-  }
+  // A page without the app's bridge (a browser preview, a test of another
+  // surface) has no runtime of any kind to route to.
+  if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return undefined;
+  const answer = await invoke<CodeRuntimeConnection | undefined>("code_runtime_connect", {
+    request: { sessionId },
+  });
+  return answer?.connection ?? undefined;
 }

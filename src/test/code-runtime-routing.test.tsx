@@ -20,6 +20,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke }));
 // The own runtime's gateway: every instance answers a resume with its id.
 const own = vi.hoisted(() => ({
   instances: [] as Array<{ url?: string; closed: boolean; requests: string[] }>,
+  closeHandlers: [] as Array<() => void>,
   activeList: (): unknown => ({ sessions: [{ id: "own-rt", status: "running" }] }),
 }));
 vi.mock("../lib/hermes-gateway", async (importOriginal) => {
@@ -35,7 +36,8 @@ vi.mock("../lib/hermes-gateway", async (importOriginal) => {
     close() {
       this.state.closed = true;
     }
-    onClose() {
+    onClose(handler: () => void) {
+      own.closeHandlers.push(handler);
       return () => {};
     }
     onEvent() {
@@ -85,7 +87,10 @@ function ownRuntime(url: string | null) {
 }
 
 beforeEach(() => {
+  // The app's bridge is there (its calls are the mocked `invoke`).
+  (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
   own.instances.length = 0;
+  own.closeHandlers.length = 0;
   own.activeList = () => ({ sessions: [{ id: "own-rt", status: "running" }] });
   tauri.invoke.mockReset();
 });
@@ -160,6 +165,42 @@ describe("a Code mode chat's own runtime", () => {
     });
     expect(failure).toMatchObject({ code: "code_runtime_limit" });
     expect(shared.requests).toEqual([]);
+  });
+
+  it("fails closed on an error without a code too (audit D4)", async () => {
+    tauri.invoke.mockImplementation(async (command: string) => {
+      if (command === "code_runtime_connect") throw new Error("the bridge went away");
+      return undefined;
+    });
+    const shared = sharedGateway();
+    const { result } = hook();
+    let failure: unknown;
+    await act(async () => {
+      failure = await result.current
+        .resolveRuntimeSession("s1", shared.client)
+        .catch((err: unknown) => err);
+    });
+    expect((failure as Error).message).toBe("the bridge went away");
+    expect(shared.requests).toEqual([]);
+  });
+
+  it("a drop of its own runtime concerns that chat alone (audit D8)", async () => {
+    ownRuntime("ws://127.0.0.1:9/api/ws?token=t");
+    const shared = sharedGateway();
+    const { result } = hook();
+    const recovery = vi.fn();
+    result.current.gatewayCloseHandlerRef.current = recovery;
+    await act(async () => {
+      await result.current.resolveRuntimeSession("s1", shared.client);
+    });
+    expect(result.current.runtimeSessionIds.s1).toBe("own-rt");
+    act(() => {
+      for (const handler of own.closeHandlers) handler();
+    });
+    // The shared runtime's recovery (every chat's approvals re-marked) is
+    // not started; this chat's memo goes, its next request asks again.
+    expect(recovery).not.toHaveBeenCalled();
+    expect(result.current.runtimeSessionIds.s1).toBeUndefined();
   });
 
   it("asks the chat's own runtime whether its turn still runs", async () => {

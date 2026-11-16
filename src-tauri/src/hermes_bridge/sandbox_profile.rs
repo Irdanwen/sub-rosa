@@ -159,8 +159,11 @@ pub(super) fn data_reads(
     .into_iter()
     .flatten()
     {
-        if path.starts_with(app_data) && path != app_data && !reads.iter().any(|kept| kept == path)
-        {
+        // The runtime's installation wherever it is (another build's, for
+        // a test or the CLI over the app's runtime); the rest inside the
+        // data folder only.
+        let kept = (path.starts_with(app_data) && path != app_data) || path == runtime_dir;
+        if kept && !reads.iter().any(|known| known == path) {
             reads.push(path.to_path_buf());
         }
     }
@@ -506,11 +509,33 @@ fn push_app_data(out: &mut String, grants: &SandboxGrants<'_>) {
         "(deny file-read* file-write* (subpath {}))\n",
         sbpl_quote(&app_data.to_string_lossy())
     ));
+    // Every build's data folder too (second pass, D1): a development build
+    // beside the installed app, a QA build, the app's folder for a CLI run
+    // given another `--data-dir`. Only this build's closed list below.
+    out.push_str(&format!(
+        "(deny file-read* file-write* (regex #\"{}\"))\n",
+        every_builds_data(grants.home)
+    ));
     let reads: Vec<&PathBuf> = grants
         .data_reads
         .iter()
-        .filter(|path| path.starts_with(app_data) && path.as_path() != app_data)
+        .filter(|path| {
+            (path.starts_with(app_data) && path.as_path() != app_data)
+                || path.as_path() == grants.runtime_dir
+        })
         .collect();
+    let builds = grants.home.join("Library/Application Support");
+    let in_a_build = |path: &Path| {
+        path.strip_prefix(&builds)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .is_some_and(|first| {
+                first
+                    .as_os_str()
+                    .to_string_lossy()
+                    .starts_with("xyz.carpediem.subrosa")
+            })
+    };
     // The folders on the way to each read, their own metadata only (a
     // `realpath`, SQLite's opening of a database, stat each one), never
     // their listing: the data folder itself, and those between it and a
@@ -518,7 +543,7 @@ fn push_app_data(out: &mut String, grants: &SandboxGrants<'_>) {
     let mut ways: Vec<&Path> = vec![app_data];
     for path in &reads {
         for ancestor in path.ancestors().skip(1) {
-            if ancestor == app_data || !ancestor.starts_with(app_data) {
+            if ancestor == app_data || !(ancestor.starts_with(app_data) || in_a_build(ancestor)) {
                 break;
             }
             if !ways.contains(&ancestor) {
@@ -547,6 +572,17 @@ fn push_app_data(out: &mut String, grants: &SandboxGrants<'_>) {
         out.push_str(")\n");
     }
     out.push('\n');
+}
+
+/// The pattern of every build's data folder under the person's
+/// `~/Library/Application Support` (`xyz.carpediem.subrosa`, `-dev`,
+/// `.qa-readiness`...), the folder and all it holds.
+#[cfg(target_os = "macos")]
+pub(super) fn every_builds_data(home: &Path) -> String {
+    format!(
+        "^{}/xyz\\.carpediem\\.subrosa[^/]*(/.*)?$",
+        sbpl_regex_escape(&home.join("Library/Application Support").to_string_lossy())
+    )
 }
 
 /// The refusals no grant may reopen, written after the last
@@ -657,7 +693,7 @@ pub(super) fn prepare(
         None,
         (&ports, listen_ports),
         RUNTIME_PROFILE_FILE,
-        (JAIL_TMP_NAME, "", true),
+        (JAIL_TMP_NAME, "", JailKind::SharedRuntime),
     )
 }
 
@@ -687,7 +723,7 @@ pub(super) fn prepare_code(
         None,
         (loopback_ports, listen_ports),
         file_name,
-        (jail_tmp_name, network, false),
+        (jail_tmp_name, network, JailKind::CodeRuntime),
     )
 }
 
@@ -769,6 +805,30 @@ pub(super) fn local_mcp_ports(any_home: &std::path::Path) -> Vec<u16> {
     ports
 }
 
+/// The profile a one-off reader of a Code mode runtime's own home runs
+/// under (lot C4.1b, second pass): the jail of that home, no working folder,
+/// its answers in the readers' folder. What takes a conversation into the
+/// home, or out of it, runs there, never outside a jail.
+pub(super) fn prepare_code_reader(
+    app: &tauri::AppHandle,
+    code_home: &std::path::Path,
+    file_name: &str,
+) -> Option<std::path::PathBuf> {
+    let results = reader_result_dir(code_home);
+    create_private_dir(&results).ok()?;
+    let results = std::fs::canonicalize(&results).unwrap_or(results);
+    write_profile(
+        app,
+        code_home,
+        false,
+        None,
+        Some(&results),
+        (&[], &[]),
+        file_name,
+        (JAIL_TMP_NAME, "", JailKind::Reader),
+    )
+}
+
 /// Writes the profile a one-off reader of the sandboxed home runs under
 /// (ADR-0140): the jail of that home, fresh, with no working folder and no
 /// agent CLI state, whatever the last sandboxed session had. Written at each
@@ -794,7 +854,7 @@ pub(super) fn prepare_reader(app: &tauri::AppHandle, any_home: &std::path::Path)
         Some(&results),
         (&ports, &[]),
         READER_PROFILE_FILE,
-        (JAIL_TMP_NAME, "", false),
+        (JAIL_TMP_NAME, "", JailKind::Reader),
     );
 }
 
@@ -889,11 +949,26 @@ pub(super) struct AppJail<'a> {
     pub jail_tmp: Option<&'a Path>,
     pub loopback_ports: &'a [u16],
     pub listen_ports: &'a [u16],
-    /// The Studio gallery read (`studio-media`): the chat's media tools
-    /// hand the agent the paths of what they made, and take them back
-    /// (an image to animate). The shared runtime's jail only; a Code mode
-    /// runtime's and a reader's do not read it.
-    pub media_gallery: bool,
+    /// Whose jail it is: what of the app's data it reads beyond its home,
+    /// its installation and the projects' references (lot C4.1b).
+    pub kind: JailKind,
+}
+
+/// Whose jail an [`AppJail`] is (lot C4.1b, second pass).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum JailKind {
+    /// The shared sandboxed runtime: the built-in servers' scripts and the
+    /// provider proxy's coordinates (`hermes-mcp`), the skills the person
+    /// installed (`hermes/skills`), and the Studio gallery (`studio-media`:
+    /// the chat's media tools hand the agent the paths of what they made,
+    /// and take them back).
+    SharedRuntime,
+    /// A one-off reader or admin run of a home: the scripts and the shared
+    /// skills, never the gallery.
+    Reader,
+    /// A Code mode runtime of its own: nothing beyond its own home (its
+    /// scripts live there), never the shared proxy's coordinates.
+    CodeRuntime,
 }
 
 /// The profile of an [`AppJail`]: the shared home closed as a whole
@@ -915,15 +990,17 @@ pub(super) fn app_jail_profile(jail: &AppJail<'_>) -> String {
     let temp_roots = jail_write_temp_roots(jail.jail_tmp);
     let mcp_dir = jail.app_data.join(super::JUNE_CONTEXT_MCP_DIR_NAME);
     let shared_skills = shared.join("skills");
+    let beyond_its_home = jail.kind != JailKind::CodeRuntime;
     let mut reads = data_reads(
         jail.app_data,
         jail.hermes_home,
         jail.runtime_dir,
-        Some(&mcp_dir),
-        (shared.as_path() != jail.hermes_home).then_some(shared_skills.as_path()),
+        beyond_its_home.then_some(mcp_dir.as_path()),
+        (beyond_its_home && shared.as_path() != jail.hermes_home)
+            .then_some(shared_skills.as_path()),
         jail.result_dir,
     );
-    if jail.media_gallery {
+    if jail.kind == JailKind::SharedRuntime {
         reads.push(jail.app_data.join(crate::carpe_diem::media::ARTIFACTS_DIR));
     }
     // `working_dir` only ever arrives here through
@@ -957,7 +1034,7 @@ fn write_profile(
     result_dir: Option<&Path>,
     (loopback_ports, listen_ports): (&[u16], &[u16]),
     file_name: &str,
-    (jail_tmp_name, tail, media_gallery): (&str, &str, bool),
+    (jail_tmp_name, tail, kind): (&str, &str, JailKind),
 ) -> Option<PathBuf> {
     // The caller logs the sandboxed/unsandboxed outcome; this only short-circuits.
     if !jail_engages() {
@@ -988,7 +1065,7 @@ fn write_profile(
         jail_tmp: jail_tmp.as_deref(),
         loopback_ports,
         listen_ports,
-        media_gallery,
+        kind,
     });
     // A Code mode runtime's network (lot C4.1b): last, as its order test
     // asks.
@@ -1013,7 +1090,7 @@ fn write_profile(
     _result_dir: Option<&std::path::Path>,
     _ports: (&[u16], &[u16]),
     _file_name: &str,
-    _jail: (&str, &str, bool),
+    _jail: (&str, &str, JailKind),
 ) -> Option<std::path::PathBuf> {
     None
 }

@@ -5932,3 +5932,38 @@ dans `june-api/`, aucun patch Hermes géré, aucune migration.
 - **Ne jamais réécrire `config.yaml` de la maison bac à sable avec la
   confiance d'un seul dossier** : passer par `shape_config` (donc
   `home_trusted`).
+
+### Passe 2 (2026-11-16, après l'audit indépendant, 6,4/10, et la revue de sécurité)
+
+- **Une maison par run du mode Code** (`<data>/hermes-code-<run id>`) : config
+  rendue pour elle seule (`code_runtime::render_config`), son `state.db`
+  ne tient que sa conversation, ses caches, skills et soul. Sa prison
+  (`JailKind::CodeRuntime`) n'ouvre que cette maison, son installation et
+  les références : jamais `hermes-sandboxed`, `hermes/`, `hermes-mcp/`
+  (le jeton du proxy partagé), la galerie ni la maison d'un autre run.
+- **La conversation entre et sort par l'app**, par l'export et l'import du
+  runtime lui-même (`subrosa_admin.py`, ops `export_session` et
+  `replace_session`), chaque fois sous une prison de lecteur ; la webview
+  la lit dans la maison du run pendant le mode Code
+  (`home_split::api_json` → `code_runtime::route_for`). À l'arrêt du mode
+  Code : rendue à la maison bac à sable, puis la maison supprimée ; balayage
+  et borne (`sweep_homes`, `MAX_KEPT_HOMES`).
+- **Ses jetons** : un proxy de complétion à lui
+  (`headless::start_provider_proxy_for_app`, `/v1/models` et
+  `/v1/chat/completions` seulement), un jeton de relais à lui vers un
+  serveur des notes `--scope=read-only`.
+- **Le relais** : jetons par runtime (`register`, `revoke`), salle d'attente
+  (500 ms, 8 en attente, la plus ancienne évincée), 3 serveurs par jeton ;
+  profil du serveur plus étroit que la prison (maison de la personne
+  refusée, exec de l'interpréteur seul, mach en liste, aucun signal).
+- **Tous les dossiers `xyz.carpediem.subrosa*`** refusés
+  (`sandbox_profile::every_builds_data`).
+- **Aiguillage fermé** (`code_runtime::decide`), sortie sérialisée
+  (`code_runtime::stopping`), la récupération du socket d'un runtime Code ne
+  touche que son chat (`use-hermes-gateways.ts`).
+- Le registre de confiance partagée de la passe 1 est retiré : chaque
+  maison a sa config.
+
+| Fichier upstream | Changement | Re-merge |
+|---|---|---|
+| `src/locales/*.json`, `backend-messages.json` | 8 phrases de plus (refus de l'aiguillage, carte) | Relancer l'extraction |
