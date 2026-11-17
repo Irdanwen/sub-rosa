@@ -649,3 +649,14 @@ network, Face ID, the run's own reply time.
    The command (`code_approval_key_accept`) is unchanged and still checks
    the fingerprint the desk showed; the check of the typed groups is the
    window's.
+
+**The lot's mutants.** One campaign of 26 (the mission's cases: a phone
+turn unsigned, replayed or altered and still given to the run, an action
+before the intent is confirmed, a stop ignored, a `desk_only` call with a
+button, a clock in a screen, a notification that says more than the title;
+and their neighbours): 23 killed at once. The three that survived (a turn's
+record written again, a text no phone may send judged only by the
+receiver's closed list, a long sentence taken for a stop) each got a test;
+they are replayed, with the security review's mutants (one fingerprint
+group, `Math.random`, a path behind a typographic quote, a token cut by an
+accent, any letter admitted as prose), in `_pilot/p6-c63/mutants2.json`.

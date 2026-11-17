@@ -6466,3 +6466,7 @@ du téléphone. Aucune migration : les tables de C6.2 portent tout.
   accentuée), un résumé d'approbation reste ASCII ; `admit_request` choisit
   l'alphabet selon la règle de la ligne. Au re-merge : garder les deux
   alphabets, ne jamais élargir `displayable`.
+- **Revue de sécurité du lot** : l'acceptation d'une clé demande quatre groupes
+  de l'empreinte tirés par `crypto.getRandomValues` (`CodeApprovalKeysCard.tsx`,
+  `pickGroups`/`groupsMatch`) ; la prose ferme le `/` en liste inversée et
+  cherche les secrets sur le texte replié en ASCII (`phone::prose_safe`).
