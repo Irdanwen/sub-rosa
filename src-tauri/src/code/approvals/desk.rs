@@ -77,9 +77,48 @@ pub async fn install(pool: SqlitePool) {
     if POOL.set(pool.clone()).is_err() {
         return;
     }
-    if let Err(error) = sweep_gone(&pool, chrono::Utc::now()).await {
+    startup(&pool, chrono::Utc::now()).await;
+}
+
+/// What the desk does once at launch: every record an earlier launch left
+/// open belonged to a runtime that is gone, and is closed as `gone` (a
+/// refusal), its request published closed to the phone.
+pub async fn startup(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) {
+    if let Err(error) = sweep_gone(pool, now).await {
         tracing::warn!(code = %error.code, "code approvals: stale requests not closed");
     }
+}
+
+/// The call ids a runtime makes up when the provider gave none
+/// (`call_` and twelve hex digits of a hash of the tool and its arguments):
+/// two sessions running the same call carry the same one. Such a call is
+/// never answered from the phone. A closed, exact shape; a provider that
+/// happens to use it is decided at the desk too.
+#[must_use]
+pub fn made_up_call_id(call_id: &str) -> bool {
+    call_id.len() == 17
+        && call_id.starts_with("call_")
+        && call_id[5..]
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether this desk can be answered from a phone at all: the account
+/// synchronises and the person accepted, here, an approval key that is
+/// neither revoked in its row nor ever seen revoked here.
+pub async fn supervisable(pool: &SqlitePool) -> bool {
+    query(
+        "SELECT 1 FROM code_approval_key_trust t JOIN code_approval_keys k ON k.id = t.key_id
+         WHERE t.accepted_at IS NOT NULL AND t.revoked_at IS NULL AND k.revoked_at IS NULL
+           AND k.public_key = t.public_key AND k.device_id = t.device_id
+           AND (SELECT enabled FROM account_sync_control WHERE id=1) = 1
+         LIMIT 1",
+    )
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 /// A call the rules asked about, until its approval opens.
@@ -90,6 +129,8 @@ pub struct Candidate {
     pub call_id: String,
     pub rule_key: String,
     pub subject: Subject,
+    /// The run's folder, written `.` in what the phone is shown.
+    pub root: Option<String>,
 }
 
 static CANDIDATES: LazyLock<Mutex<VecDeque<Candidate>>> =
@@ -106,8 +147,15 @@ pub fn remember(candidate: Candidate) {
 }
 
 /// The candidate of `call_id` in `run_id`, judged under `rule_key`, taken.
+/// Two candidates under one call id (two sessions asked about the same
+/// call): which one waits cannot be told, so neither is taken.
 fn take(run_id: &str, session_id: &str, call_id: &str, rule_key: &str) -> Option<Candidate> {
     let mut list = lock(&CANDIDATES);
+    let sharing = list.iter().filter(|c| c.call_id == call_id).count();
+    if sharing != 1 {
+        list.retain(|c| c.call_id != call_id);
+        return None;
+    }
     let at = list.iter().position(|c| {
         c.run_id == run_id
             && c.session_id == session_id
@@ -115,6 +163,16 @@ fn take(run_id: &str, session_id: &str, call_id: &str, rule_key: &str) -> Option
             && c.rule_key == rule_key
     })?;
     list.remove(at)
+}
+
+/// What `open` made of a call the runtime waits on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The phone may answer it.
+    Phone(String),
+    /// The phone is told, and decides nothing: its summary would not show
+    /// all that runs (`Subject::phone_summary`).
+    DeskOnly(String),
 }
 
 static WAITERS: LazyLock<Mutex<HashMap<String, Arc<Notify>>>> =
@@ -155,17 +213,39 @@ fn random_hex(bytes: usize) -> String {
 /// Opens the request of a call the runtime now waits on, when the rules
 /// asked about it and its run is supervised. `Ok(None)`: the desk alone
 /// answers (no candidate under that key, a run without a mirror).
+#[allow(clippy::too_many_arguments)]
 pub async fn open(
     pool: &SqlitePool,
     run_id: &str,
     session_id: &str,
     call_id: &str,
     rule_key: &str,
+    runtime_timeout: Option<i64>,
+    home: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
-) -> Result<Option<String>, AppError> {
+) -> Result<Option<Opened>, AppError> {
     let Some(candidate) = take(run_id, session_id, call_id, rule_key) else {
         return Ok(None);
     };
+    // A runtime that would give up before the request expires (a runtime
+    // not rendered for supervision) is answered at the desk.
+    if runtime_timeout.is_none_or(|t| t < super::APPROVAL_WAIT_SECONDS) {
+        return Ok(None);
+    }
+    if made_up_call_id(call_id) || !supervisable(pool).await {
+        return Ok(None);
+    }
+    // Another approval of the same call id still waits: neither is the
+    // phone's to answer.
+    let shared = query("SELECT 1 FROM code_approvals WHERE call_id=?1 AND status<>'closed'")
+        .bind(call_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?
+        .is_some();
+    if shared {
+        return Ok(None);
+    }
     let mirrored = query("SELECT 1 FROM code_run_mirrors WHERE run_id=?1")
         .bind(run_id)
         .fetch_optional(pool)
@@ -181,12 +261,20 @@ pub async fn open(
     let expires = now
         + chrono::Duration::seconds(super::APPROVAL_WAIT_SECONDS - super::EXPIRY_MARGIN_SECONDS);
     let args = candidate.subject.args_sha256();
-    let summary = candidate.subject.summary();
+    let summary = candidate
+        .subject
+        .phone_summary(candidate.root.as_deref(), home);
+    let status = if summary.is_some() {
+        "open"
+    } else {
+        "desk_only"
+    };
+    let summary = summary.unwrap_or_default();
     let at = now.to_rfc3339();
     let mut tx = pool.begin().await.map_err(failed)?;
     query(
         "INSERT INTO code_approvals(id,run_id,session_id,call_id,tool,rule_key,args_sha256,nonce,opened_at,expires_at,status)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'open')",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
     )
     .bind(&id)
     .bind(run_id)
@@ -198,12 +286,13 @@ pub async fn open(
     .bind(&nonce)
     .bind(&at)
     .bind(expires.to_rfc3339())
+    .bind(status)
     .execute(&mut *tx)
     .await
     .map_err(failed)?;
     query(
         "INSERT INTO code_approval_requests(id,run_id,device_id,call_id,tool,summary,rule,args_sha256,nonce,expires_at,status,outcome,created_at,updated_at)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'open',NULL,?11,?11)",
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?12,NULL,?11,?11)",
     )
     .bind(&id)
     .bind(run_id)
@@ -216,6 +305,7 @@ pub async fn open(
     .bind(&nonce)
     .bind(expires.to_rfc3339())
     .bind(&at)
+    .bind(status)
     .execute(&mut *tx)
     .await
     .map_err(failed)?;
@@ -226,7 +316,11 @@ pub async fn open(
         tracing::warn!(code = %error.code, "code approvals: the mirror did not say waiting");
     }
     crate::account::poke();
-    Ok(Some(id))
+    Ok(Some(if status == "open" {
+        Opened::Phone(id)
+    } else {
+        Opened::DeskOnly(id)
+    }))
 }
 
 /// The record's run, for the service's check that the asking runtime may
@@ -372,6 +466,133 @@ pub async fn close(
     Ok(())
 }
 
+/// Closes, as expired (a refusal), every record whose runtime should have
+/// given up by now: the request's expiry and the margin past. A runtime
+/// that died without its `post_approval_response` leaves nothing open on
+/// the phone for long.
+pub async fn close_expired(
+    pool: &SqlitePool,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppError> {
+    let limit = now - chrono::Duration::seconds(super::EXPIRY_MARGIN_SECONDS);
+    let expired: Vec<(String, Option<String>)> =
+        query("SELECT id, decision_id, expires_at FROM code_approvals WHERE status<>'closed'")
+            .fetch_all(pool)
+            .await
+            .map_err(failed)?
+            .iter()
+            .filter(|row| {
+                let at: String = row.get("expires_at");
+                // A time that cannot be read has expired.
+                chrono::DateTime::parse_from_rfc3339(&at)
+                    .map_or(true, |at| at.with_timezone(&chrono::Utc) <= limit)
+            })
+            .map(|row| (row.get("id"), row.get("decision_id")))
+            .collect();
+    for (id, decision) in expired {
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
+        query("UPDATE code_approvals SET status='closed', outcome='timeout', answered_by='expiry', closed_at=?2 WHERE id=?1 AND status<>'closed'")
+            .bind(&id)
+            .bind(now.to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        query("UPDATE code_approval_requests SET status='expired', outcome='timeout', updated_at=?2 WHERE id=?1")
+            .bind(&id)
+            .bind(now.to_rfc3339())
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        if let Some(decision) = decision {
+            query("UPDATE code_approval_verdicts SET verdict='refused', reason='not_applied' WHERE decision_id=?1")
+                .bind(&decision)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
+        }
+        tx.commit().await.map_err(failed)?;
+        wake(&id);
+    }
+    Ok(())
+}
+
+/// The key the person accepts on this device, by the fingerprint the desk
+/// showed them, compared with the phone's: the one gesture that makes a key
+/// sign anything here. Refused when the key's row is gone, revoked in its
+/// row or ever seen revoked here, when the fingerprint is not that of the
+/// key's public half now, or when a key under this id was accepted with
+/// another public half. Kept in `code_approval_key_trust`, which never
+/// travels.
+pub async fn accept(
+    pool: &SqlitePool,
+    key_id: &str,
+    shown_fingerprint: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppError> {
+    let changed = || {
+        AppError::new(
+            "code_approval_key_changed",
+            "This key is not the one shown. Compare the fingerprint again on both devices.",
+        )
+    };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
+    let row = query("SELECT device_id, public_key, revoked_at FROM code_approval_keys WHERE id=?1")
+        .bind(key_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?
+        .ok_or_else(changed)?;
+    let device: String = row.get("device_id");
+    let public_key: String = row.get("public_key");
+    let trust = query("SELECT public_key, revoked_at FROM code_approval_key_trust WHERE key_id=?1")
+        .bind(key_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?;
+    let revoked = row.get::<Option<String>, _>("revoked_at").is_some()
+        || trust
+            .as_ref()
+            .is_some_and(|t| t.get::<Option<String>, _>("revoked_at").is_some());
+    if revoked {
+        return Err(AppError::new(
+            "code_approval_key_revoked",
+            "This key was revoked. Set up approvals on the phone again.",
+        ));
+    }
+    let pinned_elsewhere = trust
+        .as_ref()
+        .and_then(|t| t.get::<Option<String>, _>("public_key"))
+        .is_some_and(|pinned| pinned != public_key);
+    if pinned_elsewhere || super::fingerprint(&public_key).as_deref() != Some(shown_fingerprint) {
+        return Err(changed());
+    }
+    query("INSERT INTO code_approval_key_trust(key_id, device_id, public_key, fingerprint, accepted_at) VALUES(?1,?2,?3,?4,?5)
+           ON CONFLICT(key_id) DO UPDATE SET device_id=excluded.device_id, public_key=excluded.public_key, fingerprint=excluded.fingerprint, accepted_at=excluded.accepted_at")
+        .bind(key_id)
+        .bind(&device)
+        .bind(&public_key)
+        .bind(shown_fingerprint)
+        .bind(now.to_rfc3339())
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    tx.commit().await.map_err(failed)?;
+    Ok(())
+}
+
+/// Accepts, on this desk, the approval key whose fingerprint it showed the
+/// person (desktop only: a phone accepts nothing; the runtime reaches no
+/// Tauri command, and the code service has no route for it).
+#[tauri::command]
+pub async fn code_approval_key_accept(
+    app: tauri::AppHandle,
+    key_id: String,
+    fingerprint: String,
+) -> Result<(), AppError> {
+    let pool = crate::commands::repositories(&app).await?.pool.clone();
+    accept(&pool, &key_id, &fingerprint, chrono::Utc::now()).await
+}
+
 /// Closes every record still open: its runtime is gone.
 pub async fn sweep_gone(
     pool: &SqlitePool,
@@ -452,6 +673,7 @@ pub async fn settle(
     pool: &SqlitePool,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<usize, AppError> {
+    close_expired(pool, now).await?;
     let (me, account) = me(pool).await?;
     let Some(account) = account else {
         return Ok(0);
@@ -493,19 +715,33 @@ pub async fn settle(
             .await
             .map_err(failed)?
             .is_some();
+        // The key as the person accepted it HERE (pass 2 of C6.2): its
+        // public half and its device pinned at the acceptance, revoked if
+        // it was ever seen revoked here, or its row is revoked or gone. A
+        // received row is a transport; it never makes a key count.
         let key = query(
-            "SELECT id, device_id, public_key, revoked_at FROM code_approval_keys WHERE id=?1",
+            "SELECT t.key_id, t.device_id, t.public_key,
+                    (t.revoked_at IS NOT NULL OR k.id IS NULL OR k.revoked_at IS NOT NULL) AS revoked
+             FROM code_approval_key_trust t LEFT JOIN code_approval_keys k ON k.id = t.key_id
+             WHERE t.key_id=?1 AND t.accepted_at IS NOT NULL",
         )
         .bind(&decision.key_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(failed)?
         .map(|row| ApprovalKey {
-            id: row.get("id"),
+            id: row.get("key_id"),
             device_id: row.get("device_id"),
             public_key: row.get("public_key"),
-            revoked: row.get::<Option<String>, _>("revoked_at").is_some(),
+            revoked: row.get::<i64, _>("revoked") == 1,
         });
+        let enrolled_only = key.is_none()
+            && query("SELECT 1 FROM code_approval_keys WHERE id=?1")
+                .bind(&decision.key_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(failed)?
+                .is_some();
         let mut verdict = verify(
             &decision,
             pending.as_ref(),
@@ -514,6 +750,9 @@ pub async fn settle(
             &account,
             now,
         );
+        if verdict == Err(super::Refusal::UnknownKey) && enrolled_only {
+            verdict = Err(super::Refusal::KeyNotAccepted);
+        }
         if let Ok(choice) = verdict {
             let claimed = claim(&mut tx, &decision.request_id, choice, &decision.id).await?;
             if claimed == 1 {
@@ -570,6 +809,10 @@ pub mod routes {
         pub lineage: Vec<String>,
         pub tool_call_id: String,
         pub rule_key: String,
+        /// The runtime's own approval wait, in seconds, as it reads it:
+        /// a runtime that gives up sooner is answered at the desk.
+        #[serde(default)]
+        pub runtime_timeout: Option<i64>,
     }
 
     /// `/approvals/await`: the plugin's wait.

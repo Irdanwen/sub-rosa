@@ -9,6 +9,7 @@
 import { useState } from "react";
 import type { AgentApprovalChoice } from "../agent-chat-runtime";
 import { keepCheckAnswer } from "../code/check-approval";
+import { wasAnsweredOnPhone } from "../code/phone-approval";
 import { keepRuleAnswer, runtimeChoice } from "../code/rule-approval";
 import { messageFromError } from "../errors";
 import { pendingActionStore } from "../hermes-pending-actions";
@@ -73,6 +74,13 @@ export function useSessionApprovals({
     choice: AgentApprovalChoice,
     unrestricted = false,
   ) {
+    // Fork (lot C6.2): the phone answered this card; the runtime would
+    // take a reply from here for the next approval waiting.
+    if (wasAnsweredOnPhone(requestId)) {
+      pendingActionStore.resolveRequest(sessionId, requestId);
+      setError(t("This approval was answered on your phone."), { sessionId });
+      return;
+    }
     setApprovalSubmitting((current) => ({ ...current, [requestId]: choice }));
     try {
       // The approval lives in the runtime process that asked, so the

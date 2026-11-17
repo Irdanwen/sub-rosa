@@ -6373,3 +6373,31 @@ bureau ne l'applique que si elle correspond à SON propre enregistrement.
     runtime (config globale), pas seulement celles d'un run supervisé.
   - Les runs du CLI (Hermes, Claude Code, opencode) gardent leur politique
     `--approvals` : le processus du CLI n'installe pas le bureau (C6.4).
+
+### Passe 2 (2026-11-17, après l'audit indépendant, 6,5/10)
+
+- **Clé acceptée sur le Mac** : `code_approval_key_trust` (085, locale, jamais
+  dans le registre) ; `desk::accept` / commande `code_approval_key_accept`
+  (bureau seul, dans la seule liste desktop, `tests/shared_commands.rs` dit
+  `code::approvals::desk::`) ; empreinte `code::approvals::fingerprint` ;
+  `settle` lit la clé épinglée, jamais la ligne reçue.
+- **Révocation monotone** : déclencheurs de 085 (ligne jamais réécrite vivante,
+  révocation reçue gardée dans la confiance), admission qui met de côté une ligne
+  vivante d'une clé révoquée ici (`account/code_runs.rs`).
+- **45 min seulement pour un run supervisé** : `HERMES_APPROVALS` (délai du
+  runtime) partout, `HERMES_APPROVALS_SUPERVISED` dans
+  `hermes_bridge/code_runtime.rs::render_config(.., supervised)` quand le bureau
+  a une clé acceptée ; le plugin envoie le délai qu'il lit.
+- **Plugin** : corrélation par le fil (appel, session, règle), id fabriqué
+  (`call_` + 12 hex) refusé, remise seulement si l'entrée est seule dans sa
+  session, carte retirée avant de libérer l'attente.
+- **Fichiers upstream modifiés (complément)** :
+  `src/lib/hermes-control-plane/use-session-stream.ts` (cadre `approval.response`
+  du téléphone : la carte et la ligne « Needs you » se résolvent, la demande est
+  retenue) et `src/lib/hermes-control-plane/use-session-approvals.ts` (un clic
+  sur une carte répondue au téléphone est refusé). La logique vit dans
+  `src/lib/code/phone-approval.ts`.
+- **Résumé** : plus de masquage ; `Subject::phone_summary` montre tout ou rend
+  `desk_only` (« Decide this one on your Mac. »).
+- **Migration** : 085 rejouée par `split_sql_statements` (déclencheurs).
+

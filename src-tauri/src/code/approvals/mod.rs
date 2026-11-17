@@ -40,34 +40,44 @@ pub mod device_key;
 /// (what `SecKeyCreateSignature` gives for
 /// `ecdsaSignatureMessageX962SHA256`), the public key SEC1 uncompressed.
 pub const ALGORITHM: &str = "p256-ecdsa-sha256";
-/// How an approval key is kept: in the Secure Enclave behind biometry, or
-/// (a simulator has no enclave) in the keychain behind biometry.
+/// How an approval key is kept, AS THE DEVICE DECLARES IT: in the Secure
+/// Enclave behind biometry, or (a simulator has no enclave) in the keychain
+/// behind biometry. Nothing here proves it (an App Attest attestation would);
+/// what makes a key count on the desk is the person's acceptance there.
 pub const PROTECTIONS: &[&str] = &["secure_enclave_biometry", "keychain_biometry"];
 /// What a phone may answer: run it this once, or refuse it. "This session"
 /// and "always" stay at the desk, where the card shows the rule they keep.
 pub const CHOICES: &[&str] = &["once", "deny"];
 /// What a request says of itself.
-pub const REQUEST_STATUSES: &[&str] = &["open", "answered", "expired", "gone"];
+pub const REQUEST_STATUSES: &[&str] = &["open", "desk_only", "answered", "expired", "gone"];
 /// What the runtime made of it, once closed.
 pub const OUTCOMES: &[&str] = &["once", "session", "always", "deny", "timeout", "gone"];
 /// How long the runtime waits on an approval of a supervised run before it
 /// refuses it (`approvals.timeout`, rendered into the runtime's config):
 /// longer than thirty minutes of a locked phone.
 pub const APPROVAL_WAIT_SECONDS: i64 = 45 * 60;
-/// The runtime's approvals, as the app renders them into its config
-/// (`hermes_bridge::render_hermes_config`): asked by hand, cron refused, and
-/// a wait of [`APPROVAL_WAIT_SECONDS`] before the runtime refuses (its
-/// default is 60 seconds). It holds for every approval of the runtime, the
-/// desk's cards too.
-pub const HERMES_APPROVALS: &str =
+/// The runtime's approvals, as the app renders them into every runtime's
+/// config (`hermes_bridge::render_hermes_config`): asked by hand, cron
+/// refused, and the runtime's own wait (60 seconds) before it refuses.
+pub const HERMES_APPROVALS: &str = "approvals:\n  mode: manual\n  cron_mode: deny\n";
+/// The same block for a supervised run's own runtime (the Code mode runtime
+/// of C4.1b, when this desk has accepted an approval key): a wait of
+/// [`APPROVAL_WAIT_SECONDS`], so a phone locked for thirty minutes can still
+/// answer. No other runtime waits that long.
+pub const HERMES_APPROVALS_SUPERVISED: &str =
     "approvals:\n  mode: manual\n  cron_mode: deny\n  timeout: 2700\n";
 /// A request expires this long before the runtime gives up, so a decision
 /// the desktop accepts always finds the runtime still waiting.
 pub const EXPIRY_MARGIN_SECONDS: i64 = 60;
-/// The longest summary a request carries, in characters.
-pub const MAX_SUMMARY_CHARS: usize = 500;
+/// The longest summary a request carries, in characters: a call whose
+/// shown text would be longer is decided at the desk, never cut.
+pub const MAX_SUMMARY_CHARS: usize = 2000;
 /// The most a received row of these tables may weigh, serialized.
-pub const MAX_ROW_BYTES: usize = 4 * 1024;
+pub const MAX_ROW_BYTES: usize = 12 * 1024;
+/// The tools whose whole effect a summary can show: what they run. A file
+/// tool's effect is its content, which the phone is not shown: decided at
+/// the desk.
+pub const PHONE_TOOLS: &[&str] = &["terminal", "execute_code", "process"];
 /// The domain of the signed message, and its version.
 pub const SIGNED_DOMAIN: &str = "subrosa-code-approval-v1";
 
@@ -106,6 +116,7 @@ pub const DECISION_COLUMNS: &[&str] = &[
 pub const KEY_COLUMNS: &[&str] = &[
     "id",
     "device_id",
+    "device_name",
     "public_key",
     "algorithm",
     "protection",
@@ -182,56 +193,116 @@ impl Subject {
         )
     }
 
-    /// What the phone shows: the command (or code, or paths), one line per
-    /// line, every secret-shaped word masked, at most
-    /// [`MAX_SUMMARY_CHARS`].
+    /// What the phone shows, or `None` when the phone may not decide this
+    /// call: it is then decided at the desk alone (`desk_only`). Shown is
+    /// the whole of what runs, never less: the command (or the code, or what
+    /// is written to a process), and the folder it runs in, with the run's
+    /// folder written `.` and the home `~` (never expanded). `None` for a
+    /// file tool (its content is not shown), for anything longer than
+    /// [`MAX_SUMMARY_CHARS`], for anything credential-shaped (nothing is
+    /// masked: a masked command is not what runs), for any character outside
+    /// [`displayable`] (bidi, zero width, controls, unassigned), and for any
+    /// absolute path left once the two prefixes are written short.
     #[must_use]
-    pub fn summary(&self) -> String {
-        let raw = self
-            .command
-            .clone()
-            .or_else(|| self.text.clone())
-            .unwrap_or_else(|| self.paths.join(", "));
-        mask(&raw)
+    pub fn phone_summary(&self, root: Option<&str>, home: Option<&str>) -> Option<String> {
+        if !PHONE_TOOLS.contains(&self.tool.as_str()) {
+            return None;
+        }
+        let body = self.command.as_deref().or(self.text.as_deref())?;
+        let shorten = |text: &str| -> String {
+            let mut text = text.to_string();
+            for (prefix, short) in [(root, "."), (home, "~")] {
+                let Some(prefix) = prefix.filter(|p| p.len() > 1 && p.starts_with('/')) else {
+                    continue;
+                };
+                let prefix = prefix.trim_end_matches('/');
+                text = text.replace(&format!("{prefix}/"), &format!("{short}/"));
+                if text == prefix || text.ends_with(prefix) {
+                    text = text.replace(prefix, short);
+                }
+                text = text.replace(&format!("{prefix} "), &format!("{short} "));
+            }
+            text
+        };
+        let mut shown = String::new();
+        if let Some(dir) = self.workdir.as_deref().filter(|d| !d.trim().is_empty()) {
+            shown.push_str("in ");
+            shown.push_str(&shorten(dir));
+            shown.push('\n');
+        }
+        if let Some(process) = self.process_command.as_deref() {
+            shown.push_str("to ");
+            shown.push_str(&shorten(process));
+            shown.push('\n');
+        }
+        shown.push_str(&shorten(body));
+        phone_safe(&shown).then_some(shown)
     }
 }
 
-/// Masks every word that looks like a credential, keeps the rest, cuts at
-/// [`MAX_SUMMARY_CHARS`] and drops control characters but the line break.
+/// The characters a summary may carry: printable ASCII, the line break and
+/// the tab, and letters and digits of any script. A closed list: anything
+/// else (a bidi override, a zero-width space, a control, a symbol that
+/// could stand for another) keeps the call at the desk.
 #[must_use]
-pub fn mask(text: &str) -> String {
-    let mut out = String::new();
-    for (i, line) in text.lines().enumerate() {
-        if i > 0 {
-            out.push('\n');
-        }
-        let words: Vec<String> = line
-            .split(' ')
-            .map(|word| {
-                if crate::code::mirror::has_secret(word) {
-                    "••••".to_string()
-                } else {
-                    word.chars()
-                        .filter(|c| !c.is_control() || *c == '\t')
-                        .collect()
-                }
-            })
-            .collect();
-        out.push_str(&words.join(" "));
+pub fn displayable(c: char) -> bool {
+    matches!(c, ' '..='~' | '\n' | '\t') || (!c.is_ascii() && c.is_alphanumeric())
+}
+
+/// Whether `text` is a summary the phone may be shown: every character
+/// [`displayable`], at most [`MAX_SUMMARY_CHARS`], nothing credential-shaped,
+/// and no absolute path (a `/` that opens a word). Shared by the writer and
+/// the receiver's closed list.
+#[must_use]
+pub fn phone_safe(text: &str) -> bool {
+    if text.is_empty() || text.chars().count() > MAX_SUMMARY_CHARS || !text.chars().all(displayable)
+    {
+        return false;
     }
-    // A phrase that announces a secret spans words ("password: x"): the
-    // whole line goes.
-    let lines: Vec<&str> = out
-        .lines()
-        .map(|line| {
-            if crate::code::mirror::has_secret(line) {
-                "••••"
-            } else {
-                line
-            }
-        })
-        .collect();
-    lines.join("\n").chars().take(MAX_SUMMARY_CHARS).collect()
+    if text.lines().any(crate::code::mirror::has_secret)
+        || text.split_whitespace().any(crate::code::mirror::has_secret)
+    {
+        return false;
+    }
+    let mut previous = ' ';
+    for c in text.chars() {
+        if c == '/' && (previous.is_whitespace() || "'\"=:(<>|;&`,{[".contains(previous)) {
+            return false;
+        }
+        previous = c;
+    }
+    true
+}
+
+/// The short fingerprint of an approval key, as both screens show it: the
+/// first 64 bits of the SHA-256 of its public point, in four groups of four
+/// hex digits. The person compares the phone's with the desk's before
+/// accepting the key on the desk.
+#[must_use]
+pub fn fingerprint(public_key: &str) -> Option<String> {
+    use base64::Engine as _;
+    let point = base64::engine::general_purpose::STANDARD
+        .decode(public_key)
+        .ok()?;
+    let digest = sha2::Sha256::digest(&point);
+    let text = hex(&digest[..8]).to_uppercase();
+    Some(format!(
+        "{}-{}-{}-{}",
+        &text[0..4],
+        &text[4..8],
+        &text[8..12],
+        &text[12..16]
+    ))
+}
+
+/// A device name as a key row carries it: a label the desk shows next to
+/// the fingerprint, at most 64 characters, [`displayable`] on one line.
+#[must_use]
+pub fn safe_device_name(name: &str) -> bool {
+    name.chars().count() <= 64
+        && name
+            .chars()
+            .all(|c| displayable(c) && c != '\n' && c != '\t')
 }
 
 /// The fields a decision signs, every one of them.
@@ -351,6 +422,8 @@ pub enum Refusal {
     ChoiceInvalid,
     /// No enrolled, unrevoked key has this id.
     UnknownKey,
+    /// The key is enrolled, but the person never accepted it on this desk.
+    KeyNotAccepted,
     /// The key is another device's than the one the decision names.
     KeyOfAnotherDevice,
     SignatureInvalid,
@@ -371,6 +444,7 @@ impl Refusal {
             Self::NonceUsed => "nonce_used",
             Self::ChoiceInvalid => "choice_invalid",
             Self::UnknownKey => "unknown_key",
+            Self::KeyNotAccepted => "key_not_accepted",
             Self::KeyOfAnotherDevice => "key_of_another_device",
             Self::SignatureInvalid => "signature_invalid",
         }
@@ -588,8 +662,10 @@ pub fn admit_request(
     if !word(text(row, "call_id")?, 128) || !word(text(row, "tool")?, 64) {
         return Err(invalid());
     }
+    // What the writer shows, or nothing for a call decided at the desk.
     let summary = text(row, "summary")?;
-    if mask(summary) != summary {
+    let status = text(row, "status")?;
+    if (!summary.is_empty() && !phone_safe(summary)) || (status == "open" && summary.is_empty()) {
         return Err(invalid());
     }
     let rule = text(row, "rule")?;
@@ -670,6 +746,9 @@ pub fn admit_key(object: &str, row: &Map<String, Value>, me: Option<&str>) -> Re
         return Err(invalid());
     }
     not_me(device, me)?;
+    if !safe_device_name(text(row, "device_name")?) {
+        return Err(invalid());
+    }
     if !is_public_key(text(row, "public_key")?)
         || text(row, "algorithm")? != ALGORITHM
         || !PROTECTIONS.contains(&text(row, "protection")?)
@@ -813,6 +892,12 @@ pub async fn decide(
             AppError::new("code_approval_not_found", "This request is no longer here.")
         })?;
     let status: String = row.get("status");
+    if status == "desk_only" {
+        return Err(AppError::new(
+            "code_approval_desk_only",
+            "Decide this one on your Mac.",
+        ));
+    }
     let expires_at: String = row.get("expires_at");
     let expired = chrono::DateTime::parse_from_rfc3339(&expires_at)
         .map_or(true, |at| now >= at.with_timezone(&chrono::Utc));
@@ -873,8 +958,16 @@ pub async fn decide(
 pub async fn enroll(
     pool: &SqlitePool,
     maker: std::sync::Arc<dyn device_key::KeyMaker>,
+    device_name: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<String, AppError> {
+    let device_name = device_name.trim();
+    if !safe_device_name(device_name) {
+        return Err(AppError::new(
+            "code_approval_device_name_invalid",
+            "Name this device in one short line.",
+        ));
+    }
     let (Some(me), Some(_)) = me(pool).await? else {
         return Err(AppError::new(
             "account_not_connected",
@@ -901,7 +994,7 @@ pub async fn enroll(
         .await
         .map_err(failed)?;
     query(
-        "INSERT INTO code_approval_keys(id,device_id,public_key,algorithm,protection,created_at,revoked_at) VALUES(?1,?2,?3,?4,?5,?6,NULL)",
+        "INSERT INTO code_approval_keys(id,device_id,device_name,public_key,algorithm,protection,created_at,revoked_at) VALUES(?1,?2,?7,?3,?4,?5,?6,NULL)",
     )
     .bind(&key_id)
     .bind(&me)
@@ -909,6 +1002,7 @@ pub async fn enroll(
     .bind(ALGORITHM)
     .bind(made.protection)
     .bind(now.to_rfc3339())
+    .bind(device_name)
     .execute(&mut *tx)
     .await
     .map_err(failed)?;
@@ -923,12 +1017,21 @@ pub async fn revoke_key(
     key_id: &str,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<(), AppError> {
+    let mut tx = pool.begin().await.map_err(failed)?;
     query("UPDATE code_approval_keys SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL")
         .bind(now.to_rfc3339())
         .bind(key_id)
-        .execute(pool)
+        .execute(&mut *tx)
         .await
         .map_err(failed)?;
+    // Kept here for good, whatever row arrives later (pass 2 of C6.2).
+    query("INSERT INTO code_approval_key_trust(key_id, revoked_at) VALUES(?1, ?2) ON CONFLICT(key_id) DO UPDATE SET revoked_at=COALESCE(code_approval_key_trust.revoked_at, excluded.revoked_at)")
+        .bind(key_id)
+        .bind(now.to_rfc3339())
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    tx.commit().await.map_err(failed)?;
     Ok(())
 }
 
@@ -938,29 +1041,47 @@ pub async fn revoke_key(
 pub struct KeyListing {
     pub id: String,
     pub device_id: String,
-    pub protection: String,
+    pub device_name: String,
+    /// What the device says of its key; nothing here proves it.
+    pub declared_protection: String,
+    /// The fingerprint both screens show before the desk accepts the key.
+    pub fingerprint: String,
     pub created_at: String,
+    /// Revoked in its row, or ever seen revoked by this device.
     pub revoked_at: Option<String>,
+    /// The key is this device's own.
     pub here: bool,
+    /// The person accepted this key on this device (a desk), the only
+    /// thing that makes it sign anything here.
+    pub accepted_here: bool,
 }
 
 pub async fn list_keys(pool: &SqlitePool) -> Result<Vec<KeyListing>, AppError> {
     let (me, _) = me(pool).await?;
-    let rows = query("SELECT * FROM code_approval_keys ORDER BY created_at DESC, id LIMIT 100")
-        .fetch_all(pool)
-        .await
-        .map_err(failed)?;
+    let rows = query(
+        "SELECT k.*, COALESCE(k.revoked_at, t.revoked_at) AS gone,
+                (t.accepted_at IS NOT NULL AND t.public_key = k.public_key AND t.device_id = k.device_id) AS accepted
+         FROM code_approval_keys k LEFT JOIN code_approval_key_trust t ON t.key_id = k.id
+         ORDER BY k.created_at DESC, k.id LIMIT 100",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
     Ok(rows
         .iter()
         .filter_map(|row| {
             let device_id: String = row.try_get("device_id").ok()?;
+            let public_key: String = row.try_get("public_key").ok()?;
             Some(KeyListing {
                 id: row.try_get("id").ok()?,
                 here: me.as_deref() == Some(device_id.as_str()),
                 device_id,
-                protection: row.try_get("protection").ok()?,
+                device_name: row.try_get("device_name").ok()?,
+                declared_protection: row.try_get("protection").ok()?,
+                fingerprint: fingerprint(&public_key)?,
                 created_at: row.try_get("created_at").ok()?,
-                revoked_at: row.try_get("revoked_at").ok()?,
+                revoked_at: row.try_get("gone").ok()?,
+                accepted_here: row.try_get::<Option<i64>, _>("accepted").ok()?.unwrap_or(0) == 1,
             })
         })
         .collect())
@@ -1005,11 +1126,15 @@ pub async fn code_approval_decide(
 
 /// Makes and enrolls this device's approval key.
 #[tauri::command]
-pub async fn code_approval_key_enroll(app: tauri::AppHandle) -> Result<String, AppError> {
+pub async fn code_approval_key_enroll(
+    app: tauri::AppHandle,
+    device_name: String,
+) -> Result<String, AppError> {
     let pool = pool_of(&app).await?;
     let id = enroll(
         &pool,
         std::sync::Arc::new(device_key::Platform),
+        &device_name,
         chrono::Utc::now(),
     )
     .await?;

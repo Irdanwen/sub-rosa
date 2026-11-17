@@ -2651,14 +2651,20 @@ APPROVAL_CLOSE_TIMEOUT_S = 2.0
 # A wait the app could not hold (its places are taken, or it failed): asked
 # again after this long. Never more often.
 APPROVAL_RETRY_S = 1.0
-MAX_ASKED = 256
-_asked_calls: dict = {}
-# The call this thread asked about last, and the approval it opened: the
-# runtime fires its approval hooks on the thread that ran `pre_tool_call`,
-# right after it, and (this pinned build) without the call's id.
+# The call this thread asked about last (its id, session and rule), and the
+# approval it opened: the runtime fires its approval hooks on the thread that
+# ran `pre_tool_call`, right after it, and (this pinned build) without the
+# call's id. Nothing is looked up by the call's id alone: two sessions may
+# carry the same one (pass 2 of C6.2, M1).
 _approval_here = threading.local()
+# The approvals this runtime waits on that the app opened, by (the runtime's
+# session key, the call's id).
 _phone_links: dict = {}
 _phone_lock = threading.Lock()
+# The call ids the runtime makes up when the provider gave none: two
+# sessions running the same call carry the same one, so such a call is never
+# answered from the phone (the app refuses it too).
+MADE_UP_CALL_ID = re.compile(r"call_[0-9a-f]{12}")
 
 
 def full_digest(args: Any) -> str:
@@ -2672,11 +2678,8 @@ def full_digest(args: Any) -> str:
 
 
 def _remember_asked(call: str, session: str, key: str) -> None:
-    _approval_here.asked = call
-    with _phone_lock:
-        _asked_calls[call] = (session, key)
-        while len(_asked_calls) > MAX_ASKED:
-            _asked_calls.pop(next(iter(_asked_calls)))
+    """The rules asked about this call, on this thread."""
+    _approval_here.asked = (call, session, key)
 
 
 def _runtime_approval():
@@ -2692,6 +2695,16 @@ def _runtime_approval():
     if not isinstance(getattr(runtime_approval, "_gateway_queues", None), dict):
         return None
     return runtime_approval
+
+
+def _runtime_timeout(runtime_approval) -> Optional[int]:
+    """The runtime's own approval wait, as it reads it at each wait."""
+    reader = getattr(runtime_approval, "_get_approval_timeout", None)
+    try:
+        value = reader() if callable(reader) else None
+    except Exception:  # noqa: BLE001 - unknown is not long enough
+        return None
+    return value if isinstance(value, int) else None
 
 
 def sole_entry(session_key: str, pattern_key: str):
@@ -2729,59 +2742,60 @@ def _gateway_sid(session_key: str) -> Optional[str]:
     return None
 
 
-def _announce(session_key: str, request_id: str, choice: str) -> None:
+def _announce(sid: str, request_id: str, choice: str) -> bool:
     """Tells the desk's card it is answered, so no stale card can answer the
-    next approval of the session."""
+    next approval of the session. Said before the wait is released: the
+    card's frame then leaves before any frame of the next approval."""
     try:
         from tui_gateway import server as gateway
 
-        sid = _gateway_sid(session_key)
-        if sid is not None:
-            gateway._emit(
-                "approval.response",
-                sid,
-                {"request_id": request_id, "choice": choice, "answered_on": "phone"},
-            )
-    except Exception as error:  # noqa: BLE001 - the card retires at the next frame
+        gateway._emit(
+            "approval.response",
+            sid,
+            {"request_id": request_id, "choice": choice, "answered_on": "phone"},
+        )
+        return True
+    except Exception as error:  # noqa: BLE001 - not told, not released
         _warn("the desk's card was not told the phone answered (%s)", error)
+        return False
 
 
-def hand_over(call: str, choice: str, decision_id: str) -> bool:
-    """Gives `choice` to exactly the entry this call waits on, if it is
-    still waiting: removed from its session's queue under the runtime's
-    lock, its result set, its thread woken. False when the entry is gone
-    (the desk answered, or the wait ended): nothing else is touched."""
+def hand_over(link_key: tuple, choice: str, decision_id: str) -> bool:
+    """Gives `choice` to exactly the entry this call waits on, only while it
+    is the ONLY entry waiting in its session (pass 2 of C6.2, M2: with
+    another one waiting, a click on the desk's card could reach the other
+    one): removed from its queue under the runtime's lock, the desk's card
+    told, then its thread woken. False otherwise: nothing is touched."""
     if choice not in ("once", "deny"):
         return False
     with _phone_lock:
-        link = _phone_links.get(call)
+        link = _phone_links.get(link_key)
     runtime_approval = _runtime_approval()
-    if link is None or runtime_approval is None:
+    if link is None or runtime_approval is None or not link.get("phone"):
         return False
     session_key, entry, request_id = link["session_key"], link["entry"], link["request"]
-    if _gateway_sid(session_key) is None:
+    sid = _gateway_sid(session_key)
+    if sid is None:
         # No card to retire: a stale one could answer the next approval.
         return False
     with runtime_approval._lock:
         queue = runtime_approval._gateway_queues.get(session_key)
-        if not queue or not any(waiting is entry for waiting in queue):
+        if not queue or len(queue) != 1 or queue[0] is not entry:
             return False
-        queue[:] = [waiting for waiting in queue if waiting is not entry]
-        if not queue:
-            runtime_approval._gateway_queues.pop(session_key, None)
+        runtime_approval._gateway_queues.pop(session_key, None)
         with _phone_lock:
             link["applied"] = decision_id
         entry.result = choice
+    _announce(sid, request_id, choice)
     entry.event.set()
-    _announce(session_key, request_id, choice)
     return True
 
 
-def _await_phone(call: str) -> None:
+def _await_phone(link_key: tuple) -> None:
     """Waits for a decision the app accepted, while the entry waits."""
     while True:
         with _phone_lock:
-            link = _phone_links.get(call)
+            link = _phone_links.get(link_key)
         if link is None or link.get("applied") or link["entry"].event.is_set():
             return
         answer = _ask(
@@ -2797,7 +2811,7 @@ def _await_phone(call: str) -> None:
             return
         decision, decision_id = answer.get("decision"), answer.get("decision_id")
         if isinstance(decision, str) and isinstance(decision_id, str):
-            hand_over(call, decision, decision_id)
+            hand_over(link_key, decision, decision_id)
             return
         if answer.get("held") is False:
             # The app's places for a wait were taken: asked again later.
@@ -2806,50 +2820,79 @@ def _await_phone(call: str) -> None:
 
 def _approval_opened(pattern_key: Any = "", session_key: Any = "", tool_call_id: Any = "", **_: Any) -> None:
     """`pre_approval_request`: the runtime waits on the person for a call
-    the rules asked about. The app opens the phone's request for it."""
-    call = str(tool_call_id or "") or str(getattr(_approval_here, "asked", "") or "")
-    _approval_here.asked = ""
-    _approval_here.opened = ""
-    with _phone_lock:
-        asked = _asked_calls.pop(call, None) if call else None
-    if asked is None:
+    the rules asked about on this thread. The app opens a request for it,
+    unless anything is in doubt: another call of the same id waiting, an id
+    the runtime made up, an id the hook names that is not this thread's."""
+    asked = getattr(_approval_here, "asked", None)
+    _approval_here.asked = None
+    _approval_here.opened = None
+    if not isinstance(asked, tuple) or len(asked) != 3:
         return
-    session, key = asked
+    call, session, key = asked
+    given = str(tool_call_id or "")
+    if given and given != call:
+        return
+    if not call or MADE_UP_CALL_ID.fullmatch(call):
+        return
+    session_key = str(session_key or "")
     rule_key = RULE_PREFIX + key
     pattern = "plugin_rule:" + rule_key
     if str(pattern_key or "") != pattern:
         return
-    entry = sole_entry(str(session_key or ""), pattern)
+    with _phone_lock:
+        if any(other == call for (_, other) in _phone_links):
+            return
+    entry = sole_entry(session_key, pattern)
     if entry is None:
         return
     answer = _ask(
         "/approvals/open",
-        {"session_id": session, "lineage": lineage(session), "tool_call_id": call, "rule_key": rule_key},
+        {
+            "session_id": session,
+            "lineage": lineage(session),
+            "tool_call_id": call,
+            "rule_key": rule_key,
+            "runtime_timeout": _runtime_timeout(_runtime_approval()),
+        },
         APPROVAL_OPEN_TIMEOUT_S,
         "the app did not open a phone's request (%s)",
     )
     request = answer.get("request_id") if isinstance(answer, dict) and answer.get("supervised") is True else None
     if not isinstance(request, str) or not re.fullmatch(r"[0-9a-f-]{36}", request):
         return
+    phone = answer.get("phone") is True
     try:
         # The desk's card carries the request's id, so the phone's answer
         # can retire exactly it.
         entry.data["request_id"] = request
     except Exception:  # noqa: BLE001 - the card keeps its own id
         pass
+    link_key = (session_key, call)
     with _phone_lock:
-        _phone_links[call] = {"session_key": str(session_key), "entry": entry, "request": request, "applied": None}
-    _approval_here.opened = call
-    threading.Thread(target=_await_phone, args=(call,), name="subrosa-approval", daemon=True).start()
+        if link_key in _phone_links:
+            return
+        _phone_links[link_key] = {
+            "session_key": session_key,
+            "entry": entry,
+            "request": request,
+            "applied": None,
+            "phone": phone,
+        }
+    _approval_here.opened = link_key
+    if phone:
+        threading.Thread(target=_await_phone, args=(link_key,), name="subrosa-approval", daemon=True).start()
 
 
-def _approval_closed(tool_call_id: Any = "", choice: Any = "", **_: Any) -> None:
+def _approval_closed(tool_call_id: Any = "", choice: Any = "", session_key: Any = "", **_: Any) -> None:
     """`post_approval_response`: what the runtime did, phone, desk or
     timeout, told to the app, which closes the request once."""
-    call = str(tool_call_id or "") or str(getattr(_approval_here, "opened", "") or "")
-    _approval_here.opened = ""
+    link_key = getattr(_approval_here, "opened", None)
+    _approval_here.opened = None
+    if not isinstance(link_key, tuple):
+        given = str(tool_call_id or "")
+        link_key = (str(session_key or ""), given) if given else None
     with _phone_lock:
-        link = _phone_links.pop(call, None) if call else None
+        link = _phone_links.pop(link_key, None) if link_key else None
     if link is None:
         return
     _ask(
@@ -3754,7 +3797,7 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     args = kwargs.get("args")
     guards = _guards
     # A call asked about earlier on this thread is not this one (lot C6.2).
-    _approval_here.asked = ""
+    _approval_here.asked = None
     verdicts = [
         _gate(
             "guards",

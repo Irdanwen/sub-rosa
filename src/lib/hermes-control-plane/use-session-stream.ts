@@ -15,7 +15,7 @@
  *   callbacks.
  */
 import { codeTurnEnded } from "../code-mode";
-import { requestAnsweredOnPhone } from "../code/phone-approval";
+import { rememberAnsweredOnPhone, requestAnsweredOnPhone } from "../code/phone-approval";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dispatchAgentSessionStatus, repeatsLastAgentSessionStatus } from "../agent-events";
 import {
@@ -230,6 +230,7 @@ export function useSessionStream({
       // "Needs you" row are resolved like a reply given here.
       const answeredOnPhone = requestAnsweredOnPhone(liveEvent);
       if (answeredOnPhone) {
+        rememberAnsweredOnPhone(answeredOnPhone);
         pendingActionStore.resolveRequest(event.session_id, answeredOnPhone);
       } else if (classified.kind === "unsupported") {
         // Feed the bounded per-session store so the user gets a recoverable

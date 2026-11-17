@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { requestAnsweredOnPhone } from "../lib/code/phone-approval";
+import {
+  rememberAnsweredOnPhone,
+  requestAnsweredOnPhone,
+  wasAnsweredOnPhone,
+} from "../lib/code/phone-approval";
 
 describe("an approval answered from the phone (lot C6.2)", () => {
   it("names the request only for the plugin's own frame", () => {
@@ -26,5 +30,13 @@ describe("an approval answered from the phone (lot C6.2)", () => {
         payload: { request_id: 7, answered_on: "phone" },
       }),
     ).toBeNull();
+  });
+
+  it("keeps a card the phone answered from being answered again here", () => {
+    const id = "7a1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b";
+    expect(wasAnsweredOnPhone(id)).toBe(false);
+    rememberAnsweredOnPhone(id);
+    expect(wasAnsweredOnPhone(id)).toBe(true);
+    expect(wasAnsweredOnPhone("another")).toBe(false);
   });
 });

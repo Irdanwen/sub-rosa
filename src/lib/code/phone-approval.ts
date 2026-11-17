@@ -15,3 +15,23 @@ export function requestAnsweredOnPhone(event: { type: string; payload?: unknown 
   const id = payload.request_id;
   return typeof id === "string" && id.length > 0 ? id : null;
 }
+
+/** The requests this window heard the phone answer, newest last, bounded. */
+const answeredOnPhone: string[] = [];
+const ANSWERED_KEPT = 200;
+
+/** Remembers that the phone answered this request. */
+export function rememberAnsweredOnPhone(requestId: string): void {
+  if (answeredOnPhone.includes(requestId)) return;
+  answeredOnPhone.push(requestId);
+  if (answeredOnPhone.length > ANSWERED_KEPT) answeredOnPhone.shift();
+}
+
+/**
+ * Whether the phone already answered this request. The desk's reply would
+ * reach the runtime as "the oldest approval waiting", which is then another
+ * call's: a card the phone answered is never answered again from here.
+ */
+export function wasAnsweredOnPhone(requestId: string): boolean {
+  return answeredOnPhone.includes(requestId);
+}

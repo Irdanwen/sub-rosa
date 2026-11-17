@@ -19,6 +19,7 @@ spec.loader.exec_module(plugin)
 ra = types.ModuleType("tools.approval")
 ra._lock = threading.Lock()
 ra._gateway_queues = {}
+ra._get_approval_timeout = lambda: 2700
 class Entry:
     __slots__ = ("event", "data", "result", "reason")
     def __init__(self, data):
@@ -26,13 +27,29 @@ class Entry:
         self.data = data
         self.result = None
         self.reason = None
+def resolve_gateway_approval(session_key, choice):
+    # The runtime's own answer to the desk's card: oldest first, no id.
+    with ra._lock:
+        queue = ra._gateway_queues.get(session_key)
+        if not queue:
+            return 0
+        target = queue.pop(0)
+        if not queue:
+            ra._gateway_queues.pop(session_key, None)
+    target.result = choice
+    target.event.set()
+    return 1
 tools = sys.modules.setdefault("tools", types.ModuleType("tools"))
 tools.approval = ra
 sys.modules["tools.approval"] = ra
 gw = types.ModuleType("tui_gateway.server")
-gw._sessions = {"sid1": {"session_key": "key1"}}
+gw._sessions = {"sid1": {"session_key": "key1"}, "sid2": {"session_key": "key2"}}
 emitted = []
-gw._emit = lambda event, sid, payload: emitted.append((event, sid, payload))
+order = []
+def emit(event, sid, payload):
+    emitted.append((event, sid, payload))
+    order.append("card")
+gw._emit = emit
 pkg = types.ModuleType("tui_gateway")
 pkg.server = gw
 sys.modules["tui_gateway"] = pkg
@@ -41,26 +58,34 @@ sys.modules["tui_gateway.server"] = gw
 calls = []
 answers = {}
 def fake_ask(path, body, timeout, warning=None):
-    calls.append((path, body))
+    calls.append((path, dict(body)))
     answer = answers.get(path)
     return answer(body) if answer else None
 plugin._ask = fake_ask
 plugin.lineage = lambda session, strict=False: []
 plugin.APPROVAL_RETRY_S = 0.01
 
-PK = "plugin_rule:subrosa_rule:0123456789abcdef"
+RULE = "0123456789abcdef"
+PK = "plugin_rule:subrosa_rule:" + RULE
 REQ = "6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b"
 def opened():
     return [c for c in calls if c[0] == "/approvals/open"]
-def ask(call):
-    plugin._remember_asked(call, "sess", "0123456789abcdef")
+def closes():
+    return [c[1] for c in calls if c[0] == "/approvals/close"]
+def ask(call, session="sess"):
+    plugin._remember_asked(call, session, RULE)
+def reset():
+    ra._gateway_queues.clear()
+    plugin._phone_links.clear()
+    plugin._approval_here.asked = None
+    plugin._approval_here.opened = None
 
 # The digest of the full arguments is canonical.
 assert plugin.full_digest({"b": 1, "a": [1, 2]}) == plugin.full_digest({"a": [1, 2], "b": 1})
 assert plugin.full_digest({"a": 1}) != plugin.full_digest({"a": 2})
 assert len(plugin.full_digest({})) == 64
 
-# A call the rules never asked about opens nothing.
+# A call this thread never asked about opens nothing.
 e = Entry({"pattern_key": PK})
 ra._gateway_queues["key1"] = [e]
 plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c0")
@@ -68,38 +93,77 @@ assert not opened(), "never asked"
 
 # Asked, but the runtime waits under another rule's key: nothing.
 ask("c1")
-plugin._approval_opened(pattern_key="plugin_rule:subrosa_rule:ffffffffffffffff", session_key="key1", tool_call_id="c1")
+plugin._approval_opened(pattern_key="plugin_rule:subrosa_rule:ffffffffffffffff", session_key="key1")
 assert not opened(), "another key"
+
+# The hook names another call than this thread asked about: nothing.
+ask("c1b")
+plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c1c")
+assert not opened(), "another call"
+
+# An id the runtime made up (no provider id): never the phone's.
+ask("call_3f2a9b1c0d4e")
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+assert not opened(), "made-up id"
 
 # Two entries waiting in the session: which is this call's cannot be told.
 ask("c2")
 ra._gateway_queues["key1"] = [Entry({"pattern_key": PK}), e]
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c2")
+plugin._approval_opened(pattern_key=PK, session_key="key1")
 assert not opened(), "ambiguous"
 
-# The one entry of the session, a supervised run: the request opens, the
-# desk's card carries its id, the accepted decision is handed to exactly
-# that entry, the card is told, and the end says which decision it was.
+# The one entry of the session, a supervised run: the request opens with
+# the runtime's wait, the card carries its id, the decision is handed to
+# exactly that entry, the card told BEFORE the wait is released, and the
+# end says which decision it was.
+reset()
+e = Entry({"pattern_key": PK})
 ra._gateway_queues["key1"] = [e]
-answers["/approvals/open"] = lambda body: {"supervised": True, "request_id": REQ}
+answers["/approvals/open"] = lambda body: {"supervised": True, "phone": True, "request_id": REQ}
 sequence = [{"open": True, "decision": None}, {"open": True, "decision": "once", "decision_id": "d1"}]
 answers["/approvals/await"] = lambda body: sequence.pop(0)
 answers["/approvals/close"] = lambda body: {"closed": True}
+def released():
+    e.event.wait(5)
+    order.append("released")
+watcher = threading.Thread(target=released)
+watcher.start()
 ask("c3")
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c3")
+plugin._approval_opened(pattern_key=PK, session_key="key1")
 assert opened()[-1][1]["tool_call_id"] == "c3"
-assert opened()[-1][1]["rule_key"] == "subrosa_rule:0123456789abcdef"
+assert opened()[-1][1]["session_id"] == "sess"
+assert opened()[-1][1]["rule_key"] == "subrosa_rule:" + RULE
+assert opened()[-1][1]["runtime_timeout"] == 2700
 assert e.data["request_id"] == REQ
 assert e.event.wait(5), "handed over"
+watcher.join(5)
 assert e.result == "once"
 assert "key1" not in ra._gateway_queues
 assert emitted[-1][0] == "approval.response" and emitted[-1][2]["request_id"] == REQ
-plugin._approval_closed(tool_call_id="c3", choice="once")
-closed = [c for c in calls if c[0] == "/approvals/close"][-1][1]
-assert closed == {"request_id": REQ, "choice": "once", "phone_decision": "d1"}, closed
+assert order[-2:] == ["card", "released"], order
+plugin._approval_closed(choice="once")
+assert closes()[-1] == {"request_id": REQ, "choice": "once", "phone_decision": "d1"}, closes()
+
+# A request the phone may only see (desk only): no wait for a decision,
+# the end still reported.
+reset()
+e5 = Entry({"pattern_key": PK})
+ra._gateway_queues["key1"] = [e5]
+answers["/approvals/open"] = lambda body: {"supervised": True, "phone": False, "request_id": REQ}
+awaits = len([c for c in calls if c[0] == "/approvals/await"])
+ask("c5")
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+time.sleep(0.1)
+assert len([c for c in calls if c[0] == "/approvals/await"]) == awaits, "no wait for a desk-only call"
+assert plugin.hand_over(("key1", "c5"), "once", "d5") is False
+assert e5.result is None
+plugin._approval_closed(choice="deny")
+assert closes()[-1]["phone_decision"] is None and closes()[-1]["choice"] == "deny"
 
 # The desk answered first: the runtime took the entry. The decision that
 # comes after touches nothing, not the next approval of the session.
+reset()
+answers["/approvals/open"] = lambda body: {"supervised": True, "phone": True, "request_id": REQ}
 e2 = Entry({"pattern_key": PK})
 ra._gateway_queues["key1"] = [e2]
 def slow(body):
@@ -107,65 +171,73 @@ def slow(body):
     return {"open": True, "decision": None}
 answers["/approvals/await"] = slow
 ask("c4")
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c4")
-with ra._lock:
-    ra._gateway_queues.pop("key1")
-e2.result = "deny"
-e2.event.set()
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+resolve_gateway_approval("key1", "deny")
 e3 = Entry({"pattern_key": PK})
 ra._gateway_queues["key1"] = [e3]
-assert plugin.hand_over("c4", "once", "d2") is False
+assert plugin.hand_over(("key1", "c4"), "once", "d2") is False
 assert e3.result is None and not e3.event.is_set()
 assert e2.result == "deny"
-plugin._approval_closed(tool_call_id="c4", choice="deny")
-closed = [c for c in calls if c[0] == "/approvals/close"][-1][1]
-assert closed["phone_decision"] is None and closed["choice"] == "deny"
+plugin._approval_closed(choice="deny")
+assert closes()[-1]["phone_decision"] is None and closes()[-1]["choice"] == "deny"
 
-# Only "once" or "deny" is ever handed over.
-ra._gateway_queues["key1"] = [e3]
+# Only "once" or "deny" is ever handed over; no desk card, no hand-over.
+reset()
+e6 = Entry({"pattern_key": PK})
+ra._gateway_queues["key1"] = [e6]
 answers["/approvals/await"] = slow
-ask("c5")
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c5")
-assert plugin.hand_over("c5", "always", "d3") is False
-assert e3.result is None
-
-# No desk card to retire: no hand-over (a stale card could answer the next).
-gw._sessions.clear()
-assert plugin.hand_over("c5", "once", "d3") is False
-assert e3.result is None
-plugin._approval_closed(tool_call_id="c5", choice="timeout")
-gw._sessions["sid1"] = {"session_key": "key1"}
-
-# The app says the run is not supervised: nothing waits.
-answers["/approvals/open"] = lambda body: {"supervised": False}
-before = len(plugin._phone_links)
 ask("c6")
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="c6")
-assert len(plugin._phone_links) == before
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+assert plugin.hand_over(("key1", "c6"), "always", "d6") is False
+gw._sessions.pop("sid1")
+assert plugin.hand_over(("key1", "c6"), "once", "d6") is False
+assert e6.result is None
+gw._sessions["sid1"] = {"session_key": "key1"}
+plugin._approval_closed(choice="timeout")
 
-# The pinned runtime fires its approval hooks without the call's id, on the
-# thread that ran `pre_tool_call`: the call this thread asked about is the
-# one, and the end is the approval this thread opened.
+# P1 (audit of C6.2): two sessions of the runtime, one call id. B asks on
+# its thread between A's question and A's wait: A opens A's request, never
+# B's, and a second open of that id (B's wait) is refused.
+reset()
+count = len(opened())
+answers["/approvals/open"] = lambda body: {"supervised": True, "phone": True, "request_id": REQ}
+answers["/approvals/await"] = slow
+eA = Entry({"pattern_key": PK})
+ra._gateway_queues["key1"] = [eA]
+a_asked, b_asked = threading.Event(), threading.Event()
+def thread_a():
+    ask("same", "sessA")
+    a_asked.set()
+    b_asked.wait(5)
+    plugin._approval_opened(pattern_key=PK, session_key="key1")
+def thread_b():
+    a_asked.wait(5)
+    ask("same", "sessB")
+    b_asked.set()
+ta, tb = threading.Thread(target=thread_a), threading.Thread(target=thread_b)
+ta.start(); tb.start(); ta.join(5); tb.join(5)
+assert len(opened()) == count + 1
+assert opened()[-1][1]["session_id"] == "sessA", opened()[-1]
+eB = Entry({"pattern_key": PK})
+ra._gateway_queues["key2"] = [eB]
+ask("same", "sessB")
+plugin._approval_opened(pattern_key=PK, session_key="key2")
+assert len(opened()) == count + 1, "a second wait under the same id"
+assert ("key2", "same") not in plugin._phone_links
+
+# P2 (audit of C6.2): a second call waits in the session when the phone's
+# decision comes: no hand-over (a click on the desk's card could reach the
+# second call); the desk's own answer goes to the oldest, as before.
+reset()
 e7 = Entry({"pattern_key": PK})
 ra._gateway_queues["key1"] = [e7]
-answers["/approvals/open"] = lambda body: {"supervised": True, "request_id": REQ}
-answers["/approvals/await"] = lambda body: {"open": True, "decision": "deny", "decision_id": "d7"}
 ask("c7")
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="")
-assert opened()[-1][1]["tool_call_id"] == "c7"
-assert e7.event.wait(5) and e7.result == "deny"
-plugin._approval_closed(choice="deny")
-closed = [c for c in calls if c[0] == "/approvals/close"][-1][1]
-assert closed == {"request_id": REQ, "choice": "deny", "phone_decision": "d7"}, closed
-# A call asked about on another thread is not this thread's.
-done = threading.Event()
-threading.Thread(target=lambda: (ask("c8"), done.set())).start()
-done.wait(5)
-count = len(opened())
-ra._gateway_queues["key1"] = [Entry({"pattern_key": PK})]
-plugin._approval_opened(pattern_key=PK, session_key="key1", tool_call_id="")
-assert len(opened()) == count, "another thread's call"
-ra._gateway_queues.pop("key1", None)
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+e8 = Entry({"pattern_key": PK, "command": "rm -rf ~/projet/.git"})
+with ra._lock:
+    ra._gateway_queues["key1"].append(e8)
+assert plugin.hand_over(("key1", "c7"), "deny", "d7") is False
+assert e7.result is None and e8.result is None
 
 # A runtime without the internals this relies on: the desk alone answers.
 saved = ra._gateway_queues
@@ -307,7 +379,7 @@ calls = []
 def fake_ask(path, body, timeout, warning=None):
     calls.append((path, body))
     if path == "/approvals/open":
-        return {"supervised": True, "request_id": REQ}
+        return {"supervised": True, "phone": True, "request_id": REQ}
     if path == "/approvals/await":
         return {"open": True, "decision": "once", "decision_id": "d1"}
     return {"closed": True}

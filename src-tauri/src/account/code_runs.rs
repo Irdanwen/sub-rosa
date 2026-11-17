@@ -79,7 +79,23 @@ pub(super) async fn admit_approval(
         "code_approval_decisions" => {
             crate::code::approvals::admit_decision(object, row, me.as_deref())
         }
-        "code_approval_keys" => crate::code::approvals::admit_key(object, row, me.as_deref()),
+        "code_approval_keys" => {
+            crate::code::approvals::admit_key(object, row, me.as_deref())?;
+            // A revocation is monotone (pass 2 of C6.2): a key this device
+            // ever saw revoked never comes back alive, whatever a peer
+            // writes; the row that tries is set aside.
+            let revoked_here: bool = query(
+                "SELECT 1 FROM code_approval_key_trust WHERE key_id=? AND revoked_at IS NOT NULL",
+            )
+            .bind(object)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some();
+            if revoked_here && row.get("revoked_at").is_none_or(Value::is_null) {
+                return Err(error("sync_format_invalid"));
+            }
+            Ok(())
+        }
         _ => Err(error("sync_format_invalid")),
     }
 }

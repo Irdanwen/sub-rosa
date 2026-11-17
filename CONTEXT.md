@@ -1723,10 +1723,14 @@ logged, and the request stays open at the desk.
 call's full arguments and each part of the question the code rules
 answered, as the desktop judged them.
 
-**Approval key** — a P-256 key a phone makes in its Secure Enclave behind
-Face ID (in the keychain on a simulator), whose public half is enrolled as
-a sealed row, so only a device admitted to the vault can enroll one. It
-signs approval decisions. Not the account's passkey, and not the vault key.
+**Approval key** — a P-256 key a phone makes (in its Secure Enclave behind
+Face ID, as the phone declares; in the keychain on a simulator), whose
+public half travels as a sealed row. It signs approval decisions on a desk
+only once the person **accepted** it there, comparing its **fingerprint**
+on both screens; the acceptance stays on that desk. Not the account's
+passkey, and not the vault key.
+_Avoid:_ "trusted device" (the vault already admits devices; this is one
+desk's trust in one key).
 
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.

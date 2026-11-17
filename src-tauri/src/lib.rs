@@ -837,6 +837,7 @@ pub fn run() {
             code::approvals::code_approval_key_enroll,
             code::approvals::code_approval_keys_list,
             code::approvals::code_approval_key_revoke,
+            code::approvals::desk::code_approval_key_accept,
             account::account_restore_deleted,
             account::account_storage_status,
             account::account_storage_set_sending,

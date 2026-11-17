@@ -1242,6 +1242,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
+            let run_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
             // A tool no rule speaks about, asked for the mode alone.
             if ask.mode_only {
                 return (
@@ -1279,6 +1280,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                                     call_id,
                                     rule_key: rule_key.to_string(),
                                     subject,
+                                    root: run_root,
                                 },
                             );
                         }
@@ -1549,19 +1551,29 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             if ask.tool_call_id.is_empty() || key.is_empty() {
                 return (200, json!({"supervised": false}));
             }
+            let home = std::env::var("HOME").ok();
             match desk::open(
                 &pool,
                 &run_id,
                 &ask.session_id,
                 &ask.tool_call_id,
                 key,
+                ask.runtime_timeout,
+                home.as_deref(),
                 chrono::Utc::now(),
             )
             .await
             {
-                Ok(Some(request_id)) => {
-                    (200, json!({"supervised": true, "request_id": request_id}))
-                }
+                Ok(Some(desk::Opened::Phone(request_id))) => (
+                    200,
+                    json!({"supervised": true, "phone": true, "request_id": request_id}),
+                ),
+                // The phone is told, the desk answers: the plugin waits for
+                // no decision, and reports the end so the request closes.
+                Ok(Some(desk::Opened::DeskOnly(request_id))) => (
+                    200,
+                    json!({"supervised": true, "phone": false, "request_id": request_id}),
+                ),
                 Ok(None) => (200, json!({"supervised": false})),
                 Err(error) => {
                     tracing::warn!(code = %error.code, "code approvals: a request did not open");

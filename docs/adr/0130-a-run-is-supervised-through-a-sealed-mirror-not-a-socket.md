@@ -379,3 +379,74 @@ refused. A real iPhone's enclave and Face ID are Morgan's to try; the
 tests cover the simulator's build, the desk's verification with keys made
 by `p256` and by Security on this Mac (`SecKeyCreateSignature`, in
 memory), and the plugin against the pinned runtime's own approval wait.
+
+## Addendum 2026-11-17: the audit of C6.2 (pass 2)
+
+An independent audit (6.5/10) found that `verify` held and what surrounded
+it did not. The addendum above is corrected as follows; where it says
+otherwise, this one stands.
+
+- **A key counts only once the person accepted it on this desk** (section
+  4 above is replaced). Any holder of the vault key can write a key row: a
+  device admitted to the vault, and the account site with its vault
+  unlocked, whose script the synchronisation's own operator serves. The
+  sealed row is therefore a transport, never an authorization. The desk
+  lists each key with a short fingerprint (the first 64 bits of the SHA-256
+  of its public point, four groups of four hex digits) and the name its
+  device gave; the phone shows the same fingerprint; the person compares
+  them and accepts on the Mac (`code_approval_key_accept`, a desktop-only
+  Tauri command, declared so in `tests/shared_commands.rs`; the code
+  service has no route for it, tested, and the jail writes no file of the
+  app's data folder). The acceptance pins the public point and the device
+  in `code_approval_key_trust` (migration 085), a table that is not in the
+  registry and never travels; `settle` reads the key from there, never
+  from the received row, and refuses one never accepted
+  (`key_not_accepted`). Nothing is supervised until one key is accepted.
+- **The enclave is declared, not proven.** `protection` is what the phone
+  says of its key (`declared_protection` in the listing). Proving it would
+  take an App Attest attestation, checkable on the Mac against Apple's root
+  without any third-party service; not done in this lot. What protects the
+  person is their acceptance, not the word.
+- **A revocation is monotone and local.** A key ever seen revoked here (by
+  the person here, or in a received row, or deleted) is kept revoked in the
+  trust table for good; the key row's own trigger refuses to be written
+  back alive or with another public point or device, and a received row
+  that tries is set aside (ADR-0109 addendum). A revoked key can never be
+  accepted again.
+- **The 45 minutes are a supervised run's only.** Every runtime renders
+  `HERMES_APPROVALS`, the runtime's own wait; only a Code mode run's own
+  runtime (C4.1b) started while this desk has an accepted key renders
+  `HERMES_APPROVALS_SUPERVISED` (`timeout: 2700`). The plugin sends the
+  wait it reads with each open, and the desk refuses to open a request for
+  a runtime that would give up before the request expires.
+- **No decision goes to an ambiguous wait.** The plugin's correlation is
+  this thread's question (call, session, rule), never a lookup by id; a call
+  id the runtime made up (`call_` and twelve hex digits, the shape it gives
+  a call the provider named not) is never the phone's; nor is an id another
+  wait or candidate shares (two sessions), on either side. A decision is
+  handed over only while its entry is the ONLY one waiting in its session,
+  and the desk's card is told before the wait is released; a card the
+  phone answered refuses a click (`This approval was answered on your
+  phone.`), since the runtime would take it for the next approval.
+- **The phone is shown all that runs, or decides nothing.** Nothing is
+  masked or cut any more. A terminal, code or process call is offered with
+  its whole text, its folder, the run's folder written `.` and the home
+  `~` (never expanded), up to 2,000 characters, every character in a closed
+  list (printable ASCII, line break, tab, letters and digits of any
+  script). Anything else (longer, credential-shaped, a bidi or zero-width
+  character, an absolute path left, an address, a file tool whose content
+  would not be shown) is published `desk_only` with no summary: the phone
+  says "Decide this one on your Mac." and a decision on it is refused.
+- **Nothing waits for a dead runtime.** At launch every record left open
+  is closed `gone` and published so (`desk::startup`, tested through it);
+  after each pass a record past its expiry and the runtime's last minute
+  is closed `expired`, whoever forgot to say so.
+- Every case the audit wrote is a test that now refuses: a vault peer's
+  key (B1), a revocation a peer writes back (B2, K1), two sessions under
+  one id (P1), a second call waiting at the hand-over (P2), the summary
+  cases (S1 to S4), a dead wait (D1); and its three surviving mutants each
+  have a test that kills them. The round trip measured again with the
+  acceptance in place: p50 0.83 s, p95 1.47 s (30 samples). What stays
+  open is in `_pilot/suivis.md`: a phone whose clock is wrong is refused in
+  silence, the rows grow without retention, the Hermes names are guarded by
+  an ignored test, and the bench does not wake a suspended iPhone.
