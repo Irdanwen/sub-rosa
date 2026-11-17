@@ -78,8 +78,9 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     let now = now();
     query(
         "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd,
-                                spent_usd, status, source, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9)
+                                spent_usd, status, source, created_at, updated_at, temporary)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9,
+                 EXISTS(SELECT 1 FROM agent_tasks WHERE hermes_session_id = ?3 AND ephemeral = 1))
          ON CONFLICT(id) DO NOTHING",
     )
     .bind(run.id)

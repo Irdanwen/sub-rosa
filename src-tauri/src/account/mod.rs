@@ -1,6 +1,7 @@
 //! Optional account service. Identity tokens and decryption keys never cross
 //! the webview boundary. Signing out leaves local work intact.
 pub(crate) mod carpe_diem_link;
+mod code_runs;
 mod compaction;
 pub mod conversations;
 pub mod crypto;

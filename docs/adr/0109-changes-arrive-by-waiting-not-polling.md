@@ -85,3 +85,29 @@ the synchronisation last, after the search index and the embeddings.
 - **Four downloads in flight.** The service holds a request slot for the
   whole of a chunk's object-storage read; a phone and a desktop sharing
   sixteen would throttle each other.
+
+## Addendum 2026-11-16: a row the library refuses is set aside, never the page
+
+Found by the audit of lot C6.1: a received revision whose row this library's
+schema refused (a null in a `NOT NULL` column) came out of `apply` as
+`storage_unavailable`, not `sync_format_invalid`. `admit` then neither
+rolled back to its savepoint nor set the revision aside: the page's
+transaction failed, the cursor stayed where it was, and every later pass
+read the same page and failed again. Because a pass receives before it
+sends (ADR-0108), one such row stopped the account's synchronisation in
+both directions on every device that received it, without a card or an
+issue. Any device holding the vault key could send one: a compromised one,
+a bugged one, or a later build with a column this one requires.
+
+The rule, for every class: **a received row is untrusted input, and what
+this library refuses of it is that row's problem.** `admit` sets aside, as
+an issue on the inbox lane, any revision whose row its codec refuses
+(`sync_format_invalid`) or whose write SQLite refuses by a constraint, a
+type, a range or a size (primary result codes 19, 20, 25 and 18, read by
+`sync_issues::refused_by_schema`); the savepoint takes back what it wrote,
+`applying` included, and the page goes on. A failure that is not about the
+row (a lock, a full disk, an I/O error) still stops the pass: skipping a
+revision for a reason that will pass would lose it. A table may also check
+its rows before writing them (`code::mirror::admit_row`, a closed list of
+columns, types and bounds); the schema rule is the net under every table
+that does not.

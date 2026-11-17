@@ -99,6 +99,13 @@ fn stays_local(t: &Table, prefix: &str) -> String {
         // The service names objects by UUID; a workflow under any other id
         // (none is made so, ADR-0118) stays here rather than being refused.
         "studio_workflows" => super::studio_workflows::named_by_uuid(prefix),
+        // A run mirror leaves once every app of the account reads it (the
+        // version gate of ADR-0110 section 5); its deletion leaves only for
+        // an object the service may hold (ADR-0130).
+        "code_run_mirrors" if prefix == "OLD." => {
+            format!(" AND {}", super::code_runs::known_to_service("OLD.id"))
+        }
+        "code_run_mirrors" => super::code_runs::mirrors_ready(),
         _ => String::new(),
     }
 }
@@ -120,6 +127,20 @@ pub(crate) async fn enqueue_existing(
     }
     let object = object_column(t);
     query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},{object},'{}',{},0 FROM {} WHERE {object} NOT IN (SELECT object_id FROM account_sync_outbox) AND {object} NOT IN (SELECT object_id FROM account_sync_heads) AND ({filter}){}",t.kind,snapshot_body(t,&format!("{}.",t.name)),t.name,stays_local(t,&format!("{}.",t.name)))).execute(pool).await?;
+    Ok(())
+}
+/// Queues the mirror of every run this device holds that has no unsent row:
+/// what the version gate held back leaves once, as it stands (ADR-0130).
+pub(super) async fn enqueue_own_mirrors(pool: &SqlitePool) -> Result<(), AppError> {
+    let t = table("code_run_mirrors")?;
+    let bound = query("SELECT 1 FROM account_sync_control WHERE id=1 AND account_id IS NOT NULL")
+        .fetch_optional(pool)
+        .await?
+        .is_some();
+    if !bound {
+        return Ok(());
+    }
+    query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_run_mirrors WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND EXISTS(SELECT 1 FROM code_runs r WHERE r.id=code_run_mirrors.run_id)",t.kind,snapshot_body(t,"code_run_mirrors."))).execute(pool).await?;
     Ok(())
 }
 /// For a row that belongs to a chat through its `task_id`.
@@ -263,6 +284,7 @@ pub async fn install(pool: &SqlitePool) -> Result<(), sqlx::error::Error> {
         managed.push((name, sql));
     }
     managed.extend(super::session_folders::triggers(UUID_SQL));
+    managed.push(super::code_runs::forget_trigger());
     install_managed(pool, &managed).await?;
     query(&format!("CREATE TRIGGER IF NOT EXISTS account_membership_insert AFTER INSERT ON note_folders WHEN (SELECT account_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN INSERT INTO account_note_folders(id,note_id,folder_id,assigned_at) SELECT {UUID_SQL},NEW.note_id,NEW.folder_id,NEW.assigned_at WHERE NOT EXISTS(SELECT 1 FROM account_note_folders WHERE note_id=NEW.note_id AND folder_id=NEW.folder_id); UPDATE account_note_folders SET deleted=0,assigned_at=NEW.assigned_at WHERE note_id=NEW.note_id AND folder_id=NEW.folder_id; END")).execute(pool).await?;
     query("CREATE TRIGGER IF NOT EXISTS account_membership_delete AFTER DELETE ON note_folders WHEN (SELECT account_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN UPDATE account_note_folders SET deleted=1 WHERE note_id=OLD.note_id AND folder_id=OLD.folder_id; END").execute(pool).await?;
@@ -610,10 +632,18 @@ async fn admit(
             }
             Ok(outcome)
         }
-        Err(failure) if failure.code == "sync_format_invalid" => {
+        // A row this library refuses, by its codec or by its schema (a
+        // NOT NULL, a CHECK, a type), is that row's problem, never the
+        // page's: it is set aside and the stream goes on (ADR-0109 addendum
+        // of 2026-11-16). A storage failure that is not about the row still
+        // stops the pass, because skipping it would lose data.
+        Err(failure)
+            if failure.code == "sync_format_invalid"
+                || super::sync_issues::refused_by_schema(&failure) =>
+        {
             query("ROLLBACK TO admit").execute(&mut *conn).await?;
             query("RELEASE admit").execute(&mut *conn).await?;
-            record_issue_on(conn, "inbox", &c.revision, &failure.code).await?;
+            record_issue_on(conn, "inbox", &c.revision, "sync_format_invalid").await?;
             summary.parked += 1;
             Ok(Admitted::Parked)
         }
@@ -1122,7 +1152,7 @@ pub(super) async fn apply(
     // A run mirror is refused unless this device's own writer could have
     // made it: no path, no token, inside its bounds (ADR-0130).
     if t.name == "code_run_mirrors" {
-        crate::code::mirror::admit_row(&c.object_id, &row)?;
+        super::code_runs::admit(conn, &c.object_id, &row).await?;
     }
     // The object a connector arrived under is the one it leaves under again.
     if t.name == "connectors" {

@@ -30,6 +30,15 @@ CREATE TABLE IF NOT EXISTS code_run_mirrors (
 
 CREATE INDEX IF NOT EXISTS code_run_mirrors_updated ON code_run_mirrors(updated_at);
 
+-- A run of a temporary chat (ADR-0083) is marked on the run itself, at its
+-- creation and whenever its chat is seen temporary, so it never gets a
+-- mirror even after the chat is left and its row deleted.
+ALTER TABLE code_runs ADD COLUMN temporary INTEGER NOT NULL DEFAULT 0;
+
+-- Whether every app of the account reads run mirrors (the version gate of
+-- ADR-0110 section 5). Until then no mirror leaves this device.
+ALTER TABLE account_storage_state ADD COLUMN mirrors_ready INTEGER NOT NULL DEFAULT 0;
+
 -- A run deleted on its device takes its mirror with it, and the mirror's
 -- deletion leaves as a tombstone through the registry's own trigger.
 CREATE TRIGGER IF NOT EXISTS code_run_mirrors_follow_runs AFTER DELETE ON code_runs

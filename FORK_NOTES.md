@@ -6115,3 +6115,32 @@ Un run de code se suit depuis le téléphone par son **miroir de run**, une lign
   (une `watch` qui ne garde que la dernière). Les runs du chat de l'app restent
   `working` jusqu'à leur fin ; C6.2 posera `waiting` avec la ligne d'approbation.
 - **Migration** : 088 prise hors de la plage du plan (085 réservée à C6.2).
+
+### Passe 2 après l'audit (2026-11-16, 5,25/10)
+
+- **E1, la cause de fond** : une ligne reçue que le schéma refuse (contrainte,
+  type, plage, taille ; codes SQLite 19, 20, 25, 18 lus par
+  `account/sync_issues.rs::refused_by_schema`) est MISE DE CÔTÉ par `admit`
+  comme une ligne mal formée, quelle que soit la classe ; avant, elle sortait en
+  `storage_unavailable` et gelait la synchro du compte entier. Addendum
+  d'ADR-0109. Test par classe : `a_row_the_schema_refuses_is_set_aside_in_every_class`.
+- **Le miroir** est découpé : `code/mirror.rs` (types, liste, commande),
+  `mirror/filters.rs` (les `safe_*`, chemins et jetons), `mirror/admit.rs` (liste
+  fermée colonnes / types / bornes, identique pour l'émetteur et le receveur),
+  `mirror/writer.rs` (bureau : une transaction `BEGIN IMMEDIATE`, au plus une
+  écriture par 30 s hors changement de statut ou de phase, coût aux 5 cents,
+  `account::poke` quand la phase ou le statut bouge). `list()` saute une ligne
+  qui ne se décode pas.
+- **Temporaire** : colonne `code_runs.temporary` (088), posée à la création et
+  dès que la discussion est vue temporaire ; une discussion introuvable vaut
+  temporaire pour un run de l'app.
+- **Porte de version** : `account/code_runs.rs` (`MIRRORS_SINCE` = 1.98.0,
+  colonne `account_storage_state.mirrors_ready` en 088, ouverte par
+  `storage::refresh_gate` avec celle du format compact) ; à l'ouverture, chaque
+  miroir part une fois. ⚠️ Une release coupée avant la fusion de C6.1 ne doit pas
+  porter 1.98.0.
+- **Pierre tombale** : un miroir jamais scellé puis effacé n'envoie rien
+  (déclencheur `account_sync_code_run_mirrors_forget`).
+- **Vitest anti-sondage** : suit les imports de tout module qui lit le miroir et
+  refuse minuteur ou boucle ; dans `src/lib/tauri.ts`, seules les déclarations qui
+  touchent le miroir sont jugées.
