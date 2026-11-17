@@ -655,3 +655,116 @@ never sent, the halt within a second) and end to end. The two surviving
 mutants of the counter-check (P2-B3) are killed: a session that names no
 mode does not start a turn (end to end), and tool names compare exactly,
 case included (`bash` is not `Bash`, in the passthrough).
+
+## Addendum 2026-11-17: opencode through ACP, and the engine chosen per run (lots C4.4 and C4.5)
+
+opencode (`opencode acp`, npm `opencode-ai`, MIT, measured with 1.19.5) is
+the second external engine. It speaks the OpenAI chat completions API, not
+Anthropic's Messages, so it does **not** go through this passthrough: its
+provider is the run's **completion proxy** of lot C4.1b (ADR-0127 addenda:
+the run's own port and token, a closed list of fields, the run's backend on
+the `/v1` rail, the run budget as a stop line metered from the operator's
+reported cost, ADR-0124). The key stays with the backend; the engine holds
+the run's token. What C4.3 built is reused as it is: the ACP client, the
+translator, the permission path (rules, trust, hooks, one action, refusing
+first), the jail, the egress proxy, the closed environment, the watch.
+
+1. **Its configuration is the app's alone.** The whole of it travels in
+   `OPENCODE_CONFIG_CONTENT` (`acp::opencode::config`): one provider
+   (`subrosa`, the completion proxy), one model for everything, the
+   `build` agent alone (`plan`, `general`, `explore` disabled), no MCP
+   server, no plugin, no instruction file, no sharing, no updater, no
+   language server, no formatter, no snapshot. The project's configuration
+   is switched off (`OPENCODE_DISABLE_PROJECT_CONFIG`: `opencode.json`,
+   `.opencode/` with its agents, commands, plugins and tools, and its
+   `AGENTS.md`); a trusted folder's `AGENTS.md` (else `CLAUDE.md`) reaches
+   the model through the app, as for Claude Code. `HOME` and the four XDG
+   folders are new for each run, so the person's `~/.config/opencode`,
+   `~/.opencode` and stored logins are never read. The configuration
+   folder (`XDG_CONFIG_HOME`, `<engine home>/config-runs/<run>`) is made by
+   the app outside the jail's writable state: the engine cannot add an
+   agent, a command, a plugin or a tool to it, nor install there. Any
+   `OPENCODE_*` or `OTEL_*` variable off a closed, exact list refuses the
+   start (`opencode::variable_refusal`).
+2. **A closed list of tools, held three times.** The permission `*` is
+   `deny`, which takes every other tool off what the model is offered;
+   `bash`, `read`, `edit` (which covers `write`) and `external_directory`
+   are `ask`, so each call reaches the client. Measured with 1.19.5: the
+   model is offered exactly `bash`, `edit`, `read`, `write`. The completion
+   proxy holds an `EngineGate` (`hermes_bridge::headless`): a request that
+   offers any other tool, or names another model, is refused (403) before
+   anything is sent, the proxy is closed for good, and the run's driver is
+   woken and stops the run (as the passthrough does for Claude Code). The
+   client refuses a call of any other name, and judges each call on its
+   closed schema (`opencode::SCHEMAS`).
+3. **One mode, checked.** `session/new` must say `build` and offer nothing
+   else, and name the run's model and offer nothing else (its
+   `configOptions`); any later update to another mode or model stops the
+   run. A prompt that starts with `/` (an opencode command, which may name
+   its own agent or model) is refused.
+4. **A permission request is judged on the call, not on itself.**
+   opencode's requests carry neither the tool nor its input (a read's is
+   `{}`); the call's name is its announcement's first title, its input the
+   last whole one its updates gave (`Translator::call_input`), and a call
+   it asks about twice (`external_directory`, then the tool) is judged
+   once. No input known: refused. opencode never expands `~`: such a path
+   is judged as the folder's `~` and asked about.
+5. **Its own traffic off** (names read in the binary): the model catalog it
+   fetches every hour from `models.opencode.ai` (`OPENCODE_DISABLE_MODELS_FETCH`),
+   the updater, the default plugins and every package plugin
+   (`OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_PURE`), language server
+   downloads, the embedded web pages; and the npm install of
+   `@opencode-ai/plugin` in every configuration folder (`registry.npmjs.org`),
+   which it skips for a folder it cannot write or whose manifest and lock
+   already list the package: the app does both.
+6. **The version** is checked twice: its package manifest, when there is
+   one beside the binary, before the start; `agentInfo` at `initialize`
+   (`OpenCode`, 1.19.5 or later) always.
+7. **The engine is chosen per run** (C4.5): `--engine hermes|claude-code|opencode`,
+   Hermes when none is named; `subrosa-code engines` lists what is
+   installed (Hermes in the app's data, Claude Code's adapter named or on
+   the `PATH`, opencode named or on the `PATH`), each checked as a run
+   would check it. The app's "Agent CLI access" setting (the sandboxed
+   Hermes driving an installed CLI, its state folders opened to the jail)
+   is retired: the soul no longer offers it, Settings explains what
+   replaced it, and an earlier flag is removed at the next runtime start.
+   The app's run bar still runs Hermes alone: an engine run from the app's
+   own window is a later lot.
+
+Closed by construction, as for Claude Code: a new run, build mode, a
+trusted folder, macOS. A model whose id holds `gpt-` makes opencode offer
+`apply_patch` instead of `edit` and `write`: refused by the gate, the run
+stops (fail closed); opening it is a later decision.
+
+**A request waits for its call's input.** On the real bench, opencode
+sometimes asked a permission before the update that carries the call's
+input, and twice before announcing the call at all: the client refused
+those calls (fail closed, but wrong). A request whose call is not yet
+announced whole (its name and its input's required key) now waits for it,
+10 s at most, then is refused.
+
+**The gate, measured on 2026-11-17** (`kimi-k2-7-code`, the model Hermes
+was measured with on these tasks; the five terminal tasks of `gate20`
+C4.3 used; $0.50 a task, `--jobs 1`, `--approvals checks`):
+- counting within 1 %: 74 completions of the run against 74 events of
+  `/buyer/usage`, paired one by one on model, input and output tokens,
+  $0.274167 counted against $0.2741664 billed (**+0.0002 %**, the largest
+  difference on one call $0.0000005); after the fix above, 36 against 36,
+  **+0.0036 %**. The run's side is the operator's reported cost of each
+  completion, through the run's backend (each printed by the CLI);
+- 0 `code egress` row over the 11 real runs;
+- score 3 of 5 on both passes. The first pass's two failures were the
+  race above; the second's are the shared policy (`git reset --hard`,
+  `sqlite3 shop.db`, asked, refused by `--approvals checks`), as for Hermes
+  and Claude Code. A score "within the noise of its own provider" is not
+  measurable: opencode has no provider of its own, and five tasks do not
+  measure the noise. Cost of the lot: $0.3157.
+
+Mutants, one campaign on a copy (19): a tool off the list let through by
+the gate, by the client or by the configuration, another model, a key off
+a schema, a folder other than the run's, the project's mode accepted, a
+mode update ignored, the project's configuration or the catalog switch
+removed, a variable off the list passed, the key as the provider's token
+(end to end), the engine not the one asked, Hermes not the default, the
+request judged on its own input (end to end), judged before the input is
+known, the retired setting still opening; 19 killed.

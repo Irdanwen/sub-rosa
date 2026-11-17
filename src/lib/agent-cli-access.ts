@@ -1,9 +1,8 @@
-/** The literal token June's soul tells it to emit when an agent CLI fails
- * because the sandbox blocks its state folders (JUNE_SOUL_CLI_BLOCKED_MD in
- * src-tauri/src/hermes_bridge.rs — the two must stay in sync). The agent can
- * never flip the setting itself: the flag file lives outside every sandbox
- * write root by design, so the request is rendered as a card the user
- * approves with one click. */
+/** The literal token an earlier soul told the agent to emit to request the
+ * "Agent CLI access" setting. The setting is retired (lot C4.5: the coding
+ * CLIs run as the engine of a code run instead), and the soul no longer
+ * names the token; an old transcript's token still renders as a card that
+ * says what replaced it, never as text. */
 export const AGENT_CLI_ACCESS_REQUEST_TOKEN = "[REQUEST:AGENT_CLI_ACCESS]";
 
 export function hasAgentCliAccessRequest(text: string) {
@@ -19,8 +18,3 @@ export function stripAgentCliAccessRequest(text: string) {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }
-
-/** Sent into the session after the user approves the request, so June knows
- * the grant is live and retries on the freshly restarted runtime. */
-export const AGENT_CLI_ACCESS_ENABLED_MESSAGE =
-  "I enabled Agent CLI access. The session now has write access to the CLI state folders; try the CLI again.";

@@ -1240,24 +1240,6 @@ export async function toggleHermesBridgeToolset(input: { name: string; enabled: 
   });
 }
 
-export type AgentCliAccessStatus = {
-  enabled: boolean;
-};
-
-/** Whether sandboxed sessions may write the state folders of installed
- * agent CLIs (Claude Code, Codex, Gemini, opencode). */
-export async function hermesAgentCliAccess() {
-  return invoke<AgentCliAccessStatus>("hermes_agent_cli_access");
-}
-
-/** Persists the Agent CLI access opt-in and retires the sandboxed runtime so
- * the next session spawns with matching sandbox grants. */
-export async function setHermesAgentCliAccess(enabled: boolean) {
-  return invoke<AgentCliAccessStatus>("set_hermes_agent_cli_access", {
-    request: { enabled },
-  });
-}
-
 /** What the first start under ADR-0140 set aside from the assistant's
  * folder (hooks, scripts, routines that run a script, plugins, installed
  * servers, the scanner), what it left in place but flagged, and what the

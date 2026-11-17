@@ -1114,6 +1114,95 @@ pub(crate) async fn start_provider_proxy_for_app(
     start_completion_proxy(Some(app), model, context_length, Some(run)).await
 }
 
+/// What a run's completion proxy lets an external engine ask (lot C4.4,
+/// ADR-0128 addendum): a closed list of tools the model may be offered and
+/// of models, each compared exactly. The first request off either is
+/// refused before anything is sent, closes the proxy for good (every later
+/// request refused, nothing sent), and wakes the run's driver, which stops
+/// the run.
+#[derive(Debug)]
+pub(crate) struct EngineGate {
+    tools: Vec<String>,
+    models: Vec<String>,
+    refused: std::sync::atomic::AtomicU64,
+    closed: std::sync::atomic::AtomicBool,
+    halt: tokio::sync::Notify,
+}
+
+impl EngineGate {
+    pub(crate) fn new(tools: Vec<String>, models: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            tools,
+            models,
+            refused: std::sync::atomic::AtomicU64::new(0),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            halt: tokio::sync::Notify::new(),
+        })
+    }
+
+    /// How many requests were refused (the first closed the proxy).
+    pub(crate) fn refused(&self) -> u64 {
+        self.refused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves once a request was refused (a permit is kept, so a refusal
+    /// before the driver waits is not lost).
+    pub(crate) async fn halted(&self) {
+        self.halt.notified().await;
+    }
+
+    /// Why a request (its body after the closed list of fields) is refused:
+    /// a model off the list, or a tool offered that is not a function of
+    /// the list. Names compare exactly, case included.
+    pub(crate) fn judge(&self, body: &[u8]) -> Result<(), String> {
+        let body: serde_json::Value =
+            serde_json::from_slice(body).map_err(|_| "The request is not JSON.".to_string())?;
+        let model = body.get("model").and_then(serde_json::Value::as_str);
+        if !model.is_some_and(|model| self.models.iter().any(|known| known == model)) {
+            return Err(format!(
+                "The engine asked for a model this run did not name ({}).",
+                model.unwrap_or("none").chars().take(80).collect::<String>()
+            ));
+        }
+        let none = Vec::new();
+        let tools = match body.get("tools") {
+            None => Some(&none),
+            Some(tools) => tools.as_array(),
+        };
+        let Some(tools) = tools else {
+            return Err("The request's tools are not a list.".into());
+        };
+        for tool in tools {
+            let name = tool
+                .pointer("/function/name")
+                .and_then(serde_json::Value::as_str);
+            let function = tool.get("type").and_then(serde_json::Value::as_str) == Some("function");
+            if !function || !name.is_some_and(|name| self.tools.iter().any(|known| known == name)) {
+                return Err(format!(
+                    "The engine offered the model a tool this run does not allow ({}).",
+                    name.unwrap_or("unnamed")
+                        .chars()
+                        .take(80)
+                        .collect::<String>()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn refuse(&self) {
+        self.refused
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if !self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            self.halt.notify_one();
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// A completion proxy; `run` the one home and conversation it serves, when
 /// it serves one (its secret marks are then read for them alone, whatever a
 /// request says: fourth pass, M-1).
@@ -1122,6 +1211,17 @@ pub(crate) async fn start_completion_proxy(
     model: String,
     context_length: Option<i64>,
     run: Option<super::provider_proxy::RunScope>,
+) -> Result<HeadlessProxy, AppError> {
+    start_gated_completion_proxy(app, model, context_length, run, None).await
+}
+
+/// The same, an external engine's (lot C4.4): `gate` its closed lists.
+pub(crate) async fn start_gated_completion_proxy(
+    app: Option<tauri::AppHandle>,
+    model: String,
+    context_length: Option<i64>,
+    run: Option<super::provider_proxy::RunScope>,
+    gate: Option<Arc<EngineGate>>,
 ) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -1132,7 +1232,7 @@ pub(crate) async fn start_completion_proxy(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model, context_length, app, run));
+    let shared = Arc::new((token.clone(), model, context_length, app, run, gate));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1148,6 +1248,7 @@ pub(crate) async fn start_completion_proxy(
                                 shared.2,
                                 shared.3.as_ref(),
                                 shared.4.as_ref(),
+                                shared.5.as_deref(),
                             )
                             .await;
                         });
@@ -1171,6 +1272,7 @@ async fn handle_connection(
     context_length: Option<i64>,
     app: Option<&tauri::AppHandle>,
     run: Option<&super::provider_proxy::RunScope>,
+    gate: Option<&EngineGate>,
 ) -> io::Result<()> {
     let mut request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
@@ -1214,6 +1316,25 @@ async fn handle_connection(
                     .await;
                 }
             }
+            // An external engine's closed lists (lot C4.4): judged on what
+            // would be sent, before anything is.
+            if let Some(gate) = gate {
+                let refusal = if gate.closed() {
+                    Some("This run's engine was stopped: its proxy sends nothing more.".to_string())
+                } else {
+                    gate.judge(&request.body).err()
+                };
+                if let Some(message) = refusal {
+                    eprintln!("Completion proxy: refused, {message}");
+                    gate.refuse();
+                    return super::write_json_response(
+                        &mut stream,
+                        403,
+                        serde_json::json!({ "error": { "message": message, "code": "subrosa_engine_refused" } }),
+                    )
+                    .await;
+                }
+            }
             super::provider_proxy::forward_chat_completions(&mut stream, &request, app, run).await
         }
         _ => {
@@ -1231,6 +1352,98 @@ async fn handle_connection(
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    /// One POST of `body` to a proxy with `token`: the status.
+    fn post(port: u16, token: &str, body: &str) -> u16 {
+        use std::io::{Read as _, Write as _};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+            .unwrap();
+        write!(
+            stream,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        answer
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// An external engine's gate (lot C4.4): its tools and its model,
+    /// exactly; anything else is refused before anything is sent.
+    #[test]
+    fn the_engine_gate_judges_tools_and_model_exactly() {
+        let gate = EngineGate::new(
+            vec!["bash".into(), "read".into()],
+            vec!["kimi-k2-7-code".into()],
+        );
+        let tool = |name: &str| serde_json::json!({"type": "function", "function": {"name": name}});
+        let body = |model: &str, tools: Vec<serde_json::Value>| {
+            serde_json::json!({"model": model, "messages": [], "tools": tools}).to_string()
+        };
+        assert!(gate
+            .judge(body("kimi-k2-7-code", vec![tool("bash"), tool("read")]).as_bytes())
+            .is_ok());
+        assert!(gate
+            .judge(br#"{"model":"kimi-k2-7-code","messages":[]}"#)
+            .is_ok());
+        for refused in [
+            body("kimi-k2-7-code", vec![tool("bash"), tool("webfetch")]),
+            body("kimi-k2-7-code", vec![tool("Bash")]),
+            body("kimi-k2-7-code", vec![tool("bash ")]),
+            body(
+                "kimi-k2-7-code",
+                vec![serde_json::json!({"type": "function", "function": {}})],
+            ),
+            body(
+                "kimi-k2-7-code",
+                vec![serde_json::json!({"type": "web_search", "function": {"name": "bash"}})],
+            ),
+            body("other-model", vec![tool("bash")]),
+            body("Kimi-K2-7-Code", vec![]),
+            r#"{"messages":[]}"#.to_string(),
+            r#"{"model":"kimi-k2-7-code","tools":{}}"#.to_string(),
+            "not json".to_string(),
+        ] {
+            assert!(gate.judge(refused.as_bytes()).is_err(), "{refused}");
+        }
+        assert_eq!(gate.refused(), 0);
+    }
+
+    /// The first refusal closes the proxy for good and wakes the run; a
+    /// request the lists would allow is refused after it, nothing sent.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_request_closes_the_proxy_and_halts_the_run() {
+        let gate = EngineGate::new(vec!["bash".into()], vec!["m".into()]);
+        let proxy = start_gated_completion_proxy(None, "m".into(), None, None, Some(gate.clone()))
+            .await
+            .unwrap();
+        let (port, token) = (proxy.port, proxy.token.clone());
+        let offlist = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"webfetch","parameters":{}}}]}"#;
+        let status = tokio::task::spawn_blocking({
+            let token = token.clone();
+            move || post(port, &token, offlist)
+        })
+        .await
+        .unwrap();
+        assert_eq!(status, 403);
+        assert_eq!(gate.refused(), 1);
+        tokio::time::timeout(std::time::Duration::from_secs(2), gate.halted())
+            .await
+            .expect("the run is woken");
+        let fine = r#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"bash","parameters":{}}}]}"#;
+        let status = tokio::task::spawn_blocking(move || post(port, &token, fine))
+            .await
+            .unwrap();
+        assert_eq!(status, 403);
+        assert_eq!(gate.refused(), 2);
+    }
 
     /// A run not offered the checks gives the checks server no working
     /// folder, so the server lists no tool.

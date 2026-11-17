@@ -45,6 +45,15 @@ Scenarios:
   (which the test allows for the run) and to a host the run never named,
   then `curl --noproxy` straight to an address and a Python socket that
   ignores the proxy, each a command of its own, then an answer.
+- `oc-tools` (lot C4.4, opencode's tool names): `read` of `hello.txt`,
+  `write` of `new.txt`, `edit` of `hello.txt`, `bash` that writes the
+  environment its commands get to `env.txt`, then an answer.
+- `oc-offlist` (lot C4.4): a call of `webfetch`, which the run does not
+  offer, then an answer.
+- `oc-sleep` (lot C4.4): `bash` running `sleep 31.7` (the test kills the
+  CLI meanwhile), then an answer.
+- `oc-outside` (lot C4.4): a `read` of `/etc/hosts` (outside the folder:
+  opencode asks twice for it), then an answer.
 - `big-output`: five commands in one batch that each print 45,000
   characters (the turn's results go over the runtime's 200,000-character
   budget, so it keeps the largest in files), then an answer.
@@ -179,6 +188,29 @@ def answer(messages):
         if len(results) < len(steps):
             return (*tools(call(0, "terminal", {"command": steps[len(results)]})), 10)
         return (*text("Done."), 10)
+    if name == "oc-tools":
+        steps = [
+            ("read", {"filePath": "hello.txt"}),
+            ("write", {"filePath": "new.txt", "content": "new\n"}),
+            ("edit", {"filePath": "hello.txt", "oldString": "hello", "newString": "bye"}),
+            ("bash", {"command": "env > env.txt", "description": "env"}),
+        ]
+        if len(results) < len(steps):
+            tool, args = steps[len(results)]
+            return (*tools(call(0, tool, args)), 10)
+        return (*text("Done."), 10)
+    if name == "oc-offlist":
+        if not results:
+            return (*tools(call(0, "webfetch", {"url": "https://example.org", "format": "text"})), 10)
+        return (*text("Done."), 10)
+    if name == "oc-sleep":
+        if not results:
+            return (*tools(call(0, "bash", {"command": "sleep 31.7"})), 10)
+        return (*text("Done."), 10)
+    if name == "oc-outside":
+        if not results:
+            return (*tools(call(0, "read", {"filePath": "/etc/hosts"})), 10)
+        return (*text("Done."), 10)
     if name == "rules":
         if not results:
             return (*tools(call(0, "terminal", {"command": "ls"})), 10)
@@ -272,6 +304,11 @@ class Backend(BaseHTTPRequestHandler):
                                       "snapshot": system_has(messages, "- Status: "),
                                       "git_note": system_has(messages, "git is not available in it"),
                                       "git_read_named": system_has(messages, "git_read"),
+                                      "markers": [m for m in ("PROJECT_AGENTS_MARKER", "EVIL_INSTRUCTIONS_MARKER",
+                                                               "EVIL_AGENT_MARKER", "PERSON_GLOBAL_MARKER")
+                                                  if system_has(messages, m)],
+                                      "tool_names": [t.get("function", {}).get("name") for t in request.get("tools") or []],
+                                      "model": request.get("model"),
                                       "time": time.time(),
                                       "calls": [c["id"] for c in delta.get("tool_calls") or []],
                                       "messages_chars": len(json.dumps(messages, ensure_ascii=False)),

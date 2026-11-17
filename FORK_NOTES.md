@@ -6240,3 +6240,73 @@ dans `june-api/`, aucun patch Hermes géré, aucune migration.
   (`code::cli::run::cli_completion_proxy`, `code_runtime::file_run_home`) ;
   rôles de message en liste fermée (`system`, `developer`, `user`,
   `assistant`, `tool`).
+
+## opencode comme moteur, et le choix du moteur (lots C4.4 et C4.5, 2026-11-17, addenda d'ADR-0127 et d'ADR-0128)
+
+`subrosa-code run --engine opencode` fait travailler opencode par `opencode acp`,
+avec le client ACP de C4.3 (aucune copie) : même prison, même proxy d'egress,
+même environnement en liste fermée, même veille hors prison, mêmes règles,
+confiance et timeline. Son modèle est le proxy de complétion du run (C4.1b) et le
+backend du run, avec le jeton du run, jamais la clé `cdm_`. Rien dans `june-api/`,
+aucun patch Hermes, aucune migration.
+
+- **opencode (dépendance de la personne, pas du dépôt)** : paquet npm `opencode-ai`
+  **1.19.5**, licence **MIT** (fichier `LICENSE` du paquet, « Copyright (c) 2025
+  opencode », vérifié le 2026-11-17), binaire Bun `opencode-darwin-arm64` 1.19.5.
+  Installé par npm hors du dépôt (pour le lot : `_pilot/p4-opencode/tools/`),
+  trouvé sur le `PATH` ou désigné par `SUBROSA_OPENCODE` ; version minimale
+  vérifiée au manifeste avant le lancement et au `initialize` (`agentInfo`).
+  Aucun code d'opencode n'est repris.
+- **Fichiers ajoutés** : `src-tauri/src/code/acp/opencode.rs` (+ `opencode_tests.rs`),
+  `src-tauri/src/code/acp/engines.rs` (détection, C4.5), `src-tauri/tests/code_opencode_cli.rs`.
+- **Fichiers du fork modifiés** : `code/acp/{mod,config,permission,updates}.rs`,
+  `code/cli/{engine_run,run,args,budget,mod}.rs`, `hermes_bridge/headless.rs`
+  (`EngineGate`, `start_gated_completion_proxy`), `hermes_bridge/headless/engine.rs`
+  (moteurs nommés, liste fermée des variables `OPENCODE_*`), `engine_jail_tests.rs`,
+  `tests/fixtures/code_guard_backend.py` (scénarios `oc-*`),
+  `scripts/code-eval/codeeval/engines.py` (moteur `opencode` du banc) et son test,
+  `docs/code-cli.md`, ADR-0127 et 0128 (addenda).
+
+### Fichiers upstream modifiés (C4.5 : l'option « Agent CLI access » retirée)
+
+| Fichier | Changement | Réappliquer |
+|---|---|---|
+| `src-tauri/src/hermes_bridge.rs` | `JUNE_SOUL_CLI_BLOCKED_MD` ne nomme plus le jeton `[REQUEST:AGENT_CLI_ACCESS]` et renvoie vers `--engine claude-code`/`opencode` ; commandes `hermes_agent_cli_access` et `set_hermes_agent_cli_access` supprimées ; `agent_cli_access_enabled` répond toujours `false` et supprime l'ancien drapeau (`retire_agent_cli_access`, testé, lien jamais suivi) | Oui ; ne pas reprendre un retour de l'option d'upstream |
+| `src-tauri/src/hermes_bridge/sandbox_profile.rs` | `RUNTIME_STATE_DIRS` en `pub(crate)` (le test de C4.4 vérifie que le dossier de configuration d'opencode n'en est pas) | Oui |
+| `src-tauri/src/lib.rs` | les deux commandes retirées de la liste desktop | Oui |
+| `src/components/settings/AgentSettingsSection.tsx` | la ligne « Agent CLI access » et son interrupteur deviennent « Coding CLIs as engines », sans interrupteur | Oui |
+| `src/components/agent/AgentWorkspace.tsx` | la carte du jeton ne propose plus rien : elle dit ce qui a remplacé l'option (anciennes transcriptions) ; plomberie d'activation supprimée | Oui |
+| `src/lib/tauri.ts`, `src/lib/agent-cli-access.ts` | enveloppes IPC et message d'activation supprimés | Oui |
+| `src/locales/*.json`, `backend-messages.json` | phrases ajoutées et retirées par l'extracteur, puis traduites | Relancer l'extraction |
+| `src/test/agent-workspace.test.tsx`, `src/test/app-settings.test.tsx` | tests de l'ancienne option remplacés | Oui |
+
+Le paramètre `agent_cli_access` et la section du profil qu'il commandait restent
+(code upstream, ré-fusion plus simple) ; la production ne passe jamais `true`.
+Réglages existants : le fichier `agent-cli-access` est supprimé au premier lancement
+d'un runtime, et l'accès qu'il ouvrait ne l'est plus pour personne.
+
+### Pièges
+
+- opencode envoie ses demandes de permission sans l'outil ni ses arguments (une
+  lecture arrive avec `rawInput: {}`) : le client juge l'appel tel que la mise à jour
+  `in_progress` l'a annoncé (`Translator::call_input`), une seule fois même quand
+  opencode demande deux fois (`external_directory` puis l'outil).
+- `Npm.install` d'opencode installe `@opencode-ai/plugin` dans chaque dossier de
+  configuration (contact de `registry.npmjs.org`) : il ne le fait pas quand le
+  dossier n'est pas inscriptible ou quand `node_modules`, `package.json` et
+  `package-lock.json` le listent déjà ; l'app fait les deux.
+- opencode ne développe pas `~` : `~/x` est `<dossier>/~/x` (jugé tel, et demandé).
+- Pour un modèle dont l'identifiant contient `gpt-`, opencode remplace `edit`/`write`
+  par `apply_patch`, hors liste : le proxy refuse et le run s'arrête (fermé).
+- opencode demande parfois la permission AVANT d'annoncer l'entrée de l'appel (mesuré
+  au banc réel) : la demande attend l'entrée (10 s au plus), puis elle est refusée.
+- `opencode acp` lance son propre serveur HTTP local et s'y connecte : port choisi par
+  le CLI (`--hostname 127.0.0.1 --port`), accordé dans le profil en écoute et en
+  connexion, mot de passe aléatoire du run (`OPENCODE_SERVER_PASSWORD`).
+- opencode écrit `.gitignore` dans son dossier de configuration s'il manque, et meurt
+  sur un refus de la prison : l'app l'écrit d'abord (même contenu).
+- opencode ajoute `cwd` (son dossier) aux arguments annoncés d'un `bash` : admis
+  seulement s'il nomme le dossier du run.
+- Mesures du lot (2026-11-17, `kimi-k2-7-code`) : 0,3157 $ ; comptage à +0,0002 % et
+  +0,0036 % de `/buyer/usage`, appel par appel ; 0 ligne d'egress ; 19 mutants sur 19
+  (second addendum d'ADR-0128 du jour).

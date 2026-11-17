@@ -45,6 +45,13 @@ impl BudgetMeter {
         self.limit_usd
     }
 
+    /// The ledger when this invocation started (an external engine's run
+    /// reports its tokens from it, lot C4.4).
+    #[must_use]
+    pub fn report_baseline(&self) -> CacheStats {
+        self.baseline
+    }
+
     /// What the run has spent in all, at ledger `stats`.
     #[must_use]
     pub fn spent_usd(&self, stats: CacheStats) -> f64 {

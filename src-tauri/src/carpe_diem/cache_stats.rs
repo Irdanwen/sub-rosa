@@ -155,6 +155,35 @@ pub fn record(turn: TurnUsage) {
     if let Ok(mut stats) = LEDGER.lock() {
         stats.add(turn);
     }
+    if let Ok(mut each) = EACH.lock() {
+        if let Some(each) = each.as_mut() {
+            if each.len() < MAX_EACH {
+                each.push(turn);
+            }
+        }
+    }
+}
+
+/// Each completion, kept when a run asks (an external engine's run, lot
+/// C4.4: its log names every completion, to be paired one by one with the
+/// operator's usage ledger).
+static EACH: Mutex<Option<Vec<TurnUsage>>> = Mutex::new(None);
+const MAX_EACH: usize = 10_000;
+
+/// Starts keeping each completion from now on (what was kept is dropped).
+pub fn keep_each() {
+    if let Ok(mut each) = EACH.lock() {
+        *each = Some(Vec::new());
+    }
+}
+
+/// The completions kept since [`keep_each`].
+#[must_use]
+pub fn kept() -> Vec<TurnUsage> {
+    EACH.lock()
+        .ok()
+        .and_then(|each| each.clone())
+        .unwrap_or_default()
 }
 
 /// A streamed completion started; its usage comes with its last frame.
@@ -216,6 +245,26 @@ pub struct CacheStatsDto {
 #[cfg(test)]
 mod tests {
     use super::{CacheStats, TurnUsage};
+
+    /// Lot C4.4: a run that asks keeps each measured completion, in order,
+    /// for its pairing with the operator's ledger; an unmeasured one is not
+    /// a completion.
+    #[test]
+    fn each_completion_is_kept_once_asked() {
+        super::keep_each();
+        let turn = TurnUsage {
+            prompt_tokens: 4_242_421,
+            completion_tokens: 17,
+            cost_usdc_micro: 99,
+            cost_reported: true,
+            ..TurnUsage::default()
+        };
+        super::record(turn);
+        super::record(TurnUsage::default());
+        let kept = super::kept();
+        assert!(kept.contains(&turn));
+        assert!(!kept.contains(&TurnUsage::default()));
+    }
 
     /// `generate_handler!` cannot cfg individual entries, so `lib.rs` carries
     /// two full command lists — one for desktop, one for mobile. A shared

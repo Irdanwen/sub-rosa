@@ -20,20 +20,39 @@ use std::process::{Child, Command, Stdio};
 
 use crate::domain::types::AppError;
 
-/// The engine's home under the data folder.
+/// Claude Code's home under the data folder (the jail's tests).
+#[cfg(test)]
 pub(crate) fn engine_home(data_dir: &Path) -> PathBuf {
-    data_dir.join(super::CODE_CLI_DIR).join("claude-code")
+    engine_home_named(data_dir, CLAUDE_CODE)
+}
+
+/// The engines started here (lot C4.4): each has its home and its profile,
+/// named after it. A closed list.
+pub(crate) const CLAUDE_CODE: &str = "claude-code";
+pub(crate) const OPENCODE: &str = "opencode";
+pub(crate) const ENGINE_NAMES: &[&str] = &[CLAUDE_CODE, OPENCODE];
+
+/// An engine's home under the data folder (`<data>/code-cli/<name>`).
+pub(crate) fn engine_home_named(data_dir: &Path, name: &str) -> PathBuf {
+    data_dir.join(super::CODE_CLI_DIR).join(name)
 }
 
 /// What the engine is started with.
 pub(crate) struct EngineOptions<'a> {
+    /// One of [`ENGINE_NAMES`]: its home and its profile's file.
+    pub name: &'a str,
     pub data_dir: &'a Path,
     pub working_dir: &'a Path,
     /// The program (node) and its arguments (the adapter's entry).
     pub program: &'a Path,
     pub args: Vec<OsString>,
     pub egress: &'a crate::code::egress_proxy::RunProxy,
+    /// The loopback port the engine reaches its model on: the passthrough
+    /// (Claude Code) or the run's completion proxy (opencode).
     pub passthrough_port: u16,
+    /// A loopback port the engine listens on itself and connects to (the
+    /// local server `opencode acp` drives, lot C4.4), granted both ways.
+    pub own_port: Option<u16>,
     /// The engine's own variables (the grant, the traffic switches, its
     /// config folder), set after the closed list.
     pub env: Vec<(String, String)>,
@@ -91,7 +110,13 @@ pub(crate) fn start_engine(
     options: &EngineOptions<'_>,
     stderr: Stdio,
 ) -> Result<EngineProcess, AppError> {
-    let home = engine_home(options.data_dir);
+    if !ENGINE_NAMES.contains(&options.name) {
+        return Err(AppError::new(
+            "code_engine_unknown",
+            "This engine is not one Sub Rosa starts.",
+        ));
+    }
+    let home = engine_home_named(options.data_dir, options.name);
     for dir in super::super::sandbox_profile::RUNTIME_STATE_DIRS {
         std::fs::create_dir_all(home.join(dir))
             .map_err(|error| AppError::new("code_engine_home_failed", error.to_string()))?;
@@ -137,13 +162,16 @@ pub(crate) fn start_engine(
         .env
         .iter()
         .any(|(name, _)| name == "CLAUDE_CODE_TMPDIR");
-    if let (Some(tmp), false) = (&jail_tmp, has_own) {
+    if let (Some(tmp), false, true) = (&jail_tmp, has_own, options.name == CLAUDE_CODE) {
         cmd.env("CLAUDE_CODE_TMPDIR", tmp);
     }
     super::super::sandbox_profile::own_session(&mut cmd);
     // A closed list, then what the app set put back (ADR-0127 addendum).
     super::close_the_environment(&mut cmd);
     refuse_a_credential(&cmd)?;
+    if options.name == OPENCODE {
+        refuse_an_opencode_variable(&cmd)?;
+    }
     let launch = super::super::jailed_run::Launch::of(&cmd);
     let (child, run) = super::super::jail_reaper::spawn_in_run(Some(&mark), || cmd.spawn())
         .map_err(|error| {
@@ -187,6 +215,22 @@ fn refuse_a_credential(cmd: &Command) -> Result<(), AppError> {
     Ok(())
 }
 
+/// opencode's variables are a closed, exact list (lot C4.4): any other
+/// `OPENCODE_*` or `OTEL_*` name (a stored login, another configuration,
+/// a permission override, a telemetry exporter) refuses the start.
+fn refuse_an_opencode_variable(cmd: &Command) -> Result<(), AppError> {
+    for (name, value) in cmd.get_envs() {
+        if value.is_none() {
+            continue;
+        }
+        let name = name.to_string_lossy();
+        if let Some(message) = crate::code::acp::opencode::variable_refusal(&name) {
+            return Err(AppError::new("code_engine_variable", message));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<PathBuf> {
     if !super::sandbox_available() {
@@ -197,7 +241,9 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
         super::super::sandbox_profile::CLI_JAIL_TMP_NAME,
     )
     .ok()?;
-    let loopback = vec![options.egress.port(), options.passthrough_port];
+    let mut loopback = vec![options.egress.port(), options.passthrough_port];
+    let listen: Vec<u16> = options.own_port.into_iter().collect();
+    loopback.extend(&listen);
     let mut profile = super::cli_sandbox_profile(
         &super::CliJail {
             home: &person_home,
@@ -208,7 +254,7 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
             jail_tmp: &jail_tmp,
         },
         &loopback,
-        &[],
+        &listen,
     );
     profile.push_str(&crate::code::egress_proxy::profile::network_section(
         &loopback,
@@ -217,7 +263,7 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
         &options
             .data_dir
             .join(super::CODE_CLI_DIR)
-            .join("claude-code-sandbox.sb"),
+            .join(format!("{}-sandbox.sb", options.name)),
         &profile,
     )
 }
@@ -231,7 +277,7 @@ fn write_engine_profile(_options: &EngineOptions<'_>, _home: &Path) -> Option<Pa
 /// as written (tests: what it allows and refuses).
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn profile_for_tests(options: &EngineOptions<'_>) -> Option<String> {
-    let path = write_engine_profile(options, &engine_home(options.data_dir))?;
+    let path = write_engine_profile(options, &engine_home_named(options.data_dir, options.name))?;
     std::fs::read_to_string(path).ok()
 }
 
@@ -269,5 +315,38 @@ mod tests {
         let mut held = Command::new("/usr/bin/true");
         held.env("SOMETHING", "cdm_0123456789abcdef0123456789abcdef");
         assert!(refuse_a_credential(&held).is_err());
+    }
+
+    /// opencode's variables (lot C4.4): its switches and its configuration
+    /// pass, any other `OPENCODE_*` or `OTEL_*` refuses the start.
+    #[test]
+    fn opencode_receives_its_closed_list_of_variables_only() {
+        let mut fine = Command::new("/usr/bin/true");
+        for (name, value) in crate::code::acp::opencode::TRAFFIC_OFF
+            .iter()
+            .chain(crate::code::acp::opencode::CONFIG_OFF)
+        {
+            fine.env(name, value);
+        }
+        fine.env("OPENCODE_CONFIG_CONTENT", "{}").env("HOME", "/x");
+        assert!(refuse_an_opencode_variable(&fine).is_ok());
+        for name in [
+            "OPENCODE_PERMISSION",
+            "OPENCODE_CONFIG",
+            "OPENCODE_CONFIG_DIR",
+            "OPENCODE_AUTH_CONTENT",
+            "OPENCODE_API_KEY",
+            "OPENCODE_MODELS_URL",
+            "OPENCODE_ENABLE_EXA",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+        ] {
+            let mut cmd = Command::new("/usr/bin/true");
+            cmd.env(name, "x");
+            assert!(refuse_an_opencode_variable(&cmd).is_err(), "{name}");
+        }
+        // A removed variable is no variable.
+        let mut removed = Command::new("/usr/bin/true");
+        removed.env_remove("OPENCODE_PERMISSION");
+        assert!(refuse_an_opencode_variable(&removed).is_ok());
     }
 }

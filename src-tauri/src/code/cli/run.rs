@@ -61,7 +61,7 @@ const BACKEND_BIN_ENV: &str = "SUBROSA_JUNE_API_BIN";
 const TRACE_ENV: &str = "SUBROSA_CODE_TRACE";
 /// The records of the processes a run started (`carpe_diem::orphan`), so the
 /// next run stops the ones a crashed run left behind.
-const BACKEND_RECORD: &str = "june-api.pid";
+pub(super) const BACKEND_RECORD: &str = "june-api.pid";
 const RUNTIME_RECORD: &str = "hermes.pid";
 /// The jail mark of the runtime a run started (ADR-0140, D5): what a
 /// crashed run's jail left behind is found by it at the next run.
@@ -395,7 +395,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
 /// the run's backend; `None` when the catalog does not say, or cannot be
 /// read in time (the runtime then gets its own minimum, never a third
 /// party's answer).
-async fn model_context_length(model: &str) -> Option<i64> {
+pub(super) async fn model_context_length(model: &str) -> Option<i64> {
     // The generation models' type (`ModelMode::Generation`).
     let models = tokio::time::timeout(Duration::from_secs(5), crate::june_api::list_models("text"))
         .await
@@ -1065,7 +1065,10 @@ const WRAP_UP_COMPLETIONS: u64 = crate::code::guard::WRAP_UP_COMPLETIONS as u64;
 /// Why the budget cannot be held, if it cannot: a completion came without
 /// the operator's price, or without any usage at all (a rail that streams
 /// none). Either stops the run at once.
-fn unenforceable(budget: &BudgetMeter, stats: cache_stats::CacheStats) -> Option<&'static str> {
+pub(super) fn unenforceable(
+    budget: &BudgetMeter,
+    stats: cache_stats::CacheStats,
+) -> Option<&'static str> {
     if budget.unpriced(stats) {
         Some("The operator reported no price for a completion of this model, so the run budget cannot be enforced; the run stops.")
     } else if budget.unmetered(stats) {
@@ -1216,7 +1219,11 @@ pub(super) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, 
 
 /// Starts this build's `june` backend on a free port, hands it its secrets on
 /// stdin, waits for `/livez`, and points this process's client at it.
-async fn start_backend(data_dir: &Path, base_url: &str, key: &str) -> Result<Child, String> {
+pub(super) async fn start_backend(
+    data_dir: &Path,
+    base_url: &str,
+    key: &str,
+) -> Result<Child, String> {
     let port = sidecar::free_port().map_err(|error| format!("No free local port: {error}"))?;
     let token = local_session::new_bearer_token();
     let mut command = sidecar::backend_program(resource_dir());
@@ -1394,6 +1401,25 @@ pub(crate) async fn cli_completion_proxy(
         sessions: session.into_iter().collect(),
     };
     headless::start_completion_proxy(None, model, context_length, Some(scope)).await
+}
+
+/// The same for an external engine's run (lot C4.4): its scope as above,
+/// and `gate`, its closed lists of tools and models.
+pub(crate) async fn cli_engine_completion_proxy(
+    data_dir: &Path,
+    run_id: &str,
+    model: String,
+    context_length: Option<i64>,
+    gate: std::sync::Arc<headless::EngineGate>,
+) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
+    let home = headless::code_hermes_home(data_dir);
+    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
+    let scope = headless::RunScope {
+        home: home.to_string_lossy().into_owned(),
+        sessions: Vec::new(),
+    };
+    headless::start_gated_completion_proxy(None, model, context_length, Some(scope), Some(gate))
+        .await
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ pub const MAX_BUDGET_USD: f64 = 100.0;
 pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
+       subrosa-code engines [--data-dir <folder>]
        subrosa-code steps <run_id> [--data-dir <folder>]
        subrosa-code rewind <run_id> --step <n> [--include-uncertain]
                            [--keep-moved-repos] [--data-dir <folder>]
@@ -59,15 +60,19 @@ Options:
   --prompt <text>       What to do.
   --prompt-file <path>  Read what to do from a file, or from stdin with -.
   --data-dir <folder>   The app's data folder (default: this build's).
-  --engine hermes|claude-code
+  --engine hermes|claude-code|opencode
                         Who does the work (default: hermes, Sub Rosa's
                         agent). claude-code runs Claude Code through its ACP
                         adapter (install @agentclientprotocol/claude-agent-acp
                         with npm and name its folder in
                         SUBROSA_CLAUDE_AGENT_ACP), under the sandbox, its
                         model requests counted against the run budget by
-                        Sub Rosa; never given your key. A new run in a
-                        trusted folder (--trust-folder), build mode only.
+                        Sub Rosa; never given your key. opencode runs
+                        `opencode acp` (found on PATH, or named in
+                        SUBROSA_OPENCODE), its model the run's own proxy,
+                        its configuration Sub Rosa's alone. Both: a new run
+                        in a trusted folder (--trust-folder), build mode
+                        only. `subrosa-code engines` lists what is installed.
   --approvals deny|once|checks
                         What a command the runtime flags gets when no one
                         is there to answer (default: deny). checks allows
@@ -106,6 +111,8 @@ pub enum Invocation {
     ConfirmGit(TimelineArgs),
     DiscardGit(TimelineArgs),
     SetAsideDiscard(TimelineArgs),
+    /// `engines [--data-dir <folder>]` (lot C4.5): the engines installed.
+    Engines(Option<PathBuf>),
     Help,
     Version,
 }
@@ -248,7 +255,8 @@ pub struct RunArgs {
     /// `--mask-env <NAME>` (repeated): variables the run sees only as a
     /// stand-in, never their value.
     pub mask_env: Vec<String>,
-    /// `--engine hermes|claude-code` (lot C4.3): who does the work.
+    /// `--engine hermes|claude-code|opencode` (lots C4.3, C4.4): who does
+    /// the work, chosen per run.
     pub engine: Engine,
 }
 
@@ -304,6 +312,20 @@ where
     match args.next().as_deref() {
         None | Some("-h" | "--help" | "help") => return Ok(Invocation::Help),
         Some("-V" | "--version") => return Ok(Invocation::Version),
+        Some("engines") => {
+            let mut data_dir = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--data-dir" if data_dir.is_none() => {
+                        data_dir = Some(PathBuf::from(
+                            args.next().ok_or("`--data-dir` takes a folder.")?,
+                        ));
+                    }
+                    other => return Err(format!("`engines` takes --data-dir only, not `{other}`.")),
+                }
+            }
+            return Ok(Invocation::Engines(data_dir));
+        }
         Some("run") => {}
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
@@ -448,9 +470,10 @@ where
                 let parsed = match value()?.as_str() {
                     "hermes" => Engine::Hermes,
                     "claude-code" => Engine::ClaudeCode,
+                    "opencode" => Engine::Opencode,
                     other => {
                         return Err(format!(
-                            "`--engine` is hermes or claude-code, not `{other}`."
+                            "`--engine` is hermes, claude-code or opencode, not `{other}`."
                         ))
                     }
                 };
@@ -710,6 +733,37 @@ mod tests {
     #[test]
     fn help_and_version_need_no_run() {
         assert_eq!(parse(Vec::<String>::new()).unwrap(), Invocation::Help);
+        assert_eq!(parse(["engines"]).unwrap(), Invocation::Engines(None));
+        assert_eq!(
+            parse(["engines", "--data-dir", "/d"]).unwrap(),
+            Invocation::Engines(Some(PathBuf::from("/d")))
+        );
+        assert!(parse(["engines", "--json"]).is_err());
+        assert!(parse(["engines", "--data-dir", "/d", "--data-dir", "/e"]).is_err());
+        // The engine is chosen per run (lot C4.5), Hermes when none is named.
+        for (name, engine) in [
+            ("hermes", Engine::Hermes),
+            ("claude-code", Engine::ClaudeCode),
+            ("opencode", Engine::Opencode),
+        ] {
+            let parsed = parse([
+                "run", "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "x", "--engine",
+                name,
+            ]);
+            assert!(
+                matches!(parsed, Ok(Invocation::Run(ref args)) if args.engine == engine),
+                "{name}"
+            );
+        }
+        assert!(matches!(
+            parse(["run", "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "x"]),
+            Ok(Invocation::Run(ref args)) if args.engine == Engine::Hermes
+        ));
+        assert!(parse([
+            "run", "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "x", "--engine",
+            "codex"
+        ])
+        .is_err());
         assert_eq!(parse(["--help"]).unwrap(), Invocation::Help);
         assert_eq!(parse(["run", "--help"]).unwrap(), Invocation::Help);
         assert_eq!(parse(["-V"]).unwrap(), Invocation::Version);

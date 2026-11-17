@@ -1,5 +1,10 @@
-//! `subrosa-code run --engine claude-code` (lot C4.3, ADR-0128 addendum):
-//! one turn of Claude Code, driven through its ACP adapter.
+//! `subrosa-code run --engine claude-code|opencode` (lots C4.3 and C4.4,
+//! ADR-0128 addenda): one turn of an external engine, driven through ACP.
+//! Claude Code reaches its model through the passthrough (`/v1/messages`);
+//! opencode through the run's completion proxy (lot C4.1b) and the run's
+//! own backend, with an [`EngineGate`] of its closed lists. The rest (the
+//! jail, the egress proxy, the trust, the rules, the timeline, the watch)
+//! is one path for both.
 //!
 //! What the run is, in order, each step refusing to go on when it fails:
 //! the passthrough opened on the key the CLI resolved (the engine gets the
@@ -17,12 +22,14 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use super::args::{ApprovalPolicy, RunArgs};
+use super::budget::{round_usd, BudgetMeter};
 use super::run::{
-    default_config_dir, listen_for_stops, prepare_state, read_prompt, resolve_key, EXIT_BUDGET,
-    EXIT_COMPLETED, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE,
+    cli_engine_completion_proxy, default_config_dir, listen_for_stops, model_context_length,
+    prepare_state, read_prompt, resolve_key, start_backend, unenforceable, BACKEND_RECORD,
+    EXIT_BUDGET, EXIT_COMPLETED, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE,
 };
 use super::state::{self, RunLock, RunState};
-use crate::carpe_diem::{orphan, settings};
+use crate::carpe_diem::{cache_stats, orphan, settings};
 use crate::code::acp::{self, client::Connection, permission, updates::Translator, wire};
 use crate::code::anthropic_passthrough as passthrough;
 use crate::code::event::{
@@ -30,15 +37,64 @@ use crate::code::event::{
     TurnStatus,
 };
 use crate::code::rules::Action;
-use crate::hermes_bridge::headless::{self, engine as engine_proc};
+use crate::hermes_bridge::headless::{self, engine as engine_proc, EngineGate};
 use crate::redacted::Redacted;
 
-const ENGINE_RECORD: &str = "claude-code.pid";
-const ENGINE_MARK_RECORD: &str = "claude-code.mark";
+/// Which engine a run drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Flavor {
+    ClaudeCode,
+    Opencode,
+}
+
+impl Flavor {
+    pub(super) fn of(engine: Engine) -> Option<Self> {
+        match engine {
+            Engine::ClaudeCode => Some(Self::ClaudeCode),
+            Engine::Opencode => Some(Self::Opencode),
+            Engine::Hermes => None,
+        }
+    }
+
+    /// Its name: its home, its profile, its records and its log.
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => engine_proc::CLAUDE_CODE,
+            Self::Opencode => engine_proc::OPENCODE,
+        }
+    }
+
+    fn engine(self) -> Engine {
+        match self {
+            Self::ClaudeCode => Engine::ClaudeCode,
+            Self::Opencode => Engine::Opencode,
+        }
+    }
+
+    /// Its name in the timeline's steps.
+    fn timeline_name(self) -> &'static str {
+        match self {
+            Self::ClaudeCode => "claude_code",
+            Self::Opencode => "opencode",
+        }
+    }
+}
+
+/// An engine's pid record and mark record, by its name.
+fn engine_record(name: &str) -> String {
+    format!("{name}.pid")
+}
+
+fn engine_mark_record(name: &str) -> String {
+    format!("{name}.mark")
+}
 /// How long the engine gets to answer `initialize` and `session/new`.
 const HANDSHAKE: Duration = Duration::from_secs(60);
 /// How often the ledger is written and the usage reported.
 const TICK: Duration = Duration::from_millis(500);
+/// How long a permission request waits for its call's whole input
+/// (opencode may ask before announcing it) before it is refused.
+const INPUT_WAIT: Duration = Duration::from_secs(10);
 /// A cancelled turn's grace before the engine is stopped.
 const CANCEL_GRACE: Duration = Duration::from_secs(15);
 /// The most of the folder's instructions handed to the engine.
@@ -65,18 +121,24 @@ fn record_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(headless::CODE_CLI_DIR)
 }
 
-/// What an earlier engine run left running, stopped by its record and its
-/// mark (as the Hermes runs' are).
+/// What an earlier engine run left running, of either engine, and the
+/// backend an opencode run started, stopped by their records and marks
+/// (as the Hermes runs' are).
 fn reap_orphans(data_dir: &Path) {
     let dir = record_dir(data_dir);
     headless::keep_failed_marks_in(&dir);
-    if let Some(pid) = orphan::reap_group(&dir.join(ENGINE_RECORD)) {
-        eprintln!("Stopped process {pid}, left running by an earlier engine run.");
+    for name in engine_proc::ENGINE_NAMES {
+        if let Some(pid) = orphan::reap_group(&dir.join(engine_record(name))) {
+            eprintln!("Stopped process {pid}, left running by an earlier engine run.");
+        }
+        let marks = dir.join(engine_mark_record(name));
+        if let Ok(mark) = std::fs::read_to_string(&marks) {
+            headless::reap_an_earlier_run(mark.trim());
+            let _ = std::fs::remove_file(&marks);
+        }
     }
-    let marks = dir.join(ENGINE_MARK_RECORD);
-    if let Ok(mark) = std::fs::read_to_string(&marks) {
-        headless::reap_an_earlier_run(mark.trim());
-        let _ = std::fs::remove_file(&marks);
+    if let Some(pid) = orphan::reap_group(&dir.join(BACKEND_RECORD)) {
+        eprintln!("Stopped process {pid}, left running by an earlier code run.");
     }
 }
 
@@ -160,13 +222,18 @@ pub(super) const WATCH_COMMAND: &str = "__engine-watch";
 /// group of its own (a Ctrl-C to this one never reaches it), its input a
 /// pipe this process holds. It ends when that input closes, whatever ended
 /// this process, after sweeping the run `mark` (`watch_main`).
-fn start_watch(data_dir: &Path, mark: &str) -> std::io::Result<std::process::Child> {
+fn start_watch(
+    data_dir: &Path,
+    mark: &str,
+    flavor: Flavor,
+) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt as _;
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
         .arg(WATCH_COMMAND)
         .arg(mark)
         .arg(data_dir)
+        .arg(flavor.name())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -184,6 +251,12 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     let (Some(mark), Some(data_dir)) = (args.first(), args.get(1)) else {
         return super::run::EXIT_USAGE;
     };
+    // The engine's name, from the closed list (an earlier CLI passed none:
+    // Claude Code's).
+    let name = args.get(2).map_or(engine_proc::CLAUDE_CODE, String::as_str);
+    if !engine_proc::ENGINE_NAMES.contains(&name) {
+        return super::run::EXIT_USAGE;
+    }
     if !mark.starts_with("jail-")
         || !mark
             .bytes()
@@ -202,7 +275,7 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink);
     headless::keep_failed_marks_in(&record_dir(Path::new(data_dir)));
     headless::reap_an_earlier_run(mark);
-    let marks = record_dir(Path::new(data_dir)).join(ENGINE_MARK_RECORD);
+    let marks = record_dir(Path::new(data_dir)).join(engine_mark_record(name));
     if std::fs::read_to_string(&marks).is_ok_and(|kept| kept.trim() == mark) {
         let _ = std::fs::remove_file(&marks);
     }
@@ -225,6 +298,10 @@ struct EngineRun<'a> {
     engine_home: PathBuf,
     trusted: bool,
     approvals: u64,
+    flavor: Flavor,
+    /// opencode asks once per call and once more before a call reaches
+    /// outside the folder: both are the same call, judged once.
+    decided: std::collections::HashMap<String, bool>,
 }
 
 pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32 {
@@ -274,30 +351,71 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     let mut out = Out {
         lines: LineWriter::new(state.run_id.clone(), state.last_seq),
     };
-    let mut held = Held::default();
+    let Some(flavor) = Flavor::of(args.engine) else {
+        return EXIT_USAGE;
+    };
+    let mut held = Held {
+        flavor: Some(flavor),
+        ..Held::default()
+    };
     let finish = drive(
         &mut out, state, &args, &data_dir, &dir, &prompt, env_key, stops, &mut held,
     )
     .await;
     held.stop(&data_dir).await;
-    finish.finish(out, &data_dir).await
+    let spend = held.spend(&finish.run_id);
+    finish.finish(out, &data_dir, spend).await
+}
+
+/// What a run spent and what its model gates refused, whichever engine:
+/// the passthrough's figures (Claude Code), or the operator's metering of
+/// the run's backend and the gate's refusals (opencode).
+#[derive(Debug, Default)]
+struct Spend {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_tokens: u64,
+    spent_usd: f64,
+    budget_usd: f64,
+    /// A part of the cost is not known exactly (a ceiling counted, an
+    /// answer cut, a completion without its usage).
+    estimated: bool,
+    tools_refused: u64,
+    /// The budget stopped an answer, or was reached.
+    budget_reached: bool,
+    line: String,
 }
 
 /// Everything a run started, stopped whatever happened.
 #[derive(Default)]
 struct Held {
+    flavor: Option<Flavor>,
     engine: Option<engine_proc::EngineProcess>,
     egress: Option<crate::code::egress_proxy::RunProxy>,
     pool: Option<sqlx_sqlite::SqlitePool>,
+    /// The passthrough's run (Claude Code).
     run_id: Option<String>,
     /// The engine's home and the run whose configuration folder it made.
     config: Option<(PathBuf, String)>,
     /// The watch that sweeps the engine's run when this process ends.
     watch: Option<std::process::Child>,
+    /// opencode: the run's backend, its completion proxy, its gate, and the
+    /// meter of what the operator billed through them.
+    backend: Option<std::process::Child>,
+    completion: Option<headless::HeadlessProxy>,
+    gate: Option<Arc<EngineGate>>,
+    meter: Option<BudgetMeter>,
+    budget_usd: f64,
+    /// The key from the CLI's environment, taken once by whoever holds it.
+    key: Option<Redacted<String>>,
     lost: u64,
 }
 
 impl Held {
+    fn take_key(&mut self) -> Option<Redacted<String>> {
+        self.key.take()
+    }
+
     /// Writes what the passthrough recorded to the ledger; rows the buffer
     /// dropped are counted lost (the ledger is the gate's measure).
     async fn flush_ledger(&mut self) {
@@ -320,18 +438,23 @@ impl Held {
     }
 
     async fn stop(&mut self, data_dir: &Path) {
+        let name = self.flavor.map_or(engine_proc::CLAUDE_CODE, Flavor::name);
         if let Some(mut engine) = self.engine.take() {
             let pid = engine.pid();
             engine.shutdown();
             if let Some(pid) = pid {
-                orphan::forget(&record_dir(data_dir).join(ENGINE_RECORD), pid);
+                orphan::forget(&record_dir(data_dir).join(engine_record(name)), pid);
             }
-            let _ = std::fs::remove_file(record_dir(data_dir).join(ENGINE_MARK_RECORD));
+            let _ = std::fs::remove_file(record_dir(data_dir).join(engine_mark_record(name)));
         }
-        // The engine is gone: its configuration folder goes, its
-        // transcripts copied out first (`acp::config`).
+        // The engine is gone: its configuration folder goes, what a resume
+        // would need copied out first (`acp::config`, `acp::opencode`).
         if let Some((home, run_id)) = self.config.take() {
-            if let Err(error) = acp::config::finish(&home, &run_id) {
+            let removed = match self.flavor {
+                Some(Flavor::Opencode) => acp::opencode::finish(&home, &run_id),
+                _ => acp::config::finish(&home, &run_id),
+            };
+            if let Err(error) = removed {
                 eprintln!("The engine's configuration folder could not be removed: {error}");
             }
         }
@@ -347,6 +470,8 @@ impl Held {
         if let Some(run_id) = &self.run_id {
             passthrough::close_run(run_id).await;
         }
+        // The engine is stopped: nothing more reaches its completion proxy.
+        self.completion = None;
         if let Some(egress) = self.egress.take() {
             let run_id = egress.run_id().to_string();
             let lost = tokio::task::block_in_place(|| egress.close());
@@ -356,6 +481,67 @@ impl Held {
             }
         }
         self.flush_ledger().await;
+        if let Some(mut backend) = self.backend.take() {
+            let pid = backend.id();
+            headless::kill_group(pid);
+            let _ = backend.kill();
+            let _ = backend.wait();
+            orphan::forget(&record_dir(data_dir).join(BACKEND_RECORD), pid);
+        }
+    }
+
+    /// What the run spent, from the meter its engine uses.
+    fn spend(&self, run_id: &str) -> Spend {
+        if let Some(meter) = &self.meter {
+            // Each completion on stderr: the run's side of the pairing with
+            // the operator's usage ledger (the P4 gate's measure).
+            for (n, turn) in cache_stats::kept().iter().enumerate() {
+                eprintln!(
+                    "Completion {}: {} input tokens ({} cached), {} output tokens, ${:.6}.",
+                    n + 1,
+                    turn.prompt_tokens,
+                    turn.cached_tokens,
+                    turn.completion_tokens,
+                    turn.cost_usdc_micro as f64 / 1_000_000.0
+                );
+            }
+            let stats = cache_stats::snapshot();
+            let base = meter.report_baseline();
+            return Spend {
+                input_tokens: stats.prompt_tokens.saturating_sub(base.prompt_tokens),
+                output_tokens: stats.completion_tokens.saturating_sub(base.completion_tokens),
+                cached_tokens: stats.cached_tokens.saturating_sub(base.cached_tokens),
+                spent_usd: meter.spent_usd(stats),
+                budget_usd: self.budget_usd,
+                estimated: meter.cost_incomplete(stats)
+                    || meter.unpriced(stats)
+                    || meter.unmetered(stats),
+                tools_refused: self.gate.as_ref().map_or(0, |gate| gate.refused()),
+                budget_reached: meter.exhausted(stats),
+                line: format!(
+                    "Completion proxy: {} completions, {} refused by the run's lists, ${:.6} spent of ${:.2}.",
+                    stats.turns.saturating_sub(base.turns),
+                    self.gate.as_ref().map_or(0, |gate| gate.refused()),
+                    meter.spent_usd(stats),
+                    self.budget_usd
+                ),
+            };
+        }
+        let stats = passthrough::cache_stats(run_id).unwrap_or_default();
+        Spend {
+            input_tokens: stats.input_tokens + stats.cache_read_tokens + stats.cache_creation_tokens,
+            output_tokens: stats.output_tokens,
+            cached_tokens: stats.cache_read_tokens,
+            spent_usd: stats.spent_usd,
+            budget_usd: stats.budget_usd,
+            estimated: stats.ceiling_counted > 0,
+            tools_refused: stats.tools_refused,
+            budget_reached: stats.cut_for_budget > 0,
+            line: format!(
+                "Passthrough: {} requests, {} refused, {} counted at their ceiling, ${:.6} spent of ${:.2}.",
+                stats.requests, stats.refused, stats.ceiling_counted, stats.spent_usd, stats.budget_usd
+            ),
+        }
     }
 }
 
@@ -379,8 +565,7 @@ impl Finish {
         }
     }
 
-    async fn finish(mut self, mut out: Out, data_dir: &Path) -> i32 {
-        let stats = passthrough::cache_stats(&self.run_id).unwrap_or_default();
+    async fn finish(mut self, mut out: Out, data_dir: &Path, spend: Spend) -> i32 {
         if self.lost > 0 {
             self.status = RunStatus::Failed;
             self.reason = Some(format!(
@@ -390,25 +575,23 @@ impl Finish {
         }
         // A request that offered a tool off the closed list fails the run,
         // however its turn ended (the audit's P2-B1).
-        if stats.tools_refused > 0 {
+        if spend.tools_refused > 0 {
             self.status = RunStatus::Failed;
             self.reason.get_or_insert_with(|| {
                 "The engine offered the model a tool this run does not allow, so the run stopped."
                     .into()
             });
         }
-        if self.status == RunStatus::Completed && stats.cut_for_budget > 0 {
+        if self.status == RunStatus::Completed && spend.budget_reached {
             self.status = RunStatus::BudgetExceeded;
         }
         out.emit(CodeEvent::Usage {
-            input_tokens: stats.input_tokens
-                + stats.cache_read_tokens
-                + stats.cache_creation_tokens,
-            output_tokens: stats.output_tokens,
-            cached_tokens: stats.cache_read_tokens,
-            cost_usd: Some(stats.spent_usd),
-            budget_usd: Some(stats.budget_usd),
-            estimated: stats.ceiling_counted > 0,
+            input_tokens: spend.input_tokens,
+            output_tokens: spend.output_tokens,
+            cached_tokens: spend.cached_tokens,
+            cost_usd: Some(round_usd(spend.spent_usd)),
+            budget_usd: Some(spend.budget_usd),
+            estimated: spend.estimated,
         });
         let status_text = serde_json::to_value(self.status)
             .ok()
@@ -417,7 +600,7 @@ impl Finish {
         let mut kept = self.state.take();
         if let Some((_, timeline)) = kept.as_mut() {
             if let Some(timeline) = timeline.take() {
-                for event in timeline.finish(&status_text, stats.spent_usd).await {
+                for event in timeline.finish(&status_text, spend.spent_usd).await {
                     out.emit(event);
                 }
             }
@@ -426,20 +609,17 @@ impl Finish {
         if let Some(reason) = &self.reason {
             eprintln!("{reason}");
         }
-        eprintln!(
-            "Passthrough: {} requests, {} refused, {} counted at their ceiling, ${:.6} spent of ${:.2}.",
-            stats.requests, stats.refused, stats.ceiling_counted, stats.spent_usd, stats.budget_usd
-        );
+        eprintln!("{}", spend.line);
         out.emit(CodeEvent::RunFinished {
             status: self.status,
             reason: self.reason,
-            cost_usd: Some(stats.spent_usd),
-            cost_incomplete: stats.ceiling_counted > 0,
+            cost_usd: Some(round_usd(spend.spent_usd)),
+            cost_incomplete: spend.estimated,
             turns,
             remaining: None,
         });
         if let Some((mut state, _)) = kept {
-            state.spent_usd = (stats.spent_usd * 1_000_000.0).round() / 1_000_000.0;
+            state.spent_usd = round_usd(spend.spent_usd);
             state.status = Some(self.status);
             state.last_seq = out.lines.last_seq();
             if let Err(error) = state::save(data_dir, &mut state) {
@@ -455,52 +635,46 @@ impl Finish {
     }
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-async fn drive(
-    out: &mut Out,
-    mut state: RunState,
-    args: &RunArgs,
-    data_dir: &Path,
-    dir: &Path,
-    prompt: &str,
-    env_key: Option<Redacted<String>>,
-    mut stops: tokio::sync::watch::Receiver<u32>,
+/// What the engine is started with, by engine.
+struct Launched {
+    program: PathBuf,
+    args: Vec<std::ffi::OsString>,
+    /// The loopback port it reaches its model on.
+    model_port: u16,
+    env: Vec<(String, String)>,
+    /// Claude Code's session options (its injected settings).
+    session_meta: Option<Value>,
+}
+
+/// Finds Claude Code's adapter and `node`, opens the passthrough with the
+/// key, and its run (lot C4.3).
+async fn prepare_claude(
     held: &mut Held,
-) -> Finish {
-    let run_id = state.run_id.clone();
-    if !headless::sandbox_available() {
-        return Finish::failed(
-            &run_id,
-            "An external engine runs only under the macOS sandbox, which is not available here.",
-        );
-    }
-    let adapter = match std::env::var_os(acp::ADAPTER_ENV) {
-        Some(path) if !path.is_empty() => match acp::adapter_at(Path::new(&path)) {
-            Ok(adapter) => adapter,
-            Err(message) => return Finish::failed(&run_id, message),
-        },
-        _ => {
-            return Finish::failed(
-                &run_id,
-                format!(
-                    "Claude Code's ACP adapter is not named: install {} with npm and set {} to its folder.",
-                    acp::ADAPTER_PACKAGE,
-                    acp::ADAPTER_ENV
-                ),
-            )
+    state: &RunState,
+    run_id: &str,
+) -> Result<(PathBuf, Vec<std::ffi::OsString>, u16, passthrough::Grant), String> {
+    // Named, or found on the PATH (lot C4.5).
+    let adapter = match acp::engines::adapter_dir(
+        std::env::var_os(acp::ADAPTER_ENV),
+        std::env::var_os("PATH").as_deref(),
+    ) {
+        Some(dir) => acp::adapter_at(&dir)?,
+        None => {
+            return Err(format!(
+                "Claude Code's ACP adapter is not installed: install {} with npm, or set {} to its folder.",
+                acp::ADAPTER_PACKAGE,
+                acp::ADAPTER_ENV
+            ))
         }
     };
     let Some(node) = acp::node_in(
         std::env::var_os(acp::NODE_ENV).as_deref(),
         std::env::var_os("PATH").as_deref(),
     ) else {
-        return Finish::failed(
-            &run_id,
-            format!(
-                "No `node` found: install Node.js, or name it in {}.",
-                acp::NODE_ENV
-            ),
-        );
+        return Err(format!(
+            "No `node` found: install Node.js, or name it in {}.",
+            acp::NODE_ENV
+        ));
     };
     eprintln!(
         "Engine: {} {}, Claude Code {}.",
@@ -508,28 +682,19 @@ async fn drive(
         adapter.version,
         adapter.claude_code.as_deref().unwrap_or("unknown")
     );
-
-    // The key, read by the CLI, held by the passthrough alone.
-    let config_dir = default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
-    settings::load_from_config_dir(&config_dir);
     // The passthrough's lines (what it removed from a request, what it
     // refused) on stderr: the CLI has no other log.
     passthrough::log_to_stderr();
-    let Some((base_url, key)) = resolve_key(env_key) else {
-        return Finish::failed(
-            &run_id,
-            "No Carpe Diem key: set SUBROSA_DEV_API_KEY, or store a key in Sub Rosa.",
+    let Some((base_url, key)) = resolve_key(held.take_key()) else {
+        return Err(
+            "No Carpe Diem key: set SUBROSA_DEV_API_KEY, or store a key in Sub Rosa.".into(),
         );
     };
     let root = settings::operator_root_of(&base_url);
-    let passthrough_port = match passthrough::start_with_key(&root, key) {
-        Ok(port) => port,
-        Err(error) => {
-            return Finish::failed(&run_id, format!("The passthrough did not start: {error}."))
-        }
-    };
-    let grant = match passthrough::open_run(passthrough::OpenRun {
-        run_id: run_id.clone(),
+    let port = passthrough::start_with_key(&root, key)
+        .map_err(|error| format!("The passthrough did not start: {error}."))?;
+    let grant = passthrough::open_run(passthrough::OpenRun {
+        run_id: run_id.to_string(),
         model: state.model.clone(),
         small_fast_model: None,
         budget_usd: Some(state.budget_usd),
@@ -544,19 +709,131 @@ async fn drive(
         ),
     })
     .await
-    {
-        Ok(grant) => grant,
-        Err(refusal) => {
-            return Finish::failed(
-                &run_id,
-                format!(
-                    "The passthrough refused to open the run: {}",
-                    refusal.message
-                ),
-            )
-        }
+    .map_err(|refusal| {
+        format!(
+            "The passthrough refused to open the run: {}",
+            refusal.message
+        )
+    })?;
+    held.run_id = Some(run_id.to_string());
+    Ok((node, vec![adapter.entry.into_os_string()], port, grant))
+}
+
+/// Finds opencode, starts the run's backend with the key (the engine never
+/// sees it) and the run's completion proxy with its gate (lot C4.4).
+async fn prepare_opencode(
+    held: &mut Held,
+    state: &RunState,
+    data_dir: &Path,
+    run_id: &str,
+) -> Result<(acp::opencode::Located, u16, String, acp::opencode::Limits), String> {
+    let located = acp::opencode::locate(
+        std::env::var_os(acp::opencode::BINARY_ENV).as_deref(),
+        std::env::var_os("PATH").as_deref(),
+    )?;
+    eprintln!(
+        "Engine: opencode {} ({}).",
+        located
+            .version
+            .as_deref()
+            .unwrap_or("version said at its start"),
+        located.binary.display()
+    );
+    crate::protected_mode::load_from_config_dir(
+        &default_config_dir().unwrap_or_else(|| data_dir.to_path_buf()),
+    );
+    let Some((base_url, key)) = resolve_key(held.take_key()) else {
+        return Err(
+            "No Carpe Diem key: set SUBROSA_DEV_API_KEY, or store a key in Sub Rosa.".into(),
+        );
     };
-    held.run_id = Some(run_id.clone());
+    // The `/v1` rail, as a Hermes run's: the operator reports each
+    // completion's cost there, which the run budget meters.
+    let rail = settings::catalog_base_url_of(&base_url);
+    let backend = start_backend(data_dir, &rail, key.expose_str()).await?;
+    orphan::remember(&record_dir(data_dir).join(BACKEND_RECORD), backend.id());
+    held.backend = Some(backend);
+    drop(key);
+    let limits = acp::opencode::Limits::from_window(model_context_length(&state.model).await);
+    let gate = EngineGate::new(
+        acp::opencode::ENGINE_TOOLS
+            .iter()
+            .map(|tool| (*tool).to_string())
+            .collect(),
+        vec![state.model.clone()],
+    );
+    held.gate = Some(gate.clone());
+    cache_stats::keep_each();
+    held.meter = Some(BudgetMeter::new(
+        state.budget_usd,
+        0.0,
+        cache_stats::snapshot(),
+    ));
+    held.budget_usd = state.budget_usd;
+    let proxy = cli_engine_completion_proxy(
+        data_dir,
+        run_id,
+        state.model.clone(),
+        i64::try_from(limits.context).ok(),
+        gate,
+    )
+    .await
+    .map_err(|error| error.message)?;
+    let (port, token) = (proxy.port, proxy.token.clone());
+    held.completion = Some(proxy);
+    Ok((located, port, token, limits))
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+async fn drive(
+    out: &mut Out,
+    mut state: RunState,
+    args: &RunArgs,
+    data_dir: &Path,
+    dir: &Path,
+    prompt: &str,
+    env_key: Option<Redacted<String>>,
+    mut stops: tokio::sync::watch::Receiver<u32>,
+    held: &mut Held,
+) -> Finish {
+    let run_id = state.run_id.clone();
+    let flavor = held.flavor.unwrap_or(Flavor::ClaudeCode);
+    if !headless::sandbox_available() {
+        return Finish::failed(
+            &run_id,
+            "An external engine runs only under the macOS sandbox, which is not available here.",
+        );
+    }
+    // A prompt that opens with `/` would run one of opencode's commands,
+    // which may name their own agent or model: refused (lot C4.4).
+    if flavor == Flavor::Opencode && prompt.trim_start().starts_with('/') {
+        return Finish::failed(
+            &run_id,
+            "A prompt for opencode cannot start with `/` (its commands are not run here): reword it.",
+        );
+    }
+    // The key, read by the CLI, held by the passthrough or the backend
+    // alone; the engine gets the run's token.
+    settings::load_from_config_dir(&default_config_dir().unwrap_or_else(|| data_dir.to_path_buf()));
+    held.key = env_key;
+    let mut claude_grant = None;
+    let mut opencode_proxy = None;
+    let (program, program_args, model_port) = match flavor {
+        Flavor::ClaudeCode => match prepare_claude(held, &state, &run_id).await {
+            Ok((program, program_args, port, grant)) => {
+                claude_grant = Some(grant);
+                (program, program_args, port)
+            }
+            Err(message) => return Finish::failed(&run_id, message),
+        },
+        Flavor::Opencode => match prepare_opencode(held, &state, data_dir, &run_id).await {
+            Ok((located, port, token, limits)) => {
+                opencode_proxy = Some((port, token, limits));
+                (located.binary, Vec::new(), port)
+            }
+            Err(message) => return Finish::failed(&run_id, message),
+        },
+    };
 
     // The ledger and the run's proxy (ADR-0127): no ledger, no run.
     let pool = match crate::code::runs::open_pool(data_dir).await {
@@ -593,7 +870,7 @@ async fn drive(
 
     // The folder's trust (C3.2), in the CLI's store, beside the Hermes
     // runs': the rules (C3.1) and hooks (C3.4) read it there.
-    let engine_home = engine_proc::engine_home(data_dir);
+    let engine_home = engine_proc::engine_home_named(data_dir, flavor.name());
     crate::code::checks::trust::use_home(&engine_home);
     crate::code::rules::use_home(&engine_home);
     crate::code::trust::use_home(&engine_home);
@@ -622,47 +899,98 @@ async fn drive(
             "An external engine works only in a folder you trust for now: pass --trust-folder after reading what it brings.",
         );
     }
-    if let Err(error) = acp::diagnostics::install(&engine_home) {
-        return Finish::failed(
-            &run_id,
-            format!("The engine's home could not be prepared: {error}."),
-        );
-    }
 
-    // The engine.
-    // A configuration folder of its own, new, made from the app's template
+    let mut own_port = None;
+    // The engine's configuration: a folder of its own, new, made by the app
     // and removed at the end: nothing a run writes there reaches the next.
-    let settings_value =
-        acp::settings::injected(Some(&acp::diagnostics::command(&node, &engine_home)));
-    let config_dir = match acp::config::prepare(&engine_home, &run_id, &settings_value) {
-        Ok(dir) => dir,
-        Err(error) => {
-            return Finish::failed(
-                &run_id,
-                format!("The engine's configuration folder could not be made: {error}."),
-            )
+    let launched = match (flavor, claude_grant, opencode_proxy) {
+        (Flavor::ClaudeCode, Some(grant), _) => {
+            if let Err(error) = acp::diagnostics::install(&engine_home) {
+                return Finish::failed(
+                    &run_id,
+                    format!("The engine's home could not be prepared: {error}."),
+                );
+            }
+            let settings_value =
+                acp::settings::injected(Some(&acp::diagnostics::command(&program, &engine_home)));
+            let config_dir = match acp::config::prepare(&engine_home, &run_id, &settings_value) {
+                Ok(dir) => dir,
+                Err(error) => {
+                    return Finish::failed(
+                        &run_id,
+                        format!("The engine's configuration folder could not be made: {error}."),
+                    )
+                }
+            };
+            held.config = Some((engine_home.clone(), run_id.clone()));
+            Launched {
+                program,
+                args: program_args,
+                model_port,
+                env: engine_env(&grant.engine_env(), grant.max_output, &config_dir),
+                session_meta: Some(acp::settings::session_meta(
+                    &settings_value,
+                    instructions(dir).as_deref(),
+                )),
+            }
         }
+        (Flavor::Opencode, _, Some((port, token, limits))) => {
+            // Its local server's port, picked free here and granted in its
+            // jail, and a password of the run's (no other process drives it).
+            let Some(server_port) = std::net::TcpListener::bind(("127.0.0.1", 0))
+                .and_then(|listener| listener.local_addr())
+                .ok()
+                .map(|addr| addr.port())
+            else {
+                return Finish::failed(&run_id, "No free local port for the engine's server.");
+            };
+            own_port = Some(server_port);
+            let folders =
+                match acp::opencode::prepare(&engine_home, &run_id, instructions(dir).as_deref()) {
+                    Ok(folders) => folders,
+                    Err(error) => {
+                        return Finish::failed(
+                            &run_id,
+                            format!(
+                                "The engine's configuration folder could not be made: {error}."
+                            ),
+                        )
+                    }
+                };
+            held.config = Some((engine_home.clone(), run_id.clone()));
+            let config = acp::opencode::config(&state.model, port, &token, limits);
+            let password = crate::hermes_bridge::random_token();
+            Launched {
+                program,
+                args: acp::opencode::arguments(server_port),
+                model_port,
+                env: acp::opencode::engine_env(&config, &folders, &password),
+                session_meta: None,
+            }
+        }
+        _ => return Finish::failed(&run_id, "The engine could not be prepared."),
     };
-    held.config = Some((engine_home.clone(), run_id.clone()));
-    let env = engine_env(&grant.engine_env(), grant.max_output, &config_dir);
     // The engine's diagnostics reach its log through a pipe the CLI copies,
     // never as a file of the data folder given to it: the jail closes that
     // folder (lot C4.1b), and Node checks its standard streams at its start
     // (a `fstat` the jail refuses on a file there aborts it).
-    let log = std::fs::File::create(record_dir(data_dir).join("claude-code.log")).ok();
+    let log =
+        std::fs::File::create(record_dir(data_dir).join(format!("{}.log", flavor.name()))).ok();
     let stderr = std::process::Stdio::piped();
     let Some(egress) = held.egress.as_ref() else {
         return Finish::failed(&run_id, "The run's network filter is not open.");
     };
     let started = engine_proc::start_engine(
         &engine_proc::EngineOptions {
+            name: flavor.name(),
             data_dir,
             working_dir: dir,
-            program: &node,
-            args: vec![adapter.entry.clone().into_os_string()],
+            program: &launched.program,
+            args: launched.args.clone(),
             egress,
-            passthrough_port,
-            env,
+            passthrough_port: launched.model_port,
+            own_port,
+            env: launched.env,
         },
         stderr,
     );
@@ -683,14 +1011,20 @@ async fn drive(
         });
     }
     if let Some(pid) = engine.pid() {
-        orphan::remember(&record_dir(data_dir).join(ENGINE_RECORD), pid);
+        orphan::remember(
+            &record_dir(data_dir).join(engine_record(flavor.name())),
+            pid,
+        );
     }
     if let Some(mark) = engine.jail_mark() {
-        let _ = std::fs::write(record_dir(data_dir).join(ENGINE_MARK_RECORD), mark);
+        let _ = std::fs::write(
+            record_dir(data_dir).join(engine_mark_record(flavor.name())),
+            mark,
+        );
         // While this process lives, its watch waits; when it dies, however
         // it dies, the watch sweeps the engine's run by its mark (the
         // audit's M3: an engine that ignores the end of its input).
-        match start_watch(data_dir, mark) {
+        match start_watch(data_dir, mark, flavor) {
             Ok(watch) => held.watch = Some(watch),
             Err(error) => {
                 held.engine = Some(engine);
@@ -731,14 +1065,17 @@ async fn drive(
     if answer.get("protocolVersion").and_then(Value::as_u64) != Some(acp::PROTOCOL_VERSION) {
         return Finish::failed(&run_id, "The engine speaks another version of ACP.");
     }
-    let new = connection.request(
-        "session/new",
-        &json!({
-            "cwd": dir,
-            "mcpServers": [],
-            "_meta": acp::settings::session_meta(&settings_value, instructions(dir).as_deref()),
-        }),
-    );
+    // opencode's version, by its own word, before anything else.
+    if flavor == Flavor::Opencode {
+        if let Some(refusal) = acp::opencode::agent_refusal(&answer) {
+            return Finish::failed(&run_id, refusal);
+        }
+    }
+    let mut new_params = json!({"cwd": dir, "mcpServers": []});
+    if let Some(meta) = &launched.session_meta {
+        new_params["_meta"] = meta.clone();
+    }
+    let new = connection.request("session/new", &new_params);
     let opened = match await_response(&mut connection, new).await {
         Ok(opened) => opened,
         Err(message) => {
@@ -762,37 +1099,46 @@ async fn drive(
     else {
         return Finish::failed(&run_id, "The engine opened no session.");
     };
-    // The mode is Sub Rosa's (the audit's M1): a folder's own settings may
-    // open the session in another one, which is set back and checked, or
-    // the run does not go on.
-    match acp::settings::current_mode(&opened) {
-        Some(acp::settings::SESSION_MODE) => {}
-        Some(other) => {
-            eprintln!(
-                "The engine opened its session in {other} mode; Sub Rosa sets it back to default."
-            );
-            let set = connection.request(
-                "session/set_mode",
-                &json!({"sessionId": session_id, "modeId": acp::settings::SESSION_MODE}),
-            );
-            if let Err(message) = await_response(&mut connection, set).await {
-                return Finish::failed(
-                    &run_id,
-                    format!("The engine's session could not be set to the default mode ({message}), so the run did not start."),
-                );
+    match flavor {
+        // opencode's mode and model are the app's (lot C4.4): its one agent,
+        // its one model, nothing else offered, or the run does not start.
+        Flavor::Opencode => {
+            if let Some(refusal) = acp::opencode::session_refusal(&opened, &state.model) {
+                return Finish::failed(&run_id, refusal);
             }
         }
-        None => {
-            return Finish::failed(
+        // The mode is Sub Rosa's (the audit's M1): a folder's own settings
+        // may open the session in another one, which is set back and
+        // checked, or the run does not go on.
+        Flavor::ClaudeCode => match acp::settings::current_mode(&opened) {
+            Some(acp::settings::SESSION_MODE) => {}
+            Some(other) => {
+                eprintln!(
+                    "The engine opened its session in {other} mode; Sub Rosa sets it back to default."
+                );
+                let set = connection.request(
+                    "session/set_mode",
+                    &json!({"sessionId": session_id, "modeId": acp::settings::SESSION_MODE}),
+                );
+                if let Err(message) = await_response(&mut connection, set).await {
+                    return Finish::failed(
+                        &run_id,
+                        format!("The engine's session could not be set to the default mode ({message}), so the run did not start."),
+                    );
+                }
+            }
+            None => return Finish::failed(
                 &run_id,
                 "The engine did not say which mode its session is in, so the run did not start.",
-            )
-        }
+            ),
+        },
     }
 
     // The timeline (C1.2): it fails open, as the Hermes runs'.
     let timeline =
-        match super::timeline::attach_engine(data_dir, &state, dir, 0.0, "claude_code").await {
+        match super::timeline::attach_engine(data_dir, &state, dir, 0.0, flavor.timeline_name())
+            .await
+        {
             Ok(timeline) => Some(timeline),
             Err(error) => {
                 eprintln!("The step timeline is not available: {}", error.message);
@@ -800,7 +1146,7 @@ async fn drive(
             }
         };
     out.emit(CodeEvent::RunStarted {
-        engine: Engine::ClaudeCode,
+        engine: flavor.engine(),
         model: state.model.clone(),
         mode: RunMode::Build,
         dir: dir.to_string_lossy().into_owned(),
@@ -821,7 +1167,10 @@ async fn drive(
         args: args.clone(),
         dir: dir.to_path_buf(),
         session_id: session_id.clone(),
-        translator: Translator::new(),
+        translator: match flavor {
+            Flavor::ClaudeCode => Translator::new(),
+            Flavor::Opencode => Translator::named_by_title(),
+        },
         timeline,
         stepped: std::collections::HashMap::new(),
         pid,
@@ -829,6 +1178,8 @@ async fn drive(
         engine_home,
         trusted,
         approvals: 0,
+        flavor,
+        decided: std::collections::HashMap::new(),
     };
     let prompt_id = connection.request(
         "session/prompt",
@@ -837,7 +1188,19 @@ async fn drive(
     let _ = stops.borrow_and_update();
     let mut tick = tokio::time::interval(TICK);
     let mut cancelled_at: Option<Instant> = None;
-    let halt = passthrough::halted(&run.state.run_id);
+    // Permission requests waiting for their call's whole input (opencode).
+    let mut deferred: Vec<(Value, Value, Instant)> = Vec::new();
+    // The model's gate halting the run: the passthrough's (a tool off the
+    // closed list, the audit's P2-B1) or the completion proxy's (a tool or
+    // a model off its lists, lot C4.4).
+    let mut halt: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+        match held.gate.clone() {
+            Some(gate) => Box::pin(async move { gate.halted().await }),
+            None => {
+                let notify = passthrough::halted(&run.state.run_id);
+                Box::pin(async move { notify.notified().await })
+            }
+        };
     let (status, reason) = loop {
         tokio::select! {
             message = connection.next() => {
@@ -862,15 +1225,37 @@ async fn drive(
                     Some(Ok(wire::Incoming::Notification { method, params })) => {
                         if method == "session/update" {
                             let update = params.get("update").cloned().unwrap_or(Value::Null);
-                            if let Some(why) = mode_refused(&update) {
+                            let refused = match flavor {
+                                Flavor::ClaudeCode => mode_refused(&update),
+                                Flavor::Opencode => acp::opencode::update_refusal(&update, &run.state.model),
+                            };
+                            if let Some(why) = refused {
                                 connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
                                 break (RunStatus::Failed, Some(why));
                             }
                             run.on_update(&update).await;
+                            // A request that waited for this call's input.
+                            let ready: Vec<(Value, Value)> = {
+                                let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut deferred)
+                                    .into_iter()
+                                    .partition(|(_, params, _)| !run.input_pending(params));
+                                deferred = waiting;
+                                ready.into_iter().map(|(id, params, _)| (id, params)).collect()
+                            };
+                            for (id, params) in ready {
+                                let answer = run.on_permission(&params).await;
+                                connection.respond(&id, &answer);
+                            }
                         }
                     }
                     Some(Ok(wire::Incoming::Request { id, method, params })) => {
                         if method == "session/request_permission" {
+                            // opencode may ask before the call's whole input
+                            // is announced: the request waits for it.
+                            if run.input_pending(&params) {
+                                deferred.push((id, params, Instant::now()));
+                                continue;
+                            }
                             let answer = run.on_permission(&params).await;
                             connection.respond(&id, &answer);
                         } else {
@@ -879,22 +1264,56 @@ async fn drive(
                     }
                 }
             }
-            () = halt.notified() => {
-                // The passthrough closed the run: a request offered the
-                // model a tool off the closed list (the audit's P2-B1).
+            () = &mut halt => {
                 connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
-                break (RunStatus::Failed, Some("The engine offered the model a tool this run does not allow, so the run stopped.".into()));
+                break (RunStatus::Failed, Some(match flavor {
+                    Flavor::ClaudeCode => "The engine offered the model a tool this run does not allow, so the run stopped.".into(),
+                    Flavor::Opencode => "The engine asked its model for a tool or a model this run does not allow, so the run stopped.".into(),
+                }));
             }
             _ = tick.tick() => {
                 held.flush_ledger().await;
                 // A request that offered the model a tool off the closed
                 // list: the engine is not the one this run opened.
-                if passthrough::cache_stats(&run.state.run_id).is_some_and(|stats| stats.tools_refused > 0) {
+                let refused = match &held.gate {
+                    Some(gate) => gate.refused() > 0,
+                    None => passthrough::cache_stats(&run.state.run_id).is_some_and(|stats| stats.tools_refused > 0),
+                };
+                if refused {
                     connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
                     break (RunStatus::Failed, Some("The engine offered the model a tool this run does not allow, so the run stopped.".into()));
                 }
+                // opencode's budget: what the operator metered on the run's
+                // backend, a stop line as for a Hermes run (ADR-0124).
+                if let Some(meter) = held.meter.as_mut() {
+                    let stats = cache_stats::snapshot();
+                    if let Some(usage) = meter.report(stats) {
+                        run.out.emit(usage);
+                    }
+                    if meter.exhausted(stats) {
+                        connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
+                        break (RunStatus::BudgetExceeded, Some(format!(
+                            "The run budget of ${:.2} was reached (spent ${:.4}).",
+                            meter.limit_usd(),
+                            meter.spent_usd(stats)
+                        )));
+                    }
+                    if let Some(message) = unenforceable(meter, stats) {
+                        connection.notify("session/cancel", &json!({"sessionId": run.session_id}));
+                        break (RunStatus::Failed, Some(message.to_string()));
+                    }
+                }
                 if held.lost > 0 {
                     break (RunStatus::Failed, Some("The run's egress ledger lost rows, so the run stopped.".into()));
+                }
+                // A request whose call never said its input: refused.
+                let (late, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut deferred)
+                    .into_iter()
+                    .partition(|(_, _, at)| at.elapsed() > INPUT_WAIT);
+                deferred = waiting;
+                for (id, params, _) in late {
+                    eprintln!("Refused a call whose input never came.");
+                    connection.respond(&id, &permission::outcome(permission::pick_option(&params, false)));
                 }
                 if cancelled_at.is_some_and(|at| at.elapsed() > CANCEL_GRACE) {
                     break (RunStatus::Interrupted, Some("The turn did not stop in time, so the engine was stopped.".into()));
@@ -1002,23 +1421,63 @@ impl EngineRun<'_> {
     /// One permission: the rules, the hooks, one action; asked, the run's
     /// standing policy answers (no one is there); allowed, a write opens a
     /// step and an edit gets its diagnostics plan first.
+    /// Whether a permission request must wait: opencode's, for a call not
+    /// yet announced whole (its name and its input's required key), and not
+    /// already judged.
+    fn input_pending(&self, params: &Value) -> bool {
+        if self.flavor != Flavor::Opencode {
+            return false;
+        }
+        let call_id = params
+            .pointer("/toolCall/toolCallId")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        !self.decided.contains_key(call_id)
+            && !acp::opencode::input_complete(
+                self.translator.call_name(call_id),
+                self.translator.call_input(call_id),
+            )
+    }
+
     async fn on_permission(&mut self, params: &Value) -> Value {
-        self.approvals += 1;
-        let input = permission::raw_input(params);
         let call_id = params
             .pointer("/toolCall/toolCallId")
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        // The request names its tool only for a subagent's call; the
-        // adapter announces every call first (`tool_call`), by its name.
-        let tool = permission::tool_name(params)
-            .or_else(|| self.translator.call_name(&call_id).map(str::to_string));
+        // opencode asks twice for a call that reaches outside the folder
+        // (`external_directory`, then the tool): one call, one judgment.
+        if let Some(allow) = self.decided.get(&call_id).copied() {
+            return permission::outcome(permission::pick_option(params, allow));
+        }
+        self.approvals += 1;
+        let (tool, input) = match self.flavor {
+            // The request names its tool only for a subagent's call; the
+            // adapter announces every call first (`tool_call`), by its name.
+            Flavor::ClaudeCode => (
+                permission::tool_name(params)
+                    .or_else(|| self.translator.call_name(&call_id).map(str::to_string)),
+                permission::raw_input(params),
+            ),
+            // opencode's requests carry neither the tool nor its whole input
+            // (a read's is `{}`): the call as announced is judged, its input
+            // the last whole one the session gave (lot C4.4). None: refused.
+            Flavor::Opencode => (
+                self.translator.call_name(&call_id).map(str::to_string),
+                self.translator
+                    .call_input(&call_id)
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            ),
+        };
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .filter(|home| home.is_absolute())
             .unwrap_or_else(|| PathBuf::from("/"));
-        let classified = permission::classify(tool.as_deref(), &input, &self.dir, &home);
+        let classified = match self.flavor {
+            Flavor::ClaudeCode => permission::classify(tool.as_deref(), &input, &self.dir, &home),
+            Flavor::Opencode => acp::opencode::classify(tool.as_deref(), &input, &self.dir, &home),
+        };
         let (action, ruled) = match classified {
             permission::Classified::Internal => (Action::Allow, None),
             permission::Classified::Refused(reason) => {
@@ -1074,6 +1533,9 @@ impl EngineRun<'_> {
             if let Some(call) = &ruled {
                 self.before_the_call(&call_id, call).await;
             }
+        }
+        if self.flavor == Flavor::Opencode && !call_id.is_empty() {
+            self.decided.insert(call_id, allow);
         }
         permission::outcome(permission::pick_option(params, allow))
     }
@@ -1131,7 +1593,7 @@ impl EngineRun<'_> {
 
     /// An allowed call: the diagnostics plan of an edit, then its step.
     async fn before_the_call(&mut self, call_id: &str, call: &permission::RuledCall) {
-        if matches!(call.rules_tool, "patch" | "write_file") {
+        if self.flavor == Flavor::ClaudeCode && matches!(call.rules_tool, "patch" | "write_file") {
             if let Some(file) = call.paths.first() {
                 if let Some(plan) = crate::code::checks::formatter_for(&self.dir, Path::new(file)) {
                     if acp::diagnostics::plannable(&plan, self.trusted) {

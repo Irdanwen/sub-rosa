@@ -252,8 +252,8 @@ Your environment: sessions run by default inside a macOS kernel sandbox (Seatbel
 /// match the token spelled out below.
 const JUNE_SOUL_CLI_BLOCKED_MD: &str = r#"
 Agent CLIs (Claude Code, Codex, Gemini, opencode): in sandboxed sessions their state folders (~/.claude and ~/.claude.json, ~/.codex, ~/.gemini, opencode's config and state) are write-blocked like the rest of the user's files. This breaks them in two ways. The milder one: they save no sessions and lose refreshed logins, often reporting "not logged in" even when the user is. The harder one: some CLIs will not even start when their state folder is unwritable. Codex is the clearest case: it fails immediately with "Operation not permitted (os error 1)", "could not create PATH aliases", or "failed to initialize in-process app-server client". Treat any "Operation not permitted" or "os error 1" from a coding CLI as Sub Rosa's write-jail denying its state folder, not a fault in the CLI or its arguments.
-Critically, this is NOT the CLI's own sandbox. Codex's `--sandbox`, Claude's permission mode, and similar flags control how the CLI sandboxes the work it does; they have no effect on Sub Rosa's outer Seatbelt jail and cannot lift it. Do not retry with different CLI sandbox flags, that is the wrong layer and only wastes turns. The one fix is granting the CLI's state folder write access.
-When a CLI fails either way, name the sandbox as the cause first, then request the fix directly: put the literal token [REQUEST:AGENT_CLI_ACCESS] on its own line in your reply. The Sub Rosa app replaces that token with an approval card; one click enables "Agent CLI access" in Settings, restarts the sandboxed runtime with those folders writable, and prompts you to retry. Use the token only for this setting and at most once per reply. The user can instead flip it themselves in Settings, Agent tab, or run the work in an Unrestricted session. Interactive logins (for example `claude /login`) are browser flows you can never complete; the user runs those once in their own terminal.
+Critically, this is NOT the CLI's own sandbox. Codex's `--sandbox`, Claude's permission mode, and similar flags control how the CLI sandboxes the work it does; they have no effect on Sub Rosa's outer Seatbelt jail and cannot lift it. Do not retry with different CLI sandbox flags, that is the wrong layer and only wastes turns.
+When a CLI fails either way, name the sandbox as the cause first, then say what replaces running it from here: Sub Rosa no longer opens those folders to this sandbox. To have Claude Code or opencode work on code, the user runs it as the engine of a code run, `subrosa-code run --engine claude-code` or `subrosa-code run --engine opencode`: Sub Rosa starts it in a sandbox of its own, filters its network and judges each of its calls by the user's rules. The user can also run the work in an Unrestricted session. Interactive logins (for example `claude /login`) are browser flows you can never complete; the user runs those once in their own terminal.
 "#;
 
 /// Appended after the sandbox section when the user HAS enabled Agent CLI
@@ -2292,59 +2292,6 @@ fn skill_relative_path(skills_root: &Path, path: &Path) -> Result<String, AppErr
                 "Skill file is outside the managed skills directory.",
             )
         })
-}
-
-#[derive(Serialize, Clone, Copy)]
-#[serde(rename_all = "camelCase")]
-pub struct AgentCliAccessStatus {
-    pub enabled: bool,
-}
-
-#[tauri::command]
-pub fn hermes_agent_cli_access(app: AppHandle) -> AgentCliAccessStatus {
-    AgentCliAccessStatus {
-        enabled: agent_cli_access_enabled(&app),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SetAgentCliAccessRequest {
-    pub enabled: bool,
-}
-
-/// Records the Agent CLI access opt-in and retires the sandboxed runtime so
-/// the next session spawns with the matching Seatbelt grants (the profile is
-/// applied at spawn and can't change on a live process). The unrestricted
-/// runtime is untouched: it has no jail to widen.
-#[tauri::command]
-pub fn set_hermes_agent_cli_access(
-    app: AppHandle,
-    bridge: State<'_, HermesBridge>,
-    request: SetAgentCliAccessRequest,
-) -> Result<AgentCliAccessStatus, AppError> {
-    let path = agent_cli_access_flag_path(&app).ok_or_else(|| {
-        AppError::new(
-            "agent_cli_access_unavailable",
-            "Could not resolve the app data directory.",
-        )
-    })?;
-    if request.enabled {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| AppError::new("agent_cli_access_failed", error.to_string()))?;
-        }
-        std::fs::write(&path, b"1")
-            .map_err(|error| AppError::new("agent_cli_access_failed", error.to_string()))?;
-    } else if let Err(error) = std::fs::remove_file(&path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            return Err(AppError::new("agent_cli_access_failed", error.to_string()));
-        }
-    }
-    stop_hermes_mode(&bridge, false)?;
-    Ok(AgentCliAccessStatus {
-        enabled: request.enabled,
-    })
 }
 
 /// Stops the runtime in one mode slot, leaving the other mode running.
@@ -6649,9 +6596,28 @@ fn agent_cli_access_flag_path(app: &AppHandle) -> Option<PathBuf> {
         .map(|dir| dir.join(AGENT_CLI_ACCESS_FLAG_FILE))
 }
 
-/// Whether the user opted into Agent CLI access (Settings, Agent tab).
+/// Whether a jail opens the agent CLIs' state folders: never, since lot C4.5
+/// retired the "Agent CLI access" setting (the coding CLIs run as the engine
+/// of a code run instead, each in its own jail). The parameter it feeds is
+/// kept so the upstream code under it re-merges as it is; production never
+/// passes `true`.
 pub(crate) fn agent_cli_access_enabled(app: &AppHandle) -> bool {
-    agent_cli_access_flag_path(app).is_some_and(|path| path.exists())
+    retire_agent_cli_access(agent_cli_access_flag_path(app).as_deref())
+}
+
+/// Removes the flag an earlier version left for the retired setting (the
+/// person's existing choice: it no longer opens anything, and is not kept
+/// to mislead a later reader), and answers `false` whatever stood there.
+fn retire_agent_cli_access(flag: Option<&Path>) -> bool {
+    if let Some(flag) = flag {
+        if std::fs::symlink_metadata(flag).is_ok() {
+            match std::fs::remove_file(flag) {
+                Ok(()) => tracing::info!("the retired Agent CLI access setting was removed"),
+                Err(error) => tracing::warn!("the retired Agent CLI access flag stays: {error}"),
+            }
+        }
+    }
+    false
 }
 
 /// Whether a *sandboxed* spawn on this machine would actually engage the
@@ -7990,7 +7956,7 @@ fn pick_port() -> Result<u16, AppError> {
     Ok(port)
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     rand::rng()
         .sample_iter(&Alphanumeric)
         .take(43)
@@ -9823,11 +9789,14 @@ mod tests {
         assert!(soul.contains("Seatbelt"));
         assert!(soul.contains("write-jail"));
         assert!(soul.contains("operation not permitted"));
-        // CLI access off: the soul teaches the failure mode and the remedy,
-        // including the in-chat request token the app renders as a card.
-        assert!(soul.contains("Agent CLI access"));
+        // The soul teaches the failure mode and what replaced the retired
+        // setting (lot C4.5): the engine of a code run, never a token that
+        // would ask for the setting.
         assert!(soul.contains("name the sandbox as the cause"));
-        assert!(soul.contains("[REQUEST:AGENT_CLI_ACCESS]"));
+        assert!(soul.contains("--engine opencode"));
+        assert!(soul.contains("--engine claude-code"));
+        assert!(!soul.contains("[REQUEST:AGENT_CLI_ACCESS]"));
+        assert!(!soul.contains("Agent CLI access"));
         assert!(!soul.contains("first-class job"));
         // Teaches the hard startup-failure signature (a blocked Codex dies
         // with EPERM before it does anything) so the agent recognizes it...
@@ -10057,6 +10026,26 @@ mod tests {
         assert!(soul.contains("june_web"));
         assert!(soul.contains("web_search"));
         assert!(soul.contains("web_fetch"));
+    }
+
+    /// Lot C4.5: the setting is retired; a flag an earlier version left is
+    /// removed and opens nothing, a link included (removed, never followed).
+    #[cfg(unix)]
+    #[test]
+    fn the_retired_agent_cli_access_never_opens_and_its_flag_goes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let flag = dir.path().join(AGENT_CLI_ACCESS_FLAG_FILE);
+        std::fs::write(&flag, b"1").expect("flag");
+        assert!(!retire_agent_cli_access(Some(&flag)));
+        assert!(!flag.exists());
+        let target = dir.path().join("kept");
+        std::fs::write(&target, b"x").expect("target");
+        std::os::unix::fs::symlink(&target, &flag).expect("link");
+        assert!(!retire_agent_cli_access(Some(&flag)));
+        assert!(std::fs::symlink_metadata(&flag).is_err());
+        assert!(target.exists());
+        assert!(!retire_agent_cli_access(Some(&flag)));
+        assert!(!retire_agent_cli_access(None));
     }
 
     #[test]

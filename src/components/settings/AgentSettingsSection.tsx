@@ -3,12 +3,10 @@ import { useEffect, useState } from "react";
 import { FilesystemPanel, MessagingPanel } from "../agent/AgentWorkspace";
 import { HomeSplitNotice } from "../agent/HomeSplitNotice";
 import {
-  hermesAgentCliAccess,
   hermesBridgeFilesystemSnapshot,
   hermesBridgeMessagingPlatforms,
   agentHudHide,
   agentHudShow,
-  setHermesAgentCliAccess,
   updateHermesBridgeMessagingPlatform,
   type HermesMessagingPlatformInfo,
   type HermesFilesystemSnapshot,
@@ -41,38 +39,6 @@ export function AgentSettingsSection() {
   const [selectedPlatformId, setSelectedPlatformId] = useState<string>();
   const [envEdits, setEnvEdits] = useState<Record<string, string>>({});
   const [agentHudEnabled, setAgentHudEnabledState] = useState(() => getAgentHudEnabled());
-  // null until the stored value loads, so the switch never flashes a wrong
-  // default for a setting with security weight.
-  const [cliAccessEnabled, setCliAccessEnabled] = useState<boolean | null>(null);
-  const [cliAccessSaving, setCliAccessSaving] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    hermesAgentCliAccess()
-      .then((status) => {
-        if (!cancelled) setCliAccessEnabled(status.enabled);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(messageFromError(err));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  async function handleCliAccessChange(enabled: boolean) {
-    setCliAccessSaving(true);
-    try {
-      const status = await setHermesAgentCliAccess(enabled);
-      setCliAccessEnabled(status.enabled);
-      setError(null);
-    } catch (err) {
-      setError(messageFromError(err));
-    } finally {
-      setCliAccessSaving(false);
-    }
-  }
-
   useEffect(() => {
     if (panel === "messaging" && !platforms) {
       void loadMessagingPlatforms();
@@ -219,20 +185,12 @@ export function AgentSettingsSection() {
           </div>
           <div className="settings-row">
             <div className="settings-row-info">
-              <h3 className="settings-row-title">{t("Agent CLI access")}</h3>
+              <h3 className="settings-row-title">{t("Coding CLIs as engines")}</h3>
               <p className="settings-row-description">
                 {t(
-                  "Let Sub Rosa drive the coding CLIs you already use (Claude Code, Codex, Gemini, opencode). Sandboxed sessions gain write access to those tools' own settings and session folders. Some CLIs (Codex among them) will not even start without it; others lose their login. Those folders configure software that also runs outside Sub Rosa's sandbox, so leave this off unless you want Sub Rosa operating your CLIs. Applies to new sessions.",
+                  "Claude Code and opencode run as the engine of a code run, chosen for each run: subrosa-code run --engine claude-code, or --engine opencode (Sub Rosa's own agent stays the default). Each works in a sandbox of its own, its network filtered and every call judged by your rules. The former Agent CLI access setting, which opened those tools' settings folders to the assistant's sandbox, is gone: it is off for everyone, and Sub Rosa removed it.",
                 )}
               </p>
-            </div>
-            <div className="settings-row-control">
-              <Switch
-                checked={cliAccessEnabled === true}
-                disabled={cliAccessEnabled === null || cliAccessSaving}
-                onCheckedChange={(enabled) => void handleCliAccessChange(enabled)}
-                aria-label={t("Allow agent CLI access")}
-              />
             </div>
           </div>
           <div className="settings-row">
