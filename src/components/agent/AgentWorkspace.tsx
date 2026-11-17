@@ -131,7 +131,6 @@ import {
   hermesBridgeFilePreview,
   hermesBridgeImageForModel,
   hermesBridgeFileText,
-  hermesAgentCliAccess,
   hermesBridgeSkills,
   generateImage,
   hermesBridgeStatus,
@@ -151,7 +150,6 @@ import {
   listAgentFolderEntries,
   listNotes,
   revealAgentWorkingDir,
-  setHermesAgentCliAccess,
   setVeniceModel,
   startHermesBridge,
   validateAgentWorkingDir,
@@ -341,11 +339,7 @@ import {
   workingDirDisplayName,
 } from "../../lib/agent-session-working-dir";
 import { HERMES_TUI_DEBUG_WARNING, hermesTuiDebugAvailable } from "../../lib/hermes-tui-debug";
-import {
-  AGENT_CLI_ACCESS_ENABLED_MESSAGE,
-  hasAgentCliAccessRequest,
-  stripAgentCliAccessRequest,
-} from "../../lib/agent-cli-access";
+import { hasAgentCliAccessRequest, stripAgentCliAccessRequest } from "../../lib/agent-cli-access";
 import {
   buildAgentChatTurns,
   buildHermesSessionChatTurns,
@@ -1516,26 +1510,6 @@ export function AgentWorkspace({
   // Dev-only sample files seeded by window.__agentFiles — surfaced alongside
   // the conversation's own artifacts so the viewer can be exercised at will.
   const [devArtifacts, setDevArtifacts] = useState<AgentArtifact[]>([]);
-  // Whether "Agent CLI access" (Settings, Agent tab) is on — drives the
-  // in-chat request card June can raise via its soul token. undefined until
-  // the stored value loads, so a card never flashes the wrong state.
-  const [cliAccessEnabled, setCliAccessEnabled] = useState<boolean>();
-  const [cliAccessSubmitting, setCliAccessSubmitting] = useState(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    hermesAgentCliAccess()
-      .then((status) => {
-        if (!cancelled) setCliAccessEnabled(status.enabled);
-      })
-      .catch(() => {
-        // Unknown stays unknown; the card keeps its actionable default.
-        if (!cancelled) setCliAccessEnabled(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   // Dev-tools response gallery: when set, the timeline is replaced by a labeled
   // catalog of every agent response part type. Toggled from the console via
   // window.__agentGallery() — see the effect below. The errors flag marks the
@@ -4990,26 +4964,6 @@ export function AgentWorkspace({
     }
   }
 
-  // One-click approval of June's in-chat [REQUEST:AGENT_CLI_ACCESS] card.
-  // The agent can never flip the setting itself (the flag lives outside the
-  // sandbox's write roots), so the click is the trust boundary: it persists
-  // the opt-in, which also retires the sandboxed runtime, and the follow-up
-  // send respawns it with the CLI state folders writable and hands the
-  // conversation back to June to retry.
-  async function enableCliAccessFromChat() {
-    setCliAccessSubmitting(true);
-    try {
-      await setHermesAgentCliAccess(true);
-      setCliAccessEnabled(true);
-      await submitHermesSession(AGENT_CLI_ACCESS_ENABLED_MESSAGE);
-      setError(null);
-    } catch (err) {
-      setError(messageFromError(err));
-    } finally {
-      setCliAccessSubmitting(false);
-    }
-  }
-
   // Regenerate, Edit and Branch from here (feature 07) rewrite a transcript
   // through the runtime's own /undo and session.branch (ADR-0080). A fork is
   // never a local guess: its stored id is read back from the session list, it
@@ -5745,15 +5699,6 @@ export function AgentWorkspace({
     ),
     onOpenImage: useEventCallback((part: TurnPart<"image">) => openGeneratedImage(part)),
   };
-  const enableCliAccess = useEventCallback(() => void enableCliAccessFromChat());
-  const cliAccessCard = useMemo(
-    () => ({
-      enabled: cliAccessEnabled,
-      submitting: cliAccessSubmitting,
-      onEnable: enableCliAccess,
-    }),
-    [cliAccessEnabled, cliAccessSubmitting, enableCliAccess],
-  );
   const activeThinkingKey = selectedHermesSessionId
     ? `session:${selectedHermesSessionId}:active`
     : selectedTask
@@ -6832,7 +6777,6 @@ export function AgentWorkspace({
               clarifySubmitting={clarifySubmitting}
               sudoSubmitting={sudoSubmitting}
               secretSubmitting={secretSubmitting}
-              cliAccess={cliAccessCard}
               thinkingOpen={thinkingOpen}
               onThinkingOpenChange={setThinkingOpen}
               {...hermesRowHandlers}
@@ -6892,11 +6836,6 @@ export function AgentWorkspace({
             clarifySubmitting={clarifySubmitting}
             sudoSubmitting={sudoSubmitting}
             secretSubmitting={secretSubmitting}
-            cliAccess={{
-              enabled: cliAccessEnabled,
-              submitting: cliAccessSubmitting,
-              onEnable: () => void enableCliAccessFromChat(),
-            }}
             thinkingOpen={thinkingOpen}
             onThinkingOpenChange={setThinkingOpen}
             onDownloadArtifact={downloadArtifact}
@@ -8514,7 +8453,6 @@ export const AgentChatTurnRow = memo(function AgentChatTurnRow({
   clarifySubmitting,
   sudoSubmitting,
   secretSubmitting,
-  cliAccess,
   thinkingOpen,
   onApproval,
   onClarify,
@@ -8542,9 +8480,6 @@ export const AgentChatTurnRow = memo(function AgentChatTurnRow({
   clarifySubmitting: Record<string, string>;
   sudoSubmitting: Record<string, "approve" | "deny">;
   secretSubmitting: Record<string, true>;
-  /** State + handler for June's in-chat Agent CLI access request card.
-   * Optional so the dev gallery can render rows without the live setting. */
-  cliAccess?: AgentCliAccessCardProps;
   thinkingOpen: (key: string) => boolean;
   onApproval: (
     part: Extract<AgentChatPart, { type: "approval" }>,
@@ -8848,9 +8783,9 @@ export const AgentChatTurnRow = memo(function AgentChatTurnRow({
         {turn.parts.map((part, index) =>
           part.type === "text" ? (
             hasAgentCliAccessRequest(part.text) ? (
-              // June's soul emits a literal token to request the Agent CLI
-              // access setting; the token renders as an approval card, never
-              // as text.
+              // An earlier soul emitted a literal token to request the Agent
+              // CLI access setting, retired since lot C4.5: an old transcript's
+              // token renders as a note of what replaced it, never as text.
               <div key={`${turn.id}:text:${index}`}>
                 {stripAgentCliAccessRequest(part.text) ? (
                   <MarkdownContent
@@ -8859,7 +8794,7 @@ export const AgentChatTurnRow = memo(function AgentChatTurnRow({
                     streaming={turn.status === "running"}
                   />
                 ) : null}
-                <AgentCliAccessCard cliAccess={cliAccess} />
+                <AgentCliAccessCard />
               </div>
             ) : (
               <div key={`${turn.id}:text:${index}`}>
@@ -9768,67 +9703,25 @@ function ClarifyPart({
   );
 }
 
-type AgentCliAccessCardProps = {
-  /** undefined while the stored setting is still loading. */
-  enabled?: boolean;
-  submitting: boolean;
-  onEnable: () => void;
-};
-
-/** June asked to enable "Agent CLI access" via the literal token its soul
- * teaches ([REQUEST:AGENT_CLI_ACCESS]). The agent can never flip the setting
- * itself — the flag file sits outside every sandbox write root — so this
- * card is the one-click, user-approved path. Resolution is derived from the
- * live setting rather than stored per message: a revisited transcript shows
- * "Enabled" once the grant is on, and re-offers the choice while it is off.
- * Mirrors the approval card chrome. */
-function AgentCliAccessCard({ cliAccess }: { cliAccess?: AgentCliAccessCardProps }) {
-  const [dismissed, setDismissed] = useState(false);
-  const enabled = cliAccess?.enabled === true;
-  const resolved = enabled || dismissed;
-  const busy = Boolean(cliAccess?.submitting);
+/** What an earlier transcript's [REQUEST:AGENT_CLI_ACCESS] token shows
+ * (lot C4.5): the setting it asked for is retired, the coding CLIs run as
+ * the engine of a code run instead, each in its own sandbox. Nothing to
+ * approve: the card says what replaced it. */
+function AgentCliAccessCard() {
   return (
-    <article className="agent-approval-card" data-status={resolved ? "resolved" : "pending"}>
+    <article className="agent-approval-card" data-status="resolved">
       <span className="agent-tool-icon">
         <IconConsole size={14} />
       </span>
       <div>
         <div className="agent-tool-title">
-          <span>{t("Agent CLI access requested")}</span>
-          <span className="agent-tool-live-status" data-status={resolved ? "complete" : "running"}>
-            {resolved ? t("Resolved") : t("Waiting")}
-          </span>
+          <span>{t("Agent CLI access was replaced")}</span>
         </div>
         <p>
           {t(
-            'Sub Rosa wants write access to the state folders of your coding CLIs (Claude Code, Codex, Gemini, opencode) so they stay logged in and can save their work in sandboxed sessions. Those folders configure software that also runs outside Sub Rosa\'s sandbox. Enabling turns on "Agent CLI access" in Settings and restarts the sandboxed runtime.',
+            "To have Claude Code or opencode work on code, run it as the engine of a code run: subrosa-code run --engine claude-code, or --engine opencode. It works in a sandbox of its own, its network filtered, and your rules judge each call. Sub Rosa no longer opens those tools' settings folders to the assistant.",
           )}
         </p>
-        {resolved ? (
-          <p className="agent-approval-result" data-choice={enabled ? "once" : "deny"}>
-            {enabled ? <IconCheckmark1Small size={14} /> : <IconCrossMedium size={14} />}
-            {enabled ? t("Agent CLI access enabled") : t("Not now")}
-          </p>
-        ) : (
-          <div className="agent-approval-actions">
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy || !cliAccess || cliAccess.enabled === undefined}
-              onClick={() => cliAccess?.onEnable()}
-            >
-              {busy ? t("Enabling…") : t("Enable Agent CLI access")}
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost agent-approval-deny"
-              disabled={busy}
-              onClick={() => setDismissed(true)}
-            >
-              {t("Not now")}
-            </button>
-          </div>
-        )}
       </div>
     </article>
   );

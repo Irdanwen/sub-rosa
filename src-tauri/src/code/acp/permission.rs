@@ -48,6 +48,9 @@ pub struct RuledCall {
     pub target: Option<String>,
     /// `patch`: `replace` (one file, old and new text).
     pub patch_mode: Option<String>,
+    /// The folder a command runs in, when the call names one (opencode's
+    /// `bash` takes a `workdir`); else the run's folder.
+    pub workdir: Option<String>,
     /// Why a path of the call cannot be read with certainty as the engine
     /// reads it: the call then asks, whatever the rules say.
     pub uncertain: Option<String>,
@@ -212,6 +215,7 @@ pub fn classify(tool: Option<&str>, input: &Value, cwd: &Path, home: &Path) -> C
             paths,
             target,
             patch_mode,
+            workdir: None,
             uncertain,
         }))
     };
@@ -251,7 +255,7 @@ pub fn ask_of(call: &RuledCall, session_id: &str, cwd: &std::path::Path, model: 
         "session_id": session_id,
         "tool_name": call.rules_tool,
         "command": call.command,
-        "workdir": cwd.to_string_lossy(),
+        "workdir": call.workdir.clone().unwrap_or_else(|| cwd.to_string_lossy().into_owned()),
         "cwd": cwd.to_string_lossy(),
         "paths": call.paths,
         "target": call.target,

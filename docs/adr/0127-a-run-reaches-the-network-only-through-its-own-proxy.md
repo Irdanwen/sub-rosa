@@ -659,3 +659,48 @@ engine's standard error is now a pipe the CLI copies to the same log,
 outside the jail, drained to its end whatever happens to the file. The
 folder stays closed.
 
+
+## Addendum 2026-11-17: opencode is a run too (lot C4.4)
+
+opencode (`opencode acp`) is started as Claude Code is (the C4.3 addendum):
+under the CLI's profile with a home of its own (`<data>/code-cli/opencode`,
+closed but for its state folders; its profile `opencode-sandbox.sb`), the
+working folder granted, entered in its run with a mark of its own, its
+network the run's proxy, the profile's last rules allowing two loopback
+ports only, the egress proxy's and the run's **completion proxy**'s (ADR-0128
+addendum of the same date: its model is reached there, with the run's
+token). Its environment is the closed list plus its own switches and the
+app's configuration; `HOME` and the four XDG folders are the run's own, so
+nothing of the person's opencode setup is read.
+
+What opencode 1.19.5 contacts by itself, measured on 2026-11-17 against a
+played model and a refusing proxy that wrote down every host it was asked
+for, before the switches: `models.opencode.ai` (the model catalog, every
+hour, also at start) and `registry.npmjs.org` (the npm install of
+`@opencode-ai/plugin` in every configuration folder, and package plugins).
+With the switches (`OPENCODE_DISABLE_MODELS_FETCH`, `OPENCODE_DISABLE_AUTOUPDATE`,
+`OPENCODE_DISABLE_DEFAULT_PLUGINS`, `OPENCODE_PURE`, `OPENCODE_DISABLE_LSP_DOWNLOAD`,
+`OPENCODE_DISABLE_EMBEDDED_WEB_UI`), the configuration (`share: disabled`,
+`autoupdate: false`, `lsp: false`, `formatter: false`, no MCP, no plugin) and
+the configuration folder the app writes read-only with the package already
+listed: **no host at all**. Its provider package (`@ai-sdk/openai-compatible`)
+is in the binary: nothing is downloaded to reach the model. Nothing is
+added to `DECLARED_EGRESS`: what remains of its traffic is its model's,
+on the loopback, through the completion proxy, and the run's backend's,
+to the operator, already declared.
+
+Measured on the real bench of the same day (`kimi-k2-7-code`, a smoke run
+and two passes of five terminal tasks, 11 runs): **0 `code egress` row**.
+The P4 gate (no undeclared host in the ledger) is met for opencode on this
+measure. Its local server (`opencode acp` drives its own HTTP API) listens
+on a loopback port the CLI picks and the profile grants both ways, behind a
+random password of the run's (`OPENCODE_SERVER_PASSWORD`).
+
+**Second pass, 2026-11-17.** The engine's profile refuses to read the
+machine's opencode configuration (`/Library/Application Support/opencode`,
+`ai.opencode.managed.plist` under `/Library/Managed Preferences`), before
+its network section. The run's commands no longer hold the local server's
+password: on the run's loopback ports they reach the egress proxy and the
+two local servers, each refusing a request without its credential. A port
+scan by a command is recorded by the egress proxy as malformed requests
+(host `-`, status 400): refusals, nothing opened.

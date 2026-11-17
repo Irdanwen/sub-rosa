@@ -28,6 +28,21 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
     }
     crate::code::confined::raise_open_file_limit();
     match args::parse(args) {
+        Ok(args::Invocation::Engines(data_dir)) => {
+            // One JSON line per engine (lot C4.5): what is installed, Hermes
+            // the default; the choice is `run --engine`, per run.
+            let data_dir = data_dir.or_else(default_data_dir);
+            let mut out = std::io::stdout().lock();
+            for found in crate::code::acp::engines::detect(
+                |name| std::env::var_os(name),
+                data_dir.as_deref(),
+            ) {
+                if let Ok(line) = serde_json::to_string(&found) {
+                    let _ = writeln!(out, "{line}");
+                }
+            }
+            run::EXIT_COMPLETED
+        }
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
             run::EXIT_COMPLETED

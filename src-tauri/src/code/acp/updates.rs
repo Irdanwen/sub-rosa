@@ -26,8 +26,14 @@ struct OpenCall {
 #[derive(Default)]
 pub struct Translator {
     calls: HashMap<String, OpenCall>,
+    /// Each open call's input as last announced whole (opencode sends its
+    /// permission requests without it: the client judges the call on this).
+    inputs: HashMap<String, Value>,
     answer: String,
     reasoning: String,
+    /// The tool's name is the first `title` of its announcement (opencode,
+    /// lot C4.4), not Claude Code's `_meta.claudeCode.toolName`.
+    names_from_title: bool,
 }
 
 fn kind_of(acp_kind: Option<&str>, name: &str) -> ToolKind {
@@ -50,8 +56,10 @@ fn detail_of(name: &str, input: &Value, update: &Value) -> ToolDetail {
             .map(|value| value.chars().take(2000).collect::<String>())
     };
     let mut detail = ToolDetail {
-        path: text("file_path").or_else(|| text("notebook_path")),
-        command: if name == "Bash" {
+        path: text("file_path")
+            .or_else(|| text("notebook_path"))
+            .or_else(|| text("filePath")),
+        command: if name == "Bash" || name == "bash" {
             text("command")
         } else {
             None
@@ -102,6 +110,32 @@ impl Translator {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A translator for an engine that names a call by its announcement's
+    /// first `title` (opencode, lot C4.4).
+    #[must_use]
+    pub fn named_by_title() -> Self {
+        Self {
+            names_from_title: true,
+            ..Self::default()
+        }
+    }
+
+    /// The input of an open call as its last whole announcement gave it
+    /// (an object with at least one key), if any.
+    #[must_use]
+    pub fn call_input(&self, call_id: &str) -> Option<&Value> {
+        self.inputs.get(call_id)
+    }
+
+    fn keep_input(&mut self, call_id: &str, update: &Value) {
+        if let Some(input) = update
+            .get("rawInput")
+            .filter(|input| input.as_object().is_some_and(|object| !object.is_empty()))
+        {
+            self.inputs.insert(call_id.to_string(), input.clone());
+        }
     }
 
     /// The name of an open call (for the timeline's step).
@@ -170,11 +204,16 @@ impl Translator {
             // A call announced again (its input arrived): an update.
             return self.tool_update(update);
         }
-        let name = update
-            .pointer("/_meta/claudeCode/toolName")
-            .and_then(Value::as_str)
-            .unwrap_or("tool")
-            .to_string();
+        let named = if self.names_from_title {
+            update.get("title")
+        } else {
+            update.pointer("/_meta/claudeCode/toolName")
+        };
+        let name = named.and_then(Value::as_str).map_or_else(
+            || "tool".to_string(),
+            |name| name.chars().take(80).collect(),
+        );
+        self.keep_input(call_id, update);
         let input = update.get("rawInput").cloned().unwrap_or(Value::Null);
         let kind = kind_of(update.get("kind").and_then(Value::as_str), &name);
         let detail = detail_of(&name, &input, update);
@@ -206,6 +245,9 @@ impl Translator {
         let Some(call_id) = update.get("toolCallId").and_then(Value::as_str) else {
             return Vec::new();
         };
+        if self.calls.contains_key(call_id) {
+            self.keep_input(call_id, update);
+        }
         if let (Some(call), Some(input)) = (self.calls.get_mut(call_id), update.get("rawInput")) {
             let fresh = detail_of(&call.name, input, update);
             if !fresh.is_empty() {
@@ -225,6 +267,7 @@ impl Translator {
         let Some(call) = self.calls.remove(call_id) else {
             return Vec::new();
         };
+        self.inputs.remove(call_id);
         let output = output_of(update);
         let mut events = Vec::new();
         if call.kind == ToolKind::Shell {
@@ -263,6 +306,7 @@ impl Translator {
         let mut events: Vec<CodeEvent> = Vec::new();
         let open: Vec<String> = self.open_calls();
         for call_id in open {
+            self.inputs.remove(&call_id);
             if let Some(call) = self.calls.remove(&call_id) {
                 events.push(CodeEvent::ToolCompleted {
                     call_id,
@@ -346,6 +390,36 @@ mod tests {
         ));
         assert!(matches!(&end[1], CodeEvent::MessageCompleted { text, .. } if text == "Hello"));
         assert!(t.end_turn().is_empty());
+    }
+
+    /// opencode (lot C4.4): the name is the first title, later titles are
+    /// labels; the input kept is the last whole one, and goes with the call.
+    #[test]
+    fn an_opencode_call_is_named_by_its_first_title_and_keeps_its_input() {
+        let mut t = Translator::named_by_title();
+        t.update(
+            &json!({"sessionUpdate": "tool_call", "toolCallId": "c", "title": "read",
+            "kind": "read", "status": "pending", "rawInput": {}}),
+        );
+        assert_eq!(t.call_name("c"), Some("read"));
+        assert_eq!(t.call_input("c"), None);
+        t.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "title": "hello.txt",
+            "status": "in_progress", "rawInput": {"filePath": "hello.txt"}}),
+        );
+        assert_eq!(t.call_name("c"), Some("read"));
+        assert_eq!(t.call_input("c"), Some(&json!({"filePath": "hello.txt"})));
+        // An empty input later never replaces a whole one.
+        t.update(&json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "rawInput": {}}));
+        assert_eq!(t.call_input("c"), Some(&json!({"filePath": "hello.txt"})));
+        t.update(
+            &json!({"sessionUpdate": "tool_call_update", "toolCallId": "c", "status": "completed"}),
+        );
+        assert_eq!(t.call_input("c"), None);
+        // Claude Code's translator never takes a title for a name.
+        let mut claude = Translator::new();
+        claude.update(&json!({"sessionUpdate": "tool_call", "toolCallId": "d", "title": "Bash"}));
+        assert_eq!(claude.call_name("d"), Some("tool"));
     }
 
     #[test]

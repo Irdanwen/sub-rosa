@@ -253,9 +253,25 @@ class ClaudeCodeEngine(SubrosaEngine):
             )
 
 
+class OpencodeEngine(SubrosaEngine):
+    """opencode through `opencode acp`, driven by `subrosa-code run --engine
+    opencode` (lot C4.4): the same jail, egress proxy and run budget, its
+    model requests through the run's completion proxy, never the key. The
+    binary is the person's install: `opencode` on PATH, or SUBROSA_OPENCODE."""
+
+    name = "opencode"
+    cli_engine = "opencode"
+
+    def __init__(self, model: str, budget_usd: float, timeout_s: int, key: str):
+        super().__init__(model, budget_usd, timeout_s, key)
+        if not os.environ.get("SUBROSA_OPENCODE") and not shutil.which("opencode"):
+            raise SystemExit("Install opencode-ai with npm, or set SUBROSA_OPENCODE to its binary.")
+
+
 ENGINES = {
     "subrosa": SubrosaEngine,
     "claude-code": ClaudeCodeEngine,
+    "opencode": OpencodeEngine,
     "mini-swe-agent": MiniSweAgentEngine,
 }
 

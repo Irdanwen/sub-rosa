@@ -1919,7 +1919,8 @@ describe("AppSettings", () => {
     expect(mocks.agentHudShow).toHaveBeenCalledTimes(1);
   });
 
-  it("opts into agent CLI access from Agent settings", async () => {
+  it("says the coding CLIs run as engines, with no switch to open their folders", async () => {
+    // Lot C4.5: the Agent CLI access setting is retired.
     const user = userEvent.setup();
     render(
       <AppSettings
@@ -1931,21 +1932,9 @@ describe("AppSettings", () => {
     );
 
     await user.click(screen.getByRole("tab", { name: "Agent" }));
-    const cliSwitch = await screen.findByRole("switch", {
-      name: "Allow agent CLI access",
-    });
-    // The disclosure names the deferred-execution risk, not just the benefit.
-    expect(screen.getByText(/runs outside Sub Rosa's sandbox/)).toBeInTheDocument();
-
-    await waitFor(() => expect(cliSwitch).toBeEnabled());
-    expect(cliSwitch).toHaveAttribute("aria-checked", "false");
-
-    await user.click(cliSwitch);
-    await waitFor(() => expect(mocks.setHermesAgentCliAccess).toHaveBeenCalledWith(true));
-    expect(cliSwitch).toHaveAttribute("aria-checked", "true");
-
-    await user.click(cliSwitch);
-    await waitFor(() => expect(mocks.setHermesAgentCliAccess).toHaveBeenCalledWith(false));
-    expect(cliSwitch).toHaveAttribute("aria-checked", "false");
+    expect(await screen.findByText("Coding CLIs as engines")).toBeInTheDocument();
+    expect(screen.getByText(/--engine opencode/)).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Allow agent CLI access" })).toBeNull();
+    expect(mocks.setHermesAgentCliAccess).not.toHaveBeenCalled();
   });
 });

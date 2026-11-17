@@ -17,6 +17,9 @@
 //! - [`config`]: Claude Code's configuration folder, new for each run.
 //! - [`diagnostics`]: the `PostToolUse` hook that tells the model what the
 //!   project's formatter says of a file it edited.
+//! - [`engines`]: which engines are installed, Hermes the default (C4.5).
+//! - [`opencode`]: opencode as the engine (lot C4.4): its configuration,
+//!   its folders, its mode, its closed list of tools and their schemas.
 //!
 //! The process itself is started by `hermes_bridge::headless::engine`
 //! (under the jail, behind the run's egress proxy, with the passthrough's
@@ -25,6 +28,8 @@
 pub mod client;
 pub mod config;
 pub mod diagnostics;
+pub mod engines;
+pub mod opencode;
 pub mod permission;
 pub mod settings;
 pub mod updates;

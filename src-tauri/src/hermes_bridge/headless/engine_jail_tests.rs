@@ -70,12 +70,14 @@ fn the_engine_writes_its_folder_and_state_never_its_plans() {
     let work = work.canonicalize().unwrap();
     let data = data.canonicalize().unwrap();
     let profile = profile_for_tests(&EngineOptions {
+        name: super::CLAUDE_CODE,
         data_dir: &data,
         working_dir: &work,
         program: Path::new("/bin/sh"),
         args: Vec::new(),
         egress: &proxy,
         passthrough_port: 1,
+        own_port: None,
         env: Vec::new(),
     })
     .unwrap();

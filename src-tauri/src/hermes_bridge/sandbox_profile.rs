@@ -87,7 +87,7 @@ pub(super) fn own_session(cmd: &mut std::process::Command) {
 /// - `image_cache`, `audio_cache`: generated media on its way to the chat.
 /// - `mcp-tokens`: the MCP servers' sign-ins, which the runtime refreshes
 ///   (the sandboxed home's own copy, ADR-0140).
-pub(super) const RUNTIME_STATE_DIRS: &[&str] = &[
+pub(crate) const RUNTIME_STATE_DIRS: &[&str] = &[
     "workspace",
     "sessions",
     "logs",

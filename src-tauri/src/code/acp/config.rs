@@ -47,7 +47,7 @@ fn plain_id(run_id: &str) -> bool {
 }
 
 /// Removes what stands at `path`, a link as a link (never followed).
-fn remove_whatever(path: &Path) -> std::io::Result<()> {
+pub(super) fn remove_whatever(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
@@ -58,7 +58,7 @@ fn remove_whatever(path: &Path) -> std::io::Result<()> {
 
 /// A folder that is a real folder (a link or a file in its place is
 /// removed first), made if missing.
-fn real_dir(path: &Path) -> std::io::Result<()> {
+pub(super) fn real_dir(path: &Path) -> std::io::Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(()),
         Ok(_) => {

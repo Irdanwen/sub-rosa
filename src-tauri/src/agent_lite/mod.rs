@@ -252,7 +252,10 @@ async fn persist_answer(
     task_id: &str,
     answer: &str,
 ) -> Result<(), AppError> {
-    let now = chrono::Utc::now().to_rfc3339();
+    // The repository's own format (milliseconds, `Z`): messages are
+    // ordered by this text, and another format sorts a reply written in the
+    // same millisecond before its question.
+    let now = crate::db::repositories::timestamp();
     // The cards of what connectors did this turn go under it (ADR-0092).
     let answer = crate::connectors::agent::seal_answer(task_id, answer);
     let mut tx = repos.pool.begin().await?;

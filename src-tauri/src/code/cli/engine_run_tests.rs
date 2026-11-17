@@ -89,3 +89,26 @@ fn the_watch_takes_a_mark_and_a_folder() {
         super::super::run::EXIT_USAGE
     );
 }
+
+/// Lot C4.4: each engine of a run has its own name, records and log; the
+/// watch takes a name from the closed list only.
+#[test]
+fn each_engine_has_its_own_name_and_the_watch_takes_a_known_one() {
+    assert_eq!(Flavor::of(Engine::Hermes), None);
+    assert_eq!(Flavor::of(Engine::ClaudeCode), Some(Flavor::ClaudeCode));
+    assert_eq!(Flavor::of(Engine::Opencode), Some(Flavor::Opencode));
+    assert_eq!(Flavor::ClaudeCode.name(), "claude-code");
+    assert_eq!(Flavor::Opencode.name(), "opencode");
+    assert_eq!(Flavor::Opencode.engine(), Engine::Opencode);
+    assert_eq!(engine_record("opencode"), "opencode.pid");
+    assert_eq!(engine_mark_record("opencode"), "opencode.mark");
+    // A name off the list is a usage error, before any wait or sweep.
+    assert_eq!(
+        watch_main(&[
+            "jail-1".to_string(),
+            "/d".to_string(),
+            "../evil".to_string()
+        ]),
+        super::super::run::EXIT_USAGE
+    );
+}
