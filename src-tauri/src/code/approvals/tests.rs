@@ -607,11 +607,46 @@ fn the_phone_is_shown_all_that_runs_or_nothing() {
         };
         assert_eq!(carried.phone_summary(None, None), None, "{tool}");
     }
-    // Letters of any script are shown as they are.
-    assert_eq!(
-        shown("echo café ü 日本").as_deref(),
-        Some("echo café ü 日本")
-    );
+    // Only printable ASCII is shown: any other letter is the desk's.
+    assert_eq!(shown("echo café ü 日本"), None);
+}
+
+/// R1 of the contre-vérification of C6.2: nothing but printable ASCII
+/// reaches the phone. Look-alike letters, right-to-left words, other
+/// digits and combining marks are decided at the desk, on both sides.
+#[test]
+fn only_printable_ascii_is_shown_to_the_phone() {
+    for text in [
+        // A Cyrillic `е`: reads `./setup.sh`, runs another file.
+        "bash ./s\u{0435}tup.sh",
+        // Fullwidth letters.
+        "echo \u{FF52}\u{FF4D}",
+        // Two Hebrew words: shown in the other order, no control character.
+        "mv \u{05D0}\u{05D1} \u{05D2}\u{05D3}",
+        // Arabic-Indic digits.
+        "chmod \u{0667}\u{0667}\u{0667}",
+        // Combining marks that the alphabetic test let through.
+        "echo a\u{0345}b",
+        "echo \u{0915}\u{093F}",
+    ] {
+        assert_eq!(shown(text), None, "{text:?}");
+        assert!(!phone_safe(text), "{text:?}");
+        let mut row = request_row();
+        row.insert("summary".into(), json!(text));
+        assert!(
+            admit_request(REQUEST, &row, Some("phone")).is_err(),
+            "{text:?}"
+        );
+    }
+    for c in (0u32..0x11_0000).filter_map(char::from_u32) {
+        assert_eq!(
+            displayable(c),
+            matches!(c, ' '..='~' | '\n' | '\t'),
+            "{c:?}"
+        );
+    }
+    // A device's name, a label beside the fingerprint, keeps its letters.
+    assert!(safe_device_name("Téléphone de Morgan"));
 }
 
 /// The receiver's check is the writer's: whatever the writer would not
@@ -717,6 +752,55 @@ fn blanks_are_counted_in_columns() {
     assert!(!blanks_in_view(&"x".repeat(161)));
     assert!(blanks_in_view(&"x".repeat(160)));
     assert!(!blanks_in_view(&"日".repeat(81)));
+}
+
+/// L3 of the contre-vérification: a library that ran the first version of
+/// migration 085 (no published build did; a development library on this
+/// Mac had) is completed by the current one: the key table gains its
+/// device name, the trust table and the triggers exist.
+#[tokio::test]
+async fn a_library_that_ran_the_first_085_is_completed() {
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let first = include_str!("../../../tests/fixtures/code-approvals/085_first_version.sql");
+    for statement in crate::db::migrations::split_sql_statements(first) {
+        query(&statement).execute(&pool).await.unwrap();
+    }
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    let columns: Vec<String> = query("SELECT name FROM pragma_table_info('code_approval_keys')")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("name"))
+        .collect();
+    assert!(columns.contains(&"device_name".to_string()), "{columns:?}");
+    for name in ["code_approval_key_trust", "code_approval_keys_stay_revoked"] {
+        let found = query("SELECT 1 FROM sqlite_master WHERE name=?1")
+            .bind(name)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+        assert!(found.is_some(), "{name}");
+    }
+    // A fresh library takes the file as it is: the column is there once.
+    let fresh = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&fresh).await.unwrap();
+    let count: i64 = query(
+        "SELECT count(*) AS n FROM pragma_table_info('code_approval_keys') WHERE name='device_name'",
+    )
+    .fetch_one(&fresh)
+    .await
+    .unwrap()
+    .get("n");
+    assert_eq!(count, 1);
 }
 
 #[test]

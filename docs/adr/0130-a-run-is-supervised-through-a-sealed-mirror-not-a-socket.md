@@ -484,3 +484,25 @@ otherwise, this one stands.
   session's under a call id, so two sessions' questions of one id were
   never seen together; both are now kept, and both refused.
 
+## Addendum 2026-11-17: the counter-check of C6.2 pass 2 (pass 3)
+
+The counter-check (8.6/10) left one medium finding: the summary's closed
+list admitted letters and digits of any script, so a look-alike
+(`./sеtup.sh` with a Cyrillic `е`, fullwidth `ｒｍ`), right-to-left words
+shown in another order without any control character (`mv אב גד`),
+Arabic-Indic digits and alphabetic combining marks (U+0345, U+093F)
+reached the phone. **The phone is now shown printable ASCII only** (with the
+line break and the indentation's tab, both bounded); any other character
+makes the call `desk_only`, on the writer's side and in the receiver's
+closed list alike. A device's name, a label beside the fingerprint that
+decides nothing, keeps letters of any script.
+
+Migration 085 was rewritten in place across the passes of this lot. No
+published build carries it (no tag contains the lot's first commit); a
+development library on the build Mac had run its first version. The file
+now adds the device name to an older key table (`ALTER TABLE … ADD
+COLUMN`, a column already there being the file's own effect), and a test
+runs the first version, then the current one, and finds the table, the
+trust and the triggers complete. Once a build carrying 085 is published,
+the file is frozen: any change is a new migration.
+

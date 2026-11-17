@@ -103,6 +103,12 @@ CREATE TABLE IF NOT EXISTS code_approval_keys (
     revoked_at TEXT
 );
 
+-- A library that ran the first version of this file (before pass 2 of C6.2,
+-- never in a published build) has the key table without the device name.
+-- The column is added here, and the runner takes a column already there as
+-- this file's own effect.
+ALTER TABLE code_approval_keys ADD COLUMN device_name TEXT NOT NULL DEFAULT '';
+
 -- What this device itself trusts of an approval key, and never sends (pass 2
 -- of C6.2). A key signs nothing here until the person accepted it ON THIS
 -- DEVICE, comparing its fingerprint with the phone's: accepted_at, with the

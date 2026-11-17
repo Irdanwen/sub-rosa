@@ -343,12 +343,22 @@ pub fn blanks_in_view(text: &str) -> bool {
 }
 
 /// The characters a summary may carry: printable ASCII, the line break and
-/// the tab, and letters and digits of any script. A closed list: anything
-/// else (a bidi override, a zero-width space, a control, a symbol that
-/// could stand for another) keeps the call at the desk.
+/// the tab (which `blanks_in_view` keeps to the indentation). Nothing else:
+/// a letter of another script can pass for an ASCII one (`sеtup.sh` with a
+/// Cyrillic `е`, fullwidth `ｒｍ`), right-to-left words are shown in
+/// another order without any control character, and a combining mark lands
+/// on its neighbour (contre-vérification of C6.2, R1). A call that needs any
+/// other character is decided at the desk.
 #[must_use]
 pub fn displayable(c: char) -> bool {
-    matches!(c, ' '..='~' | '\n' | '\t') || (!c.is_ascii() && c.is_alphanumeric())
+    matches!(c, ' '..='~' | '\n' | '\t')
+}
+
+/// The characters a device's name may carry: printable ASCII and letters
+/// and digits of any script, on one line. A name is a label beside the
+/// fingerprint, which is what the person compares; it decides nothing.
+fn name_char(c: char) -> bool {
+    matches!(c, ' '..='~') || (!c.is_ascii() && c.is_alphanumeric())
 }
 
 /// Whether `text` is a summary the phone may be shown: every character
@@ -399,10 +409,7 @@ pub fn fingerprint(public_key: &str) -> Option<String> {
 /// the fingerprint, at most 64 characters, [`displayable`] on one line.
 #[must_use]
 pub fn safe_device_name(name: &str) -> bool {
-    name.chars().count() <= 64
-        && name
-            .chars()
-            .all(|c| displayable(c) && c != '\n' && c != '\t')
+    name.chars().count() <= 64 && name.chars().all(name_char)
 }
 
 /// The fields a decision signs, every one of them.
