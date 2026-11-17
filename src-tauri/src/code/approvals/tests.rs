@@ -1043,6 +1043,61 @@ mod desk_tests {
         assert_eq!(handed["decision"], "deny");
     }
 
+    /// The claim itself holds the first answer, without `verify` before it:
+    /// a record already claimed or closed is never claimed again, and its
+    /// decision and outcome stay as they were.
+    #[tokio::test]
+    async fn the_claim_moves_only_an_open_record_whoever_calls_it() {
+        let pool = library().await;
+        let request = open(&pool, "call_13", opened()).await;
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            desk::claim(&mut conn, &request, Choice::Deny, "d-first")
+                .await
+                .unwrap(),
+            1
+        );
+        // Already claimed: a second claim, even of another choice, moves nothing.
+        assert_eq!(
+            desk::claim(&mut conn, &request, Choice::Once, "d-second")
+                .await
+                .unwrap(),
+            0
+        );
+        drop(conn);
+        let row = query("SELECT status, outcome, decision_id FROM code_approvals WHERE id=?1")
+            .bind(&request)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(row.get::<String, _>("status"), "claimed");
+        assert_eq!(
+            row.get::<Option<String>, _>("outcome").as_deref(),
+            Some("deny")
+        );
+        assert_eq!(
+            row.get::<Option<String>, _>("decision_id").as_deref(),
+            Some("d-first")
+        );
+        // Closed (here by the desk): nothing claims it.
+        let closed = open(&pool, "call_14", opened()).await;
+        desk::close(&pool, &closed, "deny", None, at(1))
+            .await
+            .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            desk::claim(&mut conn, &closed, Choice::Once, "d-late")
+                .await
+                .unwrap(),
+            0
+        );
+        drop(conn);
+        assert_eq!(
+            record(&pool, &closed).await,
+            ("closed".into(), Some("deny".into()), Some("desk".into()))
+        );
+    }
+
     #[tokio::test]
     async fn an_approval_left_open_by_an_earlier_launch_is_closed_as_gone() {
         let pool = library().await;

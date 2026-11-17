@@ -424,6 +424,26 @@ fn decision_of(row: &sqlx_sqlite::SqliteRow) -> Option<Decision> {
     })
 }
 
+/// Claims the record `request_id` for a verified decision: the first valid
+/// answer wins, and the record moves only from `open`, whoever calls this.
+/// Returns how many records moved (0 or 1). A caller that skipped
+/// [`super::verify`] still cannot claim a record already claimed or closed.
+pub(crate) async fn claim(
+    conn: &mut sqlx_sqlite::SqliteConnection,
+    request_id: &str,
+    choice: super::Choice,
+    decision_id: &str,
+) -> Result<u64, AppError> {
+    Ok(query("UPDATE code_approvals SET status='claimed', outcome=?2, decision_id=?3 WHERE id=?1 AND status='open'")
+        .bind(request_id)
+        .bind(choice.as_str())
+        .bind(decision_id)
+        .execute(&mut *conn)
+        .await
+        .map_err(failed)?
+        .rows_affected())
+}
+
 /// Judges every decision this device has not judged yet, once each, in the
 /// order they arrived. A decision that holds claims its record and wakes
 /// the plugin's wait; one that does not is refused, recorded and logged,
@@ -495,15 +515,7 @@ pub async fn settle(
             now,
         );
         if let Ok(choice) = verdict {
-            // The first valid answer wins: the record moves only from open.
-            let claimed = query("UPDATE code_approvals SET status='claimed', outcome=?2, decision_id=?3 WHERE id=?1 AND status='open'")
-                .bind(&decision.request_id)
-                .bind(choice.as_str())
-                .bind(&decision.id)
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?
-                .rows_affected();
+            let claimed = claim(&mut tx, &decision.request_id, choice, &decision.id).await?;
             if claimed == 1 {
                 query("INSERT INTO code_approval_nonces(nonce, used_at) VALUES(?1, ?2)")
                     .bind(&decision.nonce)
