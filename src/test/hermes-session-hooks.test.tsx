@@ -25,6 +25,7 @@ import {
 } from "../lib/hermes-control-plane/use-session-activity";
 import { useSessionApprovals } from "../lib/hermes-control-plane/use-session-approvals";
 import { rememberCheckRule } from "../lib/code/check-approval";
+import { rememberAnsweredOnPhone } from "../lib/code/phone-approval";
 import { rememberRuleApproval, setRuleEdit } from "../lib/code/rule-approval";
 import { useSessionCommands } from "../lib/hermes-control-plane/use-session-commands";
 import {
@@ -563,6 +564,23 @@ describe("useSessionApprovals", () => {
       payload: { request_id: "req-1", choice: "once" },
     });
     expect(result.current.approvals.approvalSubmitting["req-1"]).toBeUndefined();
+  });
+
+  // Lot C6.2 (pass 2): the runtime takes a reply from here for its oldest
+  // approval waiting; a card the phone answered is the next one's, never
+  // answered again from the desk.
+  it("sends nothing for a card the phone already answered", async () => {
+    const fake = fakeGateway();
+    const setError = vi.fn();
+    rememberAnsweredOnPhone("req-phone");
+    const { result } = renderHook(() => useApprovals(fake.client, setError));
+    await act(async () => {
+      await result.current.approvals.respondToApproval("s1", "rt-1", "req-phone", "once");
+    });
+    expect(fake.requests).toEqual([]);
+    expect(setError).toHaveBeenCalledWith("This approval was answered on your phone.", {
+      sessionId: "rt-1",
+    });
   });
 
   it("retires a request whose runtime is gone and says why", async () => {
