@@ -195,6 +195,24 @@ assert e6.result is None
 gw._sessions["sid1"] = {"session_key": "key1"}
 plugin._approval_closed(choice="timeout")
 
+# The desk's card cannot be told (its emitter fails): the phone's decision
+# is not applied, the wait and the card stay, the desk decides.
+reset()
+e9 = Entry({"pattern_key": PK})
+ra._gateway_queues["key1"] = [e9]
+answers["/approvals/await"] = slow
+ask("c9")
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+def broken(event, sid, payload):
+    raise RuntimeError("the socket is gone")
+gw._emit = broken
+assert plugin.hand_over(("key1", "c9"), "once", "d9") is False
+assert e9.result is None and not e9.event.is_set()
+assert ra._gateway_queues.get("key1") == [e9], "the wait stays at the desk"
+gw._emit = emit
+plugin._approval_closed(choice="deny")
+assert closes()[-1]["phone_decision"] is None
+
 # P1 (audit of C6.2): two sessions of the runtime, one call id. B asks on
 # its thread between A's question and A's wait: A opens A's request, never
 # B's, and a second open of that id (B's wait) is refused.

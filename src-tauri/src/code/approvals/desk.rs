@@ -566,6 +566,24 @@ pub async fn accept(
     if pinned_elsewhere || super::fingerprint(&public_key).as_deref() != Some(shown_fingerprint) {
         return Err(changed());
     }
+    // Two keys the person could not tell apart by what both screens show:
+    // neither is accepted on that showing.
+    let lookalike = query("SELECT public_key FROM code_approval_keys WHERE id<>?1")
+        .bind(key_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?
+        .iter()
+        .any(|other| {
+            super::fingerprint(&other.get::<String, _>("public_key")).as_deref()
+                == Some(shown_fingerprint)
+        });
+    if lookalike {
+        return Err(AppError::new(
+            "code_approval_key_ambiguous",
+            "Another key shows this fingerprint. Set up approvals on the phone again.",
+        ));
+    }
     query("INSERT INTO code_approval_key_trust(key_id, device_id, public_key, fingerprint, accepted_at) VALUES(?1,?2,?3,?4,?5)
            ON CONFLICT(key_id) DO UPDATE SET device_id=excluded.device_id, public_key=excluded.public_key, fingerprint=excluded.fingerprint, accepted_at=excluded.accepted_at")
         .bind(key_id)

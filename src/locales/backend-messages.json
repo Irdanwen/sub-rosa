@@ -53,6 +53,7 @@
   "An orphaned dictation helper would not exit; retrying.",
   "An orphaned Hermes runtime process group would not exit.",
   "Android could not complete the action.",
+  "Another key shows this fingerprint. Set up approvals on the phone again.",
   "Another process kept the step timeline busy. Try again in a moment.",
   "Another process recorded a different step under this number. Close the other run, then try again.",
   "Another Sub Rosa process is running code in this folder. Wait for it to finish, then try again.",

@@ -209,35 +209,111 @@ impl Subject {
             return None;
         }
         let body = self.command.as_deref().or(self.text.as_deref())?;
-        let shorten = |text: &str| -> String {
+        let shorten = |text: &str| -> Option<String> {
             let mut text = text.to_string();
             for (prefix, short) in [(root, "."), (home, "~")] {
-                let Some(prefix) = prefix.filter(|p| p.len() > 1 && p.starts_with('/')) else {
+                let Some(prefix) = prefix
+                    .map(|p| p.trim_end_matches('/'))
+                    .filter(|p| p.len() > 1 && p.starts_with('/'))
+                else {
                     continue;
                 };
-                let prefix = prefix.trim_end_matches('/');
-                text = text.replace(&format!("{prefix}/"), &format!("{short}/"));
-                if text == prefix || text.ends_with(prefix) {
-                    text = text.replace(prefix, short);
-                }
-                text = text.replace(&format!("{prefix} "), &format!("{short} "));
+                text = shorten_path(&text, prefix, short)?;
             }
-            text
+            Some(text)
         };
         let mut shown = String::new();
         if let Some(dir) = self.workdir.as_deref().filter(|d| !d.trim().is_empty()) {
             shown.push_str("in ");
-            shown.push_str(&shorten(dir));
+            shown.push_str(&shorten(dir)?);
             shown.push('\n');
         }
         if let Some(process) = self.process_command.as_deref() {
             shown.push_str("to ");
-            shown.push_str(&shorten(process));
+            shown.push_str(&shorten(process)?);
             shown.push('\n');
         }
-        shown.push_str(&shorten(body));
+        shown.push_str(&shorten(body)?);
         phone_safe(&shown).then_some(shown)
     }
+}
+
+/// What may stand before a path that is shortened: the start, a blank, a
+/// quote or a separator of the shell.
+const PATH_BEFORE: &str = " \t\n'\"=:(<>|;&`,{[";
+/// What may follow it: the end, a `/`, a blank or a quote.
+const PATH_AFTER: &str = "/ \t\n'\"";
+
+/// `text` with every occurrence of the folder `prefix` written `short`, but
+/// only as a whole path component: something before it that ends a word,
+/// something after it that ends the component. `None` when the prefix also
+/// occurs anywhere else (inside a word, or followed by more of a name): the
+/// call is then the desk's, never shown rewritten in a way that misleads.
+#[must_use]
+pub fn shorten_path(text: &str, prefix: &str, short: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut before: Option<char> = None;
+    while let Some(at) = rest.find(prefix) {
+        let left = rest[..at].chars().next_back().or(before);
+        let right = rest[at + prefix.len()..].chars().next();
+        let starts = left.is_none_or(|c| PATH_BEFORE.contains(c));
+        let ends = right.is_none_or(|c| PATH_AFTER.contains(c));
+        if !(starts && ends) {
+            return None;
+        }
+        out.push_str(&rest[..at]);
+        out.push_str(short);
+        before = short.chars().next_back();
+        rest = &rest[at + prefix.len()..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// The most lines a summary shows, the longest run of blanks inside a line,
+/// and the deepest indentation: blanks never push what runs out of the
+/// screen.
+pub const MAX_SUMMARY_LINES: usize = 20;
+pub const MAX_BLANK_RUN: usize = 2;
+pub const MAX_INDENT: usize = 16;
+
+/// Whether the blanks of `text` stay where a person sees them: at most
+/// [`MAX_SUMMARY_LINES`] lines, no two empty lines in a row, no empty first
+/// or last line, an empty line truly empty, an indentation of at most
+/// [`MAX_INDENT`], and after it (the line's end included) no run of more
+/// than [`MAX_BLANK_RUN`] spaces or tabs.
+#[must_use]
+pub fn blanks_in_view(text: &str) -> bool {
+    let lines: Vec<&str> = text.split('\n').collect();
+    if lines.len() > MAX_SUMMARY_LINES {
+        return false;
+    }
+    if lines.first().is_some_and(|l| l.trim().is_empty())
+        || lines.last().is_some_and(|l| l.trim().is_empty())
+    {
+        return false;
+    }
+    let mut empty_before = false;
+    for line in &lines {
+        let empty = line.trim().is_empty();
+        if empty && (empty_before || !line.is_empty()) {
+            return false;
+        }
+        empty_before = empty;
+        let body = line.trim_start_matches([' ', '\t']);
+        if line.len() - body.len() > MAX_INDENT {
+            return false;
+        }
+        let mut run = 0;
+        for c in body.chars() {
+            run = if c == ' ' || c == '\t' { run + 1 } else { 0 };
+            if run > MAX_BLANK_RUN {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 /// The characters a summary may carry: printable ASCII, the line break and
@@ -255,7 +331,10 @@ pub fn displayable(c: char) -> bool {
 /// the receiver's closed list.
 #[must_use]
 pub fn phone_safe(text: &str) -> bool {
-    if text.is_empty() || text.chars().count() > MAX_SUMMARY_CHARS || !text.chars().all(displayable)
+    if text.is_empty()
+        || text.chars().count() > MAX_SUMMARY_CHARS
+        || !text.chars().all(displayable)
+        || !blanks_in_view(text)
     {
         return false;
     }
@@ -274,10 +353,10 @@ pub fn phone_safe(text: &str) -> bool {
     true
 }
 
-/// The short fingerprint of an approval key, as both screens show it: the
-/// first 64 bits of the SHA-256 of its public point, in four groups of four
-/// hex digits. The person compares the phone's with the desk's before
-/// accepting the key on the desk.
+/// The fingerprint of an approval key, as both screens show it: the first
+/// 128 bits of the SHA-256 of its public point, in eight groups of four hex
+/// digits. The person compares the phone's with the desk's before accepting
+/// the key on the desk; 128 bits leave no key to be made to match another.
 #[must_use]
 pub fn fingerprint(public_key: &str) -> Option<String> {
     use base64::Engine as _;
@@ -285,14 +364,9 @@ pub fn fingerprint(public_key: &str) -> Option<String> {
         .decode(public_key)
         .ok()?;
     let digest = sha2::Sha256::digest(&point);
-    let text = hex(&digest[..8]).to_uppercase();
-    Some(format!(
-        "{}-{}-{}-{}",
-        &text[0..4],
-        &text[4..8],
-        &text[8..12],
-        &text[12..16]
-    ))
+    let text = hex(&digest[..16]).to_uppercase();
+    let groups: Vec<&str> = (0..8).map(|i| &text[i * 4..i * 4 + 4]).collect();
+    Some(groups.join("-"))
 }
 
 /// A device name as a key row carries it: a label the desk shows next to

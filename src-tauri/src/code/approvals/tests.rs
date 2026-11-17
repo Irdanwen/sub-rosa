@@ -629,13 +629,68 @@ fn what_the_writer_would_not_show_the_phone_refuses() {
     assert!(admit_request(REQUEST, &desk_only, Some("phone")).is_err());
 }
 
+/// A folder is written short only as a whole path component; anywhere
+/// else its text keeps the call at the desk (security review of C6.2).
+#[test]
+fn a_folder_is_written_short_only_as_a_whole_component() {
+    let root = "/Users/alice/clients/acme";
+    for (text, want) in [
+        ("ls /Users/alice/clients/acme", Some("ls .")),
+        ("ls /Users/alice/clients/acme/web", Some("ls ./web")),
+        ("cat '/Users/alice/clients/acme/a b'", Some("cat './a b'")),
+        ("x=/Users/alice/clients/acme/y", Some("x=./y")),
+        ("/Users/alice/clients/acme", Some(".")),
+        // Inside a word, or followed by more of a name: the desk's.
+        ("ls /Users/alice/clients/acme-confidential", None),
+        ("ls /Users/alice/clients/acmeX/y", None),
+        ("ls x/Users/alice/clients/acme/y", None),
+        ("ls /data/Users/alice/clients/acme/y", None),
+        ("ls /Users/alice/clients/acme.bak", None),
+    ] {
+        assert_eq!(shorten_path(text, root, ".").as_deref(), want, "{text}");
+    }
+    // Through the summary, the same.
+    assert_eq!(shown("rm -rf /Users/alice/clients/acme-confidential"), None);
+    assert_eq!(
+        shown("ls /Users/alice/clients/acme/../acme-old"),
+        Some("ls ./../acme-old".into())
+    );
+}
+
+/// Blanks never push what runs out of the screen (security review of
+/// C6.2): long runs, deep indentation, empty lines in a row, too many
+/// lines are the desk's.
+#[test]
+fn blanks_stay_in_view() {
+    assert!(blanks_in_view("make test"));
+    assert!(blanks_in_view("for f in *; do\n  echo $f\ndone"));
+    assert!(blanks_in_view("a\n\nb"));
+    assert!(blanks_in_view("printf 'a  b'"));
+    for text in [
+        "echo ok   && rm -rf .",
+        "echo ok\t\t\trm",
+        "echo ok\n\n\nrm -rf .",
+        "\nrm -rf .",
+        "rm -rf .\n",
+        "a\n \nb",
+        &format!("{}rm -rf .", " ".repeat(17)),
+        "echo\n".repeat(21).trim_end(),
+    ] {
+        assert!(!blanks_in_view(text), "{text:?}");
+        assert!(!phone_safe(text), "{text:?}");
+    }
+    assert_eq!(shown(&format!("echo ok{}rm -rf .", " ".repeat(40))), None);
+}
+
 #[test]
 fn a_fingerprint_is_short_and_its_keys_own() {
     let one = b64(&software::public_sec1(&software::fresh()));
     let two = b64(&software::public_sec1(&software::fresh()));
     let shown = fingerprint(&one).unwrap();
-    assert_eq!(shown.len(), 19);
-    assert_eq!(shown.matches('-').count(), 3);
+    // 128 bits, in eight groups of four hex digits.
+    assert_eq!(shown.len(), 39);
+    assert_eq!(shown.matches('-').count(), 7);
+    assert_eq!(shown.replace('-', "").len(), 32);
     assert_eq!(fingerprint(&one), Some(shown));
     assert_ne!(fingerprint(&one), fingerprint(&two));
     assert_eq!(fingerprint("%%%"), None);
@@ -1501,6 +1556,35 @@ mod desk_tests {
                 .await
                 .is_err()
         );
+    }
+
+    /// Two keys the screens could not tell apart (here, one public point
+    /// enrolled under two ids): neither is accepted on that showing.
+    #[tokio::test]
+    async fn a_fingerprint_two_keys_share_accepts_neither() {
+        let pool = library().await;
+        let phone = software::fresh();
+        enroll_unaccepted(&pool, KEY, "phone", &phone).await;
+        enroll_unaccepted(&pool, OTHER_KEY, "tablet", &phone).await;
+        let shown = fingerprint(&b64(&software::public_sec1(&phone))).unwrap();
+        for id in [KEY, OTHER_KEY] {
+            assert_eq!(
+                desk::accept(&pool, id, &shown, at(1))
+                    .await
+                    .unwrap_err()
+                    .code,
+                "code_approval_key_ambiguous"
+            );
+        }
+        // The listing names each key's device next to its fingerprint.
+        let listed = list_keys(&pool).await.unwrap();
+        let devices: Vec<&str> = listed
+            .iter()
+            .filter(|k| k.fingerprint == shown)
+            .map(|k| k.device_id.as_str())
+            .collect();
+        assert_eq!(devices.len(), 2);
+        assert!(devices.contains(&"phone") && devices.contains(&"tablet"));
     }
 
     /// Survivor M5 of the audit: a key revoked here is refused by `settle`,

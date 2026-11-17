@@ -391,9 +391,9 @@ otherwise, this one stands.
   device admitted to the vault, and the account site with its vault
   unlocked, whose script the synchronisation's own operator serves. The
   sealed row is therefore a transport, never an authorization. The desk
-  lists each key with a short fingerprint (the first 64 bits of the SHA-256
-  of its public point, four groups of four hex digits) and the name its
-  device gave; the phone shows the same fingerprint; the person compares
+  lists each key with its fingerprint (the first 128 bits of the SHA-256
+  of its public point, eight groups of four hex digits), its device's id
+  and the name the device gave; the phone shows the same fingerprint; the person compares
   them and accepts on the Mac (`code_approval_key_accept`, a desktop-only
   Tauri command, declared so in `tests/shared_commands.rs`; the code
   service has no route for it, tested, and the jail writes no file of the
@@ -450,3 +450,19 @@ otherwise, this one stands.
   open is in `_pilot/suivis.md`: a phone whose clock is wrong is refused in
   silence, the rows grow without retention, the Hermes names are guarded by
   an ignored test, and the bench does not wake a suspended iPhone.
+- **The security review of the pass (four medium findings, closed).**
+  (1) The run's folder and the home are written short only as a whole path
+  component (after the start, a blank, a quote or a separator, and before
+  the end, a `/`, a blank or a quote): an occurrence anywhere else (inside a
+  word, `acme-confidential` for `acme`) makes the call `desk_only`, never a
+  misleading rewrite (`shorten_path`). (2) The fingerprint is 128 bits, and
+  a key whose fingerprint another key row also shows is not accepted
+  (`code_approval_key_ambiguous`); the listing names each key's device id
+  next to it. (3) Blanks stay in view: at most 20 lines, no two empty lines
+  in a row, no empty first or last line, an indentation of at most 16, and
+  after it no run of more than two spaces or tabs (`blanks_in_view`);
+  anything else is `desk_only`. (4) The hand-over tells the desk's card
+  first and applies nothing when it cannot: the wait and the card stay
+  alive and the desk decides; the entry must still be alone in its session
+  when the decision is applied, or the desk's own answer stands.
+

@@ -2760,12 +2760,22 @@ def _announce(sid: str, request_id: str, choice: str) -> bool:
         return False
 
 
+def _alone(runtime_approval, session_key: str, entry) -> bool:
+    """Whether `entry` is the one entry waiting in its session (the
+    runtime's lock held by the caller)."""
+    queue = runtime_approval._gateway_queues.get(session_key)
+    return bool(queue) and len(queue) == 1 and queue[0] is entry
+
+
 def hand_over(link_key: tuple, choice: str, decision_id: str) -> bool:
     """Gives `choice` to exactly the entry this call waits on, only while it
     is the ONLY entry waiting in its session (pass 2 of C6.2, M2: with
     another one waiting, a click on the desk's card could reach the other
-    one): removed from its queue under the runtime's lock, the desk's card
-    told, then its thread woken. False otherwise: nothing is touched."""
+    one). The desk's card is told first; if it cannot be told, nothing is
+    applied and the desk decides (a card left standing could answer the
+    next approval). Then, still alone, the entry is removed under the
+    runtime's lock, given the choice, and its thread woken. False whenever
+    anything is in doubt: nothing is touched."""
     if choice not in ("once", "deny"):
         return False
     with _phone_lock:
@@ -2779,14 +2789,18 @@ def hand_over(link_key: tuple, choice: str, decision_id: str) -> bool:
         # No card to retire: a stale one could answer the next approval.
         return False
     with runtime_approval._lock:
-        queue = runtime_approval._gateway_queues.get(session_key)
-        if not queue or len(queue) != 1 or queue[0] is not entry:
+        if not _alone(runtime_approval, session_key, entry):
+            return False
+    if not _announce(sid, request_id, choice):
+        return False
+    with runtime_approval._lock:
+        if not _alone(runtime_approval, session_key, entry):
+            # The desk answered meanwhile: its answer stands.
             return False
         runtime_approval._gateway_queues.pop(session_key, None)
         with _phone_lock:
             link["applied"] = decision_id
         entry.result = choice
-    _announce(sid, request_id, choice)
     entry.event.set()
     return True
 
