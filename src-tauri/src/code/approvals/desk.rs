@@ -139,7 +139,14 @@ static CANDIDATES: LazyLock<Mutex<VecDeque<Candidate>>> =
 /// Remembers what the rules judged of a call they ask about.
 pub fn remember(candidate: Candidate) {
     let mut list = lock(&CANDIDATES);
-    list.retain(|c| !(c.run_id == candidate.run_id && c.call_id == candidate.call_id));
+    // The same call asked again in the same session replaces its earlier
+    // question; another session's question of the same id is kept beside
+    // it, so that `take` sees the two and refuses both.
+    list.retain(|c| {
+        !(c.run_id == candidate.run_id
+            && c.session_id == candidate.session_id
+            && c.call_id == candidate.call_id)
+    });
     if list.len() >= MAX_CANDIDATES {
         list.pop_front();
     }

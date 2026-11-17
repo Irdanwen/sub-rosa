@@ -596,6 +596,17 @@ fn the_phone_is_shown_all_that_runs_or_nothing() {
         write.phone_summary(Some("/Users/alice/clients/acme"), None),
         None
     );
+    // Even one that carries text (its content, or a command-like line): a
+    // file tool is never offered, whatever it holds.
+    for tool in ["write_file", "patch", "read_file", "search_files", "memory"] {
+        let carried = Subject {
+            tool: tool.into(),
+            text: Some("echo hello".into()),
+            command: Some("ls".into()),
+            ..Subject::default()
+        };
+        assert_eq!(carried.phone_summary(None, None), None, "{tool}");
+    }
     // Letters of any script are shown as they are.
     assert_eq!(
         shown("echo café ü 日本").as_deref(),
@@ -1019,6 +1030,24 @@ mod desk_tests {
             open_raw("desk-two", "0123456789abcdef", Some(2700)).await,
             None
         );
+        // In the other order too, and both questions are dropped.
+        desk::remember(Candidate {
+            session_id: "other".into(),
+            ..candidate("desk-two-b", subject())
+        });
+        desk::remember(candidate("desk-two-b", subject()));
+        assert_eq!(
+            open_raw("desk-two-b", "0123456789abcdef", Some(2700)).await,
+            None
+        );
+        // Asked again in its own session, a call replaces its question and
+        // opens.
+        desk::remember(candidate("desk-again", subject()));
+        desk::remember(candidate("desk-again", subject()));
+        assert!(matches!(
+            open_raw("desk-again", "0123456789abcdef", Some(2700)).await,
+            Some(desk::Opened::Phone(_))
+        ));
         // A call id another approval of this desk still waits on: neither.
         let first = open(&pool, "shared", opened()).await;
         desk::remember(candidate("desk-shared", subject()));
@@ -1039,6 +1068,37 @@ mod desk_tests {
             open_raw("desk-z", "0123456789abcdef", Some(2700)).await,
             None
         );
+    }
+
+    /// E1: a trust row that does not say "accepted" (whoever wrote it, a
+    /// revocation's record, a future writer) never makes the desk
+    /// supervisable: only an acceptance does.
+    #[tokio::test]
+    async fn only_an_acceptance_makes_the_desk_supervisable() {
+        let pool = library().await;
+        crate::code::approvals::revoke_key(&pool, BASE_KEY, opened())
+            .await
+            .unwrap();
+        let phone = software::fresh();
+        enroll_unaccepted(&pool, KEY, "phone", &phone).await;
+        let point = b64(&software::public_sec1(&phone));
+        query("INSERT INTO code_approval_key_trust(key_id, device_id, public_key, fingerprint, accepted_at, revoked_at) VALUES(?1,'phone',?2,?3,NULL,NULL)")
+            .bind(KEY)
+            .bind(&point)
+            .bind(fingerprint(&point))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(!desk::supervisable(&pool).await);
+        assert_eq!(
+            open_with(&pool, "unaccepted", subject(), opened()).await,
+            None
+        );
+        // Accepted, the same desk supervises.
+        desk::accept(&pool, KEY, &fingerprint(&point).unwrap(), opened())
+            .await
+            .unwrap();
+        assert!(desk::supervisable(&pool).await);
     }
 
     /// E1: without a key the person accepted on this desk, nothing is

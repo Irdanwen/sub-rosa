@@ -423,6 +423,18 @@ async fn a_revocation_a_peer_undoes_stays_on_the_mac() {
         .execute(&laptop.pool)
         .await
         .unwrap();
+    // The deletion reaches the Mac first: the row alive that follows is a
+    // fresh insert there, which only the admission's check can refuse.
+    laptop.sync(&key).await.unwrap();
+    mac.sync(&key).await.unwrap();
+    assert_eq!(
+        mac.count(
+            "SELECT count(*) AS n FROM code_approval_keys WHERE id=?",
+            &phone_key
+        )
+        .await,
+        0
+    );
     query("INSERT INTO code_approval_keys(id,device_id,device_name,public_key,algorithm,protection,created_at,revoked_at) VALUES(?1,?2,'Phone',?3,?4,'secure_enclave_biometry',?5,NULL)")
         .bind(&phone_key)
         .bind(&device)
