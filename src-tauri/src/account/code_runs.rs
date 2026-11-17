@@ -85,3 +85,36 @@ pub(super) async fn set_gate(pool: &SqlitePool, open: bool) -> Result<(), AppErr
     }
     Ok(())
 }
+
+/// The version this lot branched from: the last release that does not read
+/// run mirrors.
+#[cfg(test)]
+const LAST_RELEASE_WITHOUT_MIRRORS: (u64, u64, u64) = (1, 97, 1);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn version(text: &str) -> (u64, u64, u64) {
+        let mut parts = text.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+        (
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+            parts.next().unwrap_or(0),
+        )
+    }
+
+    /// The gate names the first release that reads mirrors. A release that
+    /// carries this code under a lower number would keep the gate shut
+    /// until a later one; this fails as soon as the package is bumped for
+    /// such a release, so the constant moves with it (one constant, here).
+    #[test]
+    fn the_version_gate_is_the_release_that_carries_the_mirrors() {
+        assert!(MIRRORS_SINCE > LAST_RELEASE_WITHOUT_MIRRORS);
+        let package = version(env!("CARGO_PKG_VERSION"));
+        assert!(
+            package <= LAST_RELEASE_WITHOUT_MIRRORS || package >= MIRRORS_SINCE,
+            "the package is {package:?}: a release carrying run mirrors must be at least MIRRORS_SINCE {MIRRORS_SINCE:?}, or the constant must say its number"
+        );
+    }
+}

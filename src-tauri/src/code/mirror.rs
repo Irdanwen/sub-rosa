@@ -40,7 +40,7 @@ pub use filters::{
 #[cfg(all(desktop, test))]
 pub(crate) use writer::TEST_NOW;
 #[cfg(desktop)]
-pub use writer::{digest, follow_phases, observe, refresh, set_phase, StepRow};
+pub use writer::{digest, flush, follow_phases, observe, refresh, set_phase, StepRow};
 
 /// The columns of a mirror, every one of which travels: the registry's codec
 /// (`account::sync_tables`) and the receiver's closed list read this one.
@@ -87,8 +87,13 @@ pub const MAX_USD: f64 = 1_000_000.0;
 pub const MAX_STEP_COUNT: i64 = 10_000_000;
 pub const MAX_FILES: i64 = 1_000_000;
 /// A mirror whose status and phase did not move is written at most once in
-/// this many seconds: a run's steps and cost coalesce into one revision.
+/// this many seconds: a run's steps and cost coalesce into one revision. The
+/// end of a turn writes at once ([`flush`]).
 pub const MIN_INTERVAL_SECONDS: i64 = 30;
+/// How far ahead of this device's clock a received time may be: a clock
+/// that runs a little fast passes, a time meant to pin a mirror at the top
+/// of the list does not.
+pub const MAX_AHEAD_MINUTES: i64 = 10;
 /// The cost a mirror shows, rounded to this many dollars.
 pub const COST_STEP_USD: f64 = 0.05;
 /// The most mirrors the phone is handed at once.

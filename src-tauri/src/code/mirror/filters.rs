@@ -233,8 +233,9 @@ pub fn safe_device(device: &str) -> bool {
     word(device, 64, &[]).is_some_and(|d| !d.contains('.'))
 }
 
-/// Whether `text` is an RFC 3339 time from 2020 to a day from now: what a
-/// mirror's times may be (a later one would pin it at the top of a list).
+/// Whether `text` is an RFC 3339 time from 2020 to [`super::MAX_AHEAD_MINUTES`]
+/// from now: what a mirror's times may be (a later one would pin it at the
+/// top of a list).
 pub fn is_time(text: &str) -> bool {
     let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) else {
         return false;
@@ -242,6 +243,6 @@ pub fn is_time(text: &str) -> bool {
     let at = at.with_timezone(&chrono::Utc);
     let floor = chrono::DateTime::from_timestamp(1_577_836_800, 0);
     floor.is_some_and(|floor| at >= floor)
-        && at <= chrono::Utc::now() + chrono::Duration::days(1)
+        && at <= chrono::Utc::now() + chrono::Duration::minutes(super::MAX_AHEAD_MINUTES)
         && text.len() <= 40
 }

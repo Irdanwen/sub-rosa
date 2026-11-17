@@ -200,3 +200,41 @@ transaction, the 30 seconds), 5 (the wake on a moved phase), 7 (`here`,
 the temporary mark, the tombstone of a mirror never sent), 8 (the version
 gate) and the measured consequences. The cause beneath the first finding
 is general and is recorded as the addendum of 2026-11-16 to ADR-0109.
+
+## Addendum 2026-11-16: the second audit (pass 3)
+
+The counter-check of the lot (9.0/10) left one medium finding and a few
+gaps in the tests; they are closed as follows.
+
+- **The anti-polling test is a closed list, not a hunt for forms.** A
+  module that reads the mirrors (reached by an import, a re-export,
+  `export *` or a dynamic `import()`, with or without a `.js` extension)
+  arms no clock and imports only from another reader, from `react` and
+  the two Tauri API modules, or from `src/lib/tauri.ts`, `src/lib/i18n.ts`
+  and `src/lib/account-sync-events.ts`, each checked to hold no clock. A
+  screen of C6.3 that needs anything else asks for the list to grow, in
+  review. The repository's own `wait()` is refused that way.
+- **The last state is never held back.** The end of a turn of the app
+  (the window tells `code_timeline_turn_ended`) writes the mirror at once
+  (`code::mirror::flush`), whatever the interval says, and wakes the pass;
+  a phase that moves (an approval asked, a turn of the CLI that ends)
+  already did. A run of the app that takes four steps inside the interval
+  and falls silent shows four steps of four on the phone.
+- **A received time runs at most ten minutes ahead** of the receiving
+  device (`MAX_AHEAD_MINUTES`), not a day: a clock a little fast passes, a
+  time meant to pin a mirror at the top of a list does not. A device whose
+  clock runs more than ten minutes fast sees its mirrors set aside on the
+  others until its clock is right and the person retries.
+- **The version gate is one constant, tested.** `MIRRORS_SINCE` (1.98.0)
+  lives in `account::code_runs` only; a test fails as soon as the package
+  is bumped above the release this lot branched from (1.97.1) to a number
+  under it, so a release that carries the mirrors under another number
+  moves the constant with it. A release numbered 1.98.0 or above that does
+  not carry this lot is outside what a test here can see.
+- **Latency of a run of the CLI.** The audit measured, with 30 samples,
+  that a phase of a run of the CLI (a process without the driver, so
+  without the wake) reaches the phone in p50 0.95 s, p95 1.79 s, waiting
+  for the app's tick; with the decision's way back (p95 1.95 s at 30
+  samples), an approval of such a run costs about 3.8 s at p95 before a
+  real network: under P6's five seconds, with less room than for a run of
+  the app. C6.2 decides whether the CLI wakes the app's pass.

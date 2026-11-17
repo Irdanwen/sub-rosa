@@ -6144,3 +6144,19 @@ Un run de code se suit depuis le téléphone par son **miroir de run**, une lign
 - **Vitest anti-sondage** : suit les imports de tout module qui lit le miroir et
   refuse minuteur ou boucle ; dans `src/lib/tauri.ts`, seules les déclarations qui
   touchent le miroir sont jugées.
+
+### Passe 3 (2026-11-16, contre-vérification 9,0/10)
+
+- **Vitest anti-sondage = liste fermée** : un module qui lit le miroir (atteint par
+  import, réexport, `export *`, `import()` dynamique, extension `.js` ou non) n'arme
+  aucun minuteur et n'importe que d'un autre lecteur, de `react` et des deux modules
+  de l'API Tauri, ou de `src/lib/tauri.ts`, `src/lib/i18n.ts`,
+  `src/lib/account-sync-events.ts` (vérifiés sans minuteur). C6.3 fait grandir la
+  liste en revue.
+- **Fin de tour** : `code_timeline_turn_ended` (desktop, reçoit maintenant
+  l'`AppHandle`) appelle `code::mirror::flush`, qui écrit le miroir sans attendre
+  les 30 s et réveille la passe.
+- **Dates** : 10 minutes d'avance au plus (`MAX_AHEAD_MINUTES`).
+- **Porte de version** : `MIRRORS_SINCE` testée contre la version du paquet
+  (`account::code_runs::tests`) : relever le paquet au-dessus de 1.97.1 sans
+  atteindre la constante fait échouer le test.

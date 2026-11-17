@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 
 // A run mirror reaches the phone by the account's long wait, never by a
-// clock (ADR-0130, ADR-0109, ADR-0018). The Rust mirror holds no timer, and
-// no module that reads the mirrors (the one that calls the command, and
-// every module that imports what it exports, transitively) arms a timer or
-// loops: a screen re-reads when `subrosa://sync-updated` says a pass brought
-// something.
+// clock (ADR-0130, ADR-0109, ADR-0018). Two rules, both enforced here:
+//
+// 1. The Rust mirror holds no timer.
+// 2. A module that reads the mirrors (the one that calls the command, and
+//    every module that reaches it through an import, a re-export, an
+//    `export *` or a dynamic `import()`, whatever extension the specifier
+//    carries) arms no clock, and imports only from other readers or from a
+//    closed list of modules that hold none. A screen that wants a clock has
+//    to ask for this list to grow, in review.
 //
 // Sources are read through Vite (import.meta.glob), never node:fs: the test
 // tsconfig has no @types/node.
@@ -22,14 +26,32 @@ const rust = import.meta.glob("../../src-tauri/src/code/mirror{.rs,/*.rs}", {
 
 const COMMAND = "code_run_mirrors_list";
 
-/// Modules that also hold timers for other reasons; in them only the
-/// statements that touch the mirrors must hold none.
+/// What a module that reads the mirrors may import besides another reader.
+const CLOSED_PACKAGES = new Set(["react", "@tauri-apps/api/core", "@tauri-apps/api/event"]);
+const CLOSED_MODULES = new Set([
+  "src/lib/tauri.ts",
+  "src/lib/i18n.ts",
+  "src/lib/account-sync-events.ts",
+]);
+
+/// Modules that also hold other things; in them only the statements that
+/// touch the mirrors are judged, and their imports are not.
 const SHARED_WRAPPERS = new Set(["src/lib/tauri.ts"]);
 
-/// A clock or a loop, however spelled: a timer call, a timer reached by
-/// name through an object, an endless loop, an animation frame.
-const CLOCK =
-  /\bset(Interval|Timeout)\b|\brequestAnimationFrame\b|\b(globalThis|window|self)\s*\[|\bfor\s*\(\s*;\s*;\s*\)|\bwhile\s*\(\s*(true|1)\s*\)|\bsetImmediate\b|\bscheduler\s*\./;
+/// A clock or a loop, however spelled. Each alternative has its own case in
+/// "the audit itself".
+const CLOCK_PATTERNS = [
+  /\bsetInterval\b/,
+  /\bsetTimeout\b/,
+  /\bsetImmediate\b/,
+  /\brequestAnimationFrame\b/,
+  /\brequestIdleCallback\b/,
+  /\bscheduler\s*\./,
+  /\b(globalThis|window|self)\s*\[/,
+  /\bfor\s*\(\s*;\s*;\s*\)/,
+  /\bwhile\s*\(\s*(true|1)\s*\)/,
+];
+const hasClock = (code: string) => CLOCK_PATTERNS.some((pattern) => pattern.test(code));
 
 function stripComments(code: string) {
   return code.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
@@ -41,6 +63,8 @@ function repoPath(key: string) {
   return `src/${key.slice("../".length)}`;
 }
 
+/// The module a relative specifier names, an extension given or not
+/// (`./a`, `./a.js`, `./a.ts`, `./a/index`).
 function resolve(from: string, spec: string, files: Set<string>) {
   if (!spec.startsWith(".")) return undefined;
   const parts = from.split("/").slice(0, -1);
@@ -48,7 +72,7 @@ function resolve(from: string, spec: string, files: Set<string>) {
     if (piece === "..") parts.pop();
     else if (piece !== ".") parts.push(piece);
   }
-  const base = parts.join("/");
+  const base = parts.join("/").replace(/\.(m?jsx?|tsx?)$/, "");
   for (const candidate of [
     base,
     `${base}.ts`,
@@ -61,17 +85,47 @@ function resolve(from: string, spec: string, files: Set<string>) {
   return undefined;
 }
 
+type Edge = { spec: string; clause: string; kind: "import" | "reexport" | "star" | "dynamic" };
+
+/// Every way a module reaches another.
+function edges(code: string): Edge[] {
+  const found: Edge[] = [];
+  for (const m of code.matchAll(/\bimport\s+(?:type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/g)) {
+    found.push({ spec: m[2], clause: m[1], kind: "import" });
+  }
+  for (const m of code.matchAll(/\bimport\s+["']([^"']+)["']/g)) {
+    found.push({ spec: m[1], clause: "", kind: "import" });
+  }
+  for (const m of code.matchAll(
+    /\bexport\s+(?:type\s+)?\{([\s\S]*?)\}\s*from\s+["']([^"']+)["']/g,
+  )) {
+    found.push({ spec: m[2], clause: m[1], kind: "reexport" });
+  }
+  for (const m of code.matchAll(/\bexport\s+\*(?:\s+as\s+[\w$]+)?\s+from\s+["']([^"']+)["']/g)) {
+    found.push({ spec: m[1], clause: "", kind: "star" });
+  }
+  for (const m of code.matchAll(/\bimport\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g)) {
+    found.push({ spec: m[1], clause: "", kind: "dynamic" });
+  }
+  return found;
+}
+
 /// Top-level statements, cut at each line that starts a declaration.
 function statements(code: string) {
-  return code.split(/\n(?=(?:export\s+)?(?:async\s+)?(?:function|const|let|class)\b)/);
+  return code.split(
+    /\n(?=(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|const|let|class)\b)/,
+  );
 }
 
 function declared(statement: string) {
   const m = statement.match(
-    /^(?:export\s+)?(?:async\s+)?(?:function\s*\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/,
+    /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\s*\*?|const|let|class)\s+([A-Za-z_$][\w$]*)/,
   );
   return m?.[1];
 }
+
+const mentions = (text: string, name: string) =>
+  new RegExp(`(^|[^\\w$])${name.replace(/\$/g, "\\$")}([^\\w$]|$)`).test(text);
 
 type Finding = { file: string; reason: string };
 
@@ -79,7 +133,8 @@ type Finding = { file: string; reason: string };
 function audit(sources: Record<string, string>): { readers: string[]; findings: Finding[] } {
   const files = new Set(Object.keys(sources));
   const code = Object.fromEntries(Object.entries(sources).map(([f, s]) => [f, stripComments(s)]));
-  // Names that reach the mirrors, per module that declares them.
+  // The names through which each reader reaches the mirrors; a module read
+  // as a whole (a namespace or a dynamic import) reaches them all.
   const touching = new Map<string, Set<string>>();
   for (const [file, text] of Object.entries(code)) {
     if (text.includes(COMMAND)) touching.set(file, new Set());
@@ -88,40 +143,54 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
   while (grew) {
     grew = false;
     for (const [file, text] of Object.entries(code)) {
-      const imported = new Set<string>();
-      for (const m of text.matchAll(/import\s+(?:type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/g)) {
-        const target = resolve(file, m[2], files);
+      const local = new Set<string>();
+      let whole = text.includes(COMMAND);
+      const exported = new Set<string>();
+      for (const edge of edges(text)) {
+        const target = resolve(file, edge.spec, files);
         const names = target ? touching.get(target) : undefined;
         if (!target || !names) continue;
-        const clause = m[1];
-        if (/\*\s+as\s+/.test(clause)) {
-          imported.add(clause.replace(/.*\*\s+as\s+/, "").trim());
+        if (edge.kind === "dynamic") {
+          whole = true;
           continue;
         }
-        for (const name of names) {
-          const local = clause.match(new RegExp(`\\b${name}\\b(?:\\s+as\\s+([\\w$]+))?`));
-          if (local) imported.add(local[1] ?? name);
+        if (edge.kind === "star" || /\*\s+as\s+/.test(edge.clause)) {
+          whole = true;
+          for (const name of names) exported.add(name);
+          const alias = edge.clause.match(/\*\s+as\s+([\w$]+)/);
+          if (alias) local.add(alias[1]);
+          continue;
         }
-        if (names.size === 0 || /^[A-Za-z_$][\w$]*\s*(,|$)/.test(clause)) {
-          const fallback = clause.match(/^([A-Za-z_$][\w$]*)/);
-          if (fallback) imported.add(fallback[1]);
+        const clause = edge.clause.replace(/[{}]/g, " ");
+        for (const part of clause.split(",")) {
+          const [name, alias] = part
+            .trim()
+            .replace(/^type\s+/, "")
+            .split(/\s+as\s+/)
+            .map((s) => s.trim());
+          if (!name) continue;
+          if (names.has(name) || names.size === 0 || name === "default") {
+            if (edge.kind === "reexport") exported.add(alias ?? name);
+            else local.add(alias ?? name);
+          }
         }
       }
-      const direct = text.includes(COMMAND);
-      if (!direct && imported.size === 0) continue;
+      if (!whole && local.size === 0 && exported.size === 0) continue;
       const own = touching.get(file) ?? new Set<string>();
       const before = own.size;
-      const reach = [...imported];
+      const known = !touching.has(file);
+      for (const name of exported) own.add(name);
       for (const statement of statements(text)) {
         const name = declared(statement);
         if (!name) continue;
         const touches =
           statement.includes(COMMAND) ||
-          reach.some((n) => new RegExp(`\\b${n.replace("$", "\\$")}\\b`).test(statement)) ||
-          [...own].some((n) => n !== name && new RegExp(`\\b${n}\\b`).test(statement));
+          /\bimport\s*\(/.test(statement) ||
+          [...local].some((n) => mentions(statement, n)) ||
+          [...own].some((n) => n !== name && mentions(statement, n));
         if (touches) own.add(name);
       }
-      if (!touching.has(file) || own.size > before) {
+      if (known || own.size > before) {
         touching.set(file, own);
         grew = true;
       }
@@ -133,86 +202,199 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
     if (SHARED_WRAPPERS.has(file)) {
       for (const statement of statements(text)) {
         const name = declared(statement);
-        if (name && touching.get(file)?.has(name) && CLOCK.test(statement)) {
+        if (name && touching.get(file)?.has(name) && hasClock(statement)) {
           findings.push({ file, reason: `${name} arms a clock` });
         }
       }
-    } else if (CLOCK.test(text)) {
+      continue;
+    }
+    if (hasClock(text)) {
       findings.push({ file, reason: "a module that reads the mirrors arms a clock or loops" });
+    }
+    for (const edge of edges(text)) {
+      if (!edge.spec.startsWith(".")) {
+        if (!CLOSED_PACKAGES.has(edge.spec)) {
+          findings.push({ file, reason: `imports ${edge.spec}, outside the closed list` });
+        }
+        continue;
+      }
+      const target = resolve(file, edge.spec, files);
+      if (target && touching.has(target)) continue;
+      if (!target || !CLOSED_MODULES.has(target) || hasClock(code[target] ?? "")) {
+        findings.push({ file, reason: `imports ${edge.spec}, outside the closed list` });
+      }
     }
   }
   return { readers: [...touching.keys()].sort(), findings };
 }
+
+const repository = () =>
+  Object.fromEntries(
+    Object.entries(frontend)
+      .map(([key, raw]) => [repoPath(key), String(raw)] as const)
+      .filter(([file]) => !file.startsWith("src/test/")),
+  );
 
 describe("run mirrors are waited for, never polled", () => {
   it("the Rust mirror keeps no clock", () => {
     const sources = Object.entries(rust);
     expect(sources.length).toBeGreaterThanOrEqual(4);
     for (const [file, raw] of sources) {
-      const code = String(raw);
       expect(
         /\b(interval|interval_at|sleep|sleep_until|timeout|timeout_at)\s*\(|Instant::now|\bloop\s*\{/.test(
-          code,
+          String(raw),
         ),
         `${file} keeps a clock`,
       ).toBe(false);
     }
   });
 
-  it("no module that reads the mirrors arms a clock", () => {
-    const sources = Object.fromEntries(
-      Object.entries(frontend)
-        .map(([key, raw]) => [repoPath(key), String(raw)] as const)
-        .filter(([file]) => !file.startsWith("src/test/")),
-    );
-    expect(audit(sources).findings).toEqual([]);
+  it("no module that reads the mirrors arms a clock or imports out of the closed list", () => {
+    expect(audit(repository()).findings).toEqual([]);
+  });
+
+  it("the closed list holds no clock", () => {
+    const sources = repository();
+    for (const file of CLOSED_MODULES) {
+      expect(sources[file], file).toBeDefined();
+      expect(hasClock(stripComments(sources[file])), file).toBe(false);
+    }
   });
 
   describe("the audit itself", () => {
     const wrapper =
       'import { invoke } from "@tauri-apps/api/core";\nexport function listRunMirrors(): Promise<unknown[]> {\n  return invoke("code_run_mirrors_list");\n}\n';
+    const screens = "src/components/mobile/screens/code";
 
     it("lets a plain wrapper and a screen that waits on the sync event through", () => {
       const result = audit({
-        "src/lib/code-run-mirrors.ts": wrapper,
-        "src/components/mobile/screens/code/Runs.tsx":
-          'import { listRunMirrors } from "../../../../lib/code-run-mirrors";\nimport { ACCOUNT_SYNC_UPDATED_EVENT } from "../../../../lib/account-sync-events";\nexport function Runs() {\n  listen(ACCOUNT_SYNC_UPDATED_EVENT, () => listRunMirrors());\n}\n',
+        "src/lib/code/run-mirrors.ts": wrapper,
+        "src/lib/account-sync-events.ts":
+          'export const ACCOUNT_SYNC_UPDATED_EVENT = "subrosa://sync-updated";\n',
+        [`${screens}/Runs.tsx`]:
+          'import { useEffect } from "react";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nimport { ACCOUNT_SYNC_UPDATED_EVENT } from "../../../../lib/account-sync-events";\nexport function Runs() {\n  useEffect(() => { listen(ACCOUNT_SYNC_UPDATED_EVENT, () => listRunMirrors()); }, []);\n}\n',
       });
-      expect(result.readers).toEqual([
-        "src/components/mobile/screens/code/Runs.tsx",
-        "src/lib/code-run-mirrors.ts",
-      ]);
+      expect(result.readers).toEqual([`${screens}/Runs.tsx`, "src/lib/code/run-mirrors.ts"]);
       expect(result.findings).toEqual([]);
     });
 
-    it("finds a screen that polls through the wrapper", () => {
-      const result = audit({
-        "src/lib/code-run-mirrors.ts": `${wrapper}// Re-read on subrosa://sync-updated\n`,
-        "src/components/mobile/screens/code/RunsPoller.tsx":
-          'import { listRunMirrors } from "../../../../lib/code-run-mirrors";\nexport function Poller() {\n  setInterval(() => listRunMirrors().then(setRuns), 2000);\n}\n',
+    // The four forms of the audit's second pass, as it wrote them.
+    const polls = (file: string, body: string) => ({
+      "src/lib/code/run-mirrors.ts": wrapper,
+      "src/lib/code/index.ts": 'export { listRunMirrors } from "./run-mirrors";\n',
+      "src/lib/studio/workflow/transient.ts": String(
+        frontend["../lib/studio/workflow/transient.ts"] ??
+          "export function wait(ms: number) {\n  return new Promise((r) => setTimeout(r, ms));\n}\n",
+      ),
+      [`${screens}/${file}`]: body,
+    });
+    const caught = (sources: Record<string, string>, file: string) =>
+      audit(sources).findings.some((f) => f.file === `${screens}/${file}`);
+
+    it("finds a screen that polls through a re-export", () => {
+      const file = "AuditBarrel.tsx";
+      expect(
+        caught(
+          polls(
+            file,
+            'import { listRunMirrors } from "../../../../lib/code";\nexport function AuditBarrel() {\n  setInterval(() => void listRunMirrors(), 2000);\n  return null;\n}\n',
+          ),
+          file,
+        ),
+      ).toBe(true);
+    });
+
+    it("finds a screen that polls through export *", () => {
+      const sources = polls(
+        "AuditStar.tsx",
+        'import { listRunMirrors } from "../../../../lib/code";\nexport function AuditStar() {\n  setInterval(() => void listRunMirrors(), 2000);\n}\n',
+      );
+      sources["src/lib/code/index.ts"] = 'export * from "./run-mirrors";\n';
+      expect(caught(sources, "AuditStar.tsx")).toBe(true);
+    });
+
+    it("finds a screen that waits with the repository's own wait()", () => {
+      const file = "AuditWait.tsx";
+      const result = audit(
+        polls(
+          file,
+          'import { wait } from "../../../../lib/studio/workflow/transient";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport async function followRuns(alive: () => boolean, show: (r: unknown[]) => void) {\n  while (alive()) {\n    show(await listRunMirrors());\n    await wait(2000);\n  }\n}\n',
+        ),
+      );
+      expect(result.findings).toContainEqual({
+        file: `${screens}/${file}`,
+        reason: "imports ../../../../lib/studio/workflow/transient, outside the closed list",
       });
-      expect(result.findings.map((f) => f.file)).toEqual([
-        "src/components/mobile/screens/code/RunsPoller.tsx",
-      ]);
+    });
+
+    it("finds a screen that reaches the mirrors through a dynamic import", () => {
+      const file = "AuditDynamic.tsx";
+      expect(
+        caught(
+          polls(
+            file,
+            'export function AuditDynamic() {\n  setInterval(async () => {\n    const m = await import("../../../../lib/code/run-mirrors");\n    await m.listRunMirrors();\n  }, 2000);\n  return null;\n}\n',
+          ),
+          file,
+        ),
+      ).toBe(true);
+    });
+
+    it("finds a screen that names the wrapper with a .js extension", () => {
+      const file = "AuditJsExt.tsx";
+      expect(
+        caught(
+          polls(
+            file,
+            'import { listRunMirrors } from "../../../../lib/code/run-mirrors.js";\nexport function AuditJsExt() {\n  setInterval(() => void listRunMirrors(), 2000);\n  return null;\n}\n',
+          ),
+          file,
+        ),
+      ).toBe(true);
     });
 
     it("finds a hook between the screen and the wrapper", () => {
       const result = audit({
-        "src/lib/code-run-mirrors.ts": wrapper,
+        "src/lib/code/run-mirrors.ts": wrapper,
         "src/lib/use-runs.ts":
-          'import { listRunMirrors as load } from "./code-run-mirrors";\nexport function useRuns() {\n  return load();\n}\n',
+          'import { listRunMirrors as load } from "./code/run-mirrors";\nexport function useRuns() {\n  return load();\n}\n',
         "src/components/Screen.tsx":
-          'import { useRuns } from "../lib/use-runs";\nexport function Screen() {\n  const t = window["set" + "Timeout"];\n  useRuns();\n}\n',
+          'import { useRuns } from "../lib/use-runs";\nexport function Screen() {\n  useRuns();\n  requestAnimationFrame(() => useRuns());\n}\n',
       });
       expect(result.findings.map((f) => f.file)).toEqual(["src/components/Screen.tsx"]);
     });
 
-    it("finds a loop hidden behind a computed timer in the wrapper", () => {
+    // One case per alternative of the clock, alone (the audit's MB5).
+    it.each([
+      ["setInterval", "setInterval(() => listRunMirrors(), 1000);"],
+      ["setTimeout", "setTimeout(() => listRunMirrors(), 1000);"],
+      ["setImmediate", "setImmediate(() => listRunMirrors());"],
+      ["requestAnimationFrame", "requestAnimationFrame(() => listRunMirrors());"],
+      ["requestIdleCallback", "requestIdleCallback(() => listRunMirrors());"],
+      ["scheduler", "scheduler.postTask(() => listRunMirrors());"],
+      ["computed timer", 'globalThis["set" + "Timeout"](() => listRunMirrors(), 1);'],
+      ["for (;;)", "async function f() { for (;;) { await listRunMirrors(); } }"],
+      ["while (true)", "async function f() { while (true) { await listRunMirrors(); } }"],
+      ["while (1)", "async function f() { while (1) { await listRunMirrors(); } }"],
+    ])("finds %s", (_label, line) => {
       const result = audit({
-        "src/lib/code-run-mirrors-2.ts":
-          'export async function follow() {\n  for (;;) {\n    await invoke("code_run_mirrors_list");\n    await new Promise((r) => globalThis["set" + "Timeout"](r, 3000));\n  }\n}\n// subrosa://sync-updated\n',
+        "src/lib/code/run-mirrors.ts": wrapper,
+        [`${screens}/Clock.tsx`]: `import { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function Clock() {\n  ${line}\n}\n`,
       });
-      expect(result.findings).toHaveLength(1);
+      expect(result.findings.map((f) => f.reason)).toEqual([
+        "a module that reads the mirrors arms a clock or loops",
+      ]);
+    });
+
+    it("refuses a package outside the closed list", () => {
+      const result = audit({
+        "src/lib/code/run-mirrors.ts": wrapper,
+        [`${screens}/Lib.tsx`]:
+          'import { listRunMirrors } from "../../../../lib/code/run-mirrors";\nimport { interval } from "rxjs";\nexport function Lib() {\n  interval(1000).subscribe(() => listRunMirrors());\n}\n',
+      });
+      expect(result.findings.map((f) => f.reason)).toEqual([
+        "imports rxjs, outside the closed list",
+      ]);
     });
 
     it("in a shared wrapper module, judges only the statements that read the mirrors", () => {

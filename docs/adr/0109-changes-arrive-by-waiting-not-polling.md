@@ -111,3 +111,10 @@ revision for a reason that will pass would lose it. A table may also check
 its rows before writing them (`code::mirror::admit_row`, a closed list of
 columns, types and bounds); the schema rule is the net under every table
 that does not.
+
+A revision set aside this way waits for the person: it is retried when
+they choose "Retry" in the account panel (`retry_issues`), not on its own,
+not when the local state that refused it changes, and not after an update
+of the app that would read it. Nothing is lost meanwhile (the inbox keeps
+it, and its children wait behind it). Retrying set-aside revisions once
+after an update is a follow-up, not part of this rule.

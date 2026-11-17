@@ -172,7 +172,12 @@ const COMPARED: &[&str] = &[
 
 /// Rewrites the mirror of `run_id` from its rows, with `phase` when the
 /// caller moves it. See the module's documentation for what is written when.
-async fn write(pool: &SqlitePool, run_id: &str, phase: Option<Phase>) -> Result<(), AppError> {
+async fn write(
+    pool: &SqlitePool,
+    run_id: &str,
+    phase: Option<Phase>,
+    force: bool,
+) -> Result<(), AppError> {
     let Some(id) = object_id(run_id) else {
         return Ok(());
     };
@@ -230,7 +235,7 @@ async fn write(pool: &SqlitePool, run_id: &str, phase: Option<Phase>) -> Result<
             },
         )
     });
-    if !moved && recent {
+    if !moved && recent && !force {
         return Ok(());
     }
     let ended_at: Option<String> = if running {
@@ -366,7 +371,7 @@ async fn write(pool: &SqlitePool, run_id: &str, phase: Option<Phase>) -> Result<
     }
     let written = q.execute(&mut *tx).await.map_err(failed)?.rows_affected();
     tx.commit().await.map_err(failed)?;
-    if written > 0 && moved {
+    if written > 0 && (moved || force) {
         crate::account::poke();
     }
     Ok(())
@@ -375,14 +380,22 @@ async fn write(pool: &SqlitePool, run_id: &str, phase: Option<Phase>) -> Result<
 /// Rewrites the mirror of `run_id` from its rows (every writer of
 /// `code::runs` calls it). Its phase stays the one the events gave.
 pub async fn refresh(pool: &SqlitePool, run_id: &str) -> Result<(), AppError> {
-    write(pool, run_id, None).await
+    write(pool, run_id, None, false).await
 }
 
 /// Moves a running run's mirror to `phase`, with the rest of its state. An
 /// ended mirror stays ended (its run's status says so), and a phase it
 /// already has moves nothing.
 pub async fn set_phase(pool: &SqlitePool, run_id: &str, phase: Phase) -> Result<(), AppError> {
-    write(pool, run_id, Some(phase)).await
+    write(pool, run_id, Some(phase), false).await
+}
+
+/// Writes the mirror of `run_id` now, whatever the interval says, and wakes
+/// the pass: the run's turn ended (the app hears it from the window), and
+/// what the interval held back must not wait for a change that may never
+/// come (audit of C6.1, pass 2, B-b). Its phase stays as it is.
+pub async fn flush(pool: &SqlitePool, run_id: &str) -> Result<(), AppError> {
+    write(pool, run_id, None, true).await
 }
 
 type Sink = (String, tokio::sync::watch::Sender<Phase>);

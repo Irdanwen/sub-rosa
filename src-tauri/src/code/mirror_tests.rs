@@ -804,3 +804,22 @@ async fn a_received_mirror_passes_a_closed_list_of_columns_types_and_bounds() {
     }
     assert!(admit_row("0192f4a1-b2c3-7d4e-8f9a-0b1c2d3e4f51", &good, None).is_err());
 }
+
+/// Audit of C6.1, pass 2 (MB6): a received time may run a few minutes ahead
+/// of this device's clock, not a day, not ten years.
+#[test]
+fn a_time_may_be_a_few_minutes_ahead_and_no_more() {
+    let ahead = |minutes: i64| {
+        let mut row = good_row();
+        let at = chrono::Utc::now() + chrono::Duration::minutes(minutes);
+        row.insert(
+            "updated_at".into(),
+            json!(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        );
+        admit_row(OBJECT, &row, None).is_ok()
+    };
+    assert!(ahead(5));
+    assert!(!ahead(MAX_AHEAD_MINUTES + 1));
+    assert!(!ahead(23 * 60));
+    assert!(!ahead(10 * 365 * 24 * 60));
+}

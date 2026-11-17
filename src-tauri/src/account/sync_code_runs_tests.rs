@@ -753,3 +753,192 @@ async fn a_two_hour_run_costs_the_journal_a_bounded_number_of_bytes() {
     );
     assert!(bytes < 2 * 1024 * 1024, "{bytes} bytes");
 }
+
+/// Audit of C6.1, pass 2 (MB1): real failures of SQLite, produced for real,
+/// are never the row's problem: a full disk, a read-only database and a lock
+/// stop the pass, a constraint sets the row aside.
+#[tokio::test]
+async fn a_storage_failure_is_never_taken_for_a_refused_row() {
+    use std::str::FromStr as _;
+    let dir = tempfile::tempdir().unwrap();
+    let options = sqlx_sqlite::SqliteConnectOptions::from_str(&format!(
+        "sqlite://{}",
+        dir.path().join("f.db").display()
+    ))
+    .unwrap()
+    .create_if_missing(true)
+    .busy_timeout(Duration::from_millis(0));
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .unwrap();
+    let refused = |e: sqlx::error::Error| super::super::sync_issues::refused_by_schema(&e.into());
+    query(
+        "CREATE TABLE t(id TEXT PRIMARY KEY, v TEXT NOT NULL, k TEXT UNIQUE, c INTEGER CHECK(c>0))",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let not_null = query("INSERT INTO t(id,v) VALUES('a',NULL)")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(refused(not_null), "NOT NULL");
+    query("INSERT INTO t(id,v,k) VALUES('b','x','u')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let unique = query("INSERT INTO t(id,v,k) VALUES('c','x','u')")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(refused(unique), "UNIQUE");
+    let check = query("INSERT INTO t(id,v,c) VALUES('d','x',-1)")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(refused(check), "CHECK");
+    let mut holder = pool.acquire().await.unwrap();
+    query("BEGIN IMMEDIATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let busy = query("INSERT INTO t(id,v) VALUES('f','x')")
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert!(!refused(busy), "a lock");
+    query("ROLLBACK").execute(&mut *holder).await.unwrap();
+    drop(holder);
+    let mut conn = pool.acquire().await.unwrap();
+    let pages: i64 = query("PRAGMA page_count")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+        .get(0);
+    query(&format!("PRAGMA max_page_count={pages}"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let full = query("INSERT INTO t(id,v) VALUES('g',?)")
+        .bind("x".repeat(200_000))
+        .execute(&mut *conn)
+        .await
+        .unwrap_err();
+    assert!(!refused(full), "a full disk");
+    query("PRAGMA query_only=1")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let read_only = query("INSERT INTO t(id,v) VALUES('h','x')")
+        .execute(&mut *conn)
+        .await
+        .unwrap_err();
+    assert!(!refused(read_only), "a read-only database");
+}
+
+/// Audit of C6.1, pass 2 (MB3): when the gate opens, a device sends only the
+/// mirrors of the runs it runs, never the ones it received as its own.
+#[tokio::test]
+async fn the_open_gate_sends_only_this_devices_own_mirrors() {
+    let service = Service::start().await;
+    let key = crypto::random_key();
+    let (mac, phone) = (
+        reader(&service, "mac").await,
+        device(&service, "phone").await,
+    );
+    start_run(&mac, RUN).await;
+    mac.sync(&key).await.unwrap();
+    phone.sync(&key).await.unwrap();
+    assert_eq!(
+        mirror::list(&phone.pool).await.unwrap().len(),
+        1,
+        "received"
+    );
+    super::super::code_runs::set_gate(&phone.pool, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        phone.outbox(OBJECT).await,
+        0,
+        "a received mirror is not sent back"
+    );
+    phone.sync(&key).await.unwrap();
+    assert_eq!(service.revisions(OBJECT).await.len(), 1);
+}
+
+/// Audit of C6.1, pass 2 (MB7): the gate as the pass refreshes it from
+/// `/api/v1/devices` (`storage::room`): closed while one app predates the
+/// mirrors, open when every app reads them, closed when the list is empty.
+#[tokio::test]
+async fn the_gate_follows_the_services_device_list() {
+    let service = Service::start().await;
+    let key = crypto::random_key();
+    let mac = device(&service, "mac").await;
+    let gate = async |d: &Device| -> i64 {
+        query("SELECT mirrors_ready FROM account_storage_state WHERE id=1")
+            .fetch_one(&d.pool)
+            .await
+            .unwrap()
+            .get("mirrors_ready")
+    };
+    let regate = async |list: Vec<Value>| {
+        service.journal.lock().await.devices = list;
+        query("UPDATE account_storage_state SET gate_checked_at=0 WHERE id=1")
+            .execute(&mac.pool)
+            .await
+            .unwrap();
+        super::super::storage::room(
+            &mac.pool,
+            &mac.session,
+            &key,
+            Instant::now() + Duration::from_secs(20),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+    };
+    let app = |version: Option<&str>| json!({"name":"App","kind":"native","revoked_at":null,"app_version":version});
+    regate(vec![app(Some("1.98.0")), app(None)]).await;
+    assert_eq!(
+        gate(&mac).await,
+        0,
+        "an app that announces no version holds it"
+    );
+    regate(vec![app(Some("1.98.0")), app(Some("1.98.3"))]).await;
+    assert_eq!(gate(&mac).await, 1);
+    regate(Vec::new()).await;
+    assert_eq!(gate(&mac).await, 0, "an empty list says nothing");
+}
+
+/// Audit of C6.1, pass 2 (B-b): a run of the app takes four steps in twelve
+/// seconds, inside the interval, then its turn ends and it falls silent. The
+/// end of the turn writes the mirror: the phone sees four steps of four.
+#[tokio::test]
+async fn the_end_of_a_turn_sends_what_the_interval_held_back() {
+    let service = Service::start().await;
+    let key = crypto::random_key();
+    let (mac, phone) = (
+        reader(&service, "mac").await,
+        reader(&service, "phone").await,
+    );
+    crate::code::mirror::TEST_NOW
+        .scope(std::cell::Cell::new(ms_ago(2)), async {
+            start_run(&mac, RUN).await;
+            mac.sync(&key).await.unwrap();
+            for n in 1..=4 {
+                advance(3);
+                runs::put_step(&mac.pool, RUN, &step(n)).await.unwrap();
+                mac.sync(&key).await.unwrap();
+            }
+            phone.sync(&key).await.unwrap();
+            assert_eq!(mirror::list(&phone.pool).await.unwrap()[0].step_count, 0);
+            mirror::flush(&mac.pool, RUN).await.unwrap();
+            mac.sync(&key).await.unwrap();
+        })
+        .await;
+    phone.sync(&key).await.unwrap();
+    assert_eq!(mirror::list(&phone.pool).await.unwrap()[0].step_count, 4);
+}
