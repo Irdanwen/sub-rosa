@@ -768,3 +768,78 @@ removed, a variable off the list passed, the key as the provider's token
 (end to end), the engine not the one asked, Hermes not the default, the
 request judged on its own input (end to end), judged before the input is
 known, the retired setting still opening; 19 killed.
+
+## Addendum 2026-11-17: opencode, second pass (after the audit, 6.4/10)
+
+Two claims of the first addendum were too strong: "its configuration is the
+app's alone" (the machine's own opencode configuration is read after the
+app's, and the engine's `HOME`, which it reads as a configuration folder,
+was writable by the run's commands), and "each call is judged" (a command
+of the run held the local server's password and could drive it). Each is
+now closed by construction.
+
+1. **The machine's configuration** (É1). opencode 1.19.5 reads, after
+   `OPENCODE_CONFIG_CONTENT`, a closed list of sources found in its binary
+   (`Config` `Dt()`, `Rt()`, `Pt()`): the managed folder
+   `/Library/Application Support/opencode/` (`opencode.json`,
+   `opencode.jsonc`) and the MDM profile `ai.opencode.managed.plist` under
+   `/Library/Managed Preferences/` and `/Library/Managed Preferences/<user>/`
+   (read through `plutil`); `OPENCODE_TEST_MANAGED_CONFIG_DIR` points the
+   first elsewhere and is refused like any variable off the list. The other
+   sources it reads (an organisation's remote configuration, a provider's
+   `.well-known`) need a login its new data folder never holds. A run does
+   not start while any of them exists (`opencode::managed_refusal`: the
+   folder, the profile at the top or under any user's folder, a folder that
+   cannot be listed), `subrosa-code engines` says so, and the engine's jail
+   refuses to read them (`managed_profile_section`, before the network
+   section).
+2. **What the run's commands hold, and reach** (M1). opencode runs its
+   commands with `$SHELL`, and they inherit its whole environment
+   (`ShellTool.shellEnv`). `$SHELL` is now a `zsh` of the app's
+   (`opencode::SHELL_WRAPPER`, read-only to the jail) that removes
+   `OPENCODE_SERVER_PASSWORD` and `OPENCODE_CONFIG_CONTENT` (the run's
+   token) before running `/bin/zsh`. `HOME` is an empty folder of the
+   app's beside the configuration, read-only to the jail, so
+   `$HOME/.opencode` (agents, commands, plugins, `opencode.json`) cannot be
+   planted. **What stays within the reach of the run's commands**, said
+   exactly: the loopback ports of the run (its egress proxy, the completion
+   proxy, opencode's local server), each refusing a request without its
+   credential, which the commands no longer hold; opencode's state folders
+   (`XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`: its session
+   database, its caches; with package plugins, external skills and the
+   project's configuration off, nothing there is loaded as configuration);
+   and whatever the jail grants any command (the folder, the temp folders,
+   the run's proxy). The run's token is no longer in the commands'
+   environment; were it found, it opens one run's completion proxy, its
+   closed lists and its budget, nothing else.
+3. **Every closure tested** (M3): a prompt opening with `/`, a request
+   whose call never says its input (refused at 10 s), one whose input comes
+   late (judged on it), a call allowed that must not allow the next (each
+   call judged once), all end to end with the real CLI and a fake
+   `opencode acp` (`fixtures/opencode_fake_agent.mjs`); the start refusing
+   a variable off the list, in `start_engine` itself.
+4. **The run's backend dies with the CLI** (M4). The watch left outside the
+   jail now also stops the run's backend, the process that holds the key,
+   by its record (its exact pid and the executable it was started as,
+   once launchd has adopted it); a run that ends in order stops it first.
+   The code CLI's Hermes runs get the same watch (`start_watch`, `hermes`):
+   before, their runtime and backend outlived a killed CLI until the next
+   run. Claude Code's runs have no backend (the passthrough is in the CLI).
+   This is also why three played backends of the previous gate outlived it:
+   the test that kills the CLI left them; it now requires the backend dead.
+5. **A `gpt-` model** (B1) is refused before the start with a sentence,
+   and `subrosa-code engines` says it.
+
+**The gate's score, measured** (M2, 2026-11-17): Hermes on the same model
+(`kimi-k2-7-code`), the same five tasks and the same policy, 4 of 5 for
+$0.1546; opencode 3 of 5 for $0.0415. The one task apart
+(`term-sqlite-query`): both were refused `sqlite3 shop.db`; Hermes then
+read the answer with its read-only tools (file search, `git_read`), which
+opencode's closed list does not hold. One task in five is within the noise
+of five tasks; the gate holds on this measure and no more.
+
+Mutants, one campaign on a copy (11): the machine's configuration
+accepted, read by the jail; the commands without the app's shell, with the
+password, with a writable `HOME`; a `/` prompt sent; a request granted at
+its deadline; a call allowing the next; the start's variable check
+removed; the backend left by the watch; a `gpt-` model not known.

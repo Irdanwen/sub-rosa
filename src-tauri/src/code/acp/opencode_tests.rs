@@ -108,7 +108,12 @@ fn the_engine_gets_every_switch_its_configuration_and_its_own_folders() {
     );
     assert_eq!(
         get("HOME"),
-        Some("/data/code-cli/opencode/sessions/opencode/run-1/home")
+        Some("/data/code-cli/opencode/config-runs/run-1/home")
+    );
+    // The shell its commands run with: the app's, read-only to the jail.
+    assert_eq!(
+        get("SHELL"),
+        Some("/data/code-cli/opencode/config-runs/run-1/shell/zsh")
     );
     assert_eq!(
         get("XDG_CONFIG_HOME"),
@@ -468,6 +473,21 @@ fn a_runs_folders_are_new_and_the_configuration_installs_nothing() {
         .unwrap()
         .is_dir());
     assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none());
+    // HOME and the shell sit with the configuration, outside the state the
+    // jail writes; the shell strips the two secrets and runs zsh.
+    assert!(folders.home.starts_with(&folders.config));
+    assert!(folders.shell.starts_with(&folders.config));
+    assert!(!folders.home.starts_with(&folders.state_root));
+    let shell = std::fs::read_to_string(&folders.shell).unwrap();
+    assert_eq!(shell, SHELL_WRAPPER);
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&folders.shell)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o755);
+    }
     for dir in [&folders.home, &folders.data, &folders.cache, &folders.state] {
         assert!(dir.is_dir());
     }
@@ -545,4 +565,83 @@ fn a_call_is_whole_once_its_required_input_is_known() {
     ));
     // Off the list: nothing to wait for, it is refused at once.
     assert!(input_complete(Some("webfetch"), None));
+}
+
+/// M1 of the audit: what a command of the run gets, through the app's
+/// shell: neither the server's password nor the configuration (the run's
+/// token); its own arguments untouched.
+#[test]
+fn the_shell_of_the_commands_drops_the_two_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let shell = dir.path().join("zsh");
+    std::fs::write(&shell, SHELL_WRAPPER).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = std::process::Command::new(&shell)
+        .args(["-c", "env; echo \"args:$1\"", "opencode", "/w"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env(SERVER_PASSWORD_ENV, "pw-secret")
+        .env(CONFIG_ENV, "{\"apiKey\":\"run-token\"}")
+        .env("OPENCODE_PURE", "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{text}");
+    assert!(!text.contains("pw-secret"), "{text}");
+    assert!(!text.contains("run-token"), "{text}");
+    assert!(text.contains("OPENCODE_PURE=1"), "{text}");
+    assert!(text.contains("args:/w"), "{text}");
+}
+
+/// É1 of the audit: the machine's opencode configuration (read after the
+/// app's) refuses the run, wherever the closed list finds it; the jail
+/// refuses to read it.
+#[test]
+fn a_machine_configuration_of_opencode_refuses_the_run() {
+    let root = tempfile::tempdir().unwrap();
+    assert_eq!(managed_refusal(root.path()), None);
+    let prefs = root.path().join("Library/Managed Preferences");
+    std::fs::create_dir_all(prefs.join("someone")).unwrap();
+    assert_eq!(managed_refusal(root.path()), None);
+    for planted in [
+        prefs.join("someone").join(MANAGED_PLIST),
+        prefs.join(MANAGED_PLIST),
+        root.path().join("Library/Application Support/opencode"),
+    ] {
+        std::fs::create_dir_all(planted.parent().unwrap()).unwrap();
+        std::fs::write(&planted, "x").unwrap();
+        let refused = managed_refusal(root.path()).expect("refused");
+        assert!(refused.contains("administrator"), "{refused}");
+        std::fs::remove_file(&planted).unwrap();
+        assert_eq!(managed_refusal(root.path()), None, "{}", planted.display());
+    }
+    // A link stands for what it names: refused, never followed.
+    std::os::unix::fs::symlink("/nowhere", prefs.join(MANAGED_PLIST)).unwrap();
+    assert!(managed_refusal(root.path()).is_some());
+    let section = managed_profile_section();
+    assert!(section.contains("(deny file-read*"));
+    assert!(section.contains("(subpath \"/Library/Application Support/opencode\")"));
+    assert!(section.contains("ai\\.opencode\\.managed\\.plist"));
+    // The test variable of the binary never reaches it.
+    assert!(variable_refusal("OPENCODE_TEST_MANAGED_CONFIG_DIR").is_some());
+}
+
+/// B1 of the audit: opencode's own rule for apply_patch.
+#[test]
+fn a_model_opencode_gives_apply_patch_is_known_before_the_start() {
+    for model in ["openai-gpt-5-2", "gpt-5.1-codex", "x-gpt-6"] {
+        assert!(offers_apply_patch(model), "{model}");
+    }
+    for model in [
+        "kimi-k2-7-code",
+        "openai-gpt-oss-120b",
+        "gpt-4o",
+        "claude-sonnet-5-5",
+    ] {
+        assert!(!offers_apply_patch(model), "{model}");
+    }
 }

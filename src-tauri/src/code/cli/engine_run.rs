@@ -24,9 +24,9 @@ use serde_json::{json, Value};
 use super::args::{ApprovalPolicy, RunArgs};
 use super::budget::{round_usd, BudgetMeter};
 use super::run::{
-    cli_engine_completion_proxy, default_config_dir, listen_for_stops, model_context_length,
-    prepare_state, read_prompt, resolve_key, start_backend, unenforceable, BACKEND_RECORD,
-    EXIT_BUDGET, EXIT_COMPLETED, EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE,
+    default_config_dir, listen_for_stops, model_context_length, prepare_state, read_prompt,
+    resolve_key, start_backend, unenforceable, BACKEND_RECORD, EXIT_BUDGET, EXIT_COMPLETED,
+    EXIT_FAILED, EXIT_INTERRUPTED, EXIT_USAGE,
 };
 use super::state::{self, RunLock, RunState};
 use crate::carpe_diem::{cache_stats, orphan, settings};
@@ -215,6 +215,10 @@ pub(super) fn mode_refused(update: &Value) -> Option<String> {
     }
 }
 
+/// The runs a watch is started for: the external engines, and Hermes'
+/// (`hermes.mark`, the CLI's runtime). A closed list.
+pub(super) const WATCHED: &[&str] = &[engine_proc::CLAUDE_CODE, engine_proc::OPENCODE, "hermes"];
+
 /// The hidden subcommand of the engine's watch.
 pub(super) const WATCH_COMMAND: &str = "__engine-watch";
 
@@ -222,10 +226,10 @@ pub(super) const WATCH_COMMAND: &str = "__engine-watch";
 /// group of its own (a Ctrl-C to this one never reaches it), its input a
 /// pipe this process holds. It ends when that input closes, whatever ended
 /// this process, after sweeping the run `mark` (`watch_main`).
-fn start_watch(
+pub(super) fn start_watch(
     data_dir: &Path,
     mark: &str,
-    flavor: Flavor,
+    name: &str,
 ) -> std::io::Result<std::process::Child> {
     use std::os::unix::process::CommandExt as _;
     let mut command = std::process::Command::new(std::env::current_exe()?);
@@ -233,13 +237,44 @@ fn start_watch(
         .arg(WATCH_COMMAND)
         .arg(mark)
         .arg(data_dir)
-        .arg(flavor.name())
+        .arg(name)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .process_group(0);
     crate::child_env::closed(&mut command);
     command.spawn()
+}
+
+/// Ends a watch whose run stopped in order: its input closes, it finds
+/// nothing left, and it ends; it is reaped here (20 s at most).
+pub(super) async fn end_watch(watch: Option<std::process::Child>) {
+    if let Some(mut watch) = watch {
+        drop(watch.stdin.take());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while matches!(watch.try_wait(), Ok(None)) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+}
+
+/// The same for an external engine's run (lot C4.4): its scope as above,
+/// and `gate`, its closed lists of tools and models.
+async fn cli_engine_completion_proxy(
+    data_dir: &Path,
+    run_id: &str,
+    model: String,
+    context_length: Option<i64>,
+    gate: std::sync::Arc<headless::EngineGate>,
+) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
+    let home = headless::code_hermes_home(data_dir);
+    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
+    let scope = headless::RunScope {
+        home: home.to_string_lossy().into_owned(),
+        sessions: Vec::new(),
+    };
+    headless::start_gated_completion_proxy(None, model, context_length, Some(scope), Some(gate))
+        .await
 }
 
 /// The watch's body: waits for its input to close (its parent ended, or
@@ -254,7 +289,7 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     // The engine's name, from the closed list (an earlier CLI passed none:
     // Claude Code's).
     let name = args.get(2).map_or(engine_proc::CLAUDE_CODE, String::as_str);
-    if !engine_proc::ENGINE_NAMES.contains(&name) {
+    if !WATCHED.contains(&name) {
         return super::run::EXIT_USAGE;
     }
     if !mark.starts_with("jail-")
@@ -275,6 +310,13 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink);
     headless::keep_failed_marks_in(&record_dir(Path::new(data_dir)));
     headless::reap_an_earlier_run(mark);
+    // The run's backend, which holds the key (the audit's M4): by its
+    // record, the exact pid and executable it was started as, and only once
+    // launchd adopted it (its CLI is gone). A run that ended in order
+    // stopped it and dropped the record before closing this watch.
+    if let Some(pid) = orphan::reap_group(&record_dir(Path::new(data_dir)).join(BACKEND_RECORD)) {
+        eprintln!("Stopped the backend {pid} of a code run whose CLI died.");
+    }
     let marks = record_dir(Path::new(data_dir)).join(engine_mark_record(name));
     if std::fs::read_to_string(&marks).is_ok_and(|kept| kept.trim() == mark) {
         let _ = std::fs::remove_file(&marks);
@@ -458,15 +500,16 @@ impl Held {
                 eprintln!("The engine's configuration folder could not be removed: {error}");
             }
         }
+        if let Some(mut backend) = self.backend.take() {
+            let pid = backend.id();
+            headless::kill_group(pid);
+            let _ = backend.kill();
+            let _ = backend.wait();
+            orphan::forget(&record_dir(data_dir).join(BACKEND_RECORD), pid);
+        }
         // The engine is stopped: its watch's input closes and it sweeps
         // what the run left, then ends; it is reaped here.
-        if let Some(mut watch) = self.watch.take() {
-            drop(watch.stdin.take());
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while matches!(watch.try_wait(), Ok(None)) && Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
+        end_watch(self.watch.take()).await;
         if let Some(run_id) = &self.run_id {
             passthrough::close_run(run_id).await;
         }
@@ -481,13 +524,6 @@ impl Held {
             }
         }
         self.flush_ledger().await;
-        if let Some(mut backend) = self.backend.take() {
-            let pid = backend.id();
-            headless::kill_group(pid);
-            let _ = backend.kill();
-            let _ = backend.wait();
-            orphan::forget(&record_dir(data_dir).join(BACKEND_RECORD), pid);
-        }
     }
 
     /// What the run spent, from the meter its engine uses.
@@ -731,6 +767,18 @@ async fn prepare_opencode(
         std::env::var_os(acp::opencode::BINARY_ENV).as_deref(),
         std::env::var_os("PATH").as_deref(),
     )?;
+    // The machine's own opencode configuration would be read after the
+    // app's: no run while one exists (and the jail refuses to read it).
+    if let Some(refusal) = acp::opencode::managed_refusal(Path::new("/")) {
+        return Err(refusal);
+    }
+    // A model opencode gives `apply_patch` would stop at its first request.
+    if acp::opencode::offers_apply_patch(&state.model) {
+        return Err(format!(
+            "opencode gives {} the apply_patch tool, which Sub Rosa does not allow yet: pick another model, or another engine.",
+            state.model.chars().take(80).collect::<String>()
+        ));
+    }
     eprintln!(
         "Engine: opencode {} ({}).",
         located
@@ -1024,7 +1072,7 @@ async fn drive(
         // While this process lives, its watch waits; when it dies, however
         // it dies, the watch sweeps the engine's run by its mark (the
         // audit's M3: an engine that ignores the end of its input).
-        match start_watch(data_dir, mark, flavor) {
+        match start_watch(data_dir, mark, flavor.name()) {
             Ok(watch) => held.watch = Some(watch),
             Err(error) => {
                 held.engine = Some(engine);

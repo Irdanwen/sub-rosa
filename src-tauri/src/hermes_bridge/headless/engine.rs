@@ -256,6 +256,11 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
         &loopback,
         &listen,
     );
+    // opencode's machine configuration is never read (lot C4.4): after
+    // every grant, before the network section, which must stay last.
+    if options.name == OPENCODE {
+        profile.push_str(&crate::code::acp::opencode::managed_profile_section());
+    }
     profile.push_str(&crate::code::egress_proxy::profile::network_section(
         &loopback,
     ));
@@ -315,6 +320,65 @@ mod tests {
         let mut held = Command::new("/usr/bin/true");
         held.env("SOMETHING", "cdm_0123456789abcdef0123456789abcdef");
         assert!(refuse_a_credential(&held).is_err());
+    }
+
+    /// The audit's A4: the start itself refuses an `OPENCODE_*` variable
+    /// off the list (the call site, not only the check), before any spawn;
+    /// and the engine's profile refuses the machine's opencode
+    /// configuration, before its network section, which stays last.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn opencode_starts_without_a_variable_off_the_list_and_never_reads_the_machines_configuration()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let egress =
+            crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
+                run_id: "engine-variable-test".into(),
+                declared: Vec::new(),
+                added: Vec::new(),
+                pass_env: Vec::new(),
+                secret_env: Vec::new(),
+                ledger: Some(std::sync::Arc::new(
+                    crate::code::egress_proxy::MemoryLedger::default(),
+                )),
+            })
+            .unwrap();
+        let options = |env: Vec<(String, String)>| EngineOptions {
+            name: OPENCODE,
+            data_dir: &data,
+            working_dir: &work,
+            program: std::path::Path::new("/usr/bin/false"),
+            args: Vec::new(),
+            egress: &egress,
+            passthrough_port: 1,
+            own_port: Some(2),
+            env,
+        };
+        let refused = start_engine(
+            &options(vec![("OPENCODE_PERMISSION".into(), "{}".into())]),
+            Stdio::null(),
+        );
+        match refused {
+            Err(error) => assert_eq!(error.code, "code_engine_variable"),
+            Ok(_) => panic!("an engine started with OPENCODE_PERMISSION"),
+        }
+        if !super::super::sandbox_available() {
+            return;
+        }
+        let profile = std::fs::read_to_string(
+            write_engine_profile(&options(Vec::new()), &engine_home_named(&data, OPENCODE))
+                .unwrap(),
+        )
+        .unwrap();
+        let managed = profile
+            .find("(subpath \"/Library/Application Support/opencode\")")
+            .expect("the managed folder refused");
+        let network = profile.rfind("(deny network-outbound").unwrap();
+        assert!(managed < network);
+        assert!(profile.contains("localhost:2"));
     }
 
     /// opencode's variables (lot C4.4): its switches and its configuration

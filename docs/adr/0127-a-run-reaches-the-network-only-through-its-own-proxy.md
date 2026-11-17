@@ -695,3 +695,12 @@ The P4 gate (no undeclared host in the ledger) is met for opencode on this
 measure. Its local server (`opencode acp` drives its own HTTP API) listens
 on a loopback port the CLI picks and the profile grants both ways, behind a
 random password of the run's (`OPENCODE_SERVER_PASSWORD`).
+
+**Second pass, 2026-11-17.** The engine's profile refuses to read the
+machine's opencode configuration (`/Library/Application Support/opencode`,
+`ai.opencode.managed.plist` under `/Library/Managed Preferences`), before
+its network section. The run's commands no longer hold the local server's
+password: on the run's loopback ports they reach the egress proxy and the
+two local servers, each refusing a request without its credential. A port
+scan by a command is recorded by the egress proxy as malformed requests
+(host `-`, status 400): refusals, nothing opened.

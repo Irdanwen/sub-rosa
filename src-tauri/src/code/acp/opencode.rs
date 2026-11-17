@@ -102,6 +102,87 @@ pub const CONFIG_OFF: &[(&str, &str)] = &[
     ("OPENCODE_DISABLE_EXTERNAL_SKILLS", "1"),
 ];
 
+/// The shell opencode runs its commands with (it takes `$SHELL`, an
+/// absolute file named after a shell it knows; its commands inherit its
+/// whole environment): `zsh` itself, without the two variables a command
+/// must never hold, the local server's password and the configuration
+/// that carries the run's token. Written by the app, read-only to the jail.
+pub const SHELL_WRAPPER: &str = "#!/bin/sh\n# Sub Rosa (lot C4.4): opencode's commands get neither the engine's\n# server password nor its configuration (the run's token).\nexec /usr/bin/env -u OPENCODE_SERVER_PASSWORD -u OPENCODE_CONFIG_CONTENT /bin/zsh \"$@\"\n";
+
+/// The machine's own opencode configuration, which opencode 1.19.5 reads
+/// AFTER the app's (`Config` `Dt()`/`Pt()`): the managed folder and the MDM
+/// profile, for the person or for every user. A closed list; anything
+/// there could allow what the app asks about, so a run does not start
+/// while one exists ([`managed_refusal`]), and the jail refuses to read
+/// them ([`managed_profile_section`]).
+pub const MANAGED_DIR: &str = "/Library/Application Support/opencode";
+pub const MANAGED_PREFERENCES: &str = "/Library/Managed Preferences";
+pub const MANAGED_PLIST: &str = "ai.opencode.managed.plist";
+
+/// Why a run cannot start on this machine, if it cannot: one of the
+/// managed sources exists under `root` (`/` for the machine; a test names
+/// another). The profile is looked for under every user's folder of the
+/// managed preferences, not only the person's; a folder that cannot be
+/// listed refuses too (what it holds cannot be known).
+#[must_use]
+pub fn managed_refusal(root: &Path) -> Option<String> {
+    let under = |path: &str| root.join(path.trim_start_matches('/'));
+    let exists = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    let refusal = |what: &Path| {
+        Some(format!(
+            "This Mac has a configuration of opencode set by its administrator ({}), which opencode reads after Sub Rosa's and which could allow what Sub Rosa asks about, so the run did not start.",
+            what.display()
+        ))
+    };
+    let dir = under(MANAGED_DIR);
+    if exists(&dir) {
+        return refusal(Path::new(MANAGED_DIR));
+    }
+    let prefs = under(MANAGED_PREFERENCES);
+    if exists(&prefs.join(MANAGED_PLIST)) {
+        return refusal(&Path::new(MANAGED_PREFERENCES).join(MANAGED_PLIST));
+    }
+    match std::fs::read_dir(&prefs) {
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    return refusal(Path::new(MANAGED_PREFERENCES));
+                };
+                if exists(&entry.path().join(MANAGED_PLIST)) {
+                    return refusal(
+                        &Path::new(MANAGED_PREFERENCES)
+                            .join(entry.file_name())
+                            .join(MANAGED_PLIST),
+                    );
+                }
+            }
+            None
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => refusal(Path::new(MANAGED_PREFERENCES)),
+    }
+}
+
+/// The engine's profile refuses to read the managed sources (after every
+/// grant: the last matching rule wins), so opencode sees none of them.
+#[must_use]
+pub fn managed_profile_section() -> String {
+    let quote = |value: &str| format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+    format!(
+        "\n;; opencode's machine configuration (lot C4.4, ADR-0128): never read.\n(deny file-read*\n  (subpath {})\n  (regex #\"^/Library/Managed Preferences/(.*/)?ai\\.opencode\\.managed\\.plist$\"))\n",
+        quote(MANAGED_DIR)
+    )
+}
+
+/// Whether opencode offers `apply_patch` in place of `edit` and `write` to
+/// this model (its rule, 1.19.5: the id holds `gpt-`, and neither `oss`
+/// nor `gpt-4`): a tool off the run's list, so the run would stop at the
+/// first request. Refused before the start, with a sentence.
+#[must_use]
+pub fn offers_apply_patch(model: &str) -> bool {
+    model.contains("gpt-") && !model.contains("oss") && !model.contains("gpt-4")
+}
+
 /// The variable carrying the app's whole configuration.
 pub const CONFIG_ENV: &str = "OPENCODE_CONFIG_CONTENT";
 /// The password of the local server `opencode acp` starts and drives (its
@@ -403,6 +484,7 @@ pub fn engine_env(config: &Value, folders: &RunFolders, password: &str) -> Vec<(
     env.push((SERVER_PASSWORD_ENV.to_string(), password.to_string()));
     let path = |path: &Path| path.to_string_lossy().into_owned();
     env.push(("HOME".into(), path(&folders.home)));
+    env.push(("SHELL".into(), path(&folders.shell)));
     env.push(("XDG_CONFIG_HOME".into(), path(&folders.config)));
     env.push(("XDG_DATA_HOME".into(), path(&folders.data)));
     env.push(("XDG_CACHE_HOME".into(), path(&folders.cache)));
@@ -417,7 +499,13 @@ pub fn engine_env(config: &Value, folders: &RunFolders, password: &str) -> Vec<(
 pub struct RunFolders {
     /// `sessions/opencode/<run id>`: removed at the end.
     pub state_root: PathBuf,
+    /// `HOME`: empty, made by the app, read-only to the jail (opencode
+    /// reads `$HOME/.opencode` as a configuration folder: a command of the
+    /// run must not be able to plant one).
     pub home: PathBuf,
+    /// The shell opencode runs its commands with ([`SHELL_WRAPPER`]),
+    /// read-only to the jail.
+    pub shell: PathBuf,
     pub data: PathBuf,
     pub cache: PathBuf,
     pub state: PathBuf,
@@ -446,12 +534,14 @@ pub fn folders_of(engine_home: &Path, run_id: &str) -> RunFolders {
         state_root.push(part);
     }
     let state_root = state_root.join(run_id);
+    let config = engine_home.join(CONFIG_PARENT).join(run_id);
     RunFolders {
-        home: state_root.join("home"),
+        home: config.join("home"),
+        shell: config.join("shell").join("zsh"),
         data: state_root.join("data"),
         cache: state_root.join("cache"),
         state: state_root.join("state"),
-        config: engine_home.join(CONFIG_PARENT).join(run_id),
+        config,
         state_root,
     }
 }
@@ -492,8 +582,17 @@ pub fn prepare(
     super::config::remove_whatever(&folders.state_root)?;
     super::config::remove_whatever(&folders.config)?;
     std::fs::create_dir(&folders.state_root)?;
-    for dir in [&folders.home, &folders.data, &folders.cache, &folders.state] {
+    for dir in [&folders.data, &folders.cache, &folders.state] {
         std::fs::create_dir(dir)?;
+    }
+    std::fs::create_dir_all(&folders.home)?;
+    if let Some(dir) = folders.shell.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(&folders.shell, SHELL_WRAPPER)?;
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&folders.shell, std::fs::Permissions::from_mode(0o755))?;
     }
     let own = folders.config.join("opencode");
     std::fs::create_dir_all(own.join("node_modules"))?;

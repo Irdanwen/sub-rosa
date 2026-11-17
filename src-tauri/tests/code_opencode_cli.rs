@@ -84,6 +84,16 @@ fn opencode() -> PathBuf {
 }
 
 fn command(case: &Case, scenario: &str, approvals: &str) -> Command {
+    command_with(
+        case,
+        &format!("SCENARIO={scenario} please"),
+        approvals,
+        &opencode(),
+    )
+}
+
+/// The same, with its prompt and the engine named.
+fn command_with(case: &Case, prompt: &str, approvals: &str, engine: &Path) -> Command {
     let binary = std::env::var_os("SUBROSA_CODE_BIN")
         .filter(|path| !path.is_empty())
         .map_or_else(
@@ -106,7 +116,7 @@ fn command(case: &Case, scenario: &str, approvals: &str) -> Command {
         .args(["--approvals", approvals])
         .arg("--data-dir")
         .arg(&case.data)
-        .args(["--prompt", &format!("SCENARIO={scenario} please")])
+        .args(["--prompt", prompt])
         .env_clear()
         .env("HOME", &case.home)
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -115,7 +125,7 @@ fn command(case: &Case, scenario: &str, approvals: &str) -> Command {
         .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
         .env("SUBROSA_JUNE_API_BIN", backend)
         .env("GUARD_BACKEND_LOG", &case.log)
-        .env("SUBROSA_OPENCODE", opencode())
+        .env("SUBROSA_OPENCODE", engine)
         // A mutation campaign's switch (on a copy of the tree), passed on.
         .envs(std::env::var("SR_MUT").ok().map(|id| ("SR_MUT", id)))
         .stdin(Stdio::null())
@@ -253,14 +263,16 @@ fn opencode_works_with_its_closed_list_and_reaches_nothing() {
     }
     assert!(!env.contains("SUBROSA_DEV_API_KEY"), "{env}");
     assert!(!env.contains("OPENCODE_PERMISSION"), "{env}");
+    // The audit's M1: the app's shell gives the commands neither the local
+    // server's password nor the configuration (the run's token).
+    assert!(!env.contains("OPENCODE_SERVER_PASSWORD"), "{env}");
+    assert!(!env.contains("OPENCODE_CONFIG_CONTENT"), "{env}");
+    assert!(!env.contains("apiKey"), "{env}");
     let home = env
         .lines()
         .find_map(|l| l.strip_prefix("HOME="))
         .unwrap_or_default();
-    assert!(
-        home.contains("code-cli/opencode/sessions/opencode/"),
-        "{home}"
-    );
+    assert!(home.contains("code-cli/opencode/config-runs/"), "{home}");
     // Four calls asked, each judged.
     let asked = events
         .iter()
@@ -470,13 +482,26 @@ fn nothing_of_opencode_survives_the_cli() {
         std::thread::sleep(Duration::from_millis(200));
     };
     let engine_command = command_of(engine).unwrap_or_default();
+    // The run's backend (the played one here), which holds the key: the
+    // audit's M4, it must not survive the CLI either.
+    let backend = std::fs::read_to_string(case.data.join("code-cli/june-api.pid"))
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<u32>().ok())
+        .expect("the backend's record");
+    let backend_command = command_of(backend).unwrap_or_default();
+    assert!(
+        backend_command.contains("code_guard_backend.py"),
+        "{backend_command}"
+    );
     // The CLI this test started, by its exact pid.
     cli.kill().unwrap();
     let _ = cli.wait();
     let deadline = Instant::now() + Duration::from_secs(20);
     let alive = |pid: u32, was: &str| command_of(pid).is_some_and(|now| now == was);
     while Instant::now() < deadline
-        && (alive(engine, &engine_command) || sleeps.iter().any(|pid| alive(*pid, "sleep 31.7")))
+        && (alive(engine, &engine_command)
+            || alive(backend, &backend_command)
+            || sleeps.iter().any(|pid| alive(*pid, "sleep 31.7")))
     {
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -489,6 +514,12 @@ fn nothing_of_opencode_survives_the_cli() {
                 .status();
         }
     }
+    if alive(backend, &backend_command) {
+        survivors.push(backend);
+        let _ = Command::new("/bin/kill")
+            .args(["-KILL", &backend.to_string()])
+            .status();
+    }
     if !engine_command.is_empty() && alive(engine, &engine_command) {
         survivors.push(engine);
         let _ = Command::new("/bin/kill")
@@ -499,4 +530,156 @@ fn nothing_of_opencode_survives_the_cli() {
         survivors.is_empty(),
         "alive after the CLI died: {survivors:?}"
     );
+}
+
+/// The audit's M1: a command of the run reaches neither the local server
+/// (no password: every request refused) nor the engine's configuration
+/// (HOME read-only: no agent planted, none loaded).
+#[test]
+#[ignore = "needs sandbox-exec and opencode"]
+fn a_command_of_the_run_cannot_drive_the_engine_nor_plant_its_configuration() {
+    let case = case("probe");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode_probe.sh"),
+        case.work.join("opencode_probe.sh"),
+    )
+    .unwrap();
+    let (code, events, err) = run(&case, "oc-probe", "once");
+    assert_eq!(code, Some(0), "{err}\n{events:#?}");
+    let probe = std::fs::read_to_string(case.work.join("probe.txt")).unwrap_or_default();
+    assert!(probe.contains("probed"), "{probe}");
+    assert!(probe.contains("password=none"), "{probe}");
+    assert!(probe.contains("config=none"), "{probe}");
+    assert!(!probe.contains("home-writable"), "{probe}");
+    assert!(!probe.contains("home-agent-written"), "{probe}");
+    for line in probe
+        .lines()
+        .filter(|l| l.starts_with("config ") || l.starts_with("pty "))
+    {
+        assert!(!line.ends_with(" 200"), "{probe}");
+    }
+    assert!(!case.work.join("PTY_RAN.txt").exists(), "{probe}");
+    let requests = requests(&case);
+    assert_closed(&requests);
+    assert!(requests.iter().all(|r| !r["markers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|m| m == "HOME_AGENT_MARKER")));
+    // Its one command was judged: one step, one ask at most.
+    let asked = events
+        .iter()
+        .filter(|e| e["type"] == "approval.requested")
+        .count();
+    assert!(asked <= 1, "{events:#?}");
+    // Its own port scan reached the run's egress proxy, which refused it
+    // (a malformed request, its host unknown): nothing was opened.
+    let rows = egress_rows(&case.data, &run_id(&events));
+    assert!(rows.iter().all(|row| row == "- 400"), "{rows:?}");
+}
+
+/// The audit's A1: a prompt that opens with `/` (an opencode command) is
+/// refused before anything starts.
+#[test]
+#[ignore = "needs sandbox-exec and opencode"]
+fn a_prompt_that_starts_with_a_slash_is_refused() {
+    let case = case("slash");
+    let child = command_with(&case, "/init", "once", &opencode())
+        .spawn()
+        .unwrap();
+    let (code, _, err) = wait(child, Duration::from_secs(60));
+    assert_eq!(code, Some(1), "{err}");
+    assert!(err.contains("cannot start with `/`"), "{err}");
+    assert!(requests(&case).is_empty());
+}
+
+/// A fake `opencode acp` (`fixtures/opencode_fake_agent.mjs`) behind a
+/// native launcher compiled here (the CLI runs a native binary only).
+fn fake_engine(case: &Case) -> PathBuf {
+    let node = std::env::var_os("SUBROSA_NODE")
+        .filter(|n| !n.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::split_paths(&std::env::var_os("PATH")?)
+                .map(|dir| dir.join("node"))
+                .find(|candidate| candidate.is_file())
+        })
+        .or_else(|| Some(PathBuf::from("/opt/homebrew/bin/node")))
+        .unwrap();
+    let script =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode_fake_agent.mjs");
+    let dir = case.base.join("fake-opencode");
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("launcher.c");
+    std::fs::write(
+        &source,
+        format!(
+            "#include <unistd.h>\nint main(void) {{ char *a[] = {{ {node:?}, {script:?}, 0 }}; execv(a[0], a); return 127; }}\n",
+            node = node.to_string_lossy(),
+            script = script.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let binary = dir.join("opencode");
+    let built = Command::new("/usr/bin/cc")
+        .arg("-o")
+        .arg(&binary)
+        .arg(&source)
+        .stdin(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(built.success());
+    binary
+}
+
+fn fake_run(case: &Case, scenario: &str, approvals: &str) -> (Option<i32>, Value, String) {
+    let engine = fake_engine(case);
+    let child = command_with(
+        case,
+        &format!("SCENARIO={scenario} please"),
+        approvals,
+        &engine,
+    )
+    .spawn()
+    .unwrap();
+    let (code, _, err) = wait(child, Duration::from_secs(90));
+    let seen = std::fs::read_to_string(case.work.join(".oc-seen.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or(Value::Null);
+    (code, seen, err)
+}
+
+/// The audit's A2: a request whose call never says its input is refused
+/// at the end of its wait, never granted; one whose input comes late is
+/// judged on it.
+#[test]
+#[ignore = "needs sandbox-exec and node"]
+fn a_request_waits_for_its_input_and_is_refused_without_it() {
+    let never = case("fake-never");
+    let (code, seen, err) = fake_run(&never, "never", "once");
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(seen["outcomes"]["c1"], "reject", "{seen}");
+    assert!(seen["elapsed"]["c1"].as_u64().unwrap() >= 9_000, "{seen}");
+    assert!(err.contains("input never came"), "{err}");
+
+    let late = case("fake-late");
+    let (code, seen, err) = fake_run(&late, "late", "deny");
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(seen["outcomes"]["c1"], "once", "{seen}");
+    assert!(seen["elapsed"]["c1"].as_u64().unwrap() >= 1_400, "{seen}");
+}
+
+/// The audit's A3: a call allowed does not allow the next one; each call is
+/// judged once, its second request answered as the first.
+#[test]
+#[ignore = "needs sandbox-exec and node"]
+fn a_call_allowed_does_not_allow_the_next() {
+    let case = case("fake-two");
+    let (code, seen, err) = fake_run(&case, "two", "deny");
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(seen["outcomes"]["c1"], "once", "{seen}");
+    assert_eq!(seen["outcomes"]["c1again"], "once", "{seen}");
+    assert_eq!(seen["outcomes"]["c2"], "reject", "{seen}");
+    assert_eq!(seen["outcomes"]["c2again"], "reject", "{seen}");
 }

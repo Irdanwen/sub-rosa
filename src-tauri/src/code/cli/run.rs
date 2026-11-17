@@ -439,6 +439,9 @@ struct Session {
     egress_lost: u64,
     runtime: Option<headless::HeadlessRuntime>,
     gateway: Option<Gateway>,
+    /// The watch that stops the runtime's run and the backend when this
+    /// process dies (`engine_run::start_watch`).
+    watch: Option<Child>,
     records: PathBuf,
 }
 
@@ -452,6 +455,7 @@ impl Session {
             egress_lost: 0,
             runtime: None,
             gateway: None,
+            watch: None,
             records: data_dir.join(headless::CODE_CLI_DIR),
         }
     }
@@ -488,6 +492,9 @@ impl Session {
             }
         }
         self.stop_backend();
+        // Everything is stopped: the watch's input closes, it finds nothing
+        // left, and ends; it is reaped here.
+        super::engine_run::end_watch(self.watch.take()).await;
     }
 
     fn stop_backend(&mut self) {
@@ -504,6 +511,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.stop_backend();
+        // Its input closes with it: the watch sweeps what is left and ends.
+        drop(self.watch.take());
     }
 }
 
@@ -645,6 +654,16 @@ async fn drive<W: Write>(
     }
     if let Some(mark) = runtime.jail_mark() {
         let _ = std::fs::write(ctx.session.records.join(RUNTIME_MARK_RECORD), mark);
+        // Its watch (C4.4 audit, M4): stops the run and backend if we die.
+        match super::engine_run::start_watch(data_dir, mark, "hermes") {
+            Ok(watch) => ctx.session.watch = Some(watch),
+            Err(error) => {
+                ctx.session.runtime = Some(runtime);
+                return Finish::failed(format!(
+                    "The run's watch could not start, so the run did not: {error}."
+                ));
+            }
+        }
     }
     ctx.session.proxy = Some(proxy);
     let sandboxed = runtime.sandboxed;
@@ -1401,25 +1420,6 @@ pub(crate) async fn cli_completion_proxy(
         sessions: session.into_iter().collect(),
     };
     headless::start_completion_proxy(None, model, context_length, Some(scope)).await
-}
-
-/// The same for an external engine's run (lot C4.4): its scope as above,
-/// and `gate`, its closed lists of tools and models.
-pub(crate) async fn cli_engine_completion_proxy(
-    data_dir: &Path,
-    run_id: &str,
-    model: String,
-    context_length: Option<i64>,
-    gate: std::sync::Arc<headless::EngineGate>,
-) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
-    let home = headless::code_hermes_home(data_dir);
-    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
-    let scope = headless::RunScope {
-        home: home.to_string_lossy().into_owned(),
-        sessions: Vec::new(),
-    };
-    headless::start_gated_completion_proxy(None, model, context_length, Some(scope), Some(gate))
-        .await
 }
 
 #[cfg(test)]

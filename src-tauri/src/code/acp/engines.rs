@@ -24,7 +24,13 @@ pub struct Detected {
     /// Why it is not available, in a sentence that says what to do.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// What it cannot do even when available, said before a run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limits: Option<String>,
 }
+
+/// opencode's limit, said before any run (lot C4.5, B1 of the audit).
+pub const OPENCODE_LIMITS: &str = "Models whose id holds gpt- (other than gpt-4 and the oss models) do not work with opencode in Sub Rosa: opencode gives them apply_patch, which Sub Rosa does not allow yet.";
 
 /// The adapter's command npm puts on the `PATH`.
 const ADAPTER_COMMAND: &str = "claude-agent-acp";
@@ -60,6 +66,15 @@ pub fn adapter_dir(explicit: Option<OsString>, path: Option<&std::ffi::OsStr>) -
 /// Every engine, `env` the environment it is read in and `data_dir` the
 /// app's data folder (where Sub Rosa's own runtime is installed).
 pub fn detect(env: impl Fn(&str) -> Option<OsString>, data_dir: Option<&Path>) -> Vec<Detected> {
+    detect_on(env, data_dir, Path::new("/"))
+}
+
+/// The same, the machine's files under `root` (a test names another).
+pub fn detect_on(
+    env: impl Fn(&str) -> Option<OsString>,
+    data_dir: Option<&Path>,
+    root: &Path,
+) -> Vec<Detected> {
     let path = env("PATH");
     let hermes_ready = data_dir.is_some_and(|data| {
         data.join("hermes-runtime/hermes-agent/venv/bin/python3")
@@ -71,6 +86,7 @@ pub fn detect(env: impl Fn(&str) -> Option<OsString>, data_dir: Option<&Path>) -
         default: true,
         version: None,
         path: None,
+        limits: None,
         reason: (!hermes_ready).then(|| {
             "Sub Rosa's agent is installed by the app at its first start: open Sub Rosa once."
                 .to_string()
@@ -99,6 +115,7 @@ pub fn detect(env: impl Fn(&str) -> Option<OsString>, data_dir: Option<&Path>) -
                     version: Some(adapter.version),
                     path: Some(dir.to_string_lossy().into_owned()),
                     reason: None,
+                    limits: None,
                 },
             },
         },
@@ -107,14 +124,18 @@ pub fn detect(env: impl Fn(&str) -> Option<OsString>, data_dir: Option<&Path>) -
         match super::opencode::locate(env(super::opencode::BINARY_ENV).as_deref(), path.as_deref())
         {
             Err(reason) => unavailable("opencode", reason),
-            Ok(found) => Detected {
-                engine: "opencode",
-                available: true,
-                default: false,
-                version: found.version,
-                path: Some(found.binary.to_string_lossy().into_owned()),
-                reason: None,
-            },
+            Ok(found) => {
+                let managed = super::opencode::managed_refusal(root);
+                Detected {
+                    engine: "opencode",
+                    available: managed.is_none(),
+                    default: false,
+                    version: found.version,
+                    path: Some(found.binary.to_string_lossy().into_owned()),
+                    reason: managed,
+                    limits: Some(OPENCODE_LIMITS.to_string()),
+                }
+            }
         };
     vec![hermes, claude, opencode]
 }
@@ -127,6 +148,7 @@ fn unavailable(engine: &'static str, reason: String) -> Detected {
         version: None,
         path: None,
         reason: Some(reason),
+        limits: None,
     }
 }
 
@@ -191,7 +213,7 @@ mod tests {
         )
         .unwrap();
         let env = |name: &str| (name == "PATH").then(|| path.clone());
-        let found = detect(env, Some(&data));
+        let found = detect_on(env, Some(&data), root.path());
         assert_eq!(
             found.iter().map(|d| d.engine).collect::<Vec<_>>(),
             ["hermes", "claude-code", "opencode"]
@@ -201,6 +223,18 @@ mod tests {
         assert!(found[0].default);
         assert_eq!(found[1].version.as_deref(), Some("0.107.0"));
         assert_eq!(found[2].version.as_deref(), Some("1.19.5"));
+        assert!(found[2]
+            .limits
+            .as_deref()
+            .is_some_and(|l| l.contains("gpt-")));
+        // A machine configuration of opencode: not available, and why.
+        std::fs::create_dir_all(root.path().join("Library/Application Support/opencode")).unwrap();
+        let managed = detect_on(env, Some(&data), root.path());
+        assert!(!managed[2].available);
+        assert!(managed[2]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("administrator")));
 
         let nothing = detect(|_| None, None);
         assert!(nothing.iter().all(|d| !d.available && d.reason.is_some()));

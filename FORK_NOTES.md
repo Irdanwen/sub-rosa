@@ -6310,3 +6310,18 @@ d'un runtime, et l'accès qu'il ouvrait ne l'est plus pour personne.
 - Mesures du lot (2026-11-17, `kimi-k2-7-code`) : 0,3157 $ ; comptage à +0,0002 % et
   +0,0036 % de `/buyer/usage`, appel par appel ; 0 ligne d'egress ; 19 mutants sur 19
   (second addendum d'ADR-0128 du jour).
+
+### Passe 2 (2026-11-17, après l'audit, 6,4/10)
+
+- **Config gérée de la machine** : `/Library/Application Support/opencode/` et
+  `ai.opencode.managed.plist` (`/Library/Managed Preferences/[<user>/]`) passent après celle de
+  l'app : départ refusé s'ils existent, lecture refusée par la prison, `engines` le dit.
+- **Commandes du run** : `$SHELL` = un `zsh` de l'app (`config-runs/<run>/shell/zsh`) qui retire
+  `OPENCODE_SERVER_PASSWORD` et `OPENCODE_CONFIG_CONTENT` ; `HOME` vide en lecture seule
+  (`config-runs/<run>/home`).
+- **Veille hors prison** : arrête aussi le backend du run (enregistrement `june-api.pid`) ; les
+  runs Hermes du CLI ont la même veille (`start_watch`, nom `hermes`).
+- **Fichiers ajoutés** : `tests/fixtures/opencode_fake_agent.mjs` (faux `opencode acp`, lancé par
+  un petit binaire natif que le test compile avec `cc`), `tests/fixtures/opencode_probe.sh`.
+- **Fichier upstream modifié** : `src/locales/fr.json` (« exécution de code »).
+- Score « au bruit près » : Hermes 4/5 (0,1546 $), opencode 3/5, même modèle, mêmes tâches.

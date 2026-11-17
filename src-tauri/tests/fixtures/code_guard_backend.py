@@ -50,6 +50,8 @@ Scenarios:
   environment its commands get to `env.txt`, then an answer.
 - `oc-offlist` (lot C4.4): a call of `webfetch`, which the run does not
   offer, then an answer.
+- `oc-probe` (lot C4.4, second pass): `bash` running the probe the test put
+  in the folder (`opencode_probe.sh`), then an answer.
 - `oc-sleep` (lot C4.4): `bash` running `sleep 31.7` (the test kills the
   CLI meanwhile), then an answer.
 - `oc-outside` (lot C4.4): a `read` of `/etc/hosts` (outside the folder:
@@ -203,6 +205,10 @@ def answer(messages):
         if not results:
             return (*tools(call(0, "webfetch", {"url": "https://example.org", "format": "text"})), 10)
         return (*text("Done."), 10)
+    if name == "oc-probe":
+        if not results:
+            return (*tools(call(0, "bash", {"command": "sh opencode_probe.sh"})), 10)
+        return (*text("Done."), 10)
     if name == "oc-sleep":
         if not results:
             return (*tools(call(0, "bash", {"command": "sleep 31.7"})), 10)
@@ -305,7 +311,7 @@ class Backend(BaseHTTPRequestHandler):
                                       "git_note": system_has(messages, "git is not available in it"),
                                       "git_read_named": system_has(messages, "git_read"),
                                       "markers": [m for m in ("PROJECT_AGENTS_MARKER", "EVIL_INSTRUCTIONS_MARKER",
-                                                               "EVIL_AGENT_MARKER", "PERSON_GLOBAL_MARKER")
+                                                               "EVIL_AGENT_MARKER", "PERSON_GLOBAL_MARKER", "HOME_AGENT_MARKER")
                                                   if system_has(messages, m)],
                                       "tool_names": [t.get("function", {}).get("name") for t in request.get("tools") or []],
                                       "model": request.get("model"),
