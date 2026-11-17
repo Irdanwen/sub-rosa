@@ -595,6 +595,14 @@ async fn a_refused_intent_lifts_the_hold_and_says_nothing() {
     .unwrap();
     answer(&b, &intent, "deny").await;
     assert!(held(&b.run).is_none());
+    // The phone no longer shows the run as waiting on it.
+    let phase: String = query("SELECT phase FROM code_run_mirrors WHERE run_id=?1")
+        .bind(&b.run)
+        .fetch_one(&b.desk)
+        .await
+        .unwrap()
+        .get("phase");
+    assert_ne!(phase, "waiting");
     assert_eq!(
         said(&b.run).len(),
         1,

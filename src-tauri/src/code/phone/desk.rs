@@ -398,6 +398,15 @@ pub async fn accepted(
                     turn_id: format!("{request_id}-go"),
                 }));
             }
+            // Corrected: the run waits on nothing any more, and does nothing.
+            if lifted {
+                if let Err(error) =
+                    crate::code::mirror::set_phase(pool, &run_id, crate::code::mirror::Phase::Idle)
+                        .await
+                {
+                    tracing::debug!(code = %error.code, "code phone: the mirror did not say idle");
+                }
+            }
             Ok(None)
         }
         _ => Ok(None),

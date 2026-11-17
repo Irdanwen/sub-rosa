@@ -270,7 +270,7 @@ fn the_plugin_hides_its_token_frames_all_but_readers_and_always_ends() {
          assert [p[0] for p in posts] == ['/turn/end'], posts\n\
          bodies = []\n\
          plugin._post = lambda path, body, timeout: bodies.append((path, body))\n\
-         plugin._turn_ended(session_id='s', user_message='[From your phone \u00b7 ab12cd34] ' + 'u' * 900, assistant_response='Intent: x.\\n' + 'r' * 9000)\n\
+         plugin._turn_ended(session_id='s', user_message='[From your phone \\u00b7 ab12cd34] ' + 'u' * 900, assistant_response='Intent: x.\\n' + 'r' * 9000)\n\
          assert bodies[0][0] == '/turn/end', bodies\n\
          assert len(bodies[0][1]['user_message']) == 400 and len(bodies[0][1]['reply']) == 4000, bodies\n\
          assert bodies[0][1]['user_message'].startswith('[From your phone'), bodies\n\
