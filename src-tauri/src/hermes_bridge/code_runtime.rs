@@ -771,6 +771,7 @@ pub(crate) fn render_config(
     servers: &str,
     trusted: bool,
     memory_off: bool,
+    supervised: bool,
 ) -> String {
     let base_url = format!("http://127.0.0.1:{completion_port}/v1");
     let config = super::render_hermes_config(
@@ -785,10 +786,30 @@ pub(crate) fn render_config(
         None,
         None,
     );
+    // Lot C6.2, pass 2: only a supervised run's runtime waits long enough
+    // for a locked phone; every other keeps the runtime's own wait.
+    let config = if supervised {
+        config.replacen(
+            crate::code::approvals::HERMES_APPROVALS,
+            crate::code::approvals::HERMES_APPROVALS_SUPERVISED,
+            1,
+        )
+    } else {
+        config
+    };
     let config = crate::code::structure::mcp::with_server(&config, servers);
     let config = super::provider_proxy::with_home_header(&config, hermes_home);
     crate::code::trust::runtime::shaped(&config, hermes_home, trusted)
         + &super::guard::config_block(memory_off)
+}
+
+/// Whether a run started now may be answered from a phone: this desk has
+/// accepted an approval key and the account synchronises (lot C6.2).
+async fn supervisable(app: &AppHandle) -> bool {
+    match crate::commands::repositories(app).await {
+        Ok(repos) => crate::code::approvals::desk::supervisable(&repos.pool).await,
+        Err(_) => false,
+    }
 }
 
 /// Writes what the home needs, takes the conversation in, opens the run's
@@ -891,6 +912,7 @@ async fn start(
         &format!("{code_mcp}{checks}{relayed}"),
         trusted,
         crate::protected_mode::restrictions().memory_off,
+        supervisable(app).await,
     );
     super::home_prep::write_owned(&home.join("config.yaml"), &config)
         .map_err(|e| failed(e.to_string()))?;

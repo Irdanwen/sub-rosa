@@ -47,6 +47,8 @@
 		<string>xyz.carpediem.subrosa.processing</string>
 		<string>xyz.carpediem.subrosa.transcribe.*</string>
 	</array>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Sub Rosa asks for Face ID before it signs an approval you give from this iPhone to a code run on your computer. The key stays on this iPhone.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>Sub Rosa saves images and videos you generate in Studio to your photo library.</string>
 	<key>UILaunchStoryboardName</key>

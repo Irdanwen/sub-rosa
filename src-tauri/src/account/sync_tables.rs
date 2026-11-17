@@ -548,6 +548,26 @@ pub(super) const TABLES: &[Table] = &[
         kind: "artifact",
         columns: crate::code::mirror::COLUMNS,
     },
+    // An approval answered from the phone (lot C6.2, ADR-0130 addendum):
+    // the request the device that runs the run writes, the decision the
+    // phone writes, and the phone's approval key. History wherever they
+    // land: a decision is applied only by the device whose own record it
+    // matches, after its signature verifies (`code::approvals::verify`).
+    Table {
+        name: "code_approval_requests",
+        kind: "artifact",
+        columns: crate::code::approvals::REQUEST_COLUMNS,
+    },
+    Table {
+        name: "code_approval_decisions",
+        kind: "artifact",
+        columns: crate::code::approvals::DECISION_COLUMNS,
+    },
+    Table {
+        name: "code_approval_keys",
+        kind: "artifact",
+        columns: crate::code::approvals::KEY_COLUMNS,
+    },
     Table {
         name: "agent_messages",
         kind: "conversation",

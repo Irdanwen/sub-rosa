@@ -584,6 +584,7 @@ fn a_runs_config_is_its_own() {
         "  subrosa_code:\n    command: python\n",
         false,
         false,
+        false,
     );
     let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
     assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -1066,4 +1067,52 @@ fn a_runs_home_is_the_apps_to_say() {
     );
     assert_eq!(home_of_run("run_zz"), None);
     assert!(lock(&RUNTIMES).remove(session).is_some());
+}
+
+/// Lot C6.2, pass 2: a run's runtime waits 45 minutes on an approval only
+/// when the run is supervised (this desk accepted a phone's key); any other
+/// keeps the runtime's own wait, as the shared runtime does.
+#[test]
+fn only_a_supervised_runs_runtime_waits_for_the_phone() {
+    let render = |supervised: bool| {
+        render_config(
+            Path::new("/d/hermes-code-run_ab"),
+            "kimi-k2-7-code",
+            4321,
+            "run-token",
+            None,
+            "",
+            false,
+            false,
+            supervised,
+        )
+    };
+    let waits = |config: &str| -> Option<i64> {
+        let parsed: serde_yaml::Value = serde_yaml::from_str(config).unwrap();
+        assert_eq!(parsed["approvals"]["mode"], "manual");
+        assert_eq!(parsed["approvals"]["cron_mode"], "deny");
+        parsed["approvals"]["timeout"].as_i64()
+    };
+    assert_eq!(
+        waits(&render(true)),
+        Some(crate::code::approvals::APPROVAL_WAIT_SECONDS)
+    );
+    assert_eq!(waits(&render(false)), None);
+    let shared = super::super::render_hermes_config(
+        "glm",
+        "http://127.0.0.1:1/v1",
+        "t",
+        "web",
+        &[],
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert_eq!(
+        waits(&shared),
+        None,
+        "the shared runtime keeps its own wait"
+    );
 }

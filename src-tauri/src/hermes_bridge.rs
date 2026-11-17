@@ -1,4 +1,6 @@
 use crate::{code::trust::runtime as folder_trust, domain::types::AppError};
+// Fork (lot C6.2): the approvals block, its timeout long enough for a locked phone.
+use crate::code::approvals::HERMES_APPROVALS;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use rand::{distr::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
@@ -6966,10 +6968,7 @@ fn render_hermes_config(
   gateway_timeout_warning: 3600
   gateway_auto_continue_freshness: 1
   environment_probe: false
-{RUNTIME_DISABLED_TOOLSETS}approvals:
-  mode: manual
-  cron_mode: deny
-display:
+{RUNTIME_DISABLED_TOOLSETS}{HERMES_APPROVALS}display:
   skin: mono
   busy_input_mode: queue
 gateway:

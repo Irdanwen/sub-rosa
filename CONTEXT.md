@@ -1705,6 +1705,33 @@ who made it, the tool, how many files changed and at most three of their
 names, relative to the folder, and its cost. Never a diff.
 _Avoid:_ "step summary" ("summary" is the long-form summary's).
 
+**Approval request** — what a supervised run waits on, as the phone sees it:
+the run, the call's id, the tool, a summary of the command with every
+secret-shaped word masked, the **binding hash**, a nonce and an expiry, one
+sealed `code_approval_requests` row written by the device that runs the run
+(lot C6.2, ADR-0130 addendum). It authorises nothing where it lands.
+_Avoid:_ "prompt", "permission" (the runtime's words for its own card).
+
+**Approval decision** — the phone's answer to an approval request, `once` or
+`deny`, carrying the request's fields and signed by its **approval key**.
+The desktop applies it only when it matches its own record of the approval
+(never the row's), the nonce never served, the expiry by its clock has not
+passed and the signature verifies; anything else is refused, recorded and
+logged, and the request stays open at the desk.
+
+**Binding hash** — the hash an approval is of: the tool, the hash of the
+call's full arguments and each part of the question the code rules
+answered, as the desktop judged them.
+
+**Approval key** — a P-256 key a phone makes (in its Secure Enclave behind
+Face ID, as the phone declares; in the keychain on a simulator), whose
+public half travels as a sealed row. It signs approval decisions on a desk
+only once the person **accepted** it there, comparing its **fingerprint**
+on both screens; the acceptance stays on that desk. Not the account's
+passkey, and not the vault key.
+_Avoid:_ "trusted device" (the vault already admits devices; this is one
+desk's trust in one key).
+
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
 

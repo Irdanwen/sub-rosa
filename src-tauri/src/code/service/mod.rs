@@ -818,6 +818,9 @@ pub(crate) enum Door {
 pub(crate) const PLUGIN_CONNECTIONS: usize = 16;
 /// The same for the structural tools' port.
 pub(crate) const MAX_CONNECTIONS: usize = 24;
+/// Of the plugins' places, how many an approval's wait may hold at once
+/// (lot C6.2): the others stay free for steps and questions.
+static APPROVAL_WAITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// Of those, ticket claims (the one route without a token): beyond it, a
 /// claim is answered 503 at once and the MCP server tries again.
 pub(crate) const CLAIM_PLACES: usize = 4;
@@ -1174,6 +1177,29 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     json!({"error": "a rule's question names its session and tool"}),
                 );
             };
+            // What an approval of this call would be bound to (lot C6.2).
+            let binding = serde_json::from_slice::<crate::code::approvals::desk::routes::Binding>(
+                &request.body,
+            )
+            .ok();
+            let subject = binding.as_ref().and_then(|binding| {
+                Some((
+                    binding.tool_call_id.clone().filter(|id| !id.is_empty())?,
+                    crate::code::approvals::Subject {
+                        tool: ask.tool_name.clone(),
+                        full_args_sha256: binding.args_sha256.clone().filter(|hash| {
+                            hash.len() == 64
+                                && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                        })?,
+                        command: ask.command.clone(),
+                        workdir: ask.workdir.clone(),
+                        text: ask.text.clone(),
+                        paths: ask.paths.clone(),
+                        process_command: ask.process_command.clone(),
+                    },
+                ))
+            });
+            let asking_session = ask.session_id.clone();
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
             let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
@@ -1216,6 +1242,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
+            let run_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
             // A tool no rule speaks about, asked for the mode alone.
             if ask.mode_only {
                 return (
@@ -1236,6 +1263,28 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             {
                 Ok(mut answer) => {
                     answer["mode"] = json!(mode.as_str());
+                    // A call the rules ask about may be answered from the
+                    // phone once the runtime waits on it (lot C6.2): what
+                    // was judged is remembered here, never taken from the
+                    // runtime's approval.
+                    if let (Some((call_id, subject)), Some("ask"), Some(rule_key)) = (
+                        subject,
+                        answer.get("action").and_then(serde_json::Value::as_str),
+                        answer.get("rule_key").and_then(serde_json::Value::as_str),
+                    ) {
+                        if crate::code::approvals::desk::installed().is_some() {
+                            crate::code::approvals::desk::remember(
+                                crate::code::approvals::desk::Candidate {
+                                    run_id: run_id.clone(),
+                                    session_id: asking_session,
+                                    call_id,
+                                    rule_key: rule_key.to_string(),
+                                    subject,
+                                    root: run_root,
+                                },
+                            );
+                        }
+                    }
                     (200, answer)
                 }
                 Err(_) => (500, json!({"error": "the rules were not read"})),
@@ -1470,6 +1519,120 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             {
                 Ok(answer) => (200, answer),
                 Err(_) => (500, json!({"error": "the commands were not read"})),
+            }
+        }
+        // An approval answered from the phone (lot C6.2): the runtime waits
+        // on a call the rules asked about, the plugin's wait for a decision
+        // this desk accepted, and what the runtime did. Only in the app's
+        // process (the desk): the code CLI keeps its standing policy.
+        ("POST", "/approvals/open") => {
+            use crate::code::approvals::desk;
+            let Ok(ask) = serde_json::from_slice::<desk::routes::Open>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "an approval names its session and call"}),
+                );
+            };
+            let Some(pool) = desk::installed() else {
+                return (200, json!({"supervised": false}));
+            };
+            let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            let run_id = match lookup(&lineage) {
+                Some(run) if may_act(request, own_token, &run, false).await => run.run_id.clone(),
+                Some(_) => return (200, json!({"supervised": false})),
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) if may_act_on(request, own_token, &run_id, None, false).await => {
+                        run_id
+                    }
+                    _ => return (200, json!({"supervised": false})),
+                },
+            };
+            let key = ask.rule_key.strip_prefix("subrosa_rule:").unwrap_or("");
+            if ask.tool_call_id.is_empty() || key.is_empty() {
+                return (200, json!({"supervised": false}));
+            }
+            let home = std::env::var("HOME").ok();
+            match desk::open(
+                &pool,
+                &run_id,
+                &ask.session_id,
+                &ask.tool_call_id,
+                key,
+                ask.runtime_timeout,
+                home.as_deref(),
+                chrono::Utc::now(),
+            )
+            .await
+            {
+                Ok(Some(desk::Opened::Phone(request_id))) => (
+                    200,
+                    json!({"supervised": true, "phone": true, "request_id": request_id}),
+                ),
+                // The phone is told, the desk answers: the plugin waits for
+                // no decision, and reports the end so the request closes.
+                Ok(Some(desk::Opened::DeskOnly(request_id))) => (
+                    200,
+                    json!({"supervised": true, "phone": false, "request_id": request_id}),
+                ),
+                Ok(None) => (200, json!({"supervised": false})),
+                Err(error) => {
+                    tracing::warn!(code = %error.code, "code approvals: a request did not open");
+                    (200, json!({"supervised": false}))
+                }
+            }
+        }
+        ("POST", path @ ("/approvals/await" | "/approvals/close")) => {
+            use crate::code::approvals::desk;
+            let Some(pool) = desk::installed() else {
+                return (200, json!({"open": false}));
+            };
+            let request_id = match path {
+                "/approvals/await" => serde_json::from_slice::<desk::routes::Await>(&request.body)
+                    .map(|ask| ask.request_id)
+                    .ok(),
+                _ => serde_json::from_slice::<desk::routes::Close>(&request.body)
+                    .map(|ask| ask.request_id)
+                    .ok(),
+            };
+            let Some(request_id) = request_id else {
+                return (400, json!({"error": "an approval is named"}));
+            };
+            // Only the runtime that serves the request's run.
+            let Ok(Some(run_id)) = desk::run_of(&pool, &request_id).await else {
+                return (200, json!({"open": false}));
+            };
+            let allowed = match run_by_id(&run_id) {
+                Some(run) => may_act(request, own_token, &run, false).await,
+                None => may_act_on(request, own_token, &run_id, None, false).await,
+            };
+            if !allowed {
+                return (200, json!({"open": false, "reason": "another runtime"}));
+            }
+            if path == "/approvals/await" {
+                // A bounded number of waits at once: a plugin past it asks
+                // again a moment later, never holding a place a step needs.
+                let Ok(_place) = APPROVAL_WAITS.try_acquire() else {
+                    return (200, json!({"open": true, "decision": null, "held": false}));
+                };
+                return (
+                    200,
+                    desk::await_decision(&pool, &request_id, desk::AWAIT_HOLD).await,
+                );
+            }
+            let Ok(close) = serde_json::from_slice::<desk::routes::Close>(&request.body) else {
+                return (400, json!({"error": "an approval is named"}));
+            };
+            match desk::close(
+                &pool,
+                &request_id,
+                &close.choice,
+                close.phone_decision.as_deref(),
+                chrono::Utc::now(),
+            )
+            .await
+            {
+                Ok(()) => (200, json!({"closed": true})),
+                Err(error) => (500, json!({"error": error.message, "code": error.code})),
             }
         }
         ("POST", "/session/followed") => {

@@ -238,3 +238,271 @@ gaps in the tests; they are closed as follows.
   samples), an approval of such a run costs about 3.8 s at p95 before a
   real network: under P6's five seconds, with less room than for a run of
   the app. C6.2 decides whether the CLI wakes the app's pass.
+
+## Addendum 2026-11-17: an approval is answered from the phone, bound and signed (lot C6.2)
+
+C6.2 lets the person answer, from the phone, what a supervised run waits on.
+Migration 085 (`code_approvals`), no new routing class, no new ADR number:
+the decision extends this one.
+
+1. **Three rows, one record.** When the runtime waits on the person for a
+   call the code rules asked about, the desktop writes an **approval
+   request** (`code_approval_requests`): the run, the call's id, the tool,
+   a readable summary (the command as the card shows it, every word that
+   looks like a credential masked, at most 500 characters), the **binding
+   hash**, a nonce of 128 bits drawn here and an expiry by this device's
+   clock. The phone answers with an **approval decision**
+   (`code_approval_decisions`): the same fields as it received them, the
+   choice (`once` or `deny`: "this session" and "always" stay at the desk,
+   where the card shows the rule they keep), its device, its key and a
+   signature. Its **approval key** travels as `code_approval_keys`. All
+   three are tables of the registry under the class `artifact`, sealed
+   under the vault key like every row, behind the version gate of section 8
+   (`MIRRORS_SINCE`, unchanged): an app that reads no mirror reads no
+   approval, and a key enrolled while the gate is shut leaves when it
+   opens. That holds only if the release that first reads mirrors also
+   reads approvals (1.98.0, the code plan's): a release that carried C6.1
+   without C6.2 would set every approval row aside and needs a constant of
+   its own. Each received row passes a closed list (every column, no other,
+   typed, bounded, 4 KiB, no line break in a framed field, never naming
+   the receiving device as its writer) or is set aside (ADR-0109 addendum).
+   The desktop also keeps, and never sends, its own **record**
+   (`code_approvals`), the verdict on each decision it judged
+   (`code_approval_verdicts`) and the nonces that served
+   (`code_approval_nonces`).
+2. **The binding hash** is the SHA-256, over length-framed parts, of the
+   tool, the SHA-256 of the call's full arguments in canonical JSON (the
+   plugin computes it from what the runtime hands `pre_tool_call`), and
+   each part of the question the rules answered (command, folder, code,
+   paths, the process's command). The service records it when the rules
+   answer `ask` (`/rules/decide`, a **candidate** held in memory) and the
+   record takes it from there: it is what the desk judged, never what a
+   row says.
+3. **What counts is read where an adversary cannot write.** A decision is
+   applied only when, against this desk's record: the request is this
+   device's and still open, the run, the call, the binding hash, the nonce
+   and the expiry are the record's, this desk's clock is before the
+   expiry, the nonce never served, the key is enrolled, not revoked, and of
+   the device the decision names, and the ECDSA P-256 signature verifies
+   over every field and the account's id (`code::approvals::verify`). Each
+   failure is one reason of a closed list, recorded in the verdicts and
+   logged; the request stays open at the desk. A refusal never becomes an
+   approval: an invalid `deny` is refused like an invalid `once`, and only
+   a verified decision is applied. The first valid answer wins: the record
+   moves `open` to `claimed` by a conditional update, once.
+4. **The key: the Secure Enclave behind Face ID, enrolled through the
+   vault.** The account's passkeys are reachable from the app
+   (`apple_passkey`), but an assertion verifies only against the public key
+   the account service keeps, the one party this design keeps out of the
+   decision. So the phone makes its own P-256 key in the Secure Enclave,
+   its private use guarded by `kSecAccessControlBiometryCurrentSet` (the
+   biometry `LAPolicy` evaluates; a new face or finger voids it;
+   accessible only while a passcode is set), and enrolls the public half
+   as a sealed row: only a device admitted to the vault (ADR-0050) can
+   write one, and a key no row enrolled is refused. A simulator has no
+   enclave: its key is a keychain key under the same biometry, enrolled as
+   `keychain_biometry`, never as an enclave key. A Mac, and Android for
+   now, have no approval key and sign nothing (`code_approval_key_unavailable`).
+   Enrolling again revokes the device's earlier key, and any key can be
+   revoked by the person (`code_approval_key_revoke`). What ADR-0050 says
+   of a revoked device holds here: it keeps the vault root, so it could
+   enroll a key; the person's revocation of that key is what closes it.
+5. **The turn waits; it is not parked.** The runtime's approval timeout,
+   60 seconds by default, becomes 45 minutes (`approvals.timeout: 2700`,
+   rendered into the runtime's config from `code::approvals::HERMES_APPROVALS`,
+   no Hermes patch), and a request
+   expires one minute before, so a decision the desk accepts always finds
+   the runtime waiting. Silence is a refusal: at the timeout the runtime
+   denies, and the request closes as `expired`. The other road, the turn
+   ending and a new one when the decision arrives, was rejected: the new
+   turn's call has another id and the agent may not repeat it as it was,
+   so the decision would bind nothing, or bind a future call by its
+   arguments alone. The price is for every approval of the runtime: a card
+   left unanswered at the desk now waits 45 minutes before its refusal,
+   not one.
+6. **The hand-over is to exactly that wait.** The `subrosa_code` plugin
+   listens to the runtime's `pre_approval_request` and
+   `post_approval_response` hooks. They fire on the thread that ran
+   `pre_tool_call`, right after it, and this pinned build passes them no
+   call id, so the call is the one this thread's rules gate asked about
+   (the id is used when a build passes it), and only when the approval is
+   under the rules' own key. The app opens the request only for a run that
+   has a mirror (so never a temporary chat's) and only in its own process
+   (`approvals::desk`, installed at launch, where a record left open by an
+   earlier launch is closed as `gone`). The plugin takes the runtime's
+   entry only when it is the one waiting in its session; with two, which
+   is this call's cannot be told and the desk alone answers. A thread of
+   the plugin holds `/approvals/await` (20 seconds a time, four at most at
+   once) and, given a claimed decision, removes that entry from its
+   session's queue under the runtime's lock, sets its result and wakes it:
+   never the runtime's "oldest first" `approval.respond`. The desk's card
+   carries the request's id and is told it is answered
+   (`approval.response`), so a stale card cannot answer the next approval
+   of the session. `post_approval_response` reports what the runtime did,
+   and the record closes once: by the phone when the runtime applied the
+   claimed decision, else by the desk or the expiry, a claimed decision it
+   did not apply recorded as refused (`desk_first`). The plugin relies on
+   names of the runtime it does not patch (the hooks, `tools.approval`'s
+   lock, queues and entries, `tui_gateway.server`'s sessions and emitter);
+   when one is missing it leaves the approval to the desk, and the Hermes
+   upgrade checklist names them with the test that reads them.
+7. **What is not supervised from the phone, said.** Only the code rules'
+   asks: the runtime's own dangerous-command approvals (behind an `allow`),
+   the checks' and the hooks' asks stay at the desk, and the mirror shows
+   the run `waiting` only for the ones it opens. A run of the code CLI,
+   Hermes or an external engine (Claude Code, opencode through ACP), keeps
+   its standing `--approvals` policy, which answers at once: the CLI
+   process installs no desk, so `/approvals/open` answers that the run is
+   not supervised, and an ACP permission is decided before anything could
+   wait. C6.4 (the CLI as a service, with a driver of its own) is where a
+   CLI run can wait for the phone.
+8. **The phone's side, for C6.3.** Shared commands, in both handler lists:
+   `code_approval_requests_list` (a read of the local database, again on
+   `subrosa://sync-updated`, never on a clock: the anti-polling test now
+   counts it, and `code_approval_keys_list`, as a read of the mirrors),
+   `code_approval_decide` (signs, writes, and wakes the pass at once, off
+   the async runtime while Face ID asks), `code_approval_key_enroll`,
+   `code_approval_keys_list`, `code_approval_key_revoke`. No screen yet.
+
+**Measured** (`account::sync_code_runs_tests::approvals::an_approval_round_trip_through_the_products_drivers`,
+the bench of section 6 with both drivers, 30 samples, the phone answering
+as soon as it reads the request): a request reaches the phone in p50 0.33
+to 0.38 s, p95 0.83 to 0.98 s (the desk's write wakes its pass); a decision
+reaches the runtime's wait in p50 0.02 to 0.19 s, p95 1.0 to 1.1 s (the
+phone's write wakes its pass, the desk judges at the end of the pass that
+brings it); the round trip is p50 0.81 to 0.94 s, p95 1.02 to 1.74 s over
+two runs, under P6's five seconds; the test fails above it. Not measured:
+TLS, PostgreSQL, a mobile network, Face ID's own time, and the person.
+The thirty minutes of a locked phone are a clock in the tests, not a
+phone: a decision at 30 minutes is applied, one past the desk's expiry is
+refused. A real iPhone's enclave and Face ID are Morgan's to try; the
+tests cover the simulator's build, the desk's verification with keys made
+by `p256` and by Security on this Mac (`SecKeyCreateSignature`, in
+memory), and the plugin against the pinned runtime's own approval wait.
+
+## Addendum 2026-11-17: the audit of C6.2 (pass 2)
+
+An independent audit (6.5/10) found that `verify` held and what surrounded
+it did not. The addendum above is corrected as follows; where it says
+otherwise, this one stands.
+
+- **A key counts only once the person accepted it on this desk** (section
+  4 above is replaced). Any holder of the vault key can write a key row: a
+  device admitted to the vault, and the account site with its vault
+  unlocked, whose script the synchronisation's own operator serves. The
+  sealed row is therefore a transport, never an authorization. The desk
+  lists each key with its fingerprint (the first 128 bits of the SHA-256
+  of its public point, eight groups of four hex digits), its device's id
+  and the name the device gave; the phone shows the same fingerprint; the person compares
+  them and accepts on the Mac (`code_approval_key_accept`, a desktop-only
+  Tauri command, declared so in `tests/shared_commands.rs`; the code
+  service has no route for it, tested, and the jail writes no file of the
+  app's data folder). The acceptance pins the public point and the device
+  in `code_approval_key_trust` (migration 085), a table that is not in the
+  registry and never travels; `settle` reads the key from there, never
+  from the received row, and refuses one never accepted
+  (`key_not_accepted`). Nothing is supervised until one key is accepted.
+- **The enclave is declared, not proven.** `protection` is what the phone
+  says of its key (`declared_protection` in the listing). Proving it would
+  take an App Attest attestation, checkable on the Mac against Apple's root
+  without any third-party service; not done in this lot. What protects the
+  person is their acceptance, not the word.
+- **A revocation is monotone and local.** A key ever seen revoked here (by
+  the person here, or in a received row, or deleted) is kept revoked in the
+  trust table for good; the key row's own trigger refuses to be written
+  back alive or with another public point or device, and a received row
+  that tries is set aside (ADR-0109 addendum). A revoked key can never be
+  accepted again.
+- **The 45 minutes are a supervised run's only.** Every runtime renders
+  `HERMES_APPROVALS`, the runtime's own wait; only a Code mode run's own
+  runtime (C4.1b) started while this desk has an accepted key renders
+  `HERMES_APPROVALS_SUPERVISED` (`timeout: 2700`). The plugin sends the
+  wait it reads with each open, and the desk refuses to open a request for
+  a runtime that would give up before the request expires.
+- **No decision goes to an ambiguous wait.** The plugin's correlation is
+  this thread's question (call, session, rule), never a lookup by id; a call
+  id the runtime made up (`call_` and twelve hex digits, the shape it gives
+  a call the provider named not) is never the phone's; nor is an id another
+  wait or candidate shares (two sessions), on either side. A decision is
+  handed over only while its entry is the ONLY one waiting in its session,
+  and the desk's card is told before the wait is released; a card the
+  phone answered refuses a click (`This approval was answered on your
+  phone.`), since the runtime would take it for the next approval.
+- **The phone is shown all that runs, or decides nothing.** Nothing is
+  masked or cut any more. A terminal, code or process call is offered with
+  its whole text, its folder, the run's folder written `.` and the home
+  `~` (never expanded), up to 2,000 characters, every character in a closed
+  list (printable ASCII, line break, tab, letters and digits of any
+  script). Anything else (longer, credential-shaped, a bidi or zero-width
+  character, an absolute path left, an address, a file tool whose content
+  would not be shown) is published `desk_only` with no summary: the phone
+  says "Decide this one on your Mac." and a decision on it is refused.
+- **Nothing waits for a dead runtime.** At launch every record left open
+  is closed `gone` and published so (`desk::startup`, tested through it);
+  after each pass a record past its expiry and the runtime's last minute
+  is closed `expired`, whoever forgot to say so.
+- Every case the audit wrote is a test that now refuses: a vault peer's
+  key (B1), a revocation a peer writes back (B2, K1), two sessions under
+  one id (P1), a second call waiting at the hand-over (P2), the summary
+  cases (S1 to S4), a dead wait (D1); and its three surviving mutants each
+  have a test that kills them. The round trip measured again with the
+  acceptance in place: p50 0.83 s, p95 1.47 s (30 samples). What stays
+  open is in `_pilot/suivis.md`: a phone whose clock is wrong is refused in
+  silence, the rows grow without retention, the Hermes names are guarded by
+  an ignored test, and the bench does not wake a suspended iPhone.
+- **The security review of the pass (four medium findings, closed).**
+  (1) The run's folder and the home are written short only as a whole path
+  component (after the start, a blank, a quote or a separator, and before
+  the end, a `/`, a blank or a quote): an occurrence anywhere else (inside a
+  word, `acme-confidential` for `acme`) makes the call `desk_only`, never a
+  misleading rewrite (`shorten_path`). (2) The fingerprint is 128 bits, and
+  a key whose fingerprint another key row also shows is not accepted
+  (`code_approval_key_ambiguous`); the listing names each key's device id
+  next to it. (3) Blanks stay in view: at most 20 lines, no two empty lines
+  in a row, no empty first or last line, an indentation of at most 16, and
+  after it no run of more than two spaces or tabs (`blanks_in_view`);
+  anything else is `desk_only`. (4) The hand-over tells the desk's card
+  first and applies nothing when it cannot: the wait and the card stay
+  alive and the desk decides; the entry must still be alone in its session
+  when the decision is applied, or the desk's own answer stands.
+- **The second security review of the pass (two medium findings,
+  closed).** (5) The hand-over is one hold of the runtime's lock, from the
+  check that the entry is alone to its removal, the desk's card told inside
+  it (the runtime's emitter only writes a frame, and the runtime never
+  emits under that lock): nothing can take the entry's place in between,
+  and a click on the card in that moment waits, then finds nothing to
+  answer. An entry is never left waiting without its card. (6) Blanks are
+  counted in columns: a tab is eight and is allowed only in a line's
+  indentation (at most 16 columns), anything not ASCII counts two, a line
+  is at most 160 columns wide and holds at most 40 blank columns.
+- **The pass's mutants.** One campaign of 30 (the audit's E1, M1 to M6,
+  its three survivors, the six findings of the two reviews): 26 killed at
+  once; the four that survived (a trust row not saying accepted, two
+  questions of one id, a file tool carrying text, a row written back alive
+  as a fresh insert) each got a test and were killed when replayed. One of
+  them was a real gap: the desk's list of questions kept only the last
+  session's under a call id, so two sessions' questions of one id were
+  never seen together; both are now kept, and both refused.
+
+## Addendum 2026-11-17: the counter-check of C6.2 pass 2 (pass 3)
+
+The counter-check (8.6/10) left one medium finding: the summary's closed
+list admitted letters and digits of any script, so a look-alike
+(`./sеtup.sh` with a Cyrillic `е`, fullwidth `ｒｍ`), right-to-left words
+shown in another order without any control character (`mv אב גד`),
+Arabic-Indic digits and alphabetic combining marks (U+0345, U+093F)
+reached the phone. **The phone is now shown printable ASCII only** (with the
+line break and the indentation's tab, both bounded); any other character
+makes the call `desk_only`, on the writer's side and in the receiver's
+closed list alike. A device's name, a label beside the fingerprint that
+decides nothing, keeps letters of any script.
+
+Migration 085 was rewritten in place across the passes of this lot. No
+published build carries it (no tag contains the lot's first commit); a
+development library on the build Mac had run its first version. The file
+now adds the device name to an older key table (`ALTER TABLE … ADD
+COLUMN`, a column already there being the file's own effect), and a test
+runs the first version, then the current one, and finds the table, the
+trust and the triggers complete. Once a build carrying 085 is published,
+the file is frozen: any change is a new migration.
+

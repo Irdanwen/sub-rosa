@@ -99,7 +99,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Reading code with highlighting | partial | partial | partial | partial | C2.6 |
 | Git interface | partial | no | no | todo | C5.1 |
 | Desktop application | yes | yes | yes | done | ADR-0090 |
-| Following the work from the phone | yes | partial | partial | partial | C6.2, C6.3 (C6.1 shipped, ADR-0130: each run's state and step digest reach the phone as a sealed mirror, woken by the long wait, no relay and no socket; approving from the phone is C6.2, its screens C6.3) |
+| Following the work from the phone | yes | partial | partial | partial | C6.3 (C6.1 shipped, ADR-0130: each run's state and step digest reach the phone as a sealed mirror, woken by the long wait, no relay and no socket; C6.2 shipped, ADR-0130 addendum of 2026-11-17: an approval of a run of the app is answered from the phone, bound to the run, the call, the hash of its arguments, a nonce and an expiry, signed by a Secure Enclave key behind Face ID enrolled through the vault, checked against the desk's own record, round trip p95 under 2 s on the bench; open: the screens (C6.3), runs of the CLI and of external engines (C6.4)) |
 | Headless mode (CI, scripts) | yes | yes | yes | todo | C0.2 |
 | Agent Client Protocol | partial | yes | partial | hidden | C4.4, C4.5, C8.7 (C4.3 shipped the ACP client in the code CLI: `--engine claude-code` drives Claude Code under the jail and through the passthrough, ADR-0128 addendum of 2026-11-16; the app's engine choice is C4.5, opencode C4.4) |
 | GitHub (PR, review, action) | yes | yes | yes | partial | C5.2 |
