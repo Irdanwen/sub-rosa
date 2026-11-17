@@ -271,18 +271,35 @@ pub fn shorten_path(text: &str, prefix: &str, short: &str) -> Option<String> {
     Some(out)
 }
 
-/// The most lines a summary shows, the longest run of blanks inside a line,
-/// and the deepest indentation: blanks never push what runs out of the
-/// screen.
+/// The most lines a summary shows; the widest a line may be, in columns;
+/// the longest run of spaces after a line's indentation; the deepest
+/// indentation, in columns; and the most blank columns a line may hold in
+/// all. A tab counts as [`TAB_COLUMNS`] and is allowed only in the
+/// indentation. Blanks never push what runs out of the screen.
 pub const MAX_SUMMARY_LINES: usize = 20;
+pub const MAX_LINE_COLUMNS: usize = 160;
 pub const MAX_BLANK_RUN: usize = 2;
 pub const MAX_INDENT: usize = 16;
+pub const MAX_BLANK_COLUMNS: usize = 40;
+pub const TAB_COLUMNS: usize = 8;
 
-/// Whether the blanks of `text` stay where a person sees them: at most
-/// [`MAX_SUMMARY_LINES`] lines, no two empty lines in a row, no empty first
-/// or last line, an empty line truly empty, an indentation of at most
-/// [`MAX_INDENT`], and after it (the line's end included) no run of more
-/// than [`MAX_BLANK_RUN`] spaces or tabs.
+/// The columns a character takes on a phone's screen, over-approximated: a
+/// tab [`TAB_COLUMNS`], an ASCII character one, anything else two.
+fn columns(c: char) -> usize {
+    match c {
+        '\t' => TAB_COLUMNS,
+        c if c.is_ascii() => 1,
+        _ => 2,
+    }
+}
+
+/// Whether the blanks of `text` stay where a person sees them, counted in
+/// columns: at most [`MAX_SUMMARY_LINES`] lines, no two empty lines in a
+/// row, no empty first or last line, an empty line truly empty; an
+/// indentation of at most [`MAX_INDENT`] columns, the only place a tab may
+/// be; after it no run of more than [`MAX_BLANK_RUN`] spaces (the line's end
+/// included), at most [`MAX_BLANK_COLUMNS`] blank columns in the line, and
+/// the line at most [`MAX_LINE_COLUMNS`] wide.
 #[must_use]
 pub fn blanks_in_view(text: &str) -> bool {
     let lines: Vec<&str> = text.split('\n').collect();
@@ -302,12 +319,21 @@ pub fn blanks_in_view(text: &str) -> bool {
         }
         empty_before = empty;
         let body = line.trim_start_matches([' ', '\t']);
-        if line.len() - body.len() > MAX_INDENT {
+        let indent: usize = line[..line.len() - body.len()].chars().map(columns).sum();
+        if indent > MAX_INDENT || body.contains('\t') {
+            return false;
+        }
+        let width: usize = line.chars().map(columns).sum();
+        if width > MAX_LINE_COLUMNS {
+            return false;
+        }
+        let blank = indent + body.chars().filter(|c| *c == ' ').count();
+        if blank > MAX_BLANK_COLUMNS {
             return false;
         }
         let mut run = 0;
         for c in body.chars() {
-            run = if c == ' ' || c == '\t' { run + 1 } else { 0 };
+            run = if c == ' ' { run + 1 } else { 0 };
             if run > MAX_BLANK_RUN {
                 return false;
             }

@@ -213,6 +213,35 @@ gw._emit = emit
 plugin._approval_closed(choice="deny")
 assert closes()[-1]["phone_decision"] is None
 
+# A click on the desk's card while the card is being told: it waits on the
+# runtime's lock, finds nothing to answer, and the phone's decision is the
+# one the entry gets. No entry is ever left waiting without its card.
+reset()
+e10 = Entry({"pattern_key": PK})
+ra._gateway_queues["key1"] = [e10]
+answers["/approvals/await"] = slow
+ask("c10")
+plugin._approval_opened(pattern_key=PK, session_key="key1")
+telling = threading.Event()
+def slow_emit(event, sid, payload):
+    telling.set()
+    time.sleep(0.2)
+    emitted.append((event, sid, payload))
+gw._emit = slow_emit
+clicked = {}
+def click():
+    telling.wait(5)
+    clicked["resolved"] = resolve_gateway_approval("key1", "once")
+clicker = threading.Thread(target=click)
+clicker.start()
+assert plugin.hand_over(("key1", "c10"), "deny", "d10") is True
+clicker.join(5)
+assert e10.result == "deny", e10.result
+assert clicked["resolved"] == 0, clicked
+assert "key1" not in ra._gateway_queues
+gw._emit = emit
+plugin._approval_closed(choice="deny")
+
 # P1 (audit of C6.2): two sessions of the runtime, one call id. B asks on
 # its thread between A's question and A's wait: A opens A's request, never
 # B's, and a second open of that id (B's wait) is refused.

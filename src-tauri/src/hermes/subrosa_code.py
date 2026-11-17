@@ -2771,11 +2771,13 @@ def hand_over(link_key: tuple, choice: str, decision_id: str) -> bool:
     """Gives `choice` to exactly the entry this call waits on, only while it
     is the ONLY entry waiting in its session (pass 2 of C6.2, M2: with
     another one waiting, a click on the desk's card could reach the other
-    one). The desk's card is told first; if it cannot be told, nothing is
-    applied and the desk decides (a card left standing could answer the
-    next approval). Then, still alone, the entry is removed under the
-    runtime's lock, given the choice, and its thread woken. False whenever
-    anything is in doubt: nothing is touched."""
+    one). All in one hold of the runtime's lock (its emitter is local, and
+    the runtime never emits under that lock), so nothing can take the
+    entry's place between the check and the hand-over: the entry is checked
+    alone, the desk's card told, the entry removed and given the choice;
+    then its thread is woken. When the card cannot be told nothing is
+    applied, the wait and the card stay alive, and the desk decides. False
+    whenever anything is in doubt."""
     if choice not in ("once", "deny"):
         return False
     with _phone_lock:
@@ -2791,11 +2793,7 @@ def hand_over(link_key: tuple, choice: str, decision_id: str) -> bool:
     with runtime_approval._lock:
         if not _alone(runtime_approval, session_key, entry):
             return False
-    if not _announce(sid, request_id, choice):
-        return False
-    with runtime_approval._lock:
-        if not _alone(runtime_approval, session_key, entry):
-            # The desk answered meanwhile: its answer stands.
+        if not _announce(sid, request_id, choice):
             return False
         runtime_approval._gateway_queues.pop(session_key, None)
         with _phone_lock:

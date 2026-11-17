@@ -682,6 +682,32 @@ fn blanks_stay_in_view() {
     assert_eq!(shown(&format!("echo ok{}rm -rf .", " ".repeat(40))), None);
 }
 
+/// Blanks are counted in columns, not characters (security review of
+/// C6.2): a tab is eight columns and is allowed only in the indentation,
+/// the indentation, a line's blank columns and its width are bounded.
+#[test]
+fn blanks_are_counted_in_columns() {
+    assert!(blanks_in_view("\tmake"));
+    assert!(blanks_in_view("\t\tmake"));
+    for text in [
+        // A tab inside a line, however short the run.
+        "echo ok\trm -rf .",
+        "echo ok \t rm",
+        // Three tabs of indentation are 24 columns.
+        "\t\t\tmake",
+        "\t         make",
+    ] {
+        assert!(!blanks_in_view(text), "{text:?}");
+    }
+    // Many short runs that add up to a screen of blanks.
+    let spaced = "a  ".repeat(22);
+    assert!(!blanks_in_view(spaced.trim_end()));
+    // A line wider than a screen, counted wider for what is not ASCII.
+    assert!(!blanks_in_view(&"x".repeat(161)));
+    assert!(blanks_in_view(&"x".repeat(160)));
+    assert!(!blanks_in_view(&"日".repeat(81)));
+}
+
 #[test]
 fn a_fingerprint_is_short_and_its_keys_own() {
     let one = b64(&software::public_sec1(&software::fresh()));

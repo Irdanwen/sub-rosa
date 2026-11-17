@@ -465,4 +465,14 @@ otherwise, this one stands.
   first and applies nothing when it cannot: the wait and the card stay
   alive and the desk decides; the entry must still be alone in its session
   when the decision is applied, or the desk's own answer stands.
+- **The second security review of the pass (two medium findings,
+  closed).** (5) The hand-over is one hold of the runtime's lock, from the
+  check that the entry is alone to its removal, the desk's card told inside
+  it (the runtime's emitter only writes a frame, and the runtime never
+  emits under that lock): nothing can take the entry's place in between,
+  and a click on the card in that moment waits, then finds nothing to
+  answer. An entry is never left waiting without its card. (6) Blanks are
+  counted in columns: a tab is eight and is allowed only in a line's
+  indentation (at most 16 columns), anything not ASCII counts two, a line
+  is at most 160 columns wide and holds at most 40 blank columns.
 
