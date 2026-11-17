@@ -692,6 +692,12 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/088_code_run_mirrors.sql")),
     )
     .await?;
+    replay(
+        _pool,
+        "085_code_approvals.sql",
+        include_str!("../../migrations/085_code_approvals.sql"),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:

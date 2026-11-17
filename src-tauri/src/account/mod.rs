@@ -1657,6 +1657,12 @@ pub fn setup(app: &AppHandle) {
         // synchronisation is paused still deserves a live session, so the
         // screen tells the truth without waiting for the first action.
         keep_alive(&driver).await;
+        // This process answers approvals of its code runs from the phone
+        // (lot C6.2): what an earlier launch left open is closed first.
+        #[cfg(desktop)]
+        if let Ok(pool) = pool(&driver).await {
+            crate::code::approvals::desk::install(pool).await;
+        }
         loop {
             tokio::select! {
                 _ = WAKE.notified() => {}

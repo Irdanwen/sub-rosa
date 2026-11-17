@@ -238,3 +238,140 @@ gaps in the tests; they are closed as follows.
   samples), an approval of such a run costs about 3.8 s at p95 before a
   real network: under P6's five seconds, with less room than for a run of
   the app. C6.2 decides whether the CLI wakes the app's pass.
+
+## Addendum 2026-11-17: an approval is answered from the phone, bound and signed (lot C6.2)
+
+C6.2 lets the person answer, from the phone, what a supervised run waits on.
+Migration 085 (`code_approvals`), no new routing class, no new ADR number:
+the decision extends this one.
+
+1. **Three rows, one record.** When the runtime waits on the person for a
+   call the code rules asked about, the desktop writes an **approval
+   request** (`code_approval_requests`): the run, the call's id, the tool,
+   a readable summary (the command as the card shows it, every word that
+   looks like a credential masked, at most 500 characters), the **binding
+   hash**, a nonce of 128 bits drawn here and an expiry by this device's
+   clock. The phone answers with an **approval decision**
+   (`code_approval_decisions`): the same fields as it received them, the
+   choice (`once` or `deny`: "this session" and "always" stay at the desk,
+   where the card shows the rule they keep), its device, its key and a
+   signature. Its **approval key** travels as `code_approval_keys`. All
+   three are tables of the registry under the class `artifact`, sealed
+   under the vault key like every row, behind the version gate of section 8
+   (`MIRRORS_SINCE`, unchanged): an app that reads no mirror reads no
+   approval, and a key enrolled while the gate is shut leaves when it
+   opens. Each received row passes a closed list (every column, no other,
+   typed, bounded, 4 KiB, no line break in a framed field, never naming
+   the receiving device as its writer) or is set aside (ADR-0109 addendum).
+   The desktop also keeps, and never sends, its own **record**
+   (`code_approvals`), the verdict on each decision it judged
+   (`code_approval_verdicts`) and the nonces that served
+   (`code_approval_nonces`).
+2. **The binding hash** is the SHA-256, over length-framed parts, of the
+   tool, the SHA-256 of the call's full arguments in canonical JSON (the
+   plugin computes it from what the runtime hands `pre_tool_call`), and
+   each part of the question the rules answered (command, folder, code,
+   paths, the process's command). The service records it when the rules
+   answer `ask` (`/rules/decide`, a **candidate** held in memory) and the
+   record takes it from there: it is what the desk judged, never what a
+   row says.
+3. **What counts is read where an adversary cannot write.** A decision is
+   applied only when, against this desk's record: the request is this
+   device's and still open, the run, the call, the binding hash, the nonce
+   and the expiry are the record's, this desk's clock is before the
+   expiry, the nonce never served, the key is enrolled, not revoked, and of
+   the device the decision names, and the ECDSA P-256 signature verifies
+   over every field and the account's id (`code::approvals::verify`). Each
+   failure is one reason of a closed list, recorded in the verdicts and
+   logged; the request stays open at the desk. A refusal never becomes an
+   approval: an invalid `deny` is refused like an invalid `once`, and only
+   a verified decision is applied. The first valid answer wins: the record
+   moves `open` to `claimed` by a conditional update, once.
+4. **The key: the Secure Enclave behind Face ID, enrolled through the
+   vault.** The account's passkeys are reachable from the app
+   (`apple_passkey`), but an assertion verifies only against the public key
+   the account service keeps, the one party this design keeps out of the
+   decision. So the phone makes its own P-256 key in the Secure Enclave,
+   its private use guarded by `kSecAccessControlBiometryCurrentSet` (the
+   biometry `LAPolicy` evaluates; a new face or finger voids it;
+   accessible only while a passcode is set), and enrolls the public half
+   as a sealed row: only a device admitted to the vault (ADR-0050) can
+   write one, and a key no row enrolled is refused. A simulator has no
+   enclave: its key is a keychain key under the same biometry, enrolled as
+   `keychain_biometry`, never as an enclave key. A Mac, and Android for
+   now, have no approval key and sign nothing (`code_approval_key_unavailable`).
+   Enrolling again revokes the device's earlier key, and any key can be
+   revoked by the person (`code_approval_key_revoke`). What ADR-0050 says
+   of a revoked device holds here: it keeps the vault root, so it could
+   enroll a key; the person's revocation of that key is what closes it.
+5. **The turn waits; it is not parked.** The runtime's approval timeout,
+   60 seconds by default, becomes 45 minutes (`approvals.timeout: 2700`,
+   rendered into the runtime's config, no Hermes patch), and a request
+   expires one minute before, so a decision the desk accepts always finds
+   the runtime waiting. Silence is a refusal: at the timeout the runtime
+   denies, and the request closes as `expired`. The other road, the turn
+   ending and a new one when the decision arrives, was rejected: the new
+   turn's call has another id and the agent may not repeat it as it was,
+   so the decision would bind nothing, or bind a future call by its
+   arguments alone. The price is for every approval of the runtime: a card
+   left unanswered at the desk now waits 45 minutes before its refusal,
+   not one.
+6. **The hand-over is to exactly that wait.** The `subrosa_code` plugin
+   listens to the runtime's `pre_approval_request` and
+   `post_approval_response` hooks. They fire on the thread that ran
+   `pre_tool_call`, right after it, and this pinned build passes them no
+   call id, so the call is the one this thread's rules gate asked about
+   (the id is used when a build passes it), and only when the approval is
+   under the rules' own key. The app opens the request only for a run that
+   has a mirror (so never a temporary chat's) and only in its own process
+   (`approvals::desk`, installed at launch, where a record left open by an
+   earlier launch is closed as `gone`). The plugin takes the runtime's
+   entry only when it is the one waiting in its session; with two, which
+   is this call's cannot be told and the desk alone answers. A thread of
+   the plugin holds `/approvals/await` (20 seconds a time, four at most at
+   once) and, given a claimed decision, removes that entry from its
+   session's queue under the runtime's lock, sets its result and wakes it:
+   never the runtime's "oldest first" `approval.respond`. The desk's card
+   carries the request's id and is told it is answered
+   (`approval.response`), so a stale card cannot answer the next approval
+   of the session. `post_approval_response` reports what the runtime did,
+   and the record closes once: by the phone when the runtime applied the
+   claimed decision, else by the desk or the expiry, a claimed decision it
+   did not apply recorded as refused (`desk_first`). The plugin relies on
+   names of the runtime it does not patch (the hooks, `tools.approval`'s
+   lock, queues and entries, `tui_gateway.server`'s sessions and emitter);
+   when one is missing it leaves the approval to the desk, and the Hermes
+   upgrade checklist names them with the test that reads them.
+7. **What is not supervised from the phone, said.** Only the code rules'
+   asks: the runtime's own dangerous-command approvals (behind an `allow`),
+   the checks' and the hooks' asks stay at the desk, and the mirror shows
+   the run `waiting` only for the ones it opens. A run of the code CLI,
+   Hermes or an external engine (Claude Code, opencode through ACP), keeps
+   its standing `--approvals` policy, which answers at once: the CLI
+   process installs no desk, so `/approvals/open` answers that the run is
+   not supervised, and an ACP permission is decided before anything could
+   wait. C6.4 (the CLI as a service, with a driver of its own) is where a
+   CLI run can wait for the phone.
+8. **The phone's side, for C6.3.** Shared commands, in both handler lists:
+   `code_approval_requests_list` (a read of the local database, again on
+   `subrosa://sync-updated`, never on a clock: the anti-polling test now
+   counts it, and `code_approval_keys_list`, as a read of the mirrors),
+   `code_approval_decide` (signs, writes, and wakes the pass at once, off
+   the async runtime while Face ID asks), `code_approval_key_enroll`,
+   `code_approval_keys_list`, `code_approval_key_revoke`. No screen yet.
+
+**Measured** (`account::sync_code_runs_tests::approvals::an_approval_round_trip_through_the_products_drivers`,
+the bench of section 6 with both drivers, 30 samples, the phone answering
+as soon as it reads the request): a request reaches the phone in p50 0.33
+to 0.38 s, p95 0.83 to 0.98 s (the desk's write wakes its pass); a decision
+reaches the runtime's wait in p50 0.02 to 0.19 s, p95 1.0 to 1.1 s (the
+phone's write wakes its pass, the desk judges at the end of the pass that
+brings it); the round trip is p50 0.81 to 0.94 s, p95 1.02 to 1.74 s over
+two runs, under P6's five seconds; the test fails above it. Not measured:
+TLS, PostgreSQL, a mobile network, Face ID's own time, and the person.
+The thirty minutes of a locked phone are a clock in the tests, not a
+phone: a decision at 30 minutes is applied, one past the desk's expiry is
+refused. A real iPhone's enclave and Face ID are Morgan's to try; the
+tests cover the simulator's build, the desk's verification with keys made
+by `p256` and by Security on this Mac (`SecKeyCreateSignature`, in
+memory), and the plugin against the pinned runtime's own approval wait.

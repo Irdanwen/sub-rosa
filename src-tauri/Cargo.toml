@@ -222,6 +222,13 @@ libc = "0.2"
 # iOS keychains.
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# A code approval's key (lot C6.2, `code::approvals::device_key`): a P-256 key
+# in the Secure Enclave behind Face ID on the phone, and the macOS test that
+# a SecKey signature verifies with `p256`. Already in the lockfile through
+# keyring's apple-native backend, so no new crate is fetched.
+security-framework = "3"
+security-framework-sys = { version = "2", default-features = false }
+core-foundation = "0.10"
 # The voice conversation plays and records through one Voice-Processing I/O
 # unit on iOS and macOS so the system cancels the reply's echo; cpal only
 # opens Remote I/O (iOS) or HAL output (macOS). The same coreaudio-rs cpal

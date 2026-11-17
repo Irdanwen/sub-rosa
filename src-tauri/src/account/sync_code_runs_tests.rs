@@ -177,6 +177,9 @@ async fn a_run_on_the_mac_reaches_the_phone_sealed_and_without_its_path() {
 /// `account::waiter` does.
 struct Drivers {
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// The phone's own wake: what `account::poke` is on a phone, where the
+    /// Mac's driver holds the global one in this bench (lot C6.2).
+    phone_wake: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl Drop for Drivers {
@@ -196,6 +199,7 @@ fn drive(
     seen: std::sync::Arc<tokio::sync::Notify>,
 ) -> Drivers {
     let phone_wake = std::sync::Arc::new(tokio::sync::Notify::new());
+    let woken = phone_wake.clone();
     let mut tasks = Vec::new();
     // The Mac's driver: woken by `account::poke` (the global wake the
     // mirror's writer uses) and by its tick.
@@ -254,7 +258,10 @@ fn drive(
             waiter(&pool, &s, move || wake.notify_one()).await;
         }));
     }
-    Drivers { tasks }
+    Drivers {
+        tasks,
+        phone_wake: woken,
+    }
 }
 
 /// `account::waiter`'s loop: hold the wait, wake the pass on `changed`, rest
@@ -942,3 +949,6 @@ async fn the_end_of_a_turn_sends_what_the_interval_held_back() {
     phone.sync(&key).await.unwrap();
     assert_eq!(mirror::list(&phone.pool).await.unwrap()[0].step_count, 4);
 }
+
+#[path = "sync_code_approvals_tests.rs"]
+mod approvals;

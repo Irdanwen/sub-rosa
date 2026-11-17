@@ -73,6 +73,10 @@ targets:
         # camera button (capture="environment").
         NSCameraUsageDescription:
           Sub Rosa opens the camera when you take a photo to attach to a chat or to a Studio generation, when you scan a document into a note, and when you show something during a voice conversation.
+        # The approval key of a code run answered from the phone (lot C6.2):
+        # every signature asks for Face ID first.
+        NSFaceIDUsageDescription:
+          Sub Rosa asks for Face ID before it signs an approval you give from this iPhone to a code run on your computer. The key stays on this iPhone.
         # Saving a Studio generation to the photo library. Write only: the
         # picker reads through PHPicker, which needs no permission.
         NSPhotoLibraryAddUsageDescription:

@@ -159,6 +159,16 @@ Re-check the security posture against the new build:
   capability that could escape the sandbox.
 - dependency and installer changes: note any upstream security bump or installer
   change that affects how June extracts or patches the runtime.
+- approvals answered from the phone (lot C6.2, ADR-0130 addendum of
+  2026-11-17): the `subrosa_code` plugin relies, without patching them, on
+  the `pre_approval_request` and `post_approval_response` hooks firing on
+  the thread that ran `pre_tool_call`, right after it (the pinned build
+  passes them no `tool_call_id`; the plugin uses it when a build does), on `tools.approval._lock`, `_gateway_queues` and an
+  entry's `data`, `result` and `event`, on `approvals.timeout` read at each
+  wait, and on `tui_gateway.server._sessions` and `_emit`. Run
+  `code::approvals::plugin_tests` and read those names in the new build:
+  when one is gone the plugin leaves every approval to the desk (fails
+  closed), and the phone can no longer answer.
 
 ## Product exposure decisions (missing upstream features → planned/unsupported decision)
 

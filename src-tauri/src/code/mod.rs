@@ -5,6 +5,11 @@
 //! - [`mirror`]: what the other devices of the account see of a run, its
 //!   state and a bounded digest of its steps, synchronised sealed (lot C6.1,
 //!   ADR-0130). Shared: the phone reads it, the desktop writes it.
+//! - [`approvals`]: an approval answered from the phone, bound to the
+//!   run, the call, the hash of its arguments, a nonce and an expiry, and
+//!   signed by the phone's approval key (lot C6.2, ADR-0130 addendum). The
+//!   phone lists and signs; the desktop (`approvals::desk`) checks against
+//!   its own record and hands the choice to the runtime.
 //! - `cli` (desktop): `subrosa-code run`, a run without a window, its events
 //!   written as JSON lines (docs/code-cli.md).
 //! - `timeline` (desktop): every step of a run, observed in a shadow git
@@ -52,6 +57,7 @@
 //!   way out of its jail, opening only the run's list of hosts (lot C4.1,
 //!   ADR-0127).
 
+pub mod approvals;
 pub mod event;
 pub mod hermes_adapter;
 pub mod mirror;

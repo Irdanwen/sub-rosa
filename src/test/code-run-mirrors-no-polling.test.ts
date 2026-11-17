@@ -18,13 +18,18 @@ const frontend = import.meta.glob("../**/*.{ts,tsx}", {
   import: "default",
   eager: true,
 });
-const rust = import.meta.glob("../../src-tauri/src/code/mirror{.rs,/*.rs}", {
+const rust = import.meta.glob("../../src-tauri/src/code/{mirror.rs,mirror/*.rs,approvals/mod.rs}", {
   query: "?raw",
   import: "default",
   eager: true,
 });
 
 const COMMAND = "code_run_mirrors_list";
+/// The phone's other reads of a supervised run (lot C6.2): its approval
+/// requests and the account's approval keys. A module that reads them is a
+/// reader like one that reads the mirrors, held to the same closed list.
+const COMMANDS = [COMMAND, "code_approval_requests_list", "code_approval_keys_list"];
+const reads = (text: string) => COMMANDS.some((command) => text.includes(command));
 
 /// What a module that reads the mirrors may import besides another reader.
 const CLOSED_PACKAGES = new Set(["react", "@tauri-apps/api/core", "@tauri-apps/api/event"]);
@@ -137,14 +142,14 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
   // as a whole (a namespace or a dynamic import) reaches them all.
   const touching = new Map<string, Set<string>>();
   for (const [file, text] of Object.entries(code)) {
-    if (text.includes(COMMAND)) touching.set(file, new Set());
+    if (reads(text)) touching.set(file, new Set());
   }
   let grew = true;
   while (grew) {
     grew = false;
     for (const [file, text] of Object.entries(code)) {
       const local = new Set<string>();
-      let whole = text.includes(COMMAND);
+      let whole = reads(text);
       const exported = new Set<string>();
       for (const edge of edges(text)) {
         const target = resolve(file, edge.spec, files);
@@ -184,7 +189,7 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
         const name = declared(statement);
         if (!name) continue;
         const touches =
-          statement.includes(COMMAND) ||
+          reads(statement) ||
           /\bimport\s*\(/.test(statement) ||
           [...local].some((n) => mentions(statement, n)) ||
           [...own].some((n) => n !== name && mentions(statement, n));
@@ -290,6 +295,17 @@ describe("run mirrors are waited for, never polled", () => {
     });
     const caught = (sources: Record<string, string>, file: string) =>
       audit(sources).findings.some((f) => f.file === `${screens}/${file}`);
+
+    it("finds a screen that polls the approval requests", () => {
+      const file = "AuditApprovals.tsx";
+      const result = audit({
+        "src/lib/code/approvals.ts":
+          'import { invoke } from "@tauri-apps/api/core";\nexport function listApprovals() {\n  return invoke("code_approval_requests_list");\n}\n',
+        [`${screens}/${file}`]:
+          'import { listApprovals } from "../../../../lib/code/approvals";\nexport function AuditApprovals() {\n  setInterval(() => void listApprovals(), 2000);\n  return null;\n}\n',
+      });
+      expect(result.findings.some((f) => f.file === `${screens}/${file}`)).toBe(true);
+    });
 
     it("finds a screen that polls through a re-export", () => {
       const file = "AuditBarrel.tsx";

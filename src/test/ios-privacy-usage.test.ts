@@ -47,6 +47,12 @@ const REQUIRED_USAGE_KEYS: Array<{ key: string; reachedBy: string }> = [
     reachedBy:
       "the chat attachment picker, Studio's capture=\"environment\" button, the document scanner (VisionKit) and the voice conversation's camera",
   },
+  // An approval of a code run answered from the phone (lot C6.2): the
+  // approval key's access control asks for Face ID before each signature.
+  {
+    key: "NSFaceIDUsageDescription",
+    reachedBy: "signing an approval decision (crate::code::approvals::device_key)",
+  },
   {
     key: "NSPhotoLibraryAddUsageDescription",
     reachedBy: "saving a Studio generation to the photo library",

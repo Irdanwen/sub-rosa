@@ -15,6 +15,7 @@
  *   callbacks.
  */
 import { codeTurnEnded } from "../code-mode";
+import { requestAnsweredOnPhone } from "../code/phone-approval";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dispatchAgentSessionStatus, repeatsLastAgentSessionStatus } from "../agent-events";
 import {
@@ -225,7 +226,12 @@ export function useSessionStream({
       // trace panel can reconstruct the session. recordInbound re-classifies and
       // sanitizes internally; nothing raw is retained.
       hermesTraceBuffer.recordInbound(liveEvent);
-      if (classified.kind === "unsupported") {
+      // Fork (lot C6.2): the phone answered this approval; its card and its
+      // "Needs you" row are resolved like a reply given here.
+      const answeredOnPhone = requestAnsweredOnPhone(liveEvent);
+      if (answeredOnPhone) {
+        pendingActionStore.resolveRequest(event.session_id, answeredOnPhone);
+      } else if (classified.kind === "unsupported") {
         // Feed the bounded per-session store so the user gets a recoverable
         // notice (when this is the active session) and developers get a
         // sanitized, issue-report-safe export. The payload is already sanitized

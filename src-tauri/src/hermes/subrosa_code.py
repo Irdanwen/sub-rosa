@@ -2633,6 +2633,233 @@ def _rule_approval(card: dict, key: str) -> dict:
     }
 
 
+# An approval answered from the phone (lot C6.2, ADR-0130 addendum). The
+# rules' question carried the call's id and the hash of its arguments; when
+# the runtime then waits on the person for exactly that call (its
+# `pre_approval_request` hook, on the same thread), the app opens a request
+# the phone receives, and this plugin waits, in a thread of its own, for a
+# decision the app accepted. The app checked it against its own record; this
+# plugin hands it to the runtime for that one waiting entry, never by the
+# runtime's "oldest first" answer, and tells the desk's card it is answered.
+# Anything it cannot be sure of (a second entry in the same session, a
+# runtime whose internals it does not find) leaves the approval to the desk.
+APPROVAL_OPEN_TIMEOUT_S = 2.0
+# The app holds a wait up to twenty seconds; the request's own deadline is a
+# little longer.
+APPROVAL_AWAIT_TIMEOUT_S = 25.0
+APPROVAL_CLOSE_TIMEOUT_S = 2.0
+# A wait the app could not hold (its places are taken, or it failed): asked
+# again after this long. Never more often.
+APPROVAL_RETRY_S = 1.0
+MAX_ASKED = 256
+_asked_calls: dict = {}
+# The call this thread asked about last, and the approval it opened: the
+# runtime fires its approval hooks on the thread that ran `pre_tool_call`,
+# right after it, and (this pinned build) without the call's id.
+_approval_here = threading.local()
+_phone_links: dict = {}
+_phone_lock = threading.Lock()
+
+
+def full_digest(args: Any) -> str:
+    """SHA-256 (hex) of a call's full arguments, canonical JSON (sorted keys,
+    no spaces): what an approval answered from the phone is bound to."""
+    try:
+        text = json.dumps(args, sort_keys=True, default=str, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        text = repr(args)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _remember_asked(call: str, session: str, key: str) -> None:
+    _approval_here.asked = call
+    with _phone_lock:
+        _asked_calls[call] = (session, key)
+        while len(_asked_calls) > MAX_ASKED:
+            _asked_calls.pop(next(iter(_asked_calls)))
+
+
+def _runtime_approval():
+    """The runtime's approval module, when it has what this plugin relies
+    on: its lock and its queues of waiting entries. None otherwise: the desk
+    alone answers."""
+    try:
+        from tools import approval as runtime_approval
+    except Exception:
+        return None
+    if getattr(runtime_approval, "_lock", None) is None:
+        return None
+    if not isinstance(getattr(runtime_approval, "_gateway_queues", None), dict):
+        return None
+    return runtime_approval
+
+
+def sole_entry(session_key: str, pattern_key: str):
+    """The entry the runtime just queued for this approval, when it is the
+    only one waiting in the session: then it is this call's. Two or more
+    (parallel calls), or one of another rule: None."""
+    runtime_approval = _runtime_approval()
+    if runtime_approval is None or not session_key:
+        return None
+    with runtime_approval._lock:
+        queue = runtime_approval._gateway_queues.get(session_key) or []
+        if len(queue) != 1:
+            return None
+        entry = queue[0]
+        data = getattr(entry, "data", None)
+        if not isinstance(data, dict) or data.get("pattern_key") != pattern_key:
+            return None
+        if getattr(entry, "event", None) is None:
+            return None
+        return entry
+
+
+def _gateway_sid(session_key: str) -> Optional[str]:
+    """The desk's session that shows this approval's card."""
+    try:
+        from tui_gateway import server as gateway
+    except Exception:
+        return None
+    sessions = getattr(gateway, "_sessions", None)
+    if not isinstance(sessions, dict) or not callable(getattr(gateway, "_emit", None)):
+        return None
+    for sid, session in list(sessions.items()):
+        if isinstance(session, dict) and session.get("session_key") == session_key:
+            return sid
+    return None
+
+
+def _announce(session_key: str, request_id: str, choice: str) -> None:
+    """Tells the desk's card it is answered, so no stale card can answer the
+    next approval of the session."""
+    try:
+        from tui_gateway import server as gateway
+
+        sid = _gateway_sid(session_key)
+        if sid is not None:
+            gateway._emit(
+                "approval.response",
+                sid,
+                {"request_id": request_id, "choice": choice, "answered_on": "phone"},
+            )
+    except Exception as error:  # noqa: BLE001 - the card retires at the next frame
+        _warn("the desk's card was not told the phone answered (%s)", error)
+
+
+def hand_over(call: str, choice: str, decision_id: str) -> bool:
+    """Gives `choice` to exactly the entry this call waits on, if it is
+    still waiting: removed from its session's queue under the runtime's
+    lock, its result set, its thread woken. False when the entry is gone
+    (the desk answered, or the wait ended): nothing else is touched."""
+    if choice not in ("once", "deny"):
+        return False
+    with _phone_lock:
+        link = _phone_links.get(call)
+    runtime_approval = _runtime_approval()
+    if link is None or runtime_approval is None:
+        return False
+    session_key, entry, request_id = link["session_key"], link["entry"], link["request"]
+    if _gateway_sid(session_key) is None:
+        # No card to retire: a stale one could answer the next approval.
+        return False
+    with runtime_approval._lock:
+        queue = runtime_approval._gateway_queues.get(session_key)
+        if not queue or not any(waiting is entry for waiting in queue):
+            return False
+        queue[:] = [waiting for waiting in queue if waiting is not entry]
+        if not queue:
+            runtime_approval._gateway_queues.pop(session_key, None)
+        with _phone_lock:
+            link["applied"] = decision_id
+        entry.result = choice
+    entry.event.set()
+    _announce(session_key, request_id, choice)
+    return True
+
+
+def _await_phone(call: str) -> None:
+    """Waits for a decision the app accepted, while the entry waits."""
+    while True:
+        with _phone_lock:
+            link = _phone_links.get(call)
+        if link is None or link.get("applied") or link["entry"].event.is_set():
+            return
+        answer = _ask(
+            "/approvals/await",
+            {"request_id": link["request"]},
+            APPROVAL_AWAIT_TIMEOUT_S,
+            "the app did not answer about a phone's decision (%s)",
+        )
+        if answer is None:
+            time.sleep(APPROVAL_RETRY_S)
+            continue
+        if answer.get("open") is not True:
+            return
+        decision, decision_id = answer.get("decision"), answer.get("decision_id")
+        if isinstance(decision, str) and isinstance(decision_id, str):
+            hand_over(call, decision, decision_id)
+            return
+        if answer.get("held") is False:
+            # The app's places for a wait were taken: asked again later.
+            time.sleep(APPROVAL_RETRY_S)
+
+
+def _approval_opened(pattern_key: Any = "", session_key: Any = "", tool_call_id: Any = "", **_: Any) -> None:
+    """`pre_approval_request`: the runtime waits on the person for a call
+    the rules asked about. The app opens the phone's request for it."""
+    call = str(tool_call_id or "") or str(getattr(_approval_here, "asked", "") or "")
+    _approval_here.asked = ""
+    _approval_here.opened = ""
+    with _phone_lock:
+        asked = _asked_calls.pop(call, None) if call else None
+    if asked is None:
+        return
+    session, key = asked
+    rule_key = RULE_PREFIX + key
+    pattern = "plugin_rule:" + rule_key
+    if str(pattern_key or "") != pattern:
+        return
+    entry = sole_entry(str(session_key or ""), pattern)
+    if entry is None:
+        return
+    answer = _ask(
+        "/approvals/open",
+        {"session_id": session, "lineage": lineage(session), "tool_call_id": call, "rule_key": rule_key},
+        APPROVAL_OPEN_TIMEOUT_S,
+        "the app did not open a phone's request (%s)",
+    )
+    request = answer.get("request_id") if isinstance(answer, dict) and answer.get("supervised") is True else None
+    if not isinstance(request, str) or not re.fullmatch(r"[0-9a-f-]{36}", request):
+        return
+    try:
+        # The desk's card carries the request's id, so the phone's answer
+        # can retire exactly it.
+        entry.data["request_id"] = request
+    except Exception:  # noqa: BLE001 - the card keeps its own id
+        pass
+    with _phone_lock:
+        _phone_links[call] = {"session_key": str(session_key), "entry": entry, "request": request, "applied": None}
+    _approval_here.opened = call
+    threading.Thread(target=_await_phone, args=(call,), name="subrosa-approval", daemon=True).start()
+
+
+def _approval_closed(tool_call_id: Any = "", choice: Any = "", **_: Any) -> None:
+    """`post_approval_response`: what the runtime did, phone, desk or
+    timeout, told to the app, which closes the request once."""
+    call = str(tool_call_id or "") or str(getattr(_approval_here, "opened", "") or "")
+    _approval_here.opened = ""
+    with _phone_lock:
+        link = _phone_links.pop(call, None) if call else None
+    if link is None:
+        return
+    _ask(
+        "/approvals/close",
+        {"request_id": link["request"], "choice": str(choice or ""), "phone_decision": link.get("applied")},
+        APPROVAL_CLOSE_TIMEOUT_S,
+        "the app was not told how an approval ended (%s)",
+    )
+
+
 def unverified(tool_name: str, subject: str) -> dict:
     """The approval for a call the rules could not judge: the person is
     asked, keyed by the call itself, and "always" is not offered."""
@@ -2703,6 +2930,13 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         # read: the rules cannot answer, so a call that runs something is
         # asked, never let through; one that may read a secret is refused.
         return unanswered_for(str(session_id or ""), name, subject, args)
+    # What an approval answered from the phone is bound to (lot C6.2): the
+    # call's id and the hash of its full arguments, judged by the service
+    # with the rest of the question.
+    call = kwargs_call_id(_)
+    if call:
+        body["tool_call_id"] = call
+        body["args_sha256"] = full_digest(args)
     answer = _ask("/rules/decide", body, RULES_TIMEOUT_S, "the code rules did not answer (%s)")
     if answer is None:
         # Silent: only a session the service said has no run goes on as
@@ -2734,6 +2968,8 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     key = answer.get("rule_key")
     if not isinstance(card, dict) or not isinstance(key, str) or not RULE_KEY.fullmatch(key):
         return unverified(name, subject)
+    if call:
+        _remember_asked(call, session, key)
     return _rule_approval(card, key)
 
 
@@ -3517,6 +3753,8 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
     session = str(kwargs.get("session_id") or "")
     args = kwargs.get("args")
     guards = _guards
+    # A call asked about earlier on this thread is not this one (lot C6.2).
+    _approval_here.asked = ""
     verdicts = [
         _gate(
             "guards",
@@ -3588,6 +3826,9 @@ def register(ctx) -> None:
         register_hook("post_api_request", _note_model)
         register_hook("post_tool_call", _secret_outcome)
         register_hook("transform_tool_result", _mark_result)
+        # An approval answered from the phone (lot C6.2).
+        register_hook("pre_approval_request", _approval_opened)
+        register_hook("post_approval_response", _approval_closed)
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")

@@ -59,6 +59,31 @@ pub(super) async fn admit(
     crate::code::mirror::admit_row(object, row, me.as_deref())
 }
 
+/// Checks a received row of an approval (lot C6.2) against its closed
+/// list, with this device's id: no request, decision or key may name the
+/// receiving device as its writer.
+pub(super) async fn admit_approval(
+    conn: &mut sqlx_sqlite::SqliteConnection,
+    table: &str,
+    object: &str,
+    row: &Map<String, Value>,
+) -> Result<(), AppError> {
+    let me: Option<String> = query("SELECT device_id FROM account_sync_control WHERE id=1")
+        .fetch_optional(&mut *conn)
+        .await?
+        .and_then(|r| r.get("device_id"));
+    match table {
+        "code_approval_requests" => {
+            crate::code::approvals::admit_request(object, row, me.as_deref())
+        }
+        "code_approval_decisions" => {
+            crate::code::approvals::admit_decision(object, row, me.as_deref())
+        }
+        "code_approval_keys" => crate::code::approvals::admit_key(object, row, me.as_deref()),
+        _ => Err(error("sync_format_invalid")),
+    }
+}
+
 /// The native apps that hold mirrors back: not revoked, announcing no
 /// version or one before [`MIRRORS_SINCE`]. A browser reads no mirror and is
 /// left out.

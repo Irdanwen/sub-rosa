@@ -1,0 +1,1037 @@
+//! An approval answered from the phone (lot C6.2, ADR-0130 addendum).
+//!
+//! A supervised code run that waits on the person publishes an **approval
+//! request** (`code_approval_requests`, sealed, routing class `artifact`):
+//! the run, the call's id, the tool, a readable summary, the hash of the
+//! call's full arguments, the nonce the desktop drew and its expiry. The
+//! phone answers with an **approval decision** (`code_approval_decisions`,
+//! sealed): the same fields, the choice, and an ECDSA P-256 signature by its
+//! **approval key**, a key made in the phone's Secure Enclave behind Face ID
+//! whose public half was enrolled through the vault (`code_approval_keys`).
+//!
+//! What counts is never read from the row that arrives. The desktop holds
+//! its own record of what the runtime waits on (`code_approvals`, local) and
+//! applies a decision only when the run, the call, the hash of the arguments
+//! **it** judged, the nonce **it** drew and the expiry by **its** clock are
+//! the decision's, the nonce never served, the key is enrolled and of the
+//! device the decision names, and the signature verifies over all of it
+//! ([`verify`]). Anything else is refused, recorded in
+//! `code_approval_verdicts` and logged, and the request stays open at the
+//! desk. A refusal never becomes an approval: an invalid "deny" is refused
+//! like an invalid "once", and only a verified decision is ever applied.
+//!
+//! The desktop's side (the record, the claim, the hand-over to the runtime)
+//! lives in `desk`; the phone's (list, sign, enroll) is shared.
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+use sha2::Digest as _;
+use sqlx::query::query;
+use sqlx::row::Row as _;
+use sqlx_sqlite::SqlitePool;
+
+use crate::domain::types::AppError;
+
+#[cfg(desktop)]
+pub mod desk;
+pub mod device_key;
+
+/// The one signature scheme: ECDSA over P-256 with SHA-256, DER-encoded
+/// (what `SecKeyCreateSignature` gives for
+/// `ecdsaSignatureMessageX962SHA256`), the public key SEC1 uncompressed.
+pub const ALGORITHM: &str = "p256-ecdsa-sha256";
+/// How an approval key is kept: in the Secure Enclave behind biometry, or
+/// (a simulator has no enclave) in the keychain behind biometry.
+pub const PROTECTIONS: &[&str] = &["secure_enclave_biometry", "keychain_biometry"];
+/// What a phone may answer: run it this once, or refuse it. "This session"
+/// and "always" stay at the desk, where the card shows the rule they keep.
+pub const CHOICES: &[&str] = &["once", "deny"];
+/// What a request says of itself.
+pub const REQUEST_STATUSES: &[&str] = &["open", "answered", "expired", "gone"];
+/// What the runtime made of it, once closed.
+pub const OUTCOMES: &[&str] = &["once", "session", "always", "deny", "timeout", "gone"];
+/// How long the runtime waits on an approval of a supervised run before it
+/// refuses it (`approvals.timeout`, rendered into the runtime's config):
+/// longer than thirty minutes of a locked phone.
+pub const APPROVAL_WAIT_SECONDS: i64 = 45 * 60;
+/// A request expires this long before the runtime gives up, so a decision
+/// the desktop accepts always finds the runtime still waiting.
+pub const EXPIRY_MARGIN_SECONDS: i64 = 60;
+/// The longest summary a request carries, in characters.
+pub const MAX_SUMMARY_CHARS: usize = 500;
+/// The most a received row of these tables may weigh, serialized.
+pub const MAX_ROW_BYTES: usize = 4 * 1024;
+/// The domain of the signed message, and its version.
+pub const SIGNED_DOMAIN: &str = "subrosa-code-approval-v1";
+
+/// The columns of each table that travels: the registry's codec and the
+/// receiver's closed list read these.
+pub const REQUEST_COLUMNS: &[&str] = &[
+    "id",
+    "run_id",
+    "device_id",
+    "call_id",
+    "tool",
+    "summary",
+    "rule",
+    "args_sha256",
+    "nonce",
+    "expires_at",
+    "status",
+    "outcome",
+    "created_at",
+    "updated_at",
+];
+pub const DECISION_COLUMNS: &[&str] = &[
+    "id",
+    "request_id",
+    "run_id",
+    "call_id",
+    "args_sha256",
+    "nonce",
+    "expires_at",
+    "choice",
+    "device_id",
+    "key_id",
+    "signed_at",
+    "signature",
+];
+pub const KEY_COLUMNS: &[&str] = &[
+    "id",
+    "device_id",
+    "public_key",
+    "algorithm",
+    "protection",
+    "created_at",
+    "revoked_at",
+];
+
+fn invalid() -> AppError {
+    AppError::new("sync_format_invalid", "An approval row was refused.")
+}
+
+fn unavailable() -> AppError {
+    AppError::new(
+        "code_approval_key_unavailable",
+        "This device cannot sign an approval.",
+    )
+}
+
+fn failed(error: sqlx::error::Error) -> AppError {
+    AppError::new("code_approval_failed", error.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// The binding: what an approval is of
+// ---------------------------------------------------------------------------
+
+/// SHA-256 over length-prefixed parts, hex: no part can be read as part of
+/// its neighbour.
+fn framed_sha256(domain: &str, parts: &[&str]) -> String {
+    let mut hasher = sha2::Sha256::new();
+    for part in std::iter::once(&domain).chain(parts.iter()) {
+        hasher.update((part.len() as u64).to_be_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hex(&hasher.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a call does, as the desktop judged it, bound in one hash: the tool,
+/// the hash of its full arguments the plugin computed, and each part of the
+/// question the rules answered. An approval is of this, and of nothing a
+/// row says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Subject {
+    pub tool: String,
+    /// SHA-256 (hex) of the call's full arguments, canonical JSON.
+    pub full_args_sha256: String,
+    pub command: Option<String>,
+    pub workdir: Option<String>,
+    pub text: Option<String>,
+    pub paths: Vec<String>,
+    pub process_command: Option<String>,
+}
+
+impl Subject {
+    /// The canonical hash an approval binds.
+    #[must_use]
+    pub fn args_sha256(&self) -> String {
+        let paths = self.paths.join("\0");
+        framed_sha256(
+            "subrosa-code-approval-args-v1",
+            &[
+                &self.tool,
+                &self.full_args_sha256,
+                self.command.as_deref().unwrap_or("\0none"),
+                self.workdir.as_deref().unwrap_or("\0none"),
+                self.text.as_deref().unwrap_or("\0none"),
+                &paths,
+                self.process_command.as_deref().unwrap_or("\0none"),
+            ],
+        )
+    }
+
+    /// What the phone shows: the command (or code, or paths), one line per
+    /// line, every secret-shaped word masked, at most
+    /// [`MAX_SUMMARY_CHARS`].
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let raw = self
+            .command
+            .clone()
+            .or_else(|| self.text.clone())
+            .unwrap_or_else(|| self.paths.join(", "));
+        mask(&raw)
+    }
+}
+
+/// Masks every word that looks like a credential, keeps the rest, cuts at
+/// [`MAX_SUMMARY_CHARS`] and drops control characters but the line break.
+#[must_use]
+pub fn mask(text: &str) -> String {
+    let mut out = String::new();
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let words: Vec<String> = line
+            .split(' ')
+            .map(|word| {
+                if crate::code::mirror::has_secret(word) {
+                    "••••".to_string()
+                } else {
+                    word.chars()
+                        .filter(|c| !c.is_control() || *c == '\t')
+                        .collect()
+                }
+            })
+            .collect();
+        out.push_str(&words.join(" "));
+    }
+    // A phrase that announces a secret spans words ("password: x"): the
+    // whole line goes.
+    let lines: Vec<&str> = out
+        .lines()
+        .map(|line| {
+            if crate::code::mirror::has_secret(line) {
+                "••••"
+            } else {
+                line
+            }
+        })
+        .collect();
+    lines.join("\n").chars().take(MAX_SUMMARY_CHARS).collect()
+}
+
+/// The fields a decision signs, every one of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Decision {
+    pub id: String,
+    pub request_id: String,
+    pub run_id: String,
+    pub call_id: String,
+    pub args_sha256: String,
+    pub nonce: String,
+    pub expires_at: String,
+    pub choice: String,
+    pub device_id: String,
+    pub key_id: String,
+    pub signed_at: String,
+    /// Base64 (standard) of the DER signature.
+    pub signature: String,
+}
+
+impl Decision {
+    /// The message the approval key signs: the account, then every field
+    /// but the signature, framed. A decision of one account never verifies
+    /// in another.
+    #[must_use]
+    pub fn signed_message(&self, account_id: &str) -> Vec<u8> {
+        framed_sha256(
+            SIGNED_DOMAIN,
+            &[
+                account_id,
+                &self.id,
+                &self.request_id,
+                &self.run_id,
+                &self.call_id,
+                &self.args_sha256,
+                &self.nonce,
+                &self.expires_at,
+                &self.choice,
+                &self.device_id,
+                &self.key_id,
+                &self.signed_at,
+            ],
+        )
+        .into_bytes()
+    }
+
+    fn from_row(row: &Map<String, Value>) -> Result<Self, AppError> {
+        let get = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(invalid)
+        };
+        Ok(Self {
+            id: get("id")?,
+            request_id: get("request_id")?,
+            run_id: get("run_id")?,
+            call_id: get("call_id")?,
+            args_sha256: get("args_sha256")?,
+            nonce: get("nonce")?,
+            expires_at: get("expires_at")?,
+            choice: get("choice")?,
+            device_id: get("device_id")?,
+            key_id: get("key_id")?,
+            signed_at: get("signed_at")?,
+            signature: get("signature")?,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What counts: the desktop's own record, and the verification
+// ---------------------------------------------------------------------------
+
+/// The desktop's own record of an approval the runtime waits on: the only
+/// thing a decision is compared with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pending {
+    pub id: String,
+    pub run_id: String,
+    pub call_id: String,
+    pub args_sha256: String,
+    pub nonce: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// `open`, `claimed` or `closed`.
+    pub status: String,
+}
+
+/// An enrolled approval key, as this device holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalKey {
+    pub id: String,
+    pub device_id: String,
+    /// SEC1 uncompressed point, base64 (standard).
+    pub public_key: String,
+    pub revoked: bool,
+}
+
+/// Why a decision was refused: a closed list, each the first check that
+/// failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// No request of this device has this id.
+    UnknownRequest,
+    /// The request is not open any more: answered (at the desk or by an
+    /// earlier decision), expired, or gone.
+    NotOpen,
+    RunMismatch,
+    CallMismatch,
+    ArgsMismatch,
+    NonceMismatch,
+    ExpiryMismatch,
+    /// The desktop's clock is past the request's expiry.
+    Expired,
+    /// The nonce already served.
+    NonceUsed,
+    ChoiceInvalid,
+    /// No enrolled, unrevoked key has this id.
+    UnknownKey,
+    /// The key is another device's than the one the decision names.
+    KeyOfAnotherDevice,
+    SignatureInvalid,
+}
+
+impl Refusal {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnknownRequest => "unknown_request",
+            Self::NotOpen => "not_open",
+            Self::RunMismatch => "run_mismatch",
+            Self::CallMismatch => "call_mismatch",
+            Self::ArgsMismatch => "args_mismatch",
+            Self::NonceMismatch => "nonce_mismatch",
+            Self::ExpiryMismatch => "expiry_mismatch",
+            Self::Expired => "expired",
+            Self::NonceUsed => "nonce_used",
+            Self::ChoiceInvalid => "choice_invalid",
+            Self::UnknownKey => "unknown_key",
+            Self::KeyOfAnotherDevice => "key_of_another_device",
+            Self::SignatureInvalid => "signature_invalid",
+        }
+    }
+}
+
+/// What a phone may answer, once verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Once,
+    Deny,
+}
+
+impl Choice {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Deny => "deny",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "once" => Some(Self::Once),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+}
+
+/// Whether `decision` may be applied, judged only against what this device
+/// holds: its record of the request (`pending`), whether the nonce already
+/// served (`nonce_used`, from its own ledger), the key it enrolled under
+/// the decision's key id (`key`), its account, and its clock (`now`).
+/// Every field the decision carries is compared with the record; none is
+/// trusted for itself. Fails closed: any doubt is a refusal.
+pub fn verify(
+    decision: &Decision,
+    pending: Option<&Pending>,
+    nonce_used: bool,
+    key: Option<&ApprovalKey>,
+    account_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Choice, Refusal> {
+    let pending = pending.ok_or(Refusal::UnknownRequest)?;
+    if pending.id != decision.request_id {
+        return Err(Refusal::UnknownRequest);
+    }
+    if pending.status != "open" {
+        return Err(Refusal::NotOpen);
+    }
+    if decision.run_id != pending.run_id {
+        return Err(Refusal::RunMismatch);
+    }
+    if decision.call_id != pending.call_id {
+        return Err(Refusal::CallMismatch);
+    }
+    if decision.args_sha256 != pending.args_sha256 {
+        return Err(Refusal::ArgsMismatch);
+    }
+    if decision.nonce != pending.nonce {
+        return Err(Refusal::NonceMismatch);
+    }
+    if nonce_used {
+        return Err(Refusal::NonceUsed);
+    }
+    if decision.expires_at != pending.expires_at.to_rfc3339() {
+        return Err(Refusal::ExpiryMismatch);
+    }
+    if now >= pending.expires_at {
+        return Err(Refusal::Expired);
+    }
+    let choice = Choice::parse(&decision.choice).ok_or(Refusal::ChoiceInvalid)?;
+    let key = key
+        .filter(|key| key.id == decision.key_id && !key.revoked)
+        .ok_or(Refusal::UnknownKey)?;
+    if key.device_id != decision.device_id {
+        return Err(Refusal::KeyOfAnotherDevice);
+    }
+    if !signature_holds(key, decision, account_id) {
+        return Err(Refusal::SignatureInvalid);
+    }
+    Ok(choice)
+}
+
+fn signature_holds(key: &ApprovalKey, decision: &Decision, account_id: &str) -> bool {
+    use base64::Engine as _;
+    use p256::ecdsa::{signature::Verifier as _, Signature, VerifyingKey};
+    let standard = base64::engine::general_purpose::STANDARD;
+    let (Ok(point), Ok(der)) = (
+        standard.decode(&key.public_key),
+        standard.decode(&decision.signature),
+    ) else {
+        return false;
+    };
+    let (Ok(verifying), Ok(signature)) = (
+        VerifyingKey::from_sec1_bytes(&point),
+        Signature::from_der(&der),
+    ) else {
+        return false;
+    };
+    verifying
+        .verify(&decision.signed_message(account_id), &signature)
+        .is_ok()
+}
+
+/// Whether `text` is a SEC1 uncompressed P-256 point, base64: what a key
+/// row may carry.
+#[must_use]
+pub fn is_public_key(text: &str) -> bool {
+    use base64::Engine as _;
+    let Ok(point) = base64::engine::general_purpose::STANDARD.decode(text) else {
+        return false;
+    };
+    point.len() == 65 && p256::ecdsa::VerifyingKey::from_sec1_bytes(&point).is_ok()
+}
+
+// ---------------------------------------------------------------------------
+// A received row: a closed list
+// ---------------------------------------------------------------------------
+
+fn exact_columns(row: &Map<String, Value>, columns: &[&str]) -> Result<(), AppError> {
+    if row.len() != columns.len() || columns.iter().any(|c| !row.contains_key(*c)) {
+        return Err(invalid());
+    }
+    let bytes = serde_json::to_vec(row).map_err(|_| invalid())?;
+    if bytes.len() > MAX_ROW_BYTES {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn text<'a>(row: &'a Map<String, Value>, key: &str) -> Result<&'a str, AppError> {
+    row.get(key).and_then(Value::as_str).ok_or_else(invalid)
+}
+
+fn nullable<'a>(row: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, AppError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text)),
+        _ => Err(invalid()),
+    }
+}
+
+/// A word: ASCII letters, digits, `-`, `_`, `:` and `.`, one to `max` long.
+/// No line break, so no field can shift the framing of another.
+fn word(text: &str, max: usize) -> bool {
+    !text.is_empty()
+        && text.len() <= max
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b':' | b'.'))
+}
+
+fn uuid(text: &str) -> bool {
+    text.len() == 36 && uuid::Uuid::parse_str(text).is_ok()
+}
+
+fn hex64(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn nonce(text: &str) -> bool {
+    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// An RFC 3339 time from 2020, at most `ahead` from now.
+fn time(text: &str, ahead: chrono::Duration) -> bool {
+    let Ok(at) = chrono::DateTime::parse_from_rfc3339(text) else {
+        return false;
+    };
+    let at = at.with_timezone(&chrono::Utc);
+    let floor = chrono::DateTime::from_timestamp(1_577_836_800, 0);
+    text.len() <= 40 && floor.is_some_and(|floor| at >= floor) && at <= chrono::Utc::now() + ahead
+}
+
+fn soon() -> chrono::Duration {
+    chrono::Duration::minutes(crate::code::mirror::MAX_AHEAD_MINUTES)
+}
+
+fn until_expiry() -> chrono::Duration {
+    chrono::Duration::seconds(APPROVAL_WAIT_SECONDS) + soon()
+}
+
+fn not_me(device: &str, me: Option<&str>) -> Result<(), AppError> {
+    if me == Some(device) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// A received request: written by the device that runs the run, never by
+/// this one; every column present and bounded; a summary the writer's mask
+/// leaves as it is.
+pub fn admit_request(
+    object: &str,
+    row: &Map<String, Value>,
+    me: Option<&str>,
+) -> Result<(), AppError> {
+    exact_columns(row, REQUEST_COLUMNS)?;
+    let id = text(row, "id")?;
+    if id != object || !uuid(id) {
+        return Err(invalid());
+    }
+    if crate::code::mirror::object_id(text(row, "run_id")?).is_none() {
+        return Err(invalid());
+    }
+    let device = nullable(row, "device_id")?.ok_or_else(invalid)?;
+    if !word(device, 64) {
+        return Err(invalid());
+    }
+    not_me(device, me)?;
+    if !word(text(row, "call_id")?, 128) || !word(text(row, "tool")?, 64) {
+        return Err(invalid());
+    }
+    let summary = text(row, "summary")?;
+    if mask(summary) != summary {
+        return Err(invalid());
+    }
+    let rule = text(row, "rule")?;
+    if !rule.is_empty() && !word(rule, 64) {
+        return Err(invalid());
+    }
+    if !hex64(text(row, "args_sha256")?) || !nonce(text(row, "nonce")?) {
+        return Err(invalid());
+    }
+    if !time(text(row, "expires_at")?, until_expiry())
+        || !time(text(row, "created_at")?, soon())
+        || !time(text(row, "updated_at")?, soon())
+    {
+        return Err(invalid());
+    }
+    if !REQUEST_STATUSES.contains(&text(row, "status")?) {
+        return Err(invalid());
+    }
+    if let Some(outcome) = nullable(row, "outcome")? {
+        if !OUTCOMES.contains(&outcome) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+/// A received decision: shaped, and never this device's own. Whether it may
+/// be applied is a separate question, answered by [`verify`] against this
+/// device's record; a decision of the right shape is kept so that its
+/// refusal is recorded.
+pub fn admit_decision(
+    object: &str,
+    row: &Map<String, Value>,
+    me: Option<&str>,
+) -> Result<(), AppError> {
+    exact_columns(row, DECISION_COLUMNS)?;
+    let decision = Decision::from_row(row)?;
+    if decision.id != object || !uuid(&decision.id) || !uuid(&decision.request_id) {
+        return Err(invalid());
+    }
+    if crate::code::mirror::object_id(&decision.run_id).is_none() {
+        return Err(invalid());
+    }
+    if !word(&decision.call_id, 128)
+        || !hex64(&decision.args_sha256)
+        || !nonce(&decision.nonce)
+        || !CHOICES.contains(&decision.choice.as_str())
+        || !word(&decision.device_id, 64)
+        || !uuid(&decision.key_id)
+    {
+        return Err(invalid());
+    }
+    not_me(&decision.device_id, me)?;
+    if !time(&decision.expires_at, until_expiry()) || !time(&decision.signed_at, soon()) {
+        return Err(invalid());
+    }
+    if decision.signature.len() > 200
+        || base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            &decision.signature,
+        )
+        .is_err()
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+/// A received approval key: a P-256 point, of another device.
+pub fn admit_key(object: &str, row: &Map<String, Value>, me: Option<&str>) -> Result<(), AppError> {
+    exact_columns(row, KEY_COLUMNS)?;
+    let id = text(row, "id")?;
+    if id != object || !uuid(id) {
+        return Err(invalid());
+    }
+    let device = text(row, "device_id")?;
+    if !word(device, 64) {
+        return Err(invalid());
+    }
+    not_me(device, me)?;
+    if !is_public_key(text(row, "public_key")?)
+        || text(row, "algorithm")? != ALGORITHM
+        || !PROTECTIONS.contains(&text(row, "protection")?)
+        || !time(text(row, "created_at")?, soon())
+    {
+        return Err(invalid());
+    }
+    if let Some(revoked) = nullable(row, "revoked_at")? {
+        if !time(revoked, soon()) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// The phone's side: read a request, sign a decision, enroll a key
+// ---------------------------------------------------------------------------
+
+/// A request, as the phone reads it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalRequest {
+    pub id: String,
+    pub run_id: String,
+    pub device_id: Option<String>,
+    pub call_id: String,
+    pub tool: String,
+    pub summary: String,
+    pub rule: String,
+    pub expires_at: String,
+    pub status: String,
+    pub outcome: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Whether this device already sent a decision for it.
+    pub answered_here: bool,
+}
+
+async fn me(pool: &SqlitePool) -> Result<(Option<String>, Option<String>), AppError> {
+    let row = query("SELECT device_id, account_id FROM account_sync_control WHERE id=1")
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+    Ok(match row {
+        Some(row) => (
+            row.try_get("device_id").ok().flatten(),
+            row.try_get("account_id").ok().flatten(),
+        ),
+        None => (None, None),
+    })
+}
+
+/// The requests this device holds, the newest first, at most 100: what the
+/// last synchronisation brought. Read again on `subrosa://sync-updated`,
+/// never on a clock.
+pub async fn list_requests(pool: &SqlitePool) -> Result<Vec<ApprovalRequest>, AppError> {
+    let (me, _) = me(pool).await?;
+    let rows = query(
+        "SELECT r.*, EXISTS(SELECT 1 FROM code_approval_decisions d WHERE d.request_id=r.id AND d.device_id IS ?1) AS answered
+         FROM code_approval_requests r ORDER BY r.updated_at DESC, r.id LIMIT 100",
+    )
+    .bind(me.as_deref())
+    .fetch_all(pool)
+    .await
+    .map_err(failed)?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            Some(ApprovalRequest {
+                id: row.try_get("id").ok()?,
+                run_id: row.try_get("run_id").ok()?,
+                device_id: row.try_get("device_id").ok()?,
+                call_id: row.try_get("call_id").ok()?,
+                tool: row.try_get("tool").ok()?,
+                summary: row.try_get("summary").ok()?,
+                rule: row.try_get("rule").ok()?,
+                expires_at: row.try_get("expires_at").ok()?,
+                status: row.try_get("status").ok()?,
+                outcome: row.try_get("outcome").ok()?,
+                created_at: row.try_get("created_at").ok()?,
+                updated_at: row.try_get("updated_at").ok()?,
+                answered_here: row.try_get::<i64, _>("answered").ok()? == 1,
+            })
+        })
+        .collect())
+}
+
+/// This device's own approval key, enrolled and not revoked.
+pub async fn own_key(pool: &SqlitePool) -> Result<Option<String>, AppError> {
+    let (Some(me), _) = me(pool).await? else {
+        return Ok(None);
+    };
+    Ok(query(
+        "SELECT id FROM code_approval_keys WHERE device_id=?1 AND revoked_at IS NULL ORDER BY created_at DESC, id LIMIT 1",
+    )
+    .bind(me)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?
+    .map(|row| row.get("id")))
+}
+
+/// Signs and writes this device's decision on an open request. The
+/// request's fields are copied as this device received them (the desktop
+/// compares them with its own); the choice is "once" or "deny"; the
+/// signature is the approval key's (`signer`, which asks for Face ID on a
+/// phone). The row leaves with the next pass, which `wake` starts at once.
+pub async fn decide(
+    pool: &SqlitePool,
+    request_id: &str,
+    choice: &str,
+    signer: std::sync::Arc<dyn device_key::Signer>,
+    now: chrono::DateTime<chrono::Utc>,
+    wake: impl Fn(),
+) -> Result<String, AppError> {
+    let choice = Choice::parse(choice).ok_or_else(|| {
+        AppError::new(
+            "code_approval_choice_invalid",
+            "A decision is to run it once or to refuse it.",
+        )
+    })?;
+    let (Some(me), Some(account)) = me(pool).await? else {
+        return Err(AppError::new(
+            "account_not_connected",
+            "Connect your account to answer from this device.",
+        ));
+    };
+    let key_id = own_key(pool).await?.ok_or_else(|| {
+        AppError::new(
+            "code_approval_key_missing",
+            "Set up approvals on this device first.",
+        )
+    })?;
+    let row = query("SELECT * FROM code_approval_requests WHERE id=?1")
+        .bind(request_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?
+        .ok_or_else(|| {
+            AppError::new("code_approval_not_found", "This request is no longer here.")
+        })?;
+    let status: String = row.get("status");
+    let expires_at: String = row.get("expires_at");
+    let expired = chrono::DateTime::parse_from_rfc3339(&expires_at)
+        .map_or(true, |at| now >= at.with_timezone(&chrono::Utc));
+    if status != "open" || expired {
+        return Err(AppError::new(
+            "code_approval_closed",
+            "This request was already answered or has expired.",
+        ));
+    }
+    let mut decision = Decision {
+        id: uuid::Uuid::new_v4().to_string(),
+        request_id: request_id.to_string(),
+        run_id: row.get("run_id"),
+        call_id: row.get("call_id"),
+        args_sha256: row.get("args_sha256"),
+        nonce: row.get("nonce"),
+        expires_at,
+        choice: choice.as_str().to_string(),
+        device_id: me,
+        key_id: key_id.clone(),
+        signed_at: now.to_rfc3339(),
+        signature: String::new(),
+    };
+    // Off the async runtime: on a phone the key asks for Face ID first.
+    let message = decision.signed_message(&account);
+    let signing_key = key_id.clone();
+    let der = tokio::task::spawn_blocking(move || signer.sign(&signing_key, &message))
+        .await
+        .map_err(|_| unavailable())??;
+    decision.signature = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, der);
+    query(
+        "INSERT INTO code_approval_decisions(id,request_id,run_id,call_id,args_sha256,nonce,expires_at,choice,device_id,key_id,signed_at,signature)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+    )
+    .bind(&decision.id)
+    .bind(&decision.request_id)
+    .bind(&decision.run_id)
+    .bind(&decision.call_id)
+    .bind(&decision.args_sha256)
+    .bind(&decision.nonce)
+    .bind(&decision.expires_at)
+    .bind(&decision.choice)
+    .bind(&decision.device_id)
+    .bind(&decision.key_id)
+    .bind(&decision.signed_at)
+    .bind(&decision.signature)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    wake();
+    Ok(decision.id)
+}
+
+/// Makes this device's approval key and enrolls its public half: a row of
+/// `code_approval_keys`, sealed under the vault key, so only a device
+/// admitted to the vault can enroll one (ADR-0050). An earlier key of this
+/// device is revoked.
+pub async fn enroll(
+    pool: &SqlitePool,
+    maker: std::sync::Arc<dyn device_key::KeyMaker>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<String, AppError> {
+    let (Some(me), Some(_)) = me(pool).await? else {
+        return Err(AppError::new(
+            "account_not_connected",
+            "Connect your account to answer from this device.",
+        ));
+    };
+    let key_id = uuid::Uuid::new_v4().to_string();
+    let tag = key_id.clone();
+    let made = tokio::task::spawn_blocking(move || maker.make(&tag))
+        .await
+        .map_err(|_| unavailable())??;
+    let public_key = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        &made.public_sec1,
+    );
+    if !is_public_key(&public_key) || !PROTECTIONS.contains(&made.protection) {
+        return Err(unavailable());
+    }
+    let mut tx = pool.begin().await.map_err(failed)?;
+    query("UPDATE code_approval_keys SET revoked_at=?1 WHERE device_id=?2 AND revoked_at IS NULL")
+        .bind(now.to_rfc3339())
+        .bind(&me)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+    query(
+        "INSERT INTO code_approval_keys(id,device_id,public_key,algorithm,protection,created_at,revoked_at) VALUES(?1,?2,?3,?4,?5,?6,NULL)",
+    )
+    .bind(&key_id)
+    .bind(&me)
+    .bind(&public_key)
+    .bind(ALGORITHM)
+    .bind(made.protection)
+    .bind(now.to_rfc3339())
+    .execute(&mut *tx)
+    .await
+    .map_err(failed)?;
+    tx.commit().await.map_err(failed)?;
+    Ok(key_id)
+}
+
+/// Revokes an approval key, this device's or another's: it signs nothing
+/// from then on, on every device the revocation reaches.
+pub async fn revoke_key(
+    pool: &SqlitePool,
+    key_id: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<(), AppError> {
+    query("UPDATE code_approval_keys SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL")
+        .bind(now.to_rfc3339())
+        .bind(key_id)
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
+/// An enrolled key, as a screen lists it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyListing {
+    pub id: String,
+    pub device_id: String,
+    pub protection: String,
+    pub created_at: String,
+    pub revoked_at: Option<String>,
+    pub here: bool,
+}
+
+pub async fn list_keys(pool: &SqlitePool) -> Result<Vec<KeyListing>, AppError> {
+    let (me, _) = me(pool).await?;
+    let rows = query("SELECT * FROM code_approval_keys ORDER BY created_at DESC, id LIMIT 100")
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let device_id: String = row.try_get("device_id").ok()?;
+            Some(KeyListing {
+                id: row.try_get("id").ok()?,
+                here: me.as_deref() == Some(device_id.as_str()),
+                device_id,
+                protection: row.try_get("protection").ok()?,
+                created_at: row.try_get("created_at").ok()?,
+                revoked_at: row.try_get("revoked_at").ok()?,
+            })
+        })
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// Commands, shared: the phone's screens of C6.3 call these
+// ---------------------------------------------------------------------------
+
+async fn pool_of(app: &tauri::AppHandle) -> Result<SqlitePool, AppError> {
+    Ok(crate::commands::repositories(app).await?.pool.clone())
+}
+
+/// The approval requests this device holds. Read again when
+/// `subrosa://sync-updated` says a pass brought something; never on a clock.
+#[tauri::command]
+pub async fn code_approval_requests_list(
+    app: tauri::AppHandle,
+) -> Result<Vec<ApprovalRequest>, AppError> {
+    list_requests(&pool_of(&app).await?).await
+}
+
+/// Answers an open request from this device: signed by its approval key
+/// (Face ID on a phone), sent with a pass started at once.
+#[tauri::command]
+pub async fn code_approval_decide(
+    app: tauri::AppHandle,
+    request_id: String,
+    choice: String,
+) -> Result<String, AppError> {
+    let pool = pool_of(&app).await?;
+    decide(
+        &pool,
+        &request_id,
+        &choice,
+        std::sync::Arc::new(device_key::Platform),
+        chrono::Utc::now(),
+        crate::account::poke,
+    )
+    .await
+}
+
+/// Makes and enrolls this device's approval key.
+#[tauri::command]
+pub async fn code_approval_key_enroll(app: tauri::AppHandle) -> Result<String, AppError> {
+    let pool = pool_of(&app).await?;
+    let id = enroll(
+        &pool,
+        std::sync::Arc::new(device_key::Platform),
+        chrono::Utc::now(),
+    )
+    .await?;
+    crate::account::poke();
+    Ok(id)
+}
+
+/// The approval keys of the account this device holds.
+#[tauri::command]
+pub async fn code_approval_keys_list(app: tauri::AppHandle) -> Result<Vec<KeyListing>, AppError> {
+    list_keys(&pool_of(&app).await?).await
+}
+
+/// Revokes an approval key.
+#[tauri::command]
+pub async fn code_approval_key_revoke(
+    app: tauri::AppHandle,
+    key_id: String,
+) -> Result<(), AppError> {
+    let pool = pool_of(&app).await?;
+    revoke_key(&pool, &key_id, chrono::Utc::now()).await?;
+    crate::account::poke();
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
+
+#[cfg(all(test, desktop))]
+#[path = "plugin_tests.rs"]
+mod plugin_tests;

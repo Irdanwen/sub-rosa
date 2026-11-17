@@ -6320,3 +6320,55 @@ Un run de code se suit depuis le téléphone par son **miroir de run**, une lign
 - **Porte de version** : `MIRRORS_SINCE` testée contre la version du paquet
   (`account::code_runs::tests`) : relever le paquet au-dessus de 1.97.1 sans
   atteindre la constante fait échouer le test.
+
+## L'approbation depuis le téléphone (lot C6.2, 2026-11-17, addendum d'ADR-0130)
+
+Une approbation qu'un run de l'app attend se donne depuis le téléphone : une
+**demande** scellée part vers le téléphone, une **décision** signée par la **clé
+d'approbation** du téléphone (Secure Enclave derrière Face ID) revient, et le
+bureau ne l'applique que si elle correspond à SON propre enregistrement.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/approvals/` (`mod.rs` partagé :
+  hachage de liaison, vérification, listes fermées d'arrivée, côté téléphone
+  et commandes ; `desk.rs` bureau : candidat, enregistrement, réclamation,
+  clôture, `settle` ; `device_key.rs` : clé Secure Enclave iOS, rien ailleurs ;
+  `tests.rs`, `plugin_tests.rs`), `src-tauri/migrations/085_code_approvals.sql`,
+  `src-tauri/src/account/sync_code_approvals_tests.rs` (banc deux appareils et
+  latence).
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/hermes_bridge.rs` : `approvals.timeout: 2700` dans la config
+    rendue (une ligne, + l'assertion du test de rendu). Au re-merge : garder la
+    ligne sous `cron_mode: deny`.
+  - `src-tauri/src/lib.rs` : les cinq commandes `code::approvals::code_approval_*`
+    dans les DEUX listes `generate_handler!`.
+  - `src-tauri/src/db/migrations.rs` : 085 rejouée après 088.
+  - `src-tauri/Cargo.toml` : `security-framework`, `security-framework-sys`,
+    `core-foundation` pour macOS et iOS (déjà dans le lockfile par keyring).
+- **Fichiers fork modifiés** : `src-tauri/src/hermes/subrosa_code.py` (le
+  `/rules/decide` porte l'id d'appel et le SHA-256 des arguments complets ;
+  hooks `pre_approval_request` / `post_approval_response` ; remise à l'entrée
+  exacte), `code/service/mod.rs` (candidat dans `/rules/decide`, routes
+  `/approvals/open|await|close`), `account/sync_tables.rs` (trois tables),
+  `account/sync.rs` (porte de version, admission, `settle` en fin de passe,
+  clés à l'ouverture de la porte, `JOINED_LATE`), `account/code_runs.rs`
+  (`admit_approval`), `account/mod.rs` (`desk::install` au lancement),
+  `account/sync_code_runs_tests.rs` (`Drivers::phone_wake`), `code/mod.rs`,
+  `gen/apple` (`NSFaceIDUsageDescription` dans Info.plist, project.yml et les
+  six `InfoPlist.strings`), `src/test/ios-privacy-usage.test.ts`,
+  `src/test/code-run-mirrors-no-polling.test.ts` (les lectures d'approbation
+  sont des lectures du miroir), `docs/hermes-upgrade-checklist.md`.
+- **Pièges** :
+  - Le Hermes épinglé appelle les hooks d'approbation SANS `tool_call_id` : le
+    plugin corrèle par le fil (`_approval_here`), le hook part sur le fil qui a
+    exécuté `pre_tool_call`. Testé contre la vraie attente du runtime installé
+    (`the_plugin_releases_the_pinned_runtimes_own_wait`, `--ignored`).
+  - Jamais `approval.respond` pour la réponse du téléphone : il résout la plus
+    ancienne entrée de la session. Le plugin retire SON entrée sous le verrou du
+    runtime, et seulement quand elle est seule dans la session.
+  - `GenerateKeyOptions` de security-framework oublie le contrôle d'accès sur
+    iOS (il ne met `kSecPrivateKeyAttrs` que sous macOS) : `device_key.rs`
+    construit le dictionnaire lui-même.
+  - Le délai d'approbation passe de 60 s à 45 min pour TOUTES les cartes du
+    runtime (config globale), pas seulement celles d'un run supervisé.
+  - Les runs du CLI (Hermes, Claude Code, opencode) gardent leur politique
+    `--approvals` : le processus du CLI n'installe pas le bureau (C6.4).

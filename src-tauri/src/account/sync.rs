@@ -106,6 +106,11 @@ fn stays_local(t: &Table, prefix: &str) -> String {
             format!(" AND {}", super::code_runs::known_to_service("OLD.id"))
         }
         "code_run_mirrors" => super::code_runs::mirrors_ready(),
+        // An approval's rows wait for the same gate as the mirrors: an app
+        // that reads no mirror reads no approval either (lot C6.2).
+        "code_approval_requests" | "code_approval_decisions" | "code_approval_keys" => {
+            super::code_runs::mirrors_ready()
+        }
         _ => String::new(),
     }
 }
@@ -141,6 +146,10 @@ pub(super) async fn enqueue_own_mirrors(pool: &SqlitePool) -> Result<(), AppErro
         return Ok(());
     }
     query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_run_mirrors WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND EXISTS(SELECT 1 FROM code_runs r WHERE r.id=code_run_mirrors.run_id)",t.kind,snapshot_body(t,"code_run_mirrors."))).execute(pool).await?;
+    // The approval keys this device enrolled while the gate was shut leave
+    // with the mirrors (lot C6.2).
+    let k = table("code_approval_keys")?;
+    query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_approval_keys WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND id NOT IN (SELECT object_id FROM account_sync_heads) AND device_id=(SELECT device_id FROM account_sync_control WHERE id=1)",k.kind,snapshot_body(k,"code_approval_keys."))).execute(pool).await?;
     Ok(())
 }
 /// For a row that belongs to a chat through its `task_id`.
@@ -293,7 +302,12 @@ pub async fn install(pool: &SqlitePool) -> Result<(), sqlx::error::Error> {
 }
 /// Tables added to the registry after accounts existed, inventoried again
 /// at every enable so a library bound before them sends what it held.
-const JOINED_LATE: [&str; 3] = ["saved_items", "studio_workflows", "code_run_mirrors"];
+const JOINED_LATE: [&str; 4] = [
+    "saved_items",
+    "studio_workflows",
+    "code_run_mirrors",
+    "code_approval_keys",
+];
 pub async fn set_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     if enabled {
@@ -528,6 +542,13 @@ pub(super) async fn synchronize(
     auto_merge_note_conflicts(pool, s, key).await;
     auto_resolve_identical_conflicts(pool, s, key).await;
     settle_edits_older_than_a_local_deletion(pool, s, key).await;
+    // The phone's decisions this pass brought are judged at once, against
+    // this desk's own records (lot C6.2). Best effort: a failure is logged
+    // and the next pass judges again; it never fails the synchronisation.
+    #[cfg(desktop)]
+    if let Err(failure) = crate::code::approvals::desk::settle(pool, chrono::Utc::now()).await {
+        tracing::warn!(code = %failure.code, "code approvals: decisions not judged");
+    }
     Ok(summary)
 }
 
@@ -1153,6 +1174,15 @@ pub(super) async fn apply(
     // made it: no path, no token, inside its bounds (ADR-0130).
     if t.name == "code_run_mirrors" {
         super::code_runs::admit(conn, &c.object_id, &row).await?;
+    }
+    // An approval's rows are checked against their closed lists; whether a
+    // decision may be applied is asked later, of this device's own record
+    // (`code::approvals::desk::settle`).
+    if matches!(
+        t.name,
+        "code_approval_requests" | "code_approval_decisions" | "code_approval_keys"
+    ) {
+        super::code_runs::admit_approval(conn, t.name, &c.object_id, &row).await?;
     }
     // The object a connector arrived under is the one it leaves under again.
     if t.name == "connectors" {
