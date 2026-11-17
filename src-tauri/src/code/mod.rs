@@ -61,6 +61,7 @@ pub mod approvals;
 pub mod event;
 pub mod hermes_adapter;
 pub mod mirror;
+pub mod phone;
 
 #[cfg(desktop)]
 pub mod acp;

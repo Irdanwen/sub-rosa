@@ -52,6 +52,9 @@ export type Destination =
   /** The Today view: the daily brief and the results waiting for review
    * (ADR-0091). */
   | { kind: "today" }
+  /** A code run another device runs (lot C6.3): what its "waiting for your
+   * answer" or "ready to review" notification opens. */
+  | { kind: "code"; runId: string }
   /** Fetch a link and turn it into a note (ADR-0028). The one destination
    * that carries a payload from outside the app, so its URL is validated
    * here and again by the Rust side before a single byte is fetched. */
@@ -70,6 +73,8 @@ export type Destination =
 
 /** App-generated ids (notes, sessions) are opaque tokens, never paths. */
 const ID_RE = /^[\w-]{1,64}$/;
+/** A code run's id, as the app mints it: `run_` and hex, never a path. */
+const RUN_ID_RE = /^run_[0-9a-f]{1,64}$/;
 /** Gallery ids are file names the app minted: a token and an image extension. */
 const GALLERY_ID_RE = /^[\w-]{1,64}\.(png|jpe?g|webp)$/;
 /** A catalog listing id: a UUID, which is all the service hands out. */
@@ -147,6 +152,8 @@ export function parseDestination(raw: string): Destination | null {
       return segment ? null : { kind: "today" };
     case "share":
       return ID_RE.test(segment) ? { kind: "share", itemId: segment } : null;
+    case "code":
+      return RUN_ID_RE.test(segment) ? { kind: "code", runId: segment } : null;
     // `subrosa://auth/callback?request=…&code=…` finishes a sign-in. The return
     // code is spent natively and must not cross into the webview, so the query
     // is dropped here rather than carried and ignored later.
@@ -180,6 +187,8 @@ export function destinationUrl(destination: Destination): string {
       return `${DESTINATION_SCHEME}import?url=${encodeURIComponent(destination.url)}`;
     case "share":
       return `${DESTINATION_SCHEME}share/${destination.itemId}`;
+    case "code":
+      return `${DESTINATION_SCHEME}code/${destination.runId}`;
     case "intent":
       return `${DESTINATION_SCHEME}intent/${destination.intentId}`;
     case "dictation":

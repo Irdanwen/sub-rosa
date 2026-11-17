@@ -1,0 +1,336 @@
+/* The phone's supervision of a code run (lot C6.3): runs, a run, its
+ * approvals and intent, and the approval keys. Tokens only; every target at
+ * least 44 pt; fields at 16 px so iOS does not zoom (mobile-native). */
+
+.code-phone .mobile-settings-scroll {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-6);
+  padding-top: var(--sp-4);
+}
+
+.code-phone-header-action,
+.code-phone-link {
+  min-height: 44px;
+  padding: 0 var(--sp-3);
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-medium);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.code-phone-link {
+  min-height: 0;
+  padding: 0;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.code-phone-banner {
+  display: grid;
+  gap: var(--sp-1);
+  min-height: 44px;
+  padding: var(--sp-5) var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--card);
+  color: var(--foreground);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.code-phone-banner-title {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-medium);
+}
+
+.code-phone-banner-text,
+.code-phone-run-meta,
+.code-phone-card-note {
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+.code-phone-runs,
+.code-phone-steps,
+.code-phone-files,
+.code-phone-keys,
+.code-phone-turns {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-phone-run-row {
+  display: grid;
+  gap: var(--sp-1);
+  width: 100%;
+  min-height: 56px;
+  padding: var(--sp-5) var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--card);
+  color: var(--foreground);
+  text-align: left;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.code-phone-run-row[data-waiting="true"] {
+  border-color: var(--foreground);
+}
+
+.code-phone-run-row[data-ended="true"] {
+  opacity: 0.72;
+}
+
+.code-phone-run-title {
+  overflow: hidden;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-phone-run-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-4);
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.code-phone-phase {
+  color: var(--foreground);
+  font-weight: var(--fw-medium);
+}
+
+.code-phone-status {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.code-phone-phase-large {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: var(--fs-2xl);
+  letter-spacing: var(--tracking-2xl);
+  line-height: var(--leading-2xl);
+}
+
+.code-phone-card {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-xl);
+  background: var(--card);
+}
+
+.code-phone-card-kicker,
+.code-phone-section-title {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+}
+
+.code-phone-card-text,
+.code-phone-card-note {
+  margin: 0;
+}
+
+.code-phone-card-text {
+  font-size: var(--fs-xl);
+  line-height: 1.45;
+}
+
+.code-phone-command {
+  margin: 0;
+  padding: var(--sp-5);
+  overflow-x: auto;
+  border-radius: var(--r-md);
+  background: var(--muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-lg);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.code-phone-intent {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-medium);
+  line-height: 1.45;
+}
+
+.code-phone-files li,
+.code-phone-step-files,
+.code-phone-key-print {
+  font-family: var(--font-mono);
+  font-size: var(--fs-md);
+  overflow-wrap: anywhere;
+}
+
+.code-phone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.code-phone-primary,
+.code-phone-secondary,
+.code-phone-danger,
+.code-phone-stop {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: 48px;
+  padding: 0 var(--sp-6);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-medium);
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+}
+
+.code-phone-primary {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.code-phone-secondary {
+  background: var(--card);
+  color: var(--foreground);
+}
+
+.code-phone-danger,
+.code-phone-stop {
+  border-color: var(--destructive);
+  background: var(--destructive);
+  color: var(--primary-foreground);
+}
+
+.code-phone-stop {
+  width: 100%;
+}
+
+.code-phone-primary:disabled,
+.code-phone-secondary:disabled,
+.code-phone-danger:disabled,
+.code-phone-stop:disabled {
+  opacity: 0.5;
+}
+
+.code-phone-mic[data-listening="true"] {
+  border-color: var(--destructive);
+  color: var(--destructive);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .code-phone-run-row:hover,
+  .code-phone-secondary:hover {
+    background: var(--secondary);
+  }
+}
+
+.code-phone-section {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.code-phone-step {
+  display: grid;
+  gap: var(--sp-px);
+  padding: var(--sp-3) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.code-phone-step-head {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.code-phone-field,
+.code-phone-input {
+  width: 100%;
+  min-height: 44px;
+  padding: var(--sp-4) var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  font-size: max(16px, var(--fs-xl));
+  resize: vertical;
+}
+
+.code-phone-label {
+  display: grid;
+  gap: var(--sp-2);
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+}
+
+.code-phone-fingerprint {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xl);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.code-phone-key {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: var(--sp-1) var(--sp-4);
+  align-items: center;
+  padding: var(--sp-4) 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.code-phone-key-name {
+  font-weight: var(--fw-medium);
+}
+
+.code-phone-key-print {
+  grid-column: 1;
+  color: var(--muted-foreground);
+}
+
+.code-phone-key .code-phone-link {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  min-height: 44px;
+}
+
+.code-phone-turns li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+}
+
+.code-phone-turns time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}

@@ -104,6 +104,8 @@ import {
   requestAssistantImport,
 } from "../../components/publishing/AssistantImportDialog";
 import { useMobileBootstrap } from "./useMobileBootstrap";
+import { CodeRoute } from "../../components/mobile/screens/code/CodeRoute";
+import { renderPreferredSpeech } from "../../lib/voice-preference";
 import { Spinner } from "../../components/ui/Spinner";
 
 /** Just under the shell's own patience with the sidecar, so the wait is named
@@ -156,6 +158,12 @@ function MobileErrorBanner({ error, onDismiss }: { error: string | null; onDismi
  * CarpeDiemSettings) without the desktop chrome (sidebar, tab strip, HUDs).
  * Desktop keeps `App`; `src/main.tsx` picks the shell per platform.
  */
+/** Reading aloud for the code screens (lot C6.3): the voice the person
+ * chose in Settings, or nothing when none can speak. */
+function speakAloud(text: string): Promise<string | null> {
+  return renderPreferredSpeech(text).catch(() => null);
+}
+
 export function MobileApp() {
   useEffect(() => observeStandaloneImageJobs(), []);
   const [state, dispatch] = useReducer(notesReducer, undefined, createInitialState);
@@ -580,6 +588,12 @@ export function MobileApp() {
         break;
       case "record":
         recordFromOutside();
+        break;
+      // A supervised code run that waits on the person, or is ready to
+      // review (lot C6.3): the run, over the chat tab.
+      case "code":
+        if (nav.tab !== "agent") nav.switchTab("agent");
+        nav.push({ view: "code-run", runId: destination.runId });
         break;
       // A daily brief or an assignment's result: Today, over the chat tab.
       case "today":
@@ -1070,6 +1084,7 @@ export function MobileApp() {
         }}
         onOpenLibrary={() => nav.push({ view: "library" })}
         onOpenToday={() => nav.push({ view: "today" })}
+        onOpenCode={() => nav.push({ view: "code-runs" })}
         archiveFolderId={archiveFolderId}
         ensureArchiveFolder={async () => {
           if (archiveFolderId) return archiveFolderId;
@@ -1156,6 +1171,10 @@ export function MobileApp() {
         }}
       />
     );
+  } else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") {
+    // Fork (lot C6.3): mounted, never called; the screens wait on the
+    // synchronisation's event (src/test/code-run-mirrors-no-polling).
+    screen = <CodeRoute route={top} onBack={nav.pop} onOpen={nav.push} speak={speakAloud} />;
   } else if (top?.view === "library") {
     screen = (
       <div className="mobile-screen-root">

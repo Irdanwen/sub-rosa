@@ -145,7 +145,7 @@ fn failed(error: sqlx::error::Error) -> AppError {
 
 /// SHA-256 over length-prefixed parts, hex: no part can be read as part of
 /// its neighbour.
-fn framed_sha256(domain: &str, parts: &[&str]) -> String {
+pub(crate) fn framed_sha256(domain: &str, parts: &[&str]) -> String {
     let mut hasher = sha2::Sha256::new();
     for part in std::iter::once(&domain).chain(parts.iter()) {
         hasher.update((part.len() as u64).to_be_bytes());
@@ -895,7 +895,8 @@ pub struct ApprovalRequest {
     pub answered_here: bool,
 }
 
-async fn me(pool: &SqlitePool) -> Result<(Option<String>, Option<String>), AppError> {
+/// This device's id and its account's, as the synchronisation holds them.
+pub(crate) async fn me(pool: &SqlitePool) -> Result<(Option<String>, Option<String>), AppError> {
     let row = query("SELECT device_id, account_id FROM account_sync_control WHERE id=1")
         .fetch_optional(pool)
         .await
@@ -916,9 +917,12 @@ pub async fn list_requests(pool: &SqlitePool) -> Result<Vec<ApprovalRequest>, Ap
     let (me, _) = me(pool).await?;
     let rows = query(
         "SELECT r.*, EXISTS(SELECT 1 FROM code_approval_decisions d WHERE d.request_id=r.id AND d.device_id IS ?1) AS answered
-         FROM code_approval_requests r ORDER BY r.updated_at DESC, r.id LIMIT 100",
+         FROM code_approval_requests r WHERE r.rule IS NOT ?2 ORDER BY r.updated_at DESC, r.id LIMIT 100",
     )
     .bind(me.as_deref())
+    // A phone turn (lot C6.3) is this phone's own word to a run, listed by
+    // `code_phone_turns_list`, never a request to answer.
+    .bind(crate::code::phone::TURN_RULE)
     .fetch_all(pool)
     .await
     .map_err(failed)?;

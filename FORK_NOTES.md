@@ -6401,3 +6401,63 @@ bureau ne l'applique que si elle correspond à SON propre enregistrement.
   `desk_only` (« Decide this one on your Mac. »).
 - **Migration** : 085 rejouée par `split_sql_statements` (déclencheurs).
 
+
+## Les écrans iPhone de supervision et la voix (lot C6.3, 2026-11-17, addendum d'ADR-0130)
+
+Le téléphone suit les runs (miroirs), répond aux approbations, et parle au run :
+une **instruction** ou un **stop** signés par la clé d'approbation, jugés au
+bureau comme une décision de C6.2 ; le run énonce son **intention** avant d'agir,
+sous une **retenue** qui refuse tout outil qui modifie, jusqu'à la confirmation
+du téléphone. Aucune migration : les tables de C6.2 portent tout.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/phone/` (`mod.rs` partagé : envoi
+  signé, hachages, lecture de l'intention, liste ; `notice.rs` : les deux
+  notifications ; `desk.rs` bureau : dossier bâti par le bureau, retenue,
+  intention, remise au run, balayage ; `tests.rs`, `desk_tests.rs`),
+  `src-tauri/src/account/sync_code_phone_tests.rs` (banc deux appareils et
+  latence), `src/lib/code/supervision.ts`, `src/components/mobile/screens/code/`
+  (`CodeRoute`, `CodeRunsScreen`, `CodeRunScreen`, `CodeKeysScreen`),
+  `src/components/settings/CodeApprovalKeysCard.tsx` (l'acceptation d'une clé
+  sur le Mac : C6.2 avait la commande, pas l'écran), `src/styles/code-phone.css`,
+  `src/test/code-phone-screens.test.tsx`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code_phone_send`, `code_phone_turns_list` dans les
+    DEUX listes, `code_phone_turn_claim` dans la liste desktop seule
+    (`tests/shared_commands.rs` dit `code::phone::desk::`). Une seule commande
+    d'envoi (`kind` = `say` | `stop`) : le cliquet de taille de `lib.rs`.
+  - `src/lib/hermes-control-plane/use-session-stream.ts` : la fenêtre prend un
+    tour du téléphone pour un chat qu'elle tient (`code_phone_turn_claim`) et
+    le soumet sur sa propre connexion ; une ligne « Depuis votre téléphone » dit
+    d'où viennent le tour et une approbation répondue au téléphone.
+  - `src/lib/agent-chat-runtime.ts`, `src/lib/hermes-session-steer.ts` : la
+    ligne de pilotage porte une étiquette facultative (`label`).
+  - `src/components/agent/AgentWorkspace.tsx` : UNE ligne, l'étiquette affichée
+    (`part.label ?? t("Steering")`) ; le fichier ne grossit pas.
+  - `src/main.tsx` : `code-phone.css`.
+- **Fichiers fork modifiés** : `code/approvals/desk.rs` (`settle` : dossier
+  bâti par le bureau pour un tour du téléphone, insertion conditionnelle au
+  lieu de la réclamation, action après acceptation, balayage des retenues),
+  `code/approvals/mod.rs` (`framed_sha256` et `me` ouverts au crate ; la liste
+  des demandes exclut les tours du téléphone), `code/service/mod.rs` (retenue
+  avant le mode Plan dans `/rules/decide`, intention lue dans `/turn/end`,
+  `sessions_of`), `code/surface/modes.rs` (`reads_only`), `hermes/subrosa_code.py`
+  (`/turn/end` porte la tête du message de la personne et la réponse, bornées),
+  `account/sync.rs` (instantané des miroirs autour de la passe, notifications,
+  mobile seulement), `account/mod.rs` (`phone::desk::install`),
+  `destinations.rs` / `src/lib/destinations.ts` (`subrosa://code/<run>`),
+  `src/app/mobile/` (routes, montage), `AgentScreen.tsx` (entrée « Runs de
+  code »), `AccountSettingsSection.tsx` (montage de la carte des clés, bureau
+  seulement), `src/test/code-run-mirrors-no-polling.test.ts` (liste fermée
+  agrandie, montages de coquille), `src/test/account-settings.test.tsx`
+  (plusieurs écouteurs par événement).
+- **Pièges** :
+  - `prompt.submit` envoyé par une AUTRE connexion que celle de la fenêtre
+    rattache la session à cette connexion (`session["transport"]`) : le chat du
+    bureau cesserait de voir le tour en direct. D'où la fenêtre d'abord (3 s),
+    le processus seulement si personne ne tient le chat.
+  - Un tour arrivé pendant un tour en cours est mis en file par Hermes
+    (`busy_input_mode: queue`) : seule la réponse du tour qui porte l'id court
+    du tour du téléphone est lue comme intention.
+  - Toute coquille qui importe un écran lecteur devient lectrice pour la garde
+    anti-sondage : `SHELL_MOUNTS` (liste exacte) l'exempte tant qu'elle ne fait
+    que le monter.

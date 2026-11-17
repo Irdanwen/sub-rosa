@@ -9496,7 +9496,7 @@ function SteeringPart({
       <span className="agent-steering-icon" aria-hidden>
         <IconArrowCornerDownRight size={14} />
       </span>
-      <span className="agent-steering-label">{t("Steering")}</span>
+      <span className="agent-steering-label">{part.label ?? t("Steering")}</span>
       <span className="agent-steering-text">{part.text}</span>
       <time>{relativeDate(createdAt)}</time>
     </div>

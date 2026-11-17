@@ -11,18 +11,22 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   openExternalUrl: vi.fn(),
   carpeDiemGetSettings: vi.fn(async () => ({ hasApiKey: false })),
-  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  // Every listener of an event (the section, and the phones' keys card of
+  // lot C6.3, both hear `subrosa://sync-updated`).
+  listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
-    mocks.listeners.set(event, handler);
-    return () => mocks.listeners.delete(event);
+    const set = mocks.listeners.get(event) ?? new Set();
+    set.add(handler);
+    mocks.listeners.set(event, set);
+    return () => set.delete(handler);
   }),
 }));
 /** The native side finishes a sign-in and says so; nothing here polls. */
 const emit = async (event: string, payload?: unknown) => {
   await act(async () => {
-    mocks.listeners.get(event)?.({ payload });
+    for (const handler of mocks.listeners.get(event) ?? []) handler({ payload });
   });
 };
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));

@@ -160,6 +160,13 @@ pub const PLAN_READ_ONLY_TOOLS: &[&str] = &[
     "mcp__subrosa_code__structural_search",
 ];
 
+/// Whether `tool` only reads: the file reads and Plan's read-only tools.
+/// What a run held by a phone instruction may still call (lot C6.3).
+#[must_use]
+pub fn reads_only(tool: &str) -> bool {
+    READ_TOOLS.contains(&tool) || PLAN_READ_ONLY_TOOLS.contains(&tool)
+}
+
 /// What a call of Plan asks, as the plugin read it.
 pub struct PlanCall<'a> {
     pub tool: &'a str,

@@ -506,3 +506,112 @@ runs the first version, then the current one, and finds the table, the
 trust and the triggers complete. Once a build carrying 085 is published,
 the file is frozen: any change is a new migration.
 
+## Addendum 2026-11-17: the phone's screens, and speaking to the run (lot C6.3)
+
+C6.3 gives the phone its screens and lets the person talk to a run from it.
+No migration and no new routing class: the tables of C6.2 carry everything,
+and no new ADR number, the decision extends this one.
+
+1. **The screens read, and wait.** `src/components/mobile/screens/code/`
+   lists the runs other devices run (`code_run_mirrors_list`), shows one
+   (phase, cost, the step digest as the diff's summary: each step's tool and
+   the files it names; the diff itself stays on the Mac), its approval
+   requests (the summary of C6.2 whole, "Approve with Face ID" and "Refuse";
+   a `desk_only` call says "Decide this one on your Mac." and offers no
+   button), and the approval keys (this phone's fingerprint large, in two
+   lines of four groups; enrolment; revocation of any key, the follow-up of
+   C6.2). Every read is on mount and on `subrosa://sync-updated`. The
+   anti-polling test's closed list grows by exactly four entries, each
+   checked to hold no clock: `src/lib/errors.ts`, `StackHeader.tsx`,
+   `ui/EmptyState.tsx` and the package `central-icons/IconMicrophone`; and
+   by a closed list of **shell mounts**: `MobileApp.tsx` may mount
+   `CodeRoute` and `AccountSettingsSection.tsx` may mount
+   `CodeApprovalKeysCard` without becoming readers, while every mention of
+   the component is a self-closing element whose props are plain names (no
+   call, no arrow, no spread, no `key`); anything else makes the shell a
+   reader, judged. Tested, with a mutant for each form. The desk had no
+   screen for C6.2's acceptance: `CodeApprovalKeysCard` (Settings, Account,
+   desktop only) shows each phone key's fingerprint and accepts it after the
+   person confirms the phone shows the same.
+2. **A phone turn is judged like a decision.** An instruction (or a stop)
+   is a row of `code_approval_requests` the PHONE authors (`rule` =
+   `phone`, the text in `summary`, a nonce it drew, an expiry ten minutes
+   away), signed at once by `approvals::decide` with the approval key: the
+   decision's `args_sha256` is `phone::turn_hash` of the tool, the run, the
+   call id and the exact text. `approvals::desk::settle` judges it with
+   `approvals::verify`, against a record the desk builds from its OWN facts
+   (`phone::desk::turn_pending`): the run is one of this desk's, mirrored as
+   this device's and running; the hash is recomputed from the text it will
+   hand over (the row's own hash is never read); the row's author is the
+   decision's device; the expiry is in the future and at most ten minutes
+   (and the clock margin) away. The record is written closed by a
+   conditional insert (`record_turn`), the nonce enters the ledger: a turn
+   serves once. A turn whose signature failed on the phone is deleted there,
+   never sent unsigned; an unsigned, replayed, altered (text, tool, run,
+   author) or late turn is refused, journaled, and never reaches the run. A
+   turn for another desk's run is that desk's (`unknown_request`, silent).
+3. **The run states its intent before it acts.** An accepted instruction
+   puts its run under a **hold** (memory of the desk's process): the code
+   service answers every tool of the run before its mode and its rules
+   (`phone::desk::hold_gate`): the reads pass, everything else is refused
+   with a message asking for the intent. The instruction is handed to the
+   run marked `[From your phone · <short id>]`, asking for two lines,
+   `Intent:` and `Files:`, then the end of the turn. The plugin's
+   `post_llm_call` hook (`/turn/end`) now carries the head of the turn's user
+   message and its reply, bounded (400 and 4,000 characters); the desk reads
+   them only for the held turn (its user message carries the short id): the
+   reply is parsed (`phone::parse_intent`: the sentence, at most 300
+   characters, and at most twelve plain relative files, else nothing) and
+   published as an ordinary approval request (`tool` = `intent`), `open`
+   with the summary the phone is shown, or `desk_only` when any part cannot
+   be shown whole. The phone confirms it (`once`) or corrects it (`deny`)
+   with the C6.2 decision, judged by the unchanged path; a confirmation
+   lifts the hold and hands the run "Confirmed on the phone. Go ahead with
+   what you stated, and only that."; a correction lifts it and says nothing.
+   Only the intent of the hold that stands lifts it. **Silence is a
+   refusal**: a hold past 45 minutes, or whose intent closed without the
+   phone, stops the run's turn (`session.interrupt`, as the guard does) and
+   lifts. Not enforced: that the run, once confirmed, touches only the files
+   it named.
+4. **A stop** (touched, or a dictated "stop" while the run works: a closed
+   list of words in six languages, alone or with a courtesy) is a signed
+   phone turn too; accepted, it lifts the hold and interrupts the turn.
+5. **Handed over as the person's turn, marked.** `prompt.submit` sent on a
+   connection other than the window's moves the session's stream to it (the
+   runtime rebinds `session["transport"]`), and the desk's chat would stop
+   showing the turn live. So the desk offers the turn to the window
+   (`subrosa://code-phone-turn`); the window, when it holds the chat, takes
+   it (`code_phone_turn_claim`, desktop only) and submits it on its own
+   connection, under a line "From your phone"; past three seconds the desk's
+   process submits it through the app's gateway client. One side, once. An
+   approval answered on the phone also leaves the line "Approved (Refused)
+   on your phone." in the desk's chat. Nothing else on the desk changed.
+6. **Two notifications, and what a locked phone gets.** After each pass on
+   the phone, the mirrors before and after are compared: a run that started
+   waiting ("Waiting for your answer.") or whose working turn ended ("Ready
+   to review."); the title is the run's title (or "A code run") and nothing
+   else of the run; a tap opens it (`subrosa://code/<run>`). There is no
+   push service: a locked iPhone is told only when iOS grants the app a
+   background refresh (`ios_background`, at its discretion, often tens of
+   minutes, never after the app was swiped away), or when the person opens
+   it. The thirty minutes of P6 are a property of the desk's waits (45
+   minutes for an approval or an intent), not a promise that the phone
+   rings.
+7. **The voice.** Dictation is the app's (`mobile_dictation_*`, the
+   transcription model of the account); its text fills the field, read by
+   the person before "Send with Face ID". The intent is read aloud with the
+   voice chosen in Settings (`renderPreferredSpeech`, injected by the shell)
+   when the instruction was dictated, or on "Read aloud". No new dependency.
+
+**Measured.** The gate of idea 7 (20 dictated code instructions, street,
+café and wind noise mixed here at 5 dB, `_pilot/p6-c63/voice/mesure.md`):
+**10 of 20 misunderstood (50 %), every one visible in the read-back**; with
+clean audio 5 of 20; with whisper and the repository's file names as a
+prompt, 10 of 20. **The gate (under 10 %) is not passed**: the read-back
+catches every misunderstanding, and there are five times too many, almost
+all on code identifiers said in French (`Header.tsx` heard "raid",
+`payments.rs` "PEM", `2.4.0` "4.0"). The measure skips the person's own
+reading of the transcript before sending. Cost: $0.095. The round trip of a
+spoken turn with the product's drivers is printed by
+`account::sync_code_runs_tests::phone::a_spoken_turn_round_trip_through_the_products_drivers`
+(numbers in the lot's report); the test fails above five seconds at p95.

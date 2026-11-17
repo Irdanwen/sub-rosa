@@ -952,3 +952,6 @@ async fn the_end_of_a_turn_sends_what_the_interval_held_back() {
 
 #[path = "sync_code_approvals_tests.rs"]
 mod approvals;
+
+#[path = "sync_code_phone_tests.rs"]
+mod phone;

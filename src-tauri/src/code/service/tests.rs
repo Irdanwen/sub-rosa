@@ -268,6 +268,15 @@ fn the_plugin_hides_its_token_frames_all_but_readers_and_always_ends() {
          posts.clear()\n\
          plugin._turn_ended(session_id='s')\n\
          assert [p[0] for p in posts] == ['/turn/end'], posts\n\
+         bodies = []\n\
+         plugin._post = lambda path, body, timeout: bodies.append((path, body))\n\
+         plugin._turn_ended(session_id='s', user_message='[From your phone \u00b7 ab12cd34] ' + 'u' * 900, assistant_response='Intent: x.\\n' + 'r' * 9000)\n\
+         assert bodies[0][0] == '/turn/end', bodies\n\
+         assert len(bodies[0][1]['user_message']) == 400 and len(bodies[0][1]['reply']) == 4000, bodies\n\
+         assert bodies[0][1]['user_message'].startswith('[From your phone'), bodies\n\
+         bodies.clear()\n\
+         plugin._turn_ended(session_id='s', user_message=None, assistant_response=None)\n\
+         assert 'reply' not in bodies[0][1] and 'user_message' not in bodies[0][1], bodies\n\
          print('ok')\n";
     let output = Command::new("python3")
         .arg("-c")
@@ -1511,6 +1520,25 @@ fn the_rules_answer_the_runtime_that_serves_the_run_and_ask_any_other() {
     let tool = mode_only("session-rules-j", "delegate_task");
     assert_eq!(tool["action"], "deny", "{tool}");
     crate::code::surface::modes::remember("run_rules_j", crate::code::surface::modes::Mode::Build);
+    // A run held by an instruction from the phone (lot C6.3): answered
+    // before the mode and the rules; the reads pass, nothing else does,
+    // until the person confirms the run's intent.
+    crate::code::phone::desk::hold_for_tests("run_rules_j", "6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b");
+    let held = ask(&token_jailed, "session-rules-j", "ls");
+    assert_eq!(
+        (held["action"].as_str(), held["rule_key"].as_str()),
+        (Some("deny"), Some("phone_intent")),
+        "{held}"
+    );
+    for tool in ["write_file", "patch", "delegate_task", "browser_navigate"] {
+        let refused = mode_only("session-rules-j", tool);
+        assert_eq!(refused["action"], "deny", "{tool}: {refused}");
+    }
+    let read = mode_only("session-rules-j", "read_file");
+    assert_eq!(read["action"], "allow", "{read}");
+    crate::code::phone::desk::lift_for_tests("run_rules_j");
+    let lifted = ask(&token_jailed, "session-rules-j", "ls");
+    assert_eq!(lifted["action"], "allow", "{lifted}");
     unregister("session-rules-j");
     unregister("session-rules-u");
     jailed_run.close();

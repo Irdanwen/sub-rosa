@@ -214,3 +214,20 @@
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
 }
+
+/* A phone's approval key, accepted on this Mac (lot C6.3): the fingerprint
+ * large enough to compare, group by group, with the phone's. */
+.code-approval-fingerprint {
+  margin: var(--sp-2) 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+}
+.code-approval-key-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  align-items: flex-start;
+}

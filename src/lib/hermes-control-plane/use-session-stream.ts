@@ -15,7 +15,14 @@
  *   callbacks.
  */
 import { codeTurnEnded } from "../code-mode";
-import { rememberAnsweredOnPhone, requestAnsweredOnPhone } from "../code/phone-approval";
+import {
+  answeredOnPhoneText,
+  claimPhoneTurn,
+  listenPhoneTurns,
+  phoneMarkEvent,
+  rememberAnsweredOnPhone,
+  requestAnsweredOnPhone,
+} from "../code/phone-approval";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { dispatchAgentSessionStatus, repeatsLastAgentSessionStatus } from "../agent-events";
 import {
@@ -185,6 +192,43 @@ export function useSessionStream({
   const turnCallbacksRef = useRef({ onTurnCompleted, onUnconsumedSteers, onTurnEnded });
   turnCallbacksRef.current = { onTurnCompleted, onUnconsumedSteers, onTurnEnded };
 
+  // Fork (lot C6.3): a turn from the phone for a run whose chat this window
+  // holds is taken here and submitted on this window's own connection, so
+  // the chat streams it like any turn, under a line saying where it came
+  // from. A chat this window does not hold is handed over by the desk's own
+  // process after a short grace (`code::phone::desk`).
+  const phoneTurnRef = useRef({ buffer, gateways, refreshSession });
+  phoneTurnRef.current = { buffer, gateways, refreshSession };
+  useEffect(
+    () =>
+      listenPhoneTurns((offer) => {
+        const { buffer: live, gateways: held, refreshSession: refresh } = phoneTurnRef.current;
+        const stored = offer.sessions.find(
+          (id) =>
+            sessionGatewayUnlistenRef.current.has(id) && held.runtimeSessionIdsRef.current[id],
+        );
+        if (!stored) return;
+        void (async () => {
+          if (!(await claimPhoneTurn(offer.turnId))) return;
+          live.pushLiveEvent(stored, phoneMarkEvent(stored, offer.shown));
+          try {
+            const gateway = await held.ensureHermesGateway(sessionUnrestricted(stored));
+            await gateway.request("prompt.submit", {
+              session_id: held.runtimeSessionIdsRef.current[stored],
+              text: offer.text,
+            });
+            void refresh(stored, { keepLiveFrames: true });
+          } catch {
+            live.pushLiveEvent(
+              stored,
+              phoneMarkEvent(stored, t("This message from your phone could not reach the run.")),
+            );
+          }
+        })();
+      }),
+    [],
+  );
+
   /** Ends a session's subscription, if it has one. */
   function detachSession(sessionId: string) {
     sessionGatewayUnlistenRef.current.get(sessionId)?.();
@@ -232,6 +276,12 @@ export function useSessionStream({
       if (answeredOnPhone) {
         rememberAnsweredOnPhone(answeredOnPhone);
         pendingActionStore.resolveRequest(event.session_id, answeredOnPhone);
+        // Lot C6.3: the chat says the answer came from the phone.
+        const choice = (event.payload as { choice?: unknown } | undefined)?.choice;
+        buffer.pushLiveEvent(
+          storedSessionId,
+          phoneMarkEvent(storedSessionId, answeredOnPhoneText(choice)),
+        );
       } else if (classified.kind === "unsupported") {
         // Feed the bounded per-session store so the user gets a recoverable
         // notice (when this is the active session) and developers get a

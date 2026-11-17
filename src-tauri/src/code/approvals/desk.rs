@@ -699,6 +699,10 @@ pub async fn settle(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<usize, AppError> {
     close_expired(pool, now).await?;
+    // A phone instruction left unanswered stops its run's turn (lot C6.3).
+    for stop in crate::code::phone::desk::sweep(pool, now).await {
+        crate::code::phone::desk::perform(stop);
+    }
     let (me, account) = me(pool).await?;
     let Some(account) = account else {
         return Ok(0);
@@ -727,13 +731,30 @@ pub async fn settle(
         else {
             continue;
         };
-        let pending = query("SELECT * FROM code_approvals WHERE id=?1")
+        let mut pending = query("SELECT * FROM code_approvals WHERE id=?1")
             .bind(&decision.request_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(failed)?
             .as_ref()
             .and_then(pending_of);
+        // A phone turn (lot C6.3) has no record until it holds: the desk
+        // builds the one it is judged against from its own facts, and
+        // nothing the turn's row says of itself but its text.
+        let mut turn = None;
+        let mut early = None;
+        if pending.is_none() {
+            match crate::code::phone::desk::turn_pending(&mut tx, &decision, me.as_deref(), now)
+                .await?
+            {
+                Some(Ok(found)) => {
+                    pending = Some(found.pending.clone());
+                    turn = Some(found);
+                }
+                Some(Err(refusal)) => early = Some(refusal),
+                None => {}
+            }
+        }
         let nonce_used = query("SELECT 1 FROM code_approval_nonces WHERE nonce=?1")
             .bind(&decision.nonce)
             .fetch_optional(&mut *tx)
@@ -767,19 +788,28 @@ pub async fn settle(
                 .await
                 .map_err(failed)?
                 .is_some();
-        let mut verdict = verify(
-            &decision,
-            pending.as_ref(),
-            nonce_used,
-            key.as_ref(),
-            &account,
-            now,
-        );
+        let mut verdict = match early {
+            Some(refusal) => Err(refusal),
+            None => verify(
+                &decision,
+                pending.as_ref(),
+                nonce_used,
+                key.as_ref(),
+                &account,
+                now,
+            ),
+        };
         if verdict == Err(super::Refusal::UnknownKey) && enrolled_only {
             verdict = Err(super::Refusal::KeyNotAccepted);
         }
         if let Ok(choice) = verdict {
-            let claimed = claim(&mut tx, &decision.request_id, choice, &decision.id).await?;
+            let claimed = match &turn {
+                Some(turn) => {
+                    crate::code::phone::desk::record_turn(&mut tx, turn, choice, &decision.id, now)
+                        .await?
+                }
+                None => claim(&mut tx, &decision.request_id, choice, &decision.id).await?,
+            };
             if claimed == 1 {
                 query("INSERT INTO code_approval_nonces(nonce, used_at) VALUES(?1, ?2)")
                     .bind(&decision.nonce)
@@ -810,6 +840,14 @@ pub async fn settle(
                 accepted += 1;
                 tracing::info!(request = %decision.request_id, "code approvals: a phone decision was accepted");
                 wake(&decision.request_id);
+                // A phone turn or an intent (lot C6.3): what it does.
+                match crate::code::phone::desk::accepted(pool, &decision.request_id, now).await {
+                    Ok(Some(action)) => crate::code::phone::desk::perform(action),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(code = %error.code, "code phone: an accepted turn was not acted on");
+                    }
+                }
             }
             // A decision about another desk's request is not this one's to
             // refuse aloud.
