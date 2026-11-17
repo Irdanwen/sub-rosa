@@ -94,7 +94,7 @@ fn the_runtime_waits_as_long_as_a_request_lives() {
             "approvals:\n  mode: manual\n  cron_mode: deny\n  timeout: {APPROVAL_WAIT_SECONDS}\n"
         )
     );
-    assert!(APPROVAL_WAIT_SECONDS > 30 * 60 + EXPIRY_MARGIN_SECONDS);
+    const { assert!(APPROVAL_WAIT_SECONDS > 30 * 60 + EXPIRY_MARGIN_SECONDS) };
 }
 
 #[test]
