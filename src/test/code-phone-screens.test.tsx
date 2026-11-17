@@ -323,6 +323,8 @@ describe("the pure parts", () => {
       "",
       "please",
       "stop stop stop stop stop stop stop",
+      // Seven words, most of them courtesy: too long to be taken for a stop.
+      "ok hey stop please now bitte jetzt",
     ])
       expect(isStopUtterance(said), said).toBe(false);
   });
