@@ -230,13 +230,25 @@ fn said(run: &str) -> Vec<String> {
 async fn a_signed_instruction_is_judged_like_a_decision_and_handed_over() {
     let b = bench().await;
     let turn = say(&b, SAY, "Fix the failing test in src/parser.rs").await;
-    assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 1);
+    // French reaches the desk through the receiver's closed list, judged alike.
+    let french = say(
+        &b,
+        SAY,
+        "Corrige le test qui échoue, sans toucher au panier",
+    )
+    .await;
+    assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 2);
     assert_eq!(
         verdict(&b.desk, &turn).await,
         Some(("accepted".into(), "once".into()))
     );
+    assert_eq!(
+        verdict(&b.desk, &french).await,
+        Some(("accepted".into(), "once".into()))
+    );
     let texts = said(&b.run);
-    assert_eq!(texts.len(), 1);
+    assert_eq!(texts.len(), 2);
+    assert!(texts[1].contains("Corrige le test qui échoue"));
     assert!(texts[0].starts_with(&marker(&turn)));
     assert!(texts[0].contains("Fix the failing test in src/parser.rs"));
     assert!(texts[0].contains("Intent:"));

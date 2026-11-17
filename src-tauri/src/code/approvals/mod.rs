@@ -367,9 +367,17 @@ fn name_char(c: char) -> bool {
 /// the receiver's closed list.
 #[must_use]
 pub fn phone_safe(text: &str) -> bool {
+    safe_with(text, displayable)
+}
+
+/// [`phone_safe`] over another closed alphabet: what a phone turn and an
+/// intent may say (lot C6.3, `code::phone::prose_char`). Every other rule
+/// holds: bounded, blanks in view, nothing credential-shaped, no absolute
+/// path.
+pub(crate) fn safe_with(text: &str, allowed: fn(char) -> bool) -> bool {
     if text.is_empty()
         || text.chars().count() > MAX_SUMMARY_CHARS
-        || !text.chars().all(displayable)
+        || !text.chars().all(allowed)
         || !blanks_in_view(text)
     {
         return false;
@@ -772,7 +780,15 @@ pub fn admit_request(
     // What the writer shows, or nothing for a call decided at the desk.
     let summary = text(row, "summary")?;
     let status = text(row, "status")?;
-    if (!summary.is_empty() && !phone_safe(summary)) || (status == "open" && summary.is_empty()) {
+    // A phone turn and an intent are prose (lot C6.3): their own closed
+    // alphabet, the Latin script's accented letters included; every other
+    // request shows what runs, printable ASCII only.
+    let shown = if crate::code::phone::is_prose_rule(text(row, "rule")?) {
+        crate::code::phone::prose_safe(summary)
+    } else {
+        phone_safe(summary)
+    };
+    if (!summary.is_empty() && !shown) || (status == "open" && summary.is_empty()) {
         return Err(invalid());
     }
     let rule = text(row, "rule")?;

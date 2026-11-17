@@ -80,12 +80,69 @@ pub fn intent_hash(run_id: &str, call_id: &str, summary: &str) -> String {
     approvals::framed_sha256(INTENT_DOMAIN, &[run_id, call_id, summary])
 }
 
-/// Whether `text` may be a phone turn's: what the phone may be shown of an
-/// approval (`approvals::phone_safe`: printable, bounded, no secret, no
-/// absolute path), and not blank. The desk checks it again.
+/// The characters of prose a phone turn or an intent may carry: printable
+/// ASCII and the line break, the letters of the Latin script with their
+/// accents (Latin-1 Supplement and Latin Extended-A, letters only, without
+/// the dotless i, the long s and the kra, which pass for ASCII letters), and
+/// the quotation marks and the ellipsis a French or Spanish sentence uses.
+/// Nothing of another script, no combining mark, no direction control: what
+/// runs (a command, a file name) stays ASCII (`approvals::displayable`).
+#[must_use]
+pub fn prose_char(c: char) -> bool {
+    approvals::displayable(c)
+        || (('\u{c0}'..='\u{17e}').contains(&c)
+            && c.is_alphabetic()
+            && !matches!(c, '\u{131}' | '\u{138}'))
+        || matches!(
+            c,
+            '\u{2019}'
+                | '\u{2018}'
+                | '\u{201c}'
+                | '\u{201d}'
+                | '\u{ab}'
+                | '\u{bb}'
+                | '\u{bf}'
+                | '\u{a1}'
+                | '\u{2026}'
+        )
+}
+
+/// Whether `text` is prose the phone may send or be shown: `prose_char`
+/// throughout, and every rule of `approvals::phone_safe` (bounded, blanks
+/// in view, nothing credential-shaped, no absolute path).
+#[must_use]
+pub fn prose_safe(text: &str) -> bool {
+    approvals::safe_with(text, prose_char)
+}
+
+/// The rules whose requests carry prose: a phone turn's, an intent's.
+#[must_use]
+pub fn is_prose_rule(rule: &str) -> bool {
+    rule == TURN_RULE || rule == INTENT_RULE
+}
+
+/// Prose as it is sent and bound: the spaces typography puts before a
+/// colon (no-break, narrow, thin) and the typographic dashes written plain,
+/// the ends trimmed. What is left either passes `prose_safe` or not.
+#[must_use]
+pub fn normalize_prose(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{a0}' | '\u{202f}' | '\u{2009}' => ' ',
+            '\u{2013}' | '\u{2014}' => '-',
+            other => other,
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Whether `text` may be a phone turn's: prose the phone may show
+/// ([`prose_safe`]), already normalized, and not blank. The desk checks it
+/// again.
 #[must_use]
 pub fn turn_text_ok(text: &str) -> bool {
-    !text.trim().is_empty() && text == text.trim() && approvals::phone_safe(text)
+    !text.trim().is_empty() && text == normalize_prose(text) && prose_safe(text)
 }
 
 /// The short id the desk writes in the turn it hands to the run, so the
@@ -161,6 +218,11 @@ const NO_FILES: &[&str] = &[
 /// intent at the desk.
 #[must_use]
 pub fn parse_intent(reply: &str) -> Option<Intent> {
+    let reply = reply
+        .lines()
+        .map(normalize_prose)
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut sentence: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
     let mut in_files = false;
@@ -202,15 +264,17 @@ pub fn parse_intent(reply: &str) -> Option<Intent> {
     if files.len() > MAX_INTENT_FILES {
         return None;
     }
+    // A file is what runs: plain relative ASCII, or the intent stays at
+    // the desk.
     let files: Option<Vec<String>> = files
         .iter()
-        .map(|f| crate::code::mirror::safe_relative(f))
+        .map(|f| crate::code::mirror::safe_relative(f).filter(|f| f.is_ascii()))
         .collect();
     let intent = Intent {
         sentence,
         files: files?,
     };
-    approvals::phone_safe(&intent.summary()).then_some(intent)
+    prose_safe(&intent.summary()).then_some(intent)
 }
 
 /// A phone turn this device sent, as its run's screen lists it.
@@ -255,7 +319,12 @@ pub async fn send(
             "A phone turn is an instruction or a stop.",
         ));
     }
-    let text = if tool == STOP { STOP_TEXT } else { text.trim() };
+    let text = if tool == STOP {
+        STOP_TEXT.to_string()
+    } else {
+        normalize_prose(text)
+    };
+    let text = text.as_str();
     if !turn_text_ok(text) {
         return Err(AppError::new(
             "code_phone_text_invalid",

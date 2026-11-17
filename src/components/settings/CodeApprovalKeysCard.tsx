@@ -20,7 +20,11 @@ export function CodeApprovalKeysCard() {
   const keys = useSupervised<ApprovalKey[]>(listApprovalKeys, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [comparing, setComparing] = useState<string | null>(null);
+  // Lot C6.3, suivi L2 of C6.2: the person types one group of the
+  // fingerprint as the PHONE shows it, chosen here at random, rather than
+  // comparing two screens by eye.
+  const [comparing, setComparing] = useState<{ keyId: string; group: number } | null>(null);
+  const [typed, setTyped] = useState("");
   const live = keys.data.filter((key) => !key.revokedAt && !key.here);
   if (keys.loaded && live.length === 0) return null;
 
@@ -35,15 +39,20 @@ export function CodeApprovalKeysCard() {
     } finally {
       setBusy(false);
       setComparing(null);
+      setTyped("");
     }
   }
+
+  const groupOf = (fingerprint: string, group: number) => fingerprint.split("-")[group - 1] ?? "";
+  const typedMatches = (fingerprint: string, group: number) =>
+    typed.trim().toUpperCase() === groupOf(fingerprint, group) && typed.trim().length === 4;
 
   return (
     <div className="settings-card account-card">
       <h3 className="settings-row-title">{t("Code approvals from your phone")}</h3>
       <p className="settings-row-description">
         {t(
-          "A phone answers your code runs only with a key you accepted here. Accept a key only if your phone shows exactly the same fingerprint.",
+          "A phone answers your code runs only with a key you accepted here. To accept one, you type a group of the fingerprint your phone shows.",
         )}
       </p>
       {live.map((key) => (
@@ -57,30 +66,43 @@ export function CodeApprovalKeysCard() {
                 : t("Not accepted: it answers nothing yet.")}{" "}
               {t("Device {device}.", { device: key.deviceId })}
             </p>
-            {comparing === key.id ? (
-              <p className="settings-row-description">
-                {t("Does your phone show exactly {fingerprint}?", {
-                  fingerprint: key.fingerprint,
-                })}
-              </p>
+            {comparing?.keyId === key.id ? (
+              <label className="settings-row-description code-approval-group">
+                {t(
+                  "On your phone, read group {group} of the fingerprint (counted from 1, left to right, top line first) and type it here.",
+                  { group: comparing.group },
+                )}
+                <input
+                  className="code-approval-group-input"
+                  value={typed}
+                  maxLength={4}
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(event) => setTyped(event.target.value)}
+                  aria-label={t("Group {group} as your phone shows it", { group: comparing.group })}
+                />
+              </label>
             ) : null}
           </div>
           <div className="code-approval-key-actions">
-            {key.acceptedHere ? null : comparing === key.id ? (
+            {key.acceptedHere ? null : comparing?.keyId === key.id ? (
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={busy}
+                disabled={busy || !typedMatches(key.fingerprint, comparing.group)}
                 onClick={() => void run(() => acceptApprovalKey(key.id, key.fingerprint))}
               >
-                {t("Yes, accept it")}
+                {t("Accept this key")}
               </button>
             ) : (
               <button
                 type="button"
                 className="btn btn-secondary"
                 disabled={busy}
-                onClick={() => setComparing(key.id)}
+                onClick={() => {
+                  setTyped("");
+                  setComparing({ keyId: key.id, group: 1 + Math.floor(Math.random() * 8) });
+                }}
               >
                 {t("Compare and accept")}
               </button>

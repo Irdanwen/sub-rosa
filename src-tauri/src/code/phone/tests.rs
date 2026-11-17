@@ -278,3 +278,55 @@ async fn a_turn_whose_signature_fails_is_never_left_to_leave() {
         .get("n");
     assert_eq!(left, 0);
 }
+
+/// French is spoken here (lot C6.3, after the ASCII-only summaries of C6.2
+/// pass 3): a phone turn and an intent are prose, the Latin script's
+/// accents included; nothing that can pass for an ASCII letter, no other
+/// script, no mark that lands on its neighbour, and what runs stays ASCII.
+#[test]
+fn prose_is_the_latin_script_and_what_runs_stays_ascii() {
+    assert!(turn_text_ok(
+        "Corrige le test qui échoue dans total.test.ts, sans toucher au panier."
+    ));
+    assert!(turn_text_ok(
+        "Añade una prueba; ¿está bien? «Oui» et l’import…"
+    ));
+    assert!(turn_text_ok("Füge einen Test hinzu: Größe prüfen"));
+    for refused in [
+        "Run ./sеtup.sh",            // a Cyrillic e
+        "rm ｒｆ build",             // fullwidth letters
+        "Fix the \u{202e}test",      // a direction control
+        "Fix the e\u{301}test",      // a combining mark
+        "ınstall it",                // the dotless i
+        "Run the tests \u{200b}now", // a zero-width space
+        "اختبار",                    // another script
+    ] {
+        assert!(!turn_text_ok(refused), "{refused:?}");
+        assert!(!prose_safe(refused), "{refused:?}");
+    }
+    // Typography is written plain before it is sent and bound.
+    assert_eq!(
+        normalize_prose("Fichiers\u{a0}: a.rs \u{2014} b.rs "),
+        "Fichiers : a.rs - b.rs"
+    );
+    assert!(
+        !turn_text_ok("Fichiers\u{a0}: a.rs"),
+        "the phone normalizes first"
+    );
+    // An intent in French is shown; a file name stays ASCII.
+    let intent = parse_intent(
+        "Intention\u{a0}: J’ajouterai un test vérifiant le panier vide.\nFichiers\u{a0}: src/cart/total.test.ts",
+    )
+    .unwrap();
+    assert_eq!(
+        intent.sentence,
+        "J’ajouterai un test vérifiant le panier vide."
+    );
+    assert_eq!(intent.files, vec!["src/cart/total.test.ts"]);
+    assert_eq!(
+        parse_intent("Intent: Rename it.\nFiles: src/résumé.rs"),
+        None
+    );
+    // An approval's summary keeps to ASCII (C6.2 pass 3).
+    assert!(!approvals::phone_safe("Corrige le test qui échoue"));
+}

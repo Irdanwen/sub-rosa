@@ -231,3 +231,13 @@
   gap: var(--sp-3);
   align-items: flex-start;
 }
+.code-approval-group {
+  display: grid;
+  gap: var(--sp-2);
+}
+.code-approval-group-input {
+  width: 8ch;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xl);
+  text-transform: uppercase;
+}

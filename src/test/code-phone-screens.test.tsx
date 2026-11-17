@@ -33,6 +33,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 import { CodeKeysScreen } from "../components/mobile/screens/code/CodeKeysScreen";
 import { CodeRunScreen } from "../components/mobile/screens/code/CodeRunScreen";
 import { CodeRunsScreen } from "../components/mobile/screens/code/CodeRunsScreen";
+import { CodeApprovalKeysCard } from "../components/settings/CodeApprovalKeysCard";
 
 const RUN = "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f70";
 
@@ -234,6 +235,42 @@ describe("the runs and the keys", () => {
     await user.click(screen.getByRole("button", { name: "Revoke this key" }));
     await user.click(screen.getByRole("button", { name: "Revoke" }));
     expect(mocks.invoke).toHaveBeenCalledWith("code_approval_key_revoke", { keyId: "k1" });
+  });
+});
+
+describe("the desk's acceptance (suivi L2 of C6.2)", () => {
+  it("accepts a phone's key only once a group read on the phone is typed", async () => {
+    keys = [
+      {
+        id: "k1",
+        deviceId: "phone",
+        deviceName: "iPhone",
+        declaredProtection: "secure_enclave_biometry",
+        fingerprint: "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+        createdAt: "2026-11-17T10:00:00Z",
+        revokedAt: null,
+        here: false,
+        acceptedHere: false,
+      },
+    ];
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const user = userEvent.setup();
+    render(<CodeApprovalKeysCard />);
+    await user.click(await screen.findByRole("button", { name: "Compare and accept" }));
+    const accept = screen.getByRole("button", { name: "Accept this key" });
+    expect(accept).toBeDisabled();
+    const field = screen.getByLabelText("Group 5 as your phone shows it");
+    await user.type(field, "2C3D");
+    expect(accept).toBeDisabled();
+    await user.clear(field);
+    await user.type(field, "8293");
+    expect(accept).toBeEnabled();
+    await user.click(accept);
+    expect(mocks.invoke).toHaveBeenCalledWith("code_approval_key_accept", {
+      keyId: "k1",
+      fingerprint: "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+    });
+    random.mockRestore();
   });
 });
 
