@@ -53,6 +53,7 @@ struct Out {
 
 impl Out {
     fn emit(&mut self, event: CodeEvent) {
+        crate::code::mirror::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
         let mut stdout = std::io::stdout().lock();
         let _ = serde_json::to_writer(&mut stdout, &line);

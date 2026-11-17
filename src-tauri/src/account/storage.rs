@@ -107,6 +107,12 @@ fn parse_version(value: &str) -> Option<(u64, u64, u64)> {
 /// sent, and only an app that checks its chunks first may meet the sweep. A
 /// browser is left out: the site is published with every release.
 pub(super) fn format_blockers(devices: &[Value]) -> Vec<String> {
+    blockers_before(devices, FORMAT_V2_SINCE)
+}
+
+/// The native apps, not revoked, that announce no version or one before
+/// `since`: what holds back anything only newer apps read.
+pub(super) fn blockers_before(devices: &[Value], since: (u64, u64, u64)) -> Vec<String> {
     devices
         .iter()
         .filter(|d| d["kind"].as_str() != Some("browser") && d["revoked_at"].is_null())
@@ -114,7 +120,7 @@ pub(super) fn format_blockers(devices: &[Value]) -> Vec<String> {
             d["app_version"]
                 .as_str()
                 .and_then(parse_version)
-                .is_none_or(|v| v < FORMAT_V2_SINCE)
+                .is_none_or(|v| v < since)
         })
         .map(|d| d["name"].as_str().unwrap_or_default().to_string())
         .collect()
@@ -134,6 +140,9 @@ async fn refresh_gate(pool: &SqlitePool, s: &Session) -> Result<(), AppError> {
     let blockers = format_blockers(&devices);
     // The list always holds the device asking; empty, it says nothing.
     let open = !devices.is_empty() && blockers.is_empty();
+    // Run mirrors wait for every app that reads them (ADR-0130).
+    let mirrors = !devices.is_empty() && super::code_runs::mirror_blockers(&devices).is_empty();
+    super::code_runs::set_gate(pool, mirrors).await?;
     query(
         "UPDATE account_storage_state SET format_v2=?,blockers_json=?,gate_checked_at=? WHERE id=1",
     )

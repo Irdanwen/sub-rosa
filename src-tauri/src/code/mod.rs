@@ -2,6 +2,9 @@
 //!
 //! - [`event`]: the neutral contract every engine's run is reported in.
 //! - [`hermes_adapter`]: Hermes gateway frames to that contract.
+//! - [`mirror`]: what the other devices of the account see of a run, its
+//!   state and a bounded digest of its steps, synchronised sealed (lot C6.1,
+//!   ADR-0130). Shared: the phone reads it, the desktop writes it.
 //! - `cli` (desktop): `subrosa-code run`, a run without a window, its events
 //!   written as JSON lines (docs/code-cli.md).
 //! - `timeline` (desktop): every step of a run, observed in a shadow git
@@ -51,6 +54,7 @@
 
 pub mod event;
 pub mod hermes_adapter;
+pub mod mirror;
 
 #[cfg(desktop)]
 pub mod acp;

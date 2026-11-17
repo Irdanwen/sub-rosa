@@ -6240,3 +6240,83 @@ dans `june-api/`, aucun patch Hermes géré, aucune migration.
   (`code::cli::run::cli_completion_proxy`, `code_runtime::file_run_home`) ;
   rôles de message en liste fermée (`system`, `developer`, `user`,
   `assistant`, `tool`).
+
+## Les runs suivis depuis le téléphone (lot C6.1, 2026-11-16, ADR-0130)
+
+Un run de code se suit depuis le téléphone par son **miroir de run**, une ligne
+`code_run_mirrors` (migration 088) synchronisée scellée dans la classe existante
+`artifact`, jamais par un relais ni par un socket.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/mirror.rs` (partagé : écriture côté
+  bureau, lecture et contrôle d'arrivée partout) et `mirror_tests.rs`,
+  `src-tauri/migrations/088_code_run_mirrors.sql` (table + déclencheur qui efface
+  le miroir d'un run effacé), `src-tauri/src/account/sync_code_runs_tests.rs`
+  (banc deux appareils : latence par l'attente, pierre tombale, miroir refusé),
+  `src/test/code-run-mirrors-no-polling.test.ts`, l'ADR-0130.
+- **Fichiers fork modifiés** : `code/runs.rs` (chaque écriture rafraîchit le
+  miroir, au mieux), `code/event.rs` (`LineWriter::run_id`), `code/cli/run.rs`,
+  `code/cli/engine_run.rs` (l'émetteur passe chaque événement à
+  `mirror::observe`), `code/cli/timeline.rs` (`follow_phases`),
+  `account/sync_tables.rs` (la table), `account/sync.rs` (`admit_row` à
+  l'arrivée, `JOINED_LATE`), `db/migrations.rs` (088 rejouée par
+  `split_sql_statements`, à cause du déclencheur), `lib.rs`
+  (`code::mirror::code_run_mirrors_list` dans les DEUX listes).
+- **Ce que le miroir ne dit jamais** : un chemin absolu, un mot en forme de jeton,
+  un diff, une transcription, un contenu. Le rédacteur vérifie sa propre ligne avec
+  le contrôle du receveur ; le receveur refuse (`sync_format_invalid`, révision
+  parquée) ce que le rédacteur n'aurait pas pu écrire. Échoue fermé.
+- **Bornes** : 20 dernières étapes, 3 noms relatifs par étape, résumé ≤ 8 Kio,
+  ligne ≤ 16 Kio, coût au centime, rien d'écrit quand rien ne change.
+- **Téléphone** : pas encore d'écran (C6.3). L'API est la commande partagée
+  `code_run_mirrors_list` ; l'écran relira sur `subrosa://sync-updated`, que
+  l'attente longue déclenche (ADR-0109). Le test anti-sondage échoue si un lecteur
+  du miroir utilise `setInterval`/`setTimeout` ou n'écoute pas la synchro.
+- **Phase** : `working`, `waiting`, `idle`, `ended`, tirée des CodeEvent par le CLI
+  (une `watch` qui ne garde que la dernière). Les runs du chat de l'app restent
+  `working` jusqu'à leur fin ; C6.2 posera `waiting` avec la ligne d'approbation.
+- **Migration** : 088 prise hors de la plage du plan (085 réservée à C6.2).
+
+### Passe 2 après l'audit (2026-11-16, 5,25/10)
+
+- **E1, la cause de fond** : une ligne reçue que le schéma refuse (contrainte,
+  type, plage, taille ; codes SQLite 19, 20, 25, 18 lus par
+  `account/sync_issues.rs::refused_by_schema`) est MISE DE CÔTÉ par `admit`
+  comme une ligne mal formée, quelle que soit la classe ; avant, elle sortait en
+  `storage_unavailable` et gelait la synchro du compte entier. Addendum
+  d'ADR-0109. Test par classe : `a_row_the_schema_refuses_is_set_aside_in_every_class`.
+- **Le miroir** est découpé : `code/mirror.rs` (types, liste, commande),
+  `mirror/filters.rs` (les `safe_*`, chemins et jetons), `mirror/admit.rs` (liste
+  fermée colonnes / types / bornes, identique pour l'émetteur et le receveur),
+  `mirror/writer.rs` (bureau : une transaction `BEGIN IMMEDIATE`, au plus une
+  écriture par 30 s hors changement de statut ou de phase, coût aux 5 cents,
+  `account::poke` quand la phase ou le statut bouge). `list()` saute une ligne
+  qui ne se décode pas.
+- **Temporaire** : colonne `code_runs.temporary` (088), posée à la création et
+  dès que la discussion est vue temporaire ; une discussion introuvable vaut
+  temporaire pour un run de l'app.
+- **Porte de version** : `account/code_runs.rs` (`MIRRORS_SINCE` = 1.98.0,
+  colonne `account_storage_state.mirrors_ready` en 088, ouverte par
+  `storage::refresh_gate` avec celle du format compact) ; à l'ouverture, chaque
+  miroir part une fois. ⚠️ Une release coupée avant la fusion de C6.1 ne doit pas
+  porter 1.98.0.
+- **Pierre tombale** : un miroir jamais scellé puis effacé n'envoie rien
+  (déclencheur `account_sync_code_run_mirrors_forget`).
+- **Vitest anti-sondage** : suit les imports de tout module qui lit le miroir et
+  refuse minuteur ou boucle ; dans `src/lib/tauri.ts`, seules les déclarations qui
+  touchent le miroir sont jugées.
+
+### Passe 3 (2026-11-16, contre-vérification 9,0/10)
+
+- **Vitest anti-sondage = liste fermée** : un module qui lit le miroir (atteint par
+  import, réexport, `export *`, `import()` dynamique, extension `.js` ou non) n'arme
+  aucun minuteur et n'importe que d'un autre lecteur, de `react` et des deux modules
+  de l'API Tauri, ou de `src/lib/tauri.ts`, `src/lib/i18n.ts`,
+  `src/lib/account-sync-events.ts` (vérifiés sans minuteur). C6.3 fait grandir la
+  liste en revue.
+- **Fin de tour** : `code_timeline_turn_ended` (desktop, reçoit maintenant
+  l'`AppHandle`) appelle `code::mirror::flush`, qui écrit le miroir sans attendre
+  les 30 s et réveille la passe.
+- **Dates** : 10 minutes d'avance au plus (`MAX_AHEAD_MINUTES`).
+- **Porte de version** : `MIRRORS_SINCE` testée contre la version du paquet
+  (`account::code_runs::tests`) : relever le paquet au-dessus de 1.97.1 sans
+  atteindre la constante fait échouer le test.

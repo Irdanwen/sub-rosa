@@ -60,6 +60,15 @@ fn failed(error: sqlx::error::Error) -> AppError {
     AppError::new("code_runs_failed", error.to_string())
 }
 
+/// Rewrites the run's mirror after a change of its row or its steps (lot
+/// C6.1). Best effort: a mirror that cannot be written leaves the run as it
+/// is, and the next change writes it whole.
+async fn mirrored(pool: &SqlitePool, id: &str) {
+    if let Err(error) = crate::code::mirror::refresh(pool, id).await {
+        tracing::warn!(code = %error.code, "a run mirror was not refreshed");
+    }
+}
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -69,8 +78,9 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     let now = now();
     query(
         "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd,
-                                spent_usd, status, source, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9)
+                                spent_usd, status, source, created_at, updated_at, temporary)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9,
+                 EXISTS(SELECT 1 FROM agent_tasks WHERE hermes_session_id = ?3 AND ephemeral = 1))
          ON CONFLICT(id) DO NOTHING",
     )
     .bind(run.id)
@@ -97,6 +107,7 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
         run.id,
         crate::code::surface::modes::Mode::parse(mode.as_deref().unwrap_or("plan")),
     );
+    mirrored(pool, run.id).await;
     Ok(())
 }
 
@@ -108,6 +119,7 @@ pub async fn set_session(pool: &SqlitePool, id: &str, session_id: &str) -> Resul
         .execute(pool)
         .await
         .map_err(failed)?;
+    mirrored(pool, id).await;
     Ok(())
 }
 
@@ -128,6 +140,7 @@ pub async fn set_status(
     .execute(pool)
     .await
     .map_err(failed)?;
+    mirrored(pool, id).await;
     Ok(())
 }
 
@@ -140,6 +153,7 @@ pub async fn set_budget(pool: &SqlitePool, id: &str, budget_usd: f64) -> Result<
         .execute(pool)
         .await
         .map_err(failed)?;
+    mirrored(pool, id).await;
     Ok(())
 }
 
@@ -152,6 +166,7 @@ pub async fn set_mode(pool: &SqlitePool, id: &str, mode: &str) -> Result<(), App
         .execute(pool)
         .await
         .map_err(failed)?;
+    mirrored(pool, id).await;
     Ok(())
 }
 
@@ -164,6 +179,7 @@ pub async fn set_spent(pool: &SqlitePool, id: &str, spent_usd: f64) -> Result<()
         .execute(pool)
         .await
         .map_err(failed)?;
+    mirrored(pool, id).await;
     Ok(())
 }
 
@@ -252,6 +268,7 @@ pub async fn put_step(pool: &SqlitePool, run_id: &str, step: &Step) -> Result<()
         .execute(pool)
         .await
         .map_err(failed)?;
+    mirrored(pool, run_id).await;
     Ok(())
 }
 

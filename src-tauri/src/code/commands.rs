@@ -701,14 +701,27 @@ pub async fn code_timeline_restore(
 /// the runtime's own end-of-turn report arrived (it is not sent for an
 /// interrupted turn, nor for one with no answer).
 #[tauri::command]
-pub async fn code_timeline_turn_ended(request: CodeTimelineRequest) -> Result<(), AppError> {
+pub async fn code_timeline_turn_ended(
+    app: AppHandle,
+    request: CodeTimelineRequest,
+) -> Result<(), AppError> {
     let Some(session_id) = request.session_id.filter(|id| !id.is_empty()) else {
         return Ok(());
     };
     let Some(run) = service::run_for(&session_id) else {
         return Ok(());
     };
-    blocking(move || run.end_turn(&session_id, true)).await
+    let run_id = run.run_id.clone();
+    blocking(move || run.end_turn(&session_id, true)).await?;
+    // The run's mirror leaves now with what the interval held back (lot
+    // C6.1): the phone sees the turn's last steps without waiting for a
+    // change that may never come.
+    if let Ok(repos) = crate::commands::repositories(&app).await {
+        if let Err(error) = crate::code::mirror::flush(&repos.pool, &run_id).await {
+            tracing::warn!(code = %error.code, "a run mirror was not written at a turn's end");
+        }
+    }
+    Ok(())
 }
 
 /// What the timeline's stores weigh together, and the ceiling past which

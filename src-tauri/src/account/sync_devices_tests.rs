@@ -1450,3 +1450,6 @@ async fn a_workflow_drawn_on_the_mac_is_edited_on_the_phone_and_deleted_everywhe
 
 #[path = "sync_storage_tests.rs"]
 mod storage_tests;
+
+#[path = "sync_code_runs_tests.rs"]
+mod code_run_tests;

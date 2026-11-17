@@ -31,6 +31,7 @@
   "A previous recording is still active. Sub Rosa attempted to save it locally; please try again.",
   "A result is waiting for your review.",
   "A rewind of this folder stopped and its record cannot be read ({journal}), so nothing was put back. Files it set aside may stand in the folder as .<name>.subrosa-<letters>: keep or delete them, then set the record aside (subrosa-code timeline set-aside-journal) and rewind again.",
+  "A run mirror was refused.",
   "A run needs an id and at least one node.",
   "A run needs an id.",
   "A session id is required to open the Hermes TUI debug session.",

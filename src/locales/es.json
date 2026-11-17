@@ -553,6 +553,7 @@
   "A rewind of this folder stopped and its record cannot be read ({journal}), so nothing was put back. Files it set aside may stand in the folder as .<name>.subrosa-<letters>: keep or delete them, then set the record aside (subrosa-code timeline set-aside-journal) and rewind again.": "Una vuelta atrás de esta carpeta se interrumpió y su registro no se puede leer ({journal}), así que no se restauró nada. Los archivos que apartó pueden estar en la carpeta como .<nombre>.subrosa-<letras>: consérvalos o bórralos, luego aparta el registro (subrosa-code timeline set-aside-journal) y vuelve atrás de nuevo.",
   "A rule files every transaction whose description or payee contains the text. Your own choices always win over a rule.": "Una regla clasifica cada movimiento cuya descripción o beneficiario contenga el texto. Tus propias elecciones siempre ganan a una regla.",
   "A run": "Una ejecución",
+  "A run mirror was refused.": "Se rechazó un espejo de una ejecución.",
   "A run needs an id and at least one node.": "Una ejecución necesita un identificador y al menos un nodo.",
   "A run needs an id.": "Una ejecución necesita un identificador.",
   "A scheduled task runs on its own and lets you know when it is done.": "Una tarea programada se ejecuta sola y te avisa cuando termina.",

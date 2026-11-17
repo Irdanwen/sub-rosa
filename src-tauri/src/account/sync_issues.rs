@@ -168,3 +168,25 @@ pub(super) fn transient_file_error(code: &str) -> bool {
             | "account_network"
     )
 }
+
+/// Whether a failure to write a received row is the row's own: SQLite
+/// refused it by a constraint (`NOT NULL`, `CHECK`, `UNIQUE`, a foreign
+/// key), a type, a range or a size. The primary result code is read from
+/// the error SQLite returned (`(code: N)`, extended codes included); any
+/// other failure, a full disk or a lock among them, is not the row's.
+pub(super) fn refused_by_schema(failure: &AppError) -> bool {
+    if failure.code != "storage_unavailable" {
+        return false;
+    }
+    let Some(at) = failure.message.find("(code: ") else {
+        return false;
+    };
+    let digits: String = failure.message[at + 7..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    // SQLITE_TOOBIG, SQLITE_CONSTRAINT, SQLITE_MISMATCH, SQLITE_RANGE.
+    digits
+        .parse::<i64>()
+        .is_ok_and(|code| matches!(code & 0xff, 18 | 19 | 20 | 25))
+}

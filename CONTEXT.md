@@ -1685,6 +1685,26 @@ of comments only is low. A size, never a judgement of correctness.
 starts one without a window and `--resume` adds a turn to it (ADR-0123).
 _Avoid:_ "job", "task" (the tasks are the run's todo list).
 
+**Run mirror** — what the other devices of the account see of a run: its
+status, its **phase**, its title, its project (the folder's last name, never
+its path), engine, mode, model, budget, cost and the **step digest**, one
+`code_run_mirrors` row written only by the device that runs the run and
+synchronised sealed like every row (lot C6.1, ADR-0130). On the phone it is
+history: nothing runs, resumes or is approved because one arrived.
+_Avoid:_ "remote run", "live run" (the phone holds a row, not a connection),
+"relay".
+
+**Phase** (of a run) — where a running run is, for a person following it
+from elsewhere: **working** (a turn under way), **waiting** (on the person's
+decision), **idle** (the turn ended, ready to read or to take another),
+**ended**. Not the run's status (completed, failed, …), which says how it
+ended.
+
+**Step digest** — the run mirror's account of the last 20 steps: for each,
+who made it, the tool, how many files changed and at most three of their
+names, relative to the folder, and its cost. Never a diff.
+_Avoid:_ "step summary" ("summary" is the long-form summary's).
+
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
 

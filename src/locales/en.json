@@ -553,6 +553,7 @@
   "A rewind of this folder stopped and its record cannot be read ({journal}), so nothing was put back. Files it set aside may stand in the folder as .<name>.subrosa-<letters>: keep or delete them, then set the record aside (subrosa-code timeline set-aside-journal) and rewind again.": "A rewind of this folder stopped and its record cannot be read ({journal}), so nothing was put back. Files it set aside may stand in the folder as .<name>.subrosa-<letters>: keep or delete them, then set the record aside (subrosa-code timeline set-aside-journal) and rewind again.",
   "A rule files every transaction whose description or payee contains the text. Your own choices always win over a rule.": "A rule files every transaction whose description or payee contains the text. Your own choices always win over a rule.",
   "A run": "A run",
+  "A run mirror was refused.": "A run mirror was refused.",
   "A run needs an id and at least one node.": "A run needs an id and at least one node.",
   "A run needs an id.": "A run needs an id.",
   "A scheduled task runs on its own and lets you know when it is done.": "A scheduled task runs on its own and lets you know when it is done.",

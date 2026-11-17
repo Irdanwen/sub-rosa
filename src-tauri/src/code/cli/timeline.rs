@@ -131,6 +131,8 @@ pub(super) async fn attach_engine(
     )
     .await?;
     runs::set_status(&pool, &state.run_id, "running", None).await?;
+    // The phases the run's events report reach its mirror (lot C6.1).
+    crate::code::mirror::follow_phases(pool.clone(), state.run_id.clone());
     let steps = runs::steps(&pool, &state.run_id).await?;
     let run_id = state.run_id.clone();
     // The lock taken before the snapshot of step 0 is the run's: no other

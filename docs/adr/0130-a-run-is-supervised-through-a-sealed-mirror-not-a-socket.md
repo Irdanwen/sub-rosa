@@ -1,0 +1,240 @@
+# ADR-0130: A run is supervised through a sealed mirror, not a socket
+
+Date: 2026-11-16. Status: accepted (lot C6.1 of the code plan; C6.2 extends
+it by addendum). Builds on
+[ADR-0018](0018-ios-background-work-is-durable-rows.md),
+[ADR-0049](0049-accounts-synchronise-ciphertext-without-hosting-inference.md),
+[ADR-0050](0050-vault-admission-uses-an-out-of-band-secret.md),
+[ADR-0108](0108-a-later-deletion-wins-and-what-it-took-can-be-restored.md),
+[ADR-0109](0109-changes-arrive-by-waiting-not-polling.md),
+[ADR-0110](0110-the-account-keeps-inside-its-quota-and-text-never-waits-for-files.md)
+and [ADR-0124](0124-the-code-timeline-observes-and-attributes-every-write-it-never-intercepts.md).
+
+## Context
+
+P6 of the code plan lets a person follow, and later approve, a code run from
+the phone while the run works on the Mac (or the NUC, or a VPS: C6.4). The
+obvious design is a relay: the desktop opens an outbound connection, a
+service forwards the run's events to the phone, the phone answers on the
+same channel. That is how a well known coding tool does it, and its relay
+reads everything in clear. It also contradicts two decisions of this
+repository: the account service never reads what it carries (ADR-0049), and
+nothing on the phone may live in a socket or a promise that iOS will freeze
+(ADR-0018). The run's own rows (`code_runs`, `code_run_steps`) cannot travel
+as they are: they hold the folder's absolute path, the shadow store's tree
+names and every file a step touched, and a step's row is written per tool
+call.
+
+## Decision
+
+1. **A run has a mirror.** `code_run_mirrors` (migration 088) holds what the
+   other devices see of a run: its status, its **phase** (`working`,
+   `waiting`, `idle`, `ended`), its title (its chat's, first line), its
+   **project** (the folder's last name, never its path), engine, mode,
+   model, budget, cost to the cent, step count, the **step digest** and its
+   times. The device that runs the run is the only one that writes it
+   (`code::mirror::refresh`, called by every writer of `code::runs`), and
+   names itself in `device_id`.
+2. **It rides an existing encrypted class.** The mirror is one more table of
+   the registry (`account::sync_tables`), under the routing class
+   `artifact`, the class of other devices' history (`assignment_runs`,
+   `daily_brief_cards`). Its revisions are sealed under the vault key with
+   the object AAD every revision uses; the service sees an object UUID (the
+   run's id without its `run_` prefix), the class and a size. No new class:
+   the service's kind allowlist, its quota accounting and every client's
+   codec stay as they are.
+3. **What the mirror says, and what it never says.** Each field is made by
+   one `safe_*` function of `code::mirror` and admitted only when that
+   function leaves it unchanged. A title (its chat's, first line) and a
+   project (the folder's last name) are dropped whole, to an empty string,
+   when they carry any path mark: any slash or look-alike slash (`/`, `\`,
+   fullwidth, division and fraction slashes), any `~`, `$HOME`,
+   `%USERPROFILE%` and the like, or `file:`. A file name of the digest is a
+   relative path whose every segment is a plain name (not empty, not `.` or
+   `..`, not starting with `~`, `$` or `%`, no colon or backslash). A model
+   or a tool is a short word over a closed alphabet. Any field that holds
+   something credential-shaped is dropped: a phrase that announces one
+   (`password`, `secret=`, `api_key`, `Bearer `, `-----BEGIN`…), a provider's
+   token prefix at the start of a word (`cdm_`, `ghp_`, `sk-`, `xoxb-`,
+   `AKIA`, `AIza`…, so `task-board` is not one), a JSON web token, or a part
+   of 24 characters or more mixing digits and letters. Never in it: a diff,
+   a transcript, a file's content, a `.env` value. These are filters on
+   names, not a guarantee about every way a person can spell a path in a
+   title; the title travels with its chat already (sealed, ADR-0049).
+   **A received row is untrusted input**: `admit_row` is a closed list (every
+   column present, no other; each typed, nullable only where the writer
+   writes null; numbers bounded, `step_count` an integer up to ten million,
+   dollars up to a million; times RFC 3339 from 2020 to a day from now; a
+   running run has no `ended_at` and is not `ended`; each step exactly its
+   seven keys, each typed and checked; the digest at most 8 KiB and 20
+   steps; the row at most 16 KiB). A mirror naming the receiving device as
+   its runner is refused, so none passes for this device's own. A row that
+   fails is set aside as an issue and the synchronisation goes on (and,
+   beneath it, a row the schema refuses is set aside too, whatever its
+   class: addendum of ADR-0109). The writer passes its own row through the
+   same check; one it would refuse is written without its title, project
+   and names rather than not at all.
+4. **Bounded, and coalesced at the write.** The digest covers the last 20
+   steps; the newest five name at most three files each. The writer reads
+   and writes in one `BEGIN IMMEDIATE` transaction (a phase set while a
+   refresh was reading is never written over). A mirror whose status and
+   phase did not move is written at most once in 30 seconds
+   (`MIN_INTERVAL_SECONDS`): the steps and the cost in between leave
+   together with the next write, and nothing is written when nothing
+   changed. The cost moves by five cents. No timer is involved: a write
+   that is due happens at the next change of the run, and the run's end or
+   any phase writes at once.
+5. **The phase comes from the run's events.** `phase_after` maps a code
+   event to a phase (`turn.started`, `approval.resolved` → working;
+   `approval.requested` → waiting; `turn.finished` → idle; `run.finished`
+   → ended; every other event, none). The code CLI hands its events to a
+   watch whose single writer keeps only the latest phase. The app's chat
+   runs report `working` until they end; C6.2 sets `waiting` when it writes
+   an approval row. A write that moves the status or the phase wakes the
+   synchronisation at once (`account::poke`) instead of waiting for its two
+   second tick.
+6. **The phone reads a row and learns of it by the wait.** `code_run_mirrors_list`
+   (a shared command) reads the local database; a stored row that does not
+   decode is left out, never a panic. The synchronisation's long wait
+   (ADR-0109) wakes the driver when the journal moves, a pass applies the
+   mirror, and the pass's `subrosa://sync-updated` event tells the screen to
+   read again. Nothing on the phone asks on a clock, and nothing long lives
+   in a promise; a test follows the imports of every module that reads the
+   mirrors and refuses a timer or a loop in any of them.
+7. **A received mirror is history.** No device runs, resumes, approves or
+   creates a `code_runs` row because a mirror arrived. `here` is true only
+   when this device holds the run's own `code_runs` row and the mirror
+   names it; C6.2 must still not decide anything on it. Deleting a run on
+   its device deletes its mirror (a trigger of migration 088) and the
+   deletion leaves as a tombstone (ADR-0108), unless no revision of the
+   mirror was ever sealed: then its unsent rows go and nothing leaves. A
+   run of a temporary chat (ADR-0083) never has a mirror: the mark is kept
+   on the run itself (`code_runs.temporary`), set at its creation and
+   whenever its chat is seen temporary, so leaving the chat does not lift
+   it; a run of the app whose chat cannot be found has none either (fails
+   closed). A run of the code CLI has no chat.
+8. **Mirrors wait for every app.** An app from before this lot would set
+   every mirror revision aside as an issue, one per write of every run.
+   Mirrors leave only once every native app of the account, not revoked,
+   announces `MIRRORS_SINCE` (1.98.0) on `/api/v1/devices`: the gate of
+   ADR-0110 section 5, checked with the compact file format's, every ten
+   minutes. While it is closed nothing is queued; when it opens, each run's
+   mirror leaves once, as it stands. A release cut before this lot merges
+   must not carry that version.
+
+## Consequences
+
+- **Latency, measured with the product's drivers** (`account::sync_code_runs_tests::latency_through_the_products_drivers`:
+  the in-memory journal service behind a real socket, sealing real, each
+  side's tick at `account::TICK`, the phone's waiter as `account::waiter`
+  does it). A step, Mac to phone, waits for the Mac's tick: p50 0.73 s,
+  p95 1.91 s. A phase, Mac to phone, wakes the pass at once: p50 20 ms,
+  p95 0.79 s. A row written on the phone reaches the Mac after the phone's
+  tick: p50 0.49 s, p95 1.68 s. Eight samples each, printed by the test,
+  which fails above 1.5 s for a phase and 3 s for a step. An approval's round trip (C6.2) is a phase
+  out and a decision back: about 0.79 s plus 1.68 s at p95 today, under
+  the five seconds of P6's gate, and C6.2 should wake the phone's pass when
+  it writes the decision, as the mirror does, to take the tick out. Not
+  measured here: TLS, PostgreSQL and a mobile network, a pass slowed by a
+  file transfer, and the phone's IPC to the screen.
+- **A run of the code CLI leaves only while the app runs on that machine.**
+  The CLI writes the mirror into the app's database and has no driver of
+  its own; the app's tick sends it. C6.4 (the CLI as a service on a NUC or
+  a VPS, without the app) must give the CLI a driver: the outbox, the tick
+  and the wait, with a session of its own.
+- **Quota, measured** (`a_two_hour_run_costs_the_journal_a_bounded_number_of_bytes`):
+  a simulated run of two hours (1,200 steps, 600 costs, 60 turns, 10
+  approvals, one pass per change) costs 252 revisions and 1,173,649 bytes of
+  journal (4,657 bytes per revision, ciphertext plus the service's 256).
+  The test fails above 2 MiB. The journal is never pruned (ADR-0110 leaves
+  compacting history for later): four hours of such work a day costs about
+  2.3 MB a day of the account's quota.
+- **Metadata the service sees.** The object id is the run's UUIDv7, which
+  carries its creation time to the millisecond; the revisions are not
+  padded, so their sizes follow the digest; and their cadence draws when a
+  person works, to the 30 seconds and the phases. All of it is visible to
+  the service, none of it is content.
+- Runs older than migration 088 have no mirror until their row changes. A
+  library bound before 088 sends the mirrors it holds at the next enable
+  (`JOINED_LATE`).
+- A run's mirror stays `running` forever if its device dies mid-run; the
+  phone shows its `updated_at`. Ending it is a decision of the device that
+  runs it, never of a receiver.
+- The phone sees what the last pass brought, and a suspended phone
+  synchronises first on resume (ADR-0109): supervision after 30 minutes
+  locked is one pass, not a reconnection.
+- A desktop chat's run has a mirror only once its chat's row carries the
+  runtime session (the conversation mirror writes it); until then it has
+  none, the safe way to be wrong.
+
+## Alternatives rejected
+
+- **A relay, or a socket from the phone to the Mac.** Reads in clear, or
+  needs an inbound connection and a process iOS freezes. Against ADR-0049
+  and ADR-0018.
+- **Synchronising `code_runs` and `code_run_steps` as they are.** They hold
+  the absolute path and every file name, and a step row per tool call
+  multiplies revisions. A projection written by its owner is what other
+  devices need and nothing more.
+- **A new routing class `code`.** The service would have to learn it, every
+  older app would refuse it, and the service would learn which objects are
+  code runs. `artifact` already means "another device's history".
+- **Diffs and transcripts on the phone.** Quota (ADR-0110) and exposure: the
+  conversation already travels as a conversation; a diff summary for review
+  is C6.3's, bounded the same way.
+- **Polling the mirror from the screen.** ADR-0109 exists so that nothing
+  does.
+
+## Addendum 2026-11-16: the audit of the lot
+
+An independent audit (5.25/10) found, before the lot merged, that a mirror
+the receiver admitted could stop the account's synchronisation (a null in
+a `NOT NULL` column), that a refresh could write over a `waiting` phase,
+that a temporary chat's run got a mirror once the chat was left, that an
+older app would set every mirror revision aside, that the latency
+published left out the driver's tick and the quota estimate was not
+measured, and that the anti-polling test could be walked around. The
+decision above was rewritten in place, since nothing had shipped: section
+3 (the closed list, and what the filters are), 4 (one immediate
+transaction, the 30 seconds), 5 (the wake on a moved phase), 7 (`here`,
+the temporary mark, the tombstone of a mirror never sent), 8 (the version
+gate) and the measured consequences. The cause beneath the first finding
+is general and is recorded as the addendum of 2026-11-16 to ADR-0109.
+
+## Addendum 2026-11-16: the second audit (pass 3)
+
+The counter-check of the lot (9.0/10) left one medium finding and a few
+gaps in the tests; they are closed as follows.
+
+- **The anti-polling test is a closed list, not a hunt for forms.** A
+  module that reads the mirrors (reached by an import, a re-export,
+  `export *` or a dynamic `import()`, with or without a `.js` extension)
+  arms no clock and imports only from another reader, from `react` and
+  the two Tauri API modules, or from `src/lib/tauri.ts`, `src/lib/i18n.ts`
+  and `src/lib/account-sync-events.ts`, each checked to hold no clock. A
+  screen of C6.3 that needs anything else asks for the list to grow, in
+  review. The repository's own `wait()` is refused that way.
+- **The last state is never held back.** The end of a turn of the app
+  (the window tells `code_timeline_turn_ended`) writes the mirror at once
+  (`code::mirror::flush`), whatever the interval says, and wakes the pass;
+  a phase that moves (an approval asked, a turn of the CLI that ends)
+  already did. A run of the app that takes four steps inside the interval
+  and falls silent shows four steps of four on the phone.
+- **A received time runs at most ten minutes ahead** of the receiving
+  device (`MAX_AHEAD_MINUTES`), not a day: a clock a little fast passes, a
+  time meant to pin a mirror at the top of a list does not. A device whose
+  clock runs more than ten minutes fast sees its mirrors set aside on the
+  others until its clock is right and the person retries.
+- **The version gate is one constant, tested.** `MIRRORS_SINCE` (1.98.0)
+  lives in `account::code_runs` only; a test fails as soon as the package
+  is bumped above the release this lot branched from (1.97.1) to a number
+  under it, so a release that carries the mirrors under another number
+  moves the constant with it. A release numbered 1.98.0 or above that does
+  not carry this lot is outside what a test here can see.
+- **Latency of a run of the CLI.** The audit measured, with 30 samples,
+  that a phase of a run of the CLI (a process without the driver, so
+  without the wake) reaches the phone in p50 0.95 s, p95 1.79 s, waiting
+  for the app's tick; with the decision's way back (p95 1.95 s at 30
+  samples), an approval of such a run costs about 3.8 s at p95 before a
+  real network: under P6's five seconds, with less room than for a run of
+  the app. C6.2 decides whether the CLI wakes the app's pass.
