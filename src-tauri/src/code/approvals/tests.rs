@@ -84,6 +84,19 @@ fn at(minutes: i64) -> chrono::DateTime<chrono::Utc> {
     opened() + chrono::Duration::minutes(minutes)
 }
 
+/// The runtime waits for a locked phone, then refuses (lot C6.2): the
+/// block the app renders says the wait this module expires against.
+#[test]
+fn the_runtime_waits_as_long_as_a_request_lives() {
+    assert_eq!(
+        HERMES_APPROVALS,
+        format!(
+            "approvals:\n  mode: manual\n  cron_mode: deny\n  timeout: {APPROVAL_WAIT_SECONDS}\n"
+        )
+    );
+    assert!(APPROVAL_WAIT_SECONDS > 30 * 60 + EXPIRY_MARGIN_SECONDS);
+}
+
 #[test]
 fn a_signed_decision_that_matches_the_record_is_applied() {
     let phone = software::fresh();

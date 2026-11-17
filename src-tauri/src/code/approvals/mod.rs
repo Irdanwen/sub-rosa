@@ -54,6 +54,13 @@ pub const OUTCOMES: &[&str] = &["once", "session", "always", "deny", "timeout", 
 /// refuses it (`approvals.timeout`, rendered into the runtime's config):
 /// longer than thirty minutes of a locked phone.
 pub const APPROVAL_WAIT_SECONDS: i64 = 45 * 60;
+/// The runtime's approvals, as the app renders them into its config
+/// (`hermes_bridge::render_hermes_config`): asked by hand, cron refused, and
+/// a wait of [`APPROVAL_WAIT_SECONDS`] before the runtime refuses (its
+/// default is 60 seconds). It holds for every approval of the runtime, the
+/// desk's cards too.
+pub const HERMES_APPROVALS: &str =
+    "approvals:\n  mode: manual\n  cron_mode: deny\n  timeout: 2700\n";
 /// A request expires this long before the runtime gives up, so a decision
 /// the desktop accepts always finds the runtime still waiting.
 pub const EXPIRY_MARGIN_SECONDS: i64 = 60;

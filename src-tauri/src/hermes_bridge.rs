@@ -1,4 +1,6 @@
 use crate::{code::trust::runtime as folder_trust, domain::types::AppError};
+// Fork (lot C6.2): the approvals block, its timeout long enough for a locked phone.
+use crate::code::approvals::HERMES_APPROVALS;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use rand::{distr::Alphanumeric, Rng};
 use serde::{Deserialize, Serialize};
@@ -7000,11 +7002,7 @@ fn render_hermes_config(
   gateway_timeout_warning: 3600
   gateway_auto_continue_freshness: 1
   environment_probe: false
-{RUNTIME_DISABLED_TOOLSETS}approvals:
-  mode: manual
-  cron_mode: deny
-  timeout: {approval_timeout}
-display:
+{RUNTIME_DISABLED_TOOLSETS}{HERMES_APPROVALS}display:
   skin: mono
   busy_input_mode: queue
 gateway:
@@ -7016,9 +7014,6 @@ skills:
         model = yaml_string(model),
         base_url = yaml_string(base_url),
         provider_proxy_token = yaml_string(provider_proxy_token),
-        // Fork (lot C6.2): an approval waits long enough to be answered from
-        // a phone that was locked for thirty minutes, then is refused.
-        approval_timeout = crate::code::approvals::APPROVAL_WAIT_SECONDS,
     )
 }
 
@@ -9004,9 +8999,6 @@ mod tests {
         assert!(config.contains("model:\n  default: \"glm\""));
         assert!(config.contains("  cron: [web, memory]"));
         assert!(config.contains("approvals:\n  mode: manual\n  cron_mode: deny\n"));
-        // An approval of a supervised run waits for a locked phone (C6.2),
-        // and silence is a refusal: the runtime's timeout denies.
-        assert!(config.contains("  cron_mode: deny\n  timeout: 2700\n"));
         assert!(config.contains(
             "skills:\n  external_dirs:\n    - \"/Users/dev/.agents/skills\"\n    - \"/shared/team-skills\"\n"
         ));

@@ -260,7 +260,10 @@ the decision extends this one.
    under the vault key like every row, behind the version gate of section 8
    (`MIRRORS_SINCE`, unchanged): an app that reads no mirror reads no
    approval, and a key enrolled while the gate is shut leaves when it
-   opens. Each received row passes a closed list (every column, no other,
+   opens. That holds only if the release that first reads mirrors also
+   reads approvals (1.98.0, the code plan's): a release that carried C6.1
+   without C6.2 would set every approval row aside and needs a constant of
+   its own. Each received row passes a closed list (every column, no other,
    typed, bounded, 4 KiB, no line break in a framed field, never naming
    the receiving device as its writer) or is set aside (ADR-0109 addendum).
    The desktop also keeps, and never sends, its own **record**
@@ -306,7 +309,8 @@ the decision extends this one.
    enroll a key; the person's revocation of that key is what closes it.
 5. **The turn waits; it is not parked.** The runtime's approval timeout,
    60 seconds by default, becomes 45 minutes (`approvals.timeout: 2700`,
-   rendered into the runtime's config, no Hermes patch), and a request
+   rendered into the runtime's config from `code::approvals::HERMES_APPROVALS`,
+   no Hermes patch), and a request
    expires one minute before, so a decision the desk accepts always finds
    the runtime waiting. Silence is a refusal: at the timeout the runtime
    denies, and the request closes as `expired`. The other road, the turn

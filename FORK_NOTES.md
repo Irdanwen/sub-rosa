@@ -6336,9 +6336,10 @@ bureau ne l'applique que si elle correspond à SON propre enregistrement.
   `src-tauri/src/account/sync_code_approvals_tests.rs` (banc deux appareils et
   latence).
 - **Fichiers upstream modifiés** :
-  - `src-tauri/src/hermes_bridge.rs` : `approvals.timeout: 2700` dans la config
-    rendue (une ligne, + l'assertion du test de rendu). Au re-merge : garder la
-    ligne sous `cron_mode: deny`.
+  - `src-tauri/src/hermes_bridge.rs` : le bloc `approvals:` de la config rendue
+    vient de `code::approvals::HERMES_APPROVALS` (`{HERMES_APPROVALS}`, avec
+    `timeout: 2700`), un `use` en tête ; le fichier ne grossit pas (cliquet de
+    taille). Au re-merge : garder le bloc dans la constante, pas dans le texte.
   - `src-tauri/src/lib.rs` : les cinq commandes `code::approvals::code_approval_*`
     dans les DEUX listes `generate_handler!`.
   - `src-tauri/src/db/migrations.rs` : 085 rejouée après 088.
