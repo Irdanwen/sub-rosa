@@ -475,4 +475,12 @@ otherwise, this one stands.
   counted in columns: a tab is eight and is allowed only in a line's
   indentation (at most 16 columns), anything not ASCII counts two, a line
   is at most 160 columns wide and holds at most 40 blank columns.
+- **The pass's mutants.** One campaign of 30 (the audit's E1, M1 to M6,
+  its three survivors, the six findings of the two reviews): 26 killed at
+  once; the four that survived (a trust row not saying accepted, two
+  questions of one id, a file tool carrying text, a row written back alive
+  as a fresh insert) each got a test and were killed when replayed. One of
+  them was a real gap: the desk's list of questions kept only the last
+  session's under a call id, so two sessions' questions of one id were
+  never seen together; both are now kept, and both refused.
 
