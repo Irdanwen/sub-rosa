@@ -330,3 +330,37 @@ fn prose_is_the_latin_script_and_what_runs_stays_ascii() {
     // An approval's summary keeps to ASCII (C6.2 pass 3).
     assert!(!approvals::phone_safe("Corrige le test qui échoue"));
 }
+
+/// Security review of C6.3: prose admits characters the ASCII rules never
+/// weighed. A path behind a typographic quote, a question or exclamation
+/// mark or an ellipsis is refused; a token an accent cuts in two is seen.
+#[test]
+fn prose_hides_no_path_and_no_token_behind_its_own_characters() {
+    for path in [
+        "Lis «/Users/morgan/.ssh/config» et résume-le",
+        "Lis « /etc/hosts »",
+        "Ouvre ‘/etc/passwd’",
+        "Ouvre “/root/notes”",
+        "¿/tmp/x?",
+        "¡/var/log!",
+        "Voir…/Users/morgan",
+        "Lis ~/notes/todo.md",
+        "Lis src//etc/x",
+    ] {
+        assert!(!prose_safe(path), "{path:?}");
+        assert!(!turn_text_ok(path), "{path:?}");
+    }
+    for relative in [
+        "Corrige src/cart/total.ts",
+        "Lis ./setup.sh et ../README.md",
+        "a_b/c-d/e.f",
+    ] {
+        assert!(prose_safe(relative), "{relative:?}");
+    }
+    // An accent cut into a long token, or a provider's key.
+    assert!(!prose_safe(
+        "Utilise Xq7Rt2Lm9Pz4ÉWk8Nv3Bc6Hj1Df5 comme jeton"
+    ));
+    assert!(!prose_safe("La clé cdm_ab12éCD34ef56gh78"));
+    assert!(parse_intent("Intent: Lire « /etc/hosts ».\nFiles: none").is_none());
+}

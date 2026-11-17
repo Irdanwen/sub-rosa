@@ -108,11 +108,31 @@ pub fn prose_char(c: char) -> bool {
 }
 
 /// Whether `text` is prose the phone may send or be shown: `prose_char`
-/// throughout, and every rule of `approvals::phone_safe` (bounded, blanks
-/// in view, nothing credential-shaped, no absolute path).
+/// throughout, every rule of `approvals::phone_safe` (bounded, blanks in
+/// view, nothing credential-shaped), and two of its own, since prose admits
+/// characters `phone_safe` never weighs (security review of C6.3):
+/// - a `/` opens a path unless the character before it is an ASCII letter
+///   or digit, `.`, `_` or `-` (a closed list, the other way round: a path
+///   behind « », ‘ ’, “ ”, ¿, ¡ or … is refused);
+/// - nothing credential-shaped once the non-ASCII letters are taken out (an
+///   accent cut into a token does not hide it).
 #[must_use]
 pub fn prose_safe(text: &str) -> bool {
-    approvals::safe_with(text, prose_char)
+    if !approvals::safe_with(text, prose_char) {
+        return false;
+    }
+    let mut previous = ' ';
+    for c in text.chars() {
+        if c == '/' && !(previous.is_ascii_alphanumeric() || matches!(previous, '.' | '_' | '-')) {
+            return false;
+        }
+        previous = c;
+    }
+    let folded: String = text.chars().filter(char::is_ascii).collect();
+    !(folded.lines().any(crate::code::mirror::has_secret)
+        || folded
+            .split_whitespace()
+            .any(crate::code::mirror::has_secret))
 }
 
 /// The rules whose requests carry prose: a phone turn's, an intent's.

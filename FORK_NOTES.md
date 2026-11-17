@@ -6461,3 +6461,8 @@ du téléphone. Aucune migration : les tables de C6.2 portent tout.
   - Toute coquille qui importe un écran lecteur devient lectrice pour la garde
     anti-sondage : `SHELL_MOUNTS` (liste exacte) l'exempte tant qu'elle ne fait
     que le monter.
+- **Après la passe 3 de C6.2** (rebasé sur `81906762e`) : un tour du téléphone
+  et une intention sont de la prose (`phone::prose_char`, l'écriture latine
+  accentuée), un résumé d'approbation reste ASCII ; `admit_request` choisit
+  l'alphabet selon la règle de la ligne. Au re-merge : garder les deux
+  alphabets, ne jamais élargir `displayable`.

@@ -33,7 +33,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 import { CodeKeysScreen } from "../components/mobile/screens/code/CodeKeysScreen";
 import { CodeRunScreen } from "../components/mobile/screens/code/CodeRunScreen";
 import { CodeRunsScreen } from "../components/mobile/screens/code/CodeRunsScreen";
-import { CodeApprovalKeysCard } from "../components/settings/CodeApprovalKeysCard";
+import {
+  CodeApprovalKeysCard,
+  groupsMatch,
+  pickGroups,
+} from "../components/settings/CodeApprovalKeysCard";
 
 const RUN = "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f70";
 
@@ -238,39 +242,67 @@ describe("the runs and the keys", () => {
   });
 });
 
-describe("the desk's acceptance (suivi L2 of C6.2)", () => {
-  it("accepts a phone's key only once a group read on the phone is typed", async () => {
+describe("the desk's acceptance (suivi L2 of C6.2, security review of C6.3)", () => {
+  const FP = "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9";
+
+  it("asks for four distinct groups, drawn by the secure random source", () => {
+    const secure = vi.spyOn(crypto, "getRandomValues");
+    const groups = pickGroups();
+    expect(secure).toHaveBeenCalled();
+    expect(groups).toHaveLength(4);
+    expect(new Set(groups).size).toBe(4);
+    expect(groups.every((g) => g >= 1 && g <= 8)).toBe(true);
+    secure.mockRestore();
+  });
+
+  it("matches only when every group asked for is typed as the key has it", () => {
+    const all = { 2: "2c3d", 5: "8293", 6: "A4B5", 8: "E8F9" };
+    expect(groupsMatch(FP, [2, 5, 6, 8], all)).toBe(true);
+    // One group right is not enough, nor three.
+    expect(groupsMatch(FP, [2, 5, 6, 8], { 2: "2C3D" })).toBe(false);
+    expect(groupsMatch(FP, [2, 5, 6, 8], { ...all, 8: "E8F8" })).toBe(false);
+    // Fewer than four groups asked for never matches.
+    expect(groupsMatch(FP, [2], { 2: "2C3D" })).toBe(false);
+  });
+
+  it("accepts a phone's key only once the four groups read on the phone are typed", async () => {
     keys = [
       {
         id: "k1",
         deviceId: "phone",
         deviceName: "iPhone",
         declaredProtection: "secure_enclave_biometry",
-        fingerprint: "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+        fingerprint: FP,
         createdAt: "2026-11-17T10:00:00Z",
         revokedAt: null,
         here: false,
         acceptedHere: false,
       },
     ];
-    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    // The secure source draws groups 1, 3, 5 and 7.
+    let next = 0;
+    const secure = vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
+      (array as Uint8Array)[0] = [0, 2, 4, 6][next++ % 4];
+      return array;
+    });
     const user = userEvent.setup();
     render(<CodeApprovalKeysCard />);
     await user.click(await screen.findByRole("button", { name: "Compare and accept" }));
     const accept = screen.getByRole("button", { name: "Accept this key" });
     expect(accept).toBeDisabled();
-    const field = screen.getByLabelText("Group 5 as your phone shows it");
-    await user.type(field, "2C3D");
+    await user.type(screen.getByLabelText("Group 1 as your phone shows it"), "0A1B");
     expect(accept).toBeDisabled();
-    await user.clear(field);
-    await user.type(field, "8293");
+    await user.type(screen.getByLabelText("Group 3 as your phone shows it"), "4E5F");
+    await user.type(screen.getByLabelText("Group 5 as your phone shows it"), "8293");
+    expect(accept).toBeDisabled();
+    await user.type(screen.getByLabelText("Group 7 as your phone shows it"), "C6D7");
     expect(accept).toBeEnabled();
     await user.click(accept);
     expect(mocks.invoke).toHaveBeenCalledWith("code_approval_key_accept", {
       keyId: "k1",
-      fingerprint: "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+      fingerprint: FP,
     });
-    random.mockRestore();
+    secure.mockRestore();
   });
 });
 

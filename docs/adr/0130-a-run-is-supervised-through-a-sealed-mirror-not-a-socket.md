@@ -612,6 +612,40 @@ catches every misunderstanding, and there are five times too many, almost
 all on code identifiers said in French (`Header.tsx` heard "raid",
 `payments.rs` "PEM", `2.4.0` "4.0"). The measure skips the person's own
 reading of the transcript before sending. Cost: $0.095. The round trip of a
-spoken turn with the product's drivers is printed by
-`account::sync_code_runs_tests::phone::a_spoken_turn_round_trip_through_the_products_drivers`
-(numbers in the lot's report); the test fails above five seconds at p95.
+spoken turn with the product's drivers
+(`account::sync_code_runs_tests::phone::a_spoken_turn_round_trip_through_the_products_drivers`,
+30 samples, the in-memory journal service behind a real socket): the
+instruction, phone to its hand-over to the run, p50 0.39 s, p95 0.81 s; the
+intent, Mac to phone, p50 0.90 s, p95 0.98 s; the confirmation, phone to
+the go-ahead, p50 0.09 s, p95 0.14 s; the three legs end to end, the person
+instant, p50 1.40 s, p95 1.81 s. The test fails above five seconds at p95
+for a leg the person waits on. Not measured: TLS, PostgreSQL, a mobile
+network, Face ID, the run's own reply time.
+
+8. **Prose is the Latin script; what runs stays ASCII.** C6.2's third pass
+   keeps every summary the phone is shown to printable ASCII (look-alike
+   letters, right-to-left words, combining marks). A phone turn and an
+   intent are prose the person speaks and reads, in French as often as in
+   English: they have their own closed alphabet (`phone::prose_char`:
+   printable ASCII, the letters of Latin-1 and Latin Extended-A but the
+   dotless i and the kra, the quotation marks and the ellipsis), typography
+   (no-break and thin spaces, typographic dashes) written plain before the
+   text is sent and bound (`normalize_prose`), every other rule of
+   `phone_safe` kept; a file an intent names stays plain relative ASCII. The
+   receiver's closed list (`admit_request`) applies the alphabet of the
+   row's rule: ASCII for an approval, prose for a phone turn or an intent.
+   Prose admits characters the ASCII rules never weighed, so it has two
+   rules of its own (security review of the lot): a `/` opens a path unless
+   the character before it is an ASCII letter or digit, `.`, `_` or `-` (a
+   closed list the other way round: a path behind « », ‘ ’, “ ”, ¿, ¡, … or
+   `~` is refused), and nothing credential-shaped once its non-ASCII
+   letters are taken out (an accent cut into a token does not hide it).
+9. **The desk types four groups to accept a key** (follow-up L2 of C6.2,
+   tightened by the security review of the lot): the whole fingerprint is
+   shown and must match the phone's exactly, and the card asks for four of
+   its eight groups (64 bits), drawn by `crypto.getRandomValues`, typed as
+   the phone shows them; "Accept this key" is offered only once all four
+   match. One group (16 bits) was within reach of a key made to share it.
+   The command (`code_approval_key_accept`) is unchanged and still checks
+   the fingerprint the desk showed; the check of the typed groups is the
+   window's.

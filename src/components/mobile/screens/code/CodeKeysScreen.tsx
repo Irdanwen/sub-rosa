@@ -61,7 +61,7 @@ export function CodeKeysScreen({ onBack }: { onBack: () => void }) {
             <FingerprintLines fingerprint={own.fingerprint} />
             <p className="code-phone-card-text">
               {t(
-                "On your Mac, open Settings, then Account: it shows these same 32 characters, and asks you to type one group of them, counted from 1, left to right, top line first.",
+                "On your Mac, open Settings, then Account: it must show these same 32 characters exactly, and asks you to type four groups of them, counted from 1, left to right, top line first.",
               )}
             </p>
             <p className="code-phone-card-note">
