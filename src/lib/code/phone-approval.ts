@@ -103,6 +103,12 @@ export function claimPhoneTurn(turnId: string): Promise<boolean> {
   return invoke<boolean>("code_phone_turn_claim", { turnId }).catch(() => false);
 }
 
+/** Says how this window's hand-over of a turn it took went: the hold the
+ * desk began falls when it failed, and the phone is told either way. */
+export function reportPhoneTurn(turnId: string, delivered: boolean): Promise<void> {
+  return invoke<void>("code_phone_turn_report", { turnId, delivered }).catch(() => {});
+}
+
 /** The chat's line for something that came from the phone: a quiet system
  * beat, labeled so the desk never takes it for its own. */
 export function phoneMarkEvent(sessionId: string, text: string): HermesGatewayEvent {

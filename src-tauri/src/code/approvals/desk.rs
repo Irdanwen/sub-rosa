@@ -701,7 +701,7 @@ pub async fn settle(
     close_expired(pool, now).await?;
     // A phone instruction left unanswered stops its run's turn (lot C6.3).
     for stop in crate::code::phone::desk::sweep(pool, now).await {
-        crate::code::phone::desk::perform(stop);
+        crate::code::phone::desk::perform(pool, stop).await;
     }
     let (me, account) = me(pool).await?;
     let Some(account) = account else {
@@ -842,7 +842,7 @@ pub async fn settle(
                 wake(&decision.request_id);
                 // A phone turn or an intent (lot C6.3): what it does.
                 match crate::code::phone::desk::accepted(pool, &decision.request_id, now).await {
-                    Ok(Some(action)) => crate::code::phone::desk::perform(action),
+                    Ok(Some(action)) => crate::code::phone::desk::perform(pool, action).await,
                     Ok(None) => {}
                     Err(error) => {
                         tracing::warn!(code = %error.code, "code phone: an accepted turn was not acted on");

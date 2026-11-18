@@ -29,6 +29,8 @@ async fn bench(
         reader(&service, "phone").await,
     );
     start_run(&mac, run).await;
+    // The run's live session on the Mac: where its turns are handed.
+    phone_desk::sessions_for_tests(run, &["sess"]);
     let keys = Arc::new(software::Keys::default());
     approvals::enroll(&phone.pool, keys.clone(), "Phone", chrono::Utc::now())
         .await

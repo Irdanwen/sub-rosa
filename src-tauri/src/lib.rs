@@ -841,6 +841,7 @@ pub fn run() {
             code::phone::code_phone_send,
             code::phone::code_phone_turns_list,
             code::phone::desk::code_phone_turn_claim,
+            code::phone::desk::code_phone_turn_report,
             account::account_restore_deleted,
             account::account_storage_status,
             account::account_storage_set_sending,

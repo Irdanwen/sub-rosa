@@ -26,9 +26,16 @@ function FingerprintLines({ fingerprint }: { fingerprint: string }) {
  * follow-up of C6.2): set it up, compare its fingerprint with the one your
  * Mac shows and accept it there, and revoke any key you no longer trust.
  */
-export function CodeKeysScreen({ onBack }: { onBack: () => void }) {
+export function CodeKeysScreen({
+  onBack,
+  biometric = false,
+}: {
+  onBack: () => void;
+  /** Whether this phone's key asks for Face ID (iOS). */
+  biometric?: boolean;
+}) {
   const keys = useSupervised<ApprovalKey[]>(listApprovalKeys, []);
-  const [name, setName] = useState("iPhone");
+  const [name, setName] = useState(biometric ? "iPhone" : t("My phone"));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
@@ -88,9 +95,13 @@ export function CodeKeysScreen({ onBack }: { onBack: () => void }) {
           <section className="code-phone-card" aria-label={t("Set up approvals")}>
             <p className="code-phone-card-kicker">{t("Set up approvals")}</p>
             <p className="code-phone-card-text">
-              {t(
-                "This phone makes a key that only Face ID can use. Your Mac answers nothing from it until you accept it there, after comparing its fingerprint.",
-              )}
+              {biometric
+                ? t(
+                    "This phone makes a key that only Face ID can use. Your Mac answers nothing from it until you accept it there, after comparing its fingerprint.",
+                  )
+                : t(
+                    "This phone makes a key only it can use. Your Mac answers nothing from it until you accept it there, after comparing its fingerprint.",
+                  )}
             </p>
             <label className="code-phone-label">
               {t("Name of this phone")}
@@ -108,7 +119,7 @@ export function CodeKeysScreen({ onBack }: { onBack: () => void }) {
                 disabled={busy || name.trim().length === 0}
                 onClick={() => void run(() => enrollApprovalKey(name.trim()))}
               >
-                {t("Set up with Face ID")}
+                {biometric ? t("Set up with Face ID") : t("Set up")}
               </button>
             </div>
           </section>
@@ -137,7 +148,7 @@ export function CodeKeysScreen({ onBack }: { onBack: () => void }) {
         ) : null}
 
         {confirming ? (
-          <section className="code-phone-card" aria-label={t("Revoke a key")} role="alertdialog">
+          <section className="code-phone-card" aria-label={t("Revoke a key")}>
             <p className="code-phone-card-text">
               {t(
                 "A revoked key signs nothing again, on every device it reaches. This cannot be undone: set up a new key to answer from that phone.",

@@ -24,6 +24,7 @@ import {
   liveRequests,
   sayToRun,
   stopRun,
+  turnState,
   useSupervised,
 } from "../../../../lib/code/supervision";
 import { EmptyState } from "../../../ui/EmptyState";
@@ -41,10 +42,12 @@ function clock(at: string) {
 function ApprovalCard({
   request,
   busy,
+  biometric,
   onDecide,
 }: {
   request: ApprovalRequest;
   busy: boolean;
+  biometric: boolean;
   onDecide: (choice: "once" | "deny") => void;
 }) {
   return (
@@ -65,7 +68,7 @@ function ApprovalCard({
                 disabled={busy}
                 onClick={() => onDecide("once")}
               >
-                {t("Approve with Face ID")}
+                {biometric ? t("Approve with Face ID") : t("Approve")}
               </button>
               <button
                 type="button"
@@ -79,7 +82,7 @@ function ApprovalCard({
           )}
           <p className="code-phone-card-note">
             {t(
-              "Face ID signs exactly this command, for this run and this step, until it expires. A replay or a changed command is refused.",
+              "This phone's key signs exactly this command, for this run and this step, until it expires. A replay or a changed command is refused.",
             )}
           </p>
         </>
@@ -92,12 +95,14 @@ function ApprovalCard({
 function IntentCard({
   request,
   busy,
+  biometric,
   canSpeak,
   onSpeak,
   onDecide,
 }: {
   request: ApprovalRequest;
   busy: boolean;
+  biometric: boolean;
   canSpeak: boolean;
   onSpeak: (text: string) => void;
   onDecide: (choice: "once" | "deny") => void;
@@ -107,7 +112,9 @@ function IntentCard({
       <section className="code-phone-card" aria-label={t("Its intent")}>
         <p className="code-phone-card-kicker">{t("Its intent")}</p>
         <p className="code-phone-card-text">
-          {t("Read its intent on your Mac: it cannot be shown here whole.")}
+          {t(
+            "Its reply said more than its intent and its files, or cannot be shown here whole: nothing here can confirm it. Read it on your Mac, or stop the turn.",
+          )}
         </p>
       </section>
     );
@@ -122,7 +129,7 @@ function IntentCard({
       <p className="code-phone-card-kicker">{t("Its intent")}</p>
       <p className="code-phone-intent">{sentence}</p>
       {files.length > 0 ? (
-        <ul className="code-phone-files" aria-label={t("Files it will change")}>
+        <ul className="code-phone-files" aria-label={t("Files it says it will change")}>
           {files.map((file) => (
             <li key={file}>{file}</li>
           ))}
@@ -130,6 +137,11 @@ function IntentCard({
       ) : (
         <p className="code-phone-card-note">{t("It names no file to change.")}</p>
       )}
+      <p className="code-phone-card-note">
+        {t(
+          "Confirming hands it exactly this sentence and this list. Nothing limits it to these files: review the diff on your Mac.",
+        )}
+      </p>
       {request.answeredHere ? (
         <p className="code-phone-card-note">{t("Answered. Waiting for your Mac.")}</p>
       ) : (
@@ -140,7 +152,7 @@ function IntentCard({
             disabled={busy}
             onClick={() => onDecide("once")}
           >
-            {t("Confirm with Face ID")}
+            {biometric ? t("Confirm with Face ID") : t("Confirm")}
           </button>
           <button
             type="button"
@@ -148,7 +160,7 @@ function IntentCard({
             disabled={busy}
             onClick={() => onDecide("deny")}
           >
-            {t("Correct")}
+            {t("Refuse and correct")}
           </button>
           {canSpeak ? (
             <button
@@ -177,11 +189,15 @@ export function CodeRunScreen({
   onBack,
   onOpenKeys,
   speak,
+  biometric = false,
 }: {
   runId: string;
   onBack: () => void;
   onOpenKeys: () => void;
   speak?: (text: string) => Promise<string | null>;
+  /** Whether this phone's key asks for Face ID (iOS): said on the buttons
+   * only then. */
+  biometric?: boolean;
 }) {
   const mirrors = useSupervised<RunMirror[]>(listRunMirrors, []);
   const requests = useSupervised<ApprovalRequest[]>(listApprovalRequests, []);
@@ -258,7 +274,9 @@ export function CodeRunScreen({
   const decide = (request: ApprovalRequest, choice: "once" | "deny") =>
     act(
       () => decideApproval(request.id, choice),
-      choice === "once" ? t("Sent. Your Mac applies it.") : t("Refused. Your Mac is told."),
+      choice === "once"
+        ? t("Sent. Your Mac checks it, then applies it.")
+        : t("Refused. Your Mac is told."),
     );
 
   const correct = (request: ApprovalRequest) =>
@@ -271,9 +289,13 @@ export function CodeRunScreen({
     act(async () => {
       await sayToRun(runId, text);
       setDraft("");
-    }, t("Sent. The run states its intent before it acts."));
+    }, t("Sent. Your Mac checks it, then gives it to the run: its state shows below."));
 
-  const stop = () => act(() => stopRun(runId), t("Stop sent. Your Mac interrupts the turn."));
+  const stop = () =>
+    act(
+      () => stopRun(runId),
+      t("Stop sent. The run stays held until your Mac confirms the turn was interrupted."),
+    );
 
   async function dictate() {
     if (!listening) {
@@ -347,6 +369,7 @@ export function CodeRunScreen({
             key={request.id}
             request={request}
             busy={busy}
+            biometric={biometric}
             onDecide={(choice) => void decide(request, choice)}
           />
         ))}
@@ -354,6 +377,7 @@ export function CodeRunScreen({
           <IntentCard
             request={intent}
             busy={busy}
+            biometric={biometric}
             canSpeak={Boolean(speak)}
             onSpeak={(text) => void readAloud(text)}
             onDecide={(choice) =>
@@ -400,7 +424,7 @@ export function CodeRunScreen({
         {running ? (
           <section className="code-phone-section" aria-label={t("Talk to the agent")}>
             <h2 className="code-phone-section-title">{t("Talk to the agent")}</h2>
-            {working ? (
+            {run?.phase !== "idle" ? (
               <button
                 type="button"
                 className="code-phone-stop"
@@ -430,6 +454,7 @@ export function CodeRunScreen({
               >
                 <IconMicrophone size={18} aria-hidden />
                 {listening ? t("Finish") : t("Dictate")}
+                <span className="code-phone-experimental">{t("Experimental")}</span>
               </button>
               <button
                 type="button"
@@ -437,19 +462,27 @@ export function CodeRunScreen({
                 disabled={busy || draft.trim().length === 0 || working}
                 onClick={() => void send(draft.trim())}
               >
-                {t("Send with Face ID")}
+                {biometric ? t("Send with Face ID") : t("Send")}
               </button>
             </div>
             <p className="code-phone-card-note">
               {t(
-                "Before it changes anything, the agent says what it will do and which files it will touch. Nothing changes until you confirm.",
+                "Dictation is an experiment: it often mishears file names and code words, so read the text before you send it.",
+              )}
+            </p>
+            <p className="code-phone-card-note">
+              {t(
+                "Before its tools may change anything, the agent says what it will do and which files it means to touch, and waits for you. Commands it already started keep running. With no answer in 45 minutes, its turn is stopped.",
               )}
             </p>
             {turns.data.length > 0 ? (
               <ul className="code-phone-turns" aria-label={t("Sent from this phone")}>
                 {turns.data.slice(0, 5).map((turn) => (
                   <li key={turn.id}>
-                    <span>{turn.kind === "phone_stop" ? t("Stop") : turn.text}</span>
+                    <span>
+                      {turn.kind === "phone_stop" ? t("Stop") : turn.text}
+                      <span className="code-phone-turn-state">{turnState(turn)}</span>
+                    </span>
                     <time>{clock(turn.createdAt)}</time>
                   </li>
                 ))}

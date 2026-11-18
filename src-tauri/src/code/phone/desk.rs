@@ -1,4 +1,4 @@
-//! The desk's side of a phone turn (lot C6.3, ADR-0130 addendum).
+//! The desk's side of a phone turn (lot C6.3, ADR-0130 addendum; pass 2).
 //!
 //! 1. **Judged like a decision.** A phone turn's decision is judged in
 //!    `approvals::desk::settle`, by `approvals::verify`, against a record
@@ -9,21 +9,28 @@
 //!    `code_approvals` by a conditional insert ([`record_turn`]), so it
 //!    serves once; one that fails is refused, journaled and never given to
 //!    the run.
-//! 2. **Held until its intent is confirmed.** An instruction puts its run
-//!    under a **hold** ([`hold_gate`], asked by the service before the
-//!    rules): every tool that changes anything is refused; the reads are
-//!    not. The turn handed to the run asks it to state its intent and end
-//!    its turn. The reply of exactly that turn (its user message carries the
-//!    turn's short id) is published as an intent request ([`state_intent`]);
-//!    the phone confirms it (`once`, the hold lifts and the run is told to go
-//!    ahead) or refuses it (`deny`, the hold lifts and nothing is said).
-//!    Silence is a refusal: a hold past its time stops the run's turn.
-//! 3. **Handed over as the person's turn.** The window, when it holds the
-//!    run's chat, takes the turn first ([`code_phone_turn_claim`]) and submits
-//!    it on its own connection, so the chat streams as usual; otherwise this
-//!    process submits it through the app's gateway client after
-//!    [`WINDOW_GRACE`]. Exactly one of them does. A stop interrupts the turn
-//!    through the gateway, as the guard's stop does.
+//! 2. **Held from its hand-over until its intent is confirmed.** The hold
+//!    ([`hold_gate`], asked by the service before the rules: every tool that
+//!    changes anything is refused, the reads are not) begins when the turn
+//!    is handed to a live session of the run, and falls if the hand-over
+//!    fails; a turn with no live session to go to holds nothing and the
+//!    phone is told it was not given (pass 2, M1). The reply of exactly that
+//!    turn is its intent, published for the phone ([`state_intent`]) only
+//!    when it says nothing but its `Intent:` and `Files:` lines (pass 2, É1);
+//!    a confirmation hands the run back exactly the summary the phone showed
+//!    and signed ([`go_text`]), a refusal lifts the hold in silence.
+//! 3. **A stop ends a hold only once the turn is interrupted.** A stop names
+//!    the instruction whose hold it ends; it is sent to the run's live
+//!    session (`session.interrupt`), and only an interruption the runtime
+//!    acknowledged lifts that hold; otherwise the hold stands and the phone
+//!    is told (pass 2, É2). Silence past the hold's time asks for the same
+//!    stop, again each minute until it is acknowledged.
+//! 4. **Handed over as the person's turn.** The window, when it holds the
+//!    run's chat, takes the turn first ([`code_phone_turn_claim`]), submits
+//!    it on its own connection and says how it went
+//!    ([`code_phone_turn_report`]); otherwise this process submits it through
+//!    the app's gateway client after [`WINDOW_GRACE`]. Exactly one of them
+//!    does. What became of each turn is published back as an outcome row.
 
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -36,10 +43,11 @@ use sqlx_sqlite::{SqliteConnection, SqlitePool};
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
 use super::{
-    intent_hash, parse_intent, short_id, turn_hash, turn_text_ok, INTENT_RULE, INTENT_TOOL, SAY,
-    STOP, STOP_TEXT, TURN_RULE, TURN_TOOLS, TURN_TTL_SECONDS,
+    intent_hash, parse_intent, short_id, stop_target, turn_hash, turn_text_ok, Intent, INTENT_RULE,
+    INTENT_TOOL, OUTCOMES, OUTCOME_RULE, SAY, STOP, TURN_RULE, TURN_TOOLS, TURN_TTL_SECONDS,
 };
 use crate::code::approvals::{self, Choice, Decision, Pending, Refusal};
+use crate::code::guard::act::{runtime_session, Calls};
 use crate::domain::types::AppError;
 
 /// The event the window hears when a phone turn is to be handed to a run.
@@ -47,8 +55,11 @@ pub const TURN_EVENT: &str = "subrosa://code-phone-turn";
 /// How long the window has to take a phone turn before this process hands
 /// it to the run itself.
 pub const WINDOW_GRACE: Duration = Duration::from_secs(3);
+/// How long a stop the runtime did not acknowledge waits before the sweep
+/// asks again.
+pub const STOP_RETRY_SECONDS: i64 = 60;
 /// What a tool meets while its run is held.
-pub const HOLD_MESSAGE: &str = "This instruction came from the person's phone: nothing may change before they confirm your intent. Read what you need, then reply with two lines, Intent: (one sentence) and Files: (the files you will change, or none), and end your turn.";
+pub const HOLD_MESSAGE: &str = "This instruction came from the person's phone: nothing may change before they confirm your intent. Read what you need, then reply with only two lines, Intent: (one sentence) and Files: (the files you will change, or none), and end your turn.";
 
 fn failed(error: sqlx::error::Error) -> AppError {
     AppError::new("code_phone_failed", error.to_string())
@@ -74,6 +85,28 @@ pub fn install(app: &AppHandle) {
     let _ = APP.set(app.clone());
 }
 
+#[cfg(test)]
+static TEST_SESSIONS: LazyLock<Mutex<HashMap<String, Vec<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Tests only: the live sessions `run_id` has, as the service would say.
+#[cfg(test)]
+pub(crate) fn sessions_for_tests(run_id: &str, sessions: &[&str]) {
+    lock(&TEST_SESSIONS).insert(
+        run_id.to_string(),
+        sessions.iter().map(|s| (*s).to_string()).collect(),
+    );
+}
+
+/// The live sessions `run_id` follows in this process.
+fn sessions_for(run_id: &str) -> Vec<String> {
+    #[cfg(test)]
+    if let Some(sessions) = lock(&TEST_SESSIONS).get(run_id) {
+        return sessions.clone();
+    }
+    crate::code::service::sessions_of(run_id)
+}
+
 // ---------------------------------------------------------------------------
 // The hold
 // ---------------------------------------------------------------------------
@@ -87,8 +120,14 @@ pub struct Hold {
     pub short: String,
     /// The intent request, once the run stated it.
     pub intent: Option<String>,
-    /// Past this, the hold stops the run's turn and lifts.
+    /// The summary that request shows and binds, as this desk published
+    /// it: what a confirmation hands back to the run, word for word.
+    pub intent_summary: Option<String>,
+    /// Past this, the hold asks for its run's turn to be stopped.
     pub until: chrono::DateTime<chrono::Utc>,
+    /// A stop asked by the sweep and not acknowledged yet: not asked again
+    /// before this.
+    pub stop_again_after: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 static HOLDS: LazyLock<Mutex<HashMap<String, Hold>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -106,7 +145,9 @@ fn hold(run_id: &str, turn_id: &str, now: chrono::DateTime<chrono::Utc>) {
             turn_id: turn_id.to_string(),
             short: short_id(turn_id),
             intent: None,
+            intent_summary: None,
             until: now + chrono::Duration::seconds(approvals::APPROVAL_WAIT_SECONDS),
+            stop_again_after: None,
         },
     );
 }
@@ -206,7 +247,7 @@ pub(crate) async fn turn_pending(
     }
     if !TURN_TOOLS.contains(&tool.as_str())
         || !turn_text_ok(&text)
-        || (tool == STOP && text != STOP_TEXT)
+        || (tool == STOP && stop_target(&text).is_none())
     {
         return Ok(Some(Err(Refusal::ArgsMismatch)));
     }
@@ -275,15 +316,22 @@ pub(crate) async fn record_turn(
 /// What the desk does once a phone turn or an intent is accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Hand this text to the run, as the person's turn.
+    /// Hand this text to the run, as the person's turn; `holds` for an
+    /// instruction (the hold begins at the hand-over), not for a go-ahead.
     Say {
         run_id: String,
         turn_id: String,
         text: String,
         shown: String,
+        holds: bool,
     },
-    /// Interrupt the run's turn.
-    Stop { run_id: String },
+    /// Interrupt the run's turn; once acknowledged, end the hold of
+    /// `target` (the instruction the stop names), and no other.
+    Stop {
+        run_id: String,
+        turn_id: String,
+        target: Option<String>,
+    },
 }
 
 /// The marker a turn from the phone carries in the run's conversation:
@@ -301,25 +349,34 @@ pub fn marker(turn_id: &str) -> String {
 #[must_use]
 pub fn say_text(turn_id: &str, text: &str) -> String {
     format!(
-        "{} {text}\n\n(Sub Rosa: this was sent from the person's phone. Before you change anything, read what you need, then reply with exactly two lines and end your turn:\nIntent: one sentence saying what you will do.\nFiles: the files you will change, separated by commas, or none.\nAnything that changes a file or runs a command is refused until the person confirms on the phone.)",
+        "{} {text}\n\n(Sub Rosa: this was sent from the person's phone. Before you change anything, read what you need, then reply with exactly two lines and nothing else, and end your turn:\nIntent: one sentence saying what you will do.\nFiles: the files you will change, separated by commas, or none.\nAnything that changes a file or runs a command is refused until the person confirms on the phone.)",
         marker(turn_id)
     )
 }
 
-/// The turn handed to the run once the person confirmed its intent.
+/// The turn handed to the run once the person confirmed its intent: the
+/// summary the phone showed and signed, word for word, never "what you
+/// stated" (pass 2, É1).
 #[must_use]
-pub fn go_text(intent_id: &str) -> String {
+pub fn go_text(intent_id: &str, summary: &str) -> String {
+    let mut lines = summary.lines();
+    let sentence = lines.next().unwrap_or_default();
+    let files: Vec<&str> = lines.collect();
+    let files = if files.is_empty() {
+        "none".to_string()
+    } else {
+        files.join(", ")
+    };
     format!(
-        "{} {}",
-        marker(intent_id),
-        "Confirmed on the phone. Go ahead with what you stated, and only that."
+        "{} Confirmed on the phone. Proceed with exactly this, and nothing else:\nIntent: {sentence}\nFiles: {files}",
+        marker(intent_id)
     )
 }
 
-/// What an accepted decision on `request_id` does: a phone turn holds its
-/// run and is handed over, a stop stops it, a confirmed intent lifts the
-/// hold and tells the run to go ahead, a refused one lifts it in silence.
-/// An approval of C6.2 does nothing here (the plugin's wait hands it over).
+/// What an accepted decision on `request_id` does: an instruction is
+/// handed over (and held from then), a stop interrupts, a confirmed intent
+/// hands back its summary, a refused one lifts the hold in silence. An
+/// approval of C6.2 does nothing here (the plugin's wait hands it over).
 pub async fn accepted(
     pool: &SqlitePool,
     request_id: &str,
@@ -338,25 +395,32 @@ pub async fn accepted(
     let tool: String = row.get("tool");
     let rule: String = row.get("rule_key");
     let outcome: Option<String> = row.get("outcome");
+    let summary = || async {
+        query("SELECT summary FROM code_approval_requests WHERE id=?1")
+            .bind(request_id)
+            .fetch_one(pool)
+            .await
+            .map_err(failed)
+            .map(|row| row.get::<String, _>("summary"))
+    };
     match (rule.as_str(), tool.as_str()) {
         (TURN_RULE, SAY) => {
-            let text: String = query("SELECT summary FROM code_approval_requests WHERE id=?1")
-                .bind(request_id)
-                .fetch_one(pool)
-                .await
-                .map_err(failed)?
-                .get("summary");
-            hold(&run_id, request_id, now);
+            let text = summary().await?;
             Ok(Some(Action::Say {
                 text: say_text(request_id, &text),
                 shown: text,
                 run_id,
                 turn_id: request_id.to_string(),
+                holds: true,
             }))
         }
         (TURN_RULE, STOP) => {
-            lift_if(&run_id, |_| true);
-            Ok(Some(Action::Stop { run_id }))
+            let text = summary().await?;
+            Ok(Some(Action::Stop {
+                run_id,
+                turn_id: request_id.to_string(),
+                target: stop_target(&text).flatten(),
+            }))
         }
         (INTENT_RULE, INTENT_TOOL) => {
             let status: String = row.get("status");
@@ -379,26 +443,34 @@ pub async fn accepted(
                 .map_err(failed)?;
             tx.commit().await.map_err(failed)?;
             crate::account::poke();
-            // Only the intent of the hold that stands lifts it.
+            // Only the intent of the hold that stands lifts it, and what
+            // goes back to the run is the summary this desk published.
+            let shown = held(&run_id)
+                .filter(|h| h.intent.as_deref() == Some(request_id))
+                .and_then(|h| h.intent_summary);
             let lifted = lift_if(&run_id, |h| h.intent.as_deref() == Some(request_id));
             if lifted && outcome.as_deref() == Some(Choice::Once.as_str()) {
-                if let Err(error) = crate::code::mirror::set_phase(
-                    pool,
-                    &run_id,
-                    crate::code::mirror::Phase::Working,
-                )
-                .await
-                {
-                    tracing::debug!(code = %error.code, "code phone: the mirror did not say working");
+                if let Some(shown) = shown {
+                    if let Err(error) = crate::code::mirror::set_phase(
+                        pool,
+                        &run_id,
+                        crate::code::mirror::Phase::Working,
+                    )
+                    .await
+                    {
+                        tracing::debug!(code = %error.code, "code phone: the mirror did not say working");
+                    }
+                    return Ok(Some(Action::Say {
+                        text: go_text(request_id, &shown),
+                        shown: crate::tr!("Confirmed."),
+                        run_id,
+                        turn_id: format!("{request_id}-go"),
+                        holds: false,
+                    }));
                 }
-                return Ok(Some(Action::Say {
-                    text: go_text(request_id),
-                    shown: crate::tr!("Confirmed."),
-                    run_id,
-                    turn_id: format!("{request_id}-go"),
-                }));
             }
-            // Corrected: the run waits on nothing any more, and does nothing.
+            // Corrected (or nothing to go on): the run waits on nothing any
+            // more, and does nothing.
             if lifted {
                 if let Err(error) =
                     crate::code::mirror::set_phase(pool, &run_id, crate::code::mirror::Phase::Idle)
@@ -417,25 +489,249 @@ pub async fn accepted(
 pub(crate) static PERFORMED: LazyLock<Mutex<Vec<Action>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
-/// Does what [`accepted`] decided, on the app this process installed.
-pub fn perform(action: Action) {
+/// Publishes what became of the phone turn `turn_id`: a row of the desk's
+/// (`OUTCOME_RULE`), answered, its summary one word of [`OUTCOMES`]. The
+/// phone shows it beside the turn. Best effort: logged when it fails.
+pub async fn publish_outcome(pool: &SqlitePool, run_id: &str, turn_id: &str, outcome: &str) {
+    debug_assert!(OUTCOMES.contains(&outcome));
+    let written = async {
+        let (device, _) = approvals::me(pool).await?;
+        let now = chrono::Utc::now();
+        let call_id = format!("outcome-{turn_id}");
+        query(
+            "INSERT INTO code_approval_requests(id,run_id,device_id,call_id,tool,summary,rule,args_sha256,nonce,expires_at,status,outcome,created_at,updated_at)
+             VALUES(?1,?2,?3,?4,?5,?6,?5,?7,?8,?9,'answered',NULL,?9,?9)",
+        )
+        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(run_id)
+        .bind(device.as_deref())
+        .bind(&call_id)
+        .bind(OUTCOME_RULE)
+        .bind(outcome)
+        .bind(intent_hash(run_id, &call_id, outcome))
+        .bind(random_hex(16))
+        .bind(now.to_rfc3339())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+        Ok::<(), AppError>(())
+    }
+    .await;
+    match written {
+        Ok(()) => crate::account::poke(),
+        Err(error) => {
+            tracing::warn!(code = %error.code, "code phone: an outcome was not published");
+        }
+    }
+}
+
+/// Does what [`accepted`] (or [`sweep`]) decided. An instruction holds its
+/// run only when it is handed to a live session; with none, nothing is
+/// held and the phone is told it was not given. A stop goes to the run's
+/// live session, and only an acknowledged interruption lifts its hold.
+pub async fn perform(pool: &SqlitePool, action: Action) {
     #[cfg(test)]
     lock(&PERFORMED).push(action.clone());
-    let Some(app) = APP.get() else {
-        return;
-    };
     match action {
         Action::Say {
             run_id,
             turn_id,
             text,
             shown,
-        } => deliver(app, &run_id, &turn_id, text, shown),
-        Action::Stop { run_id } => {
-            let sessions = crate::code::service::sessions_of(&run_id);
-            crate::code::guard::act::act(app, sessions, None, true);
+            holds,
+        } => {
+            let sessions = sessions_for(&run_id);
+            if sessions.is_empty() {
+                tracing::warn!(run = %run_id, "code phone: the run has no live session; the turn was not handed over");
+                publish_outcome(pool, &run_id, &turn_id, "not_delivered:no_session").await;
+                return;
+            }
+            if holds {
+                hold(&run_id, &turn_id, chrono::Utc::now());
+            }
+            if let Some(app) = APP.get() {
+                deliver(app, pool, &run_id, &turn_id, text, shown, sessions, holds);
+            }
+        }
+        Action::Stop {
+            run_id,
+            turn_id,
+            target,
+        } => {
+            let pool = pool.clone();
+            let work = async move {
+                let gateways = stop_gateways(&run_id).await;
+                let sessions = sessions_for(&run_id);
+                stop_and_settle(
+                    &pool,
+                    &run_id,
+                    &turn_id,
+                    target.as_deref(),
+                    &sessions,
+                    gateways,
+                )
+                .await;
+            };
+            // Off the synchronisation's pass in the app (a gateway may be
+            // slow); in a test, at once, so its outcome can be read.
+            #[cfg(not(test))]
+            tauri::async_runtime::spawn(work);
+            #[cfg(test)]
+            work.await;
         }
     }
+}
+
+/// A gateway a stop is sent through: the app's client, or a test's.
+pub(crate) enum StopGateway {
+    // A test sends its stops through `Test` only.
+    #[cfg_attr(test, allow(dead_code))]
+    App(crate::code::cli::gateway::Gateway),
+    #[cfg(test)]
+    Test(TestGateway),
+}
+
+impl Calls for StopGateway {
+    fn call<'a>(
+        &'a mut self,
+        method: &'a str,
+        params: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, AppError>> + Send + 'a>>
+    {
+        match self {
+            Self::App(gateway) => gateway.call(method, params),
+            #[cfg(test)]
+            Self::Test(gateway) => gateway.call(method, params),
+        }
+    }
+}
+
+/// Tests only: a runtime's gateway, with the run's session live on it or
+/// not, recording what it was sent.
+#[cfg(test)]
+pub(crate) struct TestGateway {
+    pub live: bool,
+}
+
+#[cfg(test)]
+impl Calls for TestGateway {
+    fn call<'a>(
+        &'a mut self,
+        method: &'a str,
+        params: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, AppError>> + Send + 'a>>
+    {
+        lock(&TEST_SENT).push((method.to_string(), params));
+        let live = self.live;
+        Box::pin(async move {
+            Ok(if method == "session.active_list" {
+                if live {
+                    json!({"sessions": [{"id": "rt-1", "session_key": "sess", "status": "working"}]})
+                } else {
+                    json!({"sessions": []})
+                }
+            } else {
+                json!({})
+            })
+        })
+    }
+}
+
+/// Tests only: the gateway each run's stop goes through, and what was sent.
+#[cfg(test)]
+pub(crate) static TEST_GATEWAYS: LazyLock<Mutex<HashMap<String, bool>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+#[cfg(test)]
+pub(crate) static TEST_SENT: LazyLock<Mutex<Vec<(String, Value)>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// The gateways a stop of `run_id` is sent through: the app's runtimes, or
+/// in a test the one it set.
+async fn stop_gateways(run_id: &str) -> Vec<StopGateway> {
+    #[cfg(test)]
+    {
+        lock(&TEST_GATEWAYS)
+            .get(run_id)
+            .map(|live| vec![StopGateway::Test(TestGateway { live: *live })])
+            .unwrap_or_default()
+    }
+    #[cfg(not(test))]
+    {
+        let _ = run_id;
+        match APP.get() {
+            Some(app) => gateways_of(app)
+                .await
+                .into_iter()
+                .map(StopGateway::App)
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+}
+
+/// Interrupts the first live session of `candidates` on `gateway`: `true`
+/// once the runtime acknowledged `session.interrupt`.
+pub(crate) async fn stop_on(
+    gateway: &mut impl Calls,
+    candidates: &[String],
+) -> Result<bool, AppError> {
+    let list = gateway.call("session.active_list", json!({})).await?;
+    let Some(session) = runtime_session(&list, candidates) else {
+        return Ok(false);
+    };
+    gateway
+        .call("session.interrupt", json!({ "session_id": session }))
+        .await?;
+    Ok(true)
+}
+
+/// Sends the stop of `turn_id` to the run's live sessions, gateway after
+/// gateway, until one acknowledges it; only then is the hold of `target`
+/// lifted (if it is still the one standing). Anything else leaves the hold
+/// in place, and the phone is told the run was not stopped. Returns whether
+/// the turn was interrupted.
+pub(crate) async fn stop_and_settle<G: Calls>(
+    pool: &SqlitePool,
+    run_id: &str,
+    turn_id: &str,
+    target: Option<&str>,
+    sessions: &[String],
+    gateways: Vec<G>,
+) -> bool {
+    let mut interrupted = false;
+    for mut gateway in gateways {
+        if matches!(stop_on(&mut gateway, sessions).await, Ok(true)) {
+            interrupted = true;
+            break;
+        }
+    }
+    if interrupted {
+        if let Some(target) = target {
+            lift_if(run_id, |h| h.turn_id == target);
+        }
+        publish_outcome(pool, run_id, turn_id, "stopped").await;
+    } else {
+        tracing::warn!(run = %run_id, "code phone: the stop was not acknowledged; the hold stands");
+        publish_outcome(pool, run_id, turn_id, "not_stopped").await;
+    }
+    interrupted
+}
+
+async fn gateways_of(app: &AppHandle) -> Vec<crate::code::cli::gateway::Gateway> {
+    let bridge = app.state::<crate::hermes_bridge::HermesBridge>();
+    let Ok(status) = crate::hermes_bridge::hermes_bridge_status(bridge).await else {
+        return Vec::new();
+    };
+    let mut gateways = Vec::new();
+    for connection in status.connections {
+        let path = format!("/api/ws?token={}", urlencoding::encode(&connection.token));
+        if let Ok(gateway) =
+            crate::code::cli::gateway::Gateway::connect(connection.port, &path).await
+        {
+            gateways.push(gateway);
+        }
+    }
+    gateways
 }
 
 // ---------------------------------------------------------------------------
@@ -459,27 +755,29 @@ pub async fn turn_ended(
     if hold.intent.is_some() || !user_message.contains(&format!("· {}]", hold.short)) {
         return Ok(None);
     }
-    let id = state_intent(pool, run_id, session_id, reply, now).await?;
+    let intent = parse_intent(reply);
+    let id = state_intent(pool, run_id, session_id, intent.as_ref(), now).await?;
     let mut holds = lock(&HOLDS);
     if let Some(current) = holds.get_mut(run_id).filter(|h| h.turn_id == hold.turn_id) {
         current.intent = Some(id.clone());
+        current.intent_summary = intent.as_ref().map(Intent::summary);
         current.until = now + chrono::Duration::seconds(approvals::APPROVAL_WAIT_SECONDS);
     }
     Ok(Some(id))
 }
 
-/// Publishes the intent `reply` states as a request the phone confirms or
-/// refuses: `open` with its summary when [`parse_intent`] reads one the
-/// phone may be shown, `desk_only` with none otherwise.
+/// Publishes `intent` as a request the phone confirms or refuses: `open`
+/// with its summary, or `desk_only` with none when the reply said anything
+/// else or could not be shown whole ([`parse_intent`]).
 pub async fn state_intent(
     pool: &SqlitePool,
     run_id: &str,
     session_id: &str,
-    reply: &str,
+    intent: Option<&Intent>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<String, AppError> {
     let (device, _) = approvals::me(pool).await?;
-    let summary = parse_intent(reply).map(|i| i.summary()).unwrap_or_default();
+    let summary = intent.map(Intent::summary).unwrap_or_default();
     let status = if summary.is_empty() {
         "desk_only"
     } else {
@@ -543,8 +841,10 @@ pub async fn state_intent(
 }
 
 /// Silence is a refusal: a hold past its time, or whose intent closed
-/// without the phone (expired, gone), stops the run's turn and lifts.
-/// Returns the stops to perform.
+/// without the phone (expired, gone), asks for its run's turn to be
+/// stopped; the hold falls only once the stop is acknowledged
+/// ([`stop_and_settle`]), and the stop is asked again each
+/// [`STOP_RETRY_SECONDS`] until then. Returns the stops to perform.
 pub async fn sweep(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) -> Vec<Action> {
     let holds: Vec<(String, Hold)> = lock(&HOLDS)
         .iter()
@@ -569,9 +869,23 @@ pub async fn sweep(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) -> Vec
                 .map_or(true, |row| row.is_some()),
             None => false,
         };
-        if (now >= hold.until || intent_closed) && lift_if(&run_id, |h| h.turn_id == hold.turn_id) {
-            tracing::info!(run = %run_id, "code phone: a hold went unanswered; the run's turn is stopped");
-            stops.push(Action::Stop { run_id });
+        let due = (now >= hold.until || intent_closed)
+            && hold.stop_again_after.is_none_or(|after| now >= after);
+        if !due {
+            continue;
+        }
+        let mut current = lock(&HOLDS);
+        if let Some(h) = current
+            .get_mut(&run_id)
+            .filter(|h| h.turn_id == hold.turn_id)
+        {
+            h.stop_again_after = Some(now + chrono::Duration::seconds(STOP_RETRY_SECONDS));
+            tracing::info!(run = %run_id, "code phone: a hold went unanswered; the run's turn is to be stopped");
+            stops.push(Action::Stop {
+                run_id: run_id.clone(),
+                turn_id: hold.turn_id.clone(),
+                target: Some(hold.turn_id.clone()),
+            });
         }
     }
     stops
@@ -581,16 +895,33 @@ pub async fn sweep(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) -> Vec
 // The hand-over
 // ---------------------------------------------------------------------------
 
-/// Turns announced to the window, and whether one side took each.
-static TURNS: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// A turn announced to the window: whether one side took it, its run, and
+/// whether it holds.
+#[derive(Clone, Debug)]
+struct Offer {
+    taken: bool,
+    run_id: String,
+    holds: bool,
+}
+
+/// Turns announced to the window.
+static TURNS: LazyLock<Mutex<HashMap<String, Offer>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const MAX_TURNS: usize = 256;
 
-fn offer(turn_id: &str) {
+fn offer(turn_id: &str, run_id: &str, holds: bool) {
     let mut turns = lock(&TURNS);
     if turns.len() >= MAX_TURNS {
-        turns.retain(|_, taken| !*taken);
+        turns.clear();
     }
-    turns.insert(turn_id.to_string(), false);
+    turns.insert(
+        turn_id.to_string(),
+        Offer {
+            taken: false,
+            run_id: run_id.to_string(),
+            holds,
+        },
+    );
 }
 
 /// Takes the turn `turn_id` for whoever asks first: the window or this
@@ -598,21 +929,51 @@ fn offer(turn_id: &str) {
 #[must_use]
 pub fn take(turn_id: &str) -> bool {
     match lock(&TURNS).get_mut(turn_id) {
-        Some(taken) if !*taken => {
-            *taken = true;
+        Some(offer) if !offer.taken => {
+            offer.taken = true;
             true
         }
         _ => false,
     }
 }
 
-fn deliver(app: &AppHandle, run_id: &str, turn_id: &str, text: String, shown: String) {
-    let sessions = crate::code::service::sessions_of(run_id);
-    if sessions.is_empty() {
-        tracing::warn!(run = %run_id, "code phone: the run has no live session; the turn was not handed over");
+/// What the side that took `turn_id` says of its hand-over: given, or not
+/// (the hold it began falls, and the phone is told). Once per turn.
+pub async fn handed_over(pool: &SqlitePool, turn_id: &str, delivered: bool) {
+    // Only the side that took the turn reports it, once.
+    let offer = {
+        let mut turns = lock(&TURNS);
+        match turns.get(turn_id) {
+            Some(offer) if offer.taken => turns.remove(turn_id),
+            _ => None,
+        }
+    };
+    let Some(offer) = offer else {
         return;
+    };
+    if delivered {
+        publish_outcome(pool, &offer.run_id, turn_id, "delivered").await;
+    } else {
+        if offer.holds {
+            lift_if(&offer.run_id, |h| h.turn_id == turn_id);
+        }
+        tracing::warn!(run = %offer.run_id, "code phone: the turn could not be handed over");
+        publish_outcome(pool, &offer.run_id, turn_id, "not_delivered:failed").await;
     }
-    offer(turn_id);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    app: &AppHandle,
+    pool: &SqlitePool,
+    run_id: &str,
+    turn_id: &str,
+    text: String,
+    shown: String,
+    sessions: Vec<String>,
+    holds: bool,
+) {
+    offer(turn_id, run_id, holds);
     let _ = app.emit(
         TURN_EVENT,
         json!({
@@ -624,29 +985,27 @@ fn deliver(app: &AppHandle, run_id: &str, turn_id: &str, text: String, shown: St
         }),
     );
     let app = app.clone();
+    let pool = pool.clone();
     let turn_id = turn_id.to_string();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(WINDOW_GRACE).await;
         if !take(&turn_id) {
             return;
         }
-        if !submit(&app, &sessions, &text).await {
-            tracing::warn!(
-                "code phone: no runtime had the run's session; the turn was not handed over"
-            );
-        }
+        let delivered = submit(&app, &sessions, &text).await;
+        handed_over(&pool, &turn_id, delivered).await;
     });
 }
 
 /// Submits `text` as a turn of the first live session of `candidates` on
 /// `gateway`. `false` when this gateway does not have it.
 pub(crate) async fn submit_on(
-    gateway: &mut impl crate::code::guard::act::Calls,
+    gateway: &mut impl Calls,
     candidates: &[String],
     text: &str,
 ) -> Result<bool, AppError> {
     let list = gateway.call("session.active_list", json!({})).await?;
-    let Some(session) = crate::code::guard::act::runtime_session(&list, candidates) else {
+    let Some(session) = runtime_session(&list, candidates) else {
         return Ok(false);
     };
     gateway
@@ -659,17 +1018,7 @@ pub(crate) async fn submit_on(
 }
 
 async fn submit(app: &AppHandle, candidates: &[String], text: &str) -> bool {
-    let bridge = app.state::<crate::hermes_bridge::HermesBridge>();
-    let Ok(status) = crate::hermes_bridge::hermes_bridge_status(bridge).await else {
-        return false;
-    };
-    for connection in status.connections {
-        let path = format!("/api/ws?token={}", urlencoding::encode(&connection.token));
-        let Ok(mut gateway) =
-            crate::code::cli::gateway::Gateway::connect(connection.port, &path).await
-        else {
-            continue;
-        };
+    for mut gateway in gateways_of(app).await {
         let done = submit_on(&mut gateway, candidates, text).await;
         let _ = tokio::time::timeout(Duration::from_secs(2), gateway.close()).await;
         if matches!(done, Ok(true)) {
@@ -685,6 +1034,16 @@ async fn submit(app: &AppHandle, candidates: &[String], text: &str) -> bool {
 #[tauri::command]
 pub fn code_phone_turn_claim(turn_id: String) -> bool {
     take(&turn_id)
+}
+
+/// The window says how its hand-over of a turn it took went.
+#[tauri::command]
+pub async fn code_phone_turn_report(turn_id: String, delivered: bool) -> Result<(), AppError> {
+    let Some(pool) = approvals::desk::installed() else {
+        return Ok(());
+    };
+    handed_over(&pool, &turn_id, delivered).await;
+    Ok(())
 }
 
 #[cfg(test)]

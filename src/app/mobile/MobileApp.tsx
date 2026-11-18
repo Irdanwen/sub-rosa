@@ -106,6 +106,7 @@ import {
 import { useMobileBootstrap } from "./useMobileBootstrap";
 import { CodeRoute } from "../../components/mobile/screens/code/CodeRoute";
 import { renderPreferredSpeech } from "../../lib/voice-preference";
+import { isIosPlatform } from "../../lib/mobile";
 import { Spinner } from "../../components/ui/Spinner";
 
 /** Just under the shell's own patience with the sidecar, so the wait is named
@@ -163,6 +164,9 @@ function MobileErrorBanner({ error, onDismiss }: { error: string | null; onDismi
 function speakAloud(text: string): Promise<string | null> {
   return renderPreferredSpeech(text).catch(() => null);
 }
+
+/** Whether the approval key asks for Face ID: an iPhone's does. */
+const keyAsksFaceId = isIosPlatform();
 
 export function MobileApp() {
   useEffect(() => observeStandaloneImageJobs(), []);
@@ -1174,7 +1178,15 @@ export function MobileApp() {
   } else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") {
     // Fork (lot C6.3): mounted, never called; the screens wait on the
     // synchronisation's event (src/test/code-run-mirrors-no-polling).
-    screen = <CodeRoute route={top} onBack={nav.pop} onOpen={nav.push} speak={speakAloud} />;
+    screen = (
+      <CodeRoute
+        route={top}
+        onBack={nav.pop}
+        onOpen={nav.push}
+        speak={speakAloud}
+        biometric={keyAsksFaceId}
+      />
+    );
   } else if (top?.view === "library") {
     screen = (
       <div className="mobile-screen-root">

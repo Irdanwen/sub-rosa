@@ -334,3 +334,20 @@
   flex: none;
   font-variant-numeric: tabular-nums;
 }
+
+/* Pass 2 of C6.3: the voice is an experiment (its gate failed), said on the
+ * button; and what became of each turn sent from here. */
+.code-phone-experimental {
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+.code-phone-turn-state {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}

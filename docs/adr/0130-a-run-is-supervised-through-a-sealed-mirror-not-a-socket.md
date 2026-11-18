@@ -660,3 +660,66 @@ receiver's closed list, a long sentence taken for a stop) each got a test;
 they are replayed, with the security review's mutants (one fingerprint
 group, `Math.random`, a path behind a typographic quote, a token cut by an
 accent, any letter admitted as prose), in `_pilot/p6-c63/mutants2.json`.
+
+## Addendum 2026-11-18: the audit of C6.3 (pass 2)
+
+An independent audit (6.5/10) found that the signed path held and that the
+hold, the stop and what the screen promised did not. The addendum above is
+corrected as follows; where it says otherwise, this one stands.
+
+- **The phone confirms exactly what it showed** (É1). An intent is its
+  `Intent:` line and its `Files:` list, and nothing else: a reply with any
+  other line (a sentence after the list, a second intent, an order, code)
+  is not cut down to its two lines any more, it is published `desk_only`,
+  which nothing on the phone can confirm (the phone may stop the turn, or
+  send a new instruction). The confirmation hands the run back the summary
+  this desk published and the phone signed, word for word ("Proceed with
+  exactly this, and nothing else: Intent: … Files: …"), kept in the hold
+  in memory, never re-read from a row; never "what you stated".
+- **A stop ends a hold only once the turn is interrupted, and only its
+  own** (É2). The phone writes `stop <id>`, the id of the newest
+  instruction it sent the run; the desk sends `session.interrupt` to the
+  run's live session and lifts the hold of that instruction only once the
+  runtime acknowledged it (`stop_and_settle`). Not acknowledged (no
+  gateway, no session), the hold stands and the turn's outcome says
+  `not_stopped`. A stop signed before an instruction never ends that
+  instruction's hold. Silence past 45 minutes asks for the same stop, again
+  each minute until acknowledged.
+- **The hold begins at the hand-over** (M1). An accepted instruction holds
+  its run only when it is handed to a live session; with none (the run not
+  open in this process, after a restart), nothing is held. The side that
+  takes the turn (the window, or the desk's process after three seconds)
+  says how it went (`code_phone_turn_report`, desktop only); a failed
+  hand-over lifts the hold it began. The phone refuses to send to a run of
+  another engine (`code_phone_engine_unsupported`): only Hermes runs take a
+  turn from the phone. **What became of a turn travels back**: the desk
+  writes an outcome row (rule `phone_outcome`, answered, its summary one
+  word of a closed list: `delivered`, `not_delivered:no_session`,
+  `not_delivered:failed`, `stopped`, `not_stopped`), admitted only so; the
+  phone shows it under each turn it sent, never "sent" alone.
+- **The screen says only what the code does** (M2, M3). Dictation is
+  marked "Experimental", with the sentence that it mishears file names; the
+  parity matrix says the voice is an experiment, with the 50 % and 25 %
+  measured, and its test holds it. The intent's files are "files it says it
+  will change", and the card says nothing limits it to them; the composer
+  says commands it already started keep running and that 45 minutes of
+  silence stop its turn. "Correct" became "Refuse and correct"; "Face ID"
+  is written only where the key asks for it (iOS).
+- **The Mac hides the groups to type** (M4). A key not accepted yet shows
+  its fingerprint with the four groups drawn for it blanked where they
+  stand; they can be read only on the phone. Drawn once per key by
+  `crypto.getRandomValues` (eight 32-bit draws, the four lowest kept).
+- **The closed list is sealed, and shells are pinned** (M5). A closed
+  module re-exports nothing and imports only types, JSON, closed packages
+  and other closed modules, transitively (`account-sync-events` left the
+  list: the readers listen to `subrosa://sync-updated` themselves); a name
+  a reader imports from a shared wrapper must be declared there, clock-free
+  and built on nothing from outside the list; a reader that loops (`while`,
+  `do`, a counted `for`) is a reader that polls. A shell's mount must be the
+  exact statement the list writes, and every `key` of the shell one of its
+  exact list, so neither a clock-keyed ancestor nor a mount that blinks on a
+  clock passes. The residue, said: a shell whose clock navigates (pushes a
+  route) would remount the screen; that is navigation, and reviewed.
+- **The interruption is tested** (M6): a stop performed by the desk goes
+  through a gateway seam that a test can stand in for, and the test sees
+  `session.interrupt` sent to the run's live session.

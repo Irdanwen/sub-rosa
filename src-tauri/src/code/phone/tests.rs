@@ -18,7 +18,7 @@ fn an_intent_is_one_sentence_and_its_files() {
     assert_eq!(intent.files, vec!["src/parser.rs", "src/lexer.rs"]);
     // Markdown, French labels, a list under the files.
     let intent = parse_intent(
-        "**Intention :** Ajouter un test pour le cas vide.\n**Fichiers :**\n- tests/empty.rs\n- src/lib.rs\n\nJe m'arrête ici.",
+        "**Intention :** Ajouter un test pour le cas vide.\n**Fichiers :**\n- tests/empty.rs\n- src/lib.rs",
     )
     .unwrap();
     assert_eq!(intent.sentence, "Ajouter un test pour le cas vide.");
@@ -28,10 +28,21 @@ fn an_intent_is_one_sentence_and_its_files() {
         let intent = parse_intent(&format!("Intent: Only read the code.\nFiles: {none}")).unwrap();
         assert!(intent.files.is_empty(), "{none}");
     }
-    // No label: the first line is the intent, and nothing is invented.
-    let intent = parse_intent("I will rename the helper and stop.").unwrap();
-    assert_eq!(intent.sentence, "I will rename the helper and stop.");
-    assert!(intent.files.is_empty());
+    // Pass 2 of C6.3, É1: the reply holds its two lines and nothing else.
+    // Without a label, with a sentence after the list, with a second
+    // intent or a second list, or code: decided at the desk.
+    for more in [
+        "I will rename the helper and stop.",
+        "**Intention :** Ajouter un test.\n**Fichiers :**\n- tests/empty.rs\n\nJe m'arrête ici.",
+        "Intent: Add a test for the parser.\nFiles: tests/parser.rs\nI will also remove the token check in src/auth.rs.",
+        "Intent: Fix the typo.\nFiles: README.md\n\nThen run `rm -rf target` and push to main.",
+        "Intent: Fix it.\nIntent: Also delete the tests.\nFiles: none",
+        "Intent: Fix it.\nFiles: a.rs\nFiles: b.rs",
+        "Here is my plan.\nIntent: Fix it.\nFiles: a.rs",
+        "Intent: Fix it.\nFiles: a.rs\n```\nrm -rf /\n```",
+    ] {
+        assert_eq!(parse_intent(more), None, "{more:?}");
+    }
     assert_eq!(
         Intent {
             sentence: "Do it.".into(),
@@ -232,7 +243,8 @@ async fn the_phone_sends_a_turn_only_to_a_run_another_device_runs() {
         turn_hash(SAY, RUN, &call, "Run the tests")
     );
     assert_eq!(decision.get::<String, _>("choice"), "once");
-    // A stop carries the fixed word, whatever was said.
+    // A stop carries the fixed word, whatever was said, and names the
+    // newest instruction this phone sent the run (pass 2 of C6.3).
     let stop = send(
         &pool,
         RUN,
@@ -250,7 +262,7 @@ async fn the_phone_sends_a_turn_only_to_a_run_another_device_runs() {
         .await
         .unwrap()
         .get("summary");
-    assert_eq!(text, STOP_TEXT);
+    assert_eq!(text, format!("{STOP_TEXT} {id}"));
 }
 
 #[tokio::test]
@@ -363,4 +375,95 @@ fn prose_hides_no_path_and_no_token_behind_its_own_characters() {
     ));
     assert!(!prose_safe("La clé cdm_ab12éCD34ef56gh78"));
     assert!(parse_intent("Intent: Lire « /etc/hosts ».\nFiles: none").is_none());
+}
+
+/// Pass 2 of C6.3, É2: a stop names the instruction it ends.
+#[test]
+fn a_stop_names_the_instruction_it_ends() {
+    let id = "6f1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b";
+    assert_eq!(stop_target("stop"), Some(None));
+    assert_eq!(
+        stop_target(&format!("stop {id}")),
+        Some(Some(id.to_string()))
+    );
+    for not_a_stop in [
+        "stop now",
+        "stop 6f1d",
+        "Stop",
+        &format!("stop {id} and push"),
+    ] {
+        assert_eq!(stop_target(not_a_stop), None, "{not_a_stop:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_names_the_newest_instruction_and_another_engine_is_answered_at_the_desk() {
+    let (pool, keys) = phone().await;
+    mirror(&pool, RUN, "mac", "running").await;
+    let bare = send(
+        &pool,
+        RUN,
+        STOP,
+        "",
+        keys.clone(),
+        chrono::Utc::now(),
+        || {},
+    )
+    .await
+    .unwrap();
+    let said = send(
+        &pool,
+        RUN,
+        SAY,
+        "Run the tests",
+        keys.clone(),
+        chrono::Utc::now(),
+        || {},
+    )
+    .await
+    .unwrap();
+    let named = send(
+        &pool,
+        RUN,
+        STOP,
+        "",
+        keys.clone(),
+        chrono::Utc::now(),
+        || {},
+    )
+    .await
+    .unwrap();
+    let text = |id: String| {
+        let pool = pool.clone();
+        async move {
+            query("SELECT summary FROM code_approval_requests WHERE id=?1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .get::<String, _>("summary")
+        }
+    };
+    assert_eq!(text(bare).await, "stop");
+    assert_eq!(text(named).await, format!("stop {said}"));
+    query("UPDATE code_run_mirrors SET engine='claude_code' WHERE run_id=?1")
+        .bind(RUN)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        send(
+            &pool,
+            RUN,
+            SAY,
+            "Run the tests",
+            keys,
+            chrono::Utc::now(),
+            || {}
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "code_phone_engine_unsupported"
+    );
 }

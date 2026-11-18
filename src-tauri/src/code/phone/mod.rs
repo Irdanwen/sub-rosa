@@ -47,8 +47,29 @@ pub const STOP: &str = "phone_stop";
 pub const TURN_TOOLS: &[&str] = &[SAY, STOP];
 /// The rule a phone turn's row names, and only a phone turn's.
 pub const TURN_RULE: &str = "phone";
-/// The text a stop carries: nothing the person said is needed to stop.
+/// The word a stop carries: nothing the person said is needed to stop. A
+/// stop also names the instruction whose hold it ends (`stop <turn id>`):
+/// a stop signed before an instruction never ends that instruction's hold
+/// (pass 2 of C6.3, É2).
 pub const STOP_TEXT: &str = "stop";
+/// What the desk says back of a phone turn, as a row of its own (pass 2 of
+/// C6.3): the rule and the tool of that row.
+pub const OUTCOME_RULE: &str = "phone_outcome";
+/// What became of a phone turn, a closed list the phone translates: given to
+/// the run, not given (no live session of the run on that Mac, or the
+/// hand-over failed), stopped, not stopped (the interruption was not
+/// confirmed: the hold stands).
+pub const OUTCOMES: &[&str] = &[
+    "delivered",
+    "not_delivered:no_session",
+    "not_delivered:failed",
+    "stopped",
+    "not_stopped",
+];
+/// The engines a phone turn may be given to: the ones the app hands a turn
+/// to through its runtime's gateway. A run of another engine is answered at
+/// the desk (M1).
+pub const TURN_ENGINES: &[&str] = &["hermes"];
 /// How long a phone turn may wait for the desk: a turn signed now and held
 /// back by the service is refused past this.
 pub const TURN_TTL_SECONDS: i64 = 10 * 60;
@@ -141,6 +162,18 @@ pub fn is_prose_rule(rule: &str) -> bool {
     rule == TURN_RULE || rule == INTENT_RULE
 }
 
+/// What a stop's text says it ends: `Some(None)` for a bare `stop` (the turn
+/// under way, no hold), `Some(Some(id))` for `stop <turn id>`, `None` for
+/// any other text.
+#[must_use]
+pub fn stop_target(text: &str) -> Option<Option<String>> {
+    if text == STOP_TEXT {
+        return Some(None);
+    }
+    let id = text.strip_prefix("stop ")?;
+    (id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()).then(|| Some(id.to_string()))
+}
+
 /// Prose as it is sent and bound: the spaces typography puts before a
 /// colon (no-break, narrow, thin) and the typographic dashes written plain,
 /// the ends trimmed. What is left either passes `prose_safe` or not.
@@ -229,13 +262,14 @@ const NO_FILES: &[&str] = &[
     "none", "aucun", "aucune", "rien", "ninguno", "nenhum", "nessuno", "keine", "-",
 ];
 
-/// The intent a reply states: the `Intent:` line (or, failing one, the
-/// reply's first line), and the files of its `Files:` line and of the list
-/// right under it. `None` when nothing in it may be shown on the phone:
-/// a sentence too long, a file that is not a plain relative path, more than
-/// [`MAX_INTENT_FILES`] files, anything [`approvals::phone_safe`] refuses.
-/// Never a partial list: a file that cannot be shown keeps the whole
-/// intent at the desk.
+/// The intent a reply states: its `Intent:` line, and the files of its
+/// `Files:` line and of the list right under it. The reply must hold
+/// nothing else (pass 2 of C6.3, É1): any other line, prose, an order, some
+/// code, makes it `None`, so the intent is decided at the desk and the
+/// phone never confirms less than the run said. `None` too when what it
+/// says may not be shown whole: a sentence too long, a file that is not a
+/// plain relative ASCII path, more than [`MAX_INTENT_FILES`] files,
+/// anything [`prose_safe`] refuses.
 #[must_use]
 pub fn parse_intent(reply: &str) -> Option<Intent> {
     let reply = reply
@@ -245,24 +279,20 @@ pub fn parse_intent(reply: &str) -> Option<Intent> {
         .join("\n");
     let mut sentence: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
+    let mut files_seen = false;
     let mut in_files = false;
-    let mut first: Option<String> = None;
     for line in reply.lines() {
         if line.trim().is_empty() {
             in_files = false;
             continue;
         }
-        if first.is_none() {
-            first = Some(unmark(line).to_string());
-        }
         match label_of(line) {
-            Some(("intent", rest)) => {
+            Some(("intent", rest)) if sentence.is_none() && !rest.is_empty() => {
                 in_files = false;
-                if sentence.is_none() && !rest.is_empty() {
-                    sentence = Some(rest.to_string());
-                }
+                sentence = Some(rest.to_string());
             }
-            Some((_, rest)) => {
+            Some(("files", rest)) if !files_seen => {
+                files_seen = true;
                 in_files = true;
                 if !NO_FILES.contains(&rest.to_lowercase().as_str()) {
                     files.extend(rest.split(',').filter_map(file_word));
@@ -271,11 +301,11 @@ pub fn parse_intent(reply: &str) -> Option<Intent> {
             None if in_files && line.trim_start().starts_with(['-', '*']) => {
                 files.extend(file_word(unmark(line)));
             }
-            None => in_files = false,
+            // Anything else: a second intent, a second list, a sentence.
+            _ => return None,
         }
     }
-    let sentence = sentence.or(first)?;
-    let sentence = sentence.trim().to_string();
+    let sentence = sentence?.trim().to_string();
     if sentence.is_empty() || sentence.chars().count() > MAX_INTENT_CHARS {
         return None;
     }
@@ -306,6 +336,8 @@ pub struct PhoneTurn {
     pub kind: String,
     pub text: String,
     pub created_at: String,
+    /// What the desk said became of it ([`OUTCOMES`]), once it said.
+    pub outcome: Option<String>,
 }
 
 fn failed(error: sqlx::error::Error) -> AppError {
@@ -340,7 +372,16 @@ pub async fn send(
         ));
     }
     let text = if tool == STOP {
-        STOP_TEXT.to_string()
+        // The stop names the newest instruction this phone sent the run:
+        // the hold it may end, and no later one.
+        match list_turns(pool, run_id)
+            .await?
+            .iter()
+            .find(|t| t.kind == SAY)
+        {
+            Some(turn) => format!("{STOP_TEXT} {}", turn.id),
+            None => STOP_TEXT.to_string(),
+        }
     } else {
         normalize_prose(text)
     };
@@ -357,7 +398,7 @@ pub async fn send(
             "Connect your account to answer from this device.",
         ));
     };
-    let mirror = query("SELECT device_id, status FROM code_run_mirrors WHERE run_id=?1")
+    let mirror = query("SELECT device_id, status, engine FROM code_run_mirrors WHERE run_id=?1")
         .bind(run_id)
         .fetch_optional(pool)
         .await
@@ -371,6 +412,16 @@ pub async fn send(
         return Err(AppError::new(
             "code_phone_run_not_running",
             "This run is not running on another device.",
+        ));
+    }
+    let engine: String = mirror
+        .as_ref()
+        .map(|row| row.get("engine"))
+        .unwrap_or_default();
+    if !TURN_ENGINES.contains(&engine.as_str()) {
+        return Err(AppError::new(
+            "code_phone_engine_unsupported",
+            "This run's engine takes instructions only on your Mac.",
         ));
     }
     let id = uuid::Uuid::new_v4().to_string();
@@ -413,15 +464,20 @@ pub async fn send(
 pub async fn list_turns(pool: &SqlitePool, run_id: &str) -> Result<Vec<PhoneTurn>, AppError> {
     let (me, _) = approvals::me(pool).await?;
     let rows = query(
-        "SELECT id, run_id, tool, summary, created_at FROM code_approval_requests
-         WHERE run_id=?1 AND device_id IS ?2 AND rule=?3 AND tool IN (?4, ?5)
-         ORDER BY created_at DESC, id LIMIT 50",
+        "SELECT r.id, r.run_id, r.tool, r.summary, r.created_at,
+                (SELECT o.summary FROM code_approval_requests o
+                  WHERE o.rule=?6 AND o.run_id=r.run_id AND o.call_id='outcome-' || r.id
+                  ORDER BY o.updated_at DESC, o.id LIMIT 1) AS outcome
+         FROM code_approval_requests r
+         WHERE r.run_id=?1 AND r.device_id IS ?2 AND r.rule=?3 AND r.tool IN (?4, ?5)
+         ORDER BY r.created_at DESC, r.id LIMIT 50",
     )
     .bind(run_id)
     .bind(me.as_deref())
     .bind(TURN_RULE)
     .bind(SAY)
     .bind(STOP)
+    .bind(OUTCOME_RULE)
     .fetch_all(pool)
     .await
     .map_err(failed)?;
@@ -434,6 +490,10 @@ pub async fn list_turns(pool: &SqlitePool, run_id: &str) -> Result<Vec<PhoneTurn
                 kind: row.try_get("tool").ok()?,
                 text: row.try_get("summary").ok()?,
                 created_at: row.try_get("created_at").ok()?,
+                outcome: row
+                    .try_get::<Option<String>, _>("outcome")
+                    .ok()?
+                    .filter(|o| OUTCOMES.contains(&o.as_str())),
             })
         })
         .collect())

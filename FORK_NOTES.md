@@ -6470,3 +6470,29 @@ du téléphone. Aucune migration : les tables de C6.2 portent tout.
   de l'empreinte tirés par `crypto.getRandomValues` (`CodeApprovalKeysCard.tsx`,
   `pickGroups`/`groupsMatch`) ; la prose ferme le `/` en liste inversée et
   cherche les secrets sur le texte replié en ASCII (`phone::prose_safe`).
+
+### Passe 2 (2026-11-18, après l'audit indépendant, 6,5/10)
+
+- **Intention** : `phone::parse_intent` refuse toute ligne hors `Intent:` /
+  `Files:` (→ `desk_only`) ; `desk::go_text(intent, résumé)` reprend le résumé
+  publié, gardé dans la retenue (`Hold::intent_summary`).
+- **Stop** : texte `stop <id d'instruction>` (`phone::stop_target`) ;
+  `desk::stop_and_settle` envoie `session.interrupt` et ne lève la retenue
+  visée qu'après acquittement ; passerelle injectable (`StopGateway`, essais
+  `TEST_GATEWAYS`).
+- **Remise** : retenue posée à la remise (`desk::perform`), levée si la remise
+  échoue (`handed_over`, commande bureau `code_phone_turn_report`, liste desktop
+  seule, couverte par `code::phone::desk::` dans `tests/shared_commands.rs`) ;
+  lignes de résultat `phone_outcome` (liste fermée `phone::OUTCOMES`, admises
+  ainsi par `admit_request`) ; envoi refusé hors Hermes (`TURN_ENGINES`).
+- **Écrans** : voix « Expérimental », copie honnête, « Face ID » seulement sur
+  iOS (`biometric`, passé par `MobileApp`) ; carte du Mac à groupes masqués.
+- **Garde anti-sondage** : liste fermée scellée transitivement, boucles des
+  lecteurs, montages de coquille par énoncé exact et clés exactes
+  (`SHELL_MOUNTS.statement`/`keys`). Au re-merge : toute clé ajoutée à
+  `MobileApp.tsx` ou `AccountSettingsSection.tsx` doit entrer dans la liste.
+- **Fusion avec C6.4** (`feat/code-p6-server`, migration 089, `sandboxed` sur
+  les miroirs) : les lignes de miroir écrites à la main par les tests
+  (`code/phone/desk_tests.rs::mirror`, `code/phone/tests.rs::mirror`) devront
+  porter la colonne si elle n'a pas de défaut ; l'énoncé exact du montage de
+  `MobileApp.tsx` changera si C6.4 y touche.

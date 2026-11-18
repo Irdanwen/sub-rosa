@@ -82,6 +82,8 @@ async fn bench_with(accept: bool) -> Bench {
     .await
     .unwrap();
     mirror(&desk, &run, "mac", "running").await;
+    // The run's live session in this process: where its turns go.
+    sessions_for_tests(&run, &["sess"]);
     let phone = memory().await;
     query("UPDATE account_sync_control SET account_id=?1, device_id='phone', enabled=1 WHERE id=1")
         .bind(ACCOUNT)
@@ -210,7 +212,7 @@ fn performed(run: &str) -> Vec<Action> {
     lock(&PERFORMED)
         .iter()
         .filter(|a| match a {
-            Action::Say { run_id, .. } | Action::Stop { run_id } => run_id == run,
+            Action::Say { run_id, .. } | Action::Stop { run_id, .. } => run_id == run,
         })
         .cloned()
         .collect()
@@ -583,7 +585,17 @@ async fn the_run_acts_only_once_the_phone_confirms_its_intent() {
     assert!(hold_gate(&b.run, "write_file").is_none());
     let texts = said(&b.run);
     assert_eq!(texts.len(), 2, "the instruction, then the go-ahead");
-    assert_eq!(texts[1], go_text(&intent));
+    // The go-ahead repeats, word for word, what the phone showed and signed.
+    assert_eq!(
+        texts[1],
+        go_text(
+            &intent,
+            "Fix the off-by-one in the tokenizer.\nsrc/parser.rs\nsrc/lexer.rs"
+        )
+    );
+    assert!(texts[1].contains("Proceed with exactly this"));
+    assert!(texts[1].contains("Files: src/parser.rs, src/lexer.rs"));
+    assert!(!texts[1].contains("what you stated"));
     let closed = query("SELECT status, answered_by FROM code_approvals WHERE id=?1")
         .bind(&intent)
         .fetch_one(&b.desk)
@@ -645,38 +657,364 @@ async fn an_intent_the_phone_may_not_be_shown_is_decided_at_the_desk() {
     assert!(hold_gate(&b.run, "write_file").is_some());
 }
 
-#[tokio::test]
-async fn a_stop_from_the_phone_stops_the_turn_and_lifts_the_hold() {
-    let b = bench().await;
-    say(&b, SAY, "Refactor the module").await;
-    approvals_desk::settle(&b.desk, now()).await.unwrap();
-    assert!(held(&b.run).is_some());
-    say(&b, STOP, "").await;
-    approvals_desk::settle(&b.desk, now()).await.unwrap();
-    assert!(held(&b.run).is_none());
-    assert!(performed(&b.run)
-        .iter()
-        .any(|a| matches!(a, Action::Stop { .. })));
+/// A gateway as the app's client would answer: the run's session live on
+/// it or not, and every call it was sent.
+struct FakeGateway {
+    live: bool,
+    calls: Vec<(String, Value)>,
 }
 
+impl crate::code::guard::act::Calls for FakeGateway {
+    fn call<'a>(
+        &'a mut self,
+        method: &'a str,
+        params: Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, AppError>> + Send + 'a>>
+    {
+        self.calls.push((method.to_string(), params));
+        let live = self.live;
+        Box::pin(async move {
+            Ok(if method == "session.active_list" {
+                if live {
+                    serde_json::json!({"sessions": [{"id": "rt-1", "session_key": "sess", "status": "working"}]})
+                } else {
+                    serde_json::json!({"sessions": []})
+                }
+            } else {
+                serde_json::json!({})
+            })
+        })
+    }
+}
+
+fn gateway(live: bool) -> FakeGateway {
+    FakeGateway {
+        live,
+        calls: Vec::new(),
+    }
+}
+
+async fn outcome_of(pool: &SqlitePool, turn: &str) -> Option<String> {
+    query("SELECT summary FROM code_approval_requests WHERE rule=?1 AND call_id=?2 ORDER BY rowid DESC LIMIT 1")
+        .bind(super::super::OUTCOME_RULE)
+        .bind(format!("outcome-{turn}"))
+        .fetch_optional(pool)
+        .await
+        .unwrap()
+        .map(|row| row.get("summary"))
+}
+
+/// The stop the desk decided for `run`, as `accepted` or `sweep` gave it.
+fn stop_of(run: &str) -> (String, Option<String>) {
+    performed(run)
+        .into_iter()
+        .rev()
+        .find_map(|a| match a {
+            Action::Stop {
+                turn_id, target, ..
+            } => Some((turn_id, target)),
+            Action::Say { .. } => None,
+        })
+        .expect("a stop was decided")
+}
+
+/// Pass 2 of C6.3, É2: a stop names the instruction it ends, and the hold
+/// falls only once the runtime acknowledged the interruption; one that is
+/// not acknowledged leaves the hold, and the phone is told.
 #[tokio::test]
-async fn silence_stops_the_run_and_lifts_the_hold() {
+async fn a_stop_lifts_the_hold_only_once_the_interrupt_is_acknowledged() {
     let b = bench().await;
-    say(&b, SAY, "Upgrade the dependencies").await;
+    let turn = say(&b, SAY, "Refactor the module").await;
     approvals_desk::settle(&b.desk, now()).await.unwrap();
-    // Before its time, the hold stands.
+    assert!(held(&b.run).is_some());
+    let stop = say(&b, STOP, "").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    // Accepted, but nothing acknowledged yet: still held (E1 of the audit).
+    assert!(held(&b.run).is_some());
+    assert!(hold_gate(&b.run, "write_file").is_some());
+    let (stop_turn, target) = stop_of(&b.run);
+    assert_eq!(stop_turn, stop);
+    assert_eq!(
+        target.as_deref(),
+        Some(turn.as_str()),
+        "the stop names its instruction"
+    );
+    // No runtime has the session: not interrupted, the hold stands.
+    let sessions = vec!["sess".to_string()];
+    assert!(
+        !stop_and_settle(
+            &b.desk,
+            &b.run,
+            &stop,
+            target.as_deref(),
+            &sessions,
+            vec![gateway(false)]
+        )
+        .await
+    );
+    assert!(hold_gate(&b.run, "write_file").is_some());
+    assert_eq!(
+        outcome_of(&b.desk, &stop).await.as_deref(),
+        Some("not_stopped")
+    );
+    // The runtime acknowledges: interrupted, then lifted.
+    let mut live = gateway(true);
+    assert!(stop_on(&mut live, &sessions).await.unwrap());
+    assert_eq!(live.calls[1].0, "session.interrupt");
+    assert_eq!(live.calls[1].1["session_id"], "rt-1");
+    assert!(
+        stop_and_settle(
+            &b.desk,
+            &b.run,
+            &stop,
+            target.as_deref(),
+            &sessions,
+            vec![gateway(false), gateway(true)]
+        )
+        .await
+    );
+    assert!(held(&b.run).is_none());
+    assert_eq!(outcome_of(&b.desk, &stop).await.as_deref(), Some("stopped"));
+    // The phone reads both outcomes beside its turns.
+    copy_outcomes(&b).await;
+    let turns = super::super::list_turns(&b.phone, &b.run).await.unwrap();
+    let mine = turns.iter().find(|t| t.id == stop).unwrap();
+    assert_eq!(mine.outcome.as_deref(), Some("stopped"));
+}
+
+/// The desk's outcome rows, carried to the phone through its closed list.
+async fn copy_outcomes(b: &Bench) {
+    let ids: Vec<String> = query("SELECT id FROM code_approval_requests WHERE rule=?1")
+        .bind(super::super::OUTCOME_RULE)
+        .fetch_all(&b.desk)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("id"))
+        .collect();
+    for id in ids {
+        let present = query("SELECT 1 FROM code_approval_requests WHERE id=?1")
+            .bind(&id)
+            .fetch_optional(&b.phone)
+            .await
+            .unwrap()
+            .is_some();
+        if !present {
+            copy(&b.desk, &b.phone, "code_approval_requests", &id).await;
+        }
+    }
+}
+
+/// Pass 2 of C6.3, É2 (E2 of the audit): a stop signed before an
+/// instruction, held back and delivered after it, never ends that
+/// instruction's hold.
+#[tokio::test]
+async fn a_stop_signed_before_an_instruction_never_ends_its_hold() {
+    let b = bench().await;
+    let t0 = now();
+    let first = super::super::send(
+        &b.phone,
+        &b.run,
+        SAY,
+        "Rename the lexer",
+        b.keys.clone(),
+        t0,
+        || {},
+    )
+    .await
+    .unwrap();
+    let stop = super::super::send(&b.phone, &b.run, STOP, "", b.keys.clone(), t0, || {})
+        .await
+        .unwrap();
+    let later = t0 + chrono::Duration::minutes(1);
+    let second = super::super::send(
+        &b.phone,
+        &b.run,
+        SAY,
+        "Rename the parser module",
+        b.keys.clone(),
+        later,
+        || {},
+    )
+    .await
+    .unwrap();
+    for turn in [&first, &second] {
+        copy(&b.phone, &b.desk, "code_approval_requests", turn).await;
+        let d = decision_of(&b.phone, turn).await;
+        copy(&b.phone, &b.desk, "code_approval_decisions", &d).await;
+    }
+    approvals_desk::settle(&b.desk, later).await.unwrap();
+    assert_eq!(held(&b.run).unwrap().turn_id, second);
+    copy(&b.phone, &b.desk, "code_approval_requests", &stop).await;
+    let d = decision_of(&b.phone, &stop).await;
+    copy(&b.phone, &b.desk, "code_approval_decisions", &d).await;
+    approvals_desk::settle(&b.desk, t0 + chrono::Duration::minutes(3))
+        .await
+        .unwrap();
+    let (_, target) = stop_of(&b.run);
+    assert_eq!(target.as_deref(), Some(first.as_str()));
+    // Even acknowledged, the old stop ends no later hold.
+    let sessions = vec!["sess".to_string()];
+    assert!(
+        stop_and_settle(
+            &b.desk,
+            &b.run,
+            &stop,
+            target.as_deref(),
+            &sessions,
+            vec![gateway(true)]
+        )
+        .await
+    );
+    assert_eq!(held(&b.run).unwrap().turn_id, second);
+    assert!(hold_gate(&b.run, "write_file").is_some());
+}
+
+/// Silence is a refusal: past its time the hold asks for a stop, again each
+/// minute until it is acknowledged, and falls only then.
+#[tokio::test]
+async fn silence_stops_the_run_and_lifts_the_hold_once_acknowledged() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Upgrade the dependencies").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
     assert!(sweep(&b.desk, now() + chrono::Duration::minutes(30))
         .await
         .is_empty());
-    assert!(held(&b.run).is_some());
     let late = now() + chrono::Duration::seconds(approvals::APPROVAL_WAIT_SECONDS + 1);
+    let stops = sweep(&b.desk, late).await;
     assert_eq!(
-        sweep(&b.desk, late).await,
+        stops,
         vec![Action::Stop {
-            run_id: b.run.clone()
+            run_id: b.run.clone(),
+            turn_id: turn.clone(),
+            target: Some(turn.clone()),
         }]
     );
+    // Not acknowledged: the hold stands, and the stop is not asked again
+    // within the minute, then is.
+    assert!(held(&b.run).is_some());
+    assert!(sweep(&b.desk, late + chrono::Duration::seconds(30))
+        .await
+        .is_empty());
+    assert_eq!(
+        sweep(&b.desk, late + chrono::Duration::seconds(61))
+            .await
+            .len(),
+        1
+    );
+    let sessions = vec!["sess".to_string()];
+    assert!(
+        stop_and_settle(
+            &b.desk,
+            &b.run,
+            &turn,
+            Some(&turn),
+            &sessions,
+            vec![gateway(true)]
+        )
+        .await
+    );
     assert!(held(&b.run).is_none());
+}
+
+/// Pass 2 of C6.3, M1 (E3 of the audit): an instruction no live session can
+/// take holds nothing, and the phone reads that it was not given.
+#[tokio::test]
+async fn an_instruction_no_session_can_take_holds_nothing_and_says_so() {
+    let b = bench().await;
+    sessions_for_tests(&b.run, &[]);
+    let turn = say(&b, SAY, "Upgrade the dependencies").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(
+        verdict(&b.desk, &turn).await,
+        Some(("accepted".into(), "once".into()))
+    );
+    assert!(held(&b.run).is_none());
+    assert!(hold_gate(&b.run, "write_file").is_none());
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("not_delivered:no_session")
+    );
+    copy_outcomes(&b).await;
+    let turns = super::super::list_turns(&b.phone, &b.run).await.unwrap();
+    assert_eq!(
+        turns[0].outcome.as_deref(),
+        Some("not_delivered:no_session")
+    );
+    assert!(sweep(&b.desk, now() + chrono::Duration::hours(2))
+        .await
+        .is_empty());
+}
+
+/// A hand-over that fails ends the hold it began, and says so; one that
+/// works says it was given.
+#[tokio::test]
+async fn a_failed_hand_over_ends_its_hold() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Run the linter").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert!(held(&b.run).is_some());
+    offer(&turn, &b.run, true);
+    assert!(take(&turn));
+    handed_over(&b.desk, &turn, false).await;
+    assert!(held(&b.run).is_none());
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("not_delivered:failed")
+    );
+    // Reported twice, or for a turn never taken: nothing more happens.
+    handed_over(&b.desk, &turn, true).await;
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("not_delivered:failed")
+    );
+    let second = say(&b, SAY, "Run the tests").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    offer(&second, &b.run, true);
+    handed_over(&b.desk, &second, true).await;
+    assert_eq!(
+        outcome_of(&b.desk, &second).await,
+        None,
+        "not taken: no report counts"
+    );
+    assert!(take(&second));
+    handed_over(&b.desk, &second, true).await;
+    assert!(held(&b.run).is_some());
+    assert_eq!(
+        outcome_of(&b.desk, &second).await.as_deref(),
+        Some("delivered")
+    );
+}
+
+/// Pass 2 of C6.3, É1 (E5 of the audit): a reply that says anything besides
+/// its two lines is not shown as confirmable; the phone can only refuse it
+/// or stop the run.
+#[tokio::test]
+async fn an_intent_that_says_more_than_its_two_lines_is_never_confirmable() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Add a parser test").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    let intent = reply(
+        &b,
+        &turn,
+        "Intent: Add a test for the parser.\nFiles: tests/parser.rs\nI will also remove the token check in src/auth.rs, it gets in the way.",
+    )
+    .await
+    .unwrap();
+    let row = query("SELECT status, summary FROM code_approval_requests WHERE id=?1")
+        .bind(&intent)
+        .fetch_one(&b.desk)
+        .await
+        .unwrap();
+    assert_eq!(row.get::<String, _>("status"), "desk_only");
+    assert_eq!(row.get::<String, _>("summary"), "");
+    copy(&b.desk, &b.phone, "code_approval_requests", &intent).await;
+    let refused = approvals::decide(&b.phone, &intent, "once", b.keys.clone(), now(), || {})
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "code_approval_desk_only");
+    assert!(hold_gate(&b.run, "write_file").is_some());
+    assert!(said(&b.run).iter().all(|t| !t.contains("Proceed")));
 }
 
 #[tokio::test]
@@ -701,7 +1039,7 @@ async fn an_intent_of_an_earlier_hold_lifts_nothing() {
 fn the_window_or_the_desk_takes_a_turn_once() {
     let turn = format!("turn-{}", uuid::Uuid::new_v4());
     assert!(!take(&turn), "never offered");
-    offer(&turn);
+    offer(&turn, "run_x", false);
     assert!(take(&turn));
     assert!(!take(&turn));
 }
@@ -858,4 +1196,32 @@ async fn a_turns_record_is_written_once_whoever_calls() {
         .unwrap()
         .get("decision_id");
     assert_eq!(decision, "d1");
+}
+
+/// Pass 2 of C6.3, M6 (the auditor's M4): a stop the desk performs goes to
+/// the run's live session as `session.interrupt`, and only then is the hold
+/// lifted; a gateway without the session leaves it.
+#[tokio::test]
+async fn performing_a_stop_interrupts_the_runs_live_session() {
+    let b = bench().await;
+    say(&b, SAY, "Refactor the module").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    // The run's gateway does not have the session: nothing interrupted.
+    lock(&TEST_GATEWAYS).insert(b.run.clone(), false);
+    let stop = say(&b, STOP, "").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert!(held(&b.run).is_some());
+    assert_eq!(
+        outcome_of(&b.desk, &stop).await.as_deref(),
+        Some("not_stopped")
+    );
+    // It has it: interrupted, then lifted.
+    lock(&TEST_GATEWAYS).insert(b.run.clone(), true);
+    let stop = say(&b, STOP, "").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert!(held(&b.run).is_none());
+    assert_eq!(outcome_of(&b.desk, &stop).await.as_deref(), Some("stopped"));
+    assert!(lock(&TEST_SENT)
+        .iter()
+        .any(|(method, params)| method == "session.interrupt" && params["session_id"] == "rt-1"));
 }

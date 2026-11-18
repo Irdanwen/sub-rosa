@@ -20,6 +20,7 @@ import {
   claimPhoneTurn,
   listenPhoneTurns,
   phoneMarkEvent,
+  reportPhoneTurn,
   rememberAnsweredOnPhone,
   requestAnsweredOnPhone,
 } from "../code/phone-approval";
@@ -217,8 +218,10 @@ export function useSessionStream({
               session_id: held.runtimeSessionIdsRef.current[stored],
               text: offer.text,
             });
+            void reportPhoneTurn(offer.turnId, true);
             void refresh(stored, { keepLiveFrames: true });
           } catch {
+            void reportPhoneTurn(offer.turnId, false);
             live.pushLiveEvent(
               stored,
               phoneMarkEvent(stored, t("This message from your phone could not reach the run.")),

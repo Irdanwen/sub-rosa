@@ -783,7 +783,12 @@ pub fn admit_request(
     // A phone turn and an intent are prose (lot C6.3): their own closed
     // alphabet, the Latin script's accented letters included; every other
     // request shows what runs, printable ASCII only.
-    let shown = if crate::code::phone::is_prose_rule(text(row, "rule")?) {
+    let rule_of_row = text(row, "rule")?;
+    let shown = if rule_of_row == crate::code::phone::OUTCOME_RULE {
+        // What the desk says of a phone turn: a word of a closed list,
+        // never a request to answer (pass 2 of C6.3).
+        crate::code::phone::OUTCOMES.contains(&summary) && status == "answered"
+    } else if crate::code::phone::is_prose_rule(rule_of_row) {
         crate::code::phone::prose_safe(summary)
     } else {
         phone_safe(summary)
@@ -933,12 +938,14 @@ pub async fn list_requests(pool: &SqlitePool) -> Result<Vec<ApprovalRequest>, Ap
     let (me, _) = me(pool).await?;
     let rows = query(
         "SELECT r.*, EXISTS(SELECT 1 FROM code_approval_decisions d WHERE d.request_id=r.id AND d.device_id IS ?1) AS answered
-         FROM code_approval_requests r WHERE r.rule IS NOT ?2 ORDER BY r.updated_at DESC, r.id LIMIT 100",
+         FROM code_approval_requests r WHERE r.rule IS NOT ?2 AND r.rule IS NOT ?3 ORDER BY r.updated_at DESC, r.id LIMIT 100",
     )
     .bind(me.as_deref())
-    // A phone turn (lot C6.3) is this phone's own word to a run, listed by
-    // `code_phone_turns_list`, never a request to answer.
+    // A phone turn (lot C6.3) is this phone's own word to a run, and its
+    // outcome the desk's answer about it, listed by `code_phone_turns_list`;
+    // neither is a request to answer.
     .bind(crate::code::phone::TURN_RULE)
+    .bind(crate::code::phone::OUTCOME_RULE)
     .fetch_all(pool)
     .await
     .map_err(failed)?;

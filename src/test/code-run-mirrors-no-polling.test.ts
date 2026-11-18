@@ -41,21 +41,27 @@ const COMMANDS = [
 const reads = (text: string) => COMMANDS.some((command) => text.includes(command));
 
 /// What a module that reads the mirrors may import besides another reader.
-/// Lot C6.3 adds exactly one icon, for the dictation button; an icon module
-/// is a drawing and arms nothing.
+/// Lot C6.3 adds the icons its modules draw (an icon module is a drawing
+/// and arms nothing): the dictation button's, and the two the stack header
+/// and the empty state import.
 const CLOSED_PACKAGES = new Set([
   "react",
   "@tauri-apps/api/core",
   "@tauri-apps/api/event",
   "central-icons/IconMicrophone",
+  "central-icons/IconChevronLeftMedium",
+  "central-icons/IconExclamationCircle",
 ]);
-/// Lot C6.3 adds three modules its screens need, each one checked below to
-/// hold no clock ("the closed list holds no clock"): the error wording, the
-/// stack header and the shared empty state.
+/// Lot C6.3 adds three modules its screens need: the error wording, the
+/// stack header and the shared empty state. Pass 2 of C6.3 (M5): a closed
+/// module is SEALED, transitively: it re-exports nothing, and imports only
+/// types, JSON, closed packages and other closed modules ("every closed
+/// module is sealed"), so no clock is reached through it.
+/// `account-sync-events` left the list then: it imports far past it (the
+/// readers listen to `subrosa://sync-updated` themselves).
 const CLOSED_MODULES = new Set([
   "src/lib/tauri.ts",
   "src/lib/i18n.ts",
-  "src/lib/account-sync-events.ts",
   "src/lib/errors.ts",
   "src/components/mobile/StackHeader.tsx",
   "src/components/ui/EmptyState.tsx",
@@ -64,19 +70,37 @@ const CLOSED_MODULES = new Set([
 /// The shells that mount a reader without reading anything themselves (lot
 /// C6.3): a closed, exact list of (shell, module, component). A shell is not
 /// a reader for importing that one component from that one module, as long
-/// as it only renders it (every mention a JSX element, none given a `key`,
-/// so no clock can remount it to poll). Anything else it does with the name
-/// makes it a reader, judged like any other.
-const SHELL_MOUNTS: Record<string, { from: string; name: string }> = {
+/// as it only renders it: every mention a self-closing JSX element with
+/// plain props, never a `key`; and (pass 2 of C6.3, M5) the element stands
+/// in exactly the statement written here, whitespace and comments apart (so
+/// no clock can make it blink, and no ancestor is added around it), while
+/// every `key` of the shell is one of the exact list below (so no clock can
+/// key an ancestor to remount it). Anything else makes the shell a reader,
+/// judged like any other.
+type ShellMount = { from: string; name: string; statement: string; keys: string[] };
+const SHELL_MOUNTS: Record<string, ShellMount> = {
   "src/app/mobile/MobileApp.tsx": {
     from: "src/components/mobile/screens/code/CodeRoute.tsx",
     name: "CodeRoute",
+    statement:
+      '} else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") { screen = ( <CodeRoute route={top} onBack={nav.pop} onOpen={nav.push} speak={speakAloud} biometric={keyAsksFaceId} /> ); } else if',
+    keys: ["shown", "top.noteId", `\`chat-\${agentChatEpoch}\``, `\`\${nav.tab}:\${nav.depth}\``],
   },
   "src/components/settings/AccountSettingsSection.tsx": {
     from: "src/components/settings/CodeApprovalKeysCard.tsx",
     name: "CodeApprovalKeysCard",
+    statement:
+      "</AccountCard> {} {isMobilePlatform() ? null : <CodeApprovalKeysCard />} <AccountCard title=",
+    keys: [`\`\${issue.lane}:\${issue.item_id}\``, "item.object_id", "device.id"],
   },
 };
+
+const flat = (code: string) => code.replace(/\s+/g, " ");
+
+/// Every `key` expression a module gives an element.
+function keysOf(code: string) {
+  return [...flat(code).matchAll(/\bkey=\{((?:[^{}]|\{[^{}]*\})*)\}/g)].map((m) => m[1]);
+}
 
 /// Whether `code` only renders `name`: every mention of it, the import
 /// apart, is a self-closing JSX element whose props are each a plain name
@@ -103,12 +127,24 @@ function onlyMounts(code: string, name: string) {
 
 function mounted(file: string, target: string | undefined, name: string, code: string) {
   const mount = SHELL_MOUNTS[file];
-  return Boolean(mount && target === mount.from && name === mount.name && onlyMounts(code, name));
+  if (!mount || target !== mount.from || name !== mount.name || !onlyMounts(code, name)) {
+    return false;
+  }
+  const text = flat(code);
+  const once = text.split(mount.statement).length === 2;
+  return once && keysOf(code).every((key) => mount.keys.includes(key));
 }
 
 /// Modules that also hold other things; in them only the statements that
-/// touch the mirrors are judged, and their imports are not.
+/// touch the mirrors are judged, and their imports are not. A reader that
+/// imports another name from one (pass 2 of C6.3, M5) gets it only if the
+/// module declares it itself (no re-export), its statement arms no clock,
+/// and it names nothing the module imports from outside the closed list.
 const SHARED_WRAPPERS = new Set(["src/lib/tauri.ts"]);
+
+/// A loop in a reader, however it ends (pass 2 of C6.3, M5: `while
+/// (alive())` around an awaited wait is a poll). Judged in readers only.
+const READER_LOOPS = [/\bwhile\s*\(/, /\bdo\s*\{/, /\bfor\s*\([^;)]*;[^;)]*;[^)]*\)/];
 
 /// A clock or a loop, however spelled. Each alternative has its own case in
 /// "the audit itself".
@@ -201,6 +237,70 @@ const mentions = (text: string, name: string) =>
 
 type Finding = { file: string; reason: string };
 
+/// Whether a closed module is sealed, transitively: no clock, no
+/// re-export, no bare or dynamic import, and every import a type, JSON, a
+/// closed package or another closed module that is sealed too (pass 2 of
+/// C6.3, M5). The reason it is not, or null.
+function unsealed(
+  file: string,
+  code: Record<string, string>,
+  files: Set<string>,
+  seen = new Set<string>(),
+): string | null {
+  if (seen.has(file)) return null;
+  seen.add(file);
+  const text = code[file];
+  if (text === undefined) return `${file} is missing`;
+  if (hasClock(text)) return `${file} arms a clock`;
+  if (/\bexport\s+(?:type\s+)?\{[^}]*\}\s*from\b|\bexport\s+\*/.test(text)) {
+    return `${file} re-exports`;
+  }
+  if (/\bimport\s*\(/.test(text) || /\bimport\s+["']/.test(text)) {
+    return `${file} imports a module for its effects or at run time`;
+  }
+  for (const m of text.matchAll(/\bimport\s+(type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/g)) {
+    const clause = m[2].trim();
+    const typeOnly = Boolean(m[1]) || /^\{\s*(?:type\s+[\w$]+\s*(?:,\s*)?)+\}$/.test(clause);
+    const spec = m[3];
+    if (typeOnly || spec.endsWith(".json")) continue;
+    if (!spec.startsWith(".")) {
+      if (!CLOSED_PACKAGES.has(spec)) return `${file} imports ${spec}`;
+      continue;
+    }
+    const target = resolve(file, spec, files);
+    if (!target || !CLOSED_MODULES.has(target) || SHARED_WRAPPERS.has(target)) {
+      return `${file} imports ${spec}`;
+    }
+    const deeper = unsealed(target, code, files, seen);
+    if (deeper) return deeper;
+  }
+  return null;
+}
+
+/// The value names a module imports from outside the closed list.
+function foreignNames(file: string, text: string, files: Set<string>) {
+  const names = new Set<string>();
+  for (const m of text.matchAll(/\bimport\s+(type\s+)?([\s\S]*?)\s+from\s+["']([^"']+)["']/g)) {
+    if (m[1]) continue;
+    const spec = m[3];
+    const target = spec.startsWith(".") ? resolve(file, spec, files) : undefined;
+    const closed = spec.startsWith(".")
+      ? Boolean(target && CLOSED_MODULES.has(target))
+      : CLOSED_PACKAGES.has(spec);
+    if (closed) continue;
+    for (const part of m[2].replace(/[{}]/g, " ").split(",")) {
+      const piece = part.trim();
+      if (!piece || piece.startsWith("type ")) continue;
+      const local = piece
+        .split(/\s+as\s+/)
+        .pop()
+        ?.trim();
+      if (local) names.add(local);
+    }
+  }
+  return names;
+}
+
 /// Every module that reads the mirrors, and what is wrong with each.
 function audit(sources: Record<string, string>): { readers: string[]; findings: Finding[] } {
   const files = new Set(Object.keys(sources));
@@ -283,6 +383,8 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
     }
     if (hasClock(text)) {
       findings.push({ file, reason: "a module that reads the mirrors arms a clock or loops" });
+    } else if (READER_LOOPS.some((pattern) => pattern.test(text))) {
+      findings.push({ file, reason: "a module that reads the mirrors loops" });
     }
     for (const edge of edges(text)) {
       if (!edge.spec.startsWith(".")) {
@@ -295,6 +397,39 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
       if (target && touching.has(target)) continue;
       if (!target || !CLOSED_MODULES.has(target) || hasClock(code[target] ?? "")) {
         findings.push({ file, reason: `imports ${edge.spec}, outside the closed list` });
+        continue;
+      }
+      if (SHARED_WRAPPERS.has(target)) {
+        // Only what the wrapper declares itself, clock-free, and built on
+        // nothing it imports from outside the closed list.
+        const foreign = foreignNames(target, code[target], files);
+        for (const part of edge.clause.replace(/[{}]/g, " ").split(",")) {
+          const name = part
+            .trim()
+            .replace(/^type\s+/, "")
+            .split(/\s+as\s+/)[0]
+            ?.trim();
+          if (!name || part.trim().startsWith("type ")) continue;
+          const statement = statements(code[target]).find((st) => declared(st) === name);
+          if (
+            !statement ||
+            hasClock(statement) ||
+            [...foreign].some((other) => mentions(statement, other))
+          ) {
+            findings.push({
+              file,
+              reason: `imports ${name} from ${edge.spec}, outside the closed list`,
+            });
+          }
+        }
+        continue;
+      }
+      const reason = unsealed(target, code, files);
+      if (reason) {
+        findings.push({
+          file,
+          reason: `imports ${edge.spec}, a closed module not sealed (${reason})`,
+        });
       }
     }
   }
@@ -343,6 +478,16 @@ describe("run mirrors are waited for, never polled", () => {
     }
   });
 
+  it("every closed module is sealed, transitively (pass 2 of C6.3)", () => {
+    const sources = repository();
+    const code = Object.fromEntries(Object.entries(sources).map(([f, t]) => [f, stripComments(t)]));
+    const files = new Set(Object.keys(sources));
+    for (const file of CLOSED_MODULES) {
+      if (SHARED_WRAPPERS.has(file)) continue;
+      expect(unsealed(file, code, files), file).toBeNull();
+    }
+  });
+
   it("the closed list holds no clock", () => {
     const sources = repository();
     for (const file of CLOSED_MODULES) {
@@ -359,10 +504,8 @@ describe("run mirrors are waited for, never polled", () => {
     it("lets a plain wrapper and a screen that waits on the sync event through", () => {
       const result = audit({
         "src/lib/code/run-mirrors.ts": wrapper,
-        "src/lib/account-sync-events.ts":
-          'export const ACCOUNT_SYNC_UPDATED_EVENT = "subrosa://sync-updated";\n',
         [`${screens}/Runs.tsx`]:
-          'import { useEffect } from "react";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nimport { ACCOUNT_SYNC_UPDATED_EVENT } from "../../../../lib/account-sync-events";\nexport function Runs() {\n  useEffect(() => { listen(ACCOUNT_SYNC_UPDATED_EVENT, () => listRunMirrors()); }, []);\n}\n',
+          'import { useEffect } from "react";\nimport { listen } from "@tauri-apps/api/event";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function Runs() {\n  useEffect(() => { listen("subrosa://sync-updated", () => listRunMirrors()); }, []);\n}\n',
       });
       expect(result.readers).toEqual([`${screens}/Runs.tsx`, "src/lib/code/run-mirrors.ts"]);
       expect(result.findings).toEqual([]);
@@ -512,64 +655,154 @@ describe("run mirrors are waited for, never polled", () => {
     describe("a shell that mounts a reader", () => {
       const route =
         'import { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function CodeRoute() {\n  listRunMirrors();\n  return null;\n}\n';
-      const shell = (body: string): Record<string, string> => ({
+      const MOUNT =
+        "<CodeRoute route={top} onBack={nav.pop} onOpen={nav.push} speak={speakAloud} biometric={keyAsksFaceId} />";
+      /// A shell as MobileApp is written: a clock of its own, the routes in
+      /// an if-else chain, the screen inside the keyed screen frame.
+      const shell = (
+        mount = `screen = (\n      ${MOUNT}\n    );`,
+        extra = "",
+      ): Record<string, string> => ({
         "src/lib/code/run-mirrors.ts": wrapper,
         "src/components/mobile/screens/code/CodeRoute.tsx": route,
-        "src/app/mobile/MobileApp.tsx": `import { CodeRoute } from "../../components/mobile/screens/code/CodeRoute";\nexport function MobileApp() {\n  setTimeout(() => 1, 5);\n  ${body}\n}\n`,
+        "src/app/mobile/MobileApp.tsx": `import { CodeRoute } from "../../components/mobile/screens/code/CodeRoute";\nexport function MobileApp() {\n  setTimeout(() => 1, 5);\n  let screen = null;\n  ${extra}\n  if (top?.view === "today") {\n    screen = null;\n  } else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") {\n    // Fork (lot C6.3): mounted, never called.\n    ${mount}\n  } else if (top) {\n    screen = null;\n  }\n  return <div key={\`\${nav.tab}:\${nav.depth}\`}>{screen}</div>;\n}\n`,
       });
-      const shellIsReader = (body: string) =>
-        audit(shell(body)).readers.includes("src/app/mobile/MobileApp.tsx");
+      const shellIsReader = (sources: Record<string, string>) =>
+        audit(sources).readers.includes("src/app/mobile/MobileApp.tsx");
 
       it("is the exact list it says", () => {
-        expect(SHELL_MOUNTS).toEqual({
-          "src/app/mobile/MobileApp.tsx": {
-            from: "src/components/mobile/screens/code/CodeRoute.tsx",
-            name: "CodeRoute",
-          },
-          "src/components/settings/AccountSettingsSection.tsx": {
-            from: "src/components/settings/CodeApprovalKeysCard.tsx",
-            name: "CodeApprovalKeysCard",
-          },
+        expect(Object.keys(SHELL_MOUNTS)).toEqual([
+          "src/app/mobile/MobileApp.tsx",
+          "src/components/settings/AccountSettingsSection.tsx",
+        ]);
+        expect(SHELL_MOUNTS["src/app/mobile/MobileApp.tsx"]).toMatchObject({
+          from: "src/components/mobile/screens/code/CodeRoute.tsx",
+          name: "CodeRoute",
+        });
+        expect(SHELL_MOUNTS["src/components/settings/AccountSettingsSection.tsx"]).toMatchObject({
+          from: "src/components/settings/CodeApprovalKeysCard.tsx",
+          name: "CodeApprovalKeysCard",
         });
       });
 
-      it("is not a reader while it only renders the component", () => {
-        expect(
-          shellIsReader("return <CodeRoute route={top} onBack={nav.pop} speak={speakAloud} />;"),
-        ).toBe(false);
-        expect(audit(shell("return <CodeRoute />;")).findings).toEqual([]);
+      it("is not a reader while it only renders the component, where the list says", () => {
+        expect(shellIsReader(shell())).toBe(false);
+        expect(audit(shell()).findings).toEqual([]);
       });
 
       it.each([
-        ["calls it", "return CodeRoute({});"],
-        ["passes it on", "return render(CodeRoute);"],
-        ["keys it, to remount it", "return <CodeRoute key={tick} />;"],
-        ["gives it an arrow", "return <CodeRoute onBack={() => poll()} />;"],
-        ["spreads props into it", "return <CodeRoute {...props} />;"],
-        ["gives it a call", "return <CodeRoute route={next()} />;"],
-      ])("becomes a reader, judged, when it %s", (_label, body) => {
-        expect(shellIsReader(body)).toBe(true);
-        expect(audit(shell(body)).findings).toContainEqual({
+        ["calls it", "screen = CodeRoute({});"],
+        ["passes it on", "screen = render(CodeRoute);"],
+        ["keys it, to remount it", "screen = <CodeRoute key={tick} />;"],
+        ["gives it an arrow", "screen = <CodeRoute onBack={() => poll()} />;"],
+        ["spreads props into it", "screen = <CodeRoute {...props} />;"],
+        ["gives it a call", "screen = <CodeRoute route={next()} />;"],
+        // Pass 2 of C6.3 (M5), the auditor's forms: an ancestor keyed on a
+        // clock, and a mount that blinks with one.
+        ["wraps it in a keyed ancestor", `screen = <div key={pollTick}>${MOUNT}</div>;`],
+        ["mounts it on a clock", `screen = pollTick % 2 === 0 ? ${MOUNT} : null;`],
+      ])("becomes a reader, judged, when it %s", (_label, mount) => {
+        expect(shellIsReader(shell(mount))).toBe(true);
+        expect(audit(shell(mount)).findings).toContainEqual({
           file: "src/app/mobile/MobileApp.tsx",
           reason: "a module that reads the mirrors arms a clock or loops",
         });
       });
 
+      it("becomes a reader when any element of it takes a key the list does not name", () => {
+        const sources = shell(undefined, "const frame = <div key={pollTick}>{null}</div>;");
+        expect(shellIsReader(sources)).toBe(true);
+      });
+
       it("covers no other shell, and no other component of the module", () => {
-        const sources = shell("return <CodeRoute />;");
-        sources["src/app/mobile/Other.tsx"] = sources["src/app/mobile/MobileApp.tsx"].replace(
-          "../../components",
-          "../../components",
-        );
+        const sources = shell();
+        sources["src/app/mobile/Other.tsx"] = sources["src/app/mobile/MobileApp.tsx"];
         expect(audit(sources).readers).toContain("src/app/mobile/Other.tsx");
-        const other = shell("return <CodeRunsScreen />;");
+        const other = shell();
         other["src/components/mobile/screens/code/CodeRoute.tsx"] +=
           "export function CodeRunsScreen() {\n  return listRunMirrors();\n}\n";
-        other["src/app/mobile/MobileApp.tsx"] = other["src/app/mobile/MobileApp.tsx"].replace(
-          "import { CodeRoute }",
-          "import { CodeRunsScreen }",
-        );
+        other["src/app/mobile/MobileApp.tsx"] = other["src/app/mobile/MobileApp.tsx"]
+          .replace("import { CodeRoute }", "import { CodeRunsScreen }")
+          .replaceAll("<CodeRoute ", "<CodeRunsScreen ");
         expect(audit(other).readers).toContain("src/app/mobile/MobileApp.tsx");
+      });
+    });
+
+    // Pass 2 of C6.3 (M5): a closed module is sealed, transitively, and a
+    // reader that loops is a reader that polls.
+    describe("a closed module, and a loop", () => {
+      const header =
+        'import { t } from "../../lib/i18n";\nexport function StackHeader() {\n  return t("Back");\n}\n';
+      const sources = (stack: string, screen: string): Record<string, string> => ({
+        "src/lib/code/run-mirrors.ts": wrapper,
+        "src/lib/i18n.ts":
+          'import fr from "../locales/fr.json";\nexport function t(s: string) {\n  return s;\n}\n',
+        "src/lib/studio/workflow/transient.ts":
+          "export function wait(ms: number) {\n  return new Promise((r) => setTimeout(r, ms));\n}\n",
+        "src/components/mobile/StackHeader.tsx": stack,
+        [`${screens}/Runs.tsx`]: screen,
+      });
+      const plainScreen =
+        'import { StackHeader } from "../../StackHeader";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function Runs() {\n  listRunMirrors();\n  return StackHeader();\n}\n';
+
+      it("lets a sealed closed module through", () => {
+        expect(audit(sources(header, plainScreen)).findings).toEqual([]);
+      });
+
+      it("finds a wait re-exported by a closed module and the loop around it", () => {
+        const result = audit(
+          sources(
+            `${header}export { wait } from "../../lib/studio/workflow/transient";\n`,
+            'import { StackHeader, wait } from "../../StackHeader";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport async function followRuns(alive: () => boolean, show: (r: unknown) => void) {\n  while (alive()) {\n    show(await listRunMirrors());\n    await wait(2000);\n  }\n}\n',
+          ),
+        );
+        const reasons = result.findings.map((f) => f.reason);
+        expect(reasons).toContain("a module that reads the mirrors loops");
+        expect(reasons.some((r) => r.includes("not sealed"))).toBe(true);
+      });
+
+      it("finds a closed module that imports past the list", () => {
+        const result = audit(
+          sources(
+            `import { wait } from "../../lib/studio/workflow/transient";\n${header}export function later() {\n  return wait(1);\n}\n`,
+            plainScreen,
+          ),
+        );
+        expect(result.findings.map((f) => f.reason).some((r) => r.includes("not sealed"))).toBe(
+          true,
+        );
+      });
+
+      it("finds a name a shared wrapper re-exports, or builds on what it imports from outside", () => {
+        const tauri =
+          'import { invoke } from "@tauri-apps/api/core";\nimport { wait } from "./studio/workflow/transient";\nexport { wait as pause } from "./studio/workflow/transient";\nexport function rest() {\n  return wait(5);\n}\nexport function mobileDictationStart() {\n  return invoke("mobile_dictation_start");\n}\n';
+        const base = sources(header, plainScreen);
+        base["src/lib/tauri.ts"] = tauri;
+        for (const name of ["pause", "rest"]) {
+          base[`${screens}/Runs.tsx`] =
+            `import { ${name} } from "../../../../lib/tauri";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function Runs() {\n  listRunMirrors();\n  return ${name};\n}\n`;
+          expect(
+            audit(base).findings.map((f) => f.reason),
+            name,
+          ).toContain(`imports ${name} from ../../../../lib/tauri, outside the closed list`);
+        }
+        base[`${screens}/Runs.tsx`] =
+          'import { mobileDictationStart } from "../../../../lib/tauri";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function Runs() {\n  listRunMirrors();\n  return mobileDictationStart;\n}\n';
+        expect(audit(base).findings).toEqual([]);
+      });
+
+      it.each([
+        ["while", "async function f() { while (go()) { await listRunMirrors(); } }"],
+        ["do", "async function f() { do { await listRunMirrors(); } while (go()); }"],
+        ["for", "async function f() { for (let i = 0; i < 1e9; i++) { await listRunMirrors(); } }"],
+      ])("finds a reader that loops with %s", (_label, line) => {
+        const result = audit({
+          "src/lib/code/run-mirrors.ts": wrapper,
+          [`${screens}/Loop.tsx`]: `import { listRunMirrors } from "../../../../lib/code/run-mirrors";\n${line}\n`,
+        });
+        expect(result.findings.map((f) => f.reason)).toContain(
+          "a module that reads the mirrors loops",
+        );
       });
     });
 

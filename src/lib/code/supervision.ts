@@ -9,7 +9,8 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useAccountSyncUpdated } from "../account-sync-events";
+import { listen } from "@tauri-apps/api/event";
+import { t } from "../i18n";
 
 /** A run as its mirror says it (`code::mirror::RunMirror`). */
 export type RunMirror = {
@@ -70,6 +71,8 @@ export type PhoneTurn = {
   kind: string;
   text: string;
   createdAt: string;
+  /** What the desk said became of it (`code::phone::OUTCOMES`). */
+  outcome: string | null;
 };
 
 /** A list as the command answers it, or none: never a shape to crash on. */
@@ -122,6 +125,9 @@ export function stopRun(runId: string) {
   return invoke<string>("code_phone_send", { runId, kind: "stop", text: "" });
 }
 
+/** The event a pass of the synchronisation sends when something moved. */
+export const SYNC_UPDATED_EVENT = "subrosa://sync-updated";
+
 /**
  * A read of the phone's database, done on mount and again each time the
  * synchronisation says a pass brought something. Never on a clock.
@@ -145,11 +151,46 @@ export function useSupervised<T>(load: () => Promise<T>, initial: T) {
   useEffect(() => {
     void reload();
   }, [reload]);
-  useAccountSyncUpdated(reload);
+  // The synchronisation's own event (`subrosa://sync-updated`), listened to
+  // here rather than through `account-sync-events`, whose imports reach far
+  // past the closed list (pass 2 of C6.3, M5).
+  useEffect(() => {
+    let disposed = false;
+    const subscription = Promise.resolve(
+      listen(SYNC_UPDATED_EVENT, () => {
+        if (!disposed) void reload();
+      }),
+    ).catch(() => () => {});
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten?.());
+    };
+  }, [reload]);
   return { data, loaded, failed, reload };
 }
 
 // --- Pure helpers ----------------------------------------------------------
+
+/** What the run's screen says of a turn this phone sent: the desk's
+ * outcome, in a sentence, or that the Mac has not answered yet. Every word
+ * of `code::phone::OUTCOMES` has its sentence; anything else reads as no
+ * answer. */
+export function turnState(turn: PhoneTurn): string {
+  switch (turn.outcome) {
+    case "delivered":
+      return t("Given to the run.");
+    case "not_delivered:no_session":
+      return t("Not given: the run is not open on your Mac.");
+    case "not_delivered:failed":
+      return t("Not given: your Mac could not hand it to the run.");
+    case "stopped":
+      return t("Stopped.");
+    case "not_stopped":
+      return t("Not stopped: your Mac could not reach the run. It stays held.");
+    default:
+      return t("Waiting for your Mac.");
+  }
+}
 
 /** The tool and rule an intent's request carries (`code::phone`). */
 export const INTENT_TOOL = "intent";

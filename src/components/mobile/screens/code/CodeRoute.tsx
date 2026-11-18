@@ -20,11 +20,14 @@ export function CodeRoute({
   onBack,
   onOpen,
   speak,
+  biometric = false,
 }: {
   route: CodeRouteSpec;
   onBack: () => void;
   onOpen: (route: CodeRouteSpec) => void;
   speak?: (text: string) => Promise<string | null>;
+  /** Whether this phone's key asks for Face ID (iOS). */
+  biometric?: boolean;
 }) {
   if (route.view === "code-run") {
     return (
@@ -33,11 +36,12 @@ export function CodeRoute({
         onBack={onBack}
         onOpenKeys={() => onOpen({ view: "code-keys" })}
         speak={speak}
+        biometric={biometric}
       />
     );
   }
   if (route.view === "code-keys") {
-    return <CodeKeysScreen onBack={onBack} />;
+    return <CodeKeysScreen onBack={onBack} biometric={biometric} />;
   }
   return (
     <CodeRunsScreen

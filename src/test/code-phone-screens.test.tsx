@@ -36,6 +36,7 @@ import { CodeRunsScreen } from "../components/mobile/screens/code/CodeRunsScreen
 import {
   CodeApprovalKeysCard,
   groupsMatch,
+  maskedFingerprint,
   pickGroups,
 } from "../components/settings/CodeApprovalKeysCard";
 
@@ -118,7 +119,7 @@ describe("the run's screen", () => {
   it("offers Face ID for an approval, and signs exactly that request", async () => {
     requests = [request()];
     const user = userEvent.setup();
-    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
     expect(await screen.findByText("git push origin code/passthrough")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Approve with Face ID" }));
     expect(mocks.invoke).toHaveBeenCalledWith("code_approval_decide", {
@@ -129,7 +130,7 @@ describe("the run's screen", () => {
 
   it("says a desk-only call is decided on the Mac, with no button to decide it", async () => {
     requests = [request({ status: "desk_only", summary: "" })];
-    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
     const card = await screen.findByRole("region", { name: "Approval" });
     expect(within(card).getByText("Decide this one on your Mac.")).toBeInTheDocument();
     expect(within(card).queryAllByRole("button")).toEqual([]);
@@ -146,7 +147,9 @@ describe("the run's screen", () => {
     ];
     const user = userEvent.setup();
     const speak = vi.fn(async () => null);
-    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} speak={speak} />);
+    render(
+      <CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} speak={speak} biometric />,
+    );
     const card = await screen.findByRole("region", { name: "Its intent" });
     expect(within(card).getByText("Fix the off-by-one in the tokenizer.")).toBeInTheDocument();
     expect(within(card).getByText("src/lexer.rs")).toBeInTheDocument();
@@ -154,7 +157,7 @@ describe("the run's screen", () => {
     expect(speak).toHaveBeenCalledWith(
       "Fix the off-by-one in the tokenizer. Files: src/parser.rs, src/lexer.rs.",
     );
-    await user.click(within(card).getByRole("button", { name: "Correct" }));
+    await user.click(within(card).getByRole("button", { name: "Refuse and correct" }));
     expect(mocks.invoke).toHaveBeenCalledWith("code_approval_decide", {
       requestId: "7a1d2c3b-4a59-4e6f-8a7b-9c0d1e2f3a4b",
       choice: "deny",
@@ -165,7 +168,7 @@ describe("the run's screen", () => {
     mirrors = [mirror({ phase: "working" })];
     const user = userEvent.setup();
     const { unmount } = render(
-      <CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />,
+      <CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />,
     );
     await user.click(await screen.findByRole("button", { name: "Stop the turn" }));
     expect(mocks.invoke).toHaveBeenCalledWith("code_phone_send", {
@@ -177,7 +180,7 @@ describe("the run's screen", () => {
     expect(screen.getByRole("button", { name: "Send with Face ID" })).toBeDisabled();
     unmount();
     mirrors = [mirror({ phase: "idle" })];
-    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
     await user.type(await screen.findByLabelText("Instruction"), "Run the tests");
     await user.click(screen.getByRole("button", { name: "Send with Face ID" }));
     expect(mocks.invoke).toHaveBeenCalledWith("code_phone_send", {
@@ -187,8 +190,63 @@ describe("the run's screen", () => {
     });
   });
 
-  it("reads again when a pass brings something, never on a clock", async () => {
+  it("says Face ID only where the key asks for it", async () => {
+    requests = [request()];
     render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeInTheDocument();
+    expect(screen.queryByText(/Face ID/)).toBeNull();
+  });
+
+  it("marks the voice as an experiment and says what holds and what does not", async () => {
+    mirrors = [mirror({ phase: "idle" })];
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    expect(await screen.findByText("Experimental")).toBeInTheDocument();
+    expect(screen.getByText(/it often mishears file names/)).toBeInTheDocument();
+    expect(screen.getByText(/Commands it already started keep running/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/With no answer in 45 minutes, its turn is stopped/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing changes until you confirm/)).toBeNull();
+  });
+
+  it("offers a stop while the run waits, and says what became of each turn", async () => {
+    mirrors = [mirror({ phase: "waiting" })];
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "code_run_mirrors_list") return mirrors;
+      if (command === "code_approval_requests_list") return [];
+      if (command === "code_phone_turns_list")
+        return [
+          {
+            id: "t2",
+            runId: RUN,
+            kind: "phone_say",
+            text: "Run the tests",
+            createdAt: "2026-11-17T10:06:00Z",
+            outcome: "not_delivered:no_session",
+          },
+          {
+            id: "t1",
+            runId: RUN,
+            kind: "phone_stop",
+            text: "stop",
+            createdAt: "2026-11-17T10:05:00Z",
+            outcome: "not_stopped",
+          },
+        ];
+      return "ok";
+    });
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Stop the turn" })).toBeInTheDocument();
+    expect(
+      await screen.findByText("Not given: the run is not open on your Mac."),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Not stopped: your Mac could not reach the run. It stays held."),
+    ).toBeInTheDocument();
+  });
+
+  it("reads again when a pass brings something, never on a clock", async () => {
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
     expect(await screen.findByText("Step 7")).toBeInTheDocument();
     requests = [request()];
     await act(async () => {
@@ -199,7 +257,7 @@ describe("the run's screen", () => {
   });
 
   it("summarises the diff it may show, and says the diff stays on the Mac", async () => {
-    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
     expect(await screen.findByText("src/b.rs, src/c.rs and 2 more")).toBeInTheDocument();
     expect(
       screen.getByText(
@@ -265,12 +323,12 @@ describe("the desk's acceptance (suivi L2 of C6.2, security review of C6.3)", ()
     expect(groupsMatch(FP, [2], { 2: "2C3D" })).toBe(false);
   });
 
-  it("accepts a phone's key only once the four groups read on the phone are typed", async () => {
+  it("hides the groups to type, and accepts only once all four are typed as the phone shows them", async () => {
     keys = [
       {
         id: "k1",
         deviceId: "phone",
-        deviceName: "iPhone",
+        deviceName: "Phone",
         declaredProtection: "secure_enclave_biometry",
         fingerprint: FP,
         createdAt: "2026-11-17T10:00:00Z",
@@ -279,16 +337,22 @@ describe("the desk's acceptance (suivi L2 of C6.2, security review of C6.3)", ()
         acceptedHere: false,
       },
     ];
-    // The secure source draws groups 1, 3, 5 and 7.
-    let next = 0;
+    // The secure source ranks groups 1, 3, 5 and 7 first.
     const secure = vi.spyOn(crypto, "getRandomValues").mockImplementation((array) => {
-      (array as Uint8Array)[0] = [0, 2, 4, 6][next++ % 4];
+      (array as Uint32Array).set([0, 9, 1, 9, 2, 9, 3, 9]);
       return array;
     });
     const user = userEvent.setup();
-    render(<CodeApprovalKeysCard />);
-    await user.click(await screen.findByRole("button", { name: "Compare and accept" }));
-    const accept = screen.getByRole("button", { name: "Accept this key" });
+    const { container } = render(<CodeApprovalKeysCard />);
+    const accept = await screen.findByRole("button", { name: "Accept this key" });
+    // Pass 2 of C6.3, M4: the groups to type are nowhere in the card; the
+    // others are.
+    const card = container.textContent ?? "";
+    for (const hidden of ["0A1B", "4E5F", "8293", "C6D7"]) {
+      expect(card).not.toContain(hidden);
+      expect(container.innerHTML).not.toContain(hidden);
+    }
+    for (const shown of ["2C3D", "6071", "A4B5", "E8F9"]) expect(card).toContain(shown);
     expect(accept).toBeDisabled();
     await user.type(screen.getByLabelText("Group 1 as your phone shows it"), "0A1B");
     expect(accept).toBeDisabled();
@@ -303,6 +367,10 @@ describe("the desk's acceptance (suivi L2 of C6.2, security review of C6.3)", ()
       fingerprint: FP,
     });
     secure.mockRestore();
+  });
+
+  it("blanks exactly the groups asked", () => {
+    expect(maskedFingerprint(FP, [2, 8])).toBe("0A1B-····-4E5F-6071-8293-A4B5-C6D7-····");
   });
 });
 
