@@ -271,13 +271,13 @@ async fn a_signed_instruction_is_judged_like_a_decision_and_handed_over() {
     assert!(hold_gate(&b.run, "delegate_task").is_some());
     assert!(hold_gate(&b.run, "read_file").is_none());
     assert!(hold_gate(&b.run, "search_files").is_none());
-    // The phone lists it as its own, never as a request to answer.
+    // The phone lists both as its own, never as requests to answer.
     assert_eq!(
         super::super::list_turns(&b.phone, &b.run)
             .await
             .unwrap()
             .len(),
-        1
+        2
     );
     assert!(approvals::list_requests(&b.phone)
         .await
