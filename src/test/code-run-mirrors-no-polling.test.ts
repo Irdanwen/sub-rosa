@@ -77,7 +77,15 @@ const CLOSED_MODULES = new Set([
 /// every `key` of the shell is one of the exact list below (so no clock can
 /// key an ancestor to remount it). Anything else makes the shell a reader,
 /// judged like any other.
-type ShellMount = { from: string; name: string; statement: string; keys: string[] };
+type ShellMount = {
+  from: string;
+  name: string;
+  statement: string;
+  keys: string[];
+  /// Pass 3 of C6.3 (M3): where the shell renders what it mounted, exactly
+  /// once, so the rendering cannot blink or gain an ancestor either.
+  frame?: { text: string; variable: string };
+};
 const SHELL_MOUNTS: Record<string, ShellMount> = {
   "src/app/mobile/MobileApp.tsx": {
     from: "src/components/mobile/screens/code/CodeRoute.tsx",
@@ -85,6 +93,10 @@ const SHELL_MOUNTS: Record<string, ShellMount> = {
     statement:
       '} else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") { screen = ( <CodeRoute route={top} onBack={nav.pop} onOpen={nav.push} speak={speakAloud} biometric={keyAsksFaceId} /> ); } else if',
     keys: ["shown", "top.noteId", `\`chat-\${agentChatEpoch}\``, `\`\${nav.tab}:\${nav.depth}\``],
+    frame: {
+      text: `<div className="mobile-screen" data-nav={navMotion} key={\`\${nav.tab}:\${nav.depth}\`} ref={screenRef} onTouchStart={onShellTouchStart} onTouchMove={onShellTouchMove} onTouchEnd={onShellTouchEnd} onTouchCancel={onShellTouchEnd} > {screen} </div>`,
+      variable: "screen",
+    },
   },
   "src/components/settings/AccountSettingsSection.tsx": {
     from: "src/components/settings/CodeApprovalKeysCard.tsx",
@@ -132,7 +144,11 @@ function mounted(file: string, target: string | undefined, name: string, code: s
   }
   const text = flat(code);
   const once = text.split(mount.statement).length === 2;
-  return once && keysOf(code).every((key) => mount.keys.includes(key));
+  const framed =
+    !mount.frame ||
+    (text.split(mount.frame.text).length === 2 &&
+      text.split(`{${mount.frame.variable}}`).length === 2);
+  return once && framed && keysOf(code).every((key) => mount.keys.includes(key));
 }
 
 /// Modules that also hold other things; in them only the statements that
@@ -149,6 +165,8 @@ const READER_LOOPS = [/\bwhile\s*\(/, /\bdo\s*\{/, /\bfor\s*\([^;)]*;[^;)]*;[^)]
 /// A clock or a loop, however spelled. Each alternative has its own case in
 /// "the audit itself".
 const CLOCK_PATTERNS = [
+  /\bAbortSignal\s*\.\s*timeout\b/,
+  /\bqueueMicrotask\b/,
   /\bsetInterval\b/,
   /\bsetTimeout\b/,
   /\bsetImmediate\b/,
@@ -385,6 +403,14 @@ function audit(sources: Record<string, string>): { readers: string[]; findings: 
       findings.push({ file, reason: "a module that reads the mirrors arms a clock or loops" });
     } else if (READER_LOOPS.some((pattern) => pattern.test(text))) {
       findings.push({ file, reason: "a module that reads the mirrors loops" });
+    }
+    // Pass 3 of C6.3 (M3): a reader that calls itself polls without a clock.
+    for (const statement of statements(text)) {
+      const name = declared(statement);
+      const body = name ? statement.slice(statement.indexOf(name) + name.length) : "";
+      if (name && mentions(body, name)) {
+        findings.push({ file, reason: `${name} calls itself` });
+      }
     }
     for (const edge of edges(text)) {
       if (!edge.spec.startsWith(".")) {
@@ -665,8 +691,9 @@ describe("run mirrors are waited for, never polled", () => {
       ): Record<string, string> => ({
         "src/lib/code/run-mirrors.ts": wrapper,
         "src/components/mobile/screens/code/CodeRoute.tsx": route,
-        "src/app/mobile/MobileApp.tsx": `import { CodeRoute } from "../../components/mobile/screens/code/CodeRoute";\nexport function MobileApp() {\n  setTimeout(() => 1, 5);\n  let screen = null;\n  ${extra}\n  if (top?.view === "today") {\n    screen = null;\n  } else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") {\n    // Fork (lot C6.3): mounted, never called.\n    ${mount}\n  } else if (top) {\n    screen = null;\n  }\n  return <div key={\`\${nav.tab}:\${nav.depth}\`}>{screen}</div>;\n}\n`,
+        "src/app/mobile/MobileApp.tsx": `import { CodeRoute } from "../../components/mobile/screens/code/CodeRoute";\nexport function MobileApp() {\n  setTimeout(() => 1, 5);\n  let screen = null;\n  ${extra}\n  if (top?.view === "today") {\n    screen = null;\n  } else if (top?.view === "code-runs" || top?.view === "code-run" || top?.view === "code-keys") {\n    // Fork (lot C6.3): mounted, never called.\n    ${mount}\n  } else if (top) {\n    screen = null;\n  }\n  return (${FRAME});\n}\n`,
       });
+      const FRAME = SHELL_MOUNTS["src/app/mobile/MobileApp.tsx"].frame?.text ?? "";
       const shellIsReader = (sources: Record<string, string>) =>
         audit(sources).readers.includes("src/app/mobile/MobileApp.tsx");
 
@@ -707,6 +734,21 @@ describe("run mirrors are waited for, never polled", () => {
           file: "src/app/mobile/MobileApp.tsx",
           reason: "a module that reads the mirrors arms a clock or loops",
         });
+      });
+
+      // Pass 3 of C6.3 (M3), the counter-check's forms: an ancestor keyed
+      // with a name the list allows but bound to a clock, and a render that
+      // blinks where the screen is shown.
+      it.each([
+        ["keys an ancestor with an allowed name", "<div key={shown}>{screen}</div>"],
+        ["blinks where the screen is rendered", "{pollTick % 2 === 0 ? screen : null}"],
+      ])("becomes a reader when it %s", (_label, render) => {
+        const sources = shell();
+        sources["src/app/mobile/MobileApp.tsx"] = sources["src/app/mobile/MobileApp.tsx"].replace(
+          "{screen}",
+          render,
+        );
+        expect(shellIsReader(sources)).toBe(true);
       });
 
       it("becomes a reader when any element of it takes a key the list does not name", () => {
@@ -789,6 +831,23 @@ describe("run mirrors are waited for, never polled", () => {
         base[`${screens}/Runs.tsx`] =
           'import { mobileDictationStart } from "../../../../lib/tauri";\nimport { listRunMirrors } from "../../../../lib/code/run-mirrors";\nexport function Runs() {\n  listRunMirrors();\n  return mobileDictationStart;\n}\n';
         expect(audit(base).findings).toEqual([]);
+      });
+
+      it.each([
+        [
+          "itself, after an AbortSignal timeout",
+          'export function followRuns(): Promise<void> {\n  return listRunMirrors().then(() => new Promise<void>((r) => AbortSignal.timeout(2000).addEventListener("abort", () => r()))).then(followRuns);\n}',
+        ],
+        [
+          "itself, with no timer at all",
+          "export function followRuns(): Promise<void> {\n  return listRunMirrors().then(() => followRuns());\n}",
+        ],
+      ])("finds a reader that calls %s", (_label, line) => {
+        const result = audit({
+          "src/lib/code/run-mirrors.ts": wrapper,
+          [`${screens}/Self.tsx`]: `import { listRunMirrors } from "../../../../lib/code/run-mirrors";\n${line}\n`,
+        });
+        expect(result.findings.map((f) => f.reason)).toContain("followRuns calls itself");
       });
 
       it.each([

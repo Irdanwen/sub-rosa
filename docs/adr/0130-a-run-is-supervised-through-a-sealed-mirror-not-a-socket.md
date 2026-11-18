@@ -735,3 +735,44 @@ corrected as follows; where it says otherwise, this one stands.
   fail to reproduce E1, E2, E3 and E5; E4 (a `desk_only` intent has no exit
   at the desk) and E6 (the alphabet's probes) are unchanged and recorded in
   `_pilot/suivis.md`.
+
+## Addendum 2026-11-18: the counter-check of C6.3 pass 2 (pass 3)
+
+The counter-check (8.5/10) left three medium findings; they are closed as
+follows.
+
+- **A stop is asked a bounded number of times, and each turn has one
+  outcome row.** The outcome of a turn is one row whose id derives from the
+  turn (UUIDv5), updated in place; the same outcome again writes and wakes
+  nothing. A stop no runtime acknowledges is asked at most five times
+  (`MAX_STOP_ATTEMPTS`), once a minute; a stop every gateway answers
+  without the session (the runtime lost it) strands the hold at once. A
+  stranded hold is never asked again; the turn reads "not stopped, the
+  session is gone" once; the hold stays, its tools refused, until the run
+  ends (its row leaves `running`), when the sweep lifts it. What an
+  acknowledged `session.interrupt` does not cover, said: the runtime stops
+  at its next checkpoint, so a tool call already in flight when the stop
+  is acknowledged completes.
+- **An outcome is read only from the run's own device.** The phone shows an
+  outcome only when its row names the device its mirror of the run names;
+  a row of any other device (a peer of the vault) is ignored. The residue,
+  exactly: the mirror is itself a sealed row any holder of the vault key
+  can write (ADR-0130 section 3, the class of the mirror), so a peer that
+  forges the run's mirror under another device id can also forge its
+  outcomes. Nothing acts on an outcome (it is shown, never obeyed); closing
+  this would take a desk key that signs mirrors and outcomes, the same open
+  question as the mirror's.
+- **The anti-polling guard is proven by behaviour, and its patterns grow.**
+  Every screen that reads (the runs, a run, the keys, each view of
+  `CodeRoute`, the Mac's key card) and the shell that mounts the key card
+  (`AccountSettingsSection`) are rendered under a simulated clock: one read
+  of each kind on mount, none in thirty minutes without a synchronisation
+  event, exactly one more of each when one comes. The patterns stay as a
+  net and catch the counter-check's four forms: `AbortSignal.timeout` and
+  `queueMicrotask` count as clocks, a reader that calls itself polls, and
+  `MobileApp` must render the screen in exactly the frame the list writes
+  (`{screen}` once, inside the keyed screen frame), so neither an ancestor
+  keyed with an allowed name nor a render that blinks passes. The residue:
+  `MobileApp` itself is not rendered by a test (its bootstrap is the whole
+  app); it is held by the pinned statement, the pinned frame and the exact
+  keys.

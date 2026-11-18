@@ -31,6 +31,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 
 import { CodeKeysScreen } from "../components/mobile/screens/code/CodeKeysScreen";
+import { CodeRoute } from "../components/mobile/screens/code/CodeRoute";
 import { CodeRunScreen } from "../components/mobile/screens/code/CodeRunScreen";
 import { CodeRunsScreen } from "../components/mobile/screens/code/CodeRunsScreen";
 import {
@@ -440,5 +441,88 @@ describe("the pure parts", () => {
     expect(
       phoneTurnOffer({ turnId: "t", runId: RUN, sessions: [1], text: "x", shown: "y" }),
     ).toBeNull();
+  });
+});
+
+// Pass 3 of C6.3 (M3): the proof by behaviour, next to the guard by
+// patterns. Each screen that reads, under a simulated clock: it reads on
+// mount, not once more in thirty minutes without a synchronisation event,
+// then exactly once more per read when one arrives.
+describe("the screens read on mount and on the sync event, never on a clock", () => {
+  const READS = [
+    "code_run_mirrors_list",
+    "code_approval_requests_list",
+    "code_approval_keys_list",
+    "code_phone_turns_list",
+  ];
+  const counts = () => {
+    const out: Record<string, number> = {};
+    for (const [command] of mocks.invoke.mock.calls) {
+      if (READS.includes(command as string))
+        out[command as string] = (out[command as string] ?? 0) + 1;
+    }
+    return out;
+  };
+  const drain = async () => {
+    for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+  };
+  const route = (view: "code-runs" | "code-run" | "code-keys") =>
+    view === "code-run" ? { view, runId: RUN } : { view };
+
+  it.each([
+    [
+      "the runs",
+      () => <CodeRunsScreen onBack={() => {}} onOpenRun={() => {}} onOpenKeys={() => {}} />,
+    ],
+    ["a run", () => <CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />],
+    ["the keys", () => <CodeKeysScreen onBack={() => {}} />],
+    [
+      "the route to the runs",
+      () => <CodeRoute route={route("code-runs")} onBack={() => {}} onOpen={() => {}} />,
+    ],
+    [
+      "the route to a run",
+      () => <CodeRoute route={route("code-run")} onBack={() => {}} onOpen={() => {}} />,
+    ],
+    [
+      "the route to the keys",
+      () => <CodeRoute route={route("code-keys")} onBack={() => {}} onOpen={() => {}} />,
+    ],
+    ["the Mac's key card", () => <CodeApprovalKeysCard />],
+  ])("%s", async (_label, element) => {
+    vi.useFakeTimers();
+    try {
+      keys = [
+        {
+          id: "k1",
+          deviceId: "phone",
+          deviceName: "Phone",
+          declaredProtection: "secure_enclave_biometry",
+          fingerprint: "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+          createdAt: "2026-11-17T10:00:00Z",
+          revokedAt: null,
+          here: false,
+          acceptedHere: false,
+        },
+      ];
+      render(element());
+      await drain();
+      const mounted = counts();
+      expect(Object.keys(mounted).length).toBeGreaterThan(0);
+      for (const n of Object.values(mounted)) expect(n).toBe(1);
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      await drain();
+      expect(counts()).toEqual(mounted);
+      await act(async () => {
+        for (const handler of mocks.listeners.get("subrosa://sync-updated") ?? [])
+          handler({ payload: {} });
+      });
+      await drain();
+      const after = counts();
+      for (const [command, n] of Object.entries(mounted))
+        expect([command, after[command]]).toEqual([command, n + 1]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

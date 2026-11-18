@@ -753,9 +753,10 @@ async fn a_stop_lifts_the_hold_only_once_the_interrupt_is_acknowledged() {
         .await
     );
     assert!(hold_gate(&b.run, "write_file").is_some());
+    // Every gateway answered without the session: it is gone (pass 3).
     assert_eq!(
         outcome_of(&b.desk, &stop).await.as_deref(),
-        Some("not_stopped")
+        Some("not_stopped:session_lost")
     );
     // The runtime acknowledges: interrupted, then lifted.
     let mut live = gateway(true);
@@ -1213,7 +1214,7 @@ async fn performing_a_stop_interrupts_the_runs_live_session() {
     assert!(held(&b.run).is_some());
     assert_eq!(
         outcome_of(&b.desk, &stop).await.as_deref(),
-        Some("not_stopped")
+        Some("not_stopped:session_lost")
     );
     // It has it: interrupted, then lifted.
     lock(&TEST_GATEWAYS).insert(b.run.clone(), true);
@@ -1224,4 +1225,119 @@ async fn performing_a_stop_interrupts_the_runs_live_session() {
     assert!(lock(&TEST_SENT)
         .iter()
         .any(|(method, params)| method == "session.interrupt" && params["session_id"] == "rt-1"));
+}
+
+async fn outcome_rows(pool: &SqlitePool, turn: &str) -> i64 {
+    query("SELECT COUNT(*) AS n FROM code_approval_requests WHERE rule=?1 AND call_id=?2")
+        .bind(super::super::OUTCOME_RULE)
+        .bind(format!("outcome-{turn}"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("n")
+}
+
+/// Pass 3 of C6.3, M1 (N1 of the counter-check): a stop no runtime
+/// acknowledges is asked a bounded number of times, then never again; the
+/// turn has one outcome row, updated in place; the hold stays, its tools
+/// refused, until the run ends.
+#[tokio::test]
+async fn an_unacknowledged_stop_is_asked_a_bounded_number_of_times_with_one_row() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Upgrade the dependencies").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    let late = now() + chrono::Duration::seconds(approvals::APPROVAL_WAIT_SECONDS + 1);
+    for minute in 0..30 {
+        approvals_desk::settle(&b.desk, late + chrono::Duration::seconds(61 * minute))
+            .await
+            .unwrap();
+    }
+    let asked = performed(&b.run)
+        .iter()
+        .filter(|a| matches!(a, Action::Stop { .. }))
+        .count();
+    assert_eq!(asked, MAX_STOP_ATTEMPTS as usize);
+    assert_eq!(outcome_rows(&b.desk, &turn).await, 1);
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("not_stopped:session_lost")
+    );
+    assert!(held(&b.run).unwrap().stranded);
+    assert!(hold_gate(&b.run, "write_file").is_some());
+    // The run ends: the hold guards nothing any more and goes.
+    crate::code::runs::set_status(&b.desk, &b.run, "completed", None)
+        .await
+        .unwrap();
+    assert!(sweep(&b.desk, late + chrono::Duration::hours(1))
+        .await
+        .is_empty());
+    assert!(held(&b.run).is_none());
+}
+
+/// A gateway that answers but no longer has the session: lost at once, one
+/// stop asked, never again.
+#[tokio::test]
+async fn a_session_the_runtime_lost_strands_the_hold_at_the_first_stop() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Upgrade the dependencies").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    lock(&TEST_GATEWAYS).insert(b.run.clone(), false);
+    let late = now() + chrono::Duration::seconds(approvals::APPROVAL_WAIT_SECONDS + 1);
+    for minute in 0..10 {
+        approvals_desk::settle(&b.desk, late + chrono::Duration::seconds(61 * minute))
+            .await
+            .unwrap();
+    }
+    let asked = performed(&b.run)
+        .iter()
+        .filter(|a| matches!(a, Action::Stop { .. }))
+        .count();
+    assert_eq!(asked, 1);
+    assert_eq!(outcome_rows(&b.desk, &turn).await, 1);
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("not_stopped:session_lost")
+    );
+    assert!(hold_gate(&b.run, "terminal").is_some());
+}
+
+/// Pass 3 of C6.3, M2 (N2 of the counter-check): an outcome another device
+/// wrote (a peer of the vault) is ignored; only the run's own device, as its
+/// mirror names it, is read.
+#[tokio::test]
+async fn an_outcome_another_device_wrote_is_ignored() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Delete the build folder").await;
+    let forge = |device: &str, summary: &str| {
+        let mut row = Map::new();
+        let at = now().to_rfc3339();
+        for (k, v) in [
+            ("id", uuid::Uuid::new_v4().to_string()),
+            ("run_id", b.run.clone()),
+            ("device_id", device.to_string()),
+            ("call_id", format!("outcome-{turn}")),
+            ("tool", super::super::OUTCOME_RULE.to_string()),
+            ("summary", summary.to_string()),
+            ("rule", super::super::OUTCOME_RULE.to_string()),
+            ("args_sha256", "a".repeat(64)),
+            ("nonce", "0f".repeat(16)),
+            ("expires_at", at.clone()),
+            ("status", "answered".to_string()),
+            ("created_at", at.clone()),
+            ("updated_at", at.clone()),
+        ] {
+            row.insert(k.into(), Value::String(v));
+        }
+        row.insert("outcome".into(), Value::Null);
+        row
+    };
+    let fake = forge("tablet", "stopped");
+    approvals::admit_request(fake["id"].as_str().unwrap(), &fake, Some("phone")).unwrap();
+    insert(&b.phone, "code_approval_requests", &fake).await;
+    let turns = super::super::list_turns(&b.phone, &b.run).await.unwrap();
+    assert_eq!(turns[0].outcome, None, "a peer's outcome is not shown");
+    let real = forge("mac", "delivered");
+    insert(&b.phone, "code_approval_requests", &real).await;
+    let turns = super::super::list_turns(&b.phone, &b.run).await.unwrap();
+    assert_eq!(turns[0].outcome.as_deref(), Some("delivered"));
 }

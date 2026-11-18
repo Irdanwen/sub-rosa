@@ -65,6 +65,7 @@ pub const OUTCOMES: &[&str] = &[
     "not_delivered:failed",
     "stopped",
     "not_stopped",
+    "not_stopped:session_lost",
 ];
 /// The engines a phone turn may be given to: the ones the app hands a turn
 /// to through its runtime's gateway. A run of another engine is answered at
@@ -336,7 +337,9 @@ pub struct PhoneTurn {
     pub kind: String,
     pub text: String,
     pub created_at: String,
-    /// What the desk said became of it ([`OUTCOMES`]), once it said.
+    /// What the desk said became of it ([`OUTCOMES`]), once it said: only
+    /// a row written by the device the run's mirror names (pass 3 of C6.3,
+    /// M2); a row of any other device is ignored.
     pub outcome: Option<String>,
 }
 
@@ -467,6 +470,8 @@ pub async fn list_turns(pool: &SqlitePool, run_id: &str) -> Result<Vec<PhoneTurn
         "SELECT r.id, r.run_id, r.tool, r.summary, r.created_at,
                 (SELECT o.summary FROM code_approval_requests o
                   WHERE o.rule=?6 AND o.run_id=r.run_id AND o.call_id='outcome-' || r.id
+                    AND o.device_id IS NOT NULL
+                    AND o.device_id = (SELECT m.device_id FROM code_run_mirrors m WHERE m.run_id = r.run_id)
                   ORDER BY o.updated_at DESC, o.id LIMIT 1) AS outcome
          FROM code_approval_requests r
          WHERE r.run_id=?1 AND r.device_id IS ?2 AND r.rule=?3 AND r.tool IN (?4, ?5)

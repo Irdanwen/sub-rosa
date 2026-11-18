@@ -58,6 +58,8 @@ pub const WINDOW_GRACE: Duration = Duration::from_secs(3);
 /// How long a stop the runtime did not acknowledge waits before the sweep
 /// asks again.
 pub const STOP_RETRY_SECONDS: i64 = 60;
+/// How many stops the sweep asks of a hold before it stops asking.
+pub const MAX_STOP_ATTEMPTS: u32 = 5;
 /// What a tool meets while its run is held.
 pub const HOLD_MESSAGE: &str = "This instruction came from the person's phone: nothing may change before they confirm your intent. Read what you need, then reply with only two lines, Intent: (one sentence) and Files: (the files you will change, or none), and end your turn.";
 
@@ -128,6 +130,12 @@ pub struct Hold {
     /// A stop asked by the sweep and not acknowledged yet: not asked again
     /// before this.
     pub stop_again_after: Option<chrono::DateTime<chrono::Utc>>,
+    /// Stops the sweep asked and no runtime acknowledged.
+    pub stop_attempts: u32,
+    /// No runtime has the run's session any more, or [`MAX_STOP_ATTEMPTS`]
+    /// went unacknowledged: nothing is asked again; the hold stays (its
+    /// tools refused) until the run ends (pass 3 of C6.3, M1).
+    pub stranded: bool,
 }
 
 static HOLDS: LazyLock<Mutex<HashMap<String, Hold>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -148,6 +156,8 @@ fn hold(run_id: &str, turn_id: &str, now: chrono::DateTime<chrono::Utc>) {
             intent_summary: None,
             until: now + chrono::Duration::seconds(approvals::APPROVAL_WAIT_SECONDS),
             stop_again_after: None,
+            stop_attempts: 0,
+            stranded: false,
         },
     );
 }
@@ -498,11 +508,30 @@ pub async fn publish_outcome(pool: &SqlitePool, run_id: &str, turn_id: &str, out
         let (device, _) = approvals::me(pool).await?;
         let now = chrono::Utc::now();
         let call_id = format!("outcome-{turn_id}");
+        // One row per turn (pass 3 of C6.3, M1): its id derives from the
+        // turn, so a later outcome updates it in place, and the same outcome
+        // again writes nothing and wakes nothing.
+        let id = uuid::Uuid::new_v5(
+            &uuid::Uuid::NAMESPACE_OID,
+            format!("subrosa-phone-outcome:{turn_id}").as_bytes(),
+        )
+        .to_string();
+        let same = query("SELECT 1 FROM code_approval_requests WHERE id=?1 AND summary=?2")
+            .bind(&id)
+            .bind(outcome)
+            .fetch_optional(pool)
+            .await
+            .map_err(failed)?
+            .is_some();
+        if same {
+            return Ok::<bool, AppError>(false);
+        }
         query(
             "INSERT INTO code_approval_requests(id,run_id,device_id,call_id,tool,summary,rule,args_sha256,nonce,expires_at,status,outcome,created_at,updated_at)
-             VALUES(?1,?2,?3,?4,?5,?6,?5,?7,?8,?9,'answered',NULL,?9,?9)",
+             VALUES(?1,?2,?3,?4,?5,?6,?5,?7,?8,?9,'answered',NULL,?9,?9)
+             ON CONFLICT(id) DO UPDATE SET summary=excluded.summary, args_sha256=excluded.args_sha256, updated_at=excluded.updated_at",
         )
-        .bind(uuid::Uuid::new_v4().to_string())
+        .bind(&id)
         .bind(run_id)
         .bind(device.as_deref())
         .bind(&call_id)
@@ -514,11 +543,12 @@ pub async fn publish_outcome(pool: &SqlitePool, run_id: &str, turn_id: &str, out
         .execute(pool)
         .await
         .map_err(failed)?;
-        Ok::<(), AppError>(())
+        Ok(true)
     }
     .await;
     match written {
-        Ok(()) => crate::account::poke(),
+        Ok(true) => crate::account::poke(),
+        Ok(false) => {}
         Err(error) => {
             tracing::warn!(code = %error.code, "code phone: an outcome was not published");
         }
@@ -699,20 +729,49 @@ pub(crate) async fn stop_and_settle<G: Calls>(
     gateways: Vec<G>,
 ) -> bool {
     let mut interrupted = false;
+    // Every gateway answered, and none has the session: it is gone, and no
+    // stop will ever be acknowledged (an error leaves the doubt).
+    let mut answered = 0;
+    let reached = gateways.len();
     for mut gateway in gateways {
-        if matches!(stop_on(&mut gateway, sessions).await, Ok(true)) {
-            interrupted = true;
-            break;
+        match stop_on(&mut gateway, sessions).await {
+            Ok(true) => {
+                interrupted = true;
+                break;
+            }
+            Ok(false) => answered += 1,
+            Err(_) => {}
         }
     }
+    let lost = !interrupted && reached > 0 && answered == reached;
     if interrupted {
         if let Some(target) = target {
             lift_if(run_id, |h| h.turn_id == target);
         }
         publish_outcome(pool, run_id, turn_id, "stopped").await;
     } else {
-        tracing::warn!(run = %run_id, "code phone: the stop was not acknowledged; the hold stands");
-        publish_outcome(pool, run_id, turn_id, "not_stopped").await;
+        // The hold stands, its tools refused; once the session is gone or
+        // the stops ran out, it is stranded: never asked again (pass 3, M1).
+        let stranded = {
+            let mut holds = lock(&HOLDS);
+            match holds
+                .get_mut(run_id)
+                .filter(|h| target.is_some_and(|t| h.turn_id == t))
+            {
+                Some(h) => {
+                    h.stranded = h.stranded || lost || h.stop_attempts >= MAX_STOP_ATTEMPTS;
+                    h.stranded
+                }
+                None => lost,
+            }
+        };
+        tracing::warn!(run = %run_id, lost, "code phone: the stop was not acknowledged; the hold stands");
+        let outcome = if stranded {
+            "not_stopped:session_lost"
+        } else {
+            "not_stopped"
+        };
+        publish_outcome(pool, run_id, turn_id, outcome).await;
     }
     interrupted
 }
@@ -861,6 +920,20 @@ pub async fn sweep(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) -> Vec
         if !ours {
             continue;
         }
+        // The run ended: its hold guards nothing any more.
+        let running = query("SELECT 1 FROM code_runs WHERE id=?1 AND status='running'")
+            .bind(&run_id)
+            .fetch_optional(pool)
+            .await
+            .map_or(true, |row| row.is_some());
+        if !running {
+            lift_if(&run_id, |h| h.turn_id == hold.turn_id);
+            continue;
+        }
+        // Stranded: nothing is asked again (pass 3 of C6.3, M1).
+        if hold.stranded {
+            continue;
+        }
         let intent_closed = match &hold.intent {
             Some(id) => query("SELECT 1 FROM code_approvals WHERE id=?1 AND status='closed' AND answered_by IS NOT 'phone'")
                 .bind(id)
@@ -880,6 +953,7 @@ pub async fn sweep(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) -> Vec
             .filter(|h| h.turn_id == hold.turn_id)
         {
             h.stop_again_after = Some(now + chrono::Duration::seconds(STOP_RETRY_SECONDS));
+            h.stop_attempts += 1;
             tracing::info!(run = %run_id, "code phone: a hold went unanswered; the run's turn is to be stopped");
             stops.push(Action::Stop {
                 run_id: run_id.clone(),
@@ -911,8 +985,10 @@ const MAX_TURNS: usize = 256;
 
 fn offer(turn_id: &str, run_id: &str, holds: bool) {
     let mut turns = lock(&TURNS);
+    // Full: the turns nobody took yet go; one taken and not reported yet
+    // keeps its report (pass 3 of C6.3, B2).
     if turns.len() >= MAX_TURNS {
-        turns.clear();
+        turns.retain(|_, offer| offer.taken);
     }
     turns.insert(
         turn_id.to_string(),

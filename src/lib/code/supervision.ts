@@ -187,6 +187,10 @@ export function turnState(turn: PhoneTurn): string {
       return t("Stopped.");
     case "not_stopped":
       return t("Not stopped: your Mac could not reach the run. It stays held.");
+    case "not_stopped:session_lost":
+      return t(
+        "Not stopped: the run's session is gone on your Mac. Its tools stay refused until the run ends.",
+      );
     default:
       return t("Waiting for your Mac.");
   }

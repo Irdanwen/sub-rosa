@@ -253,6 +253,30 @@ describe("Account settings", () => {
     expect(await screen.findByText("person@example.com")).toBeInTheDocument();
   });
 
+  // Pass 3 of C6.3 (M3): the shell that mounts the Mac's key card, by its
+  // behaviour: the card reads the keys on mount, not once more in thirty
+  // minutes without a synchronisation event, then once more when one comes.
+  it("mounts the phone key card that reads on the sync event, never on a clock", async () => {
+    state = { ...connected, sync_enabled: true };
+    vi.useFakeTimers();
+    try {
+      render(<AccountSettingsSection />);
+      const keyReads = () =>
+        mocks.invoke.mock.calls.filter(([name]) => name === "code_approval_keys_list").length;
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+      const mounted = keyReads();
+      expect(mounted).toBe(1);
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+      expect(keyReads()).toBe(mounted);
+      await emit("subrosa://sync-updated", {});
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+      expect(keyReads()).toBe(mounted + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says plainly when a sign-in it did not start comes back", async () => {
     render(<AccountSettingsSection />);
     await screen.findByRole("button", { name: "Sign in or create an account" });

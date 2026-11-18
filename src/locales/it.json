@@ -3677,6 +3677,7 @@
   "Not signed in.": "Accesso non effettuato.",
   "Not staged ({count})": "Non preparati ({count})",
   "Not started": "Non iniziata",
+  "Not stopped: the run's session is gone on your Mac. Its tools stay refused until the run ends.": "Non fermato: la sessione del run non c'è più sul tuo Mac. I suoi strumenti restano rifiutati fino alla fine del run.",
   "Not stopped: your Mac could not reach the run. It stays held.": "Non fermato: il tuo Mac non ha raggiunto il run. Resta trattenuto.",
   "Not synchronized yet. It will try again.": "Non ancora sincronizzato. Verrà ritentato.",
   "Not useful": "Non utile",

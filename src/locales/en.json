@@ -3677,6 +3677,7 @@
   "Not signed in.": "Not signed in.",
   "Not staged ({count})": "Not staged ({count})",
   "Not started": "Not started",
+  "Not stopped: the run's session is gone on your Mac. Its tools stay refused until the run ends.": "Not stopped: the run's session is gone on your Mac. Its tools stay refused until the run ends.",
   "Not stopped: your Mac could not reach the run. It stays held.": "Not stopped: your Mac could not reach the run. It stays held.",
   "Not synchronized yet. It will try again.": "Not synchronized yet. It will try again.",
   "Not useful": "Not useful",
