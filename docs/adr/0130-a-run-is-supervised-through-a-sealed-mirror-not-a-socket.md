@@ -567,9 +567,15 @@ Runbook: [docs/runbooks/code-server.md](../runbooks/code-server.md).
 7. **A run of the service waits on the phone exactly as a run of the app.**
    Its runtime renders `HERMES_APPROVALS_SUPERVISED` when the process holds
    the desk and the desk has an accepted key; the plugin opens the request
-   as before; the CLI sees the runtime's `approval.request`, finds the
-   desk's open record for its run (`desk::phone_record_of`: this run's,
-   `open` or `claimed`, never `desk_only`) and does not answer it by policy;
+   as before and gives the runtime's waiting entry the record's id; the CLI
+   sees the runtime's `approval.request` and leaves it to the phone only
+   when that request's own id is a record of this run, `open` or `claimed`
+   (`desk::phone_record`: never the run's latest record, never another
+   run's, never `desk_only`; the lot's security review found that the first
+   version took the run's latest open record, which could hand a decision
+   to the wrong call when two waited); a command request the policy
+   answers waits while a phone's entry waits in the session, since the
+   runtime's `approval.respond` resolves the session's oldest entry;
    the phone's decision, verified by the unchanged `verify`/`settle`, is
    handed over by the plugin, and the CLI reports `approval.resolved` with
    `by: "phone"` (a new value of the event contract, accepted by the
