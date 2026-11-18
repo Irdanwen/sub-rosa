@@ -30,6 +30,7 @@ import { IconNoteText } from "central-icons/IconNoteText";
 import { IconSparklesSoft } from "central-icons/IconSparklesSoft";
 import { IconMagnifyingGlass } from "central-icons/IconMagnifyingGlass";
 import { IconLibrary } from "central-icons/IconLibrary";
+import { IconCode } from "central-icons/IconCode";
 import { IconSunrise } from "central-icons/IconSunrise";
 import { IconPlusMedium } from "central-icons/IconPlusMedium";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -133,6 +134,8 @@ type AgentScreenProps = {
   onOpenLibrary?: () => void;
   /** Today: the daily brief, results to review, assignments (ADR-0091). */
   onOpenToday?: () => void;
+  /** The code runs another device runs (lot C6.3). */
+  onOpenCode?: () => void;
 };
 
 /** Session list for the mobile chat (agent-lite), with swipe to archive
@@ -144,6 +147,7 @@ export function AgentScreen({
   onBack,
   onOpenLibrary,
   onOpenToday,
+  onOpenCode,
 }: AgentScreenProps) {
   const [tasks, setTasks] = useState<ChatSessionItem[]>([]);
   const [archivedIds, setArchivedIds] = useState<Set<string>>(new Set());
@@ -321,6 +325,16 @@ export function AgentScreen({
                 onClick={onOpenToday}
               >
                 <IconSunrise size={20} />
+              </button>
+            ) : null}
+            {onOpenCode ? (
+              <button
+                type="button"
+                className="mobile-icon-button"
+                aria-label={t("Code runs")}
+                onClick={onOpenCode}
+              >
+                <IconCode size={20} />
               </button>
             ) : null}
             {onOpenLibrary ? (

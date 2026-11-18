@@ -50,6 +50,13 @@ pub fn today() -> String {
     format!("{SCHEME}today")
 }
 
+/// A code run another device runs (lot C6.3): what a "waiting for your
+/// answer" or a "ready to review" notification opens. Run ids are the app's
+/// own (`run_` and hex), never a path.
+pub fn code_run(run_id: &str) -> String {
+    format!("{SCHEME}code/{run_id}")
+}
+
 /// Start a recording. This is what a brief's tap does: the one thing you
 /// were about to do anyway.
 pub fn record() -> String {
@@ -75,5 +82,9 @@ mod tests {
         );
         assert_eq!(record(), "subrosa://record");
         assert_eq!(today(), "subrosa://today");
+        assert_eq!(
+            code_run("run_0192f4a1b2c37d4e8f9a0b1c2d3e4f70"),
+            "subrosa://code/run_0192f4a1b2c37d4e8f9a0b1c2d3e4f70"
+        );
     }
 }

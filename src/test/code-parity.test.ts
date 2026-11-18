@@ -48,6 +48,15 @@ describe("the code parity matrix", () => {
     }
   });
 
+  // Lot C6.3, pass 2 (M2): the voice failed its gate (idea 7), and the
+  // matrix says it is an experiment, with the measure, until it passes.
+  it("says the phone's voice is an experiment, with its measure", () => {
+    const phone = rows().find((row) => row.what === "Following the work from the phone");
+    expect(phone?.where).toMatch(/voice: experimental/);
+    expect(phone?.where).toMatch(/50 %/);
+    expect(phone?.where).not.toMatch(/open: the screens/);
+  });
+
   it("only ever closes rows", () => {
     const open = rows().filter((row) => OPEN.has(row.status)).length;
     expect(open).toBeLessThanOrEqual(OPEN_CEILING);
