@@ -5952,6 +5952,7 @@
   "The run's egress ledger cannot be written: every connection is refused, and {count} rows were lost.": "The run's egress ledger cannot be written: every connection is refused, and {count} rows were lost.",
   "The run's egress ledger cannot be written: every connection is refused, and 1 row was lost.": "The run's egress ledger cannot be written: every connection is refused, and 1 row was lost.",
   "The run's network filter is not open, so the run did not start.": "The run's network filter is not open, so the run did not start.",
+  "The run's row is missing, so its sandbox could not be recorded.": "The run's row is missing, so its sandbox could not be recorded.",
   "The runtime has run no turn in this session since it loaded it, so it has no counters to report yet.": "The runtime has run no turn in this session since it loaded it, so it has no counters to report yet.",
   "The runtime has run no turn in this session since it loaded it, so its counters restarted at zero. Showing the last reading, taken at {value}.": "The runtime has run no turn in this session since it loaded it, so its counters restarted at zero. Showing the last reading, taken at {value}.",
   "The runtime's folder is not a runtime's, so the run did not start.": "The runtime's folder is not a runtime's, so the run did not start.",

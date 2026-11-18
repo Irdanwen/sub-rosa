@@ -5952,6 +5952,7 @@
   "The run's egress ledger cannot be written: every connection is refused, and {count} rows were lost.": "O registro de egress da execução não pode ser gravado: toda conexão é recusada e {count} linhas foram perdidas.",
   "The run's egress ledger cannot be written: every connection is refused, and 1 row was lost.": "O registro de egress da execução não pode ser gravado: toda conexão é recusada e 1 linha foi perdida.",
   "The run's network filter is not open, so the run did not start.": "O filtro de rede da execução não está aberto, então a execução não começou.",
+  "The run's row is missing, so its sandbox could not be recorded.": "A linha da execução está ausente, então sua sandbox não pôde ser registrada.",
   "The runtime has run no turn in this session since it loaded it, so it has no counters to report yet.": "Nenhuma resposta nova foi gerada desde que esta conversa foi retomada, então ainda não há medições para mostrar.",
   "The runtime has run no turn in this session since it loaded it, so its counters restarted at zero. Showing the last reading, taken at {value}.": "Nenhuma resposta nova foi gerada desde que esta conversa foi retomada, então os contadores voltaram a zero. Mostrando a última medição, feita em {value}.",
   "The runtime's folder is not a runtime's, so the run did not start.": "A pasta do runtime não é a de um runtime, então a execução não começou.",
