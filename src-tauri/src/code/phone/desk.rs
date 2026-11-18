@@ -134,7 +134,7 @@ pub struct Hold {
     pub stop_attempts: u32,
     /// No runtime has the run's session any more, or [`MAX_STOP_ATTEMPTS`]
     /// went unacknowledged: nothing is asked again; the hold stays (its
-    /// tools refused) until the run ends (pass 3 of C6.3, M1).
+    /// tools refused) as long as this process (pass 3 of C6.3, M1).
     pub stranded: bool,
 }
 
@@ -920,14 +920,17 @@ pub async fn sweep(pool: &SqlitePool, now: chrono::DateTime<chrono::Utc>) -> Vec
         if !ours {
             continue;
         }
-        // The run ended: its hold guards nothing any more.
+        // A run that is not running has no turn to stop; its hold is NOT
+        // lifted (a run interrupted can be resumed in this process, and its
+        // tools must stay refused until the intent is confirmed): it lasts as
+        // long as this process, which ends every runtime and session of the
+        // run with it (security review of pass 3).
         let running = query("SELECT 1 FROM code_runs WHERE id=?1 AND status='running'")
             .bind(&run_id)
             .fetch_optional(pool)
             .await
             .map_or(true, |row| row.is_some());
         if !running {
-            lift_if(&run_id, |h| h.turn_id == hold.turn_id);
             continue;
         }
         // Stranded: nothing is asked again (pass 3 of C6.3, M1).

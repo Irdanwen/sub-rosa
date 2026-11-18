@@ -748,8 +748,14 @@ follows.
   (`MAX_STOP_ATTEMPTS`), once a minute; a stop every gateway answers
   without the session (the runtime lost it) strands the hold at once. A
   stranded hold is never asked again; the turn reads "not stopped, the
-  session is gone" once; the hold stays, its tools refused, until the run
-  ends (its row leaves `running`), when the sweep lifts it. What an
+  session is gone" once; the hold stays, its tools refused. A status
+  change never lifts a hold nobody confirmed (security review of the pass:
+  a run interrupted and resumed in this process would otherwise act on an
+  unconfirmed instruction); a run that is not running is only not asked to
+  stop. The hold lasts as long as the desk's process, which ends every
+  runtime and session of the run with it; a run resumed after a restart
+  holds the phone's instruction in its history only, unheld (recorded in
+  `_pilot/suivis.md`). What an
   acknowledged `session.interrupt` does not cover, said: the runtime stops
   at its next checkpoint, so a tool call already in flight when the stop
   is acknowledged completes.

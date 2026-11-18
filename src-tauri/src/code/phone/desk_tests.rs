@@ -1264,14 +1264,38 @@ async fn an_unacknowledged_stop_is_asked_a_bounded_number_of_times_with_one_row(
     );
     assert!(held(&b.run).unwrap().stranded);
     assert!(hold_gate(&b.run, "write_file").is_some());
-    // The run ends: the hold guards nothing any more and goes.
-    crate::code::runs::set_status(&b.desk, &b.run, "completed", None)
+    // The run stops running: nothing more is asked, and the hold stays.
+    crate::code::runs::set_status(&b.desk, &b.run, "interrupted", None)
         .await
         .unwrap();
     assert!(sweep(&b.desk, late + chrono::Duration::hours(1))
         .await
         .is_empty());
-    assert!(held(&b.run).is_none());
+    assert!(held(&b.run).is_some());
+}
+
+/// Security review of pass 3: a status change never lifts a hold nobody
+/// confirmed. Held, the run interrupted, then resumed: a tool that changes
+/// anything is still refused.
+#[tokio::test]
+async fn a_resumed_run_keeps_the_hold_nobody_confirmed() {
+    let b = bench().await;
+    say(&b, SAY, "Upgrade the dependencies").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert!(hold_gate(&b.run, "write_file").is_some());
+    crate::code::runs::set_status(&b.desk, &b.run, "interrupted", None)
+        .await
+        .unwrap();
+    for minutes in [1, 50, 120] {
+        approvals_desk::settle(&b.desk, now() + chrono::Duration::minutes(minutes))
+            .await
+            .unwrap();
+    }
+    crate::code::runs::set_status(&b.desk, &b.run, "running", None)
+        .await
+        .unwrap();
+    assert!(hold_gate(&b.run, "write_file").is_some());
+    assert!(hold_gate(&b.run, "terminal").is_some());
 }
 
 /// A gateway that answers but no longer has the session: lost at once, one
