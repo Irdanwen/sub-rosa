@@ -6486,3 +6486,58 @@ bureau ne l'applique que si elle correspond à SON propre enregistrement.
   `desk_only` (« Decide this one on your Mac. »).
 - **Migration** : 085 rejouée par `split_sql_statements` (déclencheurs).
 
+
+## Le CLI comme service sur une machine de la personne (lot C6.4, 2026-11-18, addendum d'ADR-0130)
+
+`subrosa-code serve` : un processus sans fenêtre et sans aucune connexion
+entrante, qui tient le pilote du compte, le bureau des approbations et une
+file de runs ; le téléphone suit et approuve par les lignes scellées. Runbook :
+`docs/runbooks/code-server.md`.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/server/` (`mod.rs` : commandes
+  `serve|submit|jobs|account|approvals`, sortie déclarée, refus sans bac à
+  sable ; `jobs.rs` : la file en fichiers propriétaire seul ; `accept.rs` :
+  acceptation de la clé du téléphone au terminal de la machine ;
+  `secret_file.rs` : le magasin de secrets `0700/0600` installé comme backend
+  `keyring` ; `tests.rs`), `src-tauri/src/account/headless.rs` (session par
+  code d'appareil, appairage, pilote sur un pool, tirage de la seule classe
+  `artifact`), `src-tauri/src/account/sync_code_server_tests.rs` (dont le
+  « téléphone » de l'essai NUC, `--ignored`), `src-tauri/src/code/cli/sink.rs`,
+  `src-tauri/migrations/089_code_run_sandbox.sql` (**numéro provisoire du
+  lot, à confirmer par le pilote**), `docs/runbooks/code-server.md`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/Cargo.toml` : `keyring` sans backend pour `target_os = "linux"`
+    (le CLI y installe le sien, comme `android.rs`). Au re-merge : garder le
+    bloc cible.
+  - `src-tauri/src/db/migrations.rs` : 089 rejouée après 085.
+  - `src-tauri/src/hermes_bridge/sandbox_profile.rs` : `push_last_denies`
+    gardé `#[cfg(target_os = "macos")]` (il nomme des items macOS ; la
+    compilation Linux du CLI échouait). Au re-merge : garder la garde.
+- **Fichiers fork modifiés** : `account/{mod.rs (waiter générique sur la
+  façon d'atteindre la bibliothèque), pairing.rs (start/exchange sur un
+  pool), sync.rs (synchronize_kind, PULL_KINDS, fetch_credential),
+  storage.rs (refresh_gate pub(super)), sync_devices_tests.rs (faux service :
+  port choisi, connexion par code, relais d'appairage), sync_code_runs_tests.rs}`,
+  `carpe_diem/settings.rs` (`restore_headless`, `forget_headless`),
+  `code/approvals/desk.rs` (`phone_record_of`, `closed_as`), `code/cli/{args.rs,
+  mod.rs, run.rs (run supervisé, cwd du backend), engine_run.rs (sink)}`,
+  `code/event.rs` (`Resolver::Phone`), `src/lib/code/events.ts` (`"phone"`),
+  `code/mirror{.rs, /admit.rs, /writer.rs, _tests.rs}` (colonne `sandboxed`),
+  `code/runs.rs` (`set_sandboxed`), `hermes_bridge/headless.rs` (`supervised`,
+  version du runtime lue dans le bundle nommé par `JUNE_HERMES_COMMAND`),
+  `tests/fixtures/code_guard_backend.py` (scénarios `phone`, `slow`).
+- **Pièges** :
+  - Le binaire Linux garde GTK/WebKit dans ses dépendances (la lib de l'app,
+    même en LTO) : dossier `lib/` à côté et RPATH `$ORIGIN/lib`, rien sur
+    l'hôte. `rust-ini` 0.21.3 du lockfile ne compile pas avec le deep-link
+    Linux : `cargo update -p rust-ini --precise 0.21.1` dans la copie de build.
+  - Un binaire de **debug** fait du dossier de compilation (`june-api/`) le
+    dossier courant du backend : absent sur une autre machine (ENOENT),
+    corrigé (seulement un dossier qui existe).
+  - Le bundle Hermes de `bundle-hermes-runtime.sh` s'arrête sur Linux à sa
+    garde « aucun lien symbolique » (propre à l'empaquetage macOS) : écrire le
+    lanceur `bin/hermes` à la main.
+  - Les fixtures de ligne de miroir doivent porter `"sandboxed"` (C6.3 en
+    construit à la main : à ajouter à la fusion).
+  - Jamais le trousseau pour un service : sur un Mac où l'app tourne, les
+    emplacements d'un même compte seraient partagés.

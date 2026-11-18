@@ -596,3 +596,36 @@ fn the_default_data_folder_is_the_apps_for_this_build() {
         assert!(name.ends_with("-dev"));
     }
 }
+
+/// Lot C6.4: a request the phone may answer is left to it; a command the
+/// policy answers waits while a phone's entry waits (the runtime's answer
+/// resolves the session's oldest entry); other kinds are answered by their
+/// own id, at once; nothing else is ever the phone's.
+#[test]
+fn an_approval_goes_to_the_phone_only_when_it_is_the_phones_own() {
+    use crate::code::event::ApprovalKind;
+    assert_eq!(
+        route_approval(true, ApprovalKind::Command, false),
+        Route::Phone
+    );
+    assert_eq!(
+        route_approval(true, ApprovalKind::Command, true),
+        Route::Phone
+    );
+    assert_eq!(
+        route_approval(false, ApprovalKind::Command, false),
+        Route::Policy
+    );
+    assert_eq!(
+        route_approval(false, ApprovalKind::Command, true),
+        Route::Defer
+    );
+    for kind in [
+        ApprovalKind::Clarify,
+        ApprovalKind::Sudo,
+        ApprovalKind::Secret,
+    ] {
+        assert_eq!(route_approval(true, kind, true), Route::Policy);
+        assert_eq!(route_approval(false, kind, true), Route::Policy);
+    }
+}

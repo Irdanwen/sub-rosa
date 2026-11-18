@@ -791,9 +791,13 @@ async fn drive<W: Write>(
     // The agent's answer after the wrap-up started: what it says is left.
     let mut remaining: Option<String> = None;
     let mut loop_stopped = false;
-    // The approval the phone may answer, while the runtime waits on it (lot
-    // C6.4): the runtime's request id and the desk's record.
-    let mut phone_wait: Option<(String, String)> = None;
+    // The approvals the phone may answer, while the runtime waits on them
+    // (lot C6.4): each the desk record the runtime's request names. And the
+    // command requests the policy answers once none of them waits: the
+    // runtime's `approval.respond` resolves the session's OLDEST entry, so
+    // a policy answer given while a phone's entry waits would land on it.
+    let mut phone_waits: Vec<String> = Vec::new();
+    let mut deferred: Vec<(String, ApprovalKind, Option<String>)> = Vec::new();
 
     while ctx.adapter.turn_open() {
         tokio::select! {
@@ -860,15 +864,22 @@ async fn drive<W: Write>(
                         // Opened for the phone by the plugin (C6.2's desk,
                         // in this process): the runtime waits on it, and
                         // the phone or the runtime's own wait answers.
-                        let record = match (&desk, supervised, kind) {
+                        let phone = match (&desk, supervised, kind) {
                             (Some(pool), true, ApprovalKind::Command) => {
-                                crate::code::approvals::desk::phone_record_of(pool, &ctx.state.run_id).await
+                                crate::code::approvals::desk::phone_record(pool, &ctx.state.run_id, &request_id).await
                             }
-                            _ => None,
+                            _ => false,
                         };
-                        if let Some(record) = record {
-                            phone_wait = Some((request_id, record));
-                            continue;
+                        match route_approval(phone, kind, !phone_waits.is_empty()) {
+                            Route::Phone => {
+                                phone_waits.push(request_id);
+                                continue;
+                            }
+                            Route::Defer => {
+                                deferred.push((request_id, kind, rule));
+                                continue;
+                            }
+                            Route::Policy => {}
                         }
                         let decision = answer_request(
                             gateway,
@@ -885,10 +896,31 @@ async fn drive<W: Write>(
                         });
                     }
                 }
-                if let (Some(pool), Some((request_id, record))) = (&desk, phone_wait.as_ref()) {
-                    if let Some(event) = phone_resolution(pool, &frame, request_id, record).await {
-                        ctx.out.emit(event);
-                        phone_wait = None;
+                if let Some(pool) = &desk {
+                    let mut still = Vec::new();
+                    for record in std::mem::take(&mut phone_waits) {
+                        match phone_resolution(pool, &frame, &record).await {
+                            Some(event) => ctx.out.emit(event),
+                            None => still.push(record),
+                        }
+                    }
+                    phone_waits = still;
+                    if phone_waits.is_empty() {
+                        for (request_id, kind, rule) in std::mem::take(&mut deferred) {
+                            let decision = answer_request(
+                                gateway,
+                                &runtime_session,
+                                &request_id,
+                                kind,
+                                ctx.args.approvals.decide(rule.as_deref()),
+                            )
+                            .await;
+                            ctx.out.emit(CodeEvent::ApprovalResolved {
+                                request_id,
+                                decision,
+                                by: Resolver::Policy,
+                            });
+                        }
                     }
                 }
                 if let Some(timeline) = ctx.timeline.as_mut() {
@@ -1078,14 +1110,37 @@ async fn open_session(
     Ok(runtime)
 }
 
-/// How an approval left to the phone ended, once it has (lot C6.4): the
+/// Who answers an approval request of a run (lot C6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// The phone: the request is exactly a desk record it may answer.
+    Phone,
+    /// The policy, once no phone's entry waits: a command's
+    /// `approval.respond` resolves the session's oldest entry, which would
+    /// be the phone's.
+    Defer,
+    /// The run's standing policy, now.
+    Policy,
+}
+
+/// The route of a request: `phone`, the request is a record the phone may
+/// answer; `phone_waiting`, a phone's entry waits in the session.
+pub(super) fn route_approval(phone: bool, kind: ApprovalKind, phone_waiting: bool) -> Route {
+    match (phone, kind) {
+        (true, ApprovalKind::Command) => Route::Phone,
+        (_, ApprovalKind::Command) if phone_waiting => Route::Defer,
+        _ => Route::Policy,
+    }
+}
+
+/// How an approval left to the phone ended, once it has (lot C6.4; the
+/// runtime's request id is the desk record's, `desk::phone_record`): the
 /// plugin's word to the card (`approval.response`, answered on the phone)
 /// for this record, or the record closed by the runtime's report (the
 /// phone, the expiry, or a runtime that is gone).
 async fn phone_resolution(
     pool: &sqlx_sqlite::SqlitePool,
     frame: &Value,
-    request_id: &str,
     record: &str,
 ) -> Option<CodeEvent> {
     let told = frame.get("type").and_then(Value::as_str) == Some("approval.response")
@@ -1104,7 +1159,7 @@ async fn phone_resolution(
         crate::code::approvals::desk::closed_as(pool, record).await?
     };
     Some(CodeEvent::ApprovalResolved {
-        request_id: request_id.to_string(),
+        request_id: record.to_string(),
         // Only `once` allows; anything else the runtime refused.
         decision: if decision == "once" {
             ApprovalDecision::Once

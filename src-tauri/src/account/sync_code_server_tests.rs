@@ -88,26 +88,33 @@ async fn a_decision_about_a_run_the_server_does_not_supervise_is_never_applied()
     )
     .await
     .unwrap();
-    // The run waits on nothing the desk opened (a plain `run`, or a run
-    // whose request was `desk_only`): no record for the phone, whatever
-    // another run of the machine waits on, and a `desk_only` record is
-    // never the phone's.
+    // Which runtime request is the phone's is read from the request itself
+    // (its id is the desk record's): two requests open in the same run,
+    // each is only its own record; a request id that names no record, a
+    // record of another run, or a `desk_only` one is never the phone's.
     let other = "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f7a";
-    for (id, run_id, status) in [("rec-other", other, "open"), ("rec-desk", run, "desk_only")] {
+    for (id, run_id, status, opened) in [
+        ("rec-first", run, "open", "2026-11-18T10:00:00Z"),
+        ("rec-second", run, "claimed", "2026-11-18T10:00:05Z"),
+        ("rec-other", other, "open", "2026-11-18T10:00:09Z"),
+        ("rec-desk", run, "desk_only", "2026-11-18T10:00:10Z"),
+    ] {
         query("INSERT INTO code_approvals(id,run_id,session_id,call_id,tool,rule_key,args_sha256,nonce,opened_at,expires_at,status) VALUES(?1,?2,'s',?1,'terminal','k','h',?1,?3,?3,?4)")
             .bind(id)
             .bind(run_id)
-            .bind(chrono::Utc::now().to_rfc3339())
+            .bind(opened)
             .bind(status)
             .execute(&server.pool)
             .await
             .unwrap();
     }
-    assert_eq!(desk::phone_record_of(&server.pool, run).await, None);
-    assert_eq!(
-        desk::phone_record_of(&server.pool, other).await.as_deref(),
-        Some("rec-other")
-    );
+    assert!(desk::phone_record(&server.pool, run, "rec-first").await);
+    assert!(desk::phone_record(&server.pool, run, "rec-second").await);
+    // Not the run's latest open record in place of the request's own.
+    assert!(!desk::phone_record(&server.pool, run, "runtime-own-id").await);
+    assert!(!desk::phone_record(&server.pool, run, "rec-other").await);
+    assert!(!desk::phone_record(&server.pool, run, "rec-desk").await);
+    assert!(desk::phone_record(&server.pool, other, "rec-other").await);
     query("DELETE FROM code_approvals")
         .execute(&server.pool)
         .await
@@ -156,7 +163,7 @@ async fn a_decision_about_a_run_the_server_does_not_supervise_is_never_applied()
         .unwrap()
         .get("n");
     assert_eq!(claimed, 0);
-    assert_eq!(desk::phone_record_of(&server.pool, run).await, None);
+    assert!(!desk::phone_record(&server.pool, run, &forged).await);
 }
 
 #[tokio::test]

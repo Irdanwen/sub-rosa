@@ -331,22 +331,23 @@ pub async fn open(
     }))
 }
 
-/// The record the phone may answer that `run_id` waits on now, if one
-/// (lot C6.4): a run of the code service sees the runtime's
-/// `approval.request` after the plugin opened it, and leaves it to the
-/// phone (and to the runtime's own wait) instead of its standing policy. A
-/// `desk_only` record, or none, is the policy's to answer, as before.
-pub async fn phone_record_of(pool: &SqlitePool, run_id: &str) -> Option<String> {
-    query(
-        "SELECT id FROM code_approvals WHERE run_id=?1 AND status IN ('open','claimed')
-         ORDER BY opened_at DESC, rowid DESC LIMIT 1",
-    )
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .map(|row| row.get("id"))
+/// Whether the runtime's approval request `request_id` of `run_id` is a
+/// record the phone may answer (lot C6.4). The plugin gives the runtime's
+/// waiting entry the desk record's id when it opens one, so the
+/// `approval.request` the code CLI sees carries that id: the record must
+/// be exactly that one, of that run, `open` or `claimed`. Anything else
+/// (another call's record, the run's latest, a `desk_only` one, none) is
+/// not the phone's: the run's `--approvals` policy answers, never an
+/// authorization taken from another call.
+pub async fn phone_record(pool: &SqlitePool, run_id: &str, request_id: &str) -> bool {
+    query("SELECT 1 FROM code_approvals WHERE id=?1 AND run_id=?2 AND status IN ('open','claimed')")
+        .bind(request_id)
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
 }
 
 /// How the record `request_id` closed, once it has: its outcome (`once`,

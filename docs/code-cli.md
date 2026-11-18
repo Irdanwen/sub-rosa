@@ -324,3 +324,12 @@ and runs the publishing job's own scripts on a scratch repository.
 holds the conversation in clear, so the file is created (or narrowed) to
 owner-only (`0600`): keep it local. It is how
 `src/lib/code/fixtures/hermes-v0.19-run.frames.json` was recorded.
+
+## As a service (lot C6.4)
+
+`subrosa-code serve` runs the CLI as a service on a machine of yours, with no
+inbound connection: `submit` queues a run with the options of `run`, the
+phone follows its mirror and answers its approvals, and an approval answered
+there is reported `approval.resolved` with `by: "phone"`. The commands
+(`serve`, `submit`, `jobs`, `account`, `approvals`), the sandbox on Linux and
+where the secrets live: [runbooks/code-server.md](runbooks/code-server.md).
