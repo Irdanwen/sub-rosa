@@ -697,3 +697,12 @@ otherwise, it stands.
   `--prompt-file`; the 27 GTK and WebKit libraries are named a debt; the
   service is Unix only (a Windows build has no `serve`). The others are in
   `_pilot/suivis.md`.
+
+**Counter-check of pass 2 (9.0/10).** The promise "a run whose mark cannot
+be written does not start" now has its test (a database that refuses the
+mark makes `register` fail; the mutant that ignores the failure is killed).
+The service's mark (`subrosa-code-service`) guards against a mistake, not
+against the person: anyone who can write the folder, the person included,
+can put it on a folder of their choice, and the service then uses it. That
+is the intended perimeter: the mark keeps the service off the app's library
+by default and by accident, never against the user who owns both.
