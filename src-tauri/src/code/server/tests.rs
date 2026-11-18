@@ -141,7 +141,12 @@ fn the_units_key_is_read_from_its_credential_file_only() {
     assert_eq!(key.expose_str(), "cdm_unit_key_value");
     // Never printed by a debug format (a journal line that names it).
     assert!(!format!("{key:?}").contains("cdm_unit_key_value"));
-    assert!(unit_credential().unwrap().is_none());
+    // Without the unit's credential there is none: never the variable a
+    // one-off `run` reads, which every process of the user can see.
+    std::env::set_var("SUBROSA_DEV_API_KEY", "cdm_from_the_environment");
+    let none = unit_credential();
+    std::env::remove_var("SUBROSA_DEV_API_KEY");
+    assert!(none.unwrap().is_none());
 }
 
 /// The TCP sockets this process listens on, with their addresses.

@@ -640,10 +640,7 @@ async fn drive<W: Write>(
     // once the person accepted a phone's key on this machine. A plain
     // `subrosa-code run` keeps its standing policy.
     let desk = crate::code::approvals::desk::installed();
-    let supervised = match &desk {
-        Some(pool) => crate::code::approvals::desk::supervisable(pool).await,
-        None => false,
-    };
+    let supervised = run_supervised(desk.as_ref()).await;
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
@@ -1108,6 +1105,16 @@ async fn open_session(
     state.hermes_session_id =
         Some(string_field(&created, &["stored_session_id"]).unwrap_or_else(|| runtime.clone()));
     Ok(runtime)
+}
+
+/// Whether a run of this process may wait on the phone (lot C6.4): only in
+/// a process that holds the desk (`serve`), and once its desk accepted a
+/// key. A plain `run` (no desk) never does.
+pub(super) async fn run_supervised(desk: Option<&sqlx_sqlite::SqlitePool>) -> bool {
+    match desk {
+        Some(pool) => crate::code::approvals::desk::supervisable(pool).await,
+        None => false,
+    }
 }
 
 /// Who answers an approval request of a run (lot C6.4).

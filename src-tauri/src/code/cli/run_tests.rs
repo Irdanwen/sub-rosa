@@ -629,3 +629,17 @@ fn an_approval_goes_to_the_phone_only_when_it_is_the_phones_own() {
         assert_eq!(route_approval(false, kind, true), Route::Policy);
     }
 }
+
+/// Lot C6.4: a run of a process without the desk (a plain `run`) is never
+/// supervised, nor one whose desk accepted no key.
+#[tokio::test]
+async fn only_a_desk_with_an_accepted_key_supervises_a_run() {
+    assert!(!run_supervised(None).await);
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    assert!(!run_supervised(Some(&pool)).await);
+}
