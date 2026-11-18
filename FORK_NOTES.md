@@ -6486,3 +6486,33 @@ bureau ne l'applique que si elle correspond à SON propre enregistrement.
   `desk_only` (« Decide this one on your Mac. »).
 - **Migration** : 085 rejouée par `split_sql_statements` (déclencheurs).
 
+
+## L'équipe : rôles et cartes de tâche (lots C7.1 et C7.2, 2026-11-18)
+
+Les rôles d'une équipe sont des **données** (`src-tauri/src/code/team/roles.json`,
+lu par `include_str!` et validé en entier) : pilote, codeur, auteur des checks
+(sessions Hermes, appliquées par le service de code à chaque `pre_tool_call`,
+par session), siège d'objection et juge du verdict (sièges du Council, sans
+outil). Les cartes de tâche sont des enfants de `council_mandates`.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/team/` (`mod.rs`, `roles.rs` +
+  `roles.json`, `pins.rs` (`code-team.json` dans le dossier de configuration de
+  l'app), `guard.rs`, `cards.rs`, `commands.rs`, tests `roles_tests.rs`,
+  `guard_tests.rs`, `cards_tests.rs`, `plugin_tests.rs`),
+  `src-tauri/migrations/087_code_team_tasks.sql` (déclencheurs : journal en
+  ajout seul, demande figée, carte supprimée seulement avec son mandat).
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : les six commandes `code::team::commands::code_team_*`
+    dans la seule liste desktop (`tests/shared_commands.rs` dit `code::team::`).
+  - `src-tauri/src/db/migrations.rs` : 087 rejouée après 085, par
+    `split_sql_statements` (déclencheurs).
+  - `CONTEXT.md` : Team, Team role, Lead, Builder, Check author, Composition,
+    Task card, Check kind (section du Council).
+- **Fichiers fork modifiés** : `code/mod.rs` (module `team`),
+  `code/service/mod.rs` (`/rules/decide` demande d'abord le rôle :
+  `team_standing` puis `team::guard::judge`, une session d'équipe que nul run
+  ne suit est refusée ; `spawn_of_command` ; `apply_env` retire
+  `SUBROSA_CODE_TEAM`), `hermes/subrosa_code.py` (`SUBROSA_CODE_TEAM` lu au
+  chargement, il ne fait que restreindre : un runtime d'équipe sans
+  coordonnées refuse tout), `tests/shared_commands.rs`, `docs/parity/code.md`.
+- **Au re-merge** : aucun fichier de Hermes ni de `june-api/` n'est touché.

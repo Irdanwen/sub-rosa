@@ -688,6 +688,57 @@ than looping. A bounded cycle that reports its residue beats an unbounded one
 that reports success.
 _Avoid_: retry, iteration, loop.
 
+**Team** (équipe):
+A mode of a code run where a **lead**, a **builder** and checks share a
+mandate the council issued (lots C7.1 to C7.7). Solo is the default; the team
+is proposed, never imposed. The app orchestrates: who acts next, how many
+retakes, when it stops are rows, never a model's choice.
+_Avoid_: swarm, agents that talk to each other, crew.
+
+**Team role**:
+What one place of a team may do, as data (`code/team/roles.json`): a prompt
+block, the tools it may call, the mode its calls are judged in, and a family
+constraint. Five: lead, builder, check author (sessions, applied by the code
+service at every call, by session), objection and verdict (council seats, no
+tool). A session the app did not give a role gets the strictest, never the
+widest. Distinct from a seat's role, which says what a council seat argues.
+_Avoid_: persona, profile (a profile is a delegated child's), permission.
+
+**Lead** (pilote):
+The person's only interlocutor in a team. It reads, asks at most three
+questions, writes the plan and splits the mandate into **task cards**; it
+changes nothing in the project, and decides after two retakes.
+_Avoid_: orchestrator, manager, planner agent.
+
+**Builder** (codeur):
+The only team role that writes in the project, one per tree.
+_Avoid_: coder agent, worker.
+
+**Check author** (auteur des checks):
+Writes a task's checks, never on the builder's model family; the app adopts
+and runs them (lot C7.3).
+_Avoid_: tester, reviewer, controller.
+
+**Composition**:
+Which model sits in each team role: `confidential` (every role in a TEE) or
+`power`, plus the person's pins, each refused when it puts the verdict or the
+check author on the builder's family.
+_Avoid_: lineup, preset.
+
+**Task card** (carte de tâche):
+The unit of a team's work, a child row of the mandate (migration 087): the
+person's request word for word (copied by the app, never written by a
+model), the log of questions and answers (appended to only), the objective,
+the interface expected, the **check kind**, the principal scope and the
+card's budget.
+_Avoid_: ticket, issue, subtask.
+
+**Check kind** (type de check):
+How a task's checks prove it: `red_green` (they fail on an assertion first),
+`green_green` (green before and after), `proof` (judged on evidence) or
+`none` (said in the quote).
+_Avoid_: test type.
+
 ### Film production (fork)
 
 Films are produced by the app, locally, out of the user's own notes, paid in

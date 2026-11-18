@@ -375,6 +375,13 @@ fn spawn_named(command: &std::process::Command) -> Option<String> {
         .map(|value| value.to_string_lossy().into_owned())
 }
 
+/// The spawn `apply_env` named on `command`, for the team (lot C7.1),
+/// which marks its runtime before it starts.
+#[must_use]
+pub fn spawn_of_command(command: &std::process::Command) -> Option<String> {
+    spawn_named(command)
+}
+
 /// Whether the app still holds the pipe of `spawn` (tests).
 #[cfg(all(test, unix))]
 pub(crate) fn holds_pipe(spawn: &str) -> bool {
@@ -434,6 +441,29 @@ fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 /// prepared) to the folder it runs in.
 pub fn bind_spawn_folder(spawn: &str, folder: &Path) {
     lock(&SPAWNS).entry(spawn.to_string()).or_default().folder = Some(folder.to_path_buf());
+}
+
+/// A session's standing in a team (lot C7.1): asked with the spawn of the
+/// request's token, and the runs that follow the session by its own id or
+/// through its lineage (which may only make it stricter).
+fn team_standing(
+    request: &http::Request,
+    own: &str,
+    session: &str,
+    lineage: &[String],
+) -> crate::code::team::guard::Standing {
+    let caller = spawn_of(request, own).flatten();
+    let mut runs: Vec<String> = Vec::new();
+    if let Some(run) = run_for(session) {
+        runs.push(run.run_id.clone());
+    }
+    if let Some(run) = lookup(lineage) {
+        runs.push(run.run_id.clone());
+    }
+    if let Some(run_id) = crate::code::guard::run_following(lineage) {
+        runs.push(run_id);
+    }
+    crate::code::team::guard::standing(caller.as_deref(), session, &runs)
 }
 
 /// The spawn a request's token was handed to; `Some(None)` for the
@@ -582,7 +612,8 @@ pub fn apply_env(command: &mut std::process::Command, hermes_home: &Path) {
     command
         .env_remove(COORDS_ENV)
         .env_remove(COORDS_FD_ENV)
-        .env_remove(SPAWN_ENV);
+        .env_remove(SPAWN_ENV)
+        .env_remove(crate::code::team::guard::TEAM_ENV);
     for name in OLD_ENV {
         command.env_remove(name);
     }
@@ -1201,6 +1232,21 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             });
             let asking_session = ask.session_id.clone();
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
+            // The team's role answers first (lot C7.1): read from what the
+            // app bound to this exact session and the token it asks with,
+            // never from the call or its lineage, which only restrict.
+            let team = team_standing(request, own_token, &ask.session_id, &lineage);
+            if team.is_team() {
+                let root = team
+                    .run_id()
+                    .and_then(run_by_id)
+                    .map(|run| run.folder().to_path_buf())
+                    .or_else(|| spawn_facts(request, own_token).1);
+                if let Some(refused) = crate::code::team::guard::judge(&team, &ask, root.as_deref())
+                {
+                    return (200, refused);
+                }
+            }
             let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
                     may_act(request, own_token, &run, true).await,
@@ -1213,8 +1259,15 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         None,
                         run_id,
                     ),
-                    // No run follows the session: no code rule applies.
-                    None => return (200, json!({"tracked": false})),
+                    // No run follows the session: no code rule applies,
+                    // unless it is a team's, refused then (its rules could
+                    // not be judged).
+                    None => {
+                        return match crate::code::team::guard::unfollowed(&team, &ask) {
+                            Some(refused) => (200, refused),
+                            None => (200, json!({"tracked": false})),
+                        }
+                    }
                 },
             };
             // Plan mode answers first (lot C2.5), before anything else: a

@@ -98,6 +98,15 @@ COORDS_FD_ENV = "SUBROSA_CODE_COORDS_FD"
 MCP_TICKET_ENV = ("SUBROSA_CODE_MCP_TICKET", "SUBROSA_CODE_MCP_URL")
 # Variables an earlier app handed the token in; removed if present.
 OLD_ENV = ("SUBROSA_CODE_URL", "SUBROSA_CODE_TOKEN")
+# Set by the app on a team runtime (lot C7.1, `code::team::guard::TEAM_ENV`).
+# It only restricts: a team runtime whose coordinates cannot be read refuses
+# every call, since the roles are applied by the code service. A role is
+# never read here, from this or any variable.
+TEAM_ENV = "SUBROSA_CODE_TEAM"
+TEAM_UNGUARDED = (
+    "Sub Rosa cannot check this team session's role (the code service is out of reach), "
+    "so this call does not run."
+)
 STATE_DB_NAME = "state.db"
 MAX_LINEAGE = 16
 # A snapshot is quick once the store exists (the first one of a large folder
@@ -272,6 +281,9 @@ def _take_coordinates() -> None:
     from the environment; the token stays in memory only."""
     for name in OLD_ENV:
         os.environ.pop(name, None)
+    if os.environ.pop(TEAM_ENV, None) == "1":
+        # Sticky for the process: a reload of the plugin keeps it.
+        _service["team"] = True
     number = os.environ.pop(COORDS_FD_ENV, None)
     if number:
         value = _read_descriptor(number)
@@ -2977,6 +2989,8 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
+    if _coordinates() is None and _service.get("team") is True:
+        return {"action": "block", "message": TEAM_UNGUARDED}
     if body.get("mode_only"):
         return _mode_gate(name, body, session)
     subject = str(body.get("command") or body.get("text") or "\n".join(body.get("paths") or []))

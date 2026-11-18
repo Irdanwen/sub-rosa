@@ -56,6 +56,9 @@
 //! - `egress_proxy` (desktop): a run's own proxy on the loopback, the one
 //!   way out of its jail, opening only the run's list of hosts (lot C4.1,
 //!   ADR-0127).
+//! - `team` (desktop): the team's roles as data, applied per session at
+//!   every `pre_tool_call`, and the task cards made from a council mandate
+//!   (lots C7.1 and C7.2, migration 087).
 
 pub mod approvals;
 pub mod event;
@@ -102,6 +105,8 @@ pub mod service;
 pub mod structure;
 #[cfg(desktop)]
 pub mod surface;
+#[cfg(desktop)]
+pub mod team;
 #[cfg(desktop)]
 pub mod timeline;
 #[cfg(desktop)]

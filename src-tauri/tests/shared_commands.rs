@@ -56,6 +56,12 @@ fn platform_specific(name: &str) -> bool {
         // comparing fingerprints on both screens (lot C6.2, pass 2): a phone
         // accepts nothing, and the trust it writes never travels.
         "code::approvals::desk::",
+        // The team (lots C7.1 and C7.2): its roles applied to the desktop
+        // runtime's sessions, its cards children of the desktop's council
+        // mandates. The phone sees the team's queue through the run's
+        // sealed mirror (lot C7.6, ADR-0130), never through a command on
+        // its own database.
+        "code::team::",
         // The Code mode block of each message, by model family (lot C1.4).
         "code::prompts::",
         // The run's guards: its budget and a call's kept output, for a

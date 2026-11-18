@@ -699,6 +699,15 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/085_code_approvals.sql")),
     )
     .await?;
+    // A team's task cards and their append-only log, children of
+    // council_mandates (lot C7.2): triggers, so the statement-aware splitter.
+    replay_statements(
+        _pool,
+        "087_code_team_tasks.sql",
+        include_str!("../../migrations/087_code_team_tasks.sql"),
+        split_sql_statements(include_str!("../../migrations/087_code_team_tasks.sql")),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:

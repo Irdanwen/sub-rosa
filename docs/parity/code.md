@@ -28,7 +28,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Shell with streamed output | yes | yes | yes | hidden | C2.1, C2.4 |
 | Background processes that wake the turn | yes | partial | partial | done | ADR-0016 |
 | Subagents | yes | yes | yes | partial | C3.3, ADR-0126 (addendum "the project's commands, agents and references": shipped profiles `explore` (read only) and `general` (every tool), and a trusted folder's `agents/*.md`, their tools enforced in the child's session by the plugin; each child's profile and spend in the activity drawer. Open: Hermes 0.19 has one model for every child, so a profile's model is declared, not applied) |
-| A team of roles (lead, builder, checks) | partial | no | no | partial | C7.1 to C7.7 |
+| A team of roles (lead, builder, checks) | partial | no | no | partial | C7.1, C7.2 shipped: five roles as data (`code/team/roles.json`: lead, builder, check author applied by the code service at every `pre_tool_call` by session, the strictest role for a team session the app did not bind; objection and verdict as council seats with no tool), the `confidential` and `power` compositions with pins refused on a forbidden family, task cards from a council mandate (migration 087, the request word for word, the log appended to only, a budget per card). Open: C7.3 to C7.7 (checks, deterministic run, durable loop, surface, parallel builders) |
 | Visible task list | yes | yes | yes | hidden | C2.1 |
 | Plan and build modes | yes | yes | partial | todo | C2.5 |
 | Long objective (`/goal`) | yes | no | no | done | ADR-0016 |
