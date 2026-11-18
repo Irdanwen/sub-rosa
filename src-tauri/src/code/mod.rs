@@ -96,7 +96,9 @@ pub mod repo_git;
 pub mod rules;
 #[cfg(desktop)]
 pub mod runs;
-#[cfg(desktop)]
+// Unix only: the service's queue, lock and secret store are Unix's (a
+// Windows build of the CLI has no `serve`).
+#[cfg(all(desktop, unix))]
 pub mod server;
 #[cfg(desktop)]
 pub mod service;

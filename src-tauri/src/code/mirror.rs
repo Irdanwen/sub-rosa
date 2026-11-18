@@ -67,6 +67,12 @@ pub const COLUMNS: &[&str] = &[
     "sandboxed",
 ];
 
+/// The columns a received mirror may lack (lot C6.4, ADR-0130 addendum of
+/// 2026-11-18): a closed list of one. A row without `sandboxed` comes from
+/// a writer that did not say, and is stored and shown as unknown, never as
+/// jailed.
+pub const OPTIONAL_COLUMNS: &[&str] = &["sandboxed"];
+
 /// The most steps a digest names: the last ones.
 pub const MAX_STEPS: usize = 20;
 /// The newest steps that carry file names; older ones carry a count.

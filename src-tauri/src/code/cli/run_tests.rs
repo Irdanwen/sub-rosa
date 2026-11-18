@@ -643,3 +643,42 @@ async fn only_a_desk_with_an_accepted_key_supervises_a_run() {
     crate::db::migrations::run_migrations(&pool).await.unwrap();
     assert!(!run_supervised(Some(&pool)).await);
 }
+
+/// Lot C6.4 (E1 of its audit): a run of the CLI has its row and its
+/// sandbox mark before its first tool, and its mirror carries the mark at
+/// once, even when a mirror was written a moment before (the interval
+/// never holds it back). A mark that cannot be written is an error.
+#[tokio::test]
+async fn a_runs_sandbox_mark_reaches_its_mirror_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = super::state::RunState::new(
+        "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f99".into(),
+        work.path().to_path_buf(),
+        "kimi-k2-7-code".into(),
+        RunMode::Build,
+        1.0,
+    );
+    super::super::timeline::register(data.path(), &state, work.path(), "hermes", false)
+        .await
+        .unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    let seen = crate::code::mirror::list(&pool).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].sandboxed, Some(false), "written with the run");
+    assert_eq!(seen[0].status, "running");
+    // A moment later, within the mirror's interval: the mark still leaves.
+    crate::code::runs::set_sandboxed(&pool, &state.run_id, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::code::mirror::list(&pool).await.unwrap()[0].sandboxed,
+        Some(true)
+    );
+    assert!(
+        crate::code::runs::set_sandboxed(&pool, "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f00", false)
+            .await
+            .is_err(),
+        "no row, no mark: an error the run is refused on"
+    );
+}

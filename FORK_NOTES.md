@@ -6519,7 +6519,7 @@ file de runs ; le téléphone suit et approuve par les lignes scellées. Runbook
   storage.rs (refresh_gate pub(super)), sync_devices_tests.rs (faux service :
   port choisi, connexion par code, relais d'appairage), sync_code_runs_tests.rs}`,
   `carpe_diem/settings.rs` (`restore_headless`, `forget_headless`),
-  `code/approvals/desk.rs` (`phone_record_of`, `closed_as`), `code/cli/{args.rs,
+  `code/approvals/desk.rs` (`phone_record`, `closed_as`), `code/cli/{args.rs,
   mod.rs, run.rs (run supervisé, cwd du backend), engine_run.rs (sink)}`,
   `code/event.rs` (`Resolver::Phone`), `src/lib/code/events.ts` (`"phone"`),
   `code/mirror{.rs, /admit.rs, /writer.rs, _tests.rs}` (colonne `sandboxed`),

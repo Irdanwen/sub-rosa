@@ -626,3 +626,74 @@ phone's entry waits, another kind of question left to the phone, any class
 pulled: 13 killed at once. Two survived (a plain run treated as supervised,
 the service's key read from the environment a one-off run uses); each got a
 test and was killed when replayed.
+
+## Addendum 2026-11-18: the audit of C6.4 (pass 2)
+
+An independent audit (6.8/10) found that the core held (no listening port
+beyond the loopback, the key in no file but its own, a clean restart) and
+that three promises of the addendum above did not. Where this addendum says
+otherwise, it stands.
+
+- **The sandbox mark is written with the run, before its first tool, its
+  mirror forced out** (item 9 above is corrected). It used to be set after
+  the timeline attached, through a refresh the mirror's 30 seconds held
+  back: the phone saw "unknown" for a whole run, and never anything when
+  the timeline failed. Every run of the CLI now writes its row
+  (`cli::timeline::register`: the row, `running`, `sandboxed`, a forced
+  `mirror::flush`, its phases followed) before its first turn, whether or
+  not the timeline attaches; a run whose row or mark cannot be written does
+  not start. An engine run (ACP) writes it too (it runs only jailed). The
+  screens of C6.3 do not show the mark yet: the run's screen and the
+  approval card ("Without a sandbox: the agent has the service's rights on
+  this machine") come once C6.3 is merged, with a test that reads them.
+- **Absent is unknown, on the wire.** `sandboxed` is the one optional column
+  of a mirror (`mirror::OPTIONAL_COLUMNS`, a closed list of one): a row
+  without it (a writer of C6.1 to C6.3) is admitted and read as unknown,
+  never as jailed; 0, 1 or null otherwise, nothing else. The reverse cannot
+  be made true afterwards: a receiver of C6.1 to C6.3 refuses a row that
+  carries the column. It is safe because no release carries any of them:
+  **C6.1, C6.2, C6.3 and C6.4 ship together in 1.98.0** (`MIRRORS_SINCE`),
+  and a test freezes the columns the first lots required, so a later column
+  must be optional or move the version gate.
+- **The service never uses the app's folder** (item 1 above is completed).
+  Without `--data-dir` a service command uses its own folder,
+  `xyz.carpediem.subrosa.code-server` (`-dev.code-server` in a debug build)
+  under the platform's data folder. Any folder named after the app
+  (`xyz.carpediem.subrosa…` and not one of those two names, as given or as
+  its links resolve) is refused with a sentence, and so is a folder that
+  already holds files without the service's mark (`subrosa-code-service`,
+  written when the service takes an empty folder): an app's library under
+  any name is never opened, so `serve` closes none of its approvals,
+  `account login` never rewrites its device and `logout` never stops its
+  synchronisation (tested on the audit's simulated library, with a
+  mutant). A service also reads its runs' configuration from its own folder,
+  never the app's.
+- **What the mark is worth on Linux** (item 9 above is corrected). Without
+  a jail, the agent of a run has the service user's rights: it can rewrite
+  the database (the mark included), read the secret store (the Carpe Diem
+  key and the vault root) and forge a sealed row. On such a machine the
+  mark is the machine's own word, which its agent can rewrite: a warning to
+  the person, never a guarantee to rely on. The acceptance of a key "at the
+  terminal" is the same: what guards it is the person comparing with the
+  phone, since on Linux without a jail the agent can write the trust table
+  itself. **Running the runs as a second Unix user was not done**: the
+  service would need the right to change user (running as root, or a
+  privileged helper, or a polkit rule for `systemd-run`), which hands more
+  to whoever takes the service than the separation takes from the agent.
+  The right answer is a jail for Linux (bubblewrap: the run's folder alone
+  writable, the service's folder hidden, the network through the run's
+  proxy), recorded as a follow-up for Morgan.
+- **What the tests now hold that only the trial held**: the server's pass
+  itself pulls the class `artifact` alone (`headless::pass_with`, the pass
+  without its keyring reads); a restart closes the runs a gone process left
+  running, and nothing while a run holds the lock; the real binary refuses
+  a key whose answer comes from a pipe while its stdout and stderr are a
+  terminal, saying so, and accepts nothing.
+- Lower findings closed: the folder is made with the umask of 0077 set
+  before anything is made; the unit gains `LimitCORE=0`, `ProtectProc`,
+  `PrivateDevices`, an empty capability set, `RestrictNamespaces`,
+  `RestrictSUIDSGID` and the `@system-service` filter, loses `AF_NETLINK`,
+  and its uninstall removes `/etc/subrosa-code`; the runbook shows
+  `--prompt-file`; the 27 GTK and WebKit libraries are named a debt; the
+  service is Unix only (a Windows build has no `serve`). The others are in
+  `_pilot/suivis.md`.

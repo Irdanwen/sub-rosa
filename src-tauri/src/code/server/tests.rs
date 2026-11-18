@@ -245,3 +245,151 @@ fn a_runs_servers_listen_on_the_loopback_only() {
     let open: Vec<&String> = listening.iter().filter(|a| !loopback(a)).collect();
     assert!(open.is_empty(), "listening beyond the loopback: {open:?}");
 }
+
+/// What a restart finds (lot C6.4, M2 of its audit): a run of the CLI the
+/// database says is running while no run holds the lock is closed
+/// `interrupted`, its mirror ended; while a run holds the lock, nothing
+/// is touched.
+#[tokio::test]
+async fn a_restart_closes_the_runs_a_gone_process_left_running() {
+    let data = tempfile::tempdir().unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    let run = "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f88";
+    crate::code::runs::create(
+        &pool,
+        &crate::code::runs::NewRun {
+            id: run,
+            folder: "/w/demo",
+            session_id: None,
+            engine: "hermes",
+            mode: "build",
+            model: Some("m"),
+            budget_usd: Some(1.0),
+            source: crate::code::runs::Source::Cli,
+        },
+    )
+    .await
+    .unwrap();
+    let status = |pool: sqlx_sqlite::SqlitePool| async move {
+        use sqlx::row::Row as _;
+        sqlx::query::query("SELECT status FROM code_runs WHERE id=?1")
+            .bind(run)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get::<String, _>("status")
+    };
+    {
+        // A live run holds the lock: its row is not the restart's to close.
+        let _held = crate::code::cli::state::RunLock::acquire(data.path()).unwrap();
+        close_stale_runs(&pool, data.path()).await;
+        assert_eq!(status(pool.clone()).await, "running");
+    }
+    close_stale_runs(&pool, data.path()).await;
+    assert_eq!(status(pool.clone()).await, "interrupted");
+    let mirrors = crate::code::mirror::list(&pool).await.unwrap();
+    assert_eq!(mirrors.len(), 1);
+    assert_eq!(mirrors[0].status, "interrupted");
+    assert_eq!(mirrors[0].phase, "ended");
+}
+
+/// A library of the app's, as the audit made one (lot C6.4, E2): bound to
+/// an account as `app-mac`, synchronising, an approval open.
+async fn app_library(dir: &Path) -> sqlx_sqlite::SqlitePool {
+    let pool = crate::code::runs::open_pool(dir).await.unwrap();
+    for sql in [
+        "UPDATE account_sync_control SET server_url='https://accounts.example', account_id='account-one', device_id='app-mac', enabled=1 WHERE id=1",
+        "INSERT INTO code_approvals(id,run_id,session_id,call_id,tool,rule_key,args_sha256,nonce,opened_at,expires_at,status) VALUES('rec-app','run_x','s','c','terminal','k','h','n','2026-11-18T10:00:00Z','2099-01-01T00:00:00Z','open')",
+    ] {
+        sqlx::query::query(sql).execute(&pool).await.unwrap();
+    }
+    pool
+}
+
+async fn app_untouched(pool: &sqlx_sqlite::SqlitePool, dir: &Path) {
+    use sqlx::row::Row as _;
+    let row = sqlx::query::query("SELECT device_id, enabled FROM account_sync_control WHERE id=1")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        row.get::<Option<String>, _>("device_id").as_deref(),
+        Some("app-mac")
+    );
+    assert_eq!(row.get::<i64, _>("enabled"), 1);
+    let status: String = sqlx::query::query("SELECT status FROM code_approvals WHERE id='rec-app'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("status");
+    assert_eq!(status, "open", "the app's approval is never closed");
+    assert!(!dir.join(secret_file::DIR_NAME).exists());
+    assert!(!dir.join(MARK).exists());
+}
+
+#[tokio::test]
+async fn the_service_never_touches_the_apps_folder() {
+    // A library of the app's under any name: it holds files and no mark.
+    let base = tempfile::tempdir().unwrap();
+    let app = base.path().join("data-app-simulee");
+    std::fs::create_dir_all(&app).unwrap();
+    let pool = app_library(&app).await;
+    for command in [
+        Command::Serve {
+            data_dir: Some(app.clone()),
+            unsandboxed_runs: true,
+        },
+        Command::Account {
+            data_dir: Some(app.clone()),
+            action: AccountAction::Login("NUC".into()),
+        },
+        Command::Account {
+            data_dir: Some(app.clone()),
+            action: AccountAction::Logout,
+        },
+        Command::Approvals {
+            data_dir: Some(app.clone()),
+            action: ApprovalsAction::Keys,
+        },
+        Command::Jobs {
+            data_dir: Some(app.clone()),
+        },
+        Command::Submit {
+            data_dir: Some(app.clone()),
+            run_args: vec!["--dir".into(), "/w".into(), "--prompt".into(), "x".into()],
+        },
+    ] {
+        assert_eq!(dispatch(command.clone()).await, 2, "{command:?} refused");
+        app_untouched(&pool, &app).await;
+    }
+    // A folder named after the app, even empty, even through a link, is
+    // refused; the service's own names are taken.
+    for name in [
+        "xyz.carpediem.subrosa",
+        "xyz.carpediem.subrosa-dev",
+        "xyz.carpediem.subrosa.other",
+        "xyz.carpediem.subrosa/inside",
+    ] {
+        let dir = base.path().join(name);
+        assert!(service_dir(Some(&dir)).is_err(), "{name}");
+        assert!(!dir.join(MARK).exists());
+    }
+    let real = base.path().join("xyz.carpediem.subrosa-dev");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = base.path().join("innocent");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(
+        service_dir(Some(&link)).is_err(),
+        "a link to the app's folder"
+    );
+    let own = base.path().join(SERVICE_DIR_NAMES[0]);
+    assert_eq!(service_dir(Some(&own)).unwrap(), own);
+    assert!(own.join(MARK).is_file());
+    // Marked, it is taken again once it holds the service's files.
+    std::fs::write(own.join("notes.sqlite3"), b"").unwrap();
+    assert_eq!(service_dir(Some(&own)).unwrap(), own);
+    // The default is the service's own folder, never the app's.
+    let default = default_service_dir().unwrap();
+    assert!(SERVICE_DIR_NAMES.contains(&default.file_name().unwrap().to_str().unwrap()));
+    assert_ne!(Some(default), crate::code::cli::default_data_dir());
+}

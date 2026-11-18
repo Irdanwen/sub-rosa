@@ -697,6 +697,16 @@ async fn drive<W: Write>(
     if let Err(error) = state::save(data_dir, &mut ctx.state) {
         return Finish::failed(format!("The run's state could not be saved: {error}"));
     }
+    // Its row and its sandbox mark, before its first tool, timeline or not
+    // (lot C6.4): a run that cannot say whether it is jailed does not start.
+    if let Err(error) =
+        super::timeline::register(data_dir, &ctx.state, &dir, "hermes", sandboxed).await
+    {
+        return Finish::failed(format!(
+            "The run's record could not be written, so the run did not start: {}",
+            error.message
+        ));
+    }
     let mut timeline_error = None;
     if ctx.state.mode == RunMode::Build {
         let spent = ctx.budget.spent_usd(cache_stats::snapshot());
@@ -716,17 +726,6 @@ async fn drive<W: Write>(
         sandboxed,
         session_id: ctx.state.hermes_session_id.clone(),
     });
-    // The run's row says whether its agent is jailed (lot C6.4): the mirror
-    // carries it, and a phone that follows a run without a sandbox says so.
-    if ctx.timeline.is_some() {
-        if let Ok(pool) = crate::code::runs::open_pool(data_dir).await {
-            if let Err(error) =
-                crate::code::runs::set_sandboxed(&pool, &ctx.state.run_id, sandboxed).await
-            {
-                eprintln!("The run's sandbox could not be recorded: {}", error.message);
-            }
-        }
-    }
     if let Some(error) = timeline_error {
         // The timeline fails open: the run goes on without its steps.
         ctx.out.emit(CodeEvent::Error {
@@ -1522,6 +1521,9 @@ pub fn default_data_dir() -> Option<PathBuf> {
 /// The app's config folder (`carpe-diem.json`), which the app does not split
 /// by build.
 pub(super) fn default_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = CONFIG_DIR.get() {
+        return Some(dir.clone());
+    }
     let base = if cfg!(any(target_os = "macos", windows)) {
         platform_data_base()?
     } else {
@@ -1531,6 +1533,17 @@ pub(super) fn default_config_dir() -> Option<PathBuf> {
             .or_else(|| home().map(|home| home.join(".config")))?
     };
     Some(base.join(crate::carpe_diem::branding::BUNDLE_IDENTIFIER))
+}
+
+/// The configuration folder a service set for its runs (lot C6.4).
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(super) fn use_config_dir(dir: &Path) {
+    let _ = CONFIG_DIR.set(dir.to_path_buf());
+}
+
+pub(super) fn platform_data_base_of() -> Option<PathBuf> {
+    platform_data_base()
 }
 
 /// Tauri's `data_dir()`: Application Support, Roaming AppData, or the XDG

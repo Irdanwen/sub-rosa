@@ -35,7 +35,8 @@ async fn a_server_receives_only_the_artifact_class() {
     .await
     .unwrap();
     phone.sync(&key).await.unwrap();
-    let summary = sync::synchronize_kind(&server.pool, &server.session, &key, Some("artifact"))
+    // The server's own pass (`headless::pass` without its keyring reads).
+    let summary = crate::account::headless::pass_with(&server.pool, &server.session, &key)
         .await
         .unwrap();
     assert!(summary.applied > 0);
@@ -423,4 +424,35 @@ async fn nuc_trial_phone() {
         }
     }
     note(&dir, started, &format!("journal: {kinds:?}"));
+}
+
+/// A mirror of a writer that did not say (the C6.1 shape, without
+/// `sandboxed`) is admitted and read as unknown, never as jailed; one that
+/// says is read as it says (lot C6.4, M1 of its audit).
+#[tokio::test]
+async fn a_mirror_without_the_sandbox_mark_is_unknown_and_never_jailed() {
+    let service = Service::start().await;
+    let key = crypto::random_key();
+    let (mac, phone) = (
+        reader(&service, "mac").await,
+        reader(&service, "phone").await,
+    );
+    push_as_peer(&mac, &key, "artifact", "code_run_mirrors", hostile_mirror()).await;
+    phone.sync(&key).await.unwrap();
+    assert_eq!(issues(&phone).await, 0, "admitted, not set aside");
+    let seen = crate::code::mirror::list(&phone.pool).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].sandboxed, None);
+    let mut said = hostile_mirror();
+    said["id"] = json!("0192f4a1-b2c3-7d4e-8f9a-0b1c2d3e4f6a");
+    said["run_id"] = json!("run_0192f4a1b2c37d4e8f9a0b1c2d3e4f6a");
+    said["sandboxed"] = json!(0);
+    push_as_peer(&mac, &key, "artifact", "code_run_mirrors", said).await;
+    phone.sync(&key).await.unwrap();
+    let listed = crate::code::mirror::list(&phone.pool).await.unwrap();
+    let said = listed
+        .iter()
+        .find(|m| m.run_id == "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f6a")
+        .unwrap();
+    assert_eq!(said.sandboxed, Some(false));
 }

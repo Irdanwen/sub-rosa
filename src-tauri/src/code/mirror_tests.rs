@@ -826,9 +826,51 @@ fn the_sandbox_mark_is_one_zero_or_null() {
         row.insert("sandboxed".into(), value.clone());
         assert_eq!(admit_row(OBJECT, &row, None).is_ok(), admitted, "{value}");
     }
+    // Absent: a writer that did not say (unknown), admitted; any other
+    // column absent, or a column of no list, is refused as before.
     let mut row = good_row();
     row.remove("sandboxed");
+    assert!(admit_row(OBJECT, &row, None).is_ok());
+    let mut row = good_row();
+    row.remove("phase");
     assert!(admit_row(OBJECT, &row, None).is_err());
+    let mut row = good_row();
+    row.insert("jailed".into(), json!(1));
+    assert!(admit_row(OBJECT, &row, None).is_err());
+}
+
+/// The columns a mirror of C6.1 to C6.3 carried, frozen: a receiver of
+/// this build requires them and no more (lot C6.4, M1 of its audit). The
+/// sandbox mark is the only optional one; a column added later goes there
+/// too, or the release that carries it moves `MIRRORS_SINCE`.
+#[test]
+fn a_mirror_of_the_first_lots_is_still_admitted() {
+    const FIRST_LOTS: &[&str] = &[
+        "id",
+        "run_id",
+        "device_id",
+        "title",
+        "project",
+        "engine",
+        "mode",
+        "model",
+        "budget_usd",
+        "spent_usd",
+        "status",
+        "phase",
+        "step_count",
+        "steps",
+        "created_at",
+        "updated_at",
+        "ended_at",
+    ];
+    let required: Vec<&str> = COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| !super::OPTIONAL_COLUMNS.contains(c))
+        .collect();
+    assert_eq!(required, FIRST_LOTS);
+    assert_eq!(super::OPTIONAL_COLUMNS, ["sandboxed"]);
 }
 
 #[test]

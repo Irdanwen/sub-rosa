@@ -221,54 +221,149 @@ pub fn main(command: Command) -> i32 {
     runtime.block_on(dispatch(command))
 }
 
-fn data_dir_of(data_dir: Option<&PathBuf>) -> Result<PathBuf, String> {
-    data_dir
-        .cloned()
-        .or_else(crate::code::cli::default_data_dir)
-        .ok_or_else(|| "The app's data folder cannot be found here; pass --data-dir.".to_string())
+/// The names of the service's own folder (release and development
+/// builds): a closed list. Any other folder named after the app
+/// (`xyz.carpediem.subrosa…`) is the app's and refused (lot C6.4, E2 of its
+/// audit).
+pub const SERVICE_DIR_NAMES: &[&str] = &[
+    "xyz.carpediem.subrosa.code-server",
+    "xyz.carpediem.subrosa-dev.code-server",
+];
+/// The prefix every folder of the app's carries.
+const APP_PREFIX: &str = "xyz.carpediem.subrosa";
+/// The file that makes a folder the service's: written by the service when
+/// it takes an empty folder, never by the app.
+pub const MARK: &str = "subrosa-code-service";
+
+/// The service's folder when none is named: its own, beside the app's.
+pub fn default_service_dir() -> Option<PathBuf> {
+    let name = if cfg!(debug_assertions) {
+        SERVICE_DIR_NAMES[1]
+    } else {
+        SERVICE_DIR_NAMES[0]
+    };
+    crate::code::cli::data_base().map(|base| base.join(name))
+}
+
+/// Whether `dir` names the app's folder: a component named after the app
+/// that is not one of the service's own names, as given or as its links
+/// resolve.
+fn names_the_apps(dir: &Path) -> bool {
+    let named = |path: &Path| {
+        path.components().any(|component| {
+            let name = component.as_os_str().to_string_lossy();
+            name.starts_with(APP_PREFIX) && !SERVICE_DIR_NAMES.contains(&name.as_ref())
+        })
+    };
+    named(dir) || std::fs::canonicalize(dir).is_ok_and(|real| named(&real))
+}
+
+/// The folder a service command works on: `given`, or the service's own.
+/// Never the app's: a folder named after it is refused, and so is any
+/// folder that already holds something without the service's mark (a
+/// library of the app's under another name). An empty or new folder is
+/// made the service's (`0700`, the mark written); a marked one is taken.
+pub fn service_dir(given: Option<&Path>) -> Result<PathBuf, String> {
+    let dir = match given {
+        Some(dir) => dir.to_path_buf(),
+        None => default_service_dir()
+            .ok_or("The service's data folder cannot be found here; pass --data-dir.")?,
+    };
+    if names_the_apps(&dir) {
+        return Err(format!(
+            "{} is the app's data folder: the service never uses it. Give it a folder of its own (by default {}).",
+            dir.display(),
+            SERVICE_DIR_NAMES[0]
+        ));
+    }
+    let mark = dir.join(MARK);
+    match std::fs::symlink_metadata(&mark) {
+        Ok(meta) if meta.file_type().is_file() => return Ok(dir),
+        Ok(_) => {
+            return Err(
+                "The service's mark is not a plain file here; the folder is refused.".into(),
+            )
+        }
+        Err(_) => {}
+    }
+    let empty = match std::fs::read_dir(&dir) {
+        Ok(mut entries) => entries.next().is_none(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+        Err(error) => return Err(format!("{} cannot be read: {error}", dir.display())),
+    };
+    if !empty {
+        return Err(format!(
+            "{} already holds files that are not the service's (an app's library?): the service never uses it. Give it an empty folder of its own.",
+            dir.display()
+        ));
+    }
+    jobs::owner_dir(&dir).map_err(|error| format!("{} cannot be made: {error}", dir.display()))?;
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&mark)
+        .map_err(|error| format!("The service's mark cannot be written: {error}"))?;
+    let _ = file
+        .write_all(b"This folder belongs to subrosa-code serve (docs/runbooks/code-server.md).\n");
+    Ok(dir)
+}
+
+impl Command {
+    /// The folder the command names, if it names one.
+    fn data_dir(&self) -> Option<&Path> {
+        match self {
+            Command::Serve { data_dir, .. }
+            | Command::Submit { data_dir, .. }
+            | Command::Jobs { data_dir }
+            | Command::Account { data_dir, .. }
+            | Command::Approvals { data_dir, .. } => data_dir.as_deref(),
+        }
+    }
 }
 
 async fn dispatch(command: Command) -> i32 {
+    let dir = match service_dir(command.data_dir()) {
+        Ok(dir) => dir,
+        Err(message) => {
+            eprintln!("{message}");
+            return 2;
+        }
+    };
+    // The service's own secret store, in its own folder (never the
+    // keychain the app uses): nothing is read or kept when it cannot open.
+    if let Err(message) = secret_file::install(&dir) {
+        secret_file::refuse_all();
+        eprintln!("No secret can be read or kept here: {message}.");
+        return 1;
+    }
     let outcome = match command {
         Command::Serve {
-            data_dir,
-            unsandboxed_runs,
-        } => match data_dir_of(data_dir.as_ref()) {
-            Ok(dir) => serve(&dir, unsandboxed_runs).await,
-            Err(message) => Err(message),
-        },
-        Command::Submit { data_dir, run_args } => match data_dir_of(data_dir.as_ref()) {
-            Ok(dir) => submit(&dir, &run_args),
-            Err(message) => Err(message),
-        },
-        Command::Jobs { data_dir } => match data_dir_of(data_dir.as_ref()) {
-            Ok(dir) => {
-                for job in jobs::list(&dir) {
-                    let line = serde_json::json!({
-                        "id": job.id, "status": job.status, "created_at": job.created_at,
-                        "started_at": job.started_at, "ended_at": job.ended_at,
-                        "exit": job.exit, "reason": job.reason,
-                        "log": jobs::log_path(&dir, &job.id),
-                    });
-                    out(&line.to_string());
-                }
-                Ok(())
+            unsandboxed_runs, ..
+        } => serve(&dir, unsandboxed_runs).await,
+        Command::Submit { run_args, .. } => submit(&dir, &run_args),
+        Command::Jobs { .. } => {
+            for job in jobs::list(&dir) {
+                let line = serde_json::json!({
+                    "id": job.id, "status": job.status, "created_at": job.created_at,
+                    "started_at": job.started_at, "ended_at": job.ended_at,
+                    "exit": job.exit, "reason": job.reason,
+                    "log": jobs::log_path(&dir, &job.id),
+                });
+                out(&line.to_string());
             }
-            Err(message) => Err(message),
-        },
-        Command::Account { data_dir, action } => match data_dir_of(data_dir.as_ref()) {
-            Ok(dir) => account(&dir, action).await,
-            Err(message) => Err(message),
-        },
-        Command::Approvals { data_dir, action } => match data_dir_of(data_dir.as_ref()) {
-            Ok(dir) => match crate::code::runs::open_pool(&dir).await {
-                Ok(pool) => match action {
-                    ApprovalsAction::Keys => accept::keys(&pool).await,
-                    ApprovalsAction::Accept(key) => accept::accept(&pool, &key).await,
-                },
-                Err(error) => Err(error.message),
+            Ok(())
+        }
+        Command::Account { action, .. } => account(&dir, action).await,
+        Command::Approvals { action, .. } => match crate::code::runs::open_pool(&dir).await {
+            Ok(pool) => match action {
+                ApprovalsAction::Keys => accept::keys(&pool).await,
+                ApprovalsAction::Accept(key) => accept::accept(&pool, &key).await,
             },
-            Err(message) => Err(message),
+            Err(error) => Err(error.message),
         },
     };
     match outcome {
@@ -501,8 +596,10 @@ async fn serve(data_dir: &Path, unsandboxed_runs: bool) -> Result<(), String> {
     let pool = crate::code::runs::open_pool(&data_dir)
         .await
         .map_err(|error| error.message)?;
-    let config_dir = crate::code::cli::default_config_dir_of().unwrap_or_else(|| data_dir.clone());
-    crate::carpe_diem::settings::load_from_config_dir(&config_dir);
+    // Its runs read their configuration from the service's own folder,
+    // never the app's (E2 of the lot's audit).
+    crate::code::cli::use_config_dir(&data_dir);
+    crate::carpe_diem::settings::load_from_config_dir(&data_dir);
     let unit_key = unit_credential()?;
     let carpe_diem = match &unit_key {
         Some(_) => crate::carpe_diem::settings::file_base_url(),

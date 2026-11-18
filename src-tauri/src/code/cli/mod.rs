@@ -51,15 +51,11 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             }
             run::EXIT_COMPLETED
         }
-        Ok(args::Invocation::Server(command)) => {
-            // A service keeps its own secrets in its own folder on every
-            // Unix (lot C6.4): on a Mac where the app runs too, the
-            // keychain slots of one account would be shared, and a server's
-            // session or key written over the app's.
-            #[cfg(unix)]
-            open_secret_store(server_data_dir(&command).as_deref());
-            crate::code::server::main(command)
-        }
+        // The service resolves its own folder (never the app's) and opens
+        // its own secret store there before anything else (lot C6.4).
+        #[cfg(unix)]
+        Ok(args::Invocation::Server(command)) => crate::code::server::main(command),
+        #[cfg(unix)]
         Ok(args::Invocation::ServerHelp) => {
             let _ = std::io::stdout()
                 .lock()
@@ -185,9 +181,15 @@ pub(crate) fn read_prompt_of(source: &args::PromptSource) -> Result<String, Stri
     run::read_prompt(source)
 }
 
-/// The app's configuration folder, as `run` finds it.
-pub(crate) fn default_config_dir_of() -> Option<std::path::PathBuf> {
-    run::default_config_dir()
+/// Where Tauri keeps app data on this platform (`data_dir()`).
+pub(crate) fn data_base() -> Option<std::path::PathBuf> {
+    run::platform_data_base_of()
+}
+
+/// Makes `dir` the configuration folder of this process's runs (a service:
+/// its own folder, never the app's, lot C6.4).
+pub(crate) fn use_config_dir(dir: &std::path::Path) {
+    run::use_config_dir(dir);
 }
 
 /// Ctrl-C, SIGTERM and SIGHUP, counted (`run`'s own listener).
@@ -195,24 +197,10 @@ pub(crate) fn stop_signals() -> tokio::sync::watch::Receiver<u32> {
     run::listen_for_stops()
 }
 
-/// The data folder a service command works on.
-#[cfg(unix)]
-fn server_data_dir(command: &crate::code::server::Command) -> Option<std::path::PathBuf> {
-    use crate::code::server::Command;
-    match command {
-        Command::Serve { data_dir, .. }
-        | Command::Submit { data_dir, .. }
-        | Command::Jobs { data_dir }
-        | Command::Account { data_dir, .. }
-        | Command::Approvals { data_dir, .. } => data_dir.clone().or_else(default_data_dir),
-    }
-}
-
-/// Opens the owner-only secret store of `data_dir` (a service on any Unix,
-/// a run on Linux). On Linux it is left closed (every secret refused) when
-/// it cannot open; on a Mac a service then refuses to start, rather than
-/// fall back to the keychain the app shares.
-#[cfg(unix)]
+/// Opens the owner-only secret store of `data_dir` (a run on Linux; a
+/// service opens its own in `server::main`). Left closed (every secret
+/// refused) when it cannot open.
+#[cfg(target_os = "linux")]
 fn open_secret_store(data_dir: Option<&std::path::Path>) {
     let Some(data_dir) = data_dir else { return };
     if let Err(message) = std::fs::create_dir_all(data_dir)
@@ -220,8 +208,6 @@ fn open_secret_store(data_dir: Option<&std::path::Path>) {
         .and_then(|()| crate::code::server::secret_file::install(data_dir))
     {
         eprintln!("No secret can be read or kept here: {message}.");
-        #[cfg(not(target_os = "linux"))]
-        crate::code::server::secret_file::refuse_all();
     }
 }
 

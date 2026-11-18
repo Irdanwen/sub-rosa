@@ -279,10 +279,21 @@ async fn pass_inner(pool: &SqlitePool) -> Result<sync::Summary, AppError> {
     }
     let s = session(pool).await?;
     let key = vault_key(&s)?;
-    if let Err(failure) = storage::refresh_gate(pool, &s).await {
+    pass_with(pool, &s, &key).await
+}
+
+/// The work of a server's pass, once its session and vault key are in
+/// hand: the gate of the mirrors, then a synchronisation of the class a
+/// server reads, and that one alone.
+pub(super) async fn pass_with(
+    pool: &SqlitePool,
+    s: &Session,
+    key: &[u8; 32],
+) -> Result<sync::Summary, AppError> {
+    if let Err(failure) = storage::refresh_gate(pool, s).await {
         tracing::debug!(code = %failure.code, "server: the mirrors' gate was not refreshed");
     }
-    sync::synchronize_kind(pool, &s, &key, Some(SERVER_KIND)).await
+    sync::synchronize_kind(pool, s, key, Some(SERVER_KIND)).await
 }
 
 /// The driver of a server, until `stop` says so: a pass when woken

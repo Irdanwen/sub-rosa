@@ -144,18 +144,26 @@ pub async fn set_status(
     Ok(())
 }
 
-/// Whether the run's agent works under an OS sandbox (lot C6.4): its
-/// mirror carries it, and the phone shows a run without one.
+/// Whether the run's agent works under an OS sandbox (lot C6.4): written
+/// on the run's row and its mirror forced out at once (never held by the
+/// mirror's interval), so a phone that follows a run without one is told
+/// before its first tool. An error is the caller's to refuse the run on.
 pub async fn set_sandboxed(pool: &SqlitePool, id: &str, sandboxed: bool) -> Result<(), AppError> {
-    query("UPDATE code_runs SET sandboxed = ?2, updated_at = ?3 WHERE id = ?1")
+    let written = query("UPDATE code_runs SET sandboxed = ?2, updated_at = ?3 WHERE id = ?1")
         .bind(id)
         .bind(i64::from(sandboxed))
         .bind(now())
         .execute(pool)
         .await
-        .map_err(failed)?;
-    mirrored(pool, id).await;
-    Ok(())
+        .map_err(failed)?
+        .rows_affected();
+    if written != 1 {
+        return Err(AppError::new(
+            "code_runs_failed",
+            "The run's row is missing, so its sandbox could not be recorded.",
+        ));
+    }
+    crate::code::mirror::flush(pool, id).await
 }
 
 /// The run's budget (the run guards, C1.6).

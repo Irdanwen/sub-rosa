@@ -1185,6 +1185,19 @@ async fn drive(
         },
     }
 
+    // The run's row and its sandbox mark first (lot C6.4): an engine runs
+    // only under the macOS jail, and its mirror says so from the start.
+    if let Err(error) =
+        super::timeline::register(data_dir, &state, dir, flavor.timeline_name(), true).await
+    {
+        return Finish::failed(
+            &run_id,
+            format!(
+                "The run's record could not be written, so the run did not start: {}",
+                error.message
+            ),
+        );
+    }
     // The timeline (C1.2): it fails open, as the Hermes runs'.
     let timeline =
         match super::timeline::attach_engine(data_dir, &state, dir, 0.0, flavor.timeline_name())

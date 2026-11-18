@@ -29,8 +29,10 @@ its own driver fetched.
   "no symlinks" gate, which only matters for the macOS app bundle; the
   launcher it writes next is `#!/bin/sh` + `exec "$here/python/current/bin/python3.11" -m hermes_cli.main "$@"`).
   Name its `bin/hermes` in `JUNE_HERMES_COMMAND`.
-- **Linux only**: the binary is compiled from the app's library and keeps the
-  GTK and WebKit libraries in its dynamic dependencies (it never calls them).
+- **Linux only, a debt**: the binary is compiled from the app's library and
+  keeps the GTK and WebKit libraries in its dynamic dependencies (it never
+  calls them, but they load when the service starts and stay outside apt's
+  security updates). The target is a CLI built without the Tauri library.
   On a Debian 12 server that does not have them, put the missing ones in a
   `lib/` folder next to the binary and set its RPATH to `$ORIGIN/lib`
   (`patchelf --force-rpath --set-rpath '$ORIGIN/lib'`); nothing has to be
@@ -46,6 +48,20 @@ its own driver fetched.
   every app to read them).
 
 ## The sandbox, said honestly
+
+**On Linux, read this first.** This build has no jail for Linux. A run of
+`serve --unsandboxed-runs` works with every right of the service's user: it
+can rewrite the service's database (its run rows, its approval records, the
+sandbox mark itself), read the secret store (the Carpe Diem key, the account
+session, the vault key that opens your whole account), and reach any host.
+The "without a sandbox" label the phone shows is the machine's own word,
+which that machine's agent can rewrite: it is a warning, not a guarantee.
+Run on such a machine only work you would run in a terminal there yourself,
+with a Carpe Diem key you can revoke without regret. A second Unix user for
+the runs is not done (see the ADR-0130 addendum of 2026-11-18, pass 2): the
+service would need the right to change user (root, or a privileged helper),
+which widens what an attacker of the service gets; a bubblewrap jail is the
+follow-up.
 
 | Machine | What jails the agent | What `serve` does |
 |---|---|---|
@@ -140,8 +156,16 @@ ReadWritePaths=/var/lib/subrosa-code /srv/subrosa-code
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
+# No core dump: one would hold the key in clear.
+LimitCORE=0
+ProtectProc=invisible
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
 KillMode=mixed
 TimeoutStopSec=60
 Restart=on-failure
@@ -150,7 +174,9 @@ Restart=on-failure
 WantedBy=multi-user.target
 ```
 
-Then `systemctl daemon-reload`. Nothing here listens, so no firewall rule,
+The hardening lines after `LockPersonality` follow the lot's audit and were
+not run on the NUC (the trial ran with the lines above them); check the
+first run's journal after adding them. Then `systemctl daemon-reload`. Nothing here listens, so no firewall rule,
 no reverse proxy, no certificate and no port is involved. **On the NUC, never
 touch port 443** (the Tailscale Funnel of videomaker) **nor the services of
 the user `hermes`** (the budget bot): this unit uses neither.
@@ -180,11 +206,13 @@ and `D="--data-dir /var/lib/subrosa-code/data"`):
 ## Run, follow, approve
 
 On the machine: `$S submit --dir /srv/subrosa-code/<project> --model <id>
---budget <usd> --prompt "<what to do>" $D` (the options of `subrosa-code
-run`). It prints the job and its log (one JSON line per event,
+--budget <usd> --prompt-file <file> $D` (the options of `subrosa-code
+run`; a prompt file, not `--prompt`, which every user of the machine reads
+in the process list). It prints the job and its log (one JSON line per event,
 `<data>/code-cli/serve/logs/<job>.jsonl`, owner only). `$S jobs $D` lists the
-queue. The phone shows the run's mirror (status, phase, steps, cost, and
-"without a sandbox" when that is so) and every approval the code rules ask;
+queue. The phone shows the run's mirror (status, phase, steps, cost; the run's
+row and its sandbox mark are written before its first tool, and its mirror
+leaves at once) and every approval the code rules ask;
 it answers once or refuses. An approval the phone cannot be shown whole
 (`desk_only`: a long command, an absolute path…) is answered by the run's
 `--approvals` policy (deny by default), since a server has no desk; the phone
@@ -226,17 +254,23 @@ your notes or chats: a server pulls that class only), `server-secrets/`
 (until `logout`), `code-cli/` (each run's state, the Hermes home, the step
 timeline's store, the queue and the logs), and under `/srv/subrosa-code` your
 projects. Uninstalling: `systemctl disable --now subrosa-code`, remove the
-unit, `logout` first, then `rm -rf /var/lib/subrosa-code /opt/subrosa-code`
-and `userdel subrosa-code`.
+unit, `logout` first, then `rm -rf /var/lib/subrosa-code /opt/subrosa-code
+/etc/subrosa-code` (the credential file, when there is one) and `userdel
+subrosa-code`.
 
 ## On a Mac (launchd, your user)
 
 The app already supervises its own runs. A Mac that should take runs while
-the app is closed runs `serve` with **its own** data folder (its own device
-of the account; never the app's folder, whose desk and driver are the app's):
+the app is closed runs `serve` with **its own** data folder, its own device
+of the account. Without `--data-dir`, every service command uses
+`~/Library/Application Support/xyz.carpediem.subrosa.code-server` (on Linux
+`~/.local/share/xyz.carpediem.subrosa.code-server`; a debug build's ends in
+`-dev.code-server`), never the app's: any folder named after the app
+(`xyz.carpediem.subrosa…`, even through a link) is refused, and so is any
+folder that already holds files without the service's mark
+(`subrosa-code-service`, written when the service takes an empty folder).
 `~/Library/LaunchAgents/xyz.carpediem.subrosa.code-server.plist` with
-`ProgramArguments` = `subrosa-code serve --data-dir "$HOME/Library/Application
-Support/xyz.carpediem.subrosa.code-server"`, `RunAtLoad`, `KeepAlive`, and
+`ProgramArguments` = `subrosa-code serve`, `Umask` = `63` (0077), `RunAtLoad`, `KeepAlive`, and
 `EnvironmentVariables` for `JUNE_HERMES_COMMAND` and `SUBROSA_JUNE_API_BIN`;
 `launchctl bootstrap gui/$(id -u) <plist>`. The jail of ADR-0140 applies, so
 `--unsandboxed-runs` is not needed. Admission is the same commands.
