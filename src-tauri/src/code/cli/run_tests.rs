@@ -682,3 +682,32 @@ async fn a_runs_sandbox_mark_reaches_its_mirror_at_once() {
         "no row, no mark: an error the run is refused on"
     );
 }
+
+/// Lot C6.4 (M-a of its counter-check): a mark that cannot be written makes
+/// `register` fail, which the run takes as "did not start" before its first
+/// turn (`run.rs`: `Finish::failed` before `prompt.submit`). Never a run
+/// whose phone would see "unknown" while it works without a jail.
+#[tokio::test]
+async fn a_run_whose_mark_cannot_be_written_is_refused() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    // The database refuses the mark, and only the mark.
+    sqlx::query::query(
+        "CREATE TRIGGER refuse_the_mark BEFORE UPDATE OF sandboxed ON code_runs
+         BEGIN SELECT RAISE(ABORT, 'the mark is refused'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = super::state::RunState::new(
+        "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f9a".into(),
+        work.path().to_path_buf(),
+        "kimi-k2-7-code".into(),
+        RunMode::Build,
+        1.0,
+    );
+    let refused =
+        super::super::timeline::register(data.path(), &state, work.path(), "hermes", false).await;
+    assert!(refused.is_err(), "the run must not start without its mark");
+}
