@@ -723,3 +723,15 @@ corrected as follows; where it says otherwise, this one stands.
 - **The interruption is tested** (M6): a stop performed by the desk goes
   through a gateway seam that a test can stand in for, and the test sees
   `session.interrupt` sent to the run's live session.
+- **The pass's mutants and the auditor's trials.** One campaign of 21 (É1:
+  a reply cut to its two lines, a go-ahead without the summary or with
+  another; É2: a stop that ends any hold, lifts before the acknowledgement,
+  lifts on acceptance, names no instruction, is asked once only; M1: a hold
+  before any session, a failed hand-over that keeps it, a run of another
+  engine, a refusal the phone is not told; M6: no `session.interrupt`, no
+  gateway; M4: the whole fingerprint shown, no group blanked, one group
+  enough; M5: the auditor's three forms, the re-exported wait and the loop
+  apart): 21 killed. The auditor's trials, adapted to the new API only, now
+  fail to reproduce E1, E2, E3 and E5; E4 (a `desk_only` intent has no exit
+  at the desk) and E6 (the alphabet's probes) are unchanged and recorded in
+  `_pilot/suivis.md`.
