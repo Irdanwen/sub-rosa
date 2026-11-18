@@ -382,7 +382,15 @@ async fn account(data_dir: &Path, action: AccountAction) -> Result<(), String> {
 /// The key a systemd unit handed the service, if it did: the file
 /// `$CREDENTIALS_DIRECTORY/carpe-diem-key`, which only this unit sees.
 fn unit_credential() -> Result<Option<Redacted<String>>, String> {
-    let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") else {
+    unit_credential_from(|name| std::env::var_os(name))
+}
+
+/// [`unit_credential`] over a way to read the environment (the tests hand
+/// it one, rather than write a credential into this process's own).
+fn unit_credential_from(
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<Redacted<String>>, String> {
+    let Some(dir) = env("CREDENTIALS_DIRECTORY") else {
         return Ok(None);
     };
     let path = Path::new(&dir).join(KEY_CREDENTIAL);

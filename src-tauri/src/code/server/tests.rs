@@ -132,21 +132,38 @@ fn a_job_runs_on_the_services_folder_whatever_it_named() {
 fn the_units_key_is_read_from_its_credential_file_only() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(KEY_CREDENTIAL), "cdm_unit_key_value\n").unwrap();
-    // SAFETY of the test: one variable of this process, set and removed
-    // around a read; no other test reads it.
-    std::env::set_var("CREDENTIALS_DIRECTORY", dir.path());
-    let key = unit_credential();
-    std::env::remove_var("CREDENTIALS_DIRECTORY");
-    let key = key.unwrap().unwrap();
+    let with = |pairs: Vec<(&'static str, std::ffi::OsString)>| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone())
+        }
+    };
+    let key = unit_credential_from(with(vec![(
+        "CREDENTIALS_DIRECTORY",
+        dir.path().as_os_str().to_owned(),
+    )]))
+    .unwrap()
+    .unwrap();
     assert_eq!(key.expose_str(), "cdm_unit_key_value");
     // Never printed by a debug format (a journal line that names it).
     assert!(!format!("{key:?}").contains("cdm_unit_key_value"));
     // Without the unit's credential there is none: never the variable a
     // one-off `run` reads, which every process of the user can see.
-    std::env::set_var("SUBROSA_DEV_API_KEY", "cdm_from_the_environment");
-    let none = unit_credential();
-    std::env::remove_var("SUBROSA_DEV_API_KEY");
+    let none = unit_credential_from(with(vec![(
+        "SUBROSA_DEV_API_KEY",
+        std::ffi::OsString::from("cdm_from_the_environment"),
+    )]));
     assert!(none.unwrap().is_none());
+    // A credential folder without the file: none either.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(unit_credential_from(with(vec![(
+        "CREDENTIALS_DIRECTORY",
+        empty.path().as_os_str().to_owned(),
+    )]))
+    .unwrap()
+    .is_none());
 }
 
 /// The TCP sockets this process listens on, with their addresses.

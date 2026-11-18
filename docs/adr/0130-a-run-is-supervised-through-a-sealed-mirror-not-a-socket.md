@@ -614,3 +614,15 @@ only; after uninstalling, the NUC's `ss -ltnp` is what it was. The journal
 service saw `artifact` revisions only, no path, no key. The two-hour run
 followed and approved from a real iPhone remains to be done with a real key
 and account (Morgan).
+
+**The lot's mutants** (one campaign, 15, on the worktree with the original
+kept aside): a server listening beyond the loopback, a secret written
+readable by others, the owner check skipped, a key accepted from a pipe,
+the groups not compared, a run without a sandbox shown jailed, an
+unsandboxed run started without consent, the run's latest record taken for
+the request's own (the security review's finding), another run's record, a
+`desk_only` record left to the phone, a policy answer given while the
+phone's entry waits, another kind of question left to the phone, any class
+pulled: 13 killed at once. Two survived (a plain run treated as supervised,
+the service's key read from the environment a one-off run uses); each got a
+test and was killed when replayed.
