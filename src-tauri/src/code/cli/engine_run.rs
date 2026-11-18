@@ -111,10 +111,12 @@ impl Out {
     fn emit(&mut self, event: CodeEvent) {
         crate::code::mirror::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
-        let mut stdout = std::io::stdout().lock();
-        let _ = serde_json::to_writer(&mut stdout, &line);
-        let _ = stdout.write_all(b"\n");
-        let _ = stdout.flush();
+        // One buffer, one write: a line never interleaves with another.
+        let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
+        bytes.push(b'\n');
+        let mut out = super::sink::Out;
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
     }
 }
 

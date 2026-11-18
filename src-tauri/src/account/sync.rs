@@ -405,6 +405,9 @@ pub async fn run(app: &AppHandle) -> Result<(), AppError> {
     }
     result
 }
+/// The classes a pull may be filtered on: a closed list, the one a server
+/// of the code CLI reads (lot C6.4).
+pub(super) const PULL_KINDS: &[&str] = &["artifact"];
 /// A pass is given this long in all; the file lane keeps clear of the end.
 const PASS_DEADLINE: Duration = Duration::from_secs(45);
 
@@ -521,12 +524,26 @@ pub(super) async fn synchronize(
     s: &Session,
     key: &[u8; 32],
 ) -> Result<Summary, AppError> {
+    synchronize_kind(pool, s, key, None).await
+}
+
+/// [`synchronize`], receiving only the routing class `kind` when one is
+/// given: a server of the code CLI reads `artifact` alone (lot C6.4,
+/// `account::headless`). The service keeps a filtered scan's cursor
+/// apart (wire contract: one cursor per filter); a library that pulls with
+/// a filter pulls with that one only.
+pub(super) async fn synchronize_kind(
+    pool: &SqlitePool,
+    s: &Session,
+    key: &[u8; 32],
+    kind: Option<&str>,
+) -> Result<Summary, AppError> {
     let mut summary = Summary::default();
     // Receive before sending (ADR-0108). A deletion decided on stale
     // knowledge is then sealed against the head the service holds, not the
     // one this device remembered, and a tombstone waiting to leave absorbs
     // the edit that arrives instead of crossing it as a sibling.
-    pull(pool, s, key, &mut summary).await?;
+    pull(pool, s, key, kind, &mut summary).await?;
     // A full account stops what leaves, not what arrives: the edits wait in
     // the outbox and every other part of the pass still runs (ADR-0110).
     match push(pool, s, key, &mut summary).await {
@@ -556,8 +573,16 @@ async fn pull(
     pool: &SqlitePool,
     s: &Session,
     key: &[u8; 32],
+    kind: Option<&str>,
     summary: &mut Summary,
 ) -> Result<(), AppError> {
+    // A closed list: a class is a word of the wire contract, never text
+    // that reaches the query string as it came.
+    let filter = match kind {
+        None => String::new(),
+        Some(kind) if PULL_KINDS.contains(&kind) => format!("&kind={kind}"),
+        Some(_) => return Err(error("sync_format_invalid")),
+    };
     // A library that has never received anything asks for the heads
     // (ADR-0109): what is, not everything that was. Decided once: the first
     // page fills the inbox, and the following pages are the same bootstrap.
@@ -574,7 +599,7 @@ async fn pull(
         let data = call(
             s,
             reqwest::Method::GET,
-            &format!("/api/v1/sync?after={cursor}&limit={PAGE_LIMIT}{heads}"),
+            &format!("/api/v1/sync?after={cursor}&limit={PAGE_LIMIT}{heads}{filter}"),
             None,
         )
         .await?;
@@ -1715,11 +1740,21 @@ pub async fn share_credential(app: &AppHandle) -> Result<(), AppError> {
     Ok(())
 }
 pub async fn restore_credential(app: &AppHandle) -> Result<(), AppError> {
+    let (base, api_key) = fetch_credential(&pool(app).await?).await?;
+    crate::carpe_diem::settings::restore_account_credential(app, &base, api_key.expose_str())
+        .await?;
+    Ok(())
+}
+
+/// The Carpe Diem key the person put in the vault, decrypted here: its base
+/// URL and the key. Shared by the app's restore and a server's (lot C6.4).
+pub(super) async fn fetch_credential(
+    pool: &SqlitePool,
+) -> Result<(String, Redacted<String>), AppError> {
     // A foreground explicit restore can fetch settings without enabling content
     // upload. Read all encrypted pages and only decrypt the credential object.
     let _guard = SESSION_LOCK.lock().await;
-    let pool = pool(app).await?;
-    let s = session(&pool).await?;
+    let s = session(pool).await?;
     let key = vault_key(&s)?;
     let mut cursor = 0;
     let mut latest = None;
@@ -1756,8 +1791,7 @@ pub async fn restore_credential(app: &AppHandle) -> Result<(), AppError> {
     let api_key = body["row"]["api_key"]
         .as_str()
         .ok_or_else(|| error("sync_format_invalid"))?;
-    crate::carpe_diem::settings::restore_account_credential(app, base, api_key).await?;
-    Ok(())
+    Ok((base.to_string(), Redacted::new(api_key.to_string())))
 }
 
 async fn capture_turn_usage(pool: &SqlitePool) -> Result<(), AppError> {

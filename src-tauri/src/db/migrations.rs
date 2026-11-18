@@ -699,6 +699,15 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/085_code_approvals.sql")),
     )
     .await?;
+    // Lot C6.4: the sandbox of a code run, on its row and its mirror. The
+    // number is the lot's provisional one (ADR-0130 addendum of 2026-11-18).
+    replay_statements(
+        _pool,
+        "089_code_run_sandbox.sql",
+        include_str!("../../migrations/089_code_run_sandbox.sql"),
+        split_sql_statements(include_str!("../../migrations/089_code_run_sandbox.sql")),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:

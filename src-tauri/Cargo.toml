@@ -318,6 +318,15 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 ] }
 window-vibrancy = "0.8"
 
+# A server without a desktop session (lot C6.4, docs/runbooks/code-server.md):
+# Linux has no keychain the code CLI can count on (no Secret Service on a
+# headless NUC or VPS, and the kernel keyring forgets at reboot), so keyring
+# runs with no backend of its own and the CLI installs its owner-only file
+# store (`code::server::secret_file`) before any secret is read, the way
+# android.rs installs the Keystore. Nothing new is fetched.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 # ShellExecuteW, so an outbound link reaches the default browser even when

@@ -97,6 +97,8 @@ pub mod rules;
 #[cfg(desktop)]
 pub mod runs;
 #[cfg(desktop)]
+pub mod server;
+#[cfg(desktop)]
 pub mod service;
 #[cfg(desktop)]
 pub mod structure;

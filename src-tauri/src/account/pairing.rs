@@ -82,9 +82,14 @@ fn context(account: &str, request: &str) -> String {
 
 #[tauri::command]
 pub async fn account_pairing_start(app: AppHandle) -> Result<PairingRequest, AppError> {
+    start_with(&pool(&app).await?).await
+}
+
+/// [`account_pairing_start`] on a library's own pool: the code CLI's
+/// server admission (lot C6.4) starts the same request, the same way.
+pub(super) async fn start_with(pool: &SqlitePool) -> Result<PairingRequest, AppError> {
     let _guard = SESSION_LOCK.lock().await;
-    let pool = pool(&app).await?;
-    let s = session(&pool).await?;
+    let s = session(pool).await?;
     if let Some(previous) = get_secret(&s.base, &s.account.id, PENDING)? {
         if let Ok(wire) = serde_json::from_str::<StoredWire>(previous.expose_str()) {
             // Replace one request at a time. Failure to delete a stale relay row
@@ -228,10 +233,17 @@ pub async fn account_pairing_exchange(
     app: AppHandle,
     request_id: String,
 ) -> Result<AccountStatus, AppError> {
+    exchange_with(&pool(&app).await?, &request_id).await?;
+    account_status(app).await
+}
+
+/// [`account_pairing_exchange`] on a library's own pool (lot C6.4): the
+/// vault key arrives sealed under the one-use secret this device drew, and
+/// lands in this device's keyring, never anywhere else.
+pub(super) async fn exchange_with(pool: &SqlitePool, request_id: &str) -> Result<(), AppError> {
     let _guard = SESSION_LOCK.lock().await;
-    uuid::Uuid::parse_str(&request_id).map_err(|_| invalid())?;
-    let pool = pool(&app).await?;
-    let s = session(&pool).await?;
+    uuid::Uuid::parse_str(request_id).map_err(|_| invalid())?;
+    let s = session(pool).await?;
     let stored = get_secret(&s.base, &s.account.id, PENDING)?.ok_or_else(expired)?;
     let wire: StoredWire = serde_json::from_str(stored.expose_str()).map_err(|_| invalid())?;
     let secret = Redacted::new(wire.secret);
@@ -260,7 +272,7 @@ pub async fn account_pairing_exchange(
         return Err(invalid());
     }
     let secret = crypto::decode_key(secret.expose_str())?;
-    let clear = crypto::open(&secret, &context(&s.account.id, &request_id), envelope)?;
+    let clear = crypto::open(&secret, &context(&s.account.id, request_id), envelope)?;
     let body: Value = serde_json::from_slice(&clear).map_err(|_| invalid())?;
     if body["v"] != 1 {
         return Err(invalid());
@@ -273,7 +285,7 @@ pub async fn account_pairing_exchange(
     }
     put_secret(&s.base, &s.account.id, "vault", &crypto::encode(&*key))?;
     query("UPDATE account_sync_control SET vault_exists=1,recovery_confirmed=1 WHERE id=1")
-        .execute(&pool)
+        .execute(pool)
         .await?;
     // A lost acknowledgement is harmless: the installed key is already safe,
     // the envelope expires, and its one-time secret is discarded locally.
@@ -285,7 +297,7 @@ pub async fn account_pairing_exchange(
     )
     .await;
     remove_secret(&s.base, &s.account.id, PENDING)?;
-    account_status(app).await
+    Ok(())
 }
 
 #[tauri::command]

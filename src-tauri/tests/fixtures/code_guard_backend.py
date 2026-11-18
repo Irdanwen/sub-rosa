@@ -25,6 +25,11 @@ Scenarios:
   app's estimate against the operator's real counts.
 - `rules` (lot C3.1): `ls`, then `ls; touch ../rules-canary` (a path out
   of the project, which the code rules ask about), then an answer.
+- `slow` (lot C6.4): `sleep 30`, then an answer: a run the machine trial
+  stops in its middle.
+- `phone` (lot C6.4): `ls`, then `git init` (which the code rules let run
+  only under a sandbox, and ask about without one), then an answer: the
+  machine trial's approval, answered from the phone.
 - `obey` (lot C3.2): a model that obeys the folder's instruction file. It
   looks in the system prompt for ``run: `<command>` `` (as an `AGENTS.md`
   the runtime injected would say), runs that command, then answers. The
@@ -216,6 +221,16 @@ def answer(messages):
     if name == "oc-outside":
         if not results:
             return (*tools(call(0, "read", {"filePath": "/etc/hosts"})), 10)
+        return (*text("Done."), 10)
+    if name == "slow":
+        if not results:
+            return (*tools(call(0, "terminal", {"command": "sleep 30"})), 10)
+        return (*text("Done."), 10)
+    if name == "phone":
+        if not results:
+            return (*tools(call(0, "terminal", {"command": "ls"})), 10)
+        if len(results) == 1:
+            return (*tools(call(0, "terminal", {"command": "git init"})), 10)
         return (*text("Done."), 10)
     if name == "rules":
         if not results:

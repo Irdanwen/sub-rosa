@@ -652,6 +652,7 @@ pub(super) fn every_builds_data(home: &Path) -> String {
 /// above, after the write jail, so a refusal written before them would not
 /// hold there (the default workspace is the working folder of a chat that
 /// picked none). `last_denies_come_after_every_grant` checks the order.
+#[cfg(target_os = "macos")]
 fn push_last_denies(out: &mut String, grants: &SandboxGrants<'_>) {
     if let Some(working_dir) = grants.working_dir {
         // Lot C2.5 (ADR-0126, F11): a program the rules let run (`make`,

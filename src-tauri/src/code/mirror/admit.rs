@@ -103,6 +103,12 @@ pub fn admit_row(object: &str, row: &Map<String, Value>, me: Option<&str>) -> Re
     {
         return Err(invalid());
     }
+    // Lot C6.4: 0 or 1, or null; nothing else.
+    match row.get("sandboxed") {
+        Some(Value::Null) => {}
+        Some(Value::Number(n)) if matches!(n.as_i64(), Some(0 | 1)) && n.is_i64() => {}
+        _ => return Err(invalid()),
+    }
     if let Some(device) = nullable(row, "device_id")? {
         if !safe_device(device) || me == Some(device) {
             return Err(invalid());

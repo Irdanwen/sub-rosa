@@ -63,8 +63,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 static POOL: OnceLock<SqlitePool> = OnceLock::new();
 
-/// The app's database, once the app installed the desk. The code CLI never
-/// does: its runs keep their standing policy (`--approvals`).
+/// The app's database, once the app installed the desk, or the code
+/// service's (`subrosa-code serve`, lot C6.4). A plain `subrosa-code run`
+/// never installs it: its runs keep their standing policy (`--approvals`).
 #[must_use]
 pub fn installed() -> Option<SqlitePool> {
     POOL.get().cloned()
@@ -328,6 +329,45 @@ pub async fn open(
     } else {
         Opened::DeskOnly(id)
     }))
+}
+
+/// The record the phone may answer that `run_id` waits on now, if one
+/// (lot C6.4): a run of the code service sees the runtime's
+/// `approval.request` after the plugin opened it, and leaves it to the
+/// phone (and to the runtime's own wait) instead of its standing policy. A
+/// `desk_only` record, or none, is the policy's to answer, as before.
+pub async fn phone_record_of(pool: &SqlitePool, run_id: &str) -> Option<String> {
+    query(
+        "SELECT id FROM code_approvals WHERE run_id=?1 AND status IN ('open','claimed')
+         ORDER BY opened_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(run_id)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten()
+    .map(|row| row.get("id"))
+}
+
+/// How the record `request_id` closed, once it has: its outcome (`once`,
+/// `deny`, `timeout`, `gone`…) and who answered (`phone`, `desk`,
+/// `expiry`, `gone`). `None` while it is still open.
+pub async fn closed_as(pool: &SqlitePool, request_id: &str) -> Option<(String, String)> {
+    let row = query("SELECT status, outcome, answered_by FROM code_approvals WHERE id=?1")
+        .bind(request_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    let status: String = row.get("status");
+    (status == "closed").then(|| {
+        (
+            row.get::<Option<String>, _>("outcome")
+                .unwrap_or_else(|| "deny".into()),
+            row.get::<Option<String>, _>("answered_by")
+                .unwrap_or_else(|| "desk".into()),
+        )
+    })
 }
 
 /// The record's run, for the service's check that the asking runtime may

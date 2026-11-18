@@ -535,6 +535,7 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             trust_folder: false,
             egress: None,
             context_length: None,
+            supervised: false,
         })
         .await
         .unwrap();

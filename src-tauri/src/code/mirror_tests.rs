@@ -639,7 +639,7 @@ async fn the_list_is_newest_first_says_here_only_for_a_local_run_and_never_panic
 }
 
 fn good_row() -> Map<String, Value> {
-    json!({"id":OBJECT,"run_id":RUN,"device_id":"mac","title":"t","project":"app","engine":"hermes","mode":"build","model":null,"budget_usd":null,"spent_usd":0.0,"status":"running","phase":"working","step_count":0,"steps":"[]","created_at":"2026-11-16T10:00:00Z","updated_at":"2026-11-16T10:00:00Z","ended_at":null})
+    json!({"id":OBJECT,"run_id":RUN,"device_id":"mac","title":"t","project":"app","engine":"hermes","mode":"build","model":null,"budget_usd":null,"spent_usd":0.0,"status":"running","phase":"working","step_count":0,"steps":"[]","created_at":"2026-11-16T10:00:00Z","updated_at":"2026-11-16T10:00:00Z","ended_at":null,"sandboxed":null})
         .as_object()
         .unwrap()
         .clone()
@@ -807,6 +807,30 @@ async fn a_received_mirror_passes_a_closed_list_of_columns_types_and_bounds() {
 
 /// Audit of C6.1, pass 2 (MB6): a received time may run a few minutes ahead
 /// of this device's clock, not a day, not ten years.
+/// Lot C6.4: whether the run's agent is jailed travels as 1, 0 or null,
+/// and nothing else; a row without the column is refused like any row
+/// missing a column.
+#[test]
+fn the_sandbox_mark_is_one_zero_or_null() {
+    for (value, admitted) in [
+        (json!(null), true),
+        (json!(0), true),
+        (json!(1), true),
+        (json!(2), false),
+        (json!(-1), false),
+        (json!(1.0), false),
+        (json!(true), false),
+        (json!("0"), false),
+    ] {
+        let mut row = good_row();
+        row.insert("sandboxed".into(), value.clone());
+        assert_eq!(admit_row(OBJECT, &row, None).is_ok(), admitted, "{value}");
+    }
+    let mut row = good_row();
+    row.remove("sandboxed");
+    assert!(admit_row(OBJECT, &row, None).is_err());
+}
+
 #[test]
 fn a_time_may_be_a_few_minutes_ahead_and_no_more() {
     let ahead = |minutes: i64| {

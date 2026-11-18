@@ -144,6 +144,20 @@ pub async fn set_status(
     Ok(())
 }
 
+/// Whether the run's agent works under an OS sandbox (lot C6.4): its
+/// mirror carries it, and the phone shows a run without one.
+pub async fn set_sandboxed(pool: &SqlitePool, id: &str, sandboxed: bool) -> Result<(), AppError> {
+    query("UPDATE code_runs SET sandboxed = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(i64::from(sandboxed))
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    mirrored(pool, id).await;
+    Ok(())
+}
+
 /// The run's budget (the run guards, C1.6).
 pub async fn set_budget(pool: &SqlitePool, id: &str, budget_usd: f64) -> Result<(), AppError> {
     query("UPDATE code_runs SET budget_usd = ?2, updated_at = ?3 WHERE id = ?1")

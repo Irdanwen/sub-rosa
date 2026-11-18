@@ -268,7 +268,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     let mut ctx = Ctx {
         out: Emitter {
             lines: LineWriter::new(state.run_id.clone(), state.last_seq),
-            out: std::io::stdout(),
+            out: super::sink::Out,
         },
         budget: BudgetMeter::new(state.budget_usd, state.spent_usd, cache_stats::snapshot()),
         state,
@@ -635,6 +635,15 @@ async fn drive<W: Write>(
             }
         }
     }
+    // Lot C6.4: a run of the code service (`subrosa-code serve`, which
+    // installs the approvals desk in its process) may wait on the phone,
+    // once the person accepted a phone's key on this machine. A plain
+    // `subrosa-code run` keeps its standing policy.
+    let desk = crate::code::approvals::desk::installed();
+    let supervised = match &desk {
+        Some(pool) => crate::code::approvals::desk::supervisable(pool).await,
+        None => false,
+    };
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
@@ -646,6 +655,7 @@ async fn drive<W: Write>(
         trust_folder: ctx.args.trust_folder,
         egress: ctx.session.egress.as_ref(),
         context_length,
+        supervised,
     })
     .await
     {
@@ -709,6 +719,17 @@ async fn drive<W: Write>(
         sandboxed,
         session_id: ctx.state.hermes_session_id.clone(),
     });
+    // The run's row says whether its agent is jailed (lot C6.4): the mirror
+    // carries it, and a phone that follows a run without a sandbox says so.
+    if ctx.timeline.is_some() {
+        if let Ok(pool) = crate::code::runs::open_pool(data_dir).await {
+            if let Err(error) =
+                crate::code::runs::set_sandboxed(&pool, &ctx.state.run_id, sandboxed).await
+            {
+                eprintln!("The run's sandbox could not be recorded: {}", error.message);
+            }
+        }
+    }
     if let Some(error) = timeline_error {
         // The timeline fails open: the run goes on without its steps.
         ctx.out.emit(CodeEvent::Error {
@@ -770,6 +791,9 @@ async fn drive<W: Write>(
     // The agent's answer after the wrap-up started: what it says is left.
     let mut remaining: Option<String> = None;
     let mut loop_stopped = false;
+    // The approval the phone may answer, while the runtime waits on it (lot
+    // C6.4): the runtime's request id and the desk's record.
+    let mut phone_wait: Option<(String, String)> = None;
 
     while ctx.adapter.turn_open() {
         tokio::select! {
@@ -833,6 +857,19 @@ async fn drive<W: Write>(
                     };
                     ctx.out.emit(event);
                     if let Some((request_id, kind, rule)) = request {
+                        // Opened for the phone by the plugin (C6.2's desk,
+                        // in this process): the runtime waits on it, and
+                        // the phone or the runtime's own wait answers.
+                        let record = match (&desk, supervised, kind) {
+                            (Some(pool), true, ApprovalKind::Command) => {
+                                crate::code::approvals::desk::phone_record_of(pool, &ctx.state.run_id).await
+                            }
+                            _ => None,
+                        };
+                        if let Some(record) = record {
+                            phone_wait = Some((request_id, record));
+                            continue;
+                        }
                         let decision = answer_request(
                             gateway,
                             &runtime_session,
@@ -846,6 +883,12 @@ async fn drive<W: Write>(
                             decision,
                             by: Resolver::Policy,
                         });
+                    }
+                }
+                if let (Some(pool), Some((request_id, record))) = (&desk, phone_wait.as_ref()) {
+                    if let Some(event) = phone_resolution(pool, &frame, request_id, record).await {
+                        ctx.out.emit(event);
+                        phone_wait = None;
                     }
                 }
                 if let Some(timeline) = ctx.timeline.as_mut() {
@@ -1033,6 +1076,47 @@ async fn open_session(
     state.hermes_session_id =
         Some(string_field(&created, &["stored_session_id"]).unwrap_or_else(|| runtime.clone()));
     Ok(runtime)
+}
+
+/// How an approval left to the phone ended, once it has (lot C6.4): the
+/// plugin's word to the card (`approval.response`, answered on the phone)
+/// for this record, or the record closed by the runtime's report (the
+/// phone, the expiry, or a runtime that is gone).
+async fn phone_resolution(
+    pool: &sqlx_sqlite::SqlitePool,
+    frame: &Value,
+    request_id: &str,
+    record: &str,
+) -> Option<CodeEvent> {
+    let told = frame.get("type").and_then(Value::as_str) == Some("approval.response")
+        && frame.pointer("/payload/request_id").and_then(Value::as_str) == Some(record)
+        && frame
+            .pointer("/payload/answered_on")
+            .and_then(Value::as_str)
+            == Some("phone");
+    let (decision, by) = if told {
+        let choice = frame
+            .pointer("/payload/choice")
+            .and_then(Value::as_str)
+            .unwrap_or("deny");
+        (choice.to_string(), "phone".to_string())
+    } else {
+        crate::code::approvals::desk::closed_as(pool, record).await?
+    };
+    Some(CodeEvent::ApprovalResolved {
+        request_id: request_id.to_string(),
+        // Only `once` allows; anything else the runtime refused.
+        decision: if decision == "once" {
+            ApprovalDecision::Once
+        } else {
+            ApprovalDecision::Deny
+        },
+        by: if by == "phone" {
+            Resolver::Phone
+        } else {
+            Resolver::Policy
+        },
+    })
 }
 
 /// Answers what the runtime waits on, by the run's standing policy.
@@ -1253,7 +1337,10 @@ pub(super) async fn start_backend(
         let cwd = command.get_current_dir().map(Path::to_path_buf);
         command = Command::new(bin);
         command.arg("serve");
-        if let Some(cwd) = cwd {
+        // Only a folder that is there: a debug build's names the source
+        // tree it was built from, which another machine does not have
+        // (the run then failed with ENOENT, lot C6.4's machine trial).
+        if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
             command.current_dir(cwd);
         }
     }
