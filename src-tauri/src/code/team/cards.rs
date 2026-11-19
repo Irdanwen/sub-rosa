@@ -165,10 +165,6 @@ pub struct Card {
     pub updated_at: String,
 }
 
-fn refused(code: &str, message: impl Into<String>) -> AppError {
-    AppError::new(code, message)
-}
-
 fn storage(error: sqlx::error::Error) -> AppError {
     AppError::new("code_team_cards_failed", error.to_string())
 }
@@ -191,7 +187,7 @@ pub fn parse_proposal(text: &str) -> Result<Vec<NewCard>, AppError> {
         }
         let body = &after[line_end + 1..];
         let Some(close) = body.find("```") else {
-            return Err(refused(
+            return Err(AppError::new(
                 "code_team_proposal_invalid",
                 "The lead's cards block is not closed.",
             ));
@@ -203,20 +199,20 @@ pub fn parse_proposal(text: &str) -> Result<Vec<NewCard>, AppError> {
         [one] => *one,
         [] if text.trim_start().starts_with('{') => text,
         [] => {
-            return Err(refused(
+            return Err(AppError::new(
                 "code_team_proposal_invalid",
                 "The lead's reply holds no cards block.",
             ))
         }
         _ => {
-            return Err(refused(
+            return Err(AppError::new(
                 "code_team_proposal_invalid",
                 "The lead's reply holds more than one cards block.",
             ))
         }
     };
     let proposal: Proposal = serde_json::from_str(json.trim()).map_err(|error| {
-        refused(
+        AppError::new(
             "code_team_proposal_invalid",
             format!("The lead's cards cannot be read: {error}"),
         )
@@ -227,13 +223,13 @@ pub fn parse_proposal(text: &str) -> Result<Vec<NewCard>, AppError> {
 
 fn bounded(field: &str, value: &str, max: usize, required: bool) -> Result<(), AppError> {
     if required && value.trim().is_empty() {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_card_invalid",
             format!("A card needs its {field}."),
         ));
     }
     if value.chars().count() > max {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_card_invalid",
             format!("A card's {field} runs past {max} characters."),
         ));
@@ -244,7 +240,7 @@ fn bounded(field: &str, value: &str, max: usize, required: bool) -> Result<(), A
 /// Every bound of a proposal, refused at the first broken.
 pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
     if cards.is_empty() || cards.len() > MAX_CARDS {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_card_invalid",
             format!("A mandate splits into 1 to {MAX_CARDS} cards."),
         ));
@@ -254,7 +250,7 @@ pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
         bounded("objective", &card.objective, MAX_OBJECTIVE_CHARS, true)?;
         bounded("interface", &card.interface, MAX_INTERFACE_CHARS, false)?;
         if card.scope.len() > MAX_SCOPE {
-            return Err(refused(
+            return Err(AppError::new(
                 "code_team_card_invalid",
                 format!("A card's scope names at most {MAX_SCOPE} paths."),
             ));
@@ -270,7 +266,7 @@ pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
                 || path.chars().any(char::is_control)
                 || escapes
             {
-                return Err(refused(
+                return Err(AppError::new(
                     "code_team_card_invalid",
                     format!("A card's scope names a path of the project, not {path:?}."),
                 ));
@@ -280,7 +276,7 @@ pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
             || card.budget_usd <= 0.0
             || card.budget_usd > MAX_CARD_BUDGET_USD
         {
-            return Err(refused(
+            return Err(AppError::new(
                 "code_team_card_invalid",
                 format!("A card's budget is more than $0 and at most ${MAX_CARD_BUDGET_USD}."),
             ));
@@ -312,11 +308,11 @@ pub async fn create(
     .fetch_optional(&mut *tx)
     .await
     .map_err(storage)?
-    .ok_or_else(|| refused("code_team_mandate_unknown", "There is no such mandate."))?;
+    .ok_or_else(|| AppError::new("code_team_mandate_unknown", "There is no such mandate."))?;
     let status: String = row.get("status");
     let mandate: Option<String> = row.get("mandate_json");
     if mandate.is_none() || !SPLITTABLE.contains(&status.as_str()) {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_mandate_not_issued",
             "A team splits a mandate the council issued, not one still being deliberated or already settled.",
         ));
@@ -327,7 +323,7 @@ pub async fn create(
         .await
         .map_err(storage)?;
     if existing.is_some() {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_cards_exist",
             "This mandate's cards are already made.",
         ));
@@ -338,13 +334,13 @@ pub async fn create(
         .get::<Option<String>, _>("questions_json")
         .map(|json| serde_json::from_str(&json))
         .transpose()
-        .map_err(|error| refused("code_team_mandate_unreadable", error.to_string()))?
+        .map_err(|error| AppError::new("code_team_mandate_unreadable", error.to_string()))?
         .unwrap_or_default();
     let now = crate::db::repositories::timestamp();
     for (position, card) in cards.iter().enumerate() {
         let id = format!("task_{}", uuid::Uuid::new_v4().simple());
         let scope = serde_json::to_string(&card.scope)
-            .map_err(|error| refused("code_team_card_invalid", error.to_string()))?;
+            .map_err(|error| AppError::new("code_team_card_invalid", error.to_string()))?;
         query(
             "INSERT INTO code_team_tasks (id, mandate_id, position, request, request_sha256, title, objective, interface, check_kind, scope_json, budget_usd, created_at, updated_at)
              SELECT ?, id, ?, request, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM council_mandates WHERE id = ?",
@@ -439,7 +435,7 @@ pub async fn append(
     answers: Option<i64>,
 ) -> Result<LogEntry, AppError> {
     if text.trim().is_empty() || text.chars().count() > MAX_LOG_CHARS {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_log_invalid",
             format!("A log entry holds 1 to {MAX_LOG_CHARS} characters."),
         ));
@@ -451,7 +447,7 @@ pub async fn append(
         .await
         .map_err(storage)?;
     if exists.is_none() {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_task_unknown",
             "There is no such task card.",
         ));
@@ -473,14 +469,14 @@ pub async fn append(
                     .await
                     .map_err(storage)?;
             if asked.is_none() || answered.is_some() {
-                return Err(refused(
+                return Err(AppError::new(
                     "code_team_log_invalid",
                     "An answer answers a question of this card that has no answer yet.",
                 ));
             }
         }
         _ => {
-            return Err(refused(
+            return Err(AppError::new(
                 "code_team_log_invalid",
                 "A question answers nothing, and an answer names its question.",
             ))
@@ -509,7 +505,7 @@ pub async fn append(
 /// Adds `usd` to what `task_id` cost; returns what it spent and its budget.
 pub async fn add_spend(pool: &SqlitePool, task_id: &str, usd: f64) -> Result<(f64, f64), AppError> {
     if !usd.is_finite() || usd < 0.0 {
-        return Err(refused(
+        return Err(AppError::new(
             "code_team_spend_invalid",
             "A cost is a positive amount.",
         ));
@@ -523,7 +519,7 @@ pub async fn add_spend(pool: &SqlitePool, task_id: &str, usd: f64) -> Result<(f6
     .fetch_optional(pool)
     .await
     .map_err(storage)?
-    .ok_or_else(|| refused("code_team_task_unknown", "There is no such task card."))?;
+    .ok_or_else(|| AppError::new("code_team_task_unknown", "There is no such task card."))?;
     Ok((row.get("spent_usd"), row.get("budget_usd")))
 }
 

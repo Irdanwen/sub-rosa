@@ -508,13 +508,18 @@ fn check_composition(roles: &Roles, composition: &Composition) -> Result<(), App
             for model in mine {
                 let family = model_family(model);
                 if forbidden.contains(&family) {
-                    return Err(AppError::new(
+                    let mut error = AppError::new(
                         "code_team_family_forbidden",
-                        format!(
-                            "In the {id} composition, the {} seat runs on {model}, of the {family} family, which the {other} seat runs on: a {} never runs on the {other}'s family.",
-                            role.id, role.id
-                        ),
-                    ));
+                        "This model's family is one this seat never runs on: the verdict and the check author never share the builder's, the objection never the check author's.",
+                    );
+                    error.details = Some(serde_json::json!({
+                        "composition": id,
+                        "seat": role.id,
+                        "model": model,
+                        "family": family,
+                        "sharedWith": other,
+                    }));
+                    return Err(error);
                 }
             }
         }
