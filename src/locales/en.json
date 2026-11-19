@@ -7425,5 +7425,13 @@
   "Zone tools": "Zone tools",
   "Zoom": "Zoom",
   "Zoom in": "Zoom in",
-  "Zoom out": "Zoom out"
+  "Zoom out": "Zoom out",
+  "Provenance: verified outside the jail": "Provenance: verified outside the jail",
+  "· partial journal": "· partial journal",
+  "Partial journal: the app's runs do not record their tool calls and completions yet.": "Partial journal: the app's runs do not record their tool calls and completions yet.",
+  "This run's journal is chained and signed, but nothing in it says the run worked in the jail: the agent could reach this device's keys and database, so this device's own trust does not hold for it.": "This run's journal is chained and signed, but nothing in it says the run worked in the jail: the agent could reach this device's keys and database, so this device's own trust does not hold for it.",
+  "Model: {models}. Mode: {mode}. Engine: {engine}.": "Model: {models}. Mode: {mode}. Engine: {engine}.",
+  "unknown": "unknown",
+  "This device lost lines of the journal: it is incomplete.": "This device lost lines of the journal: it is incomplete.",
+  "The commit's note does not open the journal's record of a file it changes.": "The commit's note does not open the journal's record of a file it changes."
 }

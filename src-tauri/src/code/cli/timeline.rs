@@ -130,7 +130,7 @@ pub(super) async fn register(
     runs::set_status(&pool, &state.run_id, "running", None).await?;
     runs::set_sandboxed(&pool, &state.run_id, sandboxed).await?;
     // Its provenance journal follows its events (lot C8.2).
-    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone());
+    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone()).await;
     crate::code::mirror::follow_phases(pool, state.run_id.clone());
     Ok(())
 }
@@ -172,7 +172,7 @@ pub(super) async fn attach_engine(
     runs::set_status(&pool, &state.run_id, "running", None).await?;
     // The phases the run's events report reach its mirror (lot C6.1).
     crate::code::mirror::follow_phases(pool.clone(), state.run_id.clone());
-    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone());
+    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone()).await;
     let steps = runs::steps(&pool, &state.run_id).await?;
     let run_id = state.run_id.clone();
     // The lock taken before the snapshot of step 0 is the run's: no other
@@ -305,9 +305,13 @@ impl CliTimeline {
             }
             match runs::put_step(&self.pool, &self.run.run_id, &step).await {
                 // Its write enters the provenance journal (lot C8.2).
+                // Through the run's queue: the object reads and the append
+                // leave the run's path (second pass, B2).
                 Ok(()) => {
-                    crate::code::provenance::journal::record_step(&self.pool, &self.run, &step)
-                        .await;
+                    crate::code::provenance::journal::record_step_queued(
+                        &self.pool, &self.run, &step,
+                    )
+                    .await;
                 }
                 Err(error) => eprintln!("A step of the timeline was not saved: {}", error.message),
             }

@@ -66,4 +66,35 @@ describe("the run's provenance line", () => {
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledTimes(2));
     expect(second.container.textContent).toBe("");
   });
+
+  it("never says a bare verified for a run outside the jail, and says a partial journal", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      ...VERIFIED,
+      state: "verified_outside_jail",
+      completions: 0,
+      partial: ["app_run"],
+      models: ["kimi-k2-7-code"],
+      mode: "build",
+      engine: "hermes",
+    });
+    render(<RunProvenance sessionId="s1" />);
+    const line = await screen.findByText("Provenance: verified outside the jail");
+    const button = line.closest("button");
+    expect(button?.getAttribute("data-provenance")).toBe("verified_outside_jail");
+    expect(screen.queryByText("Provenance: verified")).toBeNull();
+    expect(screen.getByText("· partial journal")).toBeTruthy();
+    // No completion journaled: no receipt to call absent.
+    expect(screen.queryByText("· receipts absent")).toBeNull();
+    const title = button?.getAttribute("title") ?? "";
+    expect(title).toContain("does not hold");
+    expect(title).toContain("Model: kimi-k2-7-code. Mode: build. Engine: hermes.");
+    expect(title).toContain("Partial journal");
+  });
+
+  it("says why a journal that lost lines is not verified", async () => {
+    mocks.invoke.mockResolvedValueOnce({ ...VERIFIED, state: "unverified", code: "incomplete" });
+    render(<RunProvenance sessionId="s1" />);
+    const line = await screen.findByText("Provenance: not verified");
+    expect(line.closest("button")?.getAttribute("title")).toContain("it is incomplete");
+  });
 });

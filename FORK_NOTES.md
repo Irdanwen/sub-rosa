@@ -6647,7 +6647,7 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
 
 - **Fichiers ajoutés** : `src-tauri/src/code/provenance/` (`canonical.rs`,
   `format.rs`, `key.rs`, `journal.rs`, `verify.rs`, `export.rs`, `mod.rs`,
-  `tests.rs`, `corpus_tests.rs`, `corpus/` : 68 notes versionnées, `index.json`,
+  `tests.rs`, `corpus_tests.rs`, `corpus/` : 87 notes versionnées, `index.json`,
   `trusted.json`), `src-tauri/src/code/cli/provenance.rs`,
   `src-tauri/migrations/086_code_run_events.sql`,
   `src-tauri/tests/code_provenance_cli.rs`, `src/lib/code/provenance.ts`,
@@ -6690,3 +6690,23 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
     (`verify_with`), en nom d'objet exact, après `--end-of-options` ; et ce
     qu'une ligne nomme sans le montrer est une empreinte à clé (HMAC-SHA256,
     secret par run dans `code_run_event_keys`), jamais un SHA-256 nu.
+
+- **Passe 2 (audit du 2026-11-19, ADR-0131 addendum)** :
+  - Ajouts : `scripts/provenance_verify.py` (vérificateur tiers écrit
+    d'après l'ADR seule, sans dépendance, lancé par
+    `corpus_tests::a_verifier_written_from_the_adr_alone_agrees_on_the_whole_corpus`),
+    le test `no_jail_writes_the_devices_provenance_keys`
+    (`hermes_bridge/sandbox_profile_data_tests.rs`).
+  - Fichiers fork modifiés : `code/service/mod.rs` (`journal_decision` après
+    `/rules/decide` et `/hooks/run`), `code/cli/engine_run.rs` (lignes
+    `permission` dans `on_permission`), `code/cli/timeline.rs`
+    (`record_step_queued`), `code/cli/mod.rs` (`shut` :
+    `shutdown_timeout` de 2 s), `code/runs.rs` (`set_sandboxed` écrit une
+    ligne `sandbox` quand la marque change), `code/commands.rs` (`follow`
+    de chaque run persisté), `tests/code_acp_cli.rs` (lignes `permission`
+    d'un vrai run factice).
+  - Pièges : une seule fonction d'échappement (`format::shown`), appliquée
+    aux sorties (CLI, barre), jamais dans les phrases ; aucune valeur d'une
+    note non signée n'est citée. `Kind::Int` refuse les négatifs. Le corpus
+    se réécrit avec `SUBROSA_WRITE_PROVENANCE_CORPUS=1`, puis le
+    vérificateur Python doit rester à 0 divergence.

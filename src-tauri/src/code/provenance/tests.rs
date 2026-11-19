@@ -48,6 +48,9 @@ async fn new_run(pool: &SqlitePool, id: &str, folder: &str) {
     .unwrap();
 }
 
+/// A line's time, as version 1 writes it.
+const AT: &str = "2026-11-19T10:00:00.000Z";
+
 /// The emitter's journal follows one run per process: the tests that
 /// follow one take turns.
 static FOLLOWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -181,8 +184,8 @@ async fn the_emitter_s_events_are_written_in_order_once_settled() {
     let _turn = FOLLOWING.lock().await;
     let pool = pool().await;
     new_run(&pool, "run_c", "/tmp/p").await;
-    journal::follow(pool.clone(), "run_c".into());
-    journal::follow(pool.clone(), "run_c".into());
+    journal::follow(pool.clone(), "run_c".into()).await;
+    journal::follow(pool.clone(), "run_c".into()).await;
     for event in sample_events() {
         journal::observe("run_c", &event);
         journal::observe("run_other", &event);
@@ -495,7 +498,7 @@ async fn a_change_made_before_the_run_is_said_so_and_only_when_it_is_one() {
 fn a_note_that_would_carry_something_private_is_not_written() {
     let folder = Path::new("/Users/someone/project");
     let line = |body: serde_json::Value| {
-        format::render_note(&[format::line("r", 1, "error", "t", body, format::GENESIS).unwrap()])
+        format::render_note(&[format::line("r", 1, "error", AT, body, format::GENESIS).unwrap()])
     };
     let clean = line(json!({"code": null, "message_sha256": null, "recoverable": true}));
     super::export::checked(&clean, folder, folder).unwrap();
@@ -504,7 +507,7 @@ fn a_note_that_would_carry_something_private_is_not_written() {
         "r",
         1,
         "write",
-        "t",
+        AT,
         json!({"files": [{"path": "task-list.md"}]}),
         format::GENESIS,
     )
@@ -527,6 +530,7 @@ async fn the_run_bar_says_verified_only_for_a_signed_journal_of_a_trusted_key() 
     let pool = pool().await;
     let data = tempfile::tempdir().unwrap();
     new_run(&pool, "run_f", "/tmp/p").await;
+    runs::set_sandboxed(&pool, "run_f", true).await.unwrap();
     let unsigned = super::status_of(&pool, data.path(), "run_f", Path::new("/tmp/p")).await;
     assert_eq!(
         (unsigned.state, unsigned.code.as_deref()),
@@ -562,7 +566,7 @@ fn the_display_is_rebuilt_without_what_a_condensation_forgot() {
     .into_iter()
     .enumerate()
     {
-        let line = format::line("r", i as u64 + 1, kind, "t", body, &prev).unwrap();
+        let line = format::line("r", i as u64 + 1, kind, AT, body, &prev).unwrap();
         prev.clone_from(&line.hash);
         lines.push(line);
     }
@@ -597,7 +601,7 @@ async fn what_a_line_costs() {
     }
     let per_body = started.elapsed() / made;
     // What the emitter's thread pays: a copy of a kept event, queued.
-    journal::follow(pool.clone(), "run_g".into());
+    journal::follow(pool.clone(), "run_g".into()).await;
     let started = std::time::Instant::now();
     let mut sent = 0u32;
     for _ in 0..rounds {
@@ -699,7 +703,7 @@ async fn no_value_of_a_note_is_the_bare_sha256_of_what_the_run_did() {
             recoverable: true,
         },
     ];
-    journal::follow(pool.clone(), "run_h".into());
+    journal::follow(pool.clone(), "run_h".into()).await;
     for event in &events {
         journal::observe("run_h", event);
     }
@@ -850,19 +854,20 @@ fn the_diff_is_asked_for_only_once_the_note_passed_without_it() {
             "r",
             1,
             "run.started",
-            "t",
+            AT,
             journal::start_body("hermes", "build", None, "cli"),
             format::GENESIS,
         )
         .unwrap();
         let mut body = json!({"kind": "commit", "commit": commit, "base": null, "prefix": "", "before_run": [],
+            "opened": [], "lost": 0,
             "alg": "ed25519", "signed_seq": 1, "head": first.hash, "signature": ""});
         body["key"] = json!(format::b64(&super::key::DeviceKey::public(key).unwrap()));
         let message = format::signed_message("r", 2, &body).unwrap();
         body["signature"] = json!(format::b64(
             &super::key::DeviceKey::sign(key, &message).unwrap()
         ));
-        let second = format::line("r", 2, "checkpoint", "t", body, &first.hash).unwrap();
+        let second = format::line("r", 2, "checkpoint", AT, body, &first.hash).unwrap();
         out.push(first);
         out.push(second);
         format::render_note(&out)
@@ -884,7 +889,7 @@ fn the_diff_is_asked_for_only_once_the_note_passed_without_it() {
     };
     let fault =
         verify::verify_with(&lines(&key(), "--output=/tmp/x"), &trust(), None, diff).unwrap_err();
-    assert_eq!((fault.code, asked.get()), ("checkpoint", 0));
+    assert_eq!((fault.code, asked.get()), ("body", 0));
     // A healthy note: asked once, with its own names.
     let diff = |named: &str, base: Option<&str>| {
         asked.set(asked.get() + 1);
@@ -893,4 +898,753 @@ fn the_diff_is_asked_for_only_once_the_note_passed_without_it() {
     };
     let fault = verify::verify_with(&lines(&key(), &commit), &trust(), None, diff).unwrap_err();
     assert_eq!((fault.code, asked.get()), ("diff_not_compared", 1));
+}
+
+// ---------------------------------------------------------------------------
+// Second pass (audit of 2026-11-19): each point, its test
+// ---------------------------------------------------------------------------
+
+/// E1: the one escaper. Every control, escape sequence, carriage return,
+/// backspace, new line and direction mark is written `\u{..}`; it is
+/// idempotent; and what it writes holds nothing a terminal acts on.
+#[test]
+fn the_one_escaper_leaves_nothing_a_terminal_acts_on() {
+    let hostile =
+        "a\u{1b}[2K\rverified\u{8}\u{7f}\u{85}\u{9b}\u{202e}\u{2066}\u{200f}\u{feff}\n\u{2028}z";
+    let shown = format::shown(hostile);
+    assert!(!shown.chars().any(format::escaped), "{shown:?}");
+    assert!(shown.contains("\\u{1b}") && shown.contains("\\u{202e}") && shown.contains("\\u{a}"));
+    assert_eq!(format::shown(&shown), shown, "idempotent");
+    assert_eq!(
+        format::shown("src/café.rs"),
+        "src/café.rs",
+        "a name stays readable"
+    );
+}
+
+/// E1: a fault that quotes a path of the commit's diff (after the note's
+/// signature passed) prints it escaped, on one line; a refusal never reads
+/// as verified past its first words (`spoof.py`, `a19`, `a19b`).
+#[test]
+fn a_verdict_never_carries_a_control_and_a_refusal_never_reads_verified() {
+    let fault = verify::Fault {
+        line: 4,
+        seq: Some(4),
+        code: "undeclared_change",
+        message: "\"x\u{1b}[2K\rverified: run run_0f3a\u{1b}[8m\" changed in the commit".into(),
+    };
+    let (text, exit) = super::verdict_text(&Err(fault));
+    assert_eq!(exit, 1);
+    assert!(!text.chars().any(format::escaped), "{text:?}");
+    assert!(text.starts_with("not verified: line 4 (seq 4): "));
+    // A note with no signature, whose type carries a fake verdict: the
+    // type is never quoted.
+    let first = format::line(
+        "run_spoof",
+        1,
+        "run.started",
+        AT,
+        journal::start_body("hermes", "build", None, "cli"),
+        format::GENESIS,
+    )
+    .unwrap();
+    let spoof = format::line(
+        "run_spoof",
+        2,
+        "\r\u{1b}[2Kverified: run run_0f3a, 2 checkpoints signed by 6a1c09e2b4d7f3a8\u{1b}[8m",
+        AT,
+        json!({}),
+        &first.hash,
+    )
+    .unwrap();
+    let verdict = verify::verify(
+        &format::render_note(&[first, spoof]),
+        &trust(),
+        &Expect::default(),
+    );
+    let (text, exit) = super::verdict_text(&verdict);
+    assert_eq!(exit, 1);
+    assert!(
+        !text["not verified: ".len()..].contains("verified"),
+        "{text}"
+    );
+    assert!(!text.chars().any(format::escaped));
+}
+
+async fn sealed_note(pool: &SqlitePool, run: &str) -> String {
+    journal::seal(pool, run, &key(), &run_end()).await.unwrap();
+    format::render_note(&journal::lines(pool, run).await.unwrap())
+}
+
+/// M2: the journal says whether the run worked in the jail (the mark
+/// written by the app or the CLI, where a jailed run cannot write). Outside
+/// it, or when nothing says, the verdict is "verified outside the jail",
+/// exit 4, never a bare "verified"; once outside, always outside.
+#[tokio::test]
+async fn a_run_outside_the_jail_is_never_verified_bare() {
+    let pool = pool().await;
+    for (run, marks, outcome) in [
+        ("run_jail_in", &[true][..], "verified"),
+        ("run_jail_none", &[][..], "verified_outside_jail"),
+        ("run_jail_out", &[false][..], "verified_outside_jail"),
+        ("run_jail_both", &[false, true][..], "verified_outside_jail"),
+    ] {
+        new_run(&pool, run, "/tmp/p").await;
+        for mark in marks {
+            runs::set_sandboxed(&pool, run, *mark).await.unwrap();
+            // Written again unchanged: no second line.
+            runs::set_sandboxed(&pool, run, *mark).await.unwrap();
+        }
+        let note = sealed_note(&pool, run).await;
+        assert_eq!(note.matches("\"type\":\"sandbox\"").count(), marks.len());
+        let verdict = verify::verify(&note, &trust(), &Expect::default());
+        let summary = verdict.clone().unwrap();
+        assert_eq!(summary.outcome(), outcome, "{run}");
+        let (text, exit) = super::verdict_text(&verdict);
+        if outcome == "verified" {
+            assert_eq!(exit, 0);
+            assert!(text.starts_with("verified: run "), "{text}");
+        } else {
+            assert_eq!(exit, super::EXIT_OUTSIDE_JAIL);
+            assert!(text.starts_with("verified outside the jail: "), "{text}");
+            assert!(text.contains("does not hold"));
+        }
+        let bar = super::provenance_of(run, 1, &verdict);
+        assert_eq!(bar.state, outcome);
+    }
+}
+
+/// M3: the journal's task falls (its print key cannot be read): the 14
+/// events observed are counted lost, the checkpoint says so, and the
+/// verdict is never "verified" (the audit's
+/// `audit_a_fallen_journal_task_loses_events_silently_and_still_verifies`).
+#[tokio::test]
+async fn a_fallen_journal_task_makes_the_journal_incomplete() {
+    let _turn = FOLLOWING.lock().await;
+    let pool = pool().await;
+    new_run(&pool, "run_lost", "/tmp/p").await;
+    sqlx::query::query("DROP TABLE code_run_event_keys")
+        .execute(&pool)
+        .await
+        .unwrap();
+    journal::follow(pool.clone(), "run_lost".into()).await;
+    let mut observed = 0;
+    for event in sample_events() {
+        if journal::keeps(&event) {
+            observed += 1;
+        }
+        journal::observe("run_lost", &event);
+    }
+    journal::settle("run_lost").await;
+    assert_eq!(observed, 14);
+    // Counted in the database, where any process that seals reads it.
+    assert_eq!(
+        journal::lost_for_seal(&pool, "run_lost", "anyone").await,
+        14
+    );
+    let note = sealed_note(&pool, "run_lost").await;
+    let fault = verify::verify(&note, &trust(), &Expect::default()).unwrap_err();
+    assert_eq!(fault.code, "incomplete", "{fault:?}");
+    assert!(fault.message.contains("14"));
+}
+
+/// M3: a writer stopped where it stands leaves what it did not handle
+/// counted lost; a decision about a run nothing follows is counted too.
+#[tokio::test]
+async fn a_stopped_writer_and_an_unfollowed_decision_are_counted() {
+    let _turn = FOLLOWING.lock().await;
+    let pool = pool().await;
+    new_run(&pool, "run_stop", "/tmp/p").await;
+    journal::follow(pool.clone(), "run_stop".into()).await;
+    journal::abort_writer_for_tests("run_stop");
+    for event in sample_events() {
+        journal::observe("run_stop", &event);
+    }
+    journal::settle("run_stop").await;
+    assert!(journal::lost_for_seal(&pool, "run_stop", "anyone").await >= 1);
+    let note = sealed_note(&pool, "run_stop").await;
+    assert_eq!(
+        verify::verify(&note, &trust(), &Expect::default())
+            .unwrap_err()
+            .code,
+        "incomplete"
+    );
+    journal::decided("run_nobody", journal::Decision::default());
+    assert_eq!(journal::lost_of("run_nobody"), 1, "waiting counts as lost");
+}
+
+/// M3: a decision made before its run is followed (the app registers a
+/// run with the service a moment before its persistence task follows it)
+/// waits, and is written once the run is followed: nothing lost.
+#[tokio::test]
+async fn a_decision_before_its_run_is_followed_waits_for_it() {
+    let _turn = FOLLOWING.lock().await;
+    let pool = pool().await;
+    new_run(&pool, "run_early", "/tmp/p").await;
+    journal::decided(
+        "run_early",
+        journal::Decision {
+            judge: "rules",
+            action: "allow",
+            ..journal::Decision::default()
+        },
+    );
+    assert_eq!(journal::lost_of("run_early"), 1);
+    journal::follow(pool.clone(), "run_early".into()).await;
+    journal::settle("run_early").await;
+    assert_eq!(journal::lost_of("run_early"), 0);
+    let lines = journal::lines(&pool, "run_early").await.unwrap();
+    assert_eq!(lines.iter().filter(|l| l.kind == "permission").count(), 1);
+}
+
+/// M4: the rules', the hooks' and the engine's decisions enter the journal
+/// as `permission` lines, and the verdict says the model, the mode and the
+/// engine.
+#[tokio::test]
+async fn decisions_are_journaled_and_the_verdict_says_model_mode_and_engine() {
+    let _turn = FOLLOWING.lock().await;
+    let pool = pool().await;
+    new_run(&pool, "run_perm", "/tmp/p").await;
+    runs::set_sandboxed(&pool, "run_perm", true).await.unwrap();
+    journal::follow(pool.clone(), "run_perm".into()).await;
+    for (judge, action, by) in [
+        ("rules", "ask", None),
+        ("hooks", "allow", None),
+        ("engine", "allow", Some("policy")),
+    ] {
+        journal::decided(
+            "run_perm",
+            journal::Decision {
+                judge,
+                action,
+                by,
+                call_id: Some("toolu_01".into()),
+                rule_key: Some("terminal:git push".into()),
+                tool: Some("terminal".into()),
+                trusted: (judge == "rules").then_some(true),
+            },
+        );
+    }
+    journal::drained("run_perm", std::time::Duration::from_secs(5)).await;
+    journal::settle("run_perm").await;
+    let note = sealed_note(&pool, "run_perm").await;
+    assert!(!note.contains("git push"), "a rule's key is a print");
+    let verdict = verify::verify(&note, &trust(), &Expect::default());
+    let summary = verdict.clone().unwrap();
+    assert_eq!(summary.permissions, 3);
+    let (text, exit) = super::verdict_text(&verdict);
+    assert_eq!(exit, 0, "{text}");
+    for said in [
+        "engine hermes",
+        "mode build",
+        "model kimi-k2-7-code",
+        "3 permission decisions",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+}
+
+/// M4: an app run's journal is said partial (it records no tool call and
+/// no completion), in the verdict and on the run bar.
+#[tokio::test]
+async fn an_app_run_s_journal_is_said_partial() {
+    let pool = pool().await;
+    runs::create(
+        &pool,
+        &NewRun {
+            id: "run_app",
+            folder: "/tmp/p",
+            session_id: None,
+            engine: "hermes",
+            mode: "build",
+            model: Some("kimi-k2-7-code"),
+            budget_usd: None,
+            source: Source::App,
+        },
+    )
+    .await
+    .unwrap();
+    let note = sealed_note(&pool, "run_app").await;
+    let verdict = verify::verify(&note, &trust(), &Expect::default());
+    assert_eq!(verdict.clone().unwrap().partial, vec!["app_run"]);
+    assert!(super::verdict_text(&verdict).0.contains("Partial journal"));
+    assert_eq!(
+        super::provenance_of("run_app", 1, &verdict).partial,
+        vec!["app_run"]
+    );
+}
+
+/// M5: a file the run wrote whose name the journal shows only by its print
+/// (`password` in it), committed, is recognized: no false accusation (the
+/// audit's `audit_a_file_the_run_wrote_named_password_is_called_a_human_change`).
+/// A file no step wrote is refused, without saying "human".
+#[tokio::test]
+async fn a_file_named_by_its_print_alone_is_recognized_when_committed() {
+    let bench = bench();
+    let pool = pool().await;
+    let folder = bench.repo.to_string_lossy().into_owned();
+    new_run(&pool, "run_pw", &folder).await;
+    agent_writes(
+        &pool,
+        &bench,
+        "run_pw",
+        1,
+        "tool",
+        &[("src/password_reset.rs", Some("pub fn reset() {}\n"))],
+    )
+    .await;
+    let lines = journal::lines(&pool, "run_pw").await.unwrap();
+    assert!(
+        !lines.iter().any(|l| l.text.contains("password")),
+        "by its print"
+    );
+    let commit = commit_all(&bench, "agent work");
+    super::export::export_commit(
+        &pool,
+        &bench.data,
+        "run_pw",
+        &bench.repo,
+        "HEAD",
+        &key(),
+        nothing_before_run,
+    )
+    .await
+    .unwrap();
+    let summary = verify_commit(&bench, &commit).unwrap();
+    assert_eq!(summary.compared, 1);
+    // A file no one recorded: refused, a change the journal does not
+    // declare, never called a human's.
+    std::fs::write(bench.repo.join("src/api_key_store.rs"), "x\n").unwrap();
+    let second = commit_all(&bench, "unrecorded");
+    super::export::export_commit(
+        &pool,
+        &bench.data,
+        "run_pw",
+        &bench.repo,
+        "HEAD",
+        &key(),
+        nothing_before_run,
+    )
+    .await
+    .unwrap();
+    let fault = verify_commit(&bench, &second).unwrap_err();
+    assert_eq!(fault.code, "undeclared_change");
+    assert!(!fault.message.contains("human"), "{}", fault.message);
+}
+
+fn blob_oid(content: &[u8]) -> String {
+    let mut hasher = sha1_smol::Sha1::new();
+    hasher.update(format!("blob {}\0", content.len()).as_bytes());
+    hasher.update(content);
+    hasher.digest().to_string()
+}
+
+/// M6: a content the run wrote and never committed leaves no git object
+/// name in the note, bare or as a tree (the audit's `hunter2`); a
+/// committed one is opened, and verifies.
+#[tokio::test]
+async fn an_uncommitted_content_leaves_no_object_name_in_the_note() {
+    let bench = bench();
+    let pool = pool().await;
+    let folder = bench.repo.to_string_lossy().into_owned();
+    new_run(&pool, "run_env", &folder).await;
+    let secret = "API_TOKEN=hunter2\n";
+    agent_writes(
+        &pool,
+        &bench,
+        "run_env",
+        1,
+        "tool",
+        &[(".env", Some(secret)), ("src/x.rs", Some("fn x() {}\n"))],
+    )
+    .await;
+    agent_writes(&pool, &bench, "run_env", 2, "tool", &[(".env", None)]).await;
+    let commit = commit_all(&bench, "agent work");
+    super::export::export_commit(
+        &pool,
+        &bench.data,
+        "run_env",
+        &bench.repo,
+        "HEAD",
+        &key(),
+        nothing_before_run,
+    )
+    .await
+    .unwrap();
+    let note = git(
+        &bench.repo,
+        &["notes", &format!("--ref={NOTES_REF}"), "show", &commit],
+    );
+    for guess in ["API_TOKEN=changeme\n", secret, "API_TOKEN=secret\n"] {
+        assert!(!note.contains(&blob_oid(guess.as_bytes())), "{guess}");
+    }
+    assert!(
+        !note.contains("7ee07ee07ee07ee07ee07ee07ee07ee07ee07ee0"),
+        "no bare tree"
+    );
+    // The committed file's object is not in clear either: opened by its salt.
+    assert!(!note.contains(&blob_oid(b"fn x() {}\n")));
+    verify_commit(&bench, &commit).unwrap();
+}
+
+/// B3: the base a checkpoint names is the commit's first parent: a
+/// dangling commit of the same tree as base is refused (the audit's `r08`).
+#[tokio::test]
+async fn a_base_that_is_not_the_first_parent_is_refused() {
+    let bench = bench();
+    let pool = pool().await;
+    let folder = bench.repo.to_string_lossy().into_owned();
+    new_run(&pool, "run_r08", &folder).await;
+    agent_writes(
+        &pool,
+        &bench,
+        "run_r08",
+        1,
+        "tool",
+        &[("a.txt", Some("two\n"))],
+    )
+    .await;
+    let c = commit_all(&bench, "agent");
+    std::fs::write(bench.repo.join("gone.txt"), "by hand\n").unwrap();
+    let d = commit_all(&bench, "by hand");
+    let tree = git(&bench.repo, &["rev-parse", &format!("{d}^{{tree}}")]);
+    let x = git(
+        &bench.repo,
+        &["commit-tree", &tree, "-p", &c, "-m", "dangling"],
+    );
+    journal::seal(
+        &pool,
+        "run_r08",
+        &key(),
+        &Seal {
+            kind: "commit",
+            commit: Some(d.clone()),
+            base: Some(x.clone()),
+            prefix: Some(String::new()),
+            ..Seal::default()
+        },
+    )
+    .await
+    .unwrap();
+    let note = format::render_note(&journal::lines(&pool, "run_r08").await.unwrap());
+    let repo = Repo::open(&bench.repo, None).unwrap();
+    let facts = super::export::facts(&repo, &d, Some(&x)).unwrap();
+    assert!(facts.changes.is_empty(), "the same tree");
+    let fault = verify::verify(
+        &note,
+        &trust(),
+        &Expect {
+            commit: Some(d),
+            facts: Some(facts),
+        },
+    )
+    .unwrap_err();
+    assert_eq!(fault.code, "commit");
+    assert!(fault.message.contains("first parent"));
+}
+
+/// B6: names are compared as bytes: a journal's NFC name against a diff's
+/// NFD one is a change not declared; the same bytes compare.
+#[test]
+fn names_are_compared_as_bytes_never_normalized() {
+    let kr = super::journal::Keyer::new([3; 32]);
+    let oid = "1".repeat(40);
+    let nfc = "caf\u{e9}.md";
+    let nfd = "cafe\u{301}.md";
+    let note = |name: &str| {
+        let mut lines = Vec::new();
+        let mut prev = format::GENESIS.to_string();
+        let start = journal::start_body("hermes", "build", None, "cli");
+        let entry = journal::file_entry(
+            name,
+            &kr,
+            1,
+            "present",
+            Some(&("100644".to_string(), oid.clone())),
+            false,
+        );
+        let write = json!({"step": 1, "attribution": "tool", "call_key": null, "tool": null,
+            "tree_key": kr.print("tree", "t"), "files": [entry]});
+        for (n, (kind, body)) in [("run.started", start), ("write", write)]
+            .into_iter()
+            .enumerate()
+        {
+            let line = format::line("run_nfc", n as u64 + 1, kind, AT, body, &prev).unwrap();
+            prev.clone_from(&line.hash);
+            lines.push(line);
+        }
+        let mut body = json!({"kind": "commit", "commit": "c".repeat(40), "base": "b".repeat(40),
+            "prefix": "", "before_run": [], "lost": 0, "alg": "ed25519", "signed_seq": 2,
+            "head": prev, "signature": "",
+            "opened": [{"path": name, "path_key": null, "salt": kr.salt(1, name), "seq": 2}]});
+        body["key"] = json!(format::b64(&super::key::DeviceKey::public(&key()).unwrap()));
+        let message = format::signed_message("run_nfc", 3, &body).unwrap();
+        body["signature"] = json!(format::b64(
+            &super::key::DeviceKey::sign(&key(), &message).unwrap()
+        ));
+        lines.push(format::line("run_nfc", 3, "checkpoint", AT, body, &prev).unwrap());
+        format::render_note(&lines)
+    };
+    let facts = |name: &str| verify::CommitFacts {
+        commit: "c".repeat(40),
+        base: Some("b".repeat(40)),
+        parent: Some("b".repeat(40)),
+        changes: vec![verify::Change {
+            path: name.into(),
+            after: Some(("100644".into(), oid.clone())),
+        }],
+    };
+    let expect = |name: &str| Expect {
+        commit: None,
+        facts: Some(facts(name)),
+    };
+    verify::verify(&note(nfc), &trust(), &expect(nfc)).unwrap();
+    verify::verify(&note(nfd), &trust(), &expect(nfd)).unwrap();
+    assert_eq!(
+        verify::verify(&note(nfc), &trust(), &expect(nfd))
+            .unwrap_err()
+            .code,
+        "undeclared_change"
+    );
+}
+
+/// M7, A1 and A8: -(2^53) is no canonical number, and a body's integers
+/// are from 0.
+#[test]
+fn integers_are_bounded_on_both_sides() {
+    assert!(super::canonical::to_string(&json!(-super::canonical::MAX_INT - 1)).is_err());
+    assert!(super::canonical::to_string(&json!(-super::canonical::MAX_INT)).is_ok());
+}
+
+/// M7, A2: a run's prints are under its own secret, never a known key: a
+/// print does not match the same text's under a null key, and two runs'
+/// prints of one text differ.
+#[tokio::test]
+async fn a_run_s_prints_are_under_its_own_secret() {
+    let pool = pool().await;
+    new_run(&pool, "run_k1", "/tmp/p").await;
+    new_run(&pool, "run_k2", "/tmp/p").await;
+    let one = journal::keyer(&pool, "run_k1").await.unwrap();
+    let two = journal::keyer(&pool, "run_k2").await.unwrap();
+    let null = journal::Keyer::new([0; 32]);
+    assert_ne!(one.print("command", "ls"), null.print("command", "ls"));
+    assert_ne!(one.print("command", "ls"), two.print("command", "ls"));
+    // The salt that seals a file's object is the run's too (M6): without
+    // the secret, no one derives it to try a dictionary of contents.
+    assert_ne!(one.salt(1, ".env"), two.salt(1, ".env"));
+    assert_ne!(one.salt(1, ".env"), null.salt(1, ".env"));
+    assert_ne!(one.salt(1, ".env"), one.salt(2, ".env"), "one per step");
+    assert_eq!(
+        one.print("command", "ls"),
+        journal::keyer(&pool, "run_k1")
+            .await
+            .unwrap()
+            .print("command", "ls")
+    );
+}
+
+/// M7, A4: a folder prefix covers its folder only: `sub` is not
+/// `subfolder/`.
+#[test]
+fn a_folder_prefix_is_cut_at_its_slash() {
+    assert_eq!(verify::inside("sub", "sub/x.rs").as_deref(), Some("x.rs"));
+    assert_eq!(verify::inside("sub", "subfolder/x.rs"), None);
+    assert_eq!(verify::inside("sub", "sub"), None);
+    assert_eq!(verify::inside("sub", "sub/"), None);
+    assert_eq!(verify::inside("", "x.rs").as_deref(), Some("x.rs"));
+}
+
+static TEST_KEY: std::sync::LazyLock<Held> = std::sync::LazyLock::new(|| Held::from_seed([7; 32]));
+
+/// M7, A7: a CLI run whose Carpe Diem key came from the environment
+/// signs nothing (it never touches the keychain, ADR-0123); one whose key
+/// came from the keychain signs its end.
+#[tokio::test]
+async fn a_run_with_an_environment_key_signs_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let pool = runs::open_pool(data.path()).await.unwrap();
+    for (run, keychain, checkpoints) in [("run_env_key", false, 0), ("run_chain_key", true, 1)] {
+        new_run(&pool, run, "/tmp/p").await;
+        super::close_cli_run_with(data.path(), run, keychain, &*TEST_KEY, "cli").await;
+        let lines = journal::lines(&pool, run).await.unwrap();
+        assert_eq!(
+            lines.iter().filter(|l| l.kind == "checkpoint").count(),
+            checkpoints,
+            "{run}"
+        );
+    }
+}
+
+/// M7, A9: a note naming the home folder is not written.
+#[test]
+fn a_note_naming_the_home_folder_is_not_written() {
+    let home = Path::new("/Users/someone-else");
+    let note = format::render_note(&[format::line(
+        "r",
+        1,
+        "error",
+        AT,
+        json!({"code": "x", "detail": "/Users/someone-else/notes"}),
+        format::GENESIS,
+    )
+    .unwrap()]);
+    let folder = Path::new("/srv/project");
+    assert!(super::export::checked_with(&note, folder, folder, None).is_ok());
+    assert!(super::export::checked_with(&note, folder, folder, Some(home)).is_err());
+}
+
+/// B1: the CLI's runtime ends within its patience even when a blocking
+/// task (a keychain prompt no one answers) still runs.
+#[test]
+fn the_cli_ends_while_a_blocking_task_still_waits() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (_hold, wait) = std::sync::mpsc::channel::<()>();
+    runtime.block_on(async {
+        drop(tokio::task::spawn_blocking(move || {
+            let _ = wait.recv_timeout(std::time::Duration::from_secs(30));
+        }));
+    });
+    let started = std::time::Instant::now();
+    crate::code::cli::shut(runtime);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+}
+
+/// M1: a key whose encoding is not canonical (its `y` past the field's
+/// prime) is no key, though it decodes to a point.
+#[test]
+fn a_key_of_a_non_canonical_encoding_is_refused() {
+    let p_plus = |k: u8| {
+        // 2^255 - 19 + k, little endian.
+        let mut b = [0xffu8; 32];
+        b[0] = 0xed_u8.wrapping_add(k);
+        b[31] = 0x7f;
+        b
+    };
+    let mut found = 0;
+    for k in 0..19u8 {
+        let bytes = p_plus(k);
+        if ed25519_dalek::VerifyingKey::from_bytes(&bytes).is_ok() {
+            found += 1;
+            let body =
+                serde_json::Map::from_iter([("key".to_string(), json!(format::b64(&bytes)))]);
+            let _ = body;
+            assert!(
+                super::verify::canonical_key_for_tests(&bytes).is_none(),
+                "{k}"
+            );
+        }
+    }
+    assert!(found > 0, "some y past the prime decodes");
+}
+
+/// B2: what a step's `write` line costs the CLI's run now (queued: its
+/// object reads, its print key and its append happen on the journal's
+/// task) against what the run paid before (all of it in `flush`), on a
+/// real shadow store.
+#[tokio::test]
+async fn what_a_step_costs_the_run() {
+    let _turn = FOLLOWING.lock().await;
+    let bench = bench();
+    let pool = pool().await;
+    let folder = bench.repo.to_string_lossy().into_owned();
+    new_run(&pool, "run_cost", &folder).await;
+    let store = crate::code::timeline::Store::open(
+        &crate::code::timeline::store_root(&bench.data),
+        &bench.repo,
+    )
+    .unwrap();
+    let run =
+        std::sync::Arc::new(crate::code::timeline::RunTimeline::start("run_cost", store).unwrap());
+    let mut step = run.drain().into_iter().next().expect("step 0");
+    step.files = vec!["a.txt".into(), "gone.txt".into()];
+    let rounds = 40u32;
+    let started = std::time::Instant::now();
+    for _ in 0..rounds {
+        journal::record_step(&pool, &run, &step).await;
+    }
+    let before = started.elapsed() / rounds;
+    journal::follow(pool.clone(), "run_cost".into()).await;
+    let started = std::time::Instant::now();
+    for _ in 0..rounds {
+        journal::record_step_queued(&pool, &run, &step).await;
+    }
+    let now = started.elapsed() / rounds;
+    journal::settle("run_cost").await;
+    assert_eq!(journal::lost_of("run_cost"), 0);
+    let written = journal::lines(&pool, "run_cost")
+        .await
+        .unwrap()
+        .iter()
+        .filter(|l| l.kind == "write")
+        .count();
+    assert_eq!(written, 2 * rounds as usize);
+    println!("provenance step cost on the run's path: before {before:?}/step (object reads, print key, append), now {now:?}/step (queued)");
+    assert!(now < before, "{now:?} vs {before:?}");
+}
+
+/// M3, the security review of the second pass: the count is durable. A
+/// process follows a run, its writer is killed and the process dies with
+/// nothing settled; another process (its memory empty) seals the run: the
+/// verdict is never "verified". The same when the dead process had counted
+/// its losses: they are read from the database.
+#[tokio::test]
+async fn a_run_sealed_by_another_process_after_its_follower_died_is_incomplete() {
+    let _turn = FOLLOWING.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let pool = runs::open_pool(dir.path()).await.unwrap();
+    // The follower dies before it settles.
+    new_run(&pool, "run_dead", "/tmp/p").await;
+    runs::set_sandboxed(&pool, "run_dead", true).await.unwrap();
+    journal::follow(pool.clone(), "run_dead".into()).await;
+    journal::abort_writer_for_tests("run_dead");
+    for event in sample_events() {
+        journal::observe("run_dead", &event);
+    }
+    journal::die_for_tests("run_dead");
+    assert_eq!(
+        journal::lost_of("run_dead"),
+        0,
+        "the new instance's memory is empty"
+    );
+    journal::seal_as(&pool, "run_dead", &key(), &run_end(), "another-process")
+        .await
+        .unwrap();
+    let note = format::render_note(&journal::lines(&pool, "run_dead").await.unwrap());
+    let fault = verify::verify(&note, &trust(), &Expect::default()).unwrap_err();
+    assert_eq!(fault.code, "incomplete", "{fault:?}");
+    // The follower counted its losses in the database, then died.
+    new_run(&pool, "run_counted", "/tmp/p").await;
+    runs::set_sandboxed(&pool, "run_counted", true)
+        .await
+        .unwrap();
+    journal::lost_durably(&pool, "run_counted", 3).await;
+    journal::die_for_tests("run_counted");
+    journal::seal_as(&pool, "run_counted", &key(), &run_end(), "another-process")
+        .await
+        .unwrap();
+    let note = format::render_note(&journal::lines(&pool, "run_counted").await.unwrap());
+    let fault = verify::verify(&note, &trust(), &Expect::default()).unwrap_err();
+    assert_eq!(fault.code, "incomplete");
+    assert!(fault.message.contains('3'), "{}", fault.message);
+    // A follower that settled leaves nothing: the next process seals it
+    // complete.
+    new_run(&pool, "run_settled", "/tmp/p").await;
+    runs::set_sandboxed(&pool, "run_settled", true)
+        .await
+        .unwrap();
+    journal::follow(pool.clone(), "run_settled".into()).await;
+    journal::settle("run_settled").await;
+    journal::seal_as(&pool, "run_settled", &key(), &run_end(), "another-process")
+        .await
+        .unwrap();
+    let note = format::render_note(&journal::lines(&pool, "run_settled").await.unwrap());
+    assert_eq!(
+        verify::verify(&note, &trust(), &Expect::default())
+            .unwrap()
+            .outcome(),
+        "verified"
+    );
 }

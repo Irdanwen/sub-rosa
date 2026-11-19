@@ -31,15 +31,18 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "sane-01-commit",
+      "outcome": "verified",
       "refused": null
     },
     {
       "commit": null,
       "facts": null,
       "name": "sane-02-condensed-run-end",
+      "outcome": "verified_outside_jail",
       "refused": null
     },
     {
@@ -62,9 +65,11 @@
             "path": "sub/notes.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "sane-03-subfolder-before-run",
+      "outcome": "verified_outside_jail",
       "refused": null
     },
     {
@@ -80,9 +85,11 @@
             "path": "f.txt"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "sane-04-run-end-then-commit",
+      "outcome": "verified_outside_jail",
       "refused": null
     },
     {
@@ -98,9 +105,11 @@
             "path": "f.txt"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "sane-05-later-write-wins",
+      "outcome": "verified_outside_jail",
       "refused": null
     },
     {
@@ -116,9 +125,38 @@
             "path": "src/lib.rs"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "sane-06-untouched-journaled-file",
+      "outcome": "verified",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000015"
+            },
+            "path": "src/password_reset.rs"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "sane-07-print-only-name-opened",
+      "outcome": "verified",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "sane-08-outside-the-jail",
+      "outcome": "verified_outside_jail",
       "refused": null
     },
     {
@@ -152,9 +190,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-01-line-removed",
+      "outcome": null,
       "refused": "seq"
     },
     {
@@ -188,9 +228,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-02-first-line-removed",
+      "outcome": null,
       "refused": "seq"
     },
     {
@@ -224,9 +266,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-03-lines-swapped",
+      "outcome": null,
       "refused": "seq"
     },
     {
@@ -260,9 +304,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-04-line-duplicated",
+      "outcome": null,
       "refused": "seq"
     },
     {
@@ -296,9 +342,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-05-reordered-renumbered",
+      "outcome": null,
       "refused": "chain"
     },
     {
@@ -332,9 +380,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-06-line-inserted",
+      "outcome": null,
       "refused": "bad_signature"
     },
     {
@@ -368,9 +418,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-07-body-changed",
+      "outcome": null,
       "refused": "chain"
     },
     {
@@ -404,9 +456,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-08-chain-restitched",
+      "outcome": null,
       "refused": "bad_signature"
     },
     {
@@ -440,9 +494,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-09-restitched-resigned-other-key",
+      "outcome": null,
       "refused": "untrusted_key"
     },
     {
@@ -476,9 +532,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-10-whole-note-other-key",
+      "outcome": null,
       "refused": "untrusted_key"
     },
     {
@@ -512,9 +570,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-11-signature-of-other-key",
+      "outcome": null,
       "refused": "bad_signature"
     },
     {
@@ -548,9 +608,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-12-signature-flipped",
+      "outcome": null,
       "refused": "bad_signature"
     },
     {
@@ -584,9 +646,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-13-signature-not-base64",
+      "outcome": null,
       "refused": "bad_signature"
     },
     {
@@ -620,9 +684,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-14-key-not-a-key",
+      "outcome": null,
       "refused": "bad_key"
     },
     {
@@ -656,9 +722,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-15-model-changed",
+      "outcome": null,
       "refused": "chain"
     },
     {
@@ -692,9 +760,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-16-route-declared-changed",
+      "outcome": null,
       "refused": "chain"
     },
     {
@@ -728,9 +798,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-17-other-run",
+      "outcome": null,
       "refused": "other_run"
     },
     {
@@ -764,9 +836,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-18-first-line-linked",
+      "outcome": null,
       "refused": "chain"
     },
     {
@@ -800,9 +874,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-19-seq-from-two",
+      "outcome": null,
       "refused": "seq"
     },
     {
@@ -836,9 +912,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-20-note-cut-mid-line",
+      "outcome": null,
       "refused": "malformed"
     },
     {
@@ -872,9 +950,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-21-note-cut-before-checkpoint",
+      "outcome": null,
       "refused": "unsigned"
     },
     {
@@ -908,9 +988,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-22-line-after-checkpoint",
+      "outcome": null,
       "refused": "unsigned"
     },
     {
@@ -944,9 +1026,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-23-no-header",
+      "outcome": null,
       "refused": "malformed"
     },
     {
@@ -980,9 +1064,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-24-other-version",
+      "outcome": null,
       "refused": "malformed"
     },
     {
@@ -1016,9 +1102,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-25-empty-line",
+      "outcome": null,
       "refused": "malformed"
     },
     {
@@ -1052,9 +1140,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-26-not-canonical-spaces",
+      "outcome": null,
       "refused": "malformed"
     },
     {
@@ -1088,9 +1178,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-27-fields-reordered",
+      "outcome": null,
       "refused": "malformed"
     },
     {
@@ -1124,21 +1216,25 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-28-float-number",
+      "outcome": null,
       "refused": "malformed"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-29-note-without-checkpoint",
+      "outcome": null,
       "refused": "unsigned"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-30-unknown-type",
+      "outcome": null,
       "refused": "type"
     },
     {
@@ -1172,9 +1268,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-31-extra-field",
+      "outcome": null,
       "refused": "body"
     },
     {
@@ -1208,9 +1306,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-32-missing-field",
+      "outcome": null,
       "refused": "body"
     },
     {
@@ -1244,9 +1344,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-33-receipt-invented",
+      "outcome": null,
       "refused": "body"
     },
     {
@@ -1280,9 +1382,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-34-receipt-with-attestation",
+      "outcome": null,
       "refused": "body"
     },
     {
@@ -1316,9 +1420,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-35-path-outside-folder",
+      "outcome": null,
       "refused": "body"
     },
     {
@@ -1352,15 +1458,18 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-36-present-without-object",
+      "outcome": null,
       "refused": "body"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-37-run-end-names-commit",
+      "outcome": null,
       "refused": "checkpoint"
     },
     {
@@ -1394,9 +1503,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-38-checkpoint-signs-older-line",
+      "outcome": null,
       "refused": "checkpoint"
     },
     {
@@ -1430,51 +1541,60 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-39-checkpoint-names-other-head",
+      "outcome": null,
       "refused": "checkpoint"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-40-condensation-forgets-a-write",
+      "outcome": null,
       "refused": "condensation"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-41-condensation-forgets-the-start",
+      "outcome": null,
       "refused": "condensation"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-42-condensation-forgets-the-future",
+      "outcome": null,
       "refused": "condensation"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-43-condensation-forgets-itself",
+      "outcome": null,
       "refused": "condensation"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-44-condensation-forgets-twice",
+      "outcome": null,
       "refused": "condensation"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-45-condensation-out-of-order",
+      "outcome": null,
       "refused": "body"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-46-condensation-inserted-unsigned",
+      "outcome": null,
       "refused": "bad_signature"
     },
     {
@@ -1508,9 +1628,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-47-file-changed-after",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1551,9 +1673,11 @@
             "path": "src/secret_backdoor.rs"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-48-file-added-undeclared",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1591,9 +1715,11 @@
             "path": "Cargo.toml"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-49-file-deleted-undeclared",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1627,9 +1753,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-50-mode-changed",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1666,9 +1794,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-51-deleted-file-restored",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1698,9 +1828,11 @@
             "path": "elsewhere/x.rs"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-52-change-outside-folder",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1734,9 +1866,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-53-diff-from-other-base",
+      "outcome": null,
       "refused": "commit"
     },
     {
@@ -1770,15 +1904,18 @@
             "path": "README.md"
           }
         ],
-        "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-54-diff-of-other-commit",
+      "outcome": null,
       "refused": "commit"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-55-diff-not-compared",
+      "outcome": null,
       "refused": "diff_not_compared"
     },
     {
@@ -1794,9 +1931,11 @@
             "path": "sub/app/x.rs"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-56-before-run-lies",
+      "outcome": null,
       "refused": "before_run"
     },
     {
@@ -1812,9 +1951,11 @@
             "path": "f.txt"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-57-unknown-state-in-diff",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1844,9 +1985,11 @@
             "path": "sub/api_key_holder.txt"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-59-unshown-name-committed",
+      "outcome": null,
       "refused": "undeclared_change"
     },
     {
@@ -1880,22 +2023,357 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-60-path-and-print-both",
+      "outcome": null,
       "refused": "body"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-61-commit-is-an-option",
-      "refused": "checkpoint"
+      "outcome": null,
+      "refused": "body"
     },
     {
       "commit": null,
       "facts": null,
       "name": "bad-62-base-is-an-option",
-      "refused": "checkpoint"
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-63-at-not-a-time",
+      "outcome": null,
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-64-at-impossible-day",
+      "outcome": null,
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-65-word-with-terminal-escape",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-66-negative-integer",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-67-integer-past-2p53",
+      "outcome": null,
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-68-lines-lost",
+      "outcome": null,
+      "refused": "incomplete"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-69-opening-of-another-salt",
+      "outcome": null,
+      "refused": "opened"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000007"
+            },
+            "path": "f.txt"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-70-opens-an-older-state",
+      "outcome": null,
+      "refused": "opened"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-71-salt-that-opens-nothing",
+      "outcome": null,
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-72-opening-resigned-wrong-salt",
+      "outcome": null,
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-73-opens-a-file-the-diff-does-not-change",
+      "outcome": null,
+      "refused": "opened"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "name": "bad-74-base-not-first-parent",
+      "outcome": null,
+      "refused": "commit"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-75-bare-tree-object",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
+      },
+      "name": "bad-76-bare-object-in-a-write",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-77-permission-of-an-unknown-judge",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-78-type-with-terminal-escape-unsigned",
+      "outcome": null,
+      "refused": "type"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-79-weak-key",
+      "outcome": null,
+      "refused": "bad_signature"
     },
     {
       "commit": "ffffffffffffffffffffffffffffffffffffffff",
@@ -1928,9 +2406,11 @@
             "path": "README.md"
           }
         ],
-        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00",
+        "parent": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11"
       },
       "name": "bad-58-note-of-another-commit",
+      "outcome": null,
       "refused": "commit"
     }
   ]

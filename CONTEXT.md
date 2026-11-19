@@ -1696,7 +1696,8 @@ _Avoid:_ "remote run", "live run" (the phone holds a row, not a connection),
 
 **Provenance journal** (of a run) — the run's facts appended to only, one
 `code_run_events` row each, chained by SHA-256: its start, its writes (each
-file's git object), and for a run of the CLI its tool calls, approvals,
+file's object, committed under a salt), its sandbox mark, the decisions of its
+rules and hooks, and for a run of the CLI its tool calls, approvals,
 completions' metering and errors, as keyed prints and vetted words (lot C8.2,
 ADR-0131). A **checkpoint** is a line of it signed by this device's
 **provenance key** (Ed25519, in the keychain) at the run's end and at each
@@ -1706,7 +1707,15 @@ checks offline. A **receipt** is what the operator would return to attest a
 completion: Carpe Diem returns none, so every receipt is `absent`; its
 `x-carpe-route` header is a **route declaration**, never a proof. A
 **condensation** is a line that lists the earlier lines the model no longer
-sees; the display is rebuilt without them.
+sees; the display is rebuilt without them. A **permission line** journals a
+decision of the rules, the hooks or an engine's permission request; a
+**sandbox line** the run's sandbox mark. A run is **verified outside the
+jail** when its journal verifies but does not say it worked in the jail: the
+device's own trust (its keys, its database) does not hold for it. A
+commit's checkpoint **opens** the last recorded state of each file its diff
+changes (an **opening**: the salt of that state's object commitment); a
+state never opened stays sealed. A journal that **lost lines** (counted in
+its checkpoint) is **incomplete**, never verified.
 _Avoid:_ "audit log" (the egress ledger is the run's network record),
 "attestation" for anything the device signs (a TEE attests the inference,
 not what ran on the Mac), "proof that the model wrote it".

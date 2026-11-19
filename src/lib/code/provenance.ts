@@ -7,10 +7,12 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-/** `verified`: chain, signature by a key this device lists, and, after a
- * commit, its diff. `unverified`: anything else, said by `code`. `none`:
- * the run has no journal. */
-export type RunProvenanceState = "verified" | "unverified" | "none";
+/** `verified`: chain, signature by a key this device lists, nothing lost,
+ * after a commit its diff, and the run in the jail. `verified_outside_jail`:
+ * all that, but the journal does not say the run worked in the jail (this
+ * device's own trust does not hold for it). `unverified`: anything else,
+ * said by `code`. `none`: the run has no journal. */
+export type RunProvenanceState = "verified" | "verified_outside_jail" | "unverified" | "none";
 
 export type RunProvenance = {
   runId?: string | null;
@@ -23,6 +25,12 @@ export type RunProvenance = {
   /** Carpe Diem returns no attestation receipt per completion. */
   receiptsAbsent: boolean;
   commit?: string | null;
+  engine?: string | null;
+  mode?: string | null;
+  models?: string[];
+  permissions?: number;
+  /** What the journal does not record by design (`app_run`). */
+  partial?: string[];
 };
 
 export function codeRunProvenance(sessionId: string): Promise<RunProvenance> {

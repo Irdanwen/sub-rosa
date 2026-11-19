@@ -78,6 +78,10 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
                 return;
             }
         };
+        // The run's decisions (the rules', the hooks') enter its provenance
+        // journal through this queue while the app follows it (lot C8.2,
+        // second pass, M4); `seal_on_release` settles it.
+        crate::code::provenance::journal::follow(pool.clone(), run.run_id.clone()).await;
         loop {
             for step in run.drain() {
                 match runs::put_step(&pool, &run.run_id, &step).await {

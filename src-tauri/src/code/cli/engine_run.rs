@@ -1549,6 +1549,21 @@ impl EngineRun<'_> {
             Flavor::ClaudeCode => permission::classify(tool.as_deref(), &input, &self.dir, &home),
             Flavor::Opencode => acp::opencode::classify(tool.as_deref(), &input, &self.dir, &home),
         };
+        let run_id = self.out.lines.run_id().to_string();
+        let journal = |judge: &'static str, action: Action, by: Option<&'static str>| {
+            crate::code::provenance::journal::decided(
+                &run_id,
+                crate::code::provenance::journal::Decision {
+                    judge,
+                    action: action.as_str(),
+                    by,
+                    call_id: Some(call_id.clone()).filter(|id| !id.is_empty()),
+                    rule_key: None,
+                    tool: tool.clone(),
+                    trusted: None,
+                },
+            );
+        };
         let (action, ruled) = match classified {
             permission::Classified::Internal => (Action::Allow, None),
             permission::Classified::Refused(reason) => {
@@ -1558,6 +1573,10 @@ impl EngineRun<'_> {
             permission::Classified::Ruled(call) => {
                 let rules = self.judge(&call).await;
                 let hooks = self.hooks(&call, &input, rules).await;
+                // The rules' and the hooks' decisions enter the provenance
+                // journal (lot C8.2, second pass, M4).
+                journal("rules", rules, None);
+                journal("hooks", hooks, None);
                 // A path the rules may have read otherwise than the engine
                 // will: asked, whatever they said.
                 let doubt = if let Some(why) = &call.uncertain {
@@ -1600,6 +1619,18 @@ impl EngineRun<'_> {
                 decision == ApprovalDecision::Once
             }
         };
+        // The engine's request and the answer it gets: one `permission`
+        // line, whoever answered.
+        let by = match (&ruled, action) {
+            (None, _) => Some("classifier"),
+            (Some(_), Action::Ask) => Some("policy"),
+            (Some(_), _) => None,
+        };
+        journal(
+            "engine",
+            if allow { Action::Allow } else { Action::Deny },
+            by,
+        );
         if allow {
             if let Some(call) = &ruled {
                 self.before_the_call(&call_id, call).await;

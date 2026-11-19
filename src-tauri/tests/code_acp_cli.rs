@@ -359,10 +359,51 @@ fn a_project_hook_that_refuses_wins() {
     let (code, _, seen, err) = run(&case, &["--approvals", "once"]);
     assert_eq!(code, Some(0), "{err}");
     assert_eq!(granted(&seen, "ls").as_deref(), Some("no"), "{seen}");
+    // The provenance journal holds the rules', the hooks' and the engine's
+    // decisions (lot C8.2, second pass, M4): the hook refused, the engine
+    // was answered no.
+    let decided = permissions(&case);
+    assert!(
+        decided
+            .iter()
+            .any(|b| b["judge"] == "hooks" && b["action"] == "deny"),
+        "{decided:?}"
+    );
+    assert!(
+        decided
+            .iter()
+            .any(|b| b["judge"] == "engine" && b["action"] == "deny"),
+        "{decided:?}"
+    );
 
     let plain = self::case("no-hook", &json!({"ask": "ls"}));
     let (_, _, seen, _) = run(&plain, &["--approvals", "deny"]);
     assert_eq!(granted(&seen, "ls").as_deref(), Some("once"), "{seen}");
+    // One permission asked, one `engine` line, and the rules' decision.
+    let decided = permissions(&plain);
+    assert_eq!(
+        decided.iter().filter(|b| b["judge"] == "engine").count(),
+        1,
+        "{decided:?}"
+    );
+    assert!(decided
+        .iter()
+        .any(|b| b["judge"] == "engine" && b["action"] == "allow"));
+    assert!(decided.iter().any(|b| b["judge"] == "rules"));
+}
+
+/// The bodies of the `permission` lines of the case's runs' journals.
+fn permissions(case: &Case) -> Vec<Value> {
+    let out = Command::new("/usr/bin/sqlite3")
+        .arg(case.data.join("notes.sqlite3"))
+        .arg("SELECT body FROM code_run_events WHERE type = 'permission' ORDER BY run_id, seq")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
 }
 
 /// E1: a model request that offers a tool off the run's closed list is

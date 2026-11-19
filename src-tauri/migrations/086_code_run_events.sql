@@ -69,3 +69,23 @@ CREATE TABLE IF NOT EXISTS code_run_event_keys (
     run_id TEXT PRIMARY KEY NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
     secret BLOB NOT NULL CHECK (length(secret) = 32)
 );
+
+-- What a run's journal lost, kept where every process reads it (lot C8.2,
+-- second pass, M3). `lost` counts the lines a process could not write. A
+-- row of `code_run_event_follows` is a process that follows the run's
+-- journal now, written when it starts following and removed when it
+-- settles (its losses added to `lost` first). A checkpoint sealed while
+-- another process's row stands (that process died before it settled, or
+-- writes still) counts it as a loss: a journal is never sealed complete
+-- over lines no one can account for.
+CREATE TABLE IF NOT EXISTS code_run_event_losses (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
+    lost INTEGER NOT NULL DEFAULT 0 CHECK (lost >= 0)
+);
+
+CREATE TABLE IF NOT EXISTS code_run_event_follows (
+    run_id TEXT NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
+    follower TEXT NOT NULL,
+    since TEXT NOT NULL,
+    PRIMARY KEY (run_id, follower)
+);

@@ -2,15 +2,23 @@
 //!
 //! It reads a note and nothing else but the keys it is told to trust and,
 //! for a commit, the diff git computes for it. It checks, in order, line
-//! by line: the note's shape, each line's canonical form, the run, the
-//! continuity of `seq` from 1, the chain of hashes, the type and the exact
-//! fields of each body, each condensation against the lines it forgets,
-//! each checkpoint's signature and key; then that the note ends on a
-//! checkpoint, and for a commit that every file the diff changes is the
-//! state the journal last recorded for it. The first fault ends the
-//! verification, and is the verdict. Anything it cannot read, a key it
-//! does not trust and a diff it could not compare are faults: it never
-//! says "verified" by default.
+//! by line: the note's shape, each line's canonical form, its time and its
+//! run, the continuity of `seq` from 1, the chain of hashes, the type and
+//! the exact fields of each body (their form included), each condensation
+//! against the lines it forgets, each checkpoint's signature, its key and
+//! the lines it says were lost; then that the note ends on a checkpoint,
+//! and for a commit that the base is the commit's first parent and that
+//! every file the diff changes is the state the journal last recorded for
+//! it. The first fault ends the verification, and is the verdict. Anything
+//! it cannot read, a key it does not trust, a journal that lost lines and a
+//! diff it could not compare are faults: it never says "verified" by
+//! default.
+//!
+//! A fault's sentence never quotes what a note says before its signature
+//! passed (second pass, E1): a type, a path or a field of a note that did
+//! not pass is named by its place, never shown. What it quotes after (a
+//! path of the commit's diff) is escaped where it is shown
+//! ([`super::format::shown`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -18,8 +26,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Map, Value};
 
 use super::format::{
-    self, fingerprint, is_hash, is_oid, parse_line, split_note, unb64, Line, FORGETTABLE, GENESIS,
-    RECEIPT_ABSENT, TYPES,
+    self, fingerprint, is_hash, is_oid, is_text, is_word, parse_line, split_note, unb64, Line,
+    ATTESTATION, FORGETTABLE, GENESIS, RECEIPT_ABSENT, TYPES,
 };
 
 /// The keys a verification trusts: their 32 bytes.
@@ -43,11 +51,13 @@ pub struct Change {
     pub after: Option<(String, String)>,
 }
 
-/// A commit's diff from the base its note names.
+/// A commit's diff from the base its note names, and the commit's first
+/// parent as git reads it (`None` for a root commit).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitFacts {
     pub commit: String,
     pub base: Option<String>,
+    pub parent: Option<String>,
     pub changes: Vec<Change>,
 }
 
@@ -80,15 +90,31 @@ pub struct Summary {
     pub checkpoints: usize,
     /// The fingerprints of the keys that signed it.
     pub keys: BTreeSet<String>,
+    /// The run's engine, mode and source as its start (or, without one, its
+    /// first invocation) recorded them.
+    pub engine: Option<String>,
+    pub mode: Option<String>,
+    pub source: Option<String>,
     pub models: BTreeSet<String>,
+    /// Whether the run worked in the jail: `Some(true)` only when the
+    /// journal records the jail's mark and never its absence (`sandbox`
+    /// lines); `Some(false)` when one says it worked outside; `None` when
+    /// nothing says.
+    pub sandboxed: Option<bool>,
     pub tool_calls: usize,
     pub writes: usize,
     pub approvals: usize,
+    /// The decisions of the rules, the hooks and the engine's permission
+    /// requests (`permission` lines).
+    pub permissions: usize,
     /// Completions recorded, every one without a receipt (version 1).
     pub completions: usize,
     pub receipts_absent: usize,
     /// What the operator declared of its route, as it declared it.
     pub routes_declared: BTreeSet<String>,
+    /// What this journal does not record by design, said with the verdict
+    /// (`app_run`: the app's runs record no tool call and no completion).
+    pub partial: Vec<&'static str>,
     /// The commit the last checkpoint names, when it names one.
     pub commit: Option<String>,
     /// Files of the diff compared; of them, those last written by the
@@ -96,6 +122,20 @@ pub struct Summary {
     pub compared: usize,
     pub by_hand: usize,
     pub before_run: usize,
+}
+
+impl Summary {
+    /// `verified` only for a run the journal says worked in the jail;
+    /// `verified_outside_jail` otherwise (second pass, M2): outside it, the
+    /// agent could reach this device's own trust (its keys, its database).
+    #[must_use]
+    pub fn outcome(&self) -> &'static str {
+        if self.sandboxed == Some(true) {
+            "verified"
+        } else {
+            "verified_outside_jail"
+        }
+    }
 }
 
 /// The verdict.
@@ -116,56 +156,70 @@ fn fault(line: usize, seq: Option<u64>, code: &'static str, message: impl Into<S
 
 #[derive(Clone, Copy)]
 enum Kind {
-    Str,
-    StrOrNull,
+    WordOrNull,
+    Text,
+    Exact(&'static str),
     Int,
     IntOrNull,
     Bool,
-    HashOrNull,
+    BoolOrNull,
     Hash,
+    HashOrNull,
+    OidOrNull,
+    PathOrNull,
+    Prefix,
     OneOf(&'static [&'static str]),
+    OneOfOrNull(&'static [&'static str]),
     Files,
+    BeforeRun,
+    Opened,
     Receipt,
     Seqs,
-    Tree,
+    /// A string whose form a later step checks (the checkpoint's key and
+    /// signature: `bad_key`, `bad_signature`).
+    Str,
 }
 
-const MODES: &[&str] = &["100644", "100755", "120000", "160000"];
+/// The git modes a file entry may name.
+pub const MODES: &[&str] = &["100644", "100755", "120000", "160000"];
 
+/// The closed list of each type's fields and their form (ADR-0131,
+/// "Bodies"). A v1 verifier refuses a field or a type it does not know.
 fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
     use Kind::{
-        Bool, Files, Hash, HashOrNull, Int, IntOrNull, OneOf, Receipt, Seqs, Str, StrOrNull, Tree,
+        BeforeRun, Bool, BoolOrNull, Exact, Files, Hash, HashOrNull, Int, IntOrNull, OidOrNull,
+        OneOf, OneOfOrNull, Opened, PathOrNull, Prefix, Receipt, Seqs, Str, Text, WordOrNull,
     };
     match kind {
         "run.started" => &[
-            ("attestation", Str),
-            ("engine", StrOrNull),
-            ("mode", StrOrNull),
-            ("model", StrOrNull),
-            ("source", StrOrNull),
+            ("attestation", Exact(ATTESTATION)),
+            ("engine", WordOrNull),
+            ("mode", WordOrNull),
+            ("model", WordOrNull),
+            ("source", WordOrNull),
         ],
         "invocation" => &[
-            ("engine", StrOrNull),
-            ("mode", StrOrNull),
-            ("model", StrOrNull),
+            ("engine", WordOrNull),
+            ("mode", WordOrNull),
+            ("model", WordOrNull),
             ("resumed", Bool),
             ("sandboxed", Bool),
         ],
         "run.status" => &[
             ("cost_incomplete", Bool),
             ("cost_micro_usd", IntOrNull),
-            ("status", StrOrNull),
+            ("status", WordOrNull),
             ("turns", Int),
         ],
         "tool.call" => &[
             ("call_key", HashOrNull),
             ("command_key", HashOrNull),
-            ("kind", StrOrNull),
+            ("kind", WordOrNull),
             ("ok", Bool),
-            ("path", StrOrNull),
+            ("path", PathOrNull),
             ("path_key", HashOrNull),
             ("query_key", HashOrNull),
-            ("tool", StrOrNull),
+            ("tool", WordOrNull),
         ],
         "write" => &[
             (
@@ -175,43 +229,55 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
             ("call_key", HashOrNull),
             ("files", Files),
             ("step", Int),
-            ("tool", StrOrNull),
-            ("tree", Tree),
+            ("tool", WordOrNull),
+            ("tree_key", Hash),
         ],
         "approval" => &[
-            ("by", StrOrNull),
+            ("by", WordOrNull),
             ("command_key", HashOrNull),
-            ("decision", StrOrNull),
-            ("kind", StrOrNull),
+            ("decision", WordOrNull),
+            ("kind", WordOrNull),
             ("phase", OneOf(&["requested", "resolved"])),
             ("request_key", HashOrNull),
             ("rule_key", HashOrNull),
+        ],
+        "permission" => &[
+            ("action", OneOf(&["allow", "deny", "ask"])),
+            ("by", OneOfOrNull(&["policy", "classifier"])),
+            ("call_key", HashOrNull),
+            ("judge", OneOf(&["rules", "hooks", "engine"])),
+            ("rule_key", HashOrNull),
+            ("tool", WordOrNull),
+            ("trusted", BoolOrNull),
         ],
         "model.usage" => &[
             ("cached_tokens", Int),
             ("cost_micro_usd", IntOrNull),
             ("estimated", Bool),
             ("input_tokens", Int),
-            ("model", StrOrNull),
+            ("model", WordOrNull),
             ("output_tokens", Int),
             ("receipt", Receipt),
-            ("route_declared", StrOrNull),
+            ("route_declared", WordOrNull),
         ],
         "error" => &[
-            ("code", StrOrNull),
+            ("code", WordOrNull),
             ("message_key", HashOrNull),
             ("recoverable", Bool),
         ],
-        "condensation" => &[("forgotten", Seqs), ("reason", Str)],
+        "sandbox" => &[("sandboxed", Bool)],
+        "condensation" => &[("forgotten", Seqs), ("reason", Text)],
         "checkpoint" => &[
             ("alg", OneOf(&["ed25519"])),
-            ("base", StrOrNull),
-            ("before_run", Files),
-            ("commit", StrOrNull),
+            ("base", OidOrNull),
+            ("before_run", BeforeRun),
+            ("commit", OidOrNull),
             ("head", Hash),
             ("key", Str),
             ("kind", OneOf(&["run_end", "commit"])),
-            ("prefix", StrOrNull),
+            ("lost", Int),
+            ("opened", Opened),
+            ("prefix", Prefix),
             ("signature", Str),
             ("signed_seq", Int),
         ],
@@ -220,61 +286,159 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
 }
 
 /// Whether `path` is a plain relative path inside a folder: not empty,
-/// no root, no `.` or `..` segment, no empty segment, no backslash or
-/// control character.
-fn plain_relative(path: &str) -> bool {
+/// no root, no `.` or `..` segment, no empty segment, no backslash, no
+/// control character (U+0000 to U+001F, U+007F to U+009F).
+#[must_use]
+pub fn plain_relative(path: &str) -> bool {
     !path.is_empty()
-        && !path.contains(['\\', '\0'])
+        && !path.contains('\\')
         && !path.chars().any(char::is_control)
         && path
             .split('/')
             .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
-fn file_ok(entry: &Value) -> Result<(), String> {
+fn exactly(map: &Map<String, Value>, keys: &[&str]) -> bool {
+    map.len() == keys.len() && keys.iter().all(|k| map.contains_key(*k))
+}
+
+fn int(value: &Value) -> Option<u64> {
+    value
+        .as_u64()
+        .filter(|n| *n <= format::MAX_SAFE_INT)
+        .filter(|_| value.is_u64())
+}
+
+/// A file of a `write` line: named by its folder-relative path or by its
+/// keyed print alone, its state, and for a present file its mode and the
+/// commitment of its object.
+fn file_ok(entry: &Value) -> Result<(), &'static str> {
     let Value::Object(map) = entry else {
-        return Err("a file entry is not an object".into());
+        return Err("a file entry is not an object");
     };
-    let keys = ["mode", "oid", "path", "path_key", "state", "uncertain"];
-    if map.len() != keys.len() || !keys.iter().all(|k| map.contains_key(*k)) {
-        return Err("a file entry does not have exactly its six fields".into());
+    if !exactly(
+        map,
+        &[
+            "mode",
+            "object_key",
+            "path",
+            "path_key",
+            "state",
+            "uncertain",
+        ],
+    ) {
+        return Err("a file entry does not have exactly its six fields");
     }
-    // A file is named by its folder-relative path, or by a keyed print
-    // only (a name that is not shown): exactly one of the two.
     match (map.get("path"), map.get("path_key")) {
-        (Some(Value::String(path)), Some(Value::Null)) => {
-            if !plain_relative(path) {
-                return Err(format!(
-                    "the file entry \"{path}\" is not a path inside the run's folder"
-                ));
-            }
+        (Some(Value::String(path)), Some(Value::Null)) if plain_relative(path) => {}
+        (Some(Value::String(_)), Some(Value::Null)) => {
+            return Err("a file entry's path is not a path inside the run's folder")
         }
         (Some(Value::Null), Some(Value::String(key))) if is_hash(key) => {}
-        _ => return Err("a file entry is named neither by its path nor by a print alone".into()),
+        _ => return Err("a file entry is named neither by its path nor by a print alone"),
     }
     if !map.get("uncertain").is_some_and(Value::is_boolean) {
-        return Err("a file entry's uncertain is not a boolean".into());
+        return Err("a file entry's uncertain is not a boolean");
     }
     let mode = map.get("mode");
-    let oid = map.get("oid");
+    let object = map.get("object_key");
     match map.get("state").and_then(Value::as_str) {
         Some("present") => {
             let mode_ok = mode
                 .and_then(Value::as_str)
                 .is_some_and(|m| MODES.contains(&m));
-            let oid_ok = oid.and_then(Value::as_str).is_some_and(is_oid);
-            if !(mode_ok && oid_ok) {
-                return Err("a present file has no mode or object".into());
+            let object_ok = object.and_then(Value::as_str).is_some_and(is_hash);
+            if !(mode_ok && object_ok) {
+                return Err("a present file has no mode or object");
             }
         }
         Some("absent" | "unknown") => {
-            if !(mode.is_some_and(Value::is_null) && oid.is_some_and(Value::is_null)) {
-                return Err("an absent or unknown file names an object".into());
+            if !(mode.is_some_and(Value::is_null) && object.is_some_and(Value::is_null)) {
+                return Err("an absent or unknown file names an object");
             }
         }
-        _ => return Err("a file entry's state is not one of present, absent, unknown".into()),
+        _ => return Err("a file entry's state is not one of present, absent, unknown"),
     }
     Ok(())
+}
+
+/// A file of a checkpoint's `before_run`: a file of the commit's diff, by
+/// its path (in the commit, so in clear), as it was when the run started.
+fn before_ok(entry: &Value) -> Result<(), &'static str> {
+    let Value::Object(map) = entry else {
+        return Err("a before_run entry is not an object");
+    };
+    if !exactly(map, &["mode", "oid", "path", "state"]) {
+        return Err("a before_run entry does not have exactly its four fields");
+    }
+    if !map
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(plain_relative)
+    {
+        return Err("a before_run entry's path is not a path inside the run's folder");
+    }
+    let (mode, oid) = (map.get("mode"), map.get("oid"));
+    match map.get("state").and_then(Value::as_str) {
+        Some("present")
+            if mode
+                .and_then(Value::as_str)
+                .is_some_and(|m| MODES.contains(&m))
+                && oid.and_then(Value::as_str).is_some_and(is_oid) => {}
+        Some("absent") if mode.is_some_and(Value::is_null) && oid.is_some_and(Value::is_null) => {}
+        _ => return Err("a before_run entry is neither present with its object nor absent"),
+    }
+    Ok(())
+}
+
+/// An opening of a checkpoint's `opened`: a file of the commit's diff (its
+/// path, in clear), the print the journal names it by when it does not show
+/// its path, the write line that holds its last state, and the salt that
+/// opens that state's commitment (`null` for an absent file).
+fn opened_ok(entry: &Value) -> Result<(), &'static str> {
+    let Value::Object(map) = entry else {
+        return Err("an opening is not an object");
+    };
+    if !exactly(map, &["path", "path_key", "salt", "seq"]) {
+        return Err("an opening does not have exactly its four fields");
+    }
+    let ok = map
+        .get("path")
+        .and_then(Value::as_str)
+        .is_some_and(plain_relative)
+        && map
+            .get("path_key")
+            .is_some_and(|k| k.is_null() || k.as_str().is_some_and(is_hash))
+        && map
+            .get("salt")
+            .is_some_and(|k| k.is_null() || k.as_str().is_some_and(is_hash))
+        && map.get("seq").and_then(int).is_some_and(|n| n >= 1);
+    if ok {
+        Ok(())
+    } else {
+        Err("an opening is not of its form")
+    }
+}
+
+/// A list of entries checked by `each`, each path at most once, sorted.
+fn entries_ok(
+    value: &Value,
+    each: fn(&Value) -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    let Value::Array(items) = value else {
+        return Ok(false);
+    };
+    for item in items {
+        each(item)?;
+    }
+    let paths: Vec<&str> = items
+        .iter()
+        .filter_map(|i| i.get("path").and_then(Value::as_str))
+        .collect();
+    if paths.windows(2).any(|w| w[0] >= w[1]) {
+        return Err("a list of files is not sorted by path, each once");
+    }
+    Ok(true)
 }
 
 fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
@@ -289,34 +453,51 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
     for (key, want) in fields {
         let value = body.get(*key).unwrap_or(&Value::Null);
         let ok = match want {
-            Kind::Str => value.is_string(),
-            Kind::StrOrNull => value.is_string() || value.is_null(),
-            Kind::Int => value.as_i64().is_some_and(|n| n >= 0),
-            Kind::IntOrNull => value.is_null() || value.as_i64().is_some_and(|n| n >= 0),
+            Kind::WordOrNull => value.is_null() || value.as_str().is_some_and(is_word),
+            Kind::Text => value.as_str().is_some_and(is_text),
+            Kind::Exact(text) => value.as_str() == Some(*text),
+            Kind::Int => int(value).is_some(),
+            Kind::IntOrNull => value.is_null() || int(value).is_some(),
             Kind::Bool => value.is_boolean(),
+            Kind::BoolOrNull => value.is_null() || value.is_boolean(),
             Kind::Hash => value.as_str().is_some_and(is_hash),
             Kind::HashOrNull => value.is_null() || value.as_str().is_some_and(is_hash),
+            Kind::OidOrNull => value.is_null() || value.as_str().is_some_and(is_oid),
+            Kind::PathOrNull => value.is_null() || value.as_str().is_some_and(plain_relative),
+            Kind::Prefix => {
+                value.is_null()
+                    || value
+                        .as_str()
+                        .is_some_and(|p| p.is_empty() || plain_relative(p))
+            }
             Kind::OneOf(words) => value.as_str().is_some_and(|w| words.contains(&w)),
-            Kind::Tree => value.as_str().is_some_and(is_oid),
+            Kind::OneOfOrNull(words) => {
+                value.is_null() || value.as_str().is_some_and(|w| words.contains(&w))
+            }
+            Kind::Str => value.is_string(),
             Kind::Files => match value {
                 Value::Array(items) => {
                     for item in items {
-                        file_ok(item)?;
+                        file_ok(item).map_err(str::to_string)?;
                     }
                     true
                 }
                 _ => false,
             },
+            Kind::BeforeRun => entries_ok(value, before_ok).map_err(str::to_string)?,
+            Kind::Opened => entries_ok(value, opened_ok).map_err(str::to_string)?,
             Kind::Receipt => {
                 // Version 1 knows one receipt: none. Any other is one this
                 // format cannot check, invented or not.
                 let Value::Object(receipt) = value else {
                     return Err("a completion's receipt is not an object".into());
                 };
-                let status = receipt.get("status").and_then(Value::as_str);
-                if status != Some(RECEIPT_ABSENT)
-                    || receipt.len() != 2
-                    || !receipt.get("reason").is_some_and(Value::is_string)
+                if receipt.get("status").and_then(Value::as_str) != Some(RECEIPT_ABSENT)
+                    || !exactly(receipt, &["reason", "status"])
+                    || !receipt
+                        .get("reason")
+                        .and_then(Value::as_str)
+                        .is_some_and(is_text)
                 {
                     return Err(
                         "a completion carries a receipt this format cannot check: Carpe Diem gives none, so it was not the operator's"
@@ -328,8 +509,8 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
             Kind::Seqs => match value {
                 Value::Array(items) => {
                     !items.is_empty()
-                        && items.iter().all(|i| i.as_u64().is_some_and(|n| n >= 1))
-                        && items.windows(2).all(|w| w[0].as_u64() < w[1].as_u64())
+                        && items.iter().all(|i| int(i).is_some_and(|n| n >= 1))
+                        && items.windows(2).all(|w| int(&w[0]) < int(&w[1]))
                 }
                 _ => false,
             },
@@ -339,6 +520,13 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
                 "a {kind} line's `{key}` is not what version 1 writes"
             ));
         }
+    }
+    // A tool call names its file one way at most.
+    if kind == "tool.call"
+        && !body.get("path").is_some_and(Value::is_null)
+        && !body.get("path_key").is_some_and(Value::is_null)
+    {
+        return Err("a tool.call line names its file by its path and its print both".into());
     }
     Ok(())
 }
@@ -352,7 +540,31 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
 struct Recorded {
     entry: Value,
     line: usize,
+    seq: u64,
     by_hand: bool,
+}
+
+/// The last state of every file, by its path and by its print.
+#[derive(Default)]
+struct Records {
+    by_path: HashMap<String, Recorded>,
+    by_print: HashMap<String, Recorded>,
+}
+
+/// Whether `public` is the canonical encoding of an Ed25519 point (its `y`
+/// under the field's prime, no sign on a zero `x`): re-encoding the point
+/// gives the same bytes. With `verify_strict` (a key or an `R` of small
+/// order refused, `S` under the group's order), what ADR-0131 calls
+/// strict.
+fn canonical_point(public: &[u8; 32]) -> Option<VerifyingKey> {
+    let key = VerifyingKey::from_bytes(public).ok()?;
+    (key.to_edwards().compress().to_bytes() == *public).then_some(key)
+}
+
+/// [`canonical_point`], for a test.
+#[cfg(test)]
+pub(super) fn canonical_key_for_tests(public: &[u8; 32]) -> Option<VerifyingKey> {
+    canonical_point(public)
 }
 
 fn signature_ok(
@@ -360,14 +572,18 @@ fn signature_ok(
     body: &Map<String, Value>,
     trust: &Trust,
 ) -> Result<[u8; 32], (&'static str, String)> {
+    let not_a_key = || {
+        (
+            "bad_key",
+            "the checkpoint's key is not an Ed25519 public key".to_string(),
+        )
+    };
     let public = body
         .get("key")
         .and_then(Value::as_str)
         .and_then(super::key::decode_public)
-        .ok_or((
-            "bad_key",
-            "the checkpoint's key is not an Ed25519 public key".to_string(),
-        ))?;
+        .ok_or_else(not_a_key)?;
+    let key = canonical_point(&public).ok_or_else(not_a_key)?;
     let signature = body
         .get("signature")
         .and_then(Value::as_str)
@@ -379,12 +595,6 @@ fn signature_ok(
         ))?;
     let message = format::signed_message(&line.run, line.seq, &line.body)
         .map_err(|e| ("bad_signature", e.0))?;
-    let key = VerifyingKey::from_bytes(&public).map_err(|_| {
-        (
-            "bad_key",
-            "the checkpoint's key is not an Ed25519 public key".to_string(),
-        )
-    })?;
     key.verify_strict(&message, &Signature::from_bytes(&signature))
         .map_err(|_| {
             (
@@ -408,7 +618,7 @@ fn signature_ok(
 /// still needs.
 struct Checked {
     summary: Summary,
-    recorded: HashMap<String, Recorded>,
+    records: Records,
     checkpoint_line: usize,
     checkpoint: Line,
 }
@@ -417,7 +627,7 @@ struct Checked {
 pub fn verify(note: &str, trust: &Trust, expect: &Expect) -> Verdict {
     let Checked {
         mut summary,
-        recorded,
+        records,
         checkpoint_line,
         checkpoint,
     } = journal(note, trust)?;
@@ -450,7 +660,7 @@ pub fn verify(note: &str, trust: &Trust, expect: &Expect) -> Verdict {
         compare(
             &body,
             facts,
-            &recorded,
+            &records,
             checkpoint_line,
             checkpoint.seq,
             &mut summary,
@@ -515,8 +725,30 @@ pub fn verify_with(
     )
 }
 
+/// Records each file of a `write` line as its last state.
+fn record_files(body: &Map<String, Value>, n: usize, seq: u64, records: &mut Records) {
+    let by_hand = body.get("attribution").and_then(Value::as_str) == Some("hand");
+    let Some(Value::Array(files)) = body.get("files") else {
+        return;
+    };
+    for file in files {
+        let recorded = Recorded {
+            entry: file.clone(),
+            line: n,
+            seq,
+            by_hand,
+        };
+        if let Some(path) = file.get("path").and_then(Value::as_str) {
+            records.by_path.insert(path.to_string(), recorded);
+        } else if let Some(key) = file.get("path_key").and_then(Value::as_str) {
+            records.by_print.insert(key.to_string(), recorded);
+        }
+    }
+}
+
 /// The note's shape, its lines, its chain, its bodies, its condensations
 /// and its signatures, ending on a checkpoint: everything but the diff.
+#[allow(clippy::too_many_lines)]
 fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
     let texts = split_note(note).map_err(|(line, why)| fault(line, None, "malformed", why.0))?;
     let mut summary = Summary {
@@ -526,8 +758,10 @@ fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
     let mut prev = GENESIS.to_string();
     let mut kinds: Vec<String> = Vec::with_capacity(texts.len());
     let mut forgotten: BTreeSet<u64> = BTreeSet::new();
-    let mut recorded: HashMap<String, Recorded> = HashMap::new();
+    let mut records = Records::default();
     let mut last_checkpoint: Option<(usize, Line)> = None;
+    let mut jail: Option<bool> = None;
+    let mut started = false;
     for (i, text) in texts.iter().enumerate() {
         let n = i + 1;
         let line = parse_line(text).map_err(|why| fault(n, None, "malformed", why.0))?;
@@ -562,51 +796,52 @@ fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
             ));
         }
         if !TYPES.contains(&line.kind.as_str()) {
+            // Never quoted: the type of a line no signature covered yet.
             return Err(fault(
                 n,
                 seq,
                 "type",
-                format!("version 1 knows no line of type `{}`", line.kind),
+                "this line is of a type version 1 does not know",
             ));
         }
         let Value::Object(body) = &line.body else {
             return Err(fault(n, seq, "malformed", "a body is not an object"));
         };
         body_ok(&line.kind, body).map_err(|why| fault(n, seq, "body", why))?;
+        let word = |key: &str| body.get(key).and_then(Value::as_str).map(str::to_string);
         match line.kind.as_str() {
             "write" => {
                 summary.writes += 1;
-                let by_hand = body.get("attribution").and_then(Value::as_str) == Some("hand");
-                if let Some(Value::Array(files)) = body.get("files") {
-                    for file in files {
-                        if let Some(sha) = file.get("path").and_then(Value::as_str) {
-                            recorded.insert(
-                                sha.to_string(),
-                                Recorded {
-                                    entry: file.clone(),
-                                    line: n,
-                                    by_hand,
-                                },
-                            );
-                        }
-                    }
-                }
+                record_files(body, n, line.seq, &mut records);
             }
             "tool.call" => summary.tool_calls += 1,
             "approval" => summary.approvals += 1,
+            "permission" => summary.permissions += 1,
+            "sandbox" => {
+                let said = body.get("sandboxed").and_then(Value::as_bool) == Some(true);
+                jail = Some(jail.unwrap_or(true) && said);
+            }
             "model.usage" => {
                 summary.completions += 1;
                 summary.receipts_absent += 1;
-                if let Some(model) = body.get("model").and_then(Value::as_str) {
-                    summary.models.insert(model.to_string());
+                if let Some(model) = word("model") {
+                    summary.models.insert(model);
                 }
-                if let Some(route) = body.get("route_declared").and_then(Value::as_str) {
-                    summary.routes_declared.insert(route.to_string());
+                if let Some(route) = word("route_declared") {
+                    summary.routes_declared.insert(route);
                 }
             }
-            "invocation" | "run.started" => {
-                if let Some(model) = body.get("model").and_then(Value::as_str) {
-                    summary.models.insert(model.to_string());
+            "run.started" | "invocation" => {
+                if let Some(model) = word("model") {
+                    summary.models.insert(model);
+                }
+                if line.kind == "run.started" || !started {
+                    summary.engine = word("engine").or(summary.engine.take());
+                    summary.mode = word("mode").or(summary.mode.take());
+                }
+                if line.kind == "run.started" {
+                    started = true;
+                    summary.source = word("source");
                 }
             }
             "condensation" => {
@@ -665,6 +900,18 @@ fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
                 checkpoint_shape(body).map_err(|why| fault(n, seq, "checkpoint", why))?;
                 let public = signature_ok(&line, body, trust)
                     .map_err(|(code, why)| fault(n, seq, code, why))?;
+                // Lines the device could not write (a queue full, a task
+                // fallen, an append refused) make the journal incomplete,
+                // whatever it holds (second pass, M3).
+                let lost = body.get("lost").and_then(Value::as_u64).unwrap_or(0);
+                if lost > 0 {
+                    return Err(fault(
+                        n,
+                        seq,
+                        "incomplete",
+                        format!("the device lost {lost} line(s) of this journal before this checkpoint: it is incomplete"),
+                    ));
+                }
                 summary.keys.insert(fingerprint(&public));
                 summary.checkpoints += 1;
                 last_checkpoint = Some((n, line.clone()));
@@ -690,42 +937,44 @@ fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
             "lines follow the last checkpoint: they are signed by no one",
         ));
     }
+    summary.sandboxed = jail;
+    if summary.source.as_deref() == Some("app") {
+        summary.partial.push("app_run");
+    }
     Ok(Checked {
         summary,
-        recorded,
+        records,
         checkpoint_line,
         checkpoint,
     })
 }
 
-fn checkpoint_shape(body: &Map<String, Value>) -> Result<(), String> {
+fn checkpoint_shape(body: &Map<String, Value>) -> Result<(), &'static str> {
     let commit = body.get("commit").and_then(Value::as_str);
-    let base = body.get("base");
     let prefix = body.get("prefix");
-    let before = body.get("before_run").and_then(Value::as_array);
+    let empty = |key: &str| {
+        body.get(key)
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+    };
     match body.get("kind").and_then(Value::as_str) {
         Some("commit") => {
             if !commit.is_some_and(is_oid) {
-                return Err("a commit checkpoint names no commit".into());
+                return Err("a commit checkpoint names no commit");
             }
-            if !base.is_some_and(|b| b.is_null() || b.as_str().is_some_and(is_oid)) {
-                return Err("a commit checkpoint's base is not a commit".into());
-            }
-            if !prefix
-                .and_then(Value::as_str)
-                .is_some_and(|p| p.is_empty() || crate::code::mirror::safe_relative(p).is_some())
-            {
-                return Err("a commit checkpoint's folder is not a relative path".into());
+            if !prefix.is_some_and(Value::is_string) {
+                return Err("a commit checkpoint's folder is not a relative path");
             }
             Ok(())
         }
         _ => {
             if commit.is_some()
-                || !base.is_some_and(Value::is_null)
+                || !body.get("base").is_some_and(Value::is_null)
                 || !prefix.is_some_and(Value::is_null)
-                || before.is_none_or(|b| !b.is_empty())
+                || !empty("before_run")
+                || !empty("opened")
             {
-                return Err("a run's end checkpoint names a commit".into());
+                return Err("a run's end checkpoint names a commit");
             }
             Ok(())
         }
@@ -743,10 +992,38 @@ fn state_of(entry: &Value) -> Option<Option<(String, String)>> {
     }
 }
 
+/// Whether the journal's recorded `entry`, opened by `salt`, is the
+/// commit's `after`.
+fn opens_to(entry: &Value, salt: Option<&str>, after: Option<&(String, String)>) -> bool {
+    match (entry.get("state").and_then(Value::as_str), salt, after) {
+        (Some("present"), Some(salt), Some((mode, oid))) => {
+            entry.get("mode").and_then(Value::as_str) == Some(mode.as_str())
+                && entry.get("object_key").and_then(Value::as_str)
+                    == Some(format::object_key(salt, mode, oid).as_str())
+        }
+        (Some("absent"), None, None) => true,
+        _ => false,
+    }
+}
+
+/// `path` relative to the run's folder `prefix` (`""`: the repository's
+/// top), when it lies in it: the prefix, then `/`, then the rest.
+#[must_use]
+pub fn inside(prefix: &str, path: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return Some(path.to_string());
+    }
+    path.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !rest.is_empty())
+        .map(str::to_string)
+}
+
+#[allow(clippy::too_many_lines)]
 fn compare(
     body: &Map<String, Value>,
     facts: &CommitFacts,
-    recorded: &HashMap<String, Recorded>,
+    records: &Records,
     checkpoint_line: usize,
     checkpoint_seq: u64,
     summary: &mut Summary,
@@ -769,95 +1046,151 @@ fn compare(
             "the diff compared is not the one the checkpoint names".into(),
         ));
     }
+    // The diff is the commit's own: from its first parent (second pass, B3).
+    if facts.parent != named_base {
+        return Err(at(
+            "commit",
+            checkpoint_line,
+            "the checkpoint's base is not the commit's first parent: the diff it names is not the commit's own".into(),
+        ));
+    }
     let prefix = body
         .get("prefix")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut before: BTreeMap<String, Value> = BTreeMap::new();
-    if let Some(Value::Array(entries)) = body.get("before_run") {
-        for entry in entries {
-            if let Some(sha) = entry.get("path").and_then(Value::as_str) {
-                before.insert(sha.to_string(), entry.clone());
-            }
-        }
+    let listed = |key: &str| -> BTreeMap<String, Value> {
+        body.get(key)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some((e.get("path")?.as_str()?.to_string(), e.clone())))
+            .collect()
+    };
+    let before = listed("before_run");
+    let opened = listed("opened");
+    if let Some(both) = opened.keys().find(|p| before.contains_key(*p)) {
+        return Err(at(
+            "before_run",
+            checkpoint_line,
+            format!("\"{both}\" is said both written by the run and changed before it"),
+        ));
     }
-    let mut used_before: BTreeSet<String> = BTreeSet::new();
+    let mut used: BTreeSet<String> = BTreeSet::new();
     for change in &facts.changes {
-        let relative = if prefix.is_empty() {
-            Some(change.path.as_str())
-        } else {
-            change
-                .path
-                .strip_prefix(prefix)
-                .and_then(|rest| rest.strip_prefix('/'))
-        };
-        let Some(relative) = relative else {
+        let Some(relative) = inside(prefix, &change.path) else {
             return Err(at(
                 "undeclared_change",
                 checkpoint_line,
                 format!(
-                    "\"{}\" changed in the commit, outside the run's folder: a modification the journal does not declare",
+                    "\"{}\" changed in the commit, outside the run's folder: a change the journal does not declare",
                     change.path
                 ),
             ));
         };
-        // Matched by its path: a file the journal names only by a print
-        // matches nothing, and its change is not declared.
-        let sha = relative.to_string();
-        let (entry, line, by_hand) = match recorded.get(&sha) {
-            Some(found) => (found.entry.clone(), found.line, found.by_hand),
-            None => match before.get(&sha) {
-                Some(entry) => {
-                    used_before.insert(sha.clone());
-                    (entry.clone(), checkpoint_line, false)
-                }
-                None => {
-                    return Err(at(
-                        "undeclared_change",
-                        checkpoint_line,
-                        format!(
-                            "\"{}\" changed in the commit and the journal records no write of it: a human modification it does not declare",
-                            change.path
-                        ),
-                    ))
-                }
-            },
-        };
-        let Some(state) = state_of(&entry) else {
-            return Err(at(
-                "undeclared_change",
-                line,
-                format!(
-                    "the journal could not read what \"{}\" held, so its change is not declared",
-                    change.path
-                ),
-            ));
-        };
-        if state != change.after {
-            return Err(at(
-                "undeclared_change",
-                line,
-                format!(
-                    "\"{}\" in the commit is not what the journal last recorded: a modification it does not declare",
-                    change.path
-                ),
-            ));
+        if let Some(opening) = opened.get(&relative) {
+            used.insert(relative.clone());
+            // The journal's last state of the file, by its path or by the
+            // print the opening names it by (second pass, M5).
+            let recorded = match opening.get("path_key").and_then(Value::as_str) {
+                None => records.by_path.get(&relative),
+                Some(_) if records.by_path.contains_key(&relative) => None,
+                Some(key) => records.by_print.get(key),
+            };
+            let Some(recorded) = recorded else {
+                return Err(at(
+                    "opened",
+                    checkpoint_line,
+                    format!(
+                        "the checkpoint opens \"{}\" as a file the journal records, and it records none by that name",
+                        change.path
+                    ),
+                ));
+            };
+            if opening.get("seq").and_then(Value::as_u64) != Some(recorded.seq) {
+                return Err(at(
+                    "opened",
+                    checkpoint_line,
+                    format!(
+                        "the checkpoint opens another state of \"{}\" than the last one the journal records",
+                        change.path
+                    ),
+                ));
+            }
+            if recorded.entry.get("state").and_then(Value::as_str) == Some("unknown") {
+                return Err(at(
+                    "undeclared_change",
+                    recorded.line,
+                    format!(
+                        "the journal could not read what \"{}\" held, so its change is not declared",
+                        change.path
+                    ),
+                ));
+            }
+            let salt = opening.get("salt").and_then(Value::as_str);
+            if !opens_to(&recorded.entry, salt, change.after.as_ref()) {
+                return Err(at(
+                    "undeclared_change",
+                    recorded.line,
+                    format!(
+                        "\"{}\" in the commit is not what the journal last recorded: a change it does not declare",
+                        change.path
+                    ),
+                ));
+            }
+            summary.compared += 1;
+            if recorded.by_hand {
+                summary.by_hand += 1;
+            }
+            continue;
         }
-        summary.compared += 1;
-        if by_hand {
-            summary.by_hand += 1;
-        }
-        if before.contains_key(&sha) && !recorded.contains_key(&sha) {
+        if let Some(entry) = before.get(&relative) {
+            used.insert(relative.clone());
+            if state_of(entry).as_ref() != Some(&change.after) {
+                return Err(at(
+                    "undeclared_change",
+                    checkpoint_line,
+                    format!(
+                        "\"{}\" in the commit is not what it was when the run started: a change the journal does not declare",
+                        change.path
+                    ),
+                ));
+            }
+            summary.compared += 1;
             summary.before_run += 1;
+            continue;
         }
+        if records.by_path.contains_key(&relative) {
+            return Err(at(
+                "opened",
+                checkpoint_line,
+                format!(
+                    "the checkpoint does not open the journal's last state of \"{}\", which the commit changes",
+                    change.path
+                ),
+            ));
+        }
+        return Err(at(
+            "undeclared_change",
+            checkpoint_line,
+            format!(
+                "\"{}\" changed in the commit and the journal records no write of it: a change it does not declare",
+                change.path
+            ),
+        ));
     }
-    if let Some(extra) = before.keys().find(|sha| !used_before.contains(*sha)) {
-        let _ = extra;
+    if before.keys().any(|path| !used.contains(path)) {
         return Err(at(
             "before_run",
             checkpoint_line,
             "the checkpoint says a file changed before the run that the diff does not change"
                 .into(),
+        ));
+    }
+    if opened.keys().any(|path| !used.contains(path)) {
+        return Err(at(
+            "opened",
+            checkpoint_line,
+            "the checkpoint opens a file the diff does not change".into(),
         ));
     }
     Ok(())

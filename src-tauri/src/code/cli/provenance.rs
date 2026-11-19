@@ -60,10 +60,10 @@ fn verify_command(args: &ProvenanceArgs) -> i32 {
         match std::fs::read_to_string(as_file) {
             Ok(note) => (note, None),
             Err(error) => {
-                say(&format!(
+                say(&format::shown(&format!(
                     "not verified: {} cannot be read: {error} [unreadable]",
                     as_file.display()
-                ));
+                )));
                 return EXIT_FAILED;
             }
         }
@@ -85,7 +85,10 @@ fn verify_command(args: &ProvenanceArgs) -> i32 {
         match export::read_note(repo, &commit) {
             Ok(note) => (note, Some(commit)),
             Err(error) => {
-                say(&format!("not verified: {} [{}]", error.message, error.code));
+                say(&format::shown(&format!(
+                    "not verified: {} [{}]",
+                    error.message, error.code
+                )));
                 return EXIT_FAILED;
             }
         }
@@ -96,50 +99,31 @@ fn verify_command(args: &ProvenanceArgs) -> i32 {
     let verdict = verify::verify_with(&note, &trust, commit, |named, base| {
         export::facts(repo.as_ref()?, named, base).ok()
     });
-    match verdict {
-        Ok(summary) => {
-            let keys: Vec<String> = summary.keys.iter().map(|k| k[..16].to_string()).collect();
-            let mut text = format!(
-                "verified: run {}, {} lines, {} checkpoints signed by {}",
-                summary.run,
-                summary.lines,
-                summary.checkpoints,
-                keys.join(", ")
-            );
-            if let Some(commit) = &summary.commit {
-                text.push_str(&format!(
-                    "; commit {commit}: {} files compared, {} last changed by hand (declared), {} changed before the run",
-                    summary.compared, summary.by_hand, summary.before_run
-                ));
-            }
-            text.push_str(&format!(
-                ". Receipts: absent for {} completions: Carpe Diem returns none, and its TEE attests the inference, not what ran on this device, which the signature covers.",
-                summary.completions
-            ));
-            if !summary.routes_declared.is_empty() {
-                let routes: Vec<&str> =
-                    summary.routes_declared.iter().map(String::as_str).collect();
-                text.push_str(&format!(
-                    " Routes the operator declared: {}.",
-                    routes.join(", ")
-                ));
-            }
-            say(&text);
-            EXIT_COMPLETED
-        }
-        Err(fault) => {
-            let at = match fault.seq {
-                Some(seq) => format!("line {} (seq {seq})", fault.line),
-                None if fault.line == 0 => "the note".to_string(),
-                None => format!("line {}", fault.line),
-            };
-            say(&format!(
-                "not verified: {at}: {} [{}]",
-                fault.message, fault.code
-            ));
-            EXIT_FAILED
-        }
+    let (text, code) = crate::code::provenance::verdict_text(&verdict);
+    say(&text);
+    match code {
+        0 => EXIT_COMPLETED,
+        1 => EXIT_FAILED,
+        other => other,
     }
+}
+
+/// `provenance keys`: this device's public keys and their fingerprints, as
+/// its `keys.json` lists them, to hand to a reviewer (second pass, B5).
+/// Read from the file alone: the keychain is never opened.
+fn keys_command(data_dir: &Path) -> i32 {
+    let listed = key::trusted_in(data_dir);
+    if listed.is_empty() {
+        say("no provenance key listed here yet: a key is listed when it first signs a checkpoint");
+        return EXIT_FAILED;
+    }
+    for entry in listed {
+        say(&format::shown(&format!(
+            "{} fingerprint {} public {}",
+            entry.label, entry.fingerprint, entry.public
+        )));
+    }
+    EXIT_COMPLETED
 }
 
 async fn attach_command(args: &ProvenanceArgs, data_dir: &Path) -> Result<(), String> {
@@ -199,6 +183,9 @@ pub(super) fn main(args: &ProvenanceArgs) -> i32 {
         eprintln!("The app's data folder cannot be found here; pass --data-dir.");
         return EXIT_USAGE;
     };
+    if args.command == "keys" {
+        return keys_command(&data_dir);
+    }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -216,6 +203,9 @@ pub(super) fn main(args: &ProvenanceArgs) -> i32 {
             export_command(args, &data_dir).await
         }
     });
+    // A keychain that does not answer holds a blocking task: the process
+    // ends anyway (second pass, B1).
+    super::shut(runtime);
     match done {
         Ok(()) => EXIT_COMPLETED,
         Err(message) => {

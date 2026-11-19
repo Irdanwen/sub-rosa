@@ -314,12 +314,21 @@ journal stays unsigned.
     subrosa-code provenance export <run_id>            # the journal up to its last checkpoint
     subrosa-code provenance verify HEAD                # offline: the note of HEAD, in this repository
     subrosa-code provenance verify note.txt --key <base64> --repo <folder>
+    subrosa-code provenance keys                       # this device's public keys and fingerprints, for a reviewer
 
 The note lives under `refs/notes/subrosa-provenance` (push it with
 `git push origin refs/notes/subrosa-provenance`). `verify` trusts this
 device's keys (`<data>/code-provenance/keys.json`), each `--key`, and a
-`--trusted` list in the same format; it prints `verified: …` and exits 0, or
-`not verified: line N (seq S): <why> [<code>]` and exits 1. It checks the
+`--trusted` list in the same format; it prints `verified: …` (the run's
+engine, mode, models and decisions included) and exits 0; `verified outside
+the jail: …` and exits 4 when the journal does not say the run worked in the
+jail (this device's own trust does not hold for it then); or `not verified:
+line N (seq S): <why> [<code>]` and exits 1 (a journal that lost lines is
+`[incomplete]`). Every line it prints is escaped: nothing a note holds can
+move the cursor or rewrite the verdict. A third party can check a note
+without Sub Rosa: `python3 -I scripts/provenance_verify.py note.txt
+--trusted keys.json` (or `--repo <folder> <commit> --key <base64>`), written
+from ADR-0131 alone. It checks the
 chain, the signature, the continuity, the condensations and, for a commit,
 that every file the diff changes is what the journal last recorded (a change
 no step declared is refused). Carpe Diem returns no attestation receipt per

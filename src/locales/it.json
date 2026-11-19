@@ -7425,5 +7425,13 @@
   "Zone tools": "Strumenti zona",
   "Zoom": "Zoom",
   "Zoom in": "Ingrandisci",
-  "Zoom out": "Riduci"
+  "Zoom out": "Riduci",
+  "Provenance: verified outside the jail": "Provenienza: verificata fuori dall'isolamento",
+  "· partial journal": "· registro parziale",
+  "Partial journal: the app's runs do not record their tool calls and completions yet.": "Registro parziale: le esecuzioni dell'app non registrano ancora le chiamate agli strumenti né le risposte.",
+  "This run's journal is chained and signed, but nothing in it says the run worked in the jail: the agent could reach this device's keys and database, so this device's own trust does not hold for it.": "Il registro di questa esecuzione è concatenato e firmato, ma nulla dice che l'esecuzione abbia lavorato nell'isolamento: l'agente poteva raggiungere le chiavi e il database di questo dispositivo, quindi la fiducia di questo dispositivo non vale per essa.",
+  "Model: {models}. Mode: {mode}. Engine: {engine}.": "Modello: {models}. Modalità: {mode}. Motore: {engine}.",
+  "unknown": "sconosciuto",
+  "This device lost lines of the journal: it is incomplete.": "Questo dispositivo ha perso righe del registro: è incompleto.",
+  "The commit's note does not open the journal's record of a file it changes.": "La nota del commit non apre ciò che il registro ha salvato di un file che modifica."
 }

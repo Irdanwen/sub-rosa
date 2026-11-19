@@ -27,6 +27,9 @@ pub const NOTE_HEADER: &str = "subrosa-provenance/1";
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// What a checkpoint's signature is over starts with these bytes.
 pub const SIGNATURE_DOMAIN: &str = "subrosa-provenance/1 checkpoint\n";
+/// The largest integer a body holds (2^53 - 1): every integer of a body
+/// is from 0 to it.
+pub const MAX_SAFE_INT: u64 = 9_007_199_254_740_991;
 /// The git notes ref the journal is exported to.
 pub const NOTES_REF: &str = "refs/notes/subrosa-provenance";
 
@@ -39,8 +42,10 @@ pub const TYPES: &[&str] = &[
     "tool.call",
     "write",
     "approval",
+    "permission",
     "model.usage",
     "error",
+    "sandbox",
     "condensation",
     "checkpoint",
 ];
@@ -48,6 +53,12 @@ pub const TYPES: &[&str] = &[
 /// The types a condensation may forget: what the model was shown, never
 /// what the run did to the folder, what was decided or a checkpoint.
 pub const FORGETTABLE: &[&str] = &["tool.call", "model.usage", "error"];
+
+/// What a completion's receipt says when there is none (the only receipt
+/// version 1 writes), and what a run's start says a TEE attests.
+pub const RECEIPT_REASON: &str = "the operator provides no attestation receipt per completion";
+pub const ATTESTATION: &str =
+    "inference only, by the operator; this device's signature covers the rest";
 
 /// The only receipt status version 1 admits. Carpe Diem returns no
 /// attestation receipt per completion (ADR-0128): a receipt that says
@@ -95,6 +106,115 @@ pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
 #[must_use]
 pub fn is_oid(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Whether `text` is a run id: 1 to 64 of `A-Z a-z 0-9 _ -`.
+#[must_use]
+pub fn is_run_id(text: &str) -> bool {
+    (1..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Whether `text` is a word (a model, a tool, an engine, a mode, a
+/// status): 1 to 100 of `A-Z a-z 0-9 . _ - + :`. Every word a body
+/// carries has this form, so none can hold a control, a space or a
+/// direction mark.
+#[must_use]
+pub fn is_word(text: &str) -> bool {
+    (1..=100).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'+' | b':'))
+}
+
+/// Whether `text` is a short sentence: 1 to 200 printable ASCII
+/// characters (a condensation's reason, a receipt's).
+#[must_use]
+pub fn is_text(text: &str) -> bool {
+    (1..=200).contains(&text.len()) && text.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
+/// Whether `at` is a line's time as version 1 writes it: UTC, to the
+/// millisecond, `YYYY-MM-DDTHH:MM:SS.mmmZ`, a day that exists (no leap
+/// second, hours 00 to 23).
+#[must_use]
+pub fn is_at(at: &str) -> bool {
+    let b = at.as_bytes();
+    if b.len() != 24 {
+        return false;
+    }
+    let shape = b.iter().enumerate().all(|(i, c)| match i {
+        4 | 7 => *c == b'-',
+        10 => *c == b'T',
+        13 | 16 => *c == b':',
+        19 => *c == b'.',
+        23 => *c == b'Z',
+        _ => c.is_ascii_digit(),
+    });
+    if !shape {
+        return false;
+    }
+    let n = |from: usize, to: usize| -> u32 {
+        at[from..to]
+            .bytes()
+            .fold(0, |acc, c| acc * 10 + u32::from(c - b'0'))
+    };
+    let (year, month, day) = (n(0, 4), n(5, 7), n(8, 10));
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=days).contains(&day) && n(11, 13) <= 23 && n(14, 16) <= 59 && n(17, 19) <= 59
+}
+
+/// The one escaper of everything a note, a repository or a run brings
+/// to a display (lot C8.2, second pass, E1): every control character
+/// (U+0000 to U+001F, U+007F to U+009F: escape sequences, carriage
+/// return, backspace, new lines), every direction or invisible format
+/// mark (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069,
+/// U+FEFF) and the line and paragraph separators (U+2028, U+2029) are
+/// written `\u{..}`. The verifier's sentences hold no other text, so what
+/// it prints is one line a terminal shows as it is. Idempotent: what it
+/// writes holds nothing it escapes.
+#[must_use]
+pub fn shown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if escaped(c) {
+            out.push_str(&format!("\\u{{{:x}}}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether [`shown`] escapes `c`.
+#[must_use]
+pub fn escaped(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            u32::from(c),
+            0x061c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff | 0x2028 | 0x2029
+        )
+}
+
+/// The commitment a `write` line keeps of a file's object (second pass,
+/// M6): SHA-256 of the text `subrosa-provenance/1 object`, a new line, the
+/// salt, a new line, the mode, a new line, the object name; the salt is 64
+/// lowercase hex digits the device derives per step and file (`Keyer::salt`). A note opens a commitment only for the
+/// files its commit's diff holds (the checkpoint's `opened`): the object of
+/// a content never committed is not in the note, in clear or as a git
+/// object name a dictionary would find.
+#[must_use]
+pub fn object_key(salt: &str, mode: &str, oid: &str) -> String {
+    sha256_hex(format!("subrosa-provenance/1 object\n{salt}\n{mode}\n{oid}").as_bytes())
 }
 
 /// Whether `text` is 64 lowercase hex digits.
@@ -213,11 +333,21 @@ pub fn parse_line(text: &str) -> Result<Line, Malformed> {
     if !is_hash(&prev) {
         return Err(Malformed("`prev` is not a hash".into()));
     }
+    let at = string("at")?;
+    if !is_at(&at) {
+        return Err(Malformed(
+            "`at` is not a time of the form 2026-11-19T10:00:00.000Z".into(),
+        ));
+    }
+    let run = string("run")?;
+    if !is_run_id(&run) {
+        return Err(Malformed("`run` is not a run id".into()));
+    }
     Ok(Line {
-        at: string("at")?,
+        at,
         body,
         prev,
-        run: string("run")?,
+        run,
         seq,
         kind: string("type")?,
         text: text.to_string(),

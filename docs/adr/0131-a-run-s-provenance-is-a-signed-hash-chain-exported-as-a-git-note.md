@@ -249,3 +249,295 @@ reads its objects from the shadow tree off the async runtime.
   A note is data until it is verified: `--output=…` as a commit would be an
   option to git. Names reach git only after the note passed, exact, after
   `--end-of-options`.
+
+## Addendum 2026-11-19: the format, complete, for a third party (second pass)
+
+The audit of the first version (6.5/10) found that this ADR alone did not
+let a third party write a verifier (20 of 62 tampered notes passed one
+written from it), that a note could make the verifier print a verdict of
+its own, that lines could be lost in silence, and that a run outside the
+jail was called verified. Version 1 had shipped in no release, so it is
+corrected in place rather than numbered 2: this section **supersedes point
+3** ("Format, version 1") and amends points 2, 4, 6, 7 and 8 and the Cost.
+A verifier written from this section alone is in the repository:
+`scripts/provenance_verify.py` (standard library only, Ed25519 written out);
+the gate runs it over the whole corpus and requires the app's verdict and
+fault code on every note (`a_verifier_written_from_the_adr_alone_agrees_on_the_whole_corpus`:
+87 notes, 0 divergence).
+
+### The note
+
+UTF-8, no byte order mark. The text `subrosa-provenance/1` and a line feed
+(`\n`, never `\r\n`), then one journal line per text line, each ended by a
+line feed, no empty line, the last a checkpoint. Lines are in seq order
+from 1, all of one run.
+
+### A line
+
+The canonical JSON (below) of an object with exactly these seven members:
+
+| member | form |
+|---|---|
+| `at` | the time the device wrote it, exactly `YYYY-MM-DDTHH:MM:SS.mmmZ` (24 characters, ASCII digits, UTC): a month 01 to 12, a day that exists in that month (leap years by the Gregorian rule), hours 00 to 23, minutes and seconds 00 to 59 (no leap second). Not ordered between lines: a clock may go back. |
+| `body` | an object, of the type's closed form (below) |
+| `prev` | 64 lowercase hex: the SHA-256 of the previous line's bytes, 64 zeros for seq 1 |
+| `run` | the run id: 1 to 64 of `A-Z a-z 0-9 _ -`, the same on every line |
+| `seq` | an integer, the line's place in the note (1, 2, …) |
+| `type` | one of the twelve types below |
+| `v` | the integer 1 |
+
+A line's hash is the SHA-256 of its exact bytes, lowercase hex.
+
+### Encoding (canonical JSON)
+
+RFC 8785 restricted: no whitespace outside strings; an object's members
+sorted by key, keys of `a-z 0-9 _` only (so byte order is JCS's order), no
+key twice; a string writes `"` and `\` escaped, U+0008, U+0009, U+000A,
+U+000C, U+000D as `\b \t \n \f \r`, any other code point under U+0020 as
+`\u00xx` (lowercase hex), everything else as itself (no other escape, so a
+lone surrogate cannot be written); numbers are integers from -(2^53 − 1) to
+2^53 − 1 in decimal, no sign on zero, no leading zero, no fraction, no
+exponent; `true`, `false`, `null`. A text is canonical when parsing it and
+writing the value back gives the same bytes; any other line is refused.
+
+### Forms
+
+- **integer** (in a body): 0 to 2^53 − 1. A negative integer is refused.
+- **hash**: 64 lowercase hex digits. **object name**: 40 or 64 lowercase
+  hex digits (a git object; never abbreviated, upper case or an expression).
+- **word**: 1 to 100 of `A-Z a-z 0-9 . _ - + :` (a model, a tool, an engine,
+  a mode, a status, a decision): no space, no control, no direction mark.
+- **text**: 1 to 200 printable ASCII characters (U+0020 to U+007E).
+- **path**: a folder-relative path: not empty, no `\`, no control character
+  (U+0000 to U+001F, U+007F to U+009F), split on `/` into segments none of
+  which is empty, `.` or `..`. Compared as **bytes**, never normalized
+  (decided here, B6): the timeline names files as git lists them under
+  `core.precomposeunicode` (NFC on a Mac), and a commit whose name is in
+  another form (NFD committed elsewhere) does not match: not verified, fail
+  closed (`names_are_compared_as_bytes_never_normalized`).
+- `X?` below: `X` or `null`.
+
+### Bodies (closed: a field more or less, or another form, is refused)
+
+| type | fields |
+|---|---|
+| `run.started` | `attestation`: exactly `inference only, by the operator; this device's signature covers the rest`; `engine`, `mode`, `model`, `source`: word? (`source` is `app` or `cli` today) |
+| `invocation` | `engine`, `mode`, `model`: word?; `resumed`, `sandboxed`: boolean |
+| `run.status` | `cost_incomplete`: boolean; `cost_micro_usd`: integer?; `status`: word?; `turns`: integer |
+| `tool.call` | `call_key`, `command_key`, `path_key`, `query_key`: hash?; `kind`, `tool`: word?; `ok`: boolean; `path`: path?; `path` and `path_key` not both set |
+| `write` | `attribution`: one of `start tool background hand rewind`; `call_key`: hash?; `files`: an array of file entries; `step`: integer; `tool`: word?; `tree_key`: hash (a keyed print of the step's tree: a tree's name lists every file's object, so a bare one would give a dictionary their contents) |
+| `approval` | `by`, `decision`, `kind`: word?; `command_key`, `request_key`, `rule_key`: hash?; `phase`: `requested` or `resolved` |
+| `permission` | `judge`: `rules`, `hooks` or `engine`; `action`: `allow`, `deny` or `ask`; `by`: `policy`, `classifier` or null; `call_key`, `rule_key`: hash?; `tool`: word?; `trusted`: boolean? |
+| `model.usage` | `cached_tokens`, `input_tokens`, `output_tokens`: integer; `cost_micro_usd`: integer?; `estimated`: boolean; `model`, `route_declared`: word?; `receipt`: exactly `{"reason": text, "status": "absent"}` |
+| `error` | `code`: word?; `message_key`: hash?; `recoverable`: boolean |
+| `sandbox` | `sandboxed`: boolean |
+| `condensation` | `forgotten`: a non-empty array of integers ≥ 1, strictly ascending; `reason`: text |
+| `checkpoint` | `alg`: `ed25519`; `base`: object name?; `before_run`: before-run entries; `commit`: object name?; `head`: hash; `key`: string; `kind`: `run_end` or `commit`; `lost`: integer; `opened`: openings; `prefix`: `""`, a path, or null; `signature`: string; `signed_seq`: integer |
+
+A **file entry** (in `files`): exactly `mode`, `object_key`, `path`,
+`path_key`, `state`, `uncertain` (boolean). Named by its path (`path`
+set, `path_key` null) or by its keyed print alone (`path` null,
+`path_key` a hash), exactly one. `state` `present`: `mode` one of `100644
+100755 120000 160000` and `object_key` a hash; `absent` or `unknown`:
+both null.
+
+A **before-run entry**: exactly `mode`, `oid`, `path` (a path, in clear:
+it is in the commit), `state`: `present` with `mode` as above and `oid` an
+object name, or `absent` with both null.
+
+An **opening**: exactly `path` (a path, in clear), `path_key` (hash?),
+`salt` (hash?), `seq` (integer ≥ 1).
+
+`before_run` and `opened` are each sorted by `path` (byte order), each path
+once.
+
+### What each field means, where it is checked
+
+- **Prints.** `*_key` fields are HMAC-SHA256 under the run's 32-byte secret
+  (kept on the device, `code_run_event_keys`) over `domain || 0x00 ||
+  text`. A verifier never recomputes one.
+- **Object commitments** (M6). A `write` line never holds a git object
+  name: `object_key` is SHA-256 of the text `subrosa-provenance/1 object`,
+  `\n`, the salt, `\n`, the mode, `\n`, the object name, the salt being 64
+  lowercase hex the device derives per step and file (`HMAC(secret,
+  "object" 0x00 step 0x00 path)`). A commit checkpoint opens, in `opened`,
+  only the last recorded state of each file its diff changes: the write
+  line's `seq` and the salt (null for an absent file). A content the run
+  wrote and never committed, and every earlier state of a committed file,
+  stay sealed: no git object name of theirs is in the note, so no
+  dictionary of contents finds them (`an_uncommitted_content_leaves_no_object_name_in_the_note`).
+- **A file named by its print** (M5). Its opening sets `path` (the
+  commit's path, public with the commit) and `path_key` (the print the
+  journal names it by, computed by the device from the commit's path under
+  the run's secret). The verifier finds the file's last state by that
+  print: a file whose name looks like a secret (`password_reset.rs`) is
+  compared, never called a change the journal does not declare
+  (`a_file_named_by_its_print_alone_is_recognized_when_committed`).
+- **The jail** (M2). `sandbox` lines carry the run's sandbox mark, written
+  by `runs::set_sandboxed` (the app at a runtime's launch, the CLI when it
+  registers its run: processes the jailed agent cannot write to) when the
+  mark is new or changes. The run **worked in the jail** when the journal
+  has at least one `sandbox` line and every one says `true`.
+- **Lost lines** (M3). `lost` is the number of the run's lines this
+  process could not write before this checkpoint (a full queue, a task
+  that fell, an append refused, a decision for a run it does not follow).
+- **Decisions** (M4). `permission` lines: the code rules' answer (C3.1,
+  with the folder's trust of C3.2, `trusted`), the project hooks' answer
+  (C3.4), and each engine permission request with the answer it got
+  (`engine`, `by: policy` when the run's standing policy answered an ask,
+  `classifier` when the call was refused or let through before any rule).
+
+### The checks, in order (the first fault is the verdict)
+
+1. The note's shape (header, line feeds, no empty line): `malformed`.
+2. Per line, in order: canonical, the seven members, `v` 1, `seq` an
+   integer ≥ 1, `body` an object, `prev` a hash, `at` and `run` of their
+   forms, `type` a string: `malformed`. The same run as line 1:
+   `other_run`. `seq` = its place: `seq`. `prev` = the previous line's
+   hash: `chain`. A known type: `type`. The body's closed form: `body`.
+   A condensation's seqs each earlier than it, of a forgettable type
+   (`tool.call`, `model.usage`, `error`), never forgotten twice:
+   `condensation`. A checkpoint: `signed_seq` = its seq − 1 and `head` =
+   its `prev`, not on seq 1, a `commit` checkpoint naming an object name
+   and a string `prefix`, a `run_end` one with `commit`, `base`, `prefix`
+   null and `before_run`, `opened` empty: `checkpoint`; its key (below):
+   `bad_key`; its signature: `bad_signature`; the key trusted:
+   `untrusted_key`; `lost` 0: `incomplete`.
+3. The note ends on a checkpoint: `unsigned`.
+4. Read from a commit: the last checkpoint names that commit: `commit`.
+5. A `commit` checkpoint: the diff given (else `diff_not_compared`), from
+   the checkpoint's `base` to its `commit`, and `base` the commit's
+   **first parent** (null for a root commit) (B3): `commit`. A path both
+   opened and in `before_run`: `before_run`. Then each change of the diff
+   (`git diff-tree -r -z --no-renames --raw`): outside the folder `prefix`
+   (the prefix, then `/`, then at least one byte): `undeclared_change`.
+   Opened: its last state found by its path (or its print), the opening's
+   `seq` that state's line: `opened`; an `unknown` state, or a state its
+   salt does not open to the commit's mode and object (or not absent when
+   the commit removes it): `undeclared_change`. In `before_run`: its mode
+   and object, or its absence, the commit's: `undeclared_change`. Recorded
+   by its path but not opened: `opened`. Anything else: `undeclared_change`
+   ("a change the journal does not declare", never "human": the verifier
+   cannot know who). Every `before_run` entry and every opening used:
+   `before_run`, `opened`.
+6. Verified. **`verified`** when the run worked in the jail;
+   **`verified_outside_jail`** otherwise (a `sandbox` line says `false`, or
+   none says anything).
+
+### Ed25519, strict
+
+The signed message is the bytes `subrosa-provenance/1 checkpoint\n`
+followed by the canonical JSON of `{"body": <the checkpoint's body without
+"signature">, "run", "seq": <the checkpoint's seq>, "v": 1}`. `key` and
+`signature` are standard base64, padded, in their canonical spelling
+(decoding and encoding again gives the same text), of 32 and 64 bytes
+(else `bad_key`, `bad_signature`). Strict means: the key decodes as RFC
+8032 5.1.3 says, its encoding canonical (`y` under 2^255 − 19, no sign bit
+on a zero `x`: re-encoding the point gives the same bytes; else `bad_key`);
+the key and `R` (the signature's first 32 bytes, a point that decodes)
+not of small order ([8]P ≠ the identity); `S` (its last 32 bytes, little
+endian) under the group's order L; and the cofactorless equation:
+encode([S]B − [k]A) equals the signature's `R` bytes, k = SHA-512(R ‖ A ‖
+message) mod L. What `ed25519-dalek`'s `verify_strict` does, plus the
+key's canonical encoding (`a_key_of_a_non_canonical_encoding_is_refused`).
+A library that accepts small-order keys (OpenSSL through `cryptography`
+accepts the identity key) is not strict: the audit's `a15` is refused.
+
+### What is shown (E1)
+
+A fault's sentence never quotes what a note says before its signature
+passed: a type, a field or a path of such a line is named by its place.
+After, a path of the commit's diff is quoted. Everything the verifier
+prints, and every text the run bar receives, goes through one escaper
+(`format::shown`): every control character, every direction or invisible
+format mark (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069,
+U+FEFF) and U+2028, U+2029 are written `\u{..}`. A refusal is one line that
+starts `not verified:` and never reads "verified" after it (tested over the
+whole corpus and the audit's `spoof.py`).
+
+### The verdict and the run bar
+
+`provenance verify` exits **0** verified, **4** verified outside the jail,
+**1** not verified, and prints the run's engine, mode and models, the
+number of decisions, and for an app run "Partial journal: the app's runs
+record no tool call and no completion" (the run bar: "· partial journal").
+The run bar says "Provenance: verified outside the jail" for the second,
+never a bare "verified", and "· receipts absent" only when the journal has
+completions. `subrosa-code provenance keys` prints this device's public keys
+and fingerprints from `keys.json` (never opening the keychain), to hand to
+a reviewer (B5).
+
+### Trust, and what it does not cover (M2, B4)
+
+The root of trust on the device is `<data>/code-provenance/keys.json`
+and the database. No jail opens them: the kernel refuses a jailed agent to
+read, append to, replace, remove or add beside `keys.json`, under the
+app's three jails and the CLI's (`no_jail_writes_the_devices_provenance_keys`).
+**Outside the jail this trust does not hold**: an agent with the person's
+rights can add a key to `keys.json`, insert rows the next checkpoint will
+sign, or drop the triggers. That is why such a run is never "verified"
+bare. The triggers of 086 guard against the app's own bugs (an update, a
+delete, a replace, an out-of-order or badly linked insert, an upsert of a
+journaled run, recursive triggers: all refused, `essais/triggers.sh`); they
+do not guard against a connection that writes the database: it can `DROP
+TRIGGER`, or with `foreign_keys=OFF` delete the run, its orphans, and write
+a new journal from seq 1, and `code_run_event_keys` has no trigger. A
+signature is worth what the database was worth when it was signed. A note
+copied to another machine is checked against the keys handed out of band
+(`--key`, `--trusted`), never against the key it carries.
+
+### Nothing lost in silence (M3)
+
+The CLI's journal queue (and the app's, which now follows each run it
+persists so the service's rules and hooks decisions reach it) is bounded
+(4096 entries). An event that finds it full, an entry its task could not
+write (no print key, an append refused), a task stopped before it handled
+what it was given, and a decision for a run this process does not follow
+are counted for the run; the next checkpoint carries the count, and a
+count that is not zero makes the journal `incomplete`
+(`a_fallen_journal_task_makes_the_journal_incomplete`: the audit's
+14 events, `lost: 14`). The count is **durable** (the security review of
+this pass): a loss is added to `code_run_event_losses` (migration 086)
+wherever a database is at hand, and a process that follows a run writes a
+row of `code_run_event_follows` before it queues anything and removes it
+only once it settled (its in-memory losses added to the table first). A
+checkpoint carries the losses the table holds, those of the sealing
+process, and one per other process whose row still stands (it died before
+it settled, or it still writes): a run whose follower died is sealed
+`incomplete` by whichever process seals it next, its memory empty or not
+(`a_run_sealed_by_another_process_after_its_follower_died_is_incomplete`).
+A count that cannot be read is one loss. The price, accepted: a run still
+followed when its process ended without settling (a crash, the app killed
+mid-run) is never complete again. The one window left: decisions of a run
+the app registered but whose persistence task never followed it wait in
+memory and count as lost for that process only; such a run is never sealed
+by that process.
+
+### Cost, measured again (B2)
+
+The CLI's timeline flush no longer reads a step's objects (a `git
+ls-tree` of the shadow store) nor appends its line on the run's path: the
+step is queued and the journal's task does both. Measured in a debug build
+on a real shadow store (`what_a_step_costs_the_run`, 40 steps of two
+files): **42 ms per step before, 1.4 µs per step now** on the run's path.
+The rest, off the run's path (`what_a_line_costs`, 200 rounds, 500
+appends to a file database): 0.27 µs per event to queue, 49 µs per body
+(prints and hash), 0.51 ms per append, 0.75 ms per checkpoint with the key
+held, 44 µs per line to verify. The CLI ends within 2 s of its work even
+when a keychain prompt holds a blocking task (`Runtime::shutdown_timeout`,
+B1; `the_cli_ends_while_a_blocking_task_still_waits`).
+
+### Gate, again
+
+87 notes: 79 tampered, all refused with the fault each was made to show
+(the 62 of the first pass, adapted to the corrected form, and 17 new:
+a time that is none, a day that does not exist, a word holding a terminal
+escape, a negative integer, an integer past 2^53, lost lines, a
+checkpoint that opens nothing, an older state or a file the diff does not
+change, a salt changed after signing, a salt that opens nothing, a base
+that is not the first parent, a bare tree, a bare object in a write, an
+unknown judge, an unsigned type carrying a fake verdict, a small-order
+key); 8 healthy, verified as the index says (`verified` or
+`verified_outside_jail`). The binary gives the same verdicts and exit codes
+(`tests/code_provenance_cli.rs`), and the reference verifier gives the same
+verdict and code on all 87.

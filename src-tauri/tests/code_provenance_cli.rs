@@ -51,14 +51,28 @@ fn the_binary_gives_each_note_of_the_corpus_its_verdict() {
         let note = dir.join(format!("{name}.note"));
         let (code, out) = verify(&note, Some(&trusted), data.path(), elsewhere.path());
         if case["facts"].is_null() && case["commit"].is_null() {
-            match case["refused"].as_str() {
-                None => assert!(
+            // What the binary prints: one line, nothing a terminal acts on
+            // (second pass, E1).
+            assert_eq!(out.matches('\n').count(), 1, "{name}: {out:?}");
+            assert!(
+                !out.trim_end().chars().any(|c| c.is_control()
+                    || matches!(u32::from(c), 0x061c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff | 0x2028 | 0x2029)),
+                "{name}: {out:?}"
+            );
+            match (case["refused"].as_str(), case["outcome"].as_str()) {
+                (None, Some("verified")) => assert!(
                     code == 0 && out.starts_with("verified:"),
                     "{name}: {code} {out}"
                 ),
-                Some(refused) => assert!(
+                // Outside the jail: never a bare "verified", never exit 0.
+                (None, _) => assert!(
+                    code == 4 && out.starts_with("verified outside the jail:"),
+                    "{name}: {code} {out}"
+                ),
+                (Some(refused), _) => assert!(
                     code == 1
                         && out.starts_with("not verified:")
+                        && !out["not verified:".len()..].contains("verified")
                         && out.contains(&format!("[{refused}]")),
                     "{name}: {code} {out}"
                 ),
@@ -113,9 +127,68 @@ fn the_binary_gives_each_note_of_the_corpus_its_verdict() {
             repo.path(),
         );
         assert_eq!(code, 1, "{name}: {out}");
-        assert!(out.contains("[checkpoint]"), "{name}: {out}");
+        assert!(out.contains("[body]"), "{name}: {out}");
     }
     if !there_before {
         assert!(!mark.exists(), "git ran with a name from a note");
     }
+}
+
+/// The audit's `spoof.py`: an unsigned note whose line type carries
+/// terminal sequences and a fake verdict. The binary refuses it, prints no
+/// escape byte, and nothing after "not verified:" reads "verified".
+#[test]
+fn a_note_cannot_make_the_verifier_print_a_verdict_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let note = dir.path().join("spoof.note");
+    std::fs::copy(
+        corpus().join("bad-78-type-with-terminal-escape-unsigned.note"),
+        &note,
+    )
+    .unwrap();
+    let (code, out) = verify(&note, None, data.path(), dir.path());
+    assert_eq!(code, 1);
+    assert!(!out.contains('\u{1b}') && !out.contains('\r'), "{out:?}");
+    assert!(out.starts_with("not verified:"));
+    assert!(!out["not verified:".len()..].contains("verified"), "{out}");
+}
+
+/// B5: `provenance keys` prints this device's public keys and their
+/// fingerprints from its `keys.json`, never opening the keychain.
+#[test]
+fn the_keys_command_prints_the_keys_to_hand_to_a_reviewer() {
+    let data = tempfile::tempdir().unwrap();
+    let run = |data: &Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_subrosa-code"))
+            .args(["provenance", "keys", "--data-dir"])
+            .arg(data)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+    let (code, out) = run(data.path());
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("no provenance key"));
+    std::fs::create_dir_all(data.path().join("code-provenance")).unwrap();
+    std::fs::copy(
+        corpus().join("trusted.json"),
+        data.path().join("code-provenance/keys.json"),
+    )
+    .unwrap();
+    let listed: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(corpus().join("trusted.json")).unwrap())
+            .unwrap();
+    let (code, out) = run(data.path());
+    assert_eq!(code, 0, "{out}");
+    let key = &listed["keys"][0];
+    assert!(
+        out.contains(key["fingerprint"].as_str().unwrap())
+            && out.contains(key["public"].as_str().unwrap()),
+        "{out}"
+    );
 }

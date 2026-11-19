@@ -30,6 +30,7 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
                            [--data-dir <folder>]
        subrosa-code provenance attach <run_id> <commit> [--data-dir <folder>]
        subrosa-code provenance export <run_id> [--data-dir <folder>]
+       subrosa-code provenance keys [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
@@ -58,9 +59,12 @@ file) offline: its chain, its signature by a trusted key (this device's
 own, `--key` and `--trusted`), its continuity, its condensations, and that
 the commit's diff is what the journal recorded; it prints the verdict and
 the first faulty line, and exits 0 only when verified (docs/code-cli.md).
-`provenance attach` closes a run's journal on a commit and writes it as
-the commit's note; `provenance export` prints a run's journal up to its
-last checkpoint.
+`provenance verify` exits 4 when the note verifies but its journal does
+not say the run worked in the jail (the device's own trust does not hold
+then). `provenance attach` closes a run's journal on a commit and writes
+it as the commit's note; `provenance export` prints a run's journal up to
+its last checkpoint; `provenance keys` prints this device's public keys
+and their fingerprints, to hand to a reviewer.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -157,9 +161,9 @@ pub struct ProvenanceArgs {
 }
 
 fn parse_provenance<I: Iterator<Item = String>>(mut args: I) -> Result<ProvenanceArgs, String> {
-    let usage = "`provenance` takes `verify <commit|file>`, `attach <run_id> <commit>` or `export <run_id>`. Try `subrosa-code --help`.";
+    let usage = "`provenance` takes `verify <commit|file>`, `attach <run_id> <commit>`, `export <run_id>` or `keys`. Try `subrosa-code --help`.";
     let command = args.next().ok_or(usage)?;
-    if !matches!(command.as_str(), "verify" | "attach" | "export") {
+    if !matches!(command.as_str(), "verify" | "attach" | "export" | "keys") {
         return Err(usage.into());
     }
     let mut out = ProvenanceArgs {
@@ -186,9 +190,16 @@ fn parse_provenance<I: Iterator<Item = String>>(mut args: I) -> Result<Provenanc
             _ => positional.push(arg),
         }
     }
-    let wanted = if command == "attach" { 2 } else { 1 };
+    let wanted = match command.as_str() {
+        "attach" => 2,
+        "keys" => 0,
+        _ => 1,
+    };
     if positional.len() != wanted {
         return Err(usage.into());
+    }
+    if command == "keys" {
+        return Ok(out);
     }
     out.target = positional.remove(0);
     if command == "attach" {

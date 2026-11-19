@@ -7425,5 +7425,13 @@
   "Zone tools": "Bereichswerkzeuge",
   "Zoom": "Zoom",
   "Zoom in": "Vergrößern",
-  "Zoom out": "Verkleinern"
+  "Zoom out": "Verkleinern",
+  "Provenance: verified outside the jail": "Herkunft: außerhalb der Sandbox geprüft",
+  "· partial journal": "· unvollständiges Protokoll",
+  "Partial journal: the app's runs do not record their tool calls and completions yet.": "Unvollständiges Protokoll: Die Läufe der App zeichnen ihre Werkzeugaufrufe und Antworten noch nicht auf.",
+  "This run's journal is chained and signed, but nothing in it says the run worked in the jail: the agent could reach this device's keys and database, so this device's own trust does not hold for it.": "Das Protokoll dieses Laufs ist verkettet und signiert, aber nichts darin sagt, dass der Lauf in der Sandbox arbeitete: Der Agent konnte die Schlüssel und die Datenbank dieses Geräts erreichen, daher gilt das Vertrauen dieses Geräts für ihn nicht.",
+  "Model: {models}. Mode: {mode}. Engine: {engine}.": "Modell: {models}. Modus: {mode}. Engine: {engine}.",
+  "unknown": "unbekannt",
+  "This device lost lines of the journal: it is incomplete.": "Dieses Gerät hat Zeilen des Protokolls verloren: Es ist unvollständig.",
+  "The commit's note does not open the journal's record of a file it changes.": "Die Notiz des Commits öffnet nicht, was das Protokoll für eine Datei aufgezeichnet hat, die er ändert."
 }

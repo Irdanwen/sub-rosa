@@ -979,7 +979,12 @@ mod split_tests {
                 .await
                 .expect(trigger);
         }
-        for table in ["code_run_events", "code_run_event_keys"] {
+        for table in [
+            "code_run_events",
+            "code_run_event_keys",
+            "code_run_event_losses",
+            "code_run_event_follows",
+        ] {
             query(&format!("DROP TABLE {table}"))
                 .execute(&pool)
                 .await

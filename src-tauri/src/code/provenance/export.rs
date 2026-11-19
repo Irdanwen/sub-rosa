@@ -136,9 +136,13 @@ pub fn facts(repo: &Repo, commit: &str, base: Option<&str>) -> Result<CommitFact
             after,
         });
     }
+    // The commit's first parent, as git reads it: a checkpoint's base must
+    // be it (second pass, B3).
+    let parent = first_parent(repo, commit)?;
     Ok(CommitFacts {
         commit: commit.to_string(),
         base: base.map(str::to_string),
+        parent,
         changes,
     })
 }
@@ -157,20 +161,42 @@ pub fn read_note(repo: &Repo, commit: &str) -> Result<String, AppError> {
         })
 }
 
-/// The last state the journal records for each file it names by its
-/// folder-relative path.
-fn recorded(lines: &[Line]) -> HashMap<String, Value> {
-    let mut out = HashMap::new();
+/// Where the journal last recorded a file: the write line's seq, its
+/// step, and the entry.
+struct Last {
+    seq: u64,
+    step: u32,
+    entry: Value,
+}
+
+/// The last state the journal records for each file, by its
+/// folder-relative path and by its print.
+fn recorded(lines: &[Line]) -> (HashMap<String, Last>, HashMap<String, Last>) {
+    let (mut by_path, mut by_print) = (HashMap::new(), HashMap::new());
     for line in lines.iter().filter(|l| l.kind == "write") {
-        if let Some(Value::Array(files)) = line.body.get("files") {
-            for file in files {
-                if let Some(sha) = file.get("path").and_then(Value::as_str) {
-                    out.insert(sha.to_string(), file.clone());
-                }
+        let step = line
+            .body
+            .get("step")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or(0);
+        let Some(Value::Array(files)) = line.body.get("files") else {
+            continue;
+        };
+        for file in files {
+            let last = || Last {
+                seq: line.seq,
+                step,
+                entry: file.clone(),
+            };
+            if let Some(path) = file.get("path").and_then(Value::as_str) {
+                by_path.insert(path.to_string(), last());
+            } else if let Some(key) = file.get("path_key").and_then(Value::as_str) {
+                by_print.insert(key.to_string(), last());
             }
         }
     }
-    out
+    (by_path, by_print)
 }
 
 /// A copy of `value` without the strings of its `path` fields: names the
@@ -199,6 +225,17 @@ fn without_paths(value: &Value) -> Value {
 /// the diagnostics' redaction would take outside the vetted names, an
 /// absolute path of the folder, of its repository or of the home.
 pub fn checked(note: &str, folder: &Path, toplevel: &Path) -> Result<(), AppError> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    checked_with(note, folder, toplevel, home.as_deref())
+}
+
+/// [`checked`], with the home folder given.
+pub fn checked_with(
+    note: &str,
+    folder: &Path,
+    toplevel: &Path,
+    home: Option<&Path>,
+) -> Result<(), AppError> {
     let refuse =
         || failed("The provenance note would carry something private, so it was not written.");
     let lines = format::split_note(note).map_err(|_| refuse())?;
@@ -210,8 +247,8 @@ pub fn checked(note: &str, folder: &Path, toplevel: &Path) -> Result<(), AppErro
         }
     }
     let mut private = vec![folder.to_path_buf(), toplevel.to_path_buf()];
-    if let Some(home) = std::env::var_os("HOME").filter(|h| h.len() > 1) {
-        private.push(std::path::PathBuf::from(home));
+    if let Some(home) = home {
+        private.push(home.to_path_buf());
     }
     if private
         .iter()
@@ -287,15 +324,39 @@ pub async fn export_commit(
     .map_err(|e| failed(e.to_string()))??;
     let lines = journal::lines(pool, run_id).await?;
     let keyer = journal::keyer(pool, run_id).await?;
-    let known = recorded(&lines);
-    // The changes the journal records no write of: those whose state in
-    // the commit is the one step 0 recorded were there before the run.
-    let unwritten: Vec<String> = repo_facts
-        .changes
-        .iter()
-        .filter_map(|change| relative(&prefix, &change.path))
-        .filter(|rel| !known.contains_key(rel))
-        .collect();
+    let (by_path, by_print) = recorded(&lines);
+    // Each change the journal records a write of is opened: the write line
+    // of its last state and the salt of that state's commitment (second
+    // pass, M5 and M6). A file the journal names by its print alone is
+    // found by the print of the diff's path, under the run's secret.
+    let mut opened: Vec<(String, Value)> = Vec::new();
+    let mut unwritten: Vec<String> = Vec::new();
+    for change in &repo_facts.changes {
+        let Some(rel) = super::verify::inside(&prefix, &change.path) else {
+            continue;
+        };
+        let print = keyer.print("path", &rel);
+        let (last, path_key) = match by_path.get(&rel) {
+            Some(last) => (Some(last), Value::Null),
+            None => (by_print.get(&print), Value::String(print.clone())),
+        };
+        match last {
+            Some(last) => {
+                let present = last.entry.get("state").and_then(Value::as_str) == Some("present");
+                opened.push((
+                    rel.clone(),
+                    serde_json::json!({
+                        "path": rel,
+                        "path_key": path_key,
+                        "salt": if present { Value::String(keyer.salt(last.step, &rel)) } else { Value::Null },
+                        "seq": last.seq,
+                    }),
+                ));
+            }
+            None => unwritten.push(rel),
+        }
+    }
+    opened.sort_by(|a, b| a.0.cmp(&b.0));
     let mut before_run = Vec::new();
     if !unwritten.is_empty() {
         let at_start = tokio::task::spawn_blocking({
@@ -306,8 +367,9 @@ pub async fn export_commit(
         .ok()
         .flatten()
         .unwrap_or_default();
+        let mut found: Vec<(String, Value)> = Vec::new();
         for change in &repo_facts.changes {
-            let Some(rel) = relative(&prefix, &change.path) else {
+            let Some(rel) = super::verify::inside(&prefix, &change.path) else {
                 continue;
             };
             if !unwritten.contains(&rel) {
@@ -315,16 +377,11 @@ pub async fn export_commit(
             }
             let then = at_start.get(&rel).cloned();
             if then == change.after {
-                let state = if then.is_some() { "present" } else { "absent" };
-                before_run.push(journal::file_entry(
-                    &rel,
-                    &keyer,
-                    state,
-                    then.as_ref(),
-                    false,
-                ));
+                found.push((rel.clone(), journal::before_entry(&rel, then.as_ref())));
             }
         }
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        before_run = found.into_iter().map(|(_, entry)| entry).collect();
     }
     let checkpoint = journal::seal(
         pool,
@@ -336,6 +393,7 @@ pub async fn export_commit(
             base: repo_facts.base.clone(),
             prefix: Some(prefix.clone()),
             before_run,
+            opened: opened.into_iter().map(|(_, entry)| entry).collect(),
         },
     )
     .await?;
@@ -368,14 +426,4 @@ pub async fn export_commit(
         checkpoint_seq: checkpoint.seq,
         bytes,
     })
-}
-
-/// `path` relative to the run's folder, when it lies in it.
-fn relative(prefix: &str, path: &str) -> Option<String> {
-    if prefix.is_empty() {
-        return Some(path.to_string());
-    }
-    path.strip_prefix(prefix)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .map(str::to_string)
 }

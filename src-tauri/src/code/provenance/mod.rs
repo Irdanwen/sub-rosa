@@ -56,11 +56,11 @@ pub async fn seal_with(
     pool: &SqlitePool,
     data_dir: &Path,
     run_id: &str,
-    key: &'static key::Keychain,
+    key: &'static dyn key::DeviceKey,
+    label: &'static str,
     seal: journal::Seal,
 ) -> Option<format::Line> {
     let data = data_dir.to_path_buf();
-    let label = key.account();
     let ready = tokio::time::timeout(
         KEY_PATIENCE,
         tokio::task::spawn_blocking(move || key::list_in(&data, label, key)),
@@ -90,6 +90,17 @@ pub async fn seal_with(
 /// service: a run that took its key elsewhere must not touch the keychain,
 /// ADR-0123).
 pub async fn close_cli_run(data_dir: &Path, run_id: &str, keychain: bool) {
+    close_cli_run_with(data_dir, run_id, keychain, &key::CLI, key::CLI.account()).await;
+}
+
+/// [`close_cli_run`] with the key given (a test's).
+pub async fn close_cli_run_with(
+    data_dir: &Path,
+    run_id: &str,
+    keychain: bool,
+    key: &'static dyn key::DeviceKey,
+    label: &'static str,
+) {
     journal::settle(run_id).await;
     if !keychain {
         return;
@@ -101,7 +112,8 @@ pub async fn close_cli_run(data_dir: &Path, run_id: &str, keychain: bool) {
         &pool,
         data_dir,
         run_id,
-        &key::CLI,
+        key,
+        label,
         journal::Seal {
             kind: "run_end",
             ..journal::Seal::default()
@@ -110,12 +122,17 @@ pub async fn close_cli_run(data_dir: &Path, run_id: &str, keychain: bool) {
     .await;
 }
 
-/// What the run bar says of a run's provenance.
+/// What the run bar says of a run's provenance. Every text in it that a
+/// note, a repository or a run brought is escaped
+/// ([`format::shown`], second pass, E1).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunProvenance {
     pub run_id: Option<String>,
-    /// `verified`, `unverified` or `none` (the run has no journal).
+    /// `verified` (signed by a trusted key, complete, its diff compared, the
+    /// run in the jail), `verified_outside_jail` (all that, but the journal
+    /// does not say the run worked in the jail: this device's own trust was
+    /// within the agent's reach), `unverified` or `none` (no journal).
     pub state: &'static str,
     /// Why it is not verified: the verifier's code and sentence.
     pub code: Option<String>,
@@ -126,6 +143,44 @@ pub struct RunProvenance {
     /// Every completion's receipt is absent: Carpe Diem gives none.
     pub receipts_absent: bool,
     pub commit: Option<String>,
+    /// The run's engine, mode and models, as the journal records them.
+    pub engine: Option<String>,
+    pub mode: Option<String>,
+    pub models: Vec<String>,
+    /// The decisions of the rules, the hooks and the engine journaled.
+    pub permissions: usize,
+    /// What this journal does not record by design (`app_run`).
+    pub partial: Vec<&'static str>,
+}
+
+/// The run bar's account of `verdict`.
+#[must_use]
+pub fn provenance_of(run_id: &str, lines: usize, verdict: &verify::Verdict) -> RunProvenance {
+    let mut out = RunProvenance {
+        run_id: Some(run_id.to_string()),
+        state: "unverified",
+        receipts_absent: true,
+        lines,
+        ..RunProvenance::default()
+    };
+    match verdict {
+        Ok(summary) => {
+            out.state = summary.outcome();
+            out.checkpoints = summary.checkpoints;
+            out.completions = summary.completions;
+            out.commit = summary.commit.as_deref().map(format::shown);
+            out.engine = summary.engine.as_deref().map(format::shown);
+            out.mode = summary.mode.as_deref().map(format::shown);
+            out.models = summary.models.iter().map(|m| format::shown(m)).collect();
+            out.permissions = summary.permissions;
+            out.partial.clone_from(&summary.partial);
+        }
+        Err(fault) => {
+            out.code = Some(fault.code.to_string());
+            out.reason = Some(format::shown(&fault.message));
+        }
+    }
+    out
 }
 
 /// Verifies `run_id`'s journal as it stands, against the keys `data_dir`
@@ -137,25 +192,28 @@ pub async fn status_of(
     run_id: &str,
     folder: &Path,
 ) -> RunProvenance {
-    let mut out = RunProvenance {
-        run_id: Some(run_id.to_string()),
-        state: "unverified",
-        receipts_absent: true,
-        ..RunProvenance::default()
-    };
     let lines = match journal::lines(pool, run_id).await {
         Ok(lines) => lines,
         Err(error) => {
-            out.code = Some("unreadable".into());
-            out.reason = Some(error.message);
-            return out;
+            return RunProvenance {
+                run_id: Some(run_id.to_string()),
+                state: "unverified",
+                code: Some("unreadable".into()),
+                reason: Some(format::shown(&error.message)),
+                receipts_absent: true,
+                ..RunProvenance::default()
+            };
         }
     };
     if lines.is_empty() {
-        out.state = "none";
-        return out;
+        return RunProvenance {
+            run_id: Some(run_id.to_string()),
+            state: "none",
+            receipts_absent: true,
+            ..RunProvenance::default()
+        };
     }
-    out.lines = lines.len();
+    let count = lines.len();
     let note = format::render_note(&lines);
     let trust = verify::Trust {
         keys: key::trusted_in(data_dir)
@@ -175,23 +233,98 @@ pub async fn status_of(
         })
     })
     .await;
-    let Ok(verdict) = verdict else {
-        out.code = Some("unreadable".into());
-        return out;
-    };
     match verdict {
-        Ok(summary) => {
-            out.state = "verified";
-            out.checkpoints = summary.checkpoints;
-            out.completions = summary.completions;
-            out.commit = summary.commit;
-        }
-        Err(fault) => {
-            out.code = Some(fault.code.to_string());
-            out.reason = Some(fault.message);
-        }
+        Ok(verdict) => provenance_of(run_id, count, &verdict),
+        Err(_) => RunProvenance {
+            run_id: Some(run_id.to_string()),
+            state: "unverified",
+            code: Some("unreadable".into()),
+            lines: count,
+            receipts_absent: true,
+            ..RunProvenance::default()
+        },
     }
-    out
+}
+
+/// The exit of `provenance verify` for a note verified but whose run the
+/// journal does not say worked in the jail (second pass, M2): not 0, so a
+/// script that trusts `verify` alone never takes it for a full verdict.
+pub const EXIT_OUTSIDE_JAIL: i32 = 4;
+
+/// What `provenance verify` prints for `verdict`, one line, escaped as a
+/// whole by the one escaper ([`format::shown`], second pass, E1), and its
+/// exit: 0 verified, [`EXIT_OUTSIDE_JAIL`], 1 not verified.
+#[must_use]
+pub fn verdict_text(verdict: &verify::Verdict) -> (String, i32) {
+    let summary = match verdict {
+        Ok(summary) => summary,
+        Err(fault) => {
+            let at = match fault.seq {
+                Some(seq) => format!("line {} (seq {seq})", fault.line),
+                None if fault.line == 0 => "the note".to_string(),
+                None => format!("line {}", fault.line),
+            };
+            return (
+                format::shown(&format!(
+                    "not verified: {at}: {} [{}]",
+                    fault.message, fault.code
+                )),
+                1,
+            );
+        }
+    };
+    let outside = summary.outcome() != "verified";
+    let keys: Vec<String> = summary
+        .keys
+        .iter()
+        .map(|k| k.chars().take(16).collect())
+        .collect();
+    let word = |w: &Option<String>| w.clone().unwrap_or_else(|| "unknown".into());
+    let models: Vec<&str> = summary.models.iter().map(String::as_str).collect();
+    let mut text = format!(
+        "{}: run {} (engine {}, mode {}, model {}), {} lines, {} checkpoints signed by {}; {} permission decisions journaled",
+        if outside { "verified outside the jail" } else { "verified" },
+        summary.run,
+        word(&summary.engine),
+        word(&summary.mode),
+        if models.is_empty() { "unknown".to_string() } else { models.join(", ") },
+        summary.lines,
+        summary.checkpoints,
+        keys.join(", "),
+        summary.permissions,
+    );
+    if let Some(commit) = &summary.commit {
+        text.push_str(&format!(
+            "; commit {commit}: {} files compared, {} last changed by hand (declared), {} changed before the run",
+            summary.compared, summary.by_hand, summary.before_run
+        ));
+    }
+    text.push('.');
+    if outside {
+        text.push_str(match summary.sandboxed {
+            Some(false) => " The run worked outside the jail",
+            _ => " Nothing in the journal says the run worked in the jail",
+        });
+        text.push_str(": the agent could reach this device's keys and its database, so the device's own trust does not hold for it.");
+    }
+    if summary.partial.contains(&"app_run") {
+        text.push_str(" Partial journal: the app's runs record no tool call and no completion.");
+    }
+    text.push_str(&format!(
+        " Receipts: absent for {} completions: Carpe Diem returns none, and its TEE attests the inference, not what ran on this device, which the signature covers.",
+        summary.completions
+    ));
+    if !summary.routes_declared.is_empty() {
+        let routes: Vec<&str> = summary.routes_declared.iter().map(String::as_str).collect();
+        text.push_str(&format!(
+            " Routes the operator declared: {}.",
+            routes.join(", ")
+        ));
+    }
+    (
+        format::shown(&text),
+        if outside { EXIT_OUTSIDE_JAIL } else { 0 },
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,13 +356,16 @@ pub async fn code_run_provenance(
     Ok(status_of(&pool, &data_dir, &run.id, Path::new(&run.folder)).await)
 }
 
-/// The app's seal of a run it lets go of: a `run_end` checkpoint.
+/// The app's seal of a run it lets go of: its queued lines written, then
+/// a `run_end` checkpoint.
 pub async fn seal_app_run(pool: &SqlitePool, data_dir: &Path, run_id: &str) {
+    journal::settle(run_id).await;
     let _ = seal_with(
         pool,
         data_dir,
         run_id,
         &key::APP,
+        key::APP.account(),
         journal::Seal {
             kind: "run_end",
             ..journal::Seal::default()
@@ -276,6 +412,9 @@ pub async fn export_app_commit(app: &AppHandle, session_id: &str, commit: &str) 
             }
         }
     }
+    // What is queued for the run (its decisions) is written before the
+    // checkpoint that covers it.
+    journal::drained(&run.id, KEY_PATIENCE).await;
     let folder = std::path::PathBuf::from(&run.folder);
     let start = export::start_reader(&pool, &data_dir, &run.id, &folder).await;
     let ready = tokio::time::timeout(KEY_PATIENCE, {
