@@ -24,25 +24,42 @@ pub fn code_team_roles() -> Result<Roles, AppError> {
     super::guard::roles().cloned()
 }
 
-/// A composition as it will run, the person's pins applied.
+/// The text models the operator serves now; empty when that cannot be read.
+async fn catalog() -> Vec<String> {
+    crate::june_api::list_models("text")
+        .await
+        .map(|models| models.into_iter().map(|model| model.id).collect())
+        .unwrap_or_default()
+}
+
+/// A composition as it will run, the person's pins applied, checked
+/// against the served catalog when it can be read.
 #[tauri::command]
-pub fn code_team_roster(app: AppHandle, composition: String) -> Result<Roster, AppError> {
+pub async fn code_team_roster(app: AppHandle, composition: String) -> Result<Roster, AppError> {
     let roles = super::guard::roles()?;
     let pins = pins::load(&settings_path(&app)?)?;
-    roles.roster(&composition, &pins.of(&composition), &[])
+    roles.roster(&composition, &pins.of(&composition), &catalog().await)
 }
 
 /// Pins a seat of a composition to a model (cleared when `model` is
 /// empty); a pin that breaks a family constraint is refused.
 #[tauri::command]
-pub fn code_team_set_pin(
+pub async fn code_team_set_pin(
     app: AppHandle,
     composition: String,
     slot: String,
     model: String,
 ) -> Result<Roster, AppError> {
     let roles = super::guard::roles()?;
-    let (_, roster) = pins::set(roles, &settings_path(&app)?, &composition, &slot, &model)?;
+    let served = catalog().await;
+    let (_, roster) = pins::set(
+        roles,
+        &settings_path(&app)?,
+        &composition,
+        &slot,
+        &model,
+        &served,
+    )?;
     Ok(roster)
 }
 

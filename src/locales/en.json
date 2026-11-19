@@ -5849,6 +5849,7 @@
   "The microphone could not start. Try again, and restart the app if it keeps happening.": "The microphone could not start. Try again, and restart the app if it keeps happening.",
   "The microphone is not sending any sound. Check that it is allowed and not in use by another app.": "The microphone is not sending any sound. Check that it is allowed and not in use by another app.",
   "The model {model} is not one this run may use. Choose a text model from Carpe Diem's catalog.": "The model {model} is not one this run may use. Choose a text model from Carpe Diem's catalog.",
+  "The model catalog cannot be read right now, so this pin is not saved.": "The model catalog cannot be read right now, so this pin is not saved.",
   "The model catalog did not respond. Try again in a moment.": "The model catalog did not respond. Try again in a moment.",
   "The model catalog is unavailable.": "The model catalog is unavailable.",
   "The model cited {citations}, which was not among the passages it was given; treat that sentence with care.": "The model cited {citations}, which was not among the passages it was given; treat that sentence with care.",

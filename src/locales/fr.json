@@ -5849,6 +5849,7 @@
   "The microphone could not start. Try again, and restart the app if it keeps happening.": "Le micro n'a pas pu démarrer. Réessayez, et relancez l'app si le problème persiste.",
   "The microphone is not sending any sound. Check that it is allowed and not in use by another app.": "Le micro n’envoie aucun son. Vérifiez qu’il est autorisé et qu’aucune autre app ne l’utilise.",
   "The model {model} is not one this run may use. Choose a text model from Carpe Diem's catalog.": "Ce run ne peut pas utiliser le modèle {model}. Choisis un modèle de texte du catalogue de Carpe Diem.",
+  "The model catalog cannot be read right now, so this pin is not saved.": "Le catalogue des modèles est illisible pour l'instant : cette épingle n'est pas enregistrée.",
   "The model catalog did not respond. Try again in a moment.": "Le catalogue de modèles n’a pas répondu. Réessayez dans un instant.",
   "The model catalog is unavailable.": "Le catalogue des modèles est indisponible.",
   "The model cited {citations}, which was not among the passages it was given; treat that sentence with care.": "Le modèle a cité {citations}, qui ne faisait pas partie des passages qu'on lui a donnés ; prenez cette phrase avec prudence.",

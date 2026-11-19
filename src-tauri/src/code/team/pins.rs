@@ -55,8 +55,17 @@ pub fn set(
     composition: &str,
     slot: &str,
     model: &str,
+    catalog: &[String],
 ) -> Result<(Pins, Roster), AppError> {
     let model = model.trim();
+    // A pin is checked against what the operator serves: never saved on a
+    // catalog that could not be read.
+    if catalog.is_empty() {
+        return Err(AppError::new(
+            "code_team_catalog_unavailable",
+            "The model catalog cannot be read right now, so this pin is not saved.",
+        ));
+    }
     let mut next = load(path)?;
     let mut mine = next.of(composition);
     if model.is_empty() {
@@ -66,7 +75,7 @@ pub fn set(
         mine.insert(slot.to_string(), model.to_string());
     }
     // The roster these pins make, every constraint checked: refused whole.
-    let roster = roles.roster(composition, &mine, &[])?;
+    let roster = roles.roster(composition, &mine, catalog)?;
     if mine.is_empty() {
         next.pins.remove(composition);
     } else {
@@ -101,17 +110,37 @@ mod tests {
         Roles::shipped().unwrap()
     }
 
+    /// The frozen catalog's ids, the closest list of what is served.
+    fn catalog() -> Vec<String> {
+        let snapshot: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../website/src/models/snapshot.json"))
+                .unwrap();
+        snapshot["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|model| model["id"].as_str().map(str::to_string))
+            .collect()
+    }
+
     #[test]
     fn a_pin_is_saved_and_shapes_the_roster() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SETTINGS_FILE);
-        let (pins, roster) =
-            set(&roles(), &path, "confidential", "lead", "e2ee-glm-5-2-p").unwrap();
+        let (pins, roster) = set(
+            &roles(),
+            &path,
+            "confidential",
+            "lead",
+            "e2ee-glm-5-2-p",
+            &catalog(),
+        )
+        .unwrap();
         assert_eq!(pins.of("confidential")["lead"], "e2ee-glm-5-2-p");
         assert_eq!(roster.model_of("lead"), Some("e2ee-glm-5-2-p"));
         assert_eq!(load(&path).unwrap(), pins);
         // Cleared by an empty model.
-        let (pins, roster) = set(&roles(), &path, "confidential", "lead", " ").unwrap();
+        let (pins, roster) = set(&roles(), &path, "confidential", "lead", " ", &catalog()).unwrap();
         assert!(pins.pins.is_empty());
         assert_eq!(roster.model_of("lead"), Some("zai-org-glm-5-2"));
     }
@@ -121,7 +150,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SETTINGS_FILE);
         // A verdict seat on the builder's family (kimi).
-        let error = set(&roles(), &path, "power", "verdict_2", "kimi-k2-6").unwrap_err();
+        let error = set(
+            &roles(),
+            &path,
+            "power",
+            "verdict_2",
+            "kimi-k2-6",
+            &catalog(),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "code_team_family_forbidden");
         assert!(!path.exists(), "a refused pin writes nothing");
         // The check author on it.
@@ -131,22 +168,74 @@ mod tests {
             "confidential",
             "check_author",
             "kimi-k2-7-code",
+            &catalog(),
         )
         .unwrap_err();
         assert_eq!(error.code, "code_team_family_forbidden");
         // The builder moved onto the check author's family.
-        let error = set(&roles(), &path, "confidential", "builder", "grok-build-0-1").unwrap_err();
+        let error = set(
+            &roles(),
+            &path,
+            "confidential",
+            "builder",
+            "grok-build-0-1",
+            &catalog(),
+        )
+        .unwrap_err();
         assert_eq!(error.code, "code_team_family_forbidden");
         // A seat that does not exist, a model that is not an id.
-        assert!(set(&roles(), &path, "power", "verdict_4", "deepseek-v4-pro").is_err());
-        assert!(set(&roles(), &path, "power", "lead", "a model; rm").is_err());
-        assert!(set(&roles(), &path, "nobody", "lead", "deepseek-v4-pro").is_err());
+        assert!(set(
+            &roles(),
+            &path,
+            "power",
+            "verdict_4",
+            "deepseek-v4-pro",
+            &catalog()
+        )
+        .is_err());
+        assert!(set(&roles(), &path, "power", "lead", "a model; rm", &catalog()).is_err());
+        assert!(set(
+            &roles(),
+            &path,
+            "nobody",
+            "lead",
+            "deepseek-v4-pro",
+            &catalog()
+        )
+        .is_err());
         // A model no family places (the audit's B3).
         assert_eq!(
-            set(&roles(), &path, "power", "verdict_1", "nouveau-modele-xyz")
+            set(
+                &roles(),
+                &path,
+                "power",
+                "verdict_1",
+                "nouveau-modele-xyz",
+                &catalog()
+            )
+            .unwrap_err()
+            .code,
+            "code_team_model_unknown"
+        );
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_pin_needs_the_catalog_and_a_model_it_serves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SETTINGS_FILE);
+        assert_eq!(
+            set(&roles(), &path, "power", "lead", "claude-opus-5", &[])
                 .unwrap_err()
                 .code,
-            "code_team_model_unknown"
+            "code_team_catalog_unavailable"
+        );
+        let served = vec!["claude-opus-5-5".to_string()];
+        assert_eq!(
+            set(&roles(), &path, "power", "lead", "claude-opus-5", &served)
+                .unwrap_err()
+                .code,
+            "code_team_model_unavailable"
         );
         assert!(!path.exists());
     }
@@ -157,6 +246,14 @@ mod tests {
         let path = dir.path().join(SETTINGS_FILE);
         std::fs::write(&path, "{not json").unwrap();
         assert!(load(&path).is_err());
-        assert!(set(&roles(), &path, "power", "lead", "claude-opus-5-5").is_err());
+        assert!(set(
+            &roles(),
+            &path,
+            "power",
+            "lead",
+            "claude-opus-5-5",
+            &catalog()
+        )
+        .is_err());
     }
 }
