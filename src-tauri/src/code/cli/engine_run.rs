@@ -111,10 +111,12 @@ impl Out {
     fn emit(&mut self, event: CodeEvent) {
         crate::code::mirror::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
-        let mut stdout = std::io::stdout().lock();
-        let _ = serde_json::to_writer(&mut stdout, &line);
-        let _ = stdout.write_all(b"\n");
-        let _ = stdout.flush();
+        // One buffer, one write: a line never interleaves with another.
+        let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
+        bytes.push(b'\n');
+        let mut out = super::sink::Out;
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
     }
 }
 
@@ -1183,6 +1185,19 @@ async fn drive(
         },
     }
 
+    // The run's row and its sandbox mark first (lot C6.4): an engine runs
+    // only under the macOS jail, and its mirror says so from the start.
+    if let Err(error) =
+        super::timeline::register(data_dir, &state, dir, flavor.timeline_name(), true).await
+    {
+        return Finish::failed(
+            &run_id,
+            format!(
+                "The run's record could not be written, so the run did not start: {}",
+                error.message
+            ),
+        );
+    }
     // The timeline (C1.2): it fails open, as the Hermes runs'.
     let timeline =
         match super::timeline::attach_engine(data_dir, &state, dir, 0.0, flavor.timeline_name())

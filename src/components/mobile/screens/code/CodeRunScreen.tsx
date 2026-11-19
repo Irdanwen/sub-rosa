@@ -11,6 +11,7 @@ import {
   type ApprovalRequest,
   type PhoneTurn,
   type RunMirror,
+  type SandboxState,
   changedFiles,
   decideApproval,
   digestSteps,
@@ -22,6 +23,7 @@ import {
   listPhoneTurns,
   listRunMirrors,
   liveRequests,
+  sandboxState,
   sayToRun,
   stopRun,
   turnState,
@@ -37,15 +39,39 @@ function clock(at: string) {
   return date.toLocaleTimeString(intlLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 
+/** What the run's device says of its sandbox (lot C6.4): a warning when it
+ * works without one, a plain word when its device did not say, nothing
+ * when its device reports one. Never "sandboxed" for what was not said. */
+function SandboxNote({ state }: { state: SandboxState }) {
+  if (state === "none") {
+    return (
+      <p className="code-phone-banner code-phone-banner-text" role="note">
+        {t("Without a sandbox: the agent has the service's rights on this machine.")}
+      </p>
+    );
+  }
+  if (state === "unknown") {
+    return (
+      <p className="code-phone-card-note">
+        {t("Its device did not say whether the agent works in a sandbox.")}
+      </p>
+    );
+  }
+  return null;
+}
+
 /** An approval the run waits on: the command as the desk judged it, or the
- * word that it is decided at the desk. */
+ * word that it is decided at the desk. Its sandbox is read from the mirror
+ * of the run the request names, never from the screen's run. */
 function ApprovalCard({
   request,
+  sandbox,
   busy,
   biometric,
   onDecide,
 }: {
   request: ApprovalRequest;
+  sandbox: SandboxState;
   busy: boolean;
   biometric: boolean;
   onDecide: (choice: "once" | "deny") => void;
@@ -53,6 +79,7 @@ function ApprovalCard({
   return (
     <section className="code-phone-card" aria-label={t("Approval")}>
       <p className="code-phone-card-kicker">{t("Asks to run")}</p>
+      <SandboxNote state={sandbox} />
       {request.status === "desk_only" ? (
         <p className="code-phone-card-text">{t("Decide this one on your Mac.")}</p>
       ) : (
@@ -361,6 +388,7 @@ export function CodeRunScreen({
               </span>
               <span>{t("Updated at {time}", { time: clock(run.updatedAt) })}</span>
             </p>
+            <SandboxNote state={sandboxState(run)} />
           </section>
         ) : null}
 
@@ -368,6 +396,7 @@ export function CodeRunScreen({
           <ApprovalCard
             key={request.id}
             request={request}
+            sandbox={sandboxState(mirrors.data.find((m) => m.runId === request.runId))}
             busy={busy}
             biometric={biometric}
             onDecide={(choice) => void decide(request, choice)}

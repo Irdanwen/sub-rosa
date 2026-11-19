@@ -1273,6 +1273,7 @@ fn a_real_runtime_offers_the_structural_tools() {
             trust_folder: true,
             egress: None,
             context_length: None,
+            supervised: false,
         })
         .await
         .unwrap();

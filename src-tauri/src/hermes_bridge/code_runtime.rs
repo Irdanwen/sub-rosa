@@ -235,6 +235,69 @@ pub(crate) fn decide(
     }
 }
 
+/// The sandbox mark of a Code mode run whose runtime this process just
+/// spawned (lot C6.4): `Some(true)` only when the command that was spawned
+/// is `sandbox-exec -f <profile>` with the profile a file that is there, so
+/// Seatbelt applied that profile; anything else is undecided (`None`, the
+/// mark stays absent and the phone says its device did not say). Read from
+/// the launch itself, never from the platform.
+pub(crate) fn launch_mark(
+    program: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+    spawned: bool,
+) -> Option<bool> {
+    if !spawned || program != std::ffi::OsStr::new(super::SANDBOX_EXEC_PATH) {
+        return None;
+    }
+    let profile = args
+        .iter()
+        .position(|arg| arg == "-f")
+        .and_then(|at| args.get(at + 1))?;
+    std::path::Path::new(profile).is_file().then_some(true)
+}
+
+/// The sandbox mark of a Code mode run that works in the chat's shared
+/// runtime (the mode's runtime, lot C6.4): `Some(false)` when that runtime
+/// is known unrestricted (no jail engages on this machine, or the chat's
+/// home is the unrestricted one, Full mode), `None` for anything else.
+pub(crate) fn mode_runtime_mark(
+    record: &crate::code_review::CodeRecord,
+    jail: bool,
+    followed: bool,
+    home: Home,
+) -> Option<bool> {
+    let crate::code_review::CodeRecord::Timeline { .. } = record else {
+        return None;
+    };
+    if !jail || (followed && home == Home::Unrestricted) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Writes `mark` on the run's row and its mirror at once; `None` writes
+/// nothing (the mark stays absent). Best effort for the app: a failure is
+/// logged and leaves the mark absent, which the phone reads as unknown.
+pub(crate) async fn write_mark(pool: &sqlx_sqlite::SqlitePool, run_id: &str, mark: Option<bool>) {
+    let Some(mark) = mark else { return };
+    if let Err(error) = crate::code::runs::set_sandboxed(pool, run_id, mark).await {
+        tracing::warn!(code = %error.code, "a Code mode run's sandbox mark was not written");
+    }
+}
+
+async fn record_mark(app: &AppHandle, run_id: &str, mark: Option<bool>) {
+    if mark.is_none() {
+        return;
+    }
+    match crate::commands::repositories(app).await {
+        Ok(repos) => write_mark(&repos.pool, run_id, mark).await,
+        Err(error) => {
+            tracing::warn!(code = %error.code, "a Code mode run's sandbox mark was not written");
+        }
+    }
+}
+
 /// Whether one more runtime may start, `running` being how many still run
 /// (a dead one does not count: audit D12).
 pub(crate) fn admits(running: usize) -> bool {
@@ -287,6 +350,16 @@ async fn connect(
     };
     match decide(&record, followed, home, stopping, jail) {
         Route::ModeRuntime => {
+            // A Code mode run in the shared runtime: its mark, when that
+            // runtime is known unrestricted (lot C6.4).
+            if let crate::code_review::CodeRecord::Timeline { run_id, .. } = &record {
+                record_mark(
+                    app,
+                    run_id,
+                    mode_runtime_mark(&record, jail, followed, home),
+                )
+                .await;
+            }
             if matches!(record, crate::code_review::CodeRecord::Off) {
                 // Code mode is off: no runtime of its own is left running.
                 let removed = lock(&RUNTIMES).remove(session_id);
@@ -1028,6 +1101,9 @@ async fn start(
     if let Some(run) = run {
         run.led_by(child.id());
     }
+    // Its sandbox mark, from the command that was spawned (lot C6.4).
+    let launched: Vec<std::ffi::OsString> = cmd.get_args().map(ToOwned::to_owned).collect();
+    record_mark(app, run_id, launch_mark(cmd.get_program(), &launched, true)).await;
     let pid = child.id();
     let connection = HermesBridgeConnection {
         base_url: format!("http://127.0.0.1:{port}"),

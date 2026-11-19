@@ -535,6 +535,7 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             trust_folder: false,
             egress: None,
             context_length: None,
+            supervised: false,
         })
         .await
         .unwrap();
@@ -594,4 +595,119 @@ fn the_default_data_folder_is_the_apps_for_this_build() {
     if cfg!(debug_assertions) && !crate::app_paths::use_prod_data_dir() {
         assert!(name.ends_with("-dev"));
     }
+}
+
+/// Lot C6.4: a request the phone may answer is left to it; a command the
+/// policy answers waits while a phone's entry waits (the runtime's answer
+/// resolves the session's oldest entry); other kinds are answered by their
+/// own id, at once; nothing else is ever the phone's.
+#[test]
+fn an_approval_goes_to_the_phone_only_when_it_is_the_phones_own() {
+    use crate::code::event::ApprovalKind;
+    assert_eq!(
+        route_approval(true, ApprovalKind::Command, false),
+        Route::Phone
+    );
+    assert_eq!(
+        route_approval(true, ApprovalKind::Command, true),
+        Route::Phone
+    );
+    assert_eq!(
+        route_approval(false, ApprovalKind::Command, false),
+        Route::Policy
+    );
+    assert_eq!(
+        route_approval(false, ApprovalKind::Command, true),
+        Route::Defer
+    );
+    for kind in [
+        ApprovalKind::Clarify,
+        ApprovalKind::Sudo,
+        ApprovalKind::Secret,
+    ] {
+        assert_eq!(route_approval(true, kind, true), Route::Policy);
+        assert_eq!(route_approval(false, kind, true), Route::Policy);
+    }
+}
+
+/// Lot C6.4: a run of a process without the desk (a plain `run`) is never
+/// supervised, nor one whose desk accepted no key.
+#[tokio::test]
+async fn only_a_desk_with_an_accepted_key_supervises_a_run() {
+    assert!(!run_supervised(None).await);
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    assert!(!run_supervised(Some(&pool)).await);
+}
+
+/// Lot C6.4 (E1 of its audit): a run of the CLI has its row and its
+/// sandbox mark before its first tool, and its mirror carries the mark at
+/// once, even when a mirror was written a moment before (the interval
+/// never holds it back). A mark that cannot be written is an error.
+#[tokio::test]
+async fn a_runs_sandbox_mark_reaches_its_mirror_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = super::state::RunState::new(
+        "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f99".into(),
+        work.path().to_path_buf(),
+        "kimi-k2-7-code".into(),
+        RunMode::Build,
+        1.0,
+    );
+    super::super::timeline::register(data.path(), &state, work.path(), "hermes", false)
+        .await
+        .unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    let seen = crate::code::mirror::list(&pool).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].sandboxed, Some(false), "written with the run");
+    assert_eq!(seen[0].status, "running");
+    // A moment later, within the mirror's interval: the mark still leaves.
+    crate::code::runs::set_sandboxed(&pool, &state.run_id, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::code::mirror::list(&pool).await.unwrap()[0].sandboxed,
+        Some(true)
+    );
+    assert!(
+        crate::code::runs::set_sandboxed(&pool, "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f00", false)
+            .await
+            .is_err(),
+        "no row, no mark: an error the run is refused on"
+    );
+}
+
+/// Lot C6.4 (M-a of its counter-check): a mark that cannot be written makes
+/// `register` fail, which the run takes as "did not start" before its first
+/// turn (`run.rs`: `Finish::failed` before `prompt.submit`). Never a run
+/// whose phone would see "unknown" while it works without a jail.
+#[tokio::test]
+async fn a_run_whose_mark_cannot_be_written_is_refused() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    // The database refuses the mark, and only the mark.
+    sqlx::query::query(
+        "CREATE TRIGGER refuse_the_mark BEFORE UPDATE OF sandboxed ON code_runs
+         BEGIN SELECT RAISE(ABORT, 'the mark is refused'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = super::state::RunState::new(
+        "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f9a".into(),
+        work.path().to_path_buf(),
+        "kimi-k2-7-code".into(),
+        RunMode::Build,
+        1.0,
+    );
+    let refused =
+        super::super::timeline::register(data.path(), &state, work.path(), "hermes", false).await;
+    assert!(refused.is_err(), "the run must not start without its mark");
 }

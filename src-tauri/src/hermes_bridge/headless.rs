@@ -163,6 +163,10 @@ pub(crate) struct HeadlessOptions<'a> {
     /// (lot C4.1, addendum): written to the runtime's config so it never
     /// asks a third party for it.
     pub context_length: Option<i64>,
+    /// The run may wait on the phone (lot C6.4): its process holds the
+    /// approvals desk and the desk has an accepted key. Its runtime then
+    /// waits as a supervised run's waits (`HERMES_APPROVALS_SUPERVISED`).
+    pub supervised: bool,
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -380,10 +384,17 @@ pub(crate) fn close_the_environment_from(
 /// The pinned runtime's version, read from its source (`__version__` in
 /// `hermes_cli/__init__.py`).
 fn runtime_version(data_dir: &Path) -> Option<String> {
+    // The app's install, else the bundle the developer override names
+    // (`<bundle>/bin/hermes`, the runtime of a server, lot C6.4).
     let source = std::fs::read_to_string(
         data_dir.join("hermes-runtime/hermes-agent/hermes_cli/__init__.py"),
     )
-    .ok()?;
+    .ok()
+    .or_else(|| {
+        let command = std::env::var_os(super::JUNE_HERMES_COMMAND_ENV)?;
+        let bundle = Path::new(&command).parent()?.parent()?;
+        std::fs::read_to_string(bundle.join("hermes-agent/hermes_cli/__init__.py")).ok()
+    })?;
     let line = source
         .lines()
         .find(|line| line.trim_start().starts_with("__version__"))?;
@@ -468,6 +479,7 @@ pub(crate) async fn start_runtime(
                     options.proxy_token,
                     &code_mcp,
                     &checks_entry,
+                    options.supervised,
                 ),
                 &hermes_home,
             ),
@@ -713,6 +725,7 @@ pub(crate) fn cli_profile_with_egress_for_tests(
         trust_folder: false,
         egress: Some(egress),
         context_length: None,
+        supervised: false,
     };
     let path = write_sandbox_profile_for_cli(&options, &code_hermes_home(data_dir), 4242)?;
     let mut ports = vec![1, 4242, egress.port()];
@@ -991,6 +1004,7 @@ fn render_code_config(
     proxy_token: &str,
     code_mcp: &str,
     checks_entry: &str,
+    supervised: bool,
 ) -> String {
     let base_url = format!("http://127.0.0.1:{proxy_port}/v1");
     let config = super::render_hermes_config(
@@ -1022,6 +1036,18 @@ fn render_code_config(
         ),
         1,
     );
+    // Lot C6.4: a run of the service that the phone may answer waits as
+    // long as a supervised run of the app (C6.2, pass 2); every other keeps
+    // the runtime's own wait.
+    let config = if supervised {
+        config.replacen(
+            crate::code::approvals::HERMES_APPROVALS,
+            crate::code::approvals::HERMES_APPROVALS_SUPERVISED,
+            1,
+        )
+    } else {
+        config
+    };
     let config =
         crate::code::structure::mcp::with_server(&config, &format!("{code_mcp}{checks_entry}"));
     config + &super::guard::config_block(crate::protected_mode::restrictions().memory_off)
@@ -1475,7 +1501,8 @@ mod tests {
             "/venv/bin/python3",
             Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
         );
-        let config = render_code_config("kimi-k2-7-code", None, 4321, "tok", &entry, &checks);
+        let config =
+            render_code_config("kimi-k2-7-code", None, 4321, "tok", &entry, &checks, false);
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -1619,6 +1646,7 @@ mod tests {
                 trust_folder: false,
                 egress: None,
                 context_length: None,
+                supervised: false,
             };
             let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(

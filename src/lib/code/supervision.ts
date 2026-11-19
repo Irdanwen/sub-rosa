@@ -32,7 +32,22 @@ export type RunMirror = {
   createdAt: string;
   updatedAt: string;
   endedAt: string | null;
+  /** Lot C6.4: `false`, the run's agent works without an OS sandbox (a
+   * server on Linux); `true`, its device says it works under one; absent
+   * or null, its device did not say. */
+  sandboxed?: boolean | null;
 };
+
+/** What the phone says of a run's sandbox (lot C6.4): `none` only on an
+ * explicit `false`, `reported` only on an explicit `true`, and `unknown`
+ * for anything else, never read as jailed. */
+export type SandboxState = "none" | "reported" | "unknown";
+
+export function sandboxState(run: Pick<RunMirror, "sandboxed"> | undefined): SandboxState {
+  if (run?.sandboxed === false) return "none";
+  if (run?.sandboxed === true) return "reported";
+  return "unknown";
+}
 
 /** A request the desk published (`code::approvals::ApprovalRequest`). */
 export type ApprovalRequest = {

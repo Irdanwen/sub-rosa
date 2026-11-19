@@ -96,6 +96,43 @@ pub(super) async fn attach(
     attach_engine(data_dir, state, dir, spent_usd, "hermes").await
 }
 
+/// The run's row, written before its first tool whether or not its
+/// timeline attaches (lot C6.4): with its sandbox mark, its mirror forced
+/// out, and its phases followed. Every run of the CLI has one, so a phone
+/// that follows a run without a sandbox is told so from the first moment.
+/// An error refuses the run.
+pub(super) async fn register(
+    data_dir: &Path,
+    state: &RunState,
+    dir: &Path,
+    engine: &str,
+    sandboxed: bool,
+) -> Result<(), AppError> {
+    let pool = runs::open_pool(data_dir).await?;
+    let mode = match state.mode {
+        RunMode::Build => "build",
+        RunMode::Plan => "plan",
+    };
+    runs::create(
+        &pool,
+        &NewRun {
+            id: &state.run_id,
+            folder: &dir.to_string_lossy(),
+            session_id: state.hermes_session_id.as_deref(),
+            engine,
+            mode,
+            model: Some(&state.model),
+            budget_usd: Some(state.budget_usd),
+            source: Source::Cli,
+        },
+    )
+    .await?;
+    runs::set_status(&pool, &state.run_id, "running", None).await?;
+    runs::set_sandboxed(&pool, &state.run_id, sandboxed).await?;
+    crate::code::mirror::follow_phases(pool, state.run_id.clone());
+    Ok(())
+}
+
 /// [`attach`] for a run of `engine` (`claude_code`, lot C4.3): its row
 /// names the engine.
 pub(super) async fn attach_engine(

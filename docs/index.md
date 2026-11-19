@@ -217,6 +217,7 @@ feature specs). Full index: [spec/index.md](../spec/index.md).
 - [release-1.63.0.md](release-1.63.0.md) — signed desktop release, Intel packaging correction and Apple TestFlight status.
 - [testflight-encryption-1.63.0.md](testflight-encryption-1.63.0.md) — technical encryption description for the outstanding Apple declaration.
 - [release-macos.md](release-macos.md) / [release-windows.md](release-windows.md) — the release runbooks
+- [runbooks/code-server.md](runbooks/code-server.md) — the code CLI as a service on your own Mac, NUC or VPS (`subrosa-code serve`, lot C6.4): no inbound connection, admission by pairing, secrets owner-only, the sandbox said honestly, followed and approved from the phone
 - [runbooks/code-p5-gate.md](runbooks/code-p5-gate.md) — the P5 gate of the Code plan: one pull request end to end on a disposable repository, in nine steps
 - [desktop-release-runner.md](desktop-release-runner.md) — Mac Studio self-hosted runner setup for signed desktop releases
 - [reproducible-builds.md](reproducible-builds.md) — June API source → TEE trust chain (Phase A shipped). **Does not apply to this fork**: June API runs as an embedded sidecar, not a deployed image; the `build-june-api`, `june-api-watchdog` and `promote-june-api` workflows were removed on 2026-09-02

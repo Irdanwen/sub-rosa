@@ -517,6 +517,7 @@
   "The run could not be recorded.",
   "The run has no start.",
   "The run's network filter is not open, so the run did not start.",
+  "The run's row is missing, so its sandbox could not be recorded.",
   "The runtime's folder is not a runtime's, so the run did not start.",
   "The sample could not be read.",
   "The sample is too long. Keep it under a minute: 5 to 10 seconds of clear speech is enough.",

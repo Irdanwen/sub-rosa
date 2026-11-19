@@ -155,6 +155,7 @@ async fn private(
 /// The columns compared before a mirror is rewritten: `updated_at` moves
 /// only when one of them changed.
 const COMPARED: &[&str] = &[
+    "sandboxed",
     "device_id",
     "title",
     "project",
@@ -184,7 +185,7 @@ async fn write(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
     let Some(run) = query(
         "SELECT folder, session_id, engine, mode, model, budget_usd, spent_usd, status,
-                source, temporary, created_at FROM code_runs WHERE id = ?1",
+                source, temporary, created_at, sandboxed FROM code_runs WHERE id = ?1",
     )
     .bind(run_id)
     .fetch_optional(&mut *tx)
@@ -326,6 +327,12 @@ async fn write(
         ("created_at", json!(created_at)),
         ("updated_at", json!(stamp(at))),
         ("ended_at", json!(ended_at)),
+        (
+            "sandboxed",
+            json!(run
+                .get::<Option<i64>, _>("sandboxed")
+                .map(|flag| i64::from(flag == 1))),
+        ),
     ] {
         row.insert(column.to_string(), value);
     }

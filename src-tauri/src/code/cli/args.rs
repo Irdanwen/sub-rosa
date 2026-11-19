@@ -113,6 +113,13 @@ pub enum Invocation {
     SetAsideDiscard(TimelineArgs),
     /// `engines [--data-dir <folder>]` (lot C4.5): the engines installed.
     Engines(Option<PathBuf>),
+    /// `serve`, `submit`, `jobs`, `account`, `approvals` (lot C6.4): the
+    /// CLI as a service on a machine of the person's (Unix).
+    #[cfg(unix)]
+    Server(crate::code::server::Command),
+    /// `serve --help` and its siblings.
+    #[cfg(unix)]
+    ServerHelp,
     Help,
     Version,
 }
@@ -325,6 +332,14 @@ where
                 }
             }
             return Ok(Invocation::Engines(data_dir));
+        }
+        #[cfg(unix)]
+        Some(command @ ("serve" | "submit" | "jobs" | "account" | "approvals")) => {
+            let rest: Vec<String> = args.collect();
+            if command != "submit" && rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+                return Ok(Invocation::ServerHelp);
+            }
+            return crate::code::server::parse(command, rest.into_iter()).map(Invocation::Server);
         }
         Some("run") => {}
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),

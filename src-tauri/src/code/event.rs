@@ -376,6 +376,9 @@ pub enum Resolver {
     User,
     /// The run's standing policy decided, no one was asked.
     Policy,
+    /// The person, on their phone: a decision the desk of the machine that
+    /// runs the run verified and handed to the runtime (lots C6.2, C6.4).
+    Phone,
 }
 
 /// What a tool call touched, as far as the engine said.

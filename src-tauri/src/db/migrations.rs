@@ -699,6 +699,15 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/085_code_approvals.sql")),
     )
     .await?;
+    // Lot C6.4: the sandbox of a code run, on its row and its mirror. The
+    // number is the lot's provisional one (ADR-0130 addendum of 2026-11-18).
+    replay_statements(
+        _pool,
+        "089_code_run_sandbox.sql",
+        include_str!("../../migrations/089_code_run_sandbox.sql"),
+        split_sql_statements(include_str!("../../migrations/089_code_run_sandbox.sql")),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:
@@ -831,6 +840,102 @@ mod split_tests {
         run_migrations(&pool).await.expect("second run");
         let second = applied_migrations(&pool).await.expect("ledger");
         assert_eq!(first, second, "a recorded file is not replayed");
+    }
+
+    /// Lot C6.4: a library at 088 (its runs and mirrors without the
+    /// sandbox mark) takes 089 at its next launch: both columns appear once,
+    /// a run it already had reads NULL (unknown, never "sandboxed"), and a
+    /// launch after that replays nothing.
+    #[tokio::test]
+    async fn a_library_at_088_takes_089_and_its_old_runs_read_unknown() {
+        use sqlx::query::query;
+        use sqlx::row::Row as _;
+        let pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory db");
+        run_migrations(&pool).await.expect("first run");
+        // Back to 088: the synchronisation triggers of an 088 build (which
+        // never named the mark, so their recorded set differs), then the two
+        // columns gone and 089 out of the ledger.
+        let naming: Vec<String> = query(
+            "SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%sandboxed%'",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("triggers")
+        .iter()
+        .map(|row| row.get("name"))
+        .collect();
+        assert!(
+            naming.contains(&"account_sync_code_run_mirrors_insert".to_string()),
+            "{naming:?}"
+        );
+        for name in &naming {
+            query(&format!("DROP TRIGGER {name}"))
+                .execute(&pool)
+                .await
+                .expect(name);
+        }
+        query("DELETE FROM schema_migrations WHERE name = 'account_sync_triggers'")
+            .execute(&pool)
+            .await
+            .expect("trigger ledger");
+        for table in ["code_runs", "code_run_mirrors"] {
+            query(&format!("ALTER TABLE {table} DROP COLUMN sandboxed"))
+                .execute(&pool)
+                .await
+                .expect(table);
+        }
+        query("DELETE FROM schema_migrations WHERE name = '089_code_run_sandbox.sql'")
+            .execute(&pool)
+            .await
+            .expect("ledger");
+        query(
+            "INSERT INTO code_runs (id, folder, engine, mode, status, source, created_at, updated_at)
+             VALUES ('r1', '/tmp/p', 'hermes', 'build', 'completed', 'cli',
+                     '2026-11-17T00:00:00Z', '2026-11-17T00:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .expect("a run of the 088 library");
+        run_migrations(&pool).await.expect("the launch after");
+        for table in ["code_runs", "code_run_mirrors"] {
+            let count: i64 = query(&format!(
+                "SELECT count(*) AS n FROM pragma_table_info('{table}') WHERE name = 'sandboxed'"
+            ))
+            .fetch_one(&pool)
+            .await
+            .expect(table)
+            .get("n");
+            assert_eq!(count, 1, "{table}");
+        }
+        let mark: Option<i64> = query("SELECT sandboxed FROM code_runs WHERE id = 'r1'")
+            .fetch_one(&pool)
+            .await
+            .expect("the old run")
+            .get("sandboxed");
+        assert_eq!(mark, None, "an old run is unknown, never sandboxed");
+        // Its mirrors' synchronisation carries the mark again.
+        let insert: String = query(
+            "SELECT sql FROM sqlite_master WHERE name = 'account_sync_code_run_mirrors_insert'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("the mirrors' trigger")
+        .get("sql");
+        assert!(insert.contains("sandboxed"), "{insert}");
+        let ledger = applied_migrations(&pool).await.expect("ledger");
+        assert_eq!(
+            ledger
+                .iter()
+                .filter(|(name, _)| name == "089_code_run_sandbox.sql")
+                .count(),
+            1
+        );
+        run_migrations(&pool).await.expect("a third launch");
+        assert_eq!(applied_migrations(&pool).await.expect("ledger"), ledger);
     }
 
     #[test]

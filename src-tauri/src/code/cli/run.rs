@@ -268,7 +268,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     let mut ctx = Ctx {
         out: Emitter {
             lines: LineWriter::new(state.run_id.clone(), state.last_seq),
-            out: std::io::stdout(),
+            out: super::sink::Out,
         },
         budget: BudgetMeter::new(state.budget_usd, state.spent_usd, cache_stats::snapshot()),
         state,
@@ -635,6 +635,12 @@ async fn drive<W: Write>(
             }
         }
     }
+    // Lot C6.4: a run of the code service (`subrosa-code serve`, which
+    // installs the approvals desk in its process) may wait on the phone,
+    // once the person accepted a phone's key on this machine. A plain
+    // `subrosa-code run` keeps its standing policy.
+    let desk = crate::code::approvals::desk::installed();
+    let supervised = run_supervised(desk.as_ref()).await;
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
@@ -646,6 +652,7 @@ async fn drive<W: Write>(
         trust_folder: ctx.args.trust_folder,
         egress: ctx.session.egress.as_ref(),
         context_length,
+        supervised,
     })
     .await
     {
@@ -689,6 +696,16 @@ async fn drive<W: Write>(
     };
     if let Err(error) = state::save(data_dir, &mut ctx.state) {
         return Finish::failed(format!("The run's state could not be saved: {error}"));
+    }
+    // Its row and its sandbox mark, before its first tool, timeline or not
+    // (lot C6.4): a run that cannot say whether it is jailed does not start.
+    if let Err(error) =
+        super::timeline::register(data_dir, &ctx.state, &dir, "hermes", sandboxed).await
+    {
+        return Finish::failed(format!(
+            "The run's record could not be written, so the run did not start: {}",
+            error.message
+        ));
     }
     let mut timeline_error = None;
     if ctx.state.mode == RunMode::Build {
@@ -770,6 +787,13 @@ async fn drive<W: Write>(
     // The agent's answer after the wrap-up started: what it says is left.
     let mut remaining: Option<String> = None;
     let mut loop_stopped = false;
+    // The approvals the phone may answer, while the runtime waits on them
+    // (lot C6.4): each the desk record the runtime's request names. And the
+    // command requests the policy answers once none of them waits: the
+    // runtime's `approval.respond` resolves the session's OLDEST entry, so
+    // a policy answer given while a phone's entry waits would land on it.
+    let mut phone_waits: Vec<String> = Vec::new();
+    let mut deferred: Vec<(String, ApprovalKind, Option<String>)> = Vec::new();
 
     while ctx.adapter.turn_open() {
         tokio::select! {
@@ -833,6 +857,26 @@ async fn drive<W: Write>(
                     };
                     ctx.out.emit(event);
                     if let Some((request_id, kind, rule)) = request {
+                        // Opened for the phone by the plugin (C6.2's desk,
+                        // in this process): the runtime waits on it, and
+                        // the phone or the runtime's own wait answers.
+                        let phone = match (&desk, supervised, kind) {
+                            (Some(pool), true, ApprovalKind::Command) => {
+                                crate::code::approvals::desk::phone_record(pool, &ctx.state.run_id, &request_id).await
+                            }
+                            _ => false,
+                        };
+                        match route_approval(phone, kind, !phone_waits.is_empty()) {
+                            Route::Phone => {
+                                phone_waits.push(request_id);
+                                continue;
+                            }
+                            Route::Defer => {
+                                deferred.push((request_id, kind, rule));
+                                continue;
+                            }
+                            Route::Policy => {}
+                        }
                         let decision = answer_request(
                             gateway,
                             &runtime_session,
@@ -846,6 +890,33 @@ async fn drive<W: Write>(
                             decision,
                             by: Resolver::Policy,
                         });
+                    }
+                }
+                if let Some(pool) = &desk {
+                    let mut still = Vec::new();
+                    for record in std::mem::take(&mut phone_waits) {
+                        match phone_resolution(pool, &frame, &record).await {
+                            Some(event) => ctx.out.emit(event),
+                            None => still.push(record),
+                        }
+                    }
+                    phone_waits = still;
+                    if phone_waits.is_empty() {
+                        for (request_id, kind, rule) in std::mem::take(&mut deferred) {
+                            let decision = answer_request(
+                                gateway,
+                                &runtime_session,
+                                &request_id,
+                                kind,
+                                ctx.args.approvals.decide(rule.as_deref()),
+                            )
+                            .await;
+                            ctx.out.emit(CodeEvent::ApprovalResolved {
+                                request_id,
+                                decision,
+                                by: Resolver::Policy,
+                            });
+                        }
                     }
                 }
                 if let Some(timeline) = ctx.timeline.as_mut() {
@@ -1033,6 +1104,80 @@ async fn open_session(
     state.hermes_session_id =
         Some(string_field(&created, &["stored_session_id"]).unwrap_or_else(|| runtime.clone()));
     Ok(runtime)
+}
+
+/// Whether a run of this process may wait on the phone (lot C6.4): only in
+/// a process that holds the desk (`serve`), and once its desk accepted a
+/// key. A plain `run` (no desk) never does.
+pub(super) async fn run_supervised(desk: Option<&sqlx_sqlite::SqlitePool>) -> bool {
+    match desk {
+        Some(pool) => crate::code::approvals::desk::supervisable(pool).await,
+        None => false,
+    }
+}
+
+/// Who answers an approval request of a run (lot C6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// The phone: the request is exactly a desk record it may answer.
+    Phone,
+    /// The policy, once no phone's entry waits: a command's
+    /// `approval.respond` resolves the session's oldest entry, which would
+    /// be the phone's.
+    Defer,
+    /// The run's standing policy, now.
+    Policy,
+}
+
+/// The route of a request: `phone`, the request is a record the phone may
+/// answer; `phone_waiting`, a phone's entry waits in the session.
+pub(super) fn route_approval(phone: bool, kind: ApprovalKind, phone_waiting: bool) -> Route {
+    match (phone, kind) {
+        (true, ApprovalKind::Command) => Route::Phone,
+        (_, ApprovalKind::Command) if phone_waiting => Route::Defer,
+        _ => Route::Policy,
+    }
+}
+
+/// How an approval left to the phone ended, once it has (lot C6.4; the
+/// runtime's request id is the desk record's, `desk::phone_record`): the
+/// plugin's word to the card (`approval.response`, answered on the phone)
+/// for this record, or the record closed by the runtime's report (the
+/// phone, the expiry, or a runtime that is gone).
+async fn phone_resolution(
+    pool: &sqlx_sqlite::SqlitePool,
+    frame: &Value,
+    record: &str,
+) -> Option<CodeEvent> {
+    let told = frame.get("type").and_then(Value::as_str) == Some("approval.response")
+        && frame.pointer("/payload/request_id").and_then(Value::as_str) == Some(record)
+        && frame
+            .pointer("/payload/answered_on")
+            .and_then(Value::as_str)
+            == Some("phone");
+    let (decision, by) = if told {
+        let choice = frame
+            .pointer("/payload/choice")
+            .and_then(Value::as_str)
+            .unwrap_or("deny");
+        (choice.to_string(), "phone".to_string())
+    } else {
+        crate::code::approvals::desk::closed_as(pool, record).await?
+    };
+    Some(CodeEvent::ApprovalResolved {
+        request_id: record.to_string(),
+        // Only `once` allows; anything else the runtime refused.
+        decision: if decision == "once" {
+            ApprovalDecision::Once
+        } else {
+            ApprovalDecision::Deny
+        },
+        by: if by == "phone" {
+            Resolver::Phone
+        } else {
+            Resolver::Policy
+        },
+    })
 }
 
 /// Answers what the runtime waits on, by the run's standing policy.
@@ -1253,7 +1398,10 @@ pub(super) async fn start_backend(
         let cwd = command.get_current_dir().map(Path::to_path_buf);
         command = Command::new(bin);
         command.arg("serve");
-        if let Some(cwd) = cwd {
+        // Only a folder that is there: a debug build's names the source
+        // tree it was built from, which another machine does not have
+        // (the run then failed with ENOENT, lot C6.4's machine trial).
+        if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
             command.current_dir(cwd);
         }
     }
@@ -1373,6 +1521,9 @@ pub fn default_data_dir() -> Option<PathBuf> {
 /// The app's config folder (`carpe-diem.json`), which the app does not split
 /// by build.
 pub(super) fn default_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = CONFIG_DIR.get() {
+        return Some(dir.clone());
+    }
     let base = if cfg!(any(target_os = "macos", windows)) {
         platform_data_base()?
     } else {
@@ -1382,6 +1533,17 @@ pub(super) fn default_config_dir() -> Option<PathBuf> {
             .or_else(|| home().map(|home| home.join(".config")))?
     };
     Some(base.join(crate::carpe_diem::branding::BUNDLE_IDENTIFIER))
+}
+
+/// The configuration folder a service set for its runs (lot C6.4).
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(super) fn use_config_dir(dir: &Path) {
+    let _ = CONFIG_DIR.set(dir.to_path_buf());
+}
+
+pub(super) fn platform_data_base_of() -> Option<PathBuf> {
+    platform_data_base()
 }
 
 /// Tauri's `data_dir()`: Application Support, Roaming AppData, or the XDG

@@ -63,8 +63,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 static POOL: OnceLock<SqlitePool> = OnceLock::new();
 
-/// The app's database, once the app installed the desk. The code CLI never
-/// does: its runs keep their standing policy (`--approvals`).
+/// The app's database, once the app installed the desk, or the code
+/// service's (`subrosa-code serve`, lot C6.4). A plain `subrosa-code run`
+/// never installs it: its runs keep their standing policy (`--approvals`).
 #[must_use]
 pub fn installed() -> Option<SqlitePool> {
     POOL.get().cloned()
@@ -328,6 +329,46 @@ pub async fn open(
     } else {
         Opened::DeskOnly(id)
     }))
+}
+
+/// Whether the runtime's approval request `request_id` of `run_id` is a
+/// record the phone may answer (lot C6.4). The plugin gives the runtime's
+/// waiting entry the desk record's id when it opens one, so the
+/// `approval.request` the code CLI sees carries that id: the record must
+/// be exactly that one, of that run, `open` or `claimed`. Anything else
+/// (another call's record, the run's latest, a `desk_only` one, none) is
+/// not the phone's: the run's `--approvals` policy answers, never an
+/// authorization taken from another call.
+pub async fn phone_record(pool: &SqlitePool, run_id: &str, request_id: &str) -> bool {
+    query("SELECT 1 FROM code_approvals WHERE id=?1 AND run_id=?2 AND status IN ('open','claimed')")
+        .bind(request_id)
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// How the record `request_id` closed, once it has: its outcome (`once`,
+/// `deny`, `timeout`, `gone`…) and who answered (`phone`, `desk`,
+/// `expiry`, `gone`). `None` while it is still open.
+pub async fn closed_as(pool: &SqlitePool, request_id: &str) -> Option<(String, String)> {
+    let row = query("SELECT status, outcome, answered_by FROM code_approvals WHERE id=?1")
+        .bind(request_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    let status: String = row.get("status");
+    (status == "closed").then(|| {
+        (
+            row.get::<Option<String>, _>("outcome")
+                .unwrap_or_else(|| "deny".into()),
+            row.get::<Option<String>, _>("answered_by")
+                .unwrap_or_else(|| "desk".into()),
+        )
+    })
 }
 
 /// The record's run, for the service's check that the asking runtime may

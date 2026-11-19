@@ -506,6 +506,207 @@ runs the first version, then the current one, and finds the table, the
 trust and the triggers complete. Once a build carrying 085 is published,
 the file is frozen: any change is a new migration.
 
+
+## Addendum 2026-11-18: the CLI as a service on the person's machine (lot C6.4)
+
+C6.4 makes a run of the code CLI supervisable when the CLI runs as a
+service on a Mac, a NUC or a VPS of the person's, without a window and
+without any inbound connection. No new ADR number: the decision extends
+sections 1 to 8 and the C6.2 addendum to a process that is not the app.
+Runbook: [docs/runbooks/code-server.md](../runbooks/code-server.md).
+
+1. **`subrosa-code serve` is one process holding three things that must
+   share memory**, as the app does: the account's own driver
+   (`account::headless`: a pass on a wake, on the long wait of ADR-0109, and
+   once a minute), the approvals desk (`desk::install` in this process, so
+   the pass that judged a decision wakes the plugin's wait in the same
+   memory), and the runs, one at a time (the CLI's run lock), from a queue
+   of owner-only files (`subrosa-code submit`). A run is `subrosa-code run`
+   in that process, its event lines in the job's own file
+   (`cli::sink`). Rejected: a daemon flag on `run` (the work is a machine
+   that takes runs, not one run); a driver in a second process (the desk's
+   wake is in memory: across processes it would be a poll of the database
+   every 20 seconds, past P6's five).
+2. **What a restart finds.** A job `queued` starts; one that was `running`
+   is closed `interrupted` with its run and its mirror (when no run holds
+   the run lock), never run again on its own: a turn already spent money
+   and may have run commands, so continuing is the person's
+   (`submit --resume`). Section 7 holds: nothing is resumed because of a
+   row.
+3. **No inbound connection, two named services.** The service listens on
+   nothing; a run's servers are the loopback's (tested by listing the
+   process's listening sockets, and with `ss -ltnp` on the NUC). At start it
+   writes to its journal the two origins it will speak to (the account
+   service the library is bound to, Carpe Diem) and refuses to start when
+   either is not `https` (a loopback `http` one in a debug build only, as
+   the app's `validate_server`). What a run's agent reaches is the run's
+   egress proxy under the macOS jail, and anything without one (below).
+4. **A server pulls the class `artifact` only** (`synchronize_kind`, a
+   closed list of one class, the service's per-filter cursor): approval
+   decisions and keys reach it, the person's notes, chats and settings
+   never land in its database. The vault root it holds still decrypts them
+   (ADR-0050); said in the runbook.
+5. **Admission is the existing flow.** Sign-in by device code, then the
+   pairing of ADR-0050 (the machine prints the one-use code, an unlocked
+   device seals the vault key under it), from the CLI (`account login`,
+   `account pair`; the pairing's start and exchange are now pool-based
+   functions the Tauri commands wrap). The Carpe Diem key comes down from the
+   vault (`account restore-key`, checked on `/credits`) or, for a machine
+   without an account, from a systemd credential in `$CREDENTIALS_DIRECTORY`.
+   Never an argument, an environment variable or a log line.
+6. **Secrets: an owner-only folder, on every Unix.** `keyring` has no Linux
+   backend in this build (a headless server has no Secret Service, the
+   kernel keyring forgets at reboot), and on a Mac a service of the same
+   account would share the app's keychain slots and write over its session
+   and key. So a service command installs `code::server::secret_file`: a
+   `0700` folder of the data folder, one `0600` file per secret named by a
+   hash, written beside then renamed, never through a link, a folder or file
+   another user owns or may read refused. Before it opens, Linux refuses
+   every secret rather than fall back to `keyring`'s in-memory mock. Not
+   encrypted: the disk's encryption is the answer at rest.
+7. **A run of the service waits on the phone exactly as a run of the app.**
+   Its runtime renders `HERMES_APPROVALS_SUPERVISED` when the process holds
+   the desk and the desk has an accepted key; the plugin opens the request
+   as before and gives the runtime's waiting entry the record's id; the CLI
+   sees the runtime's `approval.request` and leaves it to the phone only
+   when that request's own id is a record of this run, `open` or `claimed`
+   (`desk::phone_record`: never the run's latest record, never another
+   run's, never `desk_only`; the lot's security review found that the first
+   version took the run's latest open record, which could hand a decision
+   to the wrong call when two waited); a command request the policy
+   answers waits while a phone's entry waits in the session, since the
+   runtime's `approval.respond` resolves the session's oldest entry;
+   the phone's decision, verified by the unchanged `verify`/`settle`, is
+   handed over by the plugin, and the CLI reports `approval.resolved` with
+   `by: "phone"` (a new value of the event contract, accepted by the
+   TypeScript validator). A `desk_only` request, or one the rules did not
+   ask, is answered by the run's `--approvals` policy: a server has no desk,
+   and the phone says so. A plain `subrosa-code run` installs no desk and
+   keeps its policy, as before.
+8. **The key is accepted at the machine's terminal** (`approvals accept`,
+   standard input must be a terminal): the fingerprint is shown with four of
+   its eight groups hidden, at places drawn at that moment, and the person
+   types those four as the phone shows them; then the desk's own `accept`
+   pins it in the trust table that never travels. Typing what the phone
+   shows, at hidden places, is the comparison C6.2's pass 3 asked for (L2).
+9. **Linux has no jail here.** Seatbelt is macOS; this build has no
+   bubblewrap or Landlock jail. On a machine without one, `serve` runs
+   nothing unless started with `--unsandboxed-runs`; such a run is labelled
+   (`sandboxed: false` on its `run.started`, and `code_runs.sandboxed` and
+   the mirror's `sandboxed` = 0, migration 089, provisional number of the
+   lot), the code rules ask about all that they allow only under a jail,
+   plan mode is refused, and there is no auto mode. Its agent has the
+   service user's rights, the secret store and the library included, and an
+   unfiltered network. The mirror's closed list admits `sandboxed` as 1, 0
+   or null and nothing else; a row without the column is refused like any.
+10. **External engines are not answered from the phone in this lot.** Their
+    permission requests do pass through the ACP client of C4.3, but it
+    decides them at once (rules, then the standing policy); a wait on the
+    desk there is a follow-up. They run only under the macOS jail.
+
+**The trial** (2026-11-18, on the NUC, debug build, played model, fake
+journal service on the build Mac reached by an SSH tunnel the Mac opened):
+sign-in, pairing, acceptance (wrong groups and a pipe refused), a run whose
+`git init` the phone approved, received by the run 0.3 to 0.6 s after the
+request was written, and a `SIGKILL` of the unit mid-run closed as
+`interrupted` on the phone after the restart. Listening sockets: loopback
+only; after uninstalling, the NUC's `ss -ltnp` is what it was. The journal
+service saw `artifact` revisions only, no path, no key. The two-hour run
+followed and approved from a real iPhone remains to be done with a real key
+and account (Morgan).
+
+**The lot's mutants** (one campaign, 15, on the worktree with the original
+kept aside): a server listening beyond the loopback, a secret written
+readable by others, the owner check skipped, a key accepted from a pipe,
+the groups not compared, a run without a sandbox shown jailed, an
+unsandboxed run started without consent, the run's latest record taken for
+the request's own (the security review's finding), another run's record, a
+`desk_only` record left to the phone, a policy answer given while the
+phone's entry waits, another kind of question left to the phone, any class
+pulled: 13 killed at once. Two survived (a plain run treated as supervised,
+the service's key read from the environment a one-off run uses); each got a
+test and was killed when replayed.
+
+## Addendum 2026-11-18: the audit of C6.4 (pass 2)
+
+An independent audit (6.8/10) found that the core held (no listening port
+beyond the loopback, the key in no file but its own, a clean restart) and
+that three promises of the addendum above did not. Where this addendum says
+otherwise, it stands.
+
+- **The sandbox mark is written with the run, before its first tool, its
+  mirror forced out** (item 9 above is corrected). It used to be set after
+  the timeline attached, through a refresh the mirror's 30 seconds held
+  back: the phone saw "unknown" for a whole run, and never anything when
+  the timeline failed. Every run of the CLI now writes its row
+  (`cli::timeline::register`: the row, `running`, `sandboxed`, a forced
+  `mirror::flush`, its phases followed) before its first turn, whether or
+  not the timeline attaches; a run whose row or mark cannot be written does
+  not start. An engine run (ACP) writes it too (it runs only jailed). The
+  screens of C6.3 do not show the mark yet: the run's screen and the
+  approval card ("Without a sandbox: the agent has the service's rights on
+  this machine") come once C6.3 is merged, with a test that reads them.
+- **Absent is unknown, on the wire.** `sandboxed` is the one optional column
+  of a mirror (`mirror::OPTIONAL_COLUMNS`, a closed list of one): a row
+  without it (a writer of C6.1 to C6.3) is admitted and read as unknown,
+  never as jailed; 0, 1 or null otherwise, nothing else. The reverse cannot
+  be made true afterwards: a receiver of C6.1 to C6.3 refuses a row that
+  carries the column. It is safe because no release carries any of them:
+  **C6.1, C6.2, C6.3 and C6.4 ship together in 1.98.0** (`MIRRORS_SINCE`),
+  and a test freezes the columns the first lots required, so a later column
+  must be optional or move the version gate.
+- **The service never uses the app's folder** (item 1 above is completed).
+  Without `--data-dir` a service command uses its own folder,
+  `xyz.carpediem.subrosa.code-server` (`-dev.code-server` in a debug build)
+  under the platform's data folder. Any folder named after the app
+  (`xyz.carpediem.subrosa…` and not one of those two names, as given or as
+  its links resolve) is refused with a sentence, and so is a folder that
+  already holds files without the service's mark (`subrosa-code-service`,
+  written when the service takes an empty folder): an app's library under
+  any name is never opened, so `serve` closes none of its approvals,
+  `account login` never rewrites its device and `logout` never stops its
+  synchronisation (tested on the audit's simulated library, with a
+  mutant). A service also reads its runs' configuration from its own folder,
+  never the app's.
+- **What the mark is worth on Linux** (item 9 above is corrected). Without
+  a jail, the agent of a run has the service user's rights: it can rewrite
+  the database (the mark included), read the secret store (the Carpe Diem
+  key and the vault root) and forge a sealed row. On such a machine the
+  mark is the machine's own word, which its agent can rewrite: a warning to
+  the person, never a guarantee to rely on. The acceptance of a key "at the
+  terminal" is the same: what guards it is the person comparing with the
+  phone, since on Linux without a jail the agent can write the trust table
+  itself. **Running the runs as a second Unix user was not done**: the
+  service would need the right to change user (running as root, or a
+  privileged helper, or a polkit rule for `systemd-run`), which hands more
+  to whoever takes the service than the separation takes from the agent.
+  The right answer is a jail for Linux (bubblewrap: the run's folder alone
+  writable, the service's folder hidden, the network through the run's
+  proxy), recorded as a follow-up for Morgan.
+- **What the tests now hold that only the trial held**: the server's pass
+  itself pulls the class `artifact` alone (`headless::pass_with`, the pass
+  without its keyring reads); a restart closes the runs a gone process left
+  running, and nothing while a run holds the lock; the real binary refuses
+  a key whose answer comes from a pipe while its stdout and stderr are a
+  terminal, saying so, and accepts nothing.
+- Lower findings closed: the folder is made with the umask of 0077 set
+  before anything is made; the unit gains `LimitCORE=0`, `ProtectProc`,
+  `PrivateDevices`, an empty capability set, `RestrictNamespaces`,
+  `RestrictSUIDSGID` and the `@system-service` filter, loses `AF_NETLINK`,
+  and its uninstall removes `/etc/subrosa-code`; the runbook shows
+  `--prompt-file`; the 27 GTK and WebKit libraries are named a debt; the
+  service is Unix only (a Windows build has no `serve`). The others are in
+  `_pilot/suivis.md`.
+
+**Counter-check of pass 2 (9.0/10).** The promise "a run whose mark cannot
+be written does not start" now has its test (a database that refuses the
+mark makes `register` fail; the mutant that ignores the failure is killed).
+The service's mark (`subrosa-code-service`) guards against a mistake, not
+against the person: anyone who can write the folder, the person included,
+can put it on a folder of their choice, and the service then uses it. That
+is the intended perimeter: the mark keeps the service off the app's library
+by default and by accident, never against the user who owns both.
+
 ## Addendum 2026-11-17: the phone's screens, and speaking to the run (lot C6.3)
 
 C6.3 gives the phone its screens and lets the person talk to a run from it.
@@ -782,3 +983,20 @@ follows.
   `MobileApp` itself is not rendered by a test (its bootstrap is the whole
   app); it is held by the pinned statement, the pinned frame and the exact
   keys.
+
+**The phone shows the mark (after C6.3's merge, 2026-11-19).** The run's
+screen and each approval card say "Without a sandbox: the agent has the
+service's rights on this machine." on an explicit `false` only, say that
+the device did not say on an absent or null mark (never that the run is
+sandboxed), and say nothing on `true`. A card reads the mirror of the run
+its request names (`sandboxState`, never `rule-approval.ts`'s
+`!== false`). Tested on both surfaces for the three values under the
+simulated clock, with no read without the sync event; four mutants
+(absent read as jailed, the card reading another mark, the card without
+its note, the `!== false` idiom) killed. A run of the app's Code mode sets
+its mark from what the app knows when it launches its runtime, never by
+default: `true` only when the command it spawned is `sandbox-exec -f` with
+a profile that is there (`code_runtime::launch_mark`), `false` when the
+run works in the shared runtime and that runtime is known unrestricted (no
+jail engages on the machine, or Full mode: `mode_runtime_mark`), and
+nothing (unknown) for anything else, a failed write included.

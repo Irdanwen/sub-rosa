@@ -8,6 +8,7 @@ import {
   digestSteps,
   intentParts,
   isStopUtterance,
+  sandboxState,
   supervisedRuns,
   type RunMirror,
 } from "../lib/code/supervision";
@@ -524,5 +525,71 @@ describe("the screens read on mount and on the sync event, never on a clock", ()
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// Lot C6.4: what the phone says of a run's sandbox, on the run's screen
+// and on each approval card, read from the run's mirror by its id, under
+// the simulated clock (no read without the sync event).
+describe("the sandbox of the run's machine", () => {
+  const BANNER = "Without a sandbox: the agent has the service's rights on this machine.";
+  const UNKNOWN = "Its device did not say whether the agent works in a sandbox.";
+  const reads = () =>
+    mocks.invoke.mock.calls.filter(([command]) =>
+      ["code_run_mirrors_list", "code_approval_requests_list", "code_phone_turns_list"].includes(
+        command as string,
+      ),
+    ).length;
+  const drain = async () => {
+    for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+  };
+
+  it.each([
+    ["false", { sandboxed: false }, { banner: true, unknown: false }],
+    ["true", { sandboxed: true }, { banner: false, unknown: false }],
+    ["null", { sandboxed: null }, { banner: false, unknown: true }],
+    ["absent", {}, { banner: false, unknown: true }],
+  ] as const)("a run whose mark is %s", async (_label, over, expected) => {
+    vi.useFakeTimers();
+    try {
+      const run = mirror(over as Partial<RunMirror>);
+      if (!("sandboxed" in over)) delete (run as { sandboxed?: unknown }).sandboxed;
+      // Another run of the account, without a sandbox: never this card's.
+      mirrors = [
+        run,
+        mirror({
+          id: "0192f4a1-b2c3-7d4e-8f9a-0b1c2d3e4f71",
+          runId: "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f71",
+          sandboxed: false,
+        }),
+      ];
+      requests = [request()];
+      render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} />);
+      await drain();
+      const status = screen.getByRole("region", { name: "Where it stands" });
+      const card = screen.getByRole("region", { name: "Approval" });
+      for (const surface of [status, card]) {
+        expect(within(surface).queryByText(BANNER) !== null).toBe(expected.banner);
+        expect(within(surface).queryByText(UNKNOWN) !== null).toBe(expected.unknown);
+        // Nothing on either surface says anything else of a sandbox (never
+        // that the run is in one).
+        const said = within(surface).queryAllByText(/sandbox/i);
+        expect(said.length).toBe(Number(expected.banner) + Number(expected.unknown));
+      }
+      const mounted = reads();
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      await drain();
+      expect(reads()).toBe(mounted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads absent and null as unknown, and only false as without", () => {
+    expect(sandboxState(undefined)).toBe("unknown");
+    expect(sandboxState({})).toBe("unknown");
+    expect(sandboxState({ sandboxed: null })).toBe("unknown");
+    expect(sandboxState({ sandboxed: true })).toBe("reported");
+    expect(sandboxState({ sandboxed: false })).toBe("none");
   });
 });

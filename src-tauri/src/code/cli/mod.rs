@@ -11,10 +11,13 @@ pub mod budget;
 mod engine_run;
 pub mod gateway;
 mod run;
+pub mod sink;
 pub mod state;
 mod timeline;
 
 use std::io::Write as _;
+
+use crate::redacted::Redacted;
 
 pub use run::default_data_dir;
 
@@ -27,6 +30,11 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         return engine_run::watch_main(&args[1..]);
     }
     crate::code::confined::raise_open_file_limit();
+    // Linux has no keychain the CLI can count on (lot C6.4): every secret is
+    // refused until the store of the data folder opens, never kept in
+    // `keyring`'s forgetful mock.
+    #[cfg(target_os = "linux")]
+    crate::code::server::secret_file::refuse_all();
     match args::parse(args) {
         Ok(args::Invocation::Engines(data_dir)) => {
             // One JSON line per engine (lot C4.5): what is installed, Hermes
@@ -41,6 +49,17 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                     let _ = writeln!(out, "{line}");
                 }
             }
+            run::EXIT_COMPLETED
+        }
+        // The service resolves its own folder (never the app's) and opens
+        // its own secret store there before anything else (lot C6.4).
+        #[cfg(unix)]
+        Ok(args::Invocation::Server(command)) => crate::code::server::main(command),
+        #[cfg(unix)]
+        Ok(args::Invocation::ServerHelp) => {
+            let _ = std::io::stdout()
+                .lock()
+                .write_all(crate::code::server::USAGE.as_bytes());
             run::EXIT_COMPLETED
         }
         Ok(args::Invocation::Help) => {
@@ -97,6 +116,14 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         Ok(args::Invocation::Run(run_args)) => {
             // Before the async runtime starts any thread (see `take_env_key`).
             let env_key = run::take_env_key();
+            #[cfg(target_os = "linux")]
+            open_secret_store(
+                run_args
+                    .data_dir
+                    .clone()
+                    .or_else(default_data_dir)
+                    .as_deref(),
+            );
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -140,6 +167,47 @@ fn run_timeline(
             eprintln!("{message}");
             run::EXIT_FAILED
         }
+    }
+}
+
+/// A run of the service (lot C6.4): `run`, in this process, its event
+/// lines wherever [`sink`] sends them.
+pub(crate) async fn run_job(args: args::RunArgs, key: Option<Redacted<String>>) -> i32 {
+    run::run(args, key).await
+}
+
+/// What to do, read as `run` reads it (a file, stdin or the text).
+pub(crate) fn read_prompt_of(source: &args::PromptSource) -> Result<String, String> {
+    run::read_prompt(source)
+}
+
+/// Where Tauri keeps app data on this platform (`data_dir()`).
+pub(crate) fn data_base() -> Option<std::path::PathBuf> {
+    run::platform_data_base_of()
+}
+
+/// Makes `dir` the configuration folder of this process's runs (a service:
+/// its own folder, never the app's, lot C6.4).
+pub(crate) fn use_config_dir(dir: &std::path::Path) {
+    run::use_config_dir(dir);
+}
+
+/// Ctrl-C, SIGTERM and SIGHUP, counted (`run`'s own listener).
+pub(crate) fn stop_signals() -> tokio::sync::watch::Receiver<u32> {
+    run::listen_for_stops()
+}
+
+/// Opens the owner-only secret store of `data_dir` (a run on Linux; a
+/// service opens its own in `server::main`). Left closed (every secret
+/// refused) when it cannot open.
+#[cfg(target_os = "linux")]
+fn open_secret_store(data_dir: Option<&std::path::Path>) {
+    let Some(data_dir) = data_dir else { return };
+    if let Err(message) = std::fs::create_dir_all(data_dir)
+        .map_err(|error| error.to_string())
+        .and_then(|()| crate::code::server::secret_file::install(data_dir))
+    {
+        eprintln!("No secret can be read or kept here: {message}.");
     }
 }
 
