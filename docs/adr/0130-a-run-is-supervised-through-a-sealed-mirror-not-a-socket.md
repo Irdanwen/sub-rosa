@@ -993,5 +993,10 @@ its request names (`sandboxState`, never `rule-approval.ts`'s
 `!== false`). Tested on both surfaces for the three values under the
 simulated clock, with no read without the sync event; four mutants
 (absent read as jailed, the card reading another mark, the card without
-its note, the `!== false` idiom) killed. A run of the app's Code mode does
-not set the mark yet, so it reads as unknown (follow-up).
+its note, the `!== false` idiom) killed. A run of the app's Code mode sets
+its mark from what the app knows when it launches its runtime, never by
+default: `true` only when the command it spawned is `sandbox-exec -f` with
+a profile that is there (`code_runtime::launch_mark`), `false` when the
+run works in the shared runtime and that runtime is known unrestricted (no
+jail engages on the machine, or Full mode: `mode_runtime_mark`), and
+nothing (unknown) for anything else, a failed write included.
