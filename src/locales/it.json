@@ -5653,6 +5653,7 @@
   "That file is not a Sub Rosa archive (no manifest).": "Questo file non è un archivio Sub Rosa (manca il manifest).",
   "That file is too large to import.": "Questo file è troppo grande per essere importato.",
   "That gallery item is gone. Pick another one.": "Questo elemento non è più nella galleria. Scegline un altro.",
+  "That is not a commit's object name, so git was not asked.": "Questo non è il nome oggetto di un commit, quindi git non è stato interpellato.",
   "That is not a gallery picture.": "Quella non è un'immagine della galleria.",
   "That is not a model id.": "Non è un ID di modello.",
   "That item is already back.": "Quell'elemento è già tornato.",

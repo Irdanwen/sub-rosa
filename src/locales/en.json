@@ -5653,6 +5653,7 @@
   "That file is not a Sub Rosa archive (no manifest).": "That file is not a Sub Rosa archive (no manifest).",
   "That file is too large to import.": "That file is too large to import.",
   "That gallery item is gone. Pick another one.": "That gallery item is gone. Pick another one.",
+  "That is not a commit's object name, so git was not asked.": "That is not a commit's object name, so git was not asked.",
   "That is not a gallery picture.": "That is not a gallery picture.",
   "That is not a model id.": "That is not a model id.",
   "That item is already back.": "That item is already back.",
