@@ -478,7 +478,8 @@ fn a_project_check_that_fails_makes_the_task_red() {
         report.reasons,
         report.project
     );
-    assert_eq!(report.project[0].exit, Some(3));
+    // Make reports a recipe that failed with its own 2.
+    assert_eq!(report.project[0].exit, Some(2), "{:?}", report.project);
     // Unconfirmed, it does not run.
     let none = BTreeSet::new();
     let project = Project {

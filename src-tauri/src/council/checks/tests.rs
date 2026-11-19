@@ -1070,3 +1070,26 @@ fn a_check_where_a_file_of_the_project_stands_is_refused_at_step_zero() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn the_store_is_read_again_before_each_launch() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let manifest = adopted(&store);
+    let files = store.load("task-1", &manifest.batch).unwrap().files;
+    assert!(super::exec::unchanged(&store, "task-1", &manifest.batch, &files).is_ok());
+    // What the run holds is not what the store holds.
+    let mut other = files.clone();
+    other[0].content.push('!');
+    assert!(super::exec::unchanged(&store, "task-1", &manifest.batch, &other).is_err());
+    // The store changed since it was read.
+    std::fs::write(
+        batch_dir(&store, &manifest.batch).join("files/tests/a.test.mjs"),
+        "one!",
+    )
+    .unwrap();
+    assert!(matches!(
+        super::exec::unchanged(&store, "task-1", &manifest.batch, &files),
+        Err(Broken::PrintChanged(_))
+    ));
+}

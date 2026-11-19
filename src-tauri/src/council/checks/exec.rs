@@ -598,15 +598,7 @@ fn decide(control: &Control<'_>) -> Report {
         return done;
     }
     // Before each launch, and after the last: the store as adopted.
-    let same = || -> Result<(), Broken> {
-        let again = control.store.load(control.task, control.batch)?;
-        if again.files != loaded.files {
-            return Err(Broken::PrintChanged(
-                "the checks differ from the ones read".into(),
-            ));
-        }
-        Ok(())
-    };
+    let same = || unchanged(control.store, control.task, control.batch, &loaded.files);
     let runs = match run_checks(
         control.jail,
         control.timeline,
@@ -665,6 +657,24 @@ fn decide(control: &Control<'_>) -> Report {
         }
     }
     done
+}
+
+/// Whether the store still holds `batch` of `task` as `files`: read again
+/// from the disk, every print recomputed (`Store::load`), and the bytes
+/// the same as those the run lays over the tree.
+pub(crate) fn unchanged(
+    store: &Store,
+    task: &str,
+    batch: &str,
+    files: &[CheckFile],
+) -> Result<(), Broken> {
+    let again = store.load(task, batch)?;
+    if again.files != files {
+        return Err(Broken::PrintChanged(
+            "the checks differ from the ones read".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// The project's confirmed checks of kinds test, lint, type check, check
