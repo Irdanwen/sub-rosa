@@ -6647,7 +6647,7 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
 
 - **Fichiers ajoutés** : `src-tauri/src/code/provenance/` (`canonical.rs`,
   `format.rs`, `key.rs`, `journal.rs`, `verify.rs`, `export.rs`, `mod.rs`,
-  `tests.rs`, `corpus_tests.rs`, `corpus/` : 64 notes versionnées, `index.json`,
+  `tests.rs`, `corpus_tests.rs`, `corpus/` : 68 notes versionnées, `index.json`,
   `trusted.json`), `src-tauri/src/code/cli/provenance.rs`,
   `src-tauri/migrations/086_code_run_events.sql`,
   `src-tauri/tests/code_provenance_cli.rs`, `src/lib/code/provenance.ts`,
