@@ -29,20 +29,22 @@
 //! - a role that is not a session and lists tools, a Plan role that lists a
 //!   tool that runs something, a Build role other than the builder (one
 //!   writer per tree);
-//! - a family constraint naming an unknown role or the role itself;
-//! - a composition missing a role, with the wrong number of seats, or a
-//!   model that breaks a constraint: the verdict and the check author are
-//!   never on the builder's family, the objection never on the check
-//!   author's.
+//! - a family constraint naming an unknown role or the role itself, or one
+//!   of the plan's three missing ([`REQUIRED_CONSTRAINTS`]);
+//! - a composition missing a role, with the wrong number of seats, a model
+//!   the family table does not place ([`family_of`]: unknown is refused,
+//!   never guessed), or a model that breaks a constraint: the verdict and
+//!   the check author are never on the builder's family, the objection
+//!   never on the check author's.
 //!
 //! A family shared between seats that no constraint forbids is allowed and
 //! reported ([`Roster::reused_families`]), as `council::seats` does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::council::seats::model_family;
 use crate::domain::types::AppError;
 
 /// The format of `roles.json` this app reads.
@@ -229,24 +231,38 @@ impl Roles {
         catalog: &[String],
     ) -> Result<Roster, AppError> {
         let Some(found) = self.composition(composition) else {
-            return Err(refused(format!(
-                "There is no team composition called {composition}."
-            )));
+            return Err(AppError::new(
+                "code_team_composition_unknown",
+                "There is no such team composition.",
+            ));
         };
         let mut models = found.models.clone();
         for (slot, model) in pins {
-            let (role, index) = parse_slot(slot)
-                .ok_or_else(|| refused(format!("There is no seat called {slot}.")))?;
-            let seats = models
-                .get_mut(role)
-                .ok_or_else(|| refused(format!("There is no seat called {slot}.")))?;
+            let (role, index) = parse_slot(slot).ok_or_else(|| {
+                AppError::new(
+                    "code_team_seat_unknown",
+                    "There is no such seat in this composition.",
+                )
+            })?;
+            let seats = models.get_mut(role).ok_or_else(|| {
+                AppError::new(
+                    "code_team_seat_unknown",
+                    "There is no such seat in this composition.",
+                )
+            })?;
             // One name per seat: `lead`, `verdict_2`, never `lead_1`.
             if slot_name(role, index, seats.len()) != *slot {
-                return Err(refused(format!("There is no seat called {slot}.")));
+                return Err(AppError::new(
+                    "code_team_seat_unknown",
+                    "There is no such seat in this composition.",
+                ));
             }
-            let seat = seats
-                .get_mut(index)
-                .ok_or_else(|| refused(format!("There is no seat called {slot}.")))?;
+            let seat = seats.get_mut(index).ok_or_else(|| {
+                AppError::new(
+                    "code_team_seat_unknown",
+                    "There is no such seat in this composition.",
+                )
+            })?;
             seat.clone_from(model);
         }
         let candidate = Composition {
@@ -258,12 +274,12 @@ impl Roles {
             for (role, seats) in &candidate.models {
                 for model in seats {
                     if !catalog.iter().any(|id| id == model) {
-                        return Err(AppError::new(
+                        let mut error = AppError::new(
                             "code_team_model_unavailable",
-                            format!(
-                                "The {role} seat's model {model} is not in the catalog any more."
-                            ),
-                        ));
+                            "This seat's model is not in the catalog any more.",
+                        );
+                        error.details = Some(serde_json::json!({"role": role, "model": model}));
+                        return Err(error);
                     }
                 }
             }
@@ -308,7 +324,7 @@ impl Roster {
                     slot: slot_name(role, index, models.len()),
                     role: (*role).to_string(),
                     model: model.clone(),
-                    family: model_family(model),
+                    family: family_of(model).unwrap_or(UNKNOWN_FAMILY).to_string(),
                 });
             }
         }
@@ -386,6 +402,67 @@ pub fn check_model(model: &str) -> Result<(), AppError> {
     }
 }
 
+/// The model families, by the weights a model runs on: a closed table of
+/// every text model the catalog serves (`families.json`), one family per
+/// id, and a fine-tune in its base model's family (Hermes 3 is a Llama,
+/// Venice Uncensored a Mistral Small, Aion and the abliterated GLM tunes
+/// GLMs). Where the lineage is close (one lab's open and closed models) it
+/// merges rather than splits, the safe direction for a constraint. A test
+/// fails the build when the frozen catalog holds a text model it does not
+/// place.
+pub const FAMILIES: &str = include_str!("families.json");
+/// What a seat's family reads as when its model has none (never seated:
+/// [`check_composition`] refuses it first).
+pub const UNKNOWN_FAMILY: &str = "unknown";
+
+static FAMILY_TABLE: LazyLock<Result<HashMap<String, String>, String>> =
+    LazyLock::new(|| family_table(FAMILIES));
+
+/// The table in `text`: refused when an id sits in two families.
+pub fn family_table(text: &str) -> Result<HashMap<String, String>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct File {
+        version: u32,
+        families: BTreeMap<String, Vec<String>>,
+    }
+    let file: File = serde_json::from_str(text).map_err(|error| error.to_string())?;
+    if file.version != 1 {
+        return Err(format!("format {}", file.version));
+    }
+    let mut table = HashMap::new();
+    for (family, ids) in file.families {
+        for id in ids {
+            if let Some(before) = table.insert(id.clone(), family.clone()) {
+                return Err(format!("{id} is in {before} and {family}"));
+            }
+        }
+    }
+    Ok(table)
+}
+
+/// The family of the weights `model` runs on, from the table: the id as
+/// the catalog writes it, or the last part of a name a provider prefixed
+/// (`provider/id`). `None` for any other text: unknown, never guessed.
+#[must_use]
+pub fn family_of(model: &str) -> Option<&'static str> {
+    let table = FAMILY_TABLE.as_ref().ok()?;
+    let model = model.trim();
+    table
+        .get(model)
+        .or_else(|| model.rsplit_once('/').and_then(|(_, id)| table.get(id)))
+        .map(String::as_str)
+}
+
+/// The family constraints of the plan the file must carry (it may add
+/// others): the verdict and the check author never on the builder's
+/// family, the objection never on the check author's.
+pub const REQUIRED_CONSTRAINTS: &[(&str, &str)] = &[
+    ("verdict", "builder"),
+    ("check_author", "builder"),
+    ("objection", "check_author"),
+];
+
 /// Every rule of the module's documentation, a refusal at the first broken.
 pub fn validate(roles: &Roles) -> Result<(), AppError> {
     if roles.version != VERSION {
@@ -404,6 +481,16 @@ pub fn validate(roles: &Roles) -> Result<(), AppError> {
     }
     for role in &roles.roles {
         check_role(role)?;
+    }
+    for (role, other) in REQUIRED_CONSTRAINTS {
+        let holds = roles
+            .role(role)
+            .is_some_and(|found| found.distinct_from.iter().any(|named| named == other));
+        if !holds {
+            return Err(refused(format!(
+                "The {role} role must never run on the {other}'s family."
+            )));
+        }
     }
     let compositions: BTreeSet<&str> = roles
         .compositions
@@ -496,18 +583,26 @@ fn check_composition(roles: &Roles, composition: &Composition) -> Result<(), App
         }
         for model in models {
             check_model(model)?;
+            if family_of(model).is_none() {
+                let mut error = AppError::new(
+                    "code_team_model_unknown",
+                    "Sub Rosa does not know which weights this model runs on, so no team seat may run on it.",
+                );
+                error.details = Some(serde_json::json!({"role": role.id, "model": model}));
+                return Err(error);
+            }
         }
     }
     for role in &roles.roles {
         let mine = &composition.models[&role.id];
         for other in &role.distinct_from {
-            let forbidden: BTreeSet<String> = composition.models[other]
+            let forbidden: BTreeSet<&str> = composition.models[other]
                 .iter()
-                .map(|model| model_family(model))
+                .filter_map(|model| family_of(model))
                 .collect();
             for model in mine {
-                let family = model_family(model);
-                if forbidden.contains(&family) {
+                let family = family_of(model).unwrap_or(UNKNOWN_FAMILY);
+                if forbidden.contains(family) {
                     let mut error = AppError::new(
                         "code_team_family_forbidden",
                         "This model's family is one this seat never runs on: the verdict and the check author never share the builder's, the objection never the check author's.",

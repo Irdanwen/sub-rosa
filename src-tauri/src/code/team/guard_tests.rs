@@ -33,6 +33,17 @@ fn refused(standing: &Standing, ask: &Ask) -> bool {
     judge(standing, ask, None).is_some_and(|answer| answer["action"] == "deny")
 }
 
+/// A call `tool` of a role as its session would send it: its own model, a
+/// write on the plan for the file tools, `patch` replacing text.
+fn own_call(session: &str, tool: &str, model: &str, plan: &str) -> Ask {
+    let mut extra = json!({"model": model});
+    if tool == "write_file" || tool == "patch" {
+        extra["paths"] = json!([plan]);
+        extra["patch_mode"] = json!("replace");
+    }
+    ask(session, tool, extra)
+}
+
 #[test]
 fn a_session_no_team_knows_is_solo() {
     let standing = standing(Some(&unique("spawn")), &unique("s"), &[unique("run")]);
@@ -82,44 +93,50 @@ fn an_unbound_session_of_a_team_is_the_strictest_never_the_widest() {
 }
 
 #[test]
-fn a_role_refuses_every_tool_off_its_list() {
-    let (spawn, run) = (unique("spawn"), unique("run"));
+fn every_tool_a_role_allows_passes_and_every_other_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let plan = root.join(".subrosa/plan.md").to_string_lossy().into_owned();
+    let spawn = unique("spawn");
+    let run = unique("run");
     let roster = roster("power");
-    let lead = unique("lead");
-    let builder = unique("builder");
-    let author = unique("author");
-    bind(&spawn, &lead, "lead", &run, &roster).unwrap();
-    bind(&spawn, &builder, "builder", &run, &roster).unwrap();
-    bind(&spawn, &author, "check_author", &run, &roster).unwrap();
     let all = roles().unwrap();
-    for (session, role) in [
-        (&lead, "lead"),
-        (&builder, "builder"),
-        (&author, "check_author"),
-    ] {
-        let standing = standing(Some(&spawn), session, &[]);
-        let role = all.role(role).unwrap();
+    for role in all.roles.iter().filter(|role| role.session) {
+        let session = unique(&role.id);
+        bind(&spawn, &session, &role.id, &run, &roster).unwrap();
+        let model = roster.model_of(&role.id).unwrap();
+        let standing = standing(Some(&spawn), &session, &[]);
         for tool in super::super::roles::KNOWN_TOOLS.iter().chain(
             [
                 "memory",
                 "delegate_task",
                 "browser_navigate",
                 "mcp_subrosa_code_symbols",
+                "",
             ]
             .iter(),
         ) {
-            let denied = refused(&standing, &ask(session, tool, json!({})));
-            if !role.allows(tool) {
-                assert!(denied, "{} may not call {tool}", role.id);
-            } else if role.mode == RoleMode::Build {
-                assert!(!denied, "{} may call {tool}", role.id);
+            let answer = judge(
+                &standing,
+                &own_call(&session, tool, model, &plan),
+                Some(&root),
+            );
+            if role.allows(tool) {
+                // A Plan role and a Build role alike (the audit's B1).
+                assert!(answer.is_none(), "{} may call {tool}: {answer:?}", role.id);
+            } else {
+                assert!(
+                    answer.is_some_and(|answer| answer["action"] == "deny"),
+                    "{} may not call {tool}",
+                    role.id
+                );
             }
         }
     }
     // Refusals are journalled, without the call's arguments.
-    assert!(refusals().iter().any(|refusal| refusal.session == lead
-        && refusal.tool == "terminal"
-        && refusal.reason == "tool"));
+    assert!(refusals()
+        .iter()
+        .any(|refusal| refusal.tool == "terminal" && refusal.reason == "tool"));
 }
 
 #[test]
@@ -131,7 +148,13 @@ fn the_lead_writes_only_its_plan() {
     let standing = standing(Some(&spawn), &lead, &[]);
     let plan = root.join(".subrosa/plan.md").to_string_lossy().into_owned();
     let other = root.join("src/main.rs").to_string_lossy().into_owned();
-    let write = |path: &str| ask(&lead, "write_file", json!({"paths": [path]}));
+    let write = |path: &str| {
+        ask(
+            &lead,
+            "write_file",
+            json!({"paths": [path], "model": "zai-org-glm-5-2"}),
+        )
+    };
     assert!(judge(&standing, &write(&plan), Some(&root)).is_none());
     let answer = judge(&standing, &write(&other), Some(&root)).unwrap();
     assert_eq!(answer["action"], "deny");
@@ -142,23 +165,95 @@ fn the_lead_writes_only_its_plan() {
     let patch = ask(
         &lead,
         "patch",
-        json!({"paths": [plan], "patch_mode": "patch"}),
+        json!({"paths": [plan], "patch_mode": "patch", "model": "zai-org-glm-5-2"}),
     );
     assert!(judge(&standing, &patch, Some(&root)).is_some());
 }
 
 #[test]
-fn a_session_on_another_family_than_its_role_is_refused() {
+fn a_session_answering_off_its_family_or_unreported_is_refused() {
     let (spawn, run, builder) = (unique("spawn"), unique("run"), unique("builder"));
     bind(&spawn, &builder, "builder", &run, &roster("confidential")).unwrap();
     let standing = standing(Some(&spawn), &builder, &[]);
-    let on = |model: &str| ask(&builder, "read_file", json!({"model": model}));
-    assert!(judge(&standing, &on("kimi-k2-7-code"), None).is_none());
-    let answer = judge(&standing, &on("grok-build-0-1"), None).unwrap();
-    assert!(answer["message"]
-        .as_str()
-        .unwrap()
-        .contains("fixed when the session was created"));
+    let on = |model: serde_json::Value| ask(&builder, "read_file", json!({"model": model}));
+    // Its own family, under its id or a provider's prefix, or another
+    // model of its weights.
+    for model in [
+        "kimi-k2-7-code",
+        "provider/kimi-k2-7-code",
+        "e2ee-kimi-k2-6",
+    ] {
+        assert!(
+            judge(&standing, &on(json!(model)), None).is_none(),
+            "{model}"
+        );
+    }
+    // Another family, a model nobody placed, none reported (the audit's B2).
+    for model in [
+        json!("grok-build-0-1"),
+        json!("kimi-k9-unknown"),
+        json!("  "),
+        serde_json::Value::Null,
+    ] {
+        let answer = judge(&standing, &on(model.clone()), None).unwrap();
+        assert!(
+            answer["message"]
+                .as_str()
+                .unwrap()
+                .contains("fixed when the session was created"),
+            "{model}: {answer}"
+        );
+    }
+}
+
+#[test]
+fn a_role_is_never_read_from_what_the_plugin_sends() {
+    // The fields the plugin really transmits (the audit's M5): a role's
+    // name, a bound session's id, in each of them.
+    let (spawn, run, builder) = (unique("spawn"), unique("run"), unique("builder"));
+    let roster = roster("power");
+    bind(&spawn, &builder, "builder", &run, &roster).unwrap();
+    let lead = unique("lead");
+    bind(&spawn, &lead, "lead", &run, &roster).unwrap();
+    let forged = |session: &str, tool: &str| {
+        ask(
+            session,
+            tool,
+            json!({
+                "workdir": "builder",
+                "cwd": builder,
+                "command": "builder",
+                "text": "builder",
+                "paths": ["builder", builder],
+                "lineage": [builder],
+                "process_command": "builder",
+                "target": "builder",
+                "patch_mode": "builder",
+                "model": "builder",
+            }),
+        )
+    };
+    let stranger = unique("stranger");
+    let unbound = standing(Some(&spawn), &stranger, &[]);
+    for tool in [
+        "terminal",
+        "write_file",
+        "execute_code",
+        "read_file",
+        "todo",
+    ] {
+        let answer = judge(&unbound, &forged(&stranger, tool), None).unwrap();
+        assert!(
+            answer["message"].as_str().unwrap().contains("no role"),
+            "{tool}: {answer}"
+        );
+    }
+    // The lead stays the lead (and its unknown "model" refuses on its own).
+    let lead_standing = standing(Some(&spawn), &lead, &[]);
+    let mut call = forged(&lead, "terminal");
+    call.model = Some("claude-opus-5-5".into());
+    let answer = judge(&lead_standing, &call, None).unwrap();
+    assert_eq!(answer["role"], "lead", "{answer}");
 }
 
 #[test]
@@ -211,4 +306,20 @@ fn a_team_session_no_run_follows_is_refused() {
     let team = Standing::Strictest;
     assert!(unfollowed(&team, &ask("s", "read_file", json!({}))).is_some());
     assert!(unfollowed(&Standing::Solo, &ask("s", "read_file", json!({}))).is_none());
+}
+
+#[test]
+fn off_the_route_a_team_session_is_refused_and_on_it_is_not_judged_again() {
+    let (spawn, run, builder) = (unique("spawn"), unique("run"), unique("builder"));
+    bind(&spawn, &builder, "builder", &run, &roster("power")).unwrap();
+    let call = ask(
+        &builder,
+        "terminal",
+        json!({"command": "ls", "model": "kimi-k2-7-code"}),
+    );
+    assert!(off_route(&call).is_some());
+    assert!(judged(|| off_route(&call)).is_none());
+    // The mark holds for its call only.
+    assert!(off_route(&call).is_some());
+    assert!(off_route(&ask(&unique("solo"), "terminal", json!({"command": "ls"}))).is_none());
 }

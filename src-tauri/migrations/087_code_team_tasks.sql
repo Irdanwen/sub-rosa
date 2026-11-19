@@ -15,8 +15,8 @@
 -- named so the check author does not draw the API. check_kind is
 -- red_green, green_green, proof or none. scope_json is the principal scope
 -- (the files the task mainly touches, not exclusive). budget_usd is the
--- card's budget, spent_usd what it cost so far. status is pending until the
--- loop of lot C7.5 drives it.
+-- card's budget, spent_usd what it cost so far. status is one of a closed
+-- list, pending until the loop of lot C7.5 drives it.
 CREATE TABLE IF NOT EXISTS code_team_tasks (
     id TEXT PRIMARY KEY NOT NULL,
     mandate_id TEXT NOT NULL REFERENCES council_mandates(id) ON DELETE CASCADE,
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS code_team_tasks (
     scope_json TEXT NOT NULL DEFAULT '[]',
     budget_usd REAL NOT NULL CHECK (budget_usd > 0),
     spent_usd REAL NOT NULL DEFAULT 0 CHECK (spent_usd >= 0),
-    status TEXT NOT NULL DEFAULT 'pending',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'checks', 'building', 'checking', 'done', 'failed', 'paused')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     UNIQUE (mandate_id, position)
@@ -94,4 +94,14 @@ BEFORE DELETE ON code_team_tasks
 WHEN EXISTS (SELECT 1 FROM council_mandates WHERE id = OLD.mandate_id)
 BEGIN
     SELECT RAISE(ABORT, 'a card goes with its mandate only');
+END;
+
+-- A mandate that has cards is never replaced: an INSERT OR REPLACE of its id
+-- would remove it, and its cards and their log with it, without any delete
+-- trigger. Deleting it stays the cancel.
+CREATE TRIGGER IF NOT EXISTS code_team_mandate_never_replaced
+BEFORE INSERT ON council_mandates
+WHEN EXISTS (SELECT 1 FROM code_team_tasks WHERE mandate_id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'a mandate with task cards is never replaced');
 END;

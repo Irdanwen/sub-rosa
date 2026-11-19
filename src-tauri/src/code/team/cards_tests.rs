@@ -65,7 +65,7 @@ fn proposal() -> String {
 async fn a_card_holds_the_request_word_for_word() {
     let pool = pool().await;
     mandate(&pool, "m1", "ready", true).await;
-    let cards = create(&pool, "m1", &parse_proposal(&proposal()).unwrap())
+    let cards = create(&pool, "m1", &parse_proposal(&proposal()).unwrap(), 100.0)
         .await
         .unwrap();
     assert_eq!(cards.len(), 2);
@@ -126,23 +126,23 @@ async fn cards_come_from_an_issued_mandate_once() {
     let pool = pool().await;
     let cards = parse_proposal(&proposal()).unwrap();
     assert_eq!(
-        create(&pool, "none", &cards).await.unwrap_err().code,
+        create(&pool, "none", &cards, 100.0).await.unwrap_err().code,
         "code_team_mandate_unknown"
     );
     mandate(&pool, "deliberating", "deliberating", false).await;
     assert_eq!(
-        create(&pool, "deliberating", &cards)
+        create(&pool, "deliberating", &cards, 100.0)
             .await
             .unwrap_err()
             .code,
         "code_team_mandate_not_issued"
     );
     mandate(&pool, "settled", "settled", true).await;
-    assert!(create(&pool, "settled", &cards).await.is_err());
+    assert!(create(&pool, "settled", &cards, 100.0).await.is_err());
     mandate(&pool, "m2", "executing", true).await;
-    create(&pool, "m2", &cards).await.unwrap();
+    create(&pool, "m2", &cards, 100.0).await.unwrap();
     assert_eq!(
-        create(&pool, "m2", &cards).await.unwrap_err().code,
+        create(&pool, "m2", &cards, 100.0).await.unwrap_err().code,
         "code_team_cards_exist"
     );
 }
@@ -151,7 +151,7 @@ async fn cards_come_from_an_issued_mandate_once() {
 async fn the_log_is_appended_to_only() {
     let pool = pool().await;
     mandate(&pool, "m3", "ready", true).await;
-    let cards = create(&pool, "m3", &parse_proposal(&proposal()).unwrap())
+    let cards = create(&pool, "m3", &parse_proposal(&proposal()).unwrap(), 100.0)
         .await
         .unwrap();
     let task = cards[0].id.clone();
@@ -272,7 +272,7 @@ async fn the_log_is_appended_to_only() {
 async fn each_card_counts_its_spend_against_its_budget() {
     let pool = pool().await;
     mandate(&pool, "m4", "ready", true).await;
-    let cards = create(&pool, "m4", &parse_proposal(&proposal()).unwrap())
+    let cards = create(&pool, "m4", &parse_proposal(&proposal()).unwrap(), 100.0)
         .await
         .unwrap();
     let (spent, budget) = add_spend(&pool, &cards[1].id, 0.1).await.unwrap();
@@ -284,4 +284,165 @@ async fn each_card_counts_its_spend_against_its_budget() {
     assert!(add_spend(&pool, &cards[1].id, -1.0).await.is_err());
     assert!(add_spend(&pool, &cards[1].id, f64::NAN).await.is_err());
     assert!(add_spend(&pool, "task_none", 1.0).await.is_err());
+}
+
+fn card(budget: f64) -> NewCard {
+    NewCard {
+        title: "t".into(),
+        objective: "o".into(),
+        interface: String::new(),
+        check_kind: CheckKind::None,
+        scope: vec![],
+        budget_usd: budget,
+    }
+}
+
+#[tokio::test]
+async fn the_cards_together_stay_within_what_the_run_has_left() {
+    let pool = pool().await;
+    mandate(&pool, "m5", "ready", true).await;
+    // The audit's essai: twenty cards of $20, $400 against a run of $3.
+    let twenty: Vec<NewCard> = (0..20).map(|_| card(20.0)).collect();
+    let error = create(&pool, "m5", &twenty, 3.0).await.unwrap_err();
+    assert_eq!(error.code, "code_team_budget_exceeded");
+    assert!(
+        list(&pool, "m5").await.unwrap().is_empty(),
+        "nothing made, nothing cut"
+    );
+    // Past it by a cent, refused; at it exactly, made.
+    assert!(create(&pool, "m5", &[card(1.5), card(1.51)], 3.0)
+        .await
+        .is_err());
+    assert!(create(&pool, "m5", &[card(1.0)], 0.0).await.is_err());
+    assert!(create(&pool, "m5", &[card(1.0)], f64::NAN).await.is_err());
+    assert_eq!(
+        create(&pool, "m5", &[card(1.5), card(1.5)], 3.0)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn what_the_run_has_left_comes_from_its_row() {
+    let pool = pool().await;
+    mandate(&pool, "m6", "ready", true).await;
+    // A mandate no run executes has no budget to split.
+    assert_eq!(
+        remaining_for_mandate(&pool, "m6").await.unwrap_err().code,
+        "code_team_budget_unknown"
+    );
+    assert_eq!(
+        remaining_for_mandate(&pool, "none").await.unwrap_err().code,
+        "code_team_mandate_unknown"
+    );
+    query("UPDATE council_mandates SET session_id = 's6' WHERE id = 'm6'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let run = crate::code::runs::NewRun {
+        id: "run_6",
+        folder: "/tmp/p",
+        session_id: Some("s6"),
+        engine: "hermes",
+        mode: "build",
+        model: Some("kimi-k2-7-code"),
+        budget_usd: None,
+        source: crate::code::runs::Source::App,
+    };
+    crate::code::runs::create(&pool, &run).await.unwrap();
+    assert!(
+        remaining_for_mandate(&pool, "m6").await.is_err(),
+        "a run without a budget"
+    );
+    crate::code::runs::set_budget(&pool, "run_6", 3.0)
+        .await
+        .unwrap();
+    crate::code::runs::set_spent(&pool, "run_6", 1.25)
+        .await
+        .unwrap();
+    let remaining = remaining_for_mandate(&pool, "m6").await.unwrap();
+    assert!((remaining - 1.75).abs() < 1e-9, "{remaining}");
+}
+
+#[test]
+fn the_cards_block_is_read_by_whole_lines() {
+    // An interface that shows code, its fences inside a JSON string.
+    let inner = "```subrosa-cards\n{\"cards\": [{\"title\": \"t\", \"objective\": \"o\", \"interface\": \"```rust\\nfn f()\\n```\", \"checkKind\": \"none\", \"budgetUsd\": 1}]}\n```\n";
+    let cards = parse_proposal(inner).unwrap();
+    assert_eq!(cards[0].interface, "```rust\nfn f()\n```");
+    // A fence of four, or one with words after it, is not Sub Rosa's.
+    let four = "````subrosa-cards\n{\"cards\": [{\"title\": \"t\", \"objective\": \"o\", \"checkKind\": \"none\", \"budgetUsd\": 1}]}\n````\n";
+    assert!(parse_proposal(four).is_err());
+    let tagged = "```subrosa-cards json\n{\"cards\": []}\n```\n";
+    assert!(parse_proposal(tagged).is_err());
+    // Too long to read, refused before any parsing.
+    let mut big = String::from("```subrosa-cards\n{\"cards\": [");
+    big.push_str(&" ".repeat(MAX_PROPOSAL_BYTES));
+    big.push_str("]}\n```\n");
+    let started = std::time::Instant::now();
+    let error = parse_proposal(&big).unwrap_err();
+    assert!(error.message.contains("too long"), "{}", error.message);
+    assert!(started.elapsed() < std::time::Duration::from_millis(100));
+}
+
+#[test]
+fn the_bounds_said_are_the_bounds_held() {
+    // The refusals are fixed sentences (translated): their numbers are the
+    // module's constants.
+    let long = |n: usize| "x".repeat(n);
+    let mut title = card(1.0);
+    title.title = long(MAX_TITLE_CHARS + 1);
+    assert!(check_cards(&[title])
+        .unwrap_err()
+        .message
+        .contains(&MAX_TITLE_CHARS.to_string()));
+    let mut objective = card(1.0);
+    objective.objective = long(MAX_OBJECTIVE_CHARS + 1);
+    assert!(check_cards(&[objective])
+        .unwrap_err()
+        .message
+        .contains(&MAX_OBJECTIVE_CHARS.to_string()));
+    let mut interface = card(1.0);
+    interface.interface = long(MAX_INTERFACE_CHARS + 1);
+    assert!(check_cards(&[interface])
+        .unwrap_err()
+        .message
+        .contains(&MAX_INTERFACE_CHARS.to_string()));
+    let mut scope = card(1.0);
+    scope.scope = (0..=MAX_SCOPE).map(|n| format!("f{n}")).collect();
+    assert!(check_cards(&[scope])
+        .unwrap_err()
+        .message
+        .contains(&MAX_SCOPE.to_string()));
+    let many: Vec<NewCard> = (0..=MAX_CARDS).map(|_| card(1.0)).collect();
+    assert!(check_cards(&many)
+        .unwrap_err()
+        .message
+        .contains(&MAX_CARDS.to_string()));
+    assert!(check_cards(&[card(MAX_CARD_BUDGET_USD + 0.01)])
+        .unwrap_err()
+        .message
+        .contains(&format!("${MAX_CARD_BUDGET_USD}")));
+}
+
+#[tokio::test]
+async fn a_mandate_with_cards_is_never_replaced_and_a_status_is_one_of_a_list() {
+    let pool = pool().await;
+    mandate(&pool, "m7", "ready", true).await;
+    create(&pool, "m7", &parse_proposal(&proposal()).unwrap(), 100.0)
+        .await
+        .unwrap();
+    let replace = "INSERT OR REPLACE INTO council_mandates (id, council_id, request, status, created_at, updated_at) VALUES ('m7', 'mandate', 'another', 'ready', 't', 't')";
+    assert!(query(replace).execute(&pool).await.is_err());
+    assert_eq!(list(&pool, "m7").await.unwrap().len(), 2);
+    assert!(query("UPDATE code_team_tasks SET status = 'whatever'")
+        .execute(&pool)
+        .await
+        .is_err());
+    query("UPDATE code_team_tasks SET status = 'building'")
+        .execute(&pool)
+        .await
+        .unwrap();
 }

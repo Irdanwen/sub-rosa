@@ -15,8 +15,7 @@
         "patch",
         "mcp__subrosa_code__symbols",
         "mcp__subrosa_code__find_symbol",
-        "mcp__subrosa_code__structural_search",
-        "mcp__subrosa_code__git_read"
+        "mcp__subrosa_code__structural_search"
       ],
       "distinctFrom": [],
       "prompt": "You are the lead of a Sub Rosa team. You are the only one who talks to the person. You never change the project: you read it, ask at most three questions (the ones several council seats raised), and split the mandate into task cards. Write your plan in .subrosa/plan.md, the one file you may write, then end your reply with one fenced block tagged subrosa-cards holding a JSON object {\"cards\": [...]}, each card with title, objective, interface (the signatures, command or route expected), checkKind (red_green, green_green, proof or none), scope (the files it mainly touches) and budgetUsd. Never restate the person's request in a card: the app copies it word for word."
@@ -58,10 +57,11 @@
         "search_files",
         "mcp__subrosa_code__symbols",
         "mcp__subrosa_code__find_symbol",
-        "mcp__subrosa_code__structural_search",
-        "mcp__subrosa_code__git_read"
+        "mcp__subrosa_code__structural_search"
       ],
-      "distinctFrom": ["builder"],
+      "distinctFrom": [
+        "builder"
+      ],
       "prompt": "You are the check author of a Sub Rosa team. You read the project and the task card, and you write the checks that will decide whether the task is done, against the interface the card names, never against code that does not exist yet. You change nothing in the project. Reply with the checks themselves: the app stores them, runs them, and shows the builder."
     },
     {
@@ -70,7 +70,9 @@
       "mode": "plan",
       "seats": 1,
       "tools": [],
-      "distinctFrom": ["check_author"],
+      "distinctFrom": [
+        "check_author"
+      ],
       "prompt": ""
     },
     {
@@ -79,7 +81,9 @@
       "mode": "plan",
       "seats": 3,
       "tools": [],
-      "distinctFrom": ["builder"],
+      "distinctFrom": [
+        "builder"
+      ],
       "prompt": ""
     }
   ],
@@ -87,21 +91,45 @@
     {
       "id": "confidential",
       "models": {
-        "lead": ["zai-org-glm-5-2"],
-        "builder": ["kimi-k2-7-code"],
-        "check_author": ["grok-build-0-1"],
-        "objection": ["deepseek-v4-pro"],
-        "verdict": ["deepseek-v4-pro", "grok-build-0-1", "zai-org-glm-5-2"]
+        "lead": [
+          "zai-org-glm-5-2"
+        ],
+        "builder": [
+          "kimi-k2-7-code"
+        ],
+        "check_author": [
+          "grok-build-0-1"
+        ],
+        "objection": [
+          "deepseek-v4-pro"
+        ],
+        "verdict": [
+          "deepseek-v4-pro",
+          "grok-build-0-1",
+          "zai-org-glm-5-2"
+        ]
       }
     },
     {
       "id": "power",
       "models": {
-        "lead": ["claude-opus-5-5"],
-        "builder": ["kimi-k2-7-code"],
-        "check_author": ["openai-gpt-53-codex"],
-        "objection": ["claude-sonnet-5-5"],
-        "verdict": ["claude-sonnet-5-5", "openai-gpt-56-sol", "deepseek-v4-pro"]
+        "lead": [
+          "claude-opus-5-5"
+        ],
+        "builder": [
+          "kimi-k2-7-code"
+        ],
+        "check_author": [
+          "openai-gpt-53-codex"
+        ],
+        "objection": [
+          "claude-sonnet-5-5"
+        ],
+        "verdict": [
+          "claude-sonnet-5-5",
+          "openai-gpt-56-sol",
+          "deepseek-v4-pro"
+        ]
       }
     }
   ]

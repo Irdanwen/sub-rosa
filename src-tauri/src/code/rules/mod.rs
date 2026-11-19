@@ -669,6 +669,11 @@ pub fn answer_trusting_with(
     trust: Option<&Path>,
     facts: &dyn Fn(&str) -> secrets::ModelFacts,
 ) -> serde_json::Value {
+    // A team's role first (lot C7.1): judged by the code service's route
+    // with the call's token, refused on every other path.
+    if let Some(refused) = crate::code::team::guard::off_route(ask) {
+        return refused;
+    }
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
     // A folder named but that cannot be resolved is a folder not trusted:

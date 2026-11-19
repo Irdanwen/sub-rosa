@@ -274,7 +274,7 @@ fn the_strictest_role_is_held_by_every_role_and_holds_nothing() {
 fn a_roster_refuses_a_pin_off_the_catalog_and_an_unknown_seat() {
     let roles = Roles::shipped().unwrap();
     let mut pins = BTreeMap::new();
-    pins.insert("lead".to_string(), "retired-model-1".to_string());
+    pins.insert("lead".to_string(), "zai-org-glm-5-1".to_string());
     let catalog = vec!["zai-org-glm-5-2".to_string()];
     assert_eq!(
         roles
@@ -298,4 +298,85 @@ fn a_roster_refuses_a_pin_off_the_catalog_and_an_unknown_seat() {
         roles.roster("confidential", &pins, &[]).is_err(),
         "one name per seat"
     );
+}
+
+#[test]
+fn every_text_model_of_the_frozen_catalog_has_a_family() {
+    // Fails the build the day the catalog gains a text model nobody placed
+    // (the audit's M3): its seat would then be refused, never guessed.
+    let snapshot: Value =
+        serde_json::from_str(include_str!("../../../../website/src/models/snapshot.json")).unwrap();
+    let table = family_table(FAMILIES).unwrap();
+    let missing: Vec<&str> = snapshot["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|model| model["type"] == "text")
+        .filter_map(|model| model["id"].as_str())
+        .filter(|id| !table.contains_key(*id))
+        .collect();
+    assert!(missing.is_empty(), "no family for {missing:?}");
+    // An id in two families is refused when the table is read.
+    assert!(family_table(r#"{"version": 1, "families": {"a": ["x"], "b": ["x"]}}"#).is_err());
+    assert!(family_table(r#"{"version": 2, "families": {}}"#).is_err());
+}
+
+#[test]
+fn the_same_weights_under_another_name_are_one_family() {
+    // The audit's pairs: a fine-tune is in its base model's family.
+    let roles = Roles::shipped().unwrap();
+    for (builder, verdict) in [
+        ("llama-3.3-70b", "hermes-3-llama-3.1-405b"),
+        ("zai-org-glm-5-2", "olafangensan-glm-4.7-flash-heretic"),
+        ("mistral-small-3-2-24b-instruct", "venice-uncensored-1-2"),
+        ("kimi-k2-7-code", "e2ee-kimi-k2-6"),
+        ("zai-org-glm-5-2", "aion-labs-aion-3-5"),
+    ] {
+        assert_eq!(
+            family_of(builder),
+            family_of(verdict),
+            "{builder} / {verdict}"
+        );
+        let mut pins = BTreeMap::new();
+        pins.insert("builder".to_string(), builder.to_string());
+        pins.insert("verdict_1".to_string(), verdict.to_string());
+        let error = roles.roster("power", &pins, &[]).unwrap_err();
+        assert_eq!(
+            error.code, "code_team_family_forbidden",
+            "{builder} / {verdict}"
+        );
+    }
+}
+
+#[test]
+fn a_model_no_family_places_is_refused_never_guessed() {
+    let roles = Roles::shipped().unwrap();
+    for model in ["nouveau-modele-xyz", "kimi-k9-unknown", "llama"] {
+        assert_eq!(family_of(model), None, "{model}");
+        let mut pins = BTreeMap::new();
+        pins.insert("lead".to_string(), model.to_string());
+        assert_eq!(
+            roles.roster("power", &pins, &[]).unwrap_err().code,
+            "code_team_model_unknown",
+            "{model}"
+        );
+    }
+    assert_eq!(family_of("provider/kimi-k2-7-code"), Some("kimi"));
+}
+
+#[test]
+fn the_file_must_carry_the_plans_three_constraints() {
+    for (role, other) in REQUIRED_CONSTRAINTS {
+        let mut value = shipped_json();
+        let constraints = role_mut(&mut value, role)["distinctFrom"]
+            .as_array_mut()
+            .unwrap();
+        constraints.retain(|named| named != other);
+        let error = parse_value(&value).unwrap_err();
+        assert!(
+            error.message.contains("must never run"),
+            "{role}: {}",
+            error.message
+        );
+    }
 }

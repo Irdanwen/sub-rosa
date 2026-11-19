@@ -34,8 +34,8 @@ use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use super::roles::family_of;
 use super::roles::{Role, RoleMode, Roles, Roster};
-use crate::council::seats::model_family;
 use crate::domain::types::AppError;
 
 /// Set by the app on a team runtime's command (never read for a role): a
@@ -346,22 +346,30 @@ pub fn judge(
         return Some(refusal(&role, message));
     }
     if let Standing::Bound(binding) = standing {
-        if let Some(model) = ask
+        // The model the session answers on, as the runtime reported it: of
+        // the family it was bound on, or the call does not run. A model the
+        // plugin did not report, or one the family table does not place,
+        // fails the same way (never taken as "the same").
+        let reported = ask
             .model
             .as_deref()
             .map(str::trim)
-            .filter(|model| !model.is_empty())
-        {
-            if model_family(model) != model_family(&binding.model) {
-                remember(session, &role.id, tool, "model");
-                return Some(refusal(
-                    &role,
-                    format!(
-                        "This session's role ({}) runs on {}, fixed when the session was created; it now answers on {model}, so this call does not run.",
-                        role.id, binding.model
-                    ),
-                ));
-            }
+            .filter(|model| !model.is_empty());
+        let same = match (reported.and_then(family_of), family_of(&binding.model)) {
+            (Some(now), Some(bound)) => now == bound,
+            _ => false,
+        };
+        if !same {
+            remember(session, &role.id, tool, "model");
+            return Some(refusal(
+                &role,
+                format!(
+                    "This session's role ({}) runs on {}, fixed when the session was created; Sub Rosa cannot confirm it still answers on that family ({}), so this call does not run.",
+                    role.id,
+                    binding.model,
+                    reported.unwrap_or("no model reported")
+                ),
+            ));
         }
     }
     if role.mode == RoleMode::Plan {
@@ -384,6 +392,60 @@ pub fn judge(
         }
     }
     None
+}
+
+thread_local! {
+    /// Set while the code service's route asks the shared decision about a
+    /// call whose team role it judged with the token the call came with.
+    static JUDGED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `answer` (the shared decision) for the code service's route, which
+/// judged the call's team role with its token ([`judge`]): the shared
+/// decision does not judge it again ([`off_route`]).
+pub fn judged<T>(answer: impl FnOnce() -> T) -> T {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            JUDGED.with(|judged| judged.set(self.0));
+        }
+    }
+    let before = JUDGED.with(|judged| judged.replace(true));
+    let _reset = Reset(before);
+    answer()
+}
+
+/// The team's check in the shared decision (`rules::answer_trusting_with`),
+/// which every path asks: the route has judged the role already; any other
+/// path (an ACP engine's run, a command) cannot prove which runtime asks,
+/// so a team's session there is refused, a bound one included, until the
+/// team runs elsewhere than Sub Rosa's own runtime (lot C7.5).
+#[must_use]
+pub fn off_route(ask: &crate::code::rules::Ask) -> Option<Value> {
+    if JUDGED.with(std::cell::Cell::get) {
+        return None;
+    }
+    let mut runs = Vec::new();
+    if let Some(run) = crate::code::service::run_for(&ask.session_id) {
+        runs.push(run.run_id.clone());
+    }
+    let lineage: Vec<String> = std::iter::once(ask.session_id.clone())
+        .chain(ask.lineage.iter().cloned())
+        .collect();
+    if let Some(run_id) = crate::code::guard::run_following(&lineage) {
+        runs.push(run_id);
+    }
+    if !standing(None, &ask.session_id, &runs).is_team() {
+        return None;
+    }
+    remember(&ask.session_id, "", &ask.tool_name, "off_runtime");
+    Some(json!({
+        "tracked": true,
+        "action": "deny",
+        "mode": "plan",
+        "reason": "role",
+        "message": "A team runs only on Sub Rosa's own agent runtime for now: this engine cannot carry a team session's role, so this call does not run.",
+    }))
 }
 
 /// A team session no run follows: every call refused (its rules could not

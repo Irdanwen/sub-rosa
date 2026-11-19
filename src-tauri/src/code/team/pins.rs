@@ -141,6 +141,13 @@ mod tests {
         assert!(set(&roles(), &path, "power", "verdict_4", "deepseek-v4-pro").is_err());
         assert!(set(&roles(), &path, "power", "lead", "a model; rm").is_err());
         assert!(set(&roles(), &path, "nobody", "lead", "deepseek-v4-pro").is_err());
+        // A model no family places (the audit's B3).
+        assert_eq!(
+            set(&roles(), &path, "power", "verdict_1", "nouveau-modele-xyz")
+                .unwrap_err()
+                .code,
+            "code_team_model_unknown"
+        );
         assert!(!path.exists());
     }
 

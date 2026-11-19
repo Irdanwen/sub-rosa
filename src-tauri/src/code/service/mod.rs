@@ -1310,7 +1310,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             match tokio::task::spawn_blocking(move || {
                 let facts =
                     |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
-                crate::code::rules::answer_with(&ask, root.as_deref(), jailed, &facts)
+                // The team's role was judged above, with this token.
+                crate::code::team::guard::judged(|| {
+                    crate::code::rules::answer_with(&ask, root.as_deref(), jailed, &facts)
+                })
             })
             .await
             {

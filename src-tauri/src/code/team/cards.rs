@@ -40,6 +40,10 @@ pub const MAX_LOG_CHARS: usize = 8000;
 pub const MAX_CARD_BUDGET_USD: f64 = 20.0;
 /// The proposal's fence.
 pub const FENCE: &str = "subrosa-cards";
+/// The longest reply a proposal is read from, before any parsing.
+pub const MAX_PROPOSAL_BYTES: usize = 256 * 1024;
+/// What a sum of budgets may pass the run's by (rounding of dollars).
+const BUDGET_EPSILON: f64 = 1e-9;
 /// The mandate statuses a team may split: issued, not settled.
 const SPLITTABLE: &[&str] = &["ready", "executing"];
 
@@ -173,31 +177,46 @@ fn storage(error: sqlx::error::Error) -> AppError {
 /// `text` itself when it is the JSON object. Two blocks, none, a field
 /// this app does not read, or a card past its bounds: refused.
 pub fn parse_proposal(text: &str) -> Result<Vec<NewCard>, AppError> {
-    let opening = format!("```{FENCE}");
+    if text.len() > MAX_PROPOSAL_BYTES {
+        return Err(AppError::new(
+            "code_team_proposal_invalid",
+            "The lead's reply is too long to hold its cards.",
+        ));
+    }
+    // Fences are whole lines: the opening exactly ```subrosa-cards, the
+    // closing exactly ```. A fence inside a JSON string (an interface that
+    // shows code) sits on the line of its string, never on its own.
     let mut blocks = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find(&opening) {
-        let after = &rest[start + opening.len()..];
-        let Some(line_end) = after.find('\n') else {
-            break;
-        };
-        if !after[..line_end].trim().is_empty() {
-            rest = &after[line_end..];
-            continue;
+    let mut open: Option<Vec<&str>> = None;
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r');
+        match open.as_mut() {
+            None if line.trim() == format!("```{FENCE}") && line.starts_with("```") => {
+                open = Some(Vec::new());
+            }
+            None if line.trim_start().starts_with("```") && line.contains(FENCE) => {
+                return Err(AppError::new(
+                    "code_team_proposal_invalid",
+                    "The lead's cards block is not fenced the way Sub Rosa reads it.",
+                ));
+            }
+            None => {}
+            Some(body) if line.trim() == "```" => {
+                blocks.push(body.join("\n"));
+                open = None;
+            }
+            Some(body) => body.push(line),
         }
-        let body = &after[line_end + 1..];
-        let Some(close) = body.find("```") else {
-            return Err(AppError::new(
-                "code_team_proposal_invalid",
-                "The lead's cards block is not closed.",
-            ));
-        };
-        blocks.push(&body[..close]);
-        rest = &body[close + 3..];
+    }
+    if open.is_some() {
+        return Err(AppError::new(
+            "code_team_proposal_invalid",
+            "The lead's cards block is not closed.",
+        ));
     }
     let json = match blocks.as_slice() {
-        [one] => *one,
-        [] if text.trim_start().starts_with('{') => text,
+        [one] => one.clone(),
+        [] if text.trim_start().starts_with('{') => text.to_string(),
         [] => {
             return Err(AppError::new(
                 "code_team_proposal_invalid",
@@ -212,29 +231,15 @@ pub fn parse_proposal(text: &str) -> Result<Vec<NewCard>, AppError> {
         }
     };
     let proposal: Proposal = serde_json::from_str(json.trim()).map_err(|error| {
-        AppError::new(
+        let mut refused = AppError::new(
             "code_team_proposal_invalid",
-            format!("The lead's cards cannot be read: {error}"),
-        )
+            "The lead's cards cannot be read.",
+        );
+        refused.details = Some(serde_json::json!({"error": error.to_string()}));
+        refused
     })?;
     check_cards(&proposal.cards)?;
     Ok(proposal.cards)
-}
-
-fn bounded(field: &str, value: &str, max: usize, required: bool) -> Result<(), AppError> {
-    if required && value.trim().is_empty() {
-        return Err(AppError::new(
-            "code_team_card_invalid",
-            format!("A card needs its {field}."),
-        ));
-    }
-    if value.chars().count() > max {
-        return Err(AppError::new(
-            "code_team_card_invalid",
-            format!("A card's {field} runs past {max} characters."),
-        ));
-    }
-    Ok(())
 }
 
 /// Every bound of a proposal, refused at the first broken.
@@ -242,17 +247,44 @@ pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
     if cards.is_empty() || cards.len() > MAX_CARDS {
         return Err(AppError::new(
             "code_team_card_invalid",
-            format!("A mandate splits into 1 to {MAX_CARDS} cards."),
+            "A mandate splits into 1 to 20 cards.",
         ));
     }
     for card in cards {
-        bounded("title", &card.title, MAX_TITLE_CHARS, true)?;
-        bounded("objective", &card.objective, MAX_OBJECTIVE_CHARS, true)?;
-        bounded("interface", &card.interface, MAX_INTERFACE_CHARS, false)?;
+        if card.title.trim().is_empty() {
+            return Err(AppError::new(
+                "code_team_card_invalid",
+                "A card needs its title.",
+            ));
+        }
+        if card.title.chars().count() > MAX_TITLE_CHARS {
+            return Err(AppError::new(
+                "code_team_card_invalid",
+                "A card's title runs past 120 characters.",
+            ));
+        }
+        if card.objective.trim().is_empty() {
+            return Err(AppError::new(
+                "code_team_card_invalid",
+                "A card needs its objective.",
+            ));
+        }
+        if card.objective.chars().count() > MAX_OBJECTIVE_CHARS {
+            return Err(AppError::new(
+                "code_team_card_invalid",
+                "A card's objective runs past 600 characters.",
+            ));
+        }
+        if card.interface.chars().count() > MAX_INTERFACE_CHARS {
+            return Err(AppError::new(
+                "code_team_card_invalid",
+                "A card's interface runs past 2000 characters.",
+            ));
+        }
         if card.scope.len() > MAX_SCOPE {
             return Err(AppError::new(
                 "code_team_card_invalid",
-                format!("A card's scope names at most {MAX_SCOPE} paths."),
+                "A card's scope names at most 32 paths.",
             ));
         }
         for path in &card.scope {
@@ -266,10 +298,12 @@ pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
                 || path.chars().any(char::is_control)
                 || escapes
             {
-                return Err(AppError::new(
+                let mut refused = AppError::new(
                     "code_team_card_invalid",
-                    format!("A card's scope names a path of the project, not {path:?}."),
-                ));
+                    "A card's scope names only paths of the project.",
+                );
+                refused.details = Some(serde_json::json!({"path": path}));
+                return Err(refused);
             }
         }
         if !card.budget_usd.is_finite()
@@ -278,11 +312,52 @@ pub fn check_cards(cards: &[NewCard]) -> Result<(), AppError> {
         {
             return Err(AppError::new(
                 "code_team_card_invalid",
-                format!("A card's budget is more than $0 and at most ${MAX_CARD_BUDGET_USD}."),
+                "A card's budget is more than $0 and at most $20.",
             ));
         }
     }
     Ok(())
+}
+
+/// What the cards of `cards` may cost together, against `remaining_usd`,
+/// what the run has left: a sum past it is refused, never cut.
+pub fn check_total(cards: &[NewCard], remaining_usd: f64) -> Result<(), AppError> {
+    let total: f64 = cards.iter().map(|card| card.budget_usd).sum();
+    if !remaining_usd.is_finite() || remaining_usd <= 0.0 || total > remaining_usd + BUDGET_EPSILON
+    {
+        let mut refused = AppError::new(
+            "code_team_budget_exceeded",
+            "These cards would cost more than the run has left of its budget.",
+        );
+        refused.details =
+            Some(serde_json::json!({"totalUsd": total, "remainingUsd": remaining_usd}));
+        return Err(refused);
+    }
+    Ok(())
+}
+
+/// What the run that executes `mandate_id` has left of its budget: the
+/// code run of the mandate's session, its budget less what it spent. A
+/// mandate with no session, no run or no budget has none to split.
+pub async fn remaining_for_mandate(pool: &SqlitePool, mandate_id: &str) -> Result<f64, AppError> {
+    let session: Option<String> = query("SELECT session_id FROM council_mandates WHERE id = ?")
+        .bind(mandate_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(storage)?
+        .ok_or_else(|| AppError::new("code_team_mandate_unknown", "There is no such mandate."))?
+        .get("session_id");
+    let run = match session.filter(|session| !session.is_empty()) {
+        Some(session) => crate::code::runs::latest_for_session(pool, &session).await?,
+        None => None,
+    };
+    match run.and_then(|run| run.budget_usd.map(|budget| budget - run.spent_usd)) {
+        Some(remaining) => Ok(remaining),
+        None => Err(AppError::new(
+            "code_team_budget_unknown",
+            "A team's cards need their run's budget: give the run a budget first.",
+        )),
+    }
 }
 
 fn sha256_hex(text: &str) -> String {
@@ -293,13 +368,17 @@ fn sha256_hex(text: &str) -> String {
 }
 
 /// Makes `mandate_id`'s cards from the lead's proposal, once: the request
-/// and the sitting's questions copied from the mandate's row, word for word.
+/// and the sitting's questions copied from the mandate's row, word for word,
+/// their budgets together within `remaining_usd` (what the run has left,
+/// [`remaining_for_mandate`]).
 pub async fn create(
     pool: &SqlitePool,
     mandate_id: &str,
     cards: &[NewCard],
+    remaining_usd: f64,
 ) -> Result<Vec<Card>, AppError> {
     check_cards(cards)?;
+    check_total(cards, remaining_usd)?;
     let mut tx = pool.begin().await.map_err(storage)?;
     let row = query(
         "SELECT request, status, mandate_json, questions_json FROM council_mandates WHERE id = ?",
@@ -437,7 +516,7 @@ pub async fn append(
     if text.trim().is_empty() || text.chars().count() > MAX_LOG_CHARS {
         return Err(AppError::new(
             "code_team_log_invalid",
-            format!("A log entry holds 1 to {MAX_LOG_CHARS} characters."),
+            "A log entry holds 1 to 8000 characters.",
         ));
     }
     let mut tx = pool.begin().await.map_err(storage)?;

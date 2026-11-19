@@ -56,7 +56,8 @@ pub async fn code_team_cards_create(
 ) -> Result<Vec<Card>, AppError> {
     let cards = cards::parse_proposal(&proposal)?;
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    cards::create(&pool, &mandate_id, &cards).await
+    let remaining = cards::remaining_for_mandate(&pool, &mandate_id).await?;
+    cards::create(&pool, &mandate_id, &cards, remaining).await
 }
 
 /// A mandate's cards, each with its log.

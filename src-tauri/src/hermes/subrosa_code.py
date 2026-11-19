@@ -2989,7 +2989,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
-    if _coordinates() is None and _service.get("team") is True:
+    if _coordinates() is None and _team_runtime():
         return {"action": "block", "message": TEAM_UNGUARDED}
     if body.get("mode_only"):
         return _mode_gate(name, body, session)
@@ -3016,7 +3016,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         return unanswered_for(session, name, subject, args)
     _note_secret_call(session, str(kwargs_call_id(_)), answer)
     _note_mode(session, answer)
-    if answer.get("tracked") is False:
+    if _untracked(answer):
         return None
     action = answer.get("action")
     mode = answer.get("mode")
@@ -3059,13 +3059,31 @@ def _note_mode(session: str, answer: dict) -> None:
 FOLLOW_STATES = ("followed", "not_followed", "unknown")
 
 
+def _team_runtime() -> bool:
+    """Whether the app started this runtime for a team (`TEAM_ENV`, read
+    once at load): restrictions only, never a role."""
+    return _service.get("team") is True
+
+
+def _untracked(answer: dict) -> bool:
+    """Whether the service said the session has no run, which a team
+    runtime never hears for a session of its own: read there as a
+    malformed answer, and refused."""
+    return answer.get("tracked") is False and not _team_runtime()
+
+
 def _follow_state(session: str) -> str:
     """What the service said of this session: `followed` when it, or a
     session it came from, is a code run the service follows;
     `not_followed` only when the service said so of this session and none
     it came from is followed; `unknown` otherwise: never answered for, or
     a lineage that cannot be read. A call with no session cannot belong to
-    a run (runs are followed by session), so it is `not_followed`."""
+    a run (runs are followed by session), so it is `not_followed`, except
+    in a team runtime (lot C7.1): it serves no Solo session, so every
+    session there, an empty one too (the calls `execute_code` makes from its
+    own code carry none), is `followed`, and every silence refuses."""
+    if _team_runtime():
+        return "followed"
     if not session:
         return "not_followed"
     if _followed.get(session) is True:
@@ -3113,7 +3131,7 @@ def _mode_gate(name: str, body: dict, session: str) -> Optional[dict]:
     if answer is None:
         return _silence_block() if _follow_state(session) != "not_followed" else None
     _note_mode(session, answer)
-    if answer.get("tracked") is False:
+    if _untracked(answer):
         return None
     # An explicit allow, from an answer that says the run's mode: in Plan,
     # the service allows only its closed list of read-only tools.

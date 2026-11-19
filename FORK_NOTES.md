@@ -6516,3 +6516,22 @@ outil). Les cartes de tâche sont des enfants de `council_mandates`.
   chargement, il ne fait que restreindre : un runtime d'équipe sans
   coordonnées refuse tout), `tests/shared_commands.rs`, `docs/parity/code.md`.
 - **Au re-merge** : aucun fichier de Hermes ni de `june-api/` n'est touché.
+
+### Passe 2 (2026-11-19, après l'audit indépendant, 7,1/10)
+
+- **Silence** : dans un runtime d'équipe (`SUBROSA_CODE_TEAM`), `_follow_state` dit
+  `followed` pour toute session, vide comprise : service muet, jeton inconnu, réponse
+  illisible ou `tracked: false` refusent (`_team_runtime`, `_untracked` dans
+  `hermes/subrosa_code.py`).
+- **Décision partagée** : `rules::answer_trusting_with` demande d'abord
+  `team::guard::off_route` ; seule la route `/rules/decide`, qui a jugé le rôle avec le
+  jeton, l'appelle sous `team::guard::judged`. Un moteur ACP (`cli/engine_run.rs`,
+  `rules_answer`) reçoit donc le refus d'équipe.
+- **Familles** : `code/team/families.json`, table fermée du catalogue texte (une famille par
+  poids de base), id inconnu refusé ; plus `council::seats::model_family` pour l'équipe.
+- **Budget** : la somme des cartes est bornée par ce qui reste au run du mandat
+  (`cards::remaining_for_mandate`).
+- **087** : statut des cartes en liste fermée, mandat qui a des cartes jamais remplacé.
+- **Fichiers fork modifiés (complément)** : `code/rules/mod.rs`, `code/cli/engine_run.rs`
+  (+ `engine_run_tests.rs`), `code/service/mod.rs`, `docs/parity/code.md`,
+  `src/locales/*.json`.
