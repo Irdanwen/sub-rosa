@@ -104,7 +104,7 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     // A new run opens its provenance journal (lot C8.2, ADR-0131); a
     // resumed one goes on with its own.
     if inserted {
-        let body = crate::code::provenance::journal::run_started(
+        let body = crate::code::provenance::journal::start_body(
             run.engine,
             run.mode,
             run.model,

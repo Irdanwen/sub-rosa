@@ -851,7 +851,7 @@ fn the_diff_is_asked_for_only_once_the_note_passed_without_it() {
             1,
             "run.started",
             "t",
-            journal::run_started("hermes", "build", None, "cli"),
+            journal::start_body("hermes", "build", None, "cli"),
             format::GENESIS,
         )
         .unwrap();

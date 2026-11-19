@@ -256,7 +256,7 @@ fn model_word(model: &str) -> Value {
 
 /// The body of `run.started`, from the run's new row.
 #[must_use]
-pub fn run_started(engine: &str, mode: &str, model: Option<&str>, source: &str) -> Value {
+pub fn start_body(engine: &str, mode: &str, model: Option<&str>, source: &str) -> Value {
     json!({
         "engine": filters::safe_model(engine).map_or(Value::Null, Value::String),
         "mode": filters::safe_model(mode).map_or(Value::Null, Value::String),
