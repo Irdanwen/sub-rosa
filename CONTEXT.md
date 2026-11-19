@@ -1697,7 +1697,7 @@ _Avoid:_ "remote run", "live run" (the phone holds a row, not a connection),
 **Provenance journal** (of a run) — the run's facts appended to only, one
 `code_run_events` row each, chained by SHA-256: its start, its writes (each
 file's git object), and for a run of the CLI its tool calls, approvals,
-completions' metering and errors, as hashes and vetted words (lot C8.2,
+completions' metering and errors, as keyed prints and vetted words (lot C8.2,
 ADR-0131). A **checkpoint** is a line of it signed by this device's
 **provenance key** (Ed25519, in the keychain) at the run's end and at each
 commit; the journal leaves the device as the commit's **provenance note**

@@ -18,8 +18,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Map, Value};
 
 use super::format::{
-    self, fingerprint, is_hash, parse_line, sha256_hex, split_note, unb64, Line, FORGETTABLE,
-    GENESIS, RECEIPT_ABSENT, TYPES,
+    self, fingerprint, is_hash, is_oid, parse_line, split_note, unb64, Line, FORGETTABLE, GENESIS,
+    RECEIPT_ABSENT, TYPES,
 };
 
 /// The keys a verification trusts: their 32 bytes.
@@ -158,13 +158,13 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
             ("turns", Int),
         ],
         "tool.call" => &[
-            ("call", HashOrNull),
-            ("command_sha256", HashOrNull),
+            ("call_key", HashOrNull),
+            ("command_key", HashOrNull),
             ("kind", StrOrNull),
             ("ok", Bool),
             ("path", StrOrNull),
-            ("path_sha256", HashOrNull),
-            ("query_sha256", HashOrNull),
+            ("path_key", HashOrNull),
+            ("query_key", HashOrNull),
             ("tool", StrOrNull),
         ],
         "write" => &[
@@ -172,7 +172,7 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
                 "attribution",
                 OneOf(&["start", "tool", "background", "hand", "rewind"]),
             ),
-            ("call", HashOrNull),
+            ("call_key", HashOrNull),
             ("files", Files),
             ("step", Int),
             ("tool", StrOrNull),
@@ -180,12 +180,12 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
         ],
         "approval" => &[
             ("by", StrOrNull),
-            ("command_sha256", HashOrNull),
+            ("command_key", HashOrNull),
             ("decision", StrOrNull),
             ("kind", StrOrNull),
             ("phase", OneOf(&["requested", "resolved"])),
-            ("request", HashOrNull),
-            ("rule_sha256", HashOrNull),
+            ("request_key", HashOrNull),
+            ("rule_key", HashOrNull),
         ],
         "model.usage" => &[
             ("cached_tokens", Int),
@@ -199,7 +199,7 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
         ],
         "error" => &[
             ("code", StrOrNull),
-            ("message_sha256", HashOrNull),
+            ("message_key", HashOrNull),
             ("recoverable", Bool),
         ],
         "condensation" => &[("forgotten", Seqs), ("reason", Str)],
@@ -219,33 +219,38 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
     }
 }
 
-fn is_oid(text: &str) -> bool {
-    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// Whether `path` is a plain relative path inside a folder: not empty,
+/// no root, no `.` or `..` segment, no empty segment, no backslash or
+/// control character.
+fn plain_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', '\0'])
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 fn file_ok(entry: &Value) -> Result<(), String> {
     let Value::Object(map) = entry else {
         return Err("a file entry is not an object".into());
     };
-    let keys = ["mode", "oid", "path", "path_sha256", "state", "uncertain"];
+    let keys = ["mode", "oid", "path", "path_key", "state", "uncertain"];
     if map.len() != keys.len() || !keys.iter().all(|k| map.contains_key(*k)) {
         return Err("a file entry does not have exactly its six fields".into());
     }
-    let sha = map
-        .get("path_sha256")
-        .and_then(Value::as_str)
-        .filter(|s| is_hash(s))
-        .ok_or("a file entry's path_sha256 is not a hash")?;
-    match map.get("path") {
-        Some(Value::Null) => {}
-        Some(Value::String(path)) => {
-            if sha256_hex(path.as_bytes()) != sha {
+    // A file is named by its folder-relative path, or by a keyed print
+    // only (a name that is not shown): exactly one of the two.
+    match (map.get("path"), map.get("path_key")) {
+        (Some(Value::String(path)), Some(Value::Null)) => {
+            if !plain_relative(path) {
                 return Err(format!(
-                    "the file entry \"{path}\" is not the path its hash names"
+                    "the file entry \"{path}\" is not a path inside the run's folder"
                 ));
             }
         }
-        _ => return Err("a file entry's path is not a string".into()),
+        (Some(Value::Null), Some(Value::String(key))) if is_hash(key) => {}
+        _ => return Err("a file entry is named neither by its path nor by a print alone".into()),
     }
     if !map.get("uncertain").is_some_and(Value::is_boolean) {
         return Err("a file entry's uncertain is not a boolean".into());
@@ -399,8 +404,120 @@ fn signature_ok(
     Ok(public)
 }
 
+/// A note whose shape, chain and signatures passed: what the diff check
+/// still needs.
+struct Checked {
+    summary: Summary,
+    recorded: HashMap<String, Recorded>,
+    checkpoint_line: usize,
+    checkpoint: Line,
+}
+
 /// Verifies `note` against `trust` and `expect`.
 pub fn verify(note: &str, trust: &Trust, expect: &Expect) -> Verdict {
+    let Checked {
+        mut summary,
+        recorded,
+        checkpoint_line,
+        checkpoint,
+    } = journal(note, trust)?;
+    let body = checkpoint.body.as_object().cloned().unwrap_or_default();
+    let kind = body.get("kind").and_then(Value::as_str).unwrap_or_default();
+    let named_commit = body
+        .get("commit")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Some(expected) = &expect.commit {
+        if named_commit.as_deref() != Some(expected.as_str()) {
+            return Err(fault(
+                checkpoint_line,
+                Some(checkpoint.seq),
+                "commit",
+                "the note's last checkpoint does not name the commit it is attached to",
+            ));
+        }
+    }
+    summary.commit.clone_from(&named_commit);
+    if kind == "commit" {
+        let Some(facts) = &expect.facts else {
+            return Err(fault(
+                checkpoint_line,
+                Some(checkpoint.seq),
+                "diff_not_compared",
+                "the note closes a commit, and its diff could not be compared: open its repository",
+            ));
+        };
+        compare(
+            &body,
+            facts,
+            &recorded,
+            checkpoint_line,
+            checkpoint.seq,
+            &mut summary,
+        )?;
+    }
+    Ok(summary)
+}
+
+/// The commit a note's last checkpoint closes, and the base its diff is
+/// taken from, read only once the note's shape, chain and signatures by a
+/// trusted key passed (`None` for a note that closes no commit). The names
+/// are exact object names (`checkpoint_shape`), never anything git could
+/// read as an option: only then may the caller ask git for the diff.
+pub fn commit_to_compare(
+    note: &str,
+    trust: &Trust,
+) -> Result<Option<(String, Option<String>)>, Fault> {
+    let checked = journal(note, trust)?;
+    let body = &checked.checkpoint.body;
+    if body.get("kind").and_then(Value::as_str) != Some("commit") {
+        return Ok(None);
+    }
+    let commit = body
+        .get("commit")
+        .and_then(Value::as_str)
+        .filter(|c| is_oid(c));
+    let base = body.get("base").and_then(Value::as_str);
+    match (commit, base) {
+        (Some(commit), None) => Ok(Some((commit.to_string(), None))),
+        (Some(commit), Some(base)) if is_oid(base) => {
+            Ok(Some((commit.to_string(), Some(base.to_string()))))
+        }
+        _ => Err(fault(
+            checked.checkpoint_line,
+            Some(checked.checkpoint.seq),
+            "checkpoint",
+            "the checkpoint names a commit that is not an object name",
+        )),
+    }
+}
+
+/// Verifies `note` in full, asking `diff` for the commit's diff only once
+/// the note passed without it ([`commit_to_compare`]): git never sees a
+/// name from a note that did not pass.
+pub fn verify_with(
+    note: &str,
+    trust: &Trust,
+    attached_to: Option<String>,
+    diff: impl FnOnce(&str, Option<&str>) -> Option<CommitFacts>,
+) -> Verdict {
+    let facts = match commit_to_compare(note, trust)? {
+        Some((commit, base)) => diff(&commit, base.as_deref()),
+        None => None,
+    };
+    verify(
+        note,
+        trust,
+        &Expect {
+            commit: attached_to,
+            facts,
+        },
+    )
+}
+
+/// The note's shape, its lines, its chain, its bodies, its condensations
+/// and its signatures, ending on a checkpoint: everything but the diff.
+fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
     let texts = split_note(note).map_err(|(line, why)| fault(line, None, "malformed", why.0))?;
     let mut summary = Summary {
         lines: texts.len(),
@@ -462,7 +579,7 @@ pub fn verify(note: &str, trust: &Trust, expect: &Expect) -> Verdict {
                 let by_hand = body.get("attribution").and_then(Value::as_str) == Some("hand");
                 if let Some(Value::Array(files)) = body.get("files") {
                     for file in files {
-                        if let Some(sha) = file.get("path_sha256").and_then(Value::as_str) {
+                        if let Some(sha) = file.get("path").and_then(Value::as_str) {
                             recorded.insert(
                                 sha.to_string(),
                                 Recorded {
@@ -579,42 +696,12 @@ pub fn verify(note: &str, trust: &Trust, expect: &Expect) -> Verdict {
             "lines follow the last checkpoint: they are signed by no one",
         ));
     }
-    let body = checkpoint.body.as_object().cloned().unwrap_or_default();
-    let kind = body.get("kind").and_then(Value::as_str).unwrap_or_default();
-    let named_commit = body
-        .get("commit")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    if let Some(expected) = &expect.commit {
-        if named_commit.as_deref() != Some(expected.as_str()) {
-            return Err(fault(
-                checkpoint_line,
-                Some(checkpoint.seq),
-                "commit",
-                "the note's last checkpoint does not name the commit it is attached to",
-            ));
-        }
-    }
-    summary.commit.clone_from(&named_commit);
-    if kind == "commit" {
-        let Some(facts) = &expect.facts else {
-            return Err(fault(
-                checkpoint_line,
-                Some(checkpoint.seq),
-                "diff_not_compared",
-                "the note closes a commit, and its diff could not be compared: open its repository",
-            ));
-        };
-        compare(
-            &body,
-            facts,
-            &recorded,
-            checkpoint_line,
-            checkpoint.seq,
-            &mut summary,
-        )?;
-    }
-    Ok(summary)
+    Ok(Checked {
+        summary,
+        recorded,
+        checkpoint_line,
+        checkpoint,
+    })
 }
 
 fn checkpoint_shape(body: &Map<String, Value>) -> Result<(), String> {
@@ -695,7 +782,7 @@ fn compare(
     let mut before: BTreeMap<String, Value> = BTreeMap::new();
     if let Some(Value::Array(entries)) = body.get("before_run") {
         for entry in entries {
-            if let Some(sha) = entry.get("path_sha256").and_then(Value::as_str) {
+            if let Some(sha) = entry.get("path").and_then(Value::as_str) {
                 before.insert(sha.to_string(), entry.clone());
             }
         }
@@ -720,7 +807,9 @@ fn compare(
                 ),
             ));
         };
-        let sha = sha256_hex(relative.as_bytes());
+        // Matched by its path: a file the journal names only by a print
+        // matches nothing, and its change is not declared.
+        let sha = relative.to_string();
         let (entry, line, by_hand) = match recorded.get(&sha) {
             Some(found) => (found.entry.clone(), found.line, found.by_hand),
             None => match before.get(&sha) {

@@ -66,6 +66,37 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex(&sha2::Sha256::digest(bytes))
 }
 
+/// HMAC-SHA256 (RFC 2104) of `message` under `key`, lowercase hex: the
+/// keyed print a line carries for what a bare SHA-256 would give away to a
+/// dictionary (a command, a message, a rule, a name that is not shown).
+/// Written out here over `sha2` rather than adding a crate; checked
+/// against RFC 4231.
+#[must_use]
+pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    const BLOCK: usize = 64;
+    let mut block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        block[..32].copy_from_slice(&sha2::Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = sha2::Sha256::new();
+    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = sha2::Sha256::new();
+    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(inner);
+    hex(&outer.finalize())
+}
+
+/// Whether `text` is an exact git object name: 40 or 64 lowercase hex
+/// digits, nothing git could read as an option or a revision expression.
+#[must_use]
+pub fn is_oid(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Whether `text` is 64 lowercase hex digits.
 #[must_use]
 pub fn is_hash(text: &str) -> bool {

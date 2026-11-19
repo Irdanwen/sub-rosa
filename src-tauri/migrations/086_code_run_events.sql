@@ -60,3 +60,12 @@ WHEN EXISTS (SELECT 1 FROM code_run_events WHERE run_id = NEW.id)
 BEGIN
     SELECT RAISE(ABORT, 'a run with a provenance journal is never replaced');
 END;
+
+-- The run's print key: 32 random bytes the journal keys its prints with
+-- (HMAC-SHA256 of a command, a message, a rule, a name it does not show).
+-- It stays on this device, in no line and no note, and goes with its run.
+-- A verifier never needs it, the chain covers each line as written.
+CREATE TABLE IF NOT EXISTS code_run_event_keys (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
+    secret BLOB NOT NULL CHECK (length(secret) = 32)
+);

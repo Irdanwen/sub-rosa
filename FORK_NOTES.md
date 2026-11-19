@@ -6685,3 +6685,8 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
     `safe_relative`.
   - Le corpus se réécrit avec `SUBROSA_WRITE_PROVENANCE_CORPUS=1` ; un
     fichier périmé fait échouer le test.
+  - Revue de sécurité du 2026-11-19 : une note est une donnée. git ne reçoit
+    un nom lu dans une note qu'après la vérification sans diff
+    (`verify_with`), en nom d'objet exact, après `--end-of-options` ; et ce
+    qu'une ligne nomme sans le montrer est une empreinte à clé (HMAC-SHA256,
+    secret par run dans `code_run_event_keys`), jamais un SHA-256 nu.

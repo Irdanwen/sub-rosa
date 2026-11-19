@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use sqlx_sqlite::SqlitePool;
 
 use super::format::{self, Line, NOTES_REF};
@@ -43,21 +43,56 @@ fn text(bytes: Vec<u8>) -> String {
 /// The full name of `rev`'s commit.
 pub fn resolve(repo: &Repo, rev: &str) -> Result<String, AppError> {
     let spec = format!("{}^{{commit}}", plain_rev(rev)?);
-    let name = text(repo.read(&["rev-parse", "--verify", "--quiet", &spec])?);
-    if !matches!(name.len(), 40 | 64) {
+    let name = text(repo.read(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &spec,
+    ])?);
+    if !format::is_oid(&name) {
         return Err(failed("git did not name that commit."));
     }
     Ok(name)
 }
 
-/// The first parent of `commit`, `None` for a root commit.
-pub fn first_parent(repo: &Repo, commit: &str) -> Result<Option<String>, AppError> {
-    let listed = text(repo.read(&["rev-list", "--parents", "-n", "1", commit])?);
-    Ok(listed.split(' ').nth(1).map(str::to_string))
+/// An object name a git command may be given: exactly 40 or 64 lowercase
+/// hex digits, refused before git runs otherwise (a note's names are data,
+/// and `--output=…` or `-c core.pager=…` must never reach git).
+fn object(name: &str) -> Result<&str, AppError> {
+    if format::is_oid(name) {
+        Ok(name)
+    } else {
+        Err(AppError::new(
+            "code_provenance_not_an_object",
+            "That is not a commit's object name, so git was not asked.",
+        ))
+    }
 }
 
-/// What git says the diff from `base` to `commit` changes.
-pub fn facts(repo: &Repo, commit: &str, base: Option<&str>) -> Result<CommitFacts, AppError> {
+/// The first parent of `commit`, `None` for a root commit.
+pub fn first_parent(repo: &Repo, commit: &str) -> Result<Option<String>, AppError> {
+    let commit = object(commit)?;
+    let listed = text(repo.read(&[
+        "rev-list",
+        "--parents",
+        "-n",
+        "1",
+        "--end-of-options",
+        commit,
+    ])?);
+    Ok(listed
+        .split(' ')
+        .nth(1)
+        .map(str::to_string)
+        .filter(|p| format::is_oid(p)))
+}
+
+/// The arguments of the diff from `base` to `commit`: object names only,
+/// after `--end-of-options`.
+pub fn facts_args<'a>(commit: &'a str, base: Option<&'a str>) -> Result<Vec<&'a str>, AppError> {
+    let commit = object(commit)?;
+    let base = base.map(object).transpose()?;
     let mut args = vec![
         "diff-tree",
         "-r",
@@ -67,9 +102,15 @@ pub fn facts(repo: &Repo, commit: &str, base: Option<&str>) -> Result<CommitFact
         "--raw",
     ];
     match base {
-        Some(base) => args.extend([base, commit]),
-        None => args.extend(["--root", commit]),
+        Some(base) => args.extend(["--end-of-options", base, commit]),
+        None => args.extend(["--root", "--end-of-options", commit]),
     }
+    Ok(args)
+}
+
+/// What git says the diff from `base` to `commit` changes.
+pub fn facts(repo: &Repo, commit: &str, base: Option<&str>) -> Result<CommitFacts, AppError> {
+    let args = facts_args(commit, base)?;
     let out = repo.read(&args)?;
     let mut changes = Vec::new();
     let mut fields = out.split(|b| *b == 0).filter(|f| !f.is_empty());
@@ -104,8 +145,9 @@ pub fn facts(repo: &Repo, commit: &str, base: Option<&str>) -> Result<CommitFact
 
 /// The note of `commit`, if it has one.
 pub fn read_note(repo: &Repo, commit: &str) -> Result<String, AppError> {
+    let commit = object(commit)?;
     let reference = format!("--ref={NOTES_REF}");
-    repo.read(&["notes", &reference, "show", commit])
+    repo.read(&["notes", &reference, "show", "--end-of-options", commit])
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
         .map_err(|_| {
             AppError::new(
@@ -115,14 +157,14 @@ pub fn read_note(repo: &Repo, commit: &str) -> Result<String, AppError> {
         })
 }
 
-/// The last state the journal records for each file, by the SHA-256 of
-/// its folder-relative path.
+/// The last state the journal records for each file it names by its
+/// folder-relative path.
 fn recorded(lines: &[Line]) -> HashMap<String, Value> {
     let mut out = HashMap::new();
     for line in lines.iter().filter(|l| l.kind == "write") {
         if let Some(Value::Array(files)) = line.body.get("files") {
             for file in files {
-                if let Some(sha) = file.get("path_sha256").and_then(Value::as_str) {
+                if let Some(sha) = file.get("path").and_then(Value::as_str) {
                     out.insert(sha.to_string(), file.clone());
                 }
             }
@@ -244,6 +286,7 @@ pub async fn export_commit(
     .await
     .map_err(|e| failed(e.to_string()))??;
     let lines = journal::lines(pool, run_id).await?;
+    let keyer = journal::keyer(pool, run_id).await?;
     let known = recorded(&lines);
     // The changes the journal records no write of: those whose state in
     // the commit is the one step 0 recorded were there before the run.
@@ -251,7 +294,7 @@ pub async fn export_commit(
         .changes
         .iter()
         .filter_map(|change| relative(&prefix, &change.path))
-        .filter(|rel| !known.contains_key(&format::sha256_hex(rel.as_bytes())))
+        .filter(|rel| !known.contains_key(rel))
         .collect();
     let mut before_run = Vec::new();
     if !unwritten.is_empty() {
@@ -272,18 +315,14 @@ pub async fn export_commit(
             }
             let then = at_start.get(&rel).cloned();
             if then == change.after {
-                let (path, path_sha256) = (
-                    crate::code::mirror::safe_relative(&rel).map_or(Value::Null, Value::String),
-                    format::sha256_hex(rel.as_bytes()),
-                );
-                let (state, mode, oid) = match &then {
-                    Some((mode, oid)) => ("present", json!(mode), json!(oid)),
-                    None => ("absent", Value::Null, Value::Null),
-                };
-                before_run.push(json!({
-                    "path": path, "path_sha256": path_sha256, "state": state,
-                    "mode": mode, "oid": oid, "uncertain": false,
-                }));
+                let state = if then.is_some() { "present" } else { "absent" };
+                before_run.push(journal::file_entry(
+                    &rel,
+                    &keyer,
+                    state,
+                    then.as_ref(),
+                    false,
+                ));
             }
         }
     }

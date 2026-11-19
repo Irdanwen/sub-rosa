@@ -34,16 +34,15 @@ fn oid(n: u32) -> String {
     format!("{n:040x}")
 }
 
+/// The corpus run's print key (a fixed one: the corpus must be stable).
+fn keyer() -> super::journal::Keyer {
+    super::journal::Keyer::new([3; 32])
+}
+
 /// One file of a `write` line.
 fn file(path: &str, state: &str, mode: Option<&str>, oid: Option<String>) -> Value {
-    json!({
-        "path": crate::code::mirror::safe_relative(path),
-        "path_sha256": sha256_hex(path.as_bytes()),
-        "state": state,
-        "mode": mode,
-        "oid": oid,
-        "uncertain": false,
-    })
+    let object = mode.zip(oid).map(|(m, o)| (m.to_string(), o));
+    super::journal::file_entry(path, &keyer(), state, object.as_ref(), false)
 }
 
 fn present(path: &str, n: u32) -> Value {
@@ -54,7 +53,7 @@ fn write(step: u32, attribution: &str, files: Vec<Value>) -> (String, Value) {
     (
         "write".into(),
         json!({
-            "step": step, "attribution": attribution, "call": sha256_hex(format!("call-{step}").as_bytes()),
+            "step": step, "attribution": attribution, "call_key": keyer().print("call", &format!("call-{step}")),
             "tool": "write_file", "tree": TREE, "files": files,
         }),
     )
@@ -64,8 +63,8 @@ fn tool(n: u32) -> (String, Value) {
     (
         "tool.call".into(),
         json!({
-            "call": sha256_hex(format!("call-{n}").as_bytes()), "tool": "terminal", "kind": "shell", "ok": true,
-            "path": null, "path_sha256": null, "command_sha256": sha256_hex(b"cargo test"), "query_sha256": null,
+            "call_key": keyer().print("call", &format!("call-{n}")), "tool": "terminal", "kind": "shell", "ok": true,
+            "path": null, "path_key": null, "command_key": keyer().print("command", "cargo test"), "query_key": null,
         }),
     )
 }
@@ -85,8 +84,8 @@ fn approval() -> (String, Value) {
     (
         "approval".into(),
         json!({
-            "phase": "resolved", "request": sha256_hex(b"req-1"), "kind": null, "command_sha256": null,
-            "rule_sha256": null, "decision": "once", "by": "user",
+            "phase": "resolved", "request_key": keyer().print("request", "req-1"), "kind": null, "command_key": null,
+            "rule_key": null, "decision": "once", "by": "user",
         }),
     )
 }
@@ -226,7 +225,6 @@ fn journal_prefix() -> Vec<(String, Value)> {
 fn facts_prefix() -> CommitFacts {
     facts(vec![
         ("sub/app/x.rs", Some(("100644", oid(4)))),
-        ("sub/api_key_holder.txt", Some(("100644", oid(5)))),
         ("sub/notes.md", Some(("100644", oid(6)))),
     ])
 }
@@ -697,9 +695,11 @@ fn cases() -> Vec<Case> {
         Some("body"),
     ));
     out.push(case(
-        "bad-35-path-not-its-hash",
+        "bad-35-path-outside-folder",
         note(&build(
-            &items_edited(&c, 3, |b| b["files"][0]["path"] = json!("src/other.rs")),
+            &items_edited(&c, 3, |b| {
+                b["files"][0]["path"] = json!("../outside/lib.rs")
+            }),
             &key,
         )),
         Some(fc.clone()),
@@ -922,6 +922,55 @@ fn cases() -> Vec<Case> {
         )),
         Some(facts(vec![("f.txt", Some(("100644", oid(7))))])),
         Some("undeclared_change"),
+    ));
+    // A name the journal shows only by its print cannot be compared: its
+    // change in a commit is not declared.
+    let mut f = fp.clone();
+    f.changes.push(Change {
+        path: "sub/api_key_holder.txt".into(),
+        after: Some(("100644".into(), oid(5))),
+    });
+    out.push(case(
+        "bad-59-unshown-name-committed",
+        note(&lp),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    out.push(case(
+        "bad-60-path-and-print-both",
+        note(&build(
+            &items_edited(&c, 3, |b| {
+                b["files"][0]["path_key"] = json!(sha256_hex(b"x"))
+            }),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    // Names git would read as options: refused at the checkpoint, before
+    // any diff is asked for.
+    let last_item = c.len() - 1;
+    out.push(case(
+        "bad-61-commit-is-an-option",
+        note(&build(
+            &items_edited(&c, last_item, |b| {
+                b["commit"] = json!("--output=/tmp/subrosa-x")
+            }),
+            &key,
+        )),
+        None,
+        Some("checkpoint"),
+    ));
+    out.push(case(
+        "bad-62-base-is-an-option",
+        note(&build(
+            &items_edited(&c, last_item, |b| {
+                b["base"] = json!("-c core.pager=touch /tmp/subrosa-x")
+            }),
+            &key,
+        )),
+        None,
+        Some("checkpoint"),
     ));
     let mut attached = case(
         "bad-58-note-of-another-commit",

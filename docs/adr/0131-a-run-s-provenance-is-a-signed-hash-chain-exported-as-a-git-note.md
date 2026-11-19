@@ -45,15 +45,17 @@ header). The device can only vouch for what it recorded.
      new run, app or CLI;
    - every step the timeline writes (`runs::put_step`'s callers: the app's
      persistence task, its rewind, the CLI's flush and rewind) is a `write`
-     line with, for each file it names, the SHA-256 of its folder-relative
-     path, the path itself when the mirror's `safe_relative` admits it, and
-     its git mode and object in the step's shadow tree (`present`,
+     line with, for each file it names, its folder-relative path when the
+     mirror's `safe_relative` admits it (else only its keyed print, below),
+     and its git mode and object in the step's shadow tree (`present`,
      `absent`, or `unknown` when the tree could not be read), plus the
      step's attribution (`tool`, `background`, `hand`, `rewind`);
    - the CLI's two emitters (Hermes and ACP) hand each code event to
-     `journal::observe`, which keeps `invocation`, `tool.call`, `approval`,
-     `model.usage`, `error` and `run.status`, as hashes and vetted words
-     (no command, no text, no absolute path, no output);
+     `journal::observe`, which queues a copy of those the journal keeps
+     (`invocation`, `tool.call`, `approval`, `model.usage`, `error`,
+     `run.status`); the journal's own task turns them into bodies of keyed
+     prints and vetted words (no command, no text, no absolute path, no
+     output);
    - a checkpoint closes the journal when the app lets a run go, when a CLI
      run ends, and at each commit.
    The app's own runs do not report their tool calls or completions as code
@@ -93,6 +95,20 @@ header). The device can only vouch for what it recorded.
      so a receipt that claims anything is refused, never read as present.
      `route_declared` holds what the operator says of its route, as it says
      it, named a declaration; this path does not capture it yet (`null`).
+   - *Prints* (after the security review of 2026-11-19). What a line
+     names without showing it (a command, a query, a message, a rule, a
+     call or request id, a path that is absolute, leaves the folder or
+     looks like a secret) is a **keyed print**: HMAC-SHA256 under a
+     32-byte secret per run, `code_run_event_keys` in the device's
+     database (in 086, not synchronised, gone with its run), over
+     `domain || 0x00 || text`, in fields named `*_key`. A bare SHA-256 of
+     a command or a name is found again with a dictionary; a keyed print
+     is not, without the secret, which never enters a line or a note. A
+     verifier never recomputes a print: the chain covers each line as
+     written. A file is named by its folder-relative path in clear or by
+     its print alone, exactly one; only the path in clear is compared with
+     a commit's diff, so a file named by its print alone and changed in the
+     commit is a change the journal does not declare (fail closed).
    - *Condensation.* A `condensation` line lists the seqs it forgets
      (ascending, earlier than itself, each once) and its reason; only
      `tool.call`, `model.usage` and `error` lines can be forgotten, never a
@@ -133,7 +149,13 @@ header). The device can only vouch for what it recorded.
 7. **The offline verifier**, `subrosa-code provenance verify <commit|file>`
    (`--repo`, `--key`, `--trusted`, `--data-dir`), reads the note and
    nothing else but the trusted keys and, for a commit, `git diff-tree`
-   from the base the checkpoint names to the commit. In order, the first
+   from the base the checkpoint names to the commit. A note is data: git
+   is asked for its diff only once the note passed without it
+   (`verify::verify_with`), only with the exact object names (40 or 64
+   lowercase hex) its signed checkpoint holds, refused before git runs
+   otherwise, and always after `--end-of-options` (as `rev-list`,
+   `notes show` and `rev-parse` are): a note that names `--output=…` or
+   `-c core.pager=…` never reaches git. In order, the first
    fault being the verdict with its line, seq, code and sentence: the
    note's shape; each line canonical, of the same run, at seq = its place,
    linked to the line before, of a known type with exactly its fields; each
@@ -151,7 +173,7 @@ header). The device can only vouch for what it recorded.
 
 ## Gate
 
-`corpus_tests.rs` writes 6 healthy and 58 tampered notes to
+`corpus_tests.rs` writes 6 healthy and 62 tampered notes to
 `src-tauri/src/code/provenance/corpus/` (versioned, a stale file fails the
 test): lines removed, duplicated, swapped, reordered and renumbered,
 inserted; bodies changed, a chain restitched without the key, restitched and
@@ -161,13 +183,16 @@ first line linked to something, seq from 2; a note cut mid-line or before
 its checkpoint, a line after the checkpoint, no or another header, an empty
 line, non-canonical spacing, an extra key, a float; an unknown type, an
 extra or a missing field, an invented receipt (present, or with a quote), a
-path that is not its hash, a present file without an object, a run's end
+path outside the folder, a file named by its path and its print both, a
+present file without an object, a commit or a base that is a git option, a
+run's end
 naming a commit, a checkpoint signing an older line or another head;
 condensations forgetting a write, the start, the future, themselves, twice,
 out of order, or inserted without the key; and diffs changed after the fact
 (a file's object or mode, a file added, deleted or restored, a change outside
 the folder, another base or commit, no diff, a `before_run` that lies, an
-unknown state), and a note copied to another commit. Measured: **58 of 58
+unknown state, a name shown only by its print), and a note copied to
+another commit. Measured: **62 of 62
 refused, each with the fault it was made to show, and 6 of 6 healthy
 verified** (`the_gate_refuses_every_tampered_note_and_no_healthy_one`); the
 binary gives the same verdicts on the notes that need no repository
@@ -177,12 +202,13 @@ change committed by hand after the run.
 ## Cost
 
 Measured in a debug build (`what_a_line_costs`, 200 rounds of the event
-corpus, 500 appends to a file database): about 45 µs per event on the
-emitter's thread (the body and its hash), the append on the journal's own
-task about 0.5 ms per line, a checkpoint under 1 ms with the key held,
-verification about 50 µs per line. The only work on a run's path is the
-first: the rest runs on a task or in the app's persistence loop, and a
-`write` line reads its objects from the shadow tree off the async runtime.
+corpus, 500 appends to a file database): about 0.17 µs per event on the
+emitter's thread (a copy of a kept event, queued), then on the journal's
+own task about 52 µs for the body, its keyed prints and its hash and about
+0.5 ms for the append; a checkpoint under 1 ms with the key held;
+verification about 45 µs per line. Only the first is on a run's path: the
+rest runs on a task or in the app's persistence loop, and a `write` line
+reads its objects from the shadow tree off the async runtime.
 
 ## Consequences
 
@@ -214,3 +240,12 @@ first: the rest runs on a task or in the app's persistence loop, and a
   record of a person's work for no reader.
 - **Deduce an attestation from `x-carpe-route: tee`.** It is the operator's
   declaration of its route, not a receipt of this completion.
+- **Bare SHA-256 prints of commands, messages and names** (the first
+  version, before the security review of 2026-11-19). Anyone with a
+  dictionary of likely commands or paths finds them again; a keyed print
+  under a per-run secret kept on the device says the same to the chain and
+  nothing to a dictionary.
+- **Take the commit and the base of the diff from the note as they stand.**
+  A note is data until it is verified: `--output=…` as a commit would be an
+  option to git. Names reach git only after the note passed, exact, after
+  `--end-of-options`.

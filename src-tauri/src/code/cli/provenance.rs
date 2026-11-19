@@ -41,11 +41,6 @@ fn trust_of(args: &ProvenanceArgs) -> Result<verify::Trust, String> {
     Ok(verify::Trust { keys })
 }
 
-fn last_checkpoint(note: &str) -> Option<format::Line> {
-    let lines = format::split_note(note).ok()?;
-    format::parse_line(lines.last()?).ok()
-}
-
 fn verify_command(args: &ProvenanceArgs) -> i32 {
     let trust = match trust_of(args) {
         Ok(trust) => trust,
@@ -95,15 +90,13 @@ fn verify_command(args: &ProvenanceArgs) -> i32 {
             }
         }
     };
-    // The diff is taken from the commit and the base the note's last
-    // checkpoint names (signed), never from anything else the note says.
-    let facts = last_checkpoint(&note).and_then(|line| {
-        let named = line.body.get("commit")?.as_str()?.to_string();
-        let base = line.body.get("base").and_then(serde_json::Value::as_str);
-        export::facts(repo.as_ref()?, &named, base).ok()
+    // The diff is asked of git only once the note passed without it, and
+    // only by the exact object names its signed checkpoint holds: a name
+    // the note carries never reaches git otherwise.
+    let verdict = verify::verify_with(&note, &trust, commit, |named, base| {
+        export::facts(repo.as_ref()?, named, base).ok()
     });
-    let expect = verify::Expect { commit, facts };
-    match verify::verify(&note, &trust, &expect) {
+    match verdict {
         Ok(summary) => {
             let keys: Vec<String> = summary.keys.iter().map(|k| k[..16].to_string()).collect();
             let mut text = format!(

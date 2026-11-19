@@ -57,13 +57,6 @@
           {
             "after": {
               "mode": "100644",
-              "oid": "0000000000000000000000000000000000000005"
-            },
-            "path": "sub/api_key_holder.txt"
-          },
-          {
-            "after": {
-              "mode": "100644",
               "oid": "0000000000000000000000000000000000000006"
             },
             "path": "sub/notes.md"
@@ -1325,7 +1318,7 @@
         ],
         "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
       },
-      "name": "bad-35-path-not-its-hash",
+      "name": "bad-35-path-outside-folder",
       "refused": "body"
     },
     {
@@ -1693,13 +1686,6 @@
           {
             "after": {
               "mode": "100644",
-              "oid": "0000000000000000000000000000000000000005"
-            },
-            "path": "sub/api_key_holder.txt"
-          },
-          {
-            "after": {
-              "mode": "100644",
               "oid": "0000000000000000000000000000000000000006"
             },
             "path": "sub/notes.md"
@@ -1806,13 +1792,6 @@
               "oid": "0000000000000000000000000000000000000004"
             },
             "path": "sub/app/x.rs"
-          },
-          {
-            "after": {
-              "mode": "100644",
-              "oid": "0000000000000000000000000000000000000005"
-            },
-            "path": "sub/api_key_holder.txt"
           }
         ],
         "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
@@ -1837,6 +1816,86 @@
       },
       "name": "bad-57-unknown-state-in-diff",
       "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000004"
+            },
+            "path": "sub/app/x.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000006"
+            },
+            "path": "sub/notes.md"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000005"
+            },
+            "path": "sub/api_key_holder.txt"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-59-unshown-name-committed",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-60-path-and-print-both",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-61-commit-is-an-option",
+      "refused": "checkpoint"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-62-base-is-an-option",
+      "refused": "checkpoint"
     },
     {
       "commit": "ffffffffffffffffffffffffffffffffffffffff",

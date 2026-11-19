@@ -88,4 +88,34 @@ fn the_binary_gives_each_note_of_the_corpus_its_verdict() {
     );
     assert_eq!(code, 1);
     assert!(out.contains("[untrusted_key]"), "{out}");
+    // A note whose signed checkpoint names an option as its commit or its
+    // base, read beside a real repository: refused, and git never runs
+    // with that name (no file is written where the option would write).
+    let repo = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .current_dir(repo.path())
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    git(&["init", "-q"]);
+    let mark = Path::new("/tmp/subrosa-x");
+    let there_before = mark.exists();
+    for name in ["bad-61-commit-is-an-option", "bad-62-base-is-an-option"] {
+        let (code, out) = verify(
+            &dir.join(format!("{name}.note")),
+            Some(&trusted),
+            data.path(),
+            repo.path(),
+        );
+        assert_eq!(code, 1, "{name}: {out}");
+        assert!(out.contains("[checkpoint]"), "{name}: {out}");
+    }
+    if !there_before {
+        assert!(!mark.exists(), "git ran with a name from a note");
+    }
 }

@@ -157,6 +157,63 @@ pub async fn lines(pool: &SqlitePool, run_id: &str) -> Result<Vec<Line>, AppErro
 }
 
 // ---------------------------------------------------------------------------
+// The run's print key
+// ---------------------------------------------------------------------------
+
+/// The run's secret for keyed prints (ADR-0131, "Prints"): 32 random
+/// bytes kept in `code_run_event_keys` on this device, never in a line or a
+/// note. A print is `HMAC-SHA256(secret, domain || 0x00 || text)`: equal
+/// texts of one run give equal prints, and a dictionary of commands or
+/// names gives nothing without the secret. A verifier never recomputes one:
+/// the chain covers each line as written.
+#[derive(Clone)]
+pub struct Keyer(zeroize::Zeroizing<[u8; 32]>);
+
+impl Keyer {
+    #[must_use]
+    pub fn new(secret: [u8; 32]) -> Self {
+        Self(zeroize::Zeroizing::new(secret))
+    }
+
+    /// The keyed print of `text` for `domain`.
+    #[must_use]
+    pub fn print(&self, domain: &str, text: &str) -> String {
+        let mut message = Vec::with_capacity(domain.len() + 1 + text.len());
+        message.extend_from_slice(domain.as_bytes());
+        message.push(0);
+        message.extend_from_slice(text.as_bytes());
+        format::hmac_sha256_hex(self.0.as_slice(), &message)
+    }
+
+    fn of(&self, domain: &str, text: Option<&str>) -> Value {
+        text.map_or(Value::Null, |text| json!(self.print(domain, text)))
+    }
+}
+
+/// The print key of `run_id`, made on first use (`INSERT OR IGNORE`, so
+/// two processes agree on the first one written).
+pub async fn keyer(pool: &SqlitePool, run_id: &str) -> Result<Keyer, AppError> {
+    let made: [u8; 32] = rand::random();
+    query("INSERT OR IGNORE INTO code_run_event_keys (run_id, secret) VALUES (?1, ?2)")
+        .bind(run_id)
+        .bind(made.as_slice())
+        .execute(pool)
+        .await
+        .map_err(failed)?;
+    let row = query("SELECT secret FROM code_run_event_keys WHERE run_id = ?1")
+        .bind(run_id)
+        .fetch_one(pool)
+        .await
+        .map_err(failed)?;
+    let secret: Vec<u8> = row.get("secret");
+    let secret: [u8; 32] = secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| failed("the run's print key is not one"))?;
+    Ok(Keyer::new(secret))
+}
+
+// ---------------------------------------------------------------------------
 // Bodies
 // ---------------------------------------------------------------------------
 
@@ -180,20 +237,16 @@ fn micro(usd: Option<f64>) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn digest(text: Option<&str>) -> Value {
-    text.map(|text| json!(format::sha256_hex(text.as_bytes())))
-        .unwrap_or(Value::Null)
-}
-
-/// A file a line names: its folder-relative path when the mirror's rule
-/// lets it be shown (`filters::safe_relative`), its SHA-256 always, so a
-/// path that looks like a secret or leaves the folder is never written,
-/// and still compared.
-fn named(path: &str) -> (Value, Value) {
-    (
-        filters::safe_relative(path).map_or(Value::Null, Value::String),
-        json!(format::sha256_hex(path.as_bytes())),
-    )
+/// A file a line names: its folder-relative path in clear when the
+/// mirror's rule admits it (`safe_relative`: relative, inside the folder,
+/// no secret in it), otherwise only its keyed print, so an absolute path,
+/// one that leaves the folder or one that looks like a secret is never
+/// written, in clear or as a bare SHA-256. Exactly one of the two is set.
+fn named(path: &str, keyer: &Keyer) -> (Value, Value) {
+    match filters::safe_relative(path) {
+        Some(path) => (Value::String(path), Value::Null),
+        None => (Value::Null, json!(keyer.print("path", path))),
+    }
 }
 
 /// The model of the run, as the mirror may carry it.
@@ -215,11 +268,32 @@ pub fn run_started(engine: &str, mode: &str, model: Option<&str>, source: &str) 
     })
 }
 
-/// The body of a line for a code event of the CLI's emitter, or `None`
-/// for an event the journal does not keep (deltas, output, the timeline's
-/// own `step.recorded`, which `write` lines carry with their objects).
+/// Whether the journal keeps a line for `event` (what [`body_of`] turns
+/// into one): deltas, output and the timeline's own `step.recorded`
+/// (which `write` lines carry with their objects) are left out.
 #[must_use]
-pub fn body_of(event: &CodeEvent, model: &mut Option<String>) -> Option<(&'static str, Value)> {
+pub fn keeps(event: &CodeEvent) -> bool {
+    matches!(
+        event,
+        CodeEvent::RunStarted { .. }
+            | CodeEvent::RunFinished { .. }
+            | CodeEvent::ToolCompleted { .. }
+            | CodeEvent::ApprovalRequested { .. }
+            | CodeEvent::ApprovalResolved { .. }
+            | CodeEvent::Usage { .. }
+            | CodeEvent::Error { .. }
+    )
+}
+
+/// The body of a line for a code event of the CLI's emitter, or `None`
+/// for an event the journal does not keep ([`keeps`]).
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn body_of(
+    event: &CodeEvent,
+    model: &mut Option<String>,
+    keyer: &Keyer,
+) -> Option<(&'static str, Value)> {
     match event {
         CodeEvent::RunStarted {
             engine,
@@ -264,21 +338,21 @@ pub fn body_of(event: &CodeEvent, model: &mut Option<String>) -> Option<(&'stati
             detail,
             ..
         } => {
-            let (path, path_sha256) = detail
+            let (path, path_key) = detail
                 .path
                 .as_deref()
-                .map_or((Value::Null, Value::Null), named);
+                .map_or((Value::Null, Value::Null), |p| named(p, keyer));
             Some((
                 "tool.call",
                 json!({
-                    "call": digest(Some(call_id)),
+                    "call_key": keyer.of("call", Some(call_id)),
                     "tool": filters::safe_tool(name).map_or(Value::Null, Value::String),
                     "kind": word(kind),
                     "ok": ok,
                     "path": path,
-                    "path_sha256": path_sha256,
-                    "command_sha256": digest(detail.command.as_deref()),
-                    "query_sha256": digest(detail.query.as_deref()),
+                    "path_key": path_key,
+                    "command_key": keyer.of("command", detail.command.as_deref()),
+                    "query_key": keyer.of("query", detail.query.as_deref()),
                 }),
             ))
         }
@@ -292,10 +366,10 @@ pub fn body_of(event: &CodeEvent, model: &mut Option<String>) -> Option<(&'stati
             "approval",
             json!({
                 "phase": "requested",
-                "request": digest(Some(request_id)),
+                "request_key": keyer.of("request", Some(request_id)),
                 "kind": word(kind),
-                "command_sha256": digest(command.as_deref()),
-                "rule_sha256": digest(rule.as_deref()),
+                "command_key": keyer.of("command", command.as_deref()),
+                "rule_key": keyer.of("rule", rule.as_deref()),
                 "decision": null,
                 "by": null,
             }),
@@ -308,10 +382,10 @@ pub fn body_of(event: &CodeEvent, model: &mut Option<String>) -> Option<(&'stati
             "approval",
             json!({
                 "phase": "resolved",
-                "request": digest(Some(request_id)),
+                "request_key": keyer.of("request", Some(request_id)),
                 "kind": null,
-                "command_sha256": null,
-                "rule_sha256": null,
+                "command_key": null,
+                "rule_key": null,
                 "decision": word(decision),
                 "by": word(by),
             }),
@@ -346,12 +420,35 @@ pub fn body_of(event: &CodeEvent, model: &mut Option<String>) -> Option<(&'stati
             "error",
             json!({
                 "code": code.as_deref().and_then(filters::safe_tool).map_or(Value::Null, Value::String),
-                "message_sha256": digest(Some(message)),
+                "message_key": keyer.of("message", Some(message)),
                 "recoverable": recoverable,
             }),
         )),
         _ => None,
     }
+}
+
+/// One file entry of a `write` line or of a checkpoint's `before_run`.
+#[must_use]
+pub fn file_entry(
+    path: &str,
+    keyer: &Keyer,
+    state: &str,
+    object: Option<&(String, String)>,
+    uncertain: bool,
+) -> Value {
+    let (path, path_key) = named(path, keyer);
+    let (mode, oid) = object.map_or((Value::Null, Value::Null), |(mode, oid)| {
+        (json!(mode), json!(oid))
+    });
+    json!({
+        "path": path,
+        "path_key": path_key,
+        "state": state,
+        "mode": mode,
+        "oid": oid,
+        "uncertain": uncertain,
+    })
 }
 
 /// The body of a `write` line for `step`: each file it names with the git
@@ -361,33 +458,26 @@ pub fn body_of(event: &CodeEvent, model: &mut Option<String>) -> Option<(&'stati
 pub fn write_body(
     step: &crate::code::timeline::Step,
     objects: Option<&HashMap<String, (String, String)>>,
+    keyer: &Keyer,
 ) -> Value {
     let files: Vec<Value> = step
         .files
         .iter()
         .map(|file| {
-            let (path, path_sha256) = named(file);
-            let (state, mode, oid) = match objects {
-                None => ("unknown", Value::Null, Value::Null),
+            let uncertain = step.uncertain.contains(file);
+            match objects {
+                None => file_entry(file, keyer, "unknown", None, uncertain),
                 Some(objects) => match objects.get(file) {
-                    Some((mode, oid)) => ("present", json!(mode), json!(oid)),
-                    None => ("absent", Value::Null, Value::Null),
+                    Some(object) => file_entry(file, keyer, "present", Some(object), uncertain),
+                    None => file_entry(file, keyer, "absent", None, uncertain),
                 },
-            };
-            json!({
-                "path": path,
-                "path_sha256": path_sha256,
-                "state": state,
-                "mode": mode,
-                "oid": oid,
-                "uncertain": step.uncertain.contains(file),
-            })
+            }
         })
         .collect();
     json!({
         "step": step.n,
         "attribution": step.attribution.as_str(),
-        "call": digest(step.tool_call_id.as_deref()),
+        "call_key": keyer.of("call", step.tool_call_id.as_deref()),
         "tool": step.tool_name.as_deref().and_then(filters::safe_tool).map_or(Value::Null, Value::String),
         "tree": step.tree,
         "files": files,
@@ -396,12 +486,18 @@ pub fn write_body(
 
 /// Records `step` of `run`'s timeline: its files' objects are read from
 /// the step's shadow tree, off the async runtime.
-#[cfg(desktop)]
 pub async fn record_step(
     pool: &SqlitePool,
     run: &Arc<crate::code::timeline::RunTimeline>,
     step: &crate::code::timeline::Step,
 ) {
+    let keyer = match keyer(pool, &run.run_id).await {
+        Ok(keyer) => keyer,
+        Err(error) => {
+            tracing::warn!(code = %error.code, "a provenance line was not written");
+            return;
+        }
+    };
     let objects = if step.files.is_empty() {
         Some(HashMap::new())
     } else {
@@ -419,7 +515,7 @@ pub async fn record_step(
                     .collect::<HashMap<_, _>>()
             })
     };
-    let body = write_body(step, objects.as_ref());
+    let body = write_body(step, objects.as_ref(), &keyer);
     if let Err(error) = append(pool, &run.run_id, "write", body).await {
         tracing::warn!(code = %error.code, "a provenance line was not written");
     }
@@ -431,17 +527,17 @@ pub async fn record_step(
 
 struct Followed {
     run_id: String,
-    model: Option<String>,
-    sink: tokio::sync::mpsc::UnboundedSender<(&'static str, Value)>,
+    sink: tokio::sync::mpsc::UnboundedSender<CodeEvent>,
     writer: tokio::task::JoinHandle<()>,
 }
 
 static FOLLOWED: Mutex<Option<Followed>> = Mutex::new(None);
 
 /// Follows the code events of this process's run (the code CLI runs one):
-/// the emitter hands each to [`observe`], which turns it into a body at
-/// once (a few microseconds) and queues it; one task appends them in
-/// order. Following the same run again keeps the task it has.
+/// the emitter hands each to [`observe`], which queues a copy of those the
+/// journal keeps; one task makes their bodies (with the run's print key)
+/// and appends them in order. Following the same run again keeps the task
+/// it has.
 pub fn follow(pool: SqlitePool, run_id: String) {
     let mut slot = FOLLOWED
         .lock()
@@ -449,10 +545,21 @@ pub fn follow(pool: SqlitePool, run_id: String) {
     if slot.as_ref().is_some_and(|f| f.run_id == run_id) {
         return;
     }
-    let (sink, mut queue) = tokio::sync::mpsc::unbounded_channel::<(&'static str, Value)>();
+    let (sink, mut queue) = tokio::sync::mpsc::unbounded_channel::<CodeEvent>();
     let id = run_id.clone();
     let writer = tokio::spawn(async move {
-        while let Some((kind, body)) = queue.recv().await {
+        let keyer = match keyer(&pool, &id).await {
+            Ok(keyer) => keyer,
+            Err(error) => {
+                tracing::warn!(code = %error.code, "the run's provenance lines are not written");
+                return;
+            }
+        };
+        let mut model = None;
+        while let Some(event) = queue.recv().await {
+            let Some((kind, body)) = body_of(&event, &mut model, &keyer) else {
+                continue;
+            };
             if let Err(error) = append(&pool, &id, kind, body).await {
                 tracing::warn!(code = %error.code, "a provenance line was not written");
             }
@@ -460,23 +567,22 @@ pub fn follow(pool: SqlitePool, run_id: String) {
     });
     *slot = Some(Followed {
         run_id,
-        model: None,
         sink,
         writer,
     });
 }
 
 /// Hands a code event of `run_id` to the journal, if this process follows
-/// that run.
+/// that run and the journal keeps it.
 pub fn observe(run_id: &str, event: &CodeEvent) {
-    let mut slot = FOLLOWED
+    if !keeps(event) {
+        return;
+    }
+    let slot = FOLLOWED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(followed) = slot.as_mut().filter(|f| f.run_id == run_id) else {
-        return;
-    };
-    if let Some((kind, body)) = body_of(event, &mut followed.model) {
-        let _ = followed.sink.send((kind, body));
+    if let Some(followed) = slot.as_ref().filter(|f| f.run_id == run_id) {
+        let _ = followed.sink.send(event.clone());
     }
 }
 
@@ -514,7 +620,7 @@ pub struct Seal {
     pub prefix: Option<String>,
     /// For a commit: the files the diff changes whose state there is the
     /// one they had when the run started (a change made before it), as the
-    /// device read them from step 0 (`write_body`'s file entries).
+    /// device read them from step 0 ([`file_entry`]).
     pub before_run: Vec<Value>,
 }
 

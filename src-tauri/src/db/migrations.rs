@@ -979,10 +979,12 @@ mod split_tests {
                 .await
                 .expect(trigger);
         }
-        query("DROP TABLE code_run_events")
-            .execute(&pool)
-            .await
-            .expect("table");
+        for table in ["code_run_events", "code_run_event_keys"] {
+            query(&format!("DROP TABLE {table}"))
+                .execute(&pool)
+                .await
+                .expect(table);
+        }
         query("DELETE FROM schema_migrations WHERE name = '086_code_run_events.sql'")
             .execute(&pool)
             .await

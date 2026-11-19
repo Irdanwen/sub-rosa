@@ -163,38 +163,23 @@ pub async fn status_of(
             .filter_map(|k| key::decode_public(&k.public))
             .collect(),
     };
-    let last = lines.last().cloned();
-    let commit = last
-        .as_ref()
-        .filter(|l| l.kind == "checkpoint")
-        .and_then(|l| l.body.get("commit"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
-    let base = last
-        .as_ref()
-        .and_then(|l| l.body.get("base"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
-    let facts = match &commit {
-        Some(commit) => {
-            let folder = folder.to_path_buf();
-            let data = data_dir.to_path_buf();
-            let commit = commit.clone();
-            tokio::task::spawn_blocking(move || {
-                let repo = crate::code::git_panel::git::Repo::open(&folder, Some(&data)).ok()?;
-                export::facts(&repo, &commit, base.as_deref()).ok()
-            })
-            .await
-            .ok()
-            .flatten()
-        }
-        None => None,
+    // The diff is asked of git only for a note that passed without it,
+    // and only by the exact names its signed checkpoint holds
+    // (`verify::verify_with`); off the async runtime, git runs.
+    let folder = folder.to_path_buf();
+    let data = data_dir.to_path_buf();
+    let verdict = tokio::task::spawn_blocking(move || {
+        verify::verify_with(&note, &trust, None, |commit, base| {
+            let repo = crate::code::git_panel::git::Repo::open(&folder, Some(&data)).ok()?;
+            export::facts(&repo, commit, base).ok()
+        })
+    })
+    .await;
+    let Ok(verdict) = verdict else {
+        out.code = Some("unreadable".into());
+        return out;
     };
-    let expect = verify::Expect {
-        commit: commit.clone(),
-        facts,
-    };
-    match verify::verify(&note, &trust, &expect) {
+    match verdict {
         Ok(summary) => {
             out.state = "verified";
             out.checkpoints = summary.checkpoints;
