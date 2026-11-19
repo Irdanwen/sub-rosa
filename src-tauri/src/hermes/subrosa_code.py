@@ -1017,18 +1017,33 @@ def _execution(
             _awaiting.pop(call_id, None)
 
 
-def _turn_ended(session_id: str = "", **_: Any) -> None:
+TURN_USER_HEAD_CHARS = 400
+TURN_REPLY_CHARS = 4000
+
+
+def _turn_ended(
+    session_id: str = "", user_message: Any = None, assistant_response: Any = None, **_: Any
+) -> None:
     """A turn's tool loop is over: none of its calls still runs. What the
     service said of a session with no run holds for that turn only: Code
     mode may start before the next one (a run the app starts between two
     turns), so the next turn asks again, and a silent service then refuses
-    rather than trust a stale "no run" (audit P2, counter-verification)."""
+    rather than trust a stale "no run" (audit P2, counter-verification).
+
+    The head of the turn's user message and its final reply go with it,
+    bounded: the service reads them only when an instruction from the
+    person's phone holds the run, as the intent the run states (lot C6.3)."""
     session = str(session_id or "")
     if session and _followed.get(session) is False:
         _followed.pop(session, None)
     if not session or _coordinates() is None:
         return
-    _post("/turn/end", {"session_id": session, "lineage": lineage(session)}, TURN_TIMEOUT_S)
+    body = {"session_id": session, "lineage": lineage(session)}
+    if isinstance(user_message, str):
+        body["user_message"] = user_message[:TURN_USER_HEAD_CHARS]
+    if isinstance(assistant_response, str):
+        body["reply"] = assistant_response[:TURN_REPLY_CHARS]
+    _post("/turn/end", body, TURN_TIMEOUT_S)
     try:
         _stop_at_end(session)
     except Exception as error:  # noqa: BLE001 - said at the next turn

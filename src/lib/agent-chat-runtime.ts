@@ -23,7 +23,7 @@ import { stripMentionPromptBlock } from "./agent-mentions";
 import { type HermesProcessNotice, parseHermesProcessNotice } from "./hermes-process-notice";
 import { displayedUserMessageText } from "./issue-report-prompt";
 import { displayedSkillInvocationText } from "./skill-slash-commands";
-import { STEER_EVENT_TYPE, steeringPartText } from "./hermes-session-steer";
+import { STEER_EVENT_TYPE, steeringPartLabel, steeringPartText } from "./hermes-session-steer";
 import { parseHermesMode } from "./hermes-control-plane";
 import {
   checkApprovalAllowsAlways,
@@ -154,6 +154,9 @@ export type AgentChatNoticePart = {
 export type AgentChatSteeringPart = {
   type: "steering";
   text: string;
+  /** Fork (lot C6.3): what the line says it is, when not a steer (a turn or
+   * an answer that came from the phone). */
+  label?: string;
 };
 
 /** A background-process notification Hermes injected as a prompt to wake the
@@ -657,7 +660,7 @@ function appendLiveHermesEvents(
           role: "system",
           createdAt: event.receivedAt,
           status: "complete",
-          parts: [{ type: "steering", text: instruction }],
+          parts: [{ type: "steering", text: instruction, ...steeringPartLabel(event.payload) }],
         });
         currentAssistant = null;
       }

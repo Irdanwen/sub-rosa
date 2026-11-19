@@ -439,7 +439,24 @@ async fn run_inner(app: &AppHandle) -> Result<(), AppError> {
             .await?
             .get("last_sync_error");
     let transfers_before = super::files::pending_transfers(&pool).await.unwrap_or(0);
+    // The phone is told when a supervised run waits on it or is ready to
+    // review (lot C6.3): what this pass moved, compared with what it held.
+    #[cfg(mobile)]
+    let runs_before = crate::code::phone::notice::snapshot(&pool).await;
     let summary = synchronize(&pool, &s, &key).await?;
+    #[cfg(mobile)]
+    {
+        let after = crate::code::phone::notice::snapshot(&pool).await;
+        let me: Option<String> = query("SELECT device_id FROM account_sync_control WHERE id=1")
+            .fetch_one(&pool)
+            .await
+            .ok()
+            .and_then(|row| row.try_get("device_id").ok().flatten());
+        crate::code::phone::notice::announce(
+            app,
+            &crate::code::phone::notice::transitions(&runs_before, &after, me.as_deref()),
+        );
+    }
     if summary.applied > 0 {
         query("UPDATE account_sync_control SET last_received_at=? WHERE id=1")
             .bind(chrono::Utc::now().to_rfc3339())

@@ -955,3 +955,5 @@ mod approvals;
 
 #[path = "sync_code_server_tests.rs"]
 mod server;
+#[path = "sync_code_phone_tests.rs"]
+mod phone;

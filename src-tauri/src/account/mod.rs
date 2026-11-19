@@ -1679,6 +1679,8 @@ pub fn setup(app: &AppHandle) {
         #[cfg(desktop)]
         if let Ok(pool) = pool(&driver).await {
             crate::code::approvals::desk::install(pool).await;
+            // And it hands the phone's turns to its runs (lot C6.3).
+            crate::code::phone::desk::install(&driver);
         }
         loop {
             tokio::select! {

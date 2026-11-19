@@ -1732,6 +1732,23 @@ passkey, and not the vault key.
 _Avoid:_ "trusted device" (the vault already admits devices; this is one
 desk's trust in one key).
 
+**Phone turn** — what the person says or types to a supervised run from the
+phone: an **instruction** or a **stop**. It travels as a row the phone writes
+and signs with its approval key at once, judged on the desk like an approval
+decision, against facts the desk holds (its run, the text it will hand over,
+a nonce that never served, an expiry at most ten minutes away). It reaches the
+run as the person's turn, marked "From your phone"; anything that fails never
+reaches it.
+_Avoid:_ "remote prompt", "message" (a chat message is the desk's own).
+
+**Intent** (of a phone instruction) — the one sentence and the list of files
+the run states before it acts on an instruction from the phone. The phone
+reads it (aloud, if asked) and confirms it or corrects it with an approval
+decision. Until it is confirmed the run is under a **hold**: every tool that
+changes anything is refused, the reads are not. Silence past its time is a
+refusal, and stops the run's turn.
+_Avoid:_ "plan" (Plan mode's file), "preview".
+
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
 

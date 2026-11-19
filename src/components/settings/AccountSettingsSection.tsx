@@ -1,4 +1,5 @@
 import { AccountConflictList } from "./AccountConflictList";
+import { CodeApprovalKeysCard } from "./CodeApprovalKeysCard";
 import { AccountPairingSection } from "./AccountPairingSection";
 import { PublishingCard } from "../publishing/PublishingCard";
 import { SharedProjectsCard } from "../spaces/SharedProjectsCard";
@@ -1215,6 +1216,9 @@ export function AccountSettingsSection({
               </button>
             </div>
           </AccountCard>
+
+          {/* Fork (lot C6.3): the phones' approval keys, accepted here. */}
+          {isMobilePlatform() ? null : <CodeApprovalKeysCard />}
 
           <AccountCard title={t("Your devices")}>
             <p className="settings-row-description">

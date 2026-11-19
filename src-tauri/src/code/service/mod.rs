@@ -176,6 +176,19 @@ pub fn run_by_id(run_id: &str) -> Option<Arc<RunTimeline>> {
     runs().values().find(|run| run.run_id == run_id).cloned()
 }
 
+/// The stored sessions `run_id` follows in this process: where a turn from
+/// the phone is handed, and what a stop interrupts (lot C6.3).
+#[must_use]
+pub fn sessions_of(run_id: &str) -> Vec<String> {
+    let mut sessions: Vec<String> = runs()
+        .iter()
+        .filter(|(_, run)| run.run_id == run_id)
+        .map(|(session, _)| session.clone())
+        .collect();
+    sessions.sort();
+    sessions
+}
+
 /// The first session of `lineage` (the call's own, then its parents: a
 /// delegated child, or a session compression rotated) that a run follows.
 fn lookup(lineage: &[String]) -> Option<Arc<RunTimeline>> {
@@ -976,6 +989,13 @@ struct TurnEnd {
     session_id: String,
     #[serde(default)]
     lineage: Vec<String>,
+    /// The turn's user message and its final reply, bounded by the plugin:
+    /// read only when a phone instruction holds the run (lot C6.3), as the
+    /// intent it states. Never kept otherwise.
+    #[serde(default)]
+    user_message: Option<String>,
+    #[serde(default)]
+    reply: Option<String>,
 }
 
 /// Who a guard's question comes from (every `/guard/*` body names it).
@@ -1104,6 +1124,27 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             // session found through its lineage (a delegated child): only
             // the first ends the run's turn.
             let own = run_for(&body.session_id).is_some_and(|own| Arc::ptr_eq(&own, &run));
+            // A run held by a phone instruction (lot C6.3): the reply of the
+            // held turn is its intent, published for the phone.
+            if own {
+                if let (Some(pool), Some(reply)) = (
+                    crate::code::approvals::desk::installed(),
+                    body.reply.as_deref(),
+                ) {
+                    if let Err(error) = crate::code::phone::desk::turn_ended(
+                        &pool,
+                        &run.run_id,
+                        &body.session_id,
+                        body.user_message.as_deref().unwrap_or_default(),
+                        reply,
+                        chrono::Utc::now(),
+                    )
+                    .await
+                    {
+                        tracing::warn!(code = %error.code, "code phone: the intent was not published");
+                    }
+                }
+            }
             let session = body.session_id;
             match tokio::task::spawn_blocking(move || run.end_turn(&session, own)).await {
                 Ok(Ok(())) => (200, json!({"tracked": true})),
@@ -1217,6 +1258,13 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     None => return (200, json!({"tracked": false})),
                 },
             };
+            // A run held by a phone instruction answers first (lot C6.3):
+            // nothing changes before the person confirms its intent.
+            if let Some(mut refused) = crate::code::phone::desk::hold_gate(&run_id, &ask.tool_name)
+            {
+                refused["mode"] = json!(crate::code::surface::modes::mode_of(&run_id).as_str());
+                return (200, refused);
+            }
             // Plan mode answers first (lot C2.5), before anything else: a
             // closed list of tools, whoever asks.
             let mode = crate::code::surface::modes::mode_of(&run_id);

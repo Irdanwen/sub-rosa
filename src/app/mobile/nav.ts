@@ -58,7 +58,12 @@ export type MobileRoute =
   | { view: "library" }
   /** The daily brief, results to review, assignments and scheduled tasks
    * (ADR-0091). */
-  | { view: "today" };
+  | { view: "today" }
+  /** The code runs another device runs, one of them, or the approval keys
+   * (lot C6.3, `components/mobile/screens/code/`). */
+  | { view: "code-runs" }
+  | { view: "code-run"; runId: string }
+  | { view: "code-keys" };
 
 export type MobileNav = {
   tab: MobileTab;
