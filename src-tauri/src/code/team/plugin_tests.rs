@@ -475,23 +475,32 @@ fn a_team_runtime_refuses_every_silence() {
     let dead_url = format!("http://127.0.0.1:{}", dead.local_addr().unwrap().port());
     drop(dead);
     let live_url = crate::code::service::ensure_started().unwrap().url();
-    let silences = [
-        (coords_at(&team.home, &dead_url, &"t".repeat(32)), ""),
-        (coords_at(&team.home, &live_url, &"u".repeat(32)), ""),
+    // Each coordinates file is written right before its call: handing a
+    // runtime its coordinates deletes the files a gone runtime of the same
+    // home left (`hand_off_for`), so files written ahead would vanish and
+    // the calls would run with none.
+    let silences: [(&dyn Fn() -> PathBuf, &str); 4] = [
+        (&|| coords_at(&team.home, &dead_url, &"t".repeat(32)), ""),
+        (&|| coords_at(&team.home, &live_url, &"u".repeat(32)), ""),
         (
-            team.coords(None),
+            &|| team.coords(None),
             "plugin._ask = lambda *a, **k: {'tracked': False}",
         ),
         (
-            team.coords(None),
+            &|| team.coords(None),
             "plugin._ask = lambda *a, **k: {'weird': 1}",
         ),
     ];
     for (coords, prelude) in silences {
-        let answers = team.ask(Some(coords), &[(TEAM_ENV, "1")], prelude, &calls);
+        let answers = team.ask(Some(coords()), &[(TEAM_ENV, "1")], prelude, &calls);
         assert_eq!(answers.len(), calls.len());
         for (answer, (session, tool, _)) in answers.iter().zip(&calls) {
             assert!(blocked(answer), "{prelude:?} {session:?} {tool}: {answer}");
+            // Refused by the silence itself, never by a missing coordinate.
+            assert!(
+                !answer["message"].as_str().unwrap().contains("out of reach"),
+                "{prelude:?} {session:?} {tool}: {answer}"
+            );
         }
     }
     // The same silence outside a team: the calls with no session go on as
