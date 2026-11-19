@@ -171,7 +171,7 @@ fn quote(text: &str) -> String {
 }
 
 /// The runner `name` on `path`, resolved, never inside `forbidden`.
-fn runner(name: &str, path: &OsStr, forbidden: &[&Path]) -> Option<PathBuf> {
+pub(crate) fn runner(name: &str, path: &OsStr, forbidden: &[&Path]) -> Option<PathBuf> {
     let found = crate::code::toolchain::which_in(name, path)?;
     let real = found.canonicalize().ok()?;
     let inside = forbidden.iter().any(|root| {

@@ -1093,3 +1093,32 @@ fn the_store_is_read_again_before_each_launch() {
         Err(Broken::PrintChanged(_))
     ));
 }
+
+/// The runner is never one the folder holds: the resolver refuses a match
+/// under a forbidden root, and the capture the run exports never records
+/// `node_modules` (so no runner of the project's reaches the export).
+#[test]
+fn no_runner_comes_from_the_folder_or_the_export() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = place();
+    let bin = place.folder.join("node_modules/.bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("node");
+    std::fs::write(&fake, "#!/bin/sh\necho ok\n").unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::ffi::OsString::from(format!("{}:/usr/bin:/bin", bin.display()));
+    assert_eq!(super::exec::runner("node", &path, &[&place.folder]), None);
+    let elsewhere = place.data.join("elsewhere");
+    assert_eq!(
+        super::exec::runner("node", &path, &[&elsewhere]),
+        Some(fake.canonicalize().unwrap())
+    );
+    std::fs::write(place.folder.join("README.md"), "x").unwrap();
+    let (timeline, tree) = timeline_of(&place.folder, &place.data);
+    let files = timeline.tree_files(&tree).unwrap();
+    assert!(files.contains_key("README.md"));
+    assert!(
+        files.keys().all(|name| !name.contains("node_modules")),
+        "{files:?}"
+    );
+}
