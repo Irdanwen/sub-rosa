@@ -716,8 +716,28 @@ _Avoid_: coder agent, worker.
 
 **Check author** (auteur des checks):
 Writes a task's checks, never on the builder's model family; the app adopts
-and runs them (lot C7.3).
+and runs them (lot C7.3). Read-only: its reply is the **staging zone**.
 _Avoid_: tester, reviewer, controller.
+
+**Staging zone** (zone d'attente):
+Where proposed checks wait before the app adopts them: the one
+`subrosa-checks` block of the check author's reply, recorded in the app's
+store, never a file of the project.
+_Avoid_: draft tests, sandbox.
+
+**Adopted check** (check adopté):
+A check the app took into its own store (outside every jail, a sha256 per
+file and one print per batch) after the static gate, step 0 and the
+objection seat, and that it alone runs, over a disposable export of the
+tree, with its own command line. The builder may read it, never write it.
+_Avoid_: test suite, the builder's tests.
+
+**Harness** (harnais):
+What decides how checks, tests, lint and the type check run: a closed list
+per ecosystem (`conftest.py`, `pytest.ini`, a `package.json`'s scripts, a
+vitest or jest configuration, `build.rs`, `.cargo/`, `node_modules/`...). A
+builder's diff that touches it, or a check, fails the task.
+_Avoid_: test setup, config.
 
 **Composition**:
 Which model sits in each team role: `confidential` (every role in a TEE) or

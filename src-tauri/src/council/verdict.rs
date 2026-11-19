@@ -137,22 +137,48 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
     // The folder first: a diff is what a filesystem observed, and it beats
     // what the agent says about itself. The reply is the fallback, not the
     // preference.
+    // A team's mandate (lots C7.3 and C7.4): the checks the app adopted
+    // and ran are a third source, and the harness guard runs on the diff.
+    let team = match cycle.working_dir.as_deref() {
+        Some(dir) => {
+            let data = crate::app_paths::app_data_dir(app)
+                .map_err(|error| AppError::new("council_failed", error.to_string()))?;
+            team_checks(&repos.pool, &data, dir, mandate_id).await
+        }
+        None => None,
+    };
     let mut gathered = match cycle.working_dir.as_deref() {
         Some(dir) => {
             let data = crate::app_paths::app_data_dir(app)
                 .map_err(|error| AppError::new("council_failed", error.to_string()))?;
-            evidence::gather(dir, cycle.base_commit.as_deref(), mandate_id, &data).await
+            match &team {
+                Some(team) => {
+                    evidence::gather_guarded(
+                        dir,
+                        cycle.base_commit.as_deref(),
+                        mandate_id,
+                        &data,
+                        &team.paths,
+                    )
+                    .await
+                }
+                None => {
+                    evidence::gather(dir, cycle.base_commit.as_deref(), mandate_id, &data).await
+                }
+            }
         }
         None => evidence::Evidence {
             text: String::new(),
             kind: "missing",
             truncated: false,
             notice: None,
+            tampered: Vec::new(),
         },
     };
     // No folder evidence (none gathered, or no capture to compare with):
     // the agent's reply is judged instead, the reason kept in front of it.
     let without_folder = matches!(gathered.kind, "uncaptured" | "capture_failed");
+    let tampered = gathered.tampered.clone();
     if gathered.text.trim().is_empty() || without_folder {
         // Read from the row rather than carried in: a verdict re-driven after
         // a relaunch (`resume_unfinished`) arrives here with no arguments but
@@ -164,6 +190,10 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
                 gathered.text = format!("{note}\n\n{}", gathered.text);
             }
         }
+    }
+
+    if let Some(team) = &team {
+        gathered.text = format!("{}{}", team.block, gathered.text);
     }
 
     // The roster is built here rather than at convocation, because the fact it
@@ -300,7 +330,14 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
     // marks a criterion satisfied against nothing has invented the pass.
     let no_evidence =
         gathered.text.trim().is_empty() || matches!(gathered.kind, "uncaptured" | "capture_failed");
-    let criteria = reconcile(&mandate, &conformance, &findings, no_evidence);
+    let criteria = settle(
+        &mandate,
+        &conformance,
+        &findings,
+        no_evidence,
+        team.as_ref()
+            .map(|team| (&team.standing, without_folder, tampered.as_slice())),
+    );
     let summary = write_summary(&roster, &criteria, &findings, &reused, &lost_seats).await;
     let body = CouncilVerdictBody {
         criteria,
@@ -335,6 +372,88 @@ pub async fn run(app: &tauri::AppHandle, mandate_id: &str, round: i64) -> Result
         }
     }
     Ok(())
+}
+
+/// A mandate's team checks, when its cards take any.
+async fn team_checks(
+    pool: &sqlx_sqlite::SqlitePool,
+    data: &std::path::Path,
+    dir: &str,
+    mandate_id: &str,
+) -> Option<super::checks::standing::TeamChecks> {
+    use super::checks::standing::{self, CardChecks, Standing, TeamChecks};
+    let cards = match crate::code::team::cards::list(pool, mandate_id).await {
+        Ok(cards) => cards,
+        Err(error) => {
+            // Whether this is a team's mandate cannot be read: its checks
+            // cannot be counted as green.
+            tracing::warn!(code = %error.code, "council: the task cards could not be read");
+            return Some(TeamChecks {
+                standing: Standing::Unverified(vec!["the task cards could not be read".into()]),
+                paths: Vec::new(),
+                block: String::new(),
+            });
+        }
+    };
+    let cards: Vec<CardChecks> = cards
+        .into_iter()
+        .map(|card| CardChecks {
+            kind: match card.check_kind.as_str() {
+                "red_green" => super::checks::CheckKind::RedGreen,
+                "green_green" => super::checks::CheckKind::GreenGreen,
+                "proof" => super::checks::CheckKind::Proof,
+                _ => super::checks::CheckKind::None,
+            },
+            task: card.id,
+            title: card.title,
+        })
+        .collect();
+    let data = data.to_path_buf();
+    let folder = std::path::PathBuf::from(dir);
+    tokio::task::spawn_blocking(move || standing::read(&data, &folder, &cards))
+        .await
+        .unwrap_or_else(|_| {
+            Some(TeamChecks {
+                standing: Standing::Unverified(vec!["the checks' store could not be read".into()]),
+                paths: Vec::new(),
+                block: String::new(),
+            })
+        })
+}
+
+/// The criteria as the seats settled them, then, for a team's mandate,
+/// the app's checks over them (`checks::standing::apply`): `team` is its
+/// standing, whether the folder could not be compared, and what the
+/// harness guard found.
+fn settle(
+    mandate: &crate::domain::types::MandateDto,
+    conformance: &[RawCriterion],
+    findings: &[VerdictFindingDto],
+    no_evidence: bool,
+    team: Option<(&super::checks::standing::Standing, bool, &[String])>,
+) -> Vec<CriterionVerdictDto> {
+    let mut criteria = reconcile(mandate, conformance, findings, no_evidence);
+    if let Some((standing, without_folder, tampered)) = team {
+        let standing = team_standing(standing, without_folder);
+        super::checks::standing::apply(&mut criteria, &standing, tampered);
+    }
+    criteria
+}
+
+/// A team's standing once the folder evidence is known: without a capture
+/// to compare, the harness guard did not run, and a green is not one.
+fn team_standing(
+    standing: &super::checks::standing::Standing,
+    without_folder: bool,
+) -> super::checks::standing::Standing {
+    use super::checks::standing::Standing;
+    match standing {
+        Standing::Green if without_folder => Standing::Unverified(vec![
+            "the folder could not be compared with its capture: the harness guard did not run"
+                .into(),
+        ]),
+        other => other.clone(),
+    }
 }
 
 /// What one seat said about one criterion, before reconciliation.
@@ -620,6 +739,29 @@ mod tests {
             evidence: "src/x.test.ts:3".to_string(),
             seat: "letter".to_string(),
         }
+    }
+
+    #[test]
+    fn a_teams_checks_settle_over_the_seats() {
+        use crate::council::checks::standing::Standing;
+        let mandate = mandate(1);
+        let seats = [raw(0, "satisfied", "src/slug.mjs:1 does it")];
+        let settled = |team: Option<(&Standing, bool, &[String])>| {
+            settle(&mandate, &seats, &[], false, team)[0].status.clone()
+        };
+        let red = Standing::Red(vec!["t".into()]);
+        let unverified = Standing::Unverified(vec!["t".into()]);
+        assert_eq!(settled(None), "satisfied");
+        assert_eq!(settled(Some((&Standing::Green, false, &[]))), "satisfied");
+        assert_eq!(settled(Some((&red, false, &[]))), "unsatisfied");
+        assert_eq!(settled(Some((&unverified, false, &[]))), "unverifiable");
+        // Green checks over a tampered diff, or with no capture to compare.
+        let touched = ["conftest.py".to_string()];
+        assert_eq!(
+            settled(Some((&Standing::Green, false, &touched))),
+            "unsatisfied"
+        );
+        assert_eq!(settled(Some((&Standing::Green, true, &[]))), "unverifiable");
     }
 
     #[test]

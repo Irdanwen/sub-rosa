@@ -540,7 +540,8 @@ Vocabulaire : la section « The council (fork) » de [CONTEXT.md](CONTEXT.md).
 | `src-tauri/src/council/parse.rs` | extraction du premier objet JSON équilibré |
 | `src-tauri/src/council/deliberate.rs` | la séance : aveugle → questions → second tour → présidence → objection |
 | `src-tauri/src/council/evidence.rs` | ce que le verdict a le droit de lire (diff git, sinon mtime) |
-| `src-tauri/src/council/verdict.rs` | trois lentilles, réconciliation mécanique, résumé |
+| `src-tauri/src/council/verdict.rs` | trois lentilles, réconciliation mécanique, résumé ; pour une équipe (C7.4), les checks de l'app en troisième source, qui ne font que retirer des « satisfied » |
+| `src-tauri/src/council/checks/` | les checks adoptés d'une équipe (lots C7.3/C7.4) : zone d'attente, garde statique (`vet.rs`, corpus `corpus/`), magasin à empreintes hors jail (`store.rs`), étape 0 et contrôle dans le jail avec la ligne de commande de l'app (`exec.rs`), lecture des rapports structurés (`outcome.rs`), liste fermée du harnais (`harness.rs`), siège d'objection (`objection.rs`) |
 | `src/lib/council.ts` | types, bindings, estimation de coût par appel |
 | `src/components/agent/council/` | `CouncilSitting`, `MandateEditor`, `VerdictPanel` |
 | `src/components/settings/CouncilSettingsSection.tsx` | Réglages › Conseil |

@@ -746,6 +746,44 @@ pub(crate) fn cli_jail_profile_for_tests(
     ))
 }
 
+/// The jail a team's adopted checks run in (lot C7.4): the CLI's profile
+/// over `run_dir`, a disposable folder of the app's holding the exported
+/// tree and the run's own temp folder `jail_tmp` (inside it), no loopback
+/// port, and the data folder closed as for every jail (lot C4.1b), the
+/// checks' store with it. `run_dir` must sit outside the data folder: the
+/// profile's trailing denies would take it back.
+#[cfg(target_os = "macos")]
+pub(crate) fn checks_jail_profile(
+    data_dir: &Path,
+    run_dir: &Path,
+    jail_tmp: &Path,
+) -> Option<String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    let hermes_home = code_hermes_home(data_dir);
+    Some(cli_sandbox_profile(
+        &CliJail {
+            home: &home,
+            data_dir,
+            hermes_home: &hermes_home,
+            working_dir: run_dir,
+            write_grant: true,
+            jail_tmp,
+        },
+        &[],
+        &[],
+    ))
+}
+
+/// Off macOS there is no jail: no profile, and nothing runs.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn checks_jail_profile(
+    _data_dir: &Path,
+    _run_dir: &Path,
+    _jail_tmp: &Path,
+) -> Option<String> {
+    None
+}
+
 /// A runtime home made as the app makes it before a start (its folders,
 /// its `.env`), for the trust's sieve.
 #[cfg(all(test, unix))]

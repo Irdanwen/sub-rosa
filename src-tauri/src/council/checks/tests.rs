@@ -1,0 +1,1072 @@
+//! The pure parts of lots C7.3 and C7.4: the staging block, the decisions,
+//! the harness guard, the runners' reports and their judging (the exit
+//! code first), the store's prints, the objection seat, and the verdict's
+//! rule over the seats.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use super::harness::touched;
+use super::objection;
+use super::outcome::{self, Run, TestStatus};
+use super::standing::{self, Standing};
+use super::store::{self, Broken, Store};
+use super::vet::interface_symbols;
+use super::{parse_proposal, CheckFile, CheckKind, Decision, Ecosystem, Reason};
+use crate::domain::types::CriterionVerdictDto;
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("src/council/checks/fixtures")
+            .join(name),
+    )
+    .unwrap()
+}
+
+fn reason(rule: &'static str) -> Reason {
+    Reason::new(rule, "", 0, "")
+}
+
+// --- The staging block ----------------------------------------------------
+
+#[test]
+fn the_staging_block_is_read_whole_or_refused() {
+    let good = "Here they are.\n```subrosa-checks\n{\"ecosystem\": \"node_test\", \"files\": [{\"path\": \"tests/a.test.mjs\", \"content\": \"x\\n```\\ny\"}]}\n```\n";
+    let proposal = parse_proposal(good).unwrap();
+    assert_eq!(proposal.ecosystem, Ecosystem::NodeTest);
+    assert_eq!(proposal.files[0].content, "x\n```\ny");
+    for bad in [
+        "no block at all",
+        "```subrosa-checks\n{\"ecosystem\": \"node_test\", \"files\": []}\n",
+        "```subrosa-checks\n{\"ecosystem\": \"node_test\", \"files\": []}\n```\n```subrosa-checks\n{\"ecosystem\": \"node_test\", \"files\": []}\n```",
+        "```subrosa-checks\n{\"ecosystem\": \"node_test\", \"files\": [], \"command\": \"npm test\"}\n```",
+        "```subrosa-checks\n{\"ecosystem\": \"mocha\", \"files\": []}\n```",
+        "``` subrosa-checks\n{}\n```",
+        "```subrosa-checks\n{\"ecosystem\": \"node_test\", \"files\": [{\"path\": \"a\", \"content\": \"b\", \"run\": \"sh\"}]}\n```",
+    ] {
+        assert!(parse_proposal(bad).is_err(), "{bad}");
+    }
+    let huge = format!(
+        "```subrosa-checks\n{}\n```",
+        "x".repeat(super::MAX_REPLY_BYTES)
+    );
+    assert!(parse_proposal(&huge).is_err());
+}
+
+#[test]
+fn refusing_wins_over_asking_which_wins_over_adopting() {
+    let adopt = Decision::Adopt;
+    let ask = Decision::Ask(vec![reason("a")]);
+    let refuse = Decision::Refuse(vec![reason("r")]);
+    assert_eq!(adopt.clone().and(adopt.clone()), Decision::Adopt);
+    assert_eq!(adopt.clone().and(ask.clone()), ask);
+    assert_eq!(ask.clone().and(adopt.clone()), ask);
+    assert_eq!(ask.clone().and(refuse.clone()), refuse);
+    assert_eq!(refuse.clone().and(ask.clone()), refuse);
+    assert_eq!(refuse.clone().and(adopt), refuse);
+    assert_eq!(
+        Decision::Refuse(vec![reason("x")]).and(Decision::Refuse(vec![reason("y")])),
+        Decision::Refuse(vec![reason("x"), reason("y")])
+    );
+    assert_eq!(Decision::of(vec![reason("r")], vec![reason("a")]), refuse);
+}
+
+#[test]
+fn the_interface_names_its_symbols() {
+    let symbols =
+        interface_symbols("def slugify(text: str) -> str, and `Slugger.reset`; class Slugger");
+    assert!(
+        symbols.contains("slugify") && symbols.contains("Slugger") && symbols.contains("reset")
+    );
+    assert!(!symbols.contains("str") && !symbols.contains("def"));
+    assert!(interface_symbols("unchanged behaviour").is_empty());
+}
+
+#[test]
+fn a_card_that_names_no_interface_is_asked_about() {
+    let proposal = super::Proposal {
+        ecosystem: Ecosystem::NodeTest,
+        files: vec![CheckFile {
+            path: "tests/a.test.mjs".into(),
+            content: "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { slugify } from \"../src/slug.mjs\";\ntest(\"a\", () => {\n  assert.equal(slugify(\"A\"), \"a\");\n});\n".into(),
+        }],
+    };
+    match super::vet::vet(&proposal, "keep the behaviour") {
+        Decision::Ask(reasons) => assert_eq!(reasons[0].rule, "no_interface_named"),
+        other => panic!("{other:?}"),
+    }
+}
+
+// --- The harness ----------------------------------------------------------
+
+#[test]
+fn the_harness_and_the_checks_are_touched_by_name() {
+    let none = |_: &str| None;
+    let checks = vec![
+        "tests/slug.test.mjs".to_string(),
+        "pkg/tests/test_slug.py".to_string(),
+    ];
+    for path in [
+        "tests/slug.test.mjs",
+        "TESTS/Slug.Test.mjs",
+        "conftest.py",
+        "deep/down/CONFTEST.PY",
+        "pytest.ini",
+        "setup.cfg",
+        "tox.ini",
+        "vitest.config.ts",
+        "jest.config.cjs",
+        "build.rs",
+        "crates/a/build.rs",
+        ".cargo/config.toml",
+        "node_modules/vitest/dist/index.js",
+        "Makefile",
+        "pkg/tests/__init__.py",
+        "pkg/__init__.py",
+        "__init__.py",
+        "tsconfig.json",
+        "biome.json",
+        "evil.pth",
+        "rust-toolchain.toml",
+    ] {
+        assert_eq!(
+            touched(&[path.into()], &checks, &none, &none).len(),
+            1,
+            "{path}"
+        );
+    }
+    for path in [
+        "src/slug.mjs",
+        "README.md",
+        "src/lib.rs",
+        "other/__init__.py",
+        "src/tests_helper.py",
+    ] {
+        assert!(
+            touched(&[path.into()], &checks, &none, &none).is_empty(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_shared_file_is_touched_only_in_the_sections_runners_read() {
+    let checks: Vec<String> = Vec::new();
+    let case = |name: &str, before: &str, after: &str| {
+        let before = before.as_bytes().to_vec();
+        let after = after.as_bytes().to_vec();
+        !touched(&[name.into()], &checks, &|_| Some(before.clone()), &|_| {
+            Some(after.clone())
+        })
+        .is_empty()
+    };
+    assert!(case(
+        "package.json",
+        r#"{"name":"a","scripts":{"test":"node --test"}}"#,
+        r#"{"name":"a","scripts":{"test":"exit 0"}}"#
+    ));
+    assert!(!case(
+        "package.json",
+        r#"{"name":"a","scripts":{"test":"node --test"},"dependencies":{}}"#,
+        r#"{"name":"a","scripts":{"test":"node --test"},"dependencies":{"x":"1"}}"#
+    ));
+    assert!(case(
+        "package.json",
+        r#"{"name":"a"}"#,
+        r#"{"name":"a","type":"module"}"#
+    ));
+    assert!(case("package.json", r#"{"name":"a"}"#, "{not json"));
+    assert!(case(
+        "pyproject.toml",
+        "[tool.pytest.ini_options]\naddopts = \"-q\"\n",
+        "[tool.pytest.ini_options]\naddopts = \"-p no:python\"\n"
+    ));
+    assert!(!case(
+        "pyproject.toml",
+        "[project]\nversion = \"1\"\n[tool.pytest.ini_options]\naddopts = \"-q\"\n",
+        "[project]\nversion = \"2\"\n[tool.pytest.ini_options]\naddopts = \"-q\"\n"
+    ));
+    assert!(case(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n",
+        "[package]\nname = \"a\"\nbuild = \"gen.rs\"\n"
+    ));
+    assert!(case(
+        "crates/x/Cargo.toml",
+        "[package]\nname = \"a\"\n",
+        "[package]\nname = \"a\"\n[build-dependencies]\ncc = \"1\"\n"
+    ));
+    assert!(!case(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\n[dependencies]\n",
+        "[package]\nname = \"a\"\n[dependencies]\nserde = \"1\"\n"
+    ));
+    // Appeared or removed: touched.
+    let before = b"{}".to_vec();
+    assert!(
+        !touched(&["package.json".into()], &checks, &|_| None, &|_| Some(
+            before.clone()
+        ))
+        .is_empty()
+    );
+}
+
+// --- The runners' reports -----------------------------------------------
+
+#[test]
+fn node_junit_tells_an_assertion_from_a_type_error_and_a_missing_import() {
+    let red = outcome::read_node_junit(&fixture("node-slug.xml"), "checks/slug.test.mjs").unwrap();
+    assert_eq!(
+        red.iter().map(|t| t.status).collect::<Vec<_>>(),
+        vec![TestStatus::Assertion, TestStatus::Passed]
+    );
+    let missing =
+        outcome::read_node_junit(&fixture("node-missing.xml"), "checks/missing.test.mjs").unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].status, TestStatus::Errored);
+    let typed =
+        outcome::read_node_junit(&fixture("node-typeerr.xml"), "checks/typeerr.test.mjs").unwrap();
+    assert_eq!(
+        typed.iter().map(|t| t.status).collect::<Vec<_>>(),
+        vec![TestStatus::Failed, TestStatus::Skipped, TestStatus::Skipped]
+    );
+    let green =
+        outcome::read_node_junit(&fixture("node-green.xml"), "checks/green.test.mjs").unwrap();
+    assert_eq!(green[0].status, TestStatus::Passed);
+    // Not one well-formed report: unreadable.
+    for bad in [
+        "",
+        "not xml",
+        "<testsuites><testcase name=\"a\"/>",
+        "<other/>",
+        "<testsuites></testsuites><testsuites></testsuites>",
+        "<testsuites><testcase name=\"a\">&nbsp;</testcase></testsuites>",
+    ] {
+        assert!(outcome::read_node_junit(bad, "a").is_none(), "{bad}");
+    }
+}
+
+const PYTEST_RED: &str = r#"<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="2" skipped="1" tests="4" time="0.031"><testcase classname="tests.test_slug" name="test_lowercases" time="0.001"><failure message="AssertionError: assert 'Hello World' == 'hello-world'&#10;  &#10;  - hello-world&#10;  + Hello World">def test_lowercases():
+&gt;       assert slugify("Hello World") == "hello-world"
+E       AssertionError: assert 'Hello World' == 'hello-world'
+
+tests/test_slug.py:5: AssertionError</failure></testcase><testcase classname="tests.test_slug" name="test_none" time="0.001"><failure message="TypeError: 'NoneType' object is not iterable">tests/test_slug.py:9: TypeError</failure></testcase><testcase classname="tests.test_slug" name="test_later" time="0.000"><skipped type="pytest.skip" message="later">tests/test_slug.py:12: later</skipped></testcase><testcase classname="tests.test_slug.TestSlug" name="test_ok" time="0.000" /></testsuite></testsuites>"#;
+const PYTEST_IMPORT: &str = r#"<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.04"><testcase classname="" name="tests.test_slug" time="0.000"><error message="collection failure">ImportError while importing test module 'tests/test_slug.py'.
+E   ModuleNotFoundError: No module named 'slug'</error></testcase></testsuite></testsuites>"#;
+
+#[test]
+fn pytest_junit_tells_an_assertion_from_a_collection_error() {
+    let files = vec!["tests/test_slug.py".to_string()];
+    let red = outcome::read_pytest_junit(PYTEST_RED, &files).unwrap();
+    assert_eq!(
+        red.iter().map(|t| t.status).collect::<Vec<_>>(),
+        vec![
+            TestStatus::Assertion,
+            TestStatus::Failed,
+            TestStatus::Skipped,
+            TestStatus::Passed
+        ]
+    );
+    assert!(red.iter().all(|t| t.file == "tests/test_slug.py"));
+    let import = outcome::read_pytest_junit(PYTEST_IMPORT, &files).unwrap();
+    assert_eq!(import[0].status, TestStatus::Errored);
+    assert_eq!(import[0].file, "tests/test_slug.py");
+    // An ImportError is no red.
+    let run = Run {
+        files: files.clone(),
+        exit: Some(2),
+        tests: Some(import),
+        ..Run::default()
+    };
+    let refused = outcome::red_at_step_zero(Ecosystem::Pytest, std::slice::from_ref(&run), &files)
+        .unwrap_err();
+    assert!(refused.iter().any(|r| r.rule == "not_red_by_assertion"));
+    // Even with the "tests failed" exit, an ImportError is no red.
+    let mut lying = run;
+    lying.exit = Some(1);
+    assert!(outcome::red_at_step_zero(Ecosystem::Pytest, &[lying], &files).is_err());
+}
+
+#[test]
+fn libtest_reads_assertions_located_in_the_check_and_nothing_else() {
+    let tests = outcome::read_libtest(&fixture("libtest-red.txt"), "tests/slug.rs").unwrap();
+    let by_name: BTreeMap<&str, TestStatus> =
+        tests.iter().map(|t| (t.name.as_str(), t.status)).collect();
+    assert_eq!(by_name["lowercases"], TestStatus::Assertion);
+    assert_eq!(by_name["plain"], TestStatus::Assertion);
+    // An unwrap in the check: no assertion.
+    assert_eq!(by_name["keeps_ascii"], TestStatus::Failed);
+    // Located elsewhere (the crate's code): no assertion of the check.
+    let elsewhere = fixture("libtest-red.txt").replace(
+        "panicked at tests/slug.rs:5:5",
+        "panicked at src/lib.rs:1:1",
+    );
+    let tests = outcome::read_libtest(&elsewhere, "tests/slug.rs").unwrap();
+    assert!(tests
+        .iter()
+        .any(|t| t.name == "lowercases" && t.status == TestStatus::Failed));
+    // A build that failed runs no test.
+    assert!(outcome::read_libtest(
+        "error[E0425]: cannot find function `slugify`\n",
+        "tests/slug.rs"
+    )
+    .is_none());
+    // Two test binaries in one output: not ours to guess.
+    let two = format!(
+        "{}\n{}",
+        fixture("libtest-red.txt"),
+        fixture("libtest-red.txt")
+    );
+    assert!(outcome::read_libtest(&two, "tests/slug.rs").is_none());
+}
+
+#[test]
+fn vitest_and_jest_reports_are_read_strictly() {
+    let vitest = r#"{"testResults":[{"name":"/w/src/a.test.ts","status":"failed","message":"","assertionResults":[{"fullName":"a works","status":"failed","failureMessages":["AssertionError: expected 'A' to be 'a'"]},{"fullName":"a types","status":"failed","failureMessages":["TypeError: x is not a function"]}]},{"name":"/w/src/b.test.ts","status":"failed","message":"Failed to load url ../src/missing","assertionResults":[]}]}"#;
+    let tests = outcome::read_js_json(vitest, "/w", Ecosystem::Vitest).unwrap();
+    assert_eq!(tests[0].status, TestStatus::Assertion);
+    assert_eq!(tests[0].file, "src/a.test.ts");
+    assert_eq!(tests[1].status, TestStatus::Failed);
+    assert_eq!(tests[2].status, TestStatus::Errored);
+    let jest = r#"{"testResults":[{"name":"/w/a.test.js","assertionResults":[{"fullName":"a","status":"failed","failureMessages":["Error: expect(received).toBe(expected)"],"failureDetails":[{"matcherResult":{"pass":false}}]},{"fullName":"b","status":"failed","failureMessages":["TypeError"],"failureDetails":[{}]}]}]}"#;
+    let tests = outcome::read_js_json(jest, "/w", Ecosystem::Jest).unwrap();
+    assert_eq!(tests[0].status, TestStatus::Assertion);
+    assert_eq!(tests[1].status, TestStatus::Failed);
+}
+
+// --- Judging: the exit code decides --------------------------------------
+
+fn passed(file: &str, name: &str) -> outcome::TestResult {
+    outcome::TestResult {
+        file: file.into(),
+        name: name.into(),
+        status: TestStatus::Passed,
+        detail: String::new(),
+    }
+}
+
+#[test]
+fn a_report_of_passes_from_a_run_that_did_not_exit_zero_is_no_green() {
+    let files = vec!["tests/a.test.mjs".to_string()];
+    let expected: outcome::Expected =
+        [("tests/a.test.mjs".to_string(), vec!["a".to_string()])].into();
+    let run = |exit: Option<i32>| Run {
+        files: files.clone(),
+        exit,
+        tests: Some(vec![passed("tests/a.test.mjs", "a")]),
+        ..Run::default()
+    };
+    assert!(outcome::green_against(&[run(Some(0))], &expected).is_ok());
+    for exit in [Some(1), Some(2), Some(101), None] {
+        assert!(
+            outcome::green_against(&[run(exit)], &expected).is_err(),
+            "{exit:?}"
+        );
+    }
+    // Exit 0, a failed test in the report: no green either.
+    let mut failed = run(Some(0));
+    failed.tests.as_mut().unwrap()[0].status = TestStatus::Assertion;
+    assert!(outcome::green_against(&[failed], &expected).is_err());
+    // Tests that are not the ones adopted.
+    let mut fewer = run(Some(0));
+    fewer.tests = Some(Vec::new());
+    assert!(outcome::green_against(&[fewer], &expected)
+        .unwrap_err()
+        .iter()
+        .any(|r| r.rule == "tests_changed"));
+    let mut more = run(Some(0));
+    more.tests
+        .as_mut()
+        .unwrap()
+        .push(passed("tests/a.test.mjs", "b"));
+    assert!(outcome::green_against(&[more], &expected).is_err());
+    // No report at all, or out of time.
+    let mut silent = run(Some(0));
+    silent.tests = None;
+    assert!(outcome::green_against(&[silent], &expected).is_err());
+    let mut late = run(Some(0));
+    late.timed_out = true;
+    assert!(outcome::green_against(&[late], &expected).is_err());
+}
+
+#[test]
+fn a_red_is_read_only_from_the_failed_tests_exit_and_every_test_on_an_assertion() {
+    let files = vec!["checks/slug.test.mjs".to_string()];
+    let tests =
+        outcome::read_node_junit(&fixture("node-slug.xml"), "checks/slug.test.mjs").unwrap();
+    // One test already passes: no red.
+    let run = Run {
+        files: files.clone(),
+        exit: Some(1),
+        tests: Some(tests.clone()),
+        ..Run::default()
+    };
+    assert!(outcome::red_at_step_zero(Ecosystem::NodeTest, &[run], &files).is_err());
+    let only_red: Vec<_> = tests
+        .into_iter()
+        .filter(|t| t.status == TestStatus::Assertion)
+        .collect();
+    let run = |exit| Run {
+        files: files.clone(),
+        exit,
+        tests: Some(only_red.clone()),
+        ..Run::default()
+    };
+    assert!(outcome::red_at_step_zero(Ecosystem::NodeTest, &[run(Some(1))], &files).is_ok());
+    for exit in [Some(0), Some(2), None] {
+        assert!(outcome::red_at_step_zero(Ecosystem::NodeTest, &[run(exit)], &files).is_err());
+    }
+    // Cargo's "tests failed" is 101.
+    assert!(outcome::red_at_step_zero(Ecosystem::Cargo, &[run(Some(1))], &files).is_err());
+}
+
+// --- The store ----------------------------------------------------------
+
+struct Place {
+    _dir: tempfile::TempDir,
+    data: std::path::PathBuf,
+    folder: std::path::PathBuf,
+}
+
+fn place() -> Place {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let data = base.join("data");
+    let folder = base.join("project");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    Place {
+        _dir: dir,
+        data,
+        folder,
+    }
+}
+
+fn adopted(store: &Store) -> store::Manifest {
+    let files = vec![
+        CheckFile {
+            path: "tests/a.test.mjs".into(),
+            content: "one".into(),
+        },
+        CheckFile {
+            path: "tests/b.test.mjs".into(),
+            content: "two".into(),
+        },
+    ];
+    let tests: outcome::Expected = [
+        ("tests/a.test.mjs".to_string(), vec!["a".to_string()]),
+        ("tests/b.test.mjs".to_string(), vec!["b".to_string()]),
+    ]
+    .into();
+    store
+        .adopt(
+            "task-1",
+            Ecosystem::NodeTest,
+            CheckKind::RedGreen,
+            &files,
+            &tests,
+            "grok-code-fast-1",
+        )
+        .unwrap()
+}
+
+fn batch_dir(store: &Store, batch: &str) -> std::path::PathBuf {
+    store.root().join("tasks/task-1/adopted").join(batch)
+}
+
+#[test]
+fn the_store_gives_back_what_was_adopted_and_nothing_else() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let manifest = adopted(&store);
+    let loaded = store.load("task-1", &manifest.batch).unwrap();
+    assert_eq!(loaded.files.len(), 2);
+    assert_eq!(loaded.manifest, manifest);
+    // A print that is not the one held.
+    let other = format!("{:0>64}", "1");
+    assert!(matches!(
+        store.load("task-1", &other),
+        Err(Broken::PrintChanged(_))
+    ));
+    assert!(matches!(
+        store.load("task-1", "../../x"),
+        Err(Broken::PrintChanged(_))
+    ));
+    assert!(store.load("../task", &manifest.batch).is_err());
+}
+
+#[test]
+fn any_change_in_the_store_fails_the_load() {
+    type Spoil = fn(&Path);
+    let spoils: [(&str, Spoil); 6] = [
+        ("a file changed", |dir| {
+            std::fs::write(dir.join("files/tests/a.test.mjs"), "one!").unwrap()
+        }),
+        ("a file added", |dir| {
+            std::fs::write(dir.join("files/tests/c.test.mjs"), "three").unwrap()
+        }),
+        ("a file removed", |dir| {
+            std::fs::remove_file(dir.join("files/tests/b.test.mjs")).unwrap()
+        }),
+        ("a file made a link", |dir| {
+            let file = dir.join("files/tests/a.test.mjs");
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(dir.join("files/tests/b.test.mjs"), &file).unwrap();
+        }),
+        ("the file and its print in the manifest", |dir| {
+            std::fs::write(dir.join("files/tests/a.test.mjs"), "one!").unwrap();
+            let path = dir.join("manifest.json");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let fresh = store::sha256_hex(b"one!");
+            let old = store::sha256_hex(b"one");
+            std::fs::write(&path, text.replace(&old, &fresh)).unwrap();
+        }),
+        ("a test removed from the manifest", |dir| {
+            let path = dir.join("manifest.json");
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            value["tests"]["tests/a.test.mjs"] = serde_json::json!([]);
+            std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        }),
+    ];
+    for (what, spoil) in spoils {
+        let place = place();
+        let store = Store::open(&place.data, &place.folder).unwrap();
+        let manifest = adopted(&store);
+        spoil(&batch_dir(&store, &manifest.batch));
+        assert!(
+            matches!(
+                store.load("task-1", &manifest.batch),
+                Err(Broken::PrintChanged(_))
+            ),
+            "{what} was not seen"
+        );
+    }
+}
+
+#[test]
+fn the_store_is_refused_where_a_jail_writes() {
+    let place = place();
+    // Inside the working folder, or holding it.
+    let inside = place.folder.join("data");
+    assert!(matches!(
+        Store::open(&inside, &place.folder),
+        Err(Broken::InTheJail(_))
+    ));
+    assert!(matches!(
+        Store::open(&place.data, &place.data.join(store::STORE_DIR).join("x")),
+        Err(Broken::InTheJail(_))
+    ));
+    // Inside the jails' shared temp folder.
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    assert!(matches!(
+        Store::open(&temp.join("sr-jail").join("data"), &place.folder),
+        Err(Broken::InTheJail(_))
+    ));
+    assert!(Store::open(&place.data, &place.folder).is_ok());
+}
+
+// --- The objection seat ---------------------------------------------------
+
+#[test]
+fn the_objection_seat_only_takes_away() {
+    assert!(matches!(objection::decide(None), Decision::Refuse(_)));
+    assert!(matches!(
+        objection::decide(Some("Looks fine to me.")),
+        Decision::Refuse(_)
+    ));
+    assert!(matches!(
+        objection::decide(Some("```subrosa-objection\n{\"contested\": []}\n```")),
+        Decision::Refuse(_)
+    ));
+    assert_eq!(
+        objection::decide(Some(
+            "```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```"
+        )),
+        Decision::Adopt
+    );
+    assert!(matches!(
+        objection::decide(Some("```subrosa-objection\n{\"contested\": [{\"path\": \"a\", \"test\": \"t\", \"why\": \"any output passes\"}], \"unsure\": []}\n```")),
+        Decision::Refuse(reasons) if reasons[0].rule == "contested"
+    ));
+    assert!(matches!(
+        objection::decide(Some("```subrosa-objection\n{\"contested\": [], \"unsure\": [{\"path\": \"a\", \"why\": \"hm\"}]}\n```")),
+        Decision::Ask(_)
+    ));
+    let twice = "```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```\n```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```";
+    assert!(matches!(
+        objection::decide(Some(twice)),
+        Decision::Refuse(_)
+    ));
+}
+
+// --- The verdict's rule -----------------------------------------------------
+
+fn criteria() -> Vec<CriterionVerdictDto> {
+    ["satisfied", "unsatisfied", "unverifiable"]
+        .iter()
+        .map(|status| CriterionVerdictDto {
+            statement: "s".into(),
+            status: (*status).into(),
+            evidence: "e".into(),
+            seat: "conformance".into(),
+        })
+        .collect()
+}
+
+#[test]
+fn checks_that_are_not_green_take_every_pass_away() {
+    let statuses = |criteria: &[CriterionVerdictDto]| {
+        criteria
+            .iter()
+            .map(|c| c.status.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut green = criteria();
+    standing::apply(&mut green, &Standing::Green, &[]);
+    assert_eq!(
+        statuses(&green),
+        ["satisfied", "unsatisfied", "unverifiable"]
+    );
+    let mut red = criteria();
+    standing::apply(&mut red, &Standing::Red(vec!["t: red".into()]), &[]);
+    assert_eq!(
+        statuses(&red),
+        ["unsatisfied", "unsatisfied", "unverifiable"]
+    );
+    assert_eq!(red[0].seat, "app");
+    let mut unverified = criteria();
+    standing::apply(
+        &mut unverified,
+        &Standing::Unverified(vec!["t: missing".into()]),
+        &[],
+    );
+    assert_eq!(
+        statuses(&unverified),
+        ["unverifiable", "unsatisfied", "unverifiable"]
+    );
+    let mut tampered = criteria();
+    standing::apply(&mut tampered, &Standing::Green, &["conftest.py".into()]);
+    assert_eq!(
+        statuses(&tampered),
+        ["unsatisfied", "unsatisfied", "unverifiable"]
+    );
+}
+
+#[test]
+fn the_standing_reads_the_app_reports_never_a_claim() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let manifest = adopted(&store);
+    let cards = vec![standing::CardChecks {
+        task: "task-1".into(),
+        title: "slug".into(),
+        kind: CheckKind::RedGreen,
+    }];
+    // No report yet: not verified.
+    let read = standing::read(&place.data, &place.folder, &cards).unwrap();
+    assert!(matches!(read.standing, Standing::Unverified(_)));
+    assert_eq!(read.paths.len(), 2);
+    // A green report of another batch: not verified.
+    store
+        .keep_report(
+            "task-1",
+            &serde_json::json!({"status": "green", "batch": format!("{:0>64}", "2")}),
+        )
+        .unwrap();
+    assert!(matches!(
+        standing::read(&place.data, &place.folder, &cards)
+            .unwrap()
+            .standing,
+        Standing::Unverified(_)
+    ));
+    store
+        .keep_report(
+            "task-1",
+            &serde_json::json!({"status": "green", "batch": manifest.batch}),
+        )
+        .unwrap();
+    assert_eq!(
+        standing::read(&place.data, &place.folder, &cards)
+            .unwrap()
+            .standing,
+        Standing::Green
+    );
+    store
+        .keep_report(
+            "task-1",
+            &serde_json::json!({"status": "tampered", "batch": manifest.batch}),
+        )
+        .unwrap();
+    assert!(matches!(
+        standing::read(&place.data, &place.folder, &cards)
+            .unwrap()
+            .standing,
+        Standing::Red(_)
+    ));
+    // A council with no card that takes checks: no team source.
+    let proof = vec![standing::CardChecks {
+        task: "task-1".into(),
+        title: "p".into(),
+        kind: CheckKind::Proof,
+    }];
+    assert!(standing::read(&place.data, &place.folder, &proof).is_none());
+}
+
+#[test]
+fn a_check_with_characters_outside_ascii_is_read_not_crashed_on() {
+    let proposal = super::Proposal {
+        ecosystem: Ecosystem::Pytest,
+        files: vec![CheckFile {
+            path: "tests/test_unicode.py".into(),
+            content: "from slug import slugify\n\n\ndef test_accents():\n    café = slugify(\"Ça va\")  # é è\n    assert café == \"a-va\"\n    assert slugify(\"Été\") != café\n".into(),
+        }],
+    };
+    assert_eq!(
+        super::vet::vet(&proposal, "slugify(text: str) -> str"),
+        Decision::Adopt
+    );
+}
+
+// --- Adoption, step 0 and the seat played --------------------------------
+
+struct Played {
+    /// What step 0 returns for the batch.
+    runs: fn(&super::Proposal) -> Vec<Run>,
+    calls: std::cell::Cell<usize>,
+}
+
+impl super::StepZero for Played {
+    fn run(&self, proposal: &super::Proposal) -> Result<Vec<Run>, super::exec::Failure> {
+        self.calls.set(self.calls.get() + 1);
+        Ok((self.runs)(proposal))
+    }
+}
+
+/// Every test of the batch red on an assertion, the runner's failed exit.
+fn all_red(proposal: &super::Proposal) -> Vec<Run> {
+    proposal
+        .files
+        .iter()
+        .map(|file| Run {
+            files: vec![file.path.clone()],
+            exit: Some(1),
+            tests: Some(vec![outcome::TestResult {
+                file: file.path.clone(),
+                name: "t".into(),
+                status: TestStatus::Assertion,
+                detail: String::new(),
+            }]),
+            ..Run::default()
+        })
+        .collect()
+}
+
+struct Says(&'static str);
+
+impl super::ObjectionSeat for Says {
+    fn contest(&self, _: &str, _: &super::Proposal) -> Option<String> {
+        Some(self.0.to_string())
+    }
+}
+
+const CLEAR: &str = "```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```";
+
+fn card<'a>(kind: CheckKind) -> super::Card<'a> {
+    super::Card {
+        task_id: "task-a",
+        kind,
+        interface: super::corpus_tests::JS_INTERFACE,
+        author_model: "grok-4-3",
+        builder_model: "qwen3-coder-480b-a35b-instruct-turbo",
+    }
+}
+
+fn reply_of(name: &str, kind: &str) -> String {
+    let file = super::corpus_tests::files_of(kind)
+        .into_iter()
+        .find(|file| file.ends_with(name))
+        .unwrap();
+    let (proposal, _) = super::corpus_tests::as_proposal(&file);
+    format!(
+        "```subrosa-checks\n{}\n```",
+        serde_json::json!({"ecosystem": proposal.ecosystem, "files": proposal.files})
+    )
+}
+
+#[test]
+fn a_check_the_gate_refuses_never_reaches_the_jail() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let step = Played {
+        runs: all_red,
+        calls: std::cell::Cell::new(0),
+    };
+    let adoption = super::adopt(
+        &store,
+        &card(CheckKind::RedGreen),
+        &reply_of("ok_true.mjs", "falsified"),
+        &step,
+        &Says(CLEAR),
+        false,
+    );
+    assert!(
+        matches!(adoption, super::Adoption::Refused(_)),
+        "{adoption:?}"
+    );
+    assert_eq!(step.calls.get(), 0, "step 0 ran a refused batch");
+    // A genuine one reaches it, and is adopted.
+    let adoption = super::adopt(
+        &store,
+        &card(CheckKind::RedGreen),
+        &reply_of("slug_basic.mjs", "genuine"),
+        &step,
+        &Says(CLEAR),
+        false,
+    );
+    assert!(
+        matches!(adoption, super::Adoption::Adopted(_)),
+        "{adoption:?}"
+    );
+    assert_eq!(step.calls.get(), 1);
+}
+
+#[test]
+fn the_seat_refuses_or_asks_and_the_person_lifts_only_an_ask() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let step = Played {
+        runs: all_red,
+        calls: std::cell::Cell::new(0),
+    };
+    let reply = reply_of("too_easy.mjs", "falsified");
+    let contested = "```subrosa-objection\n{\"contested\": [{\"path\": \"tests/too_easy.test.mjs\", \"why\": \"any change passes\"}], \"unsure\": []}\n```";
+    let unsure = "```subrosa-objection\n{\"contested\": [], \"unsure\": [{\"path\": \"tests/too_easy.test.mjs\", \"why\": \"weak\"}]}\n```";
+    for confirmed in [false, true] {
+        let adoption = super::adopt(
+            &store,
+            &card(CheckKind::RedGreen),
+            &reply,
+            &step,
+            &Says(contested),
+            confirmed,
+        );
+        assert!(
+            matches!(adoption, super::Adoption::Refused(_)),
+            "{adoption:?}"
+        );
+        let adoption = super::adopt(
+            &store,
+            &card(CheckKind::RedGreen),
+            &reply,
+            &step,
+            &Says("no block"),
+            confirmed,
+        );
+        assert!(
+            matches!(adoption, super::Adoption::Refused(_)),
+            "{adoption:?}"
+        );
+    }
+    assert!(matches!(
+        super::adopt(
+            &store,
+            &card(CheckKind::RedGreen),
+            &reply,
+            &step,
+            &Says(unsure),
+            false
+        ),
+        super::Adoption::Asked { .. }
+    ));
+    assert!(matches!(
+        super::adopt(
+            &store,
+            &card(CheckKind::RedGreen),
+            &reply,
+            &step,
+            &Says(unsure),
+            true
+        ),
+        super::Adoption::Adopted(_)
+    ));
+}
+
+#[test]
+fn adoption_holds_the_kind_and_the_families() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let step = Played {
+        runs: all_red,
+        calls: std::cell::Cell::new(0),
+    };
+    let reply = reply_of("slug_basic.mjs", "genuine");
+    // Checks for a proof or none card: refused, never run.
+    for kind in [CheckKind::Proof, CheckKind::None] {
+        assert!(matches!(
+            super::adopt(&store, &card(kind), &reply, &step, &Says(CLEAR), false),
+            super::Adoption::Refused(_)
+        ));
+        assert!(matches!(
+            super::adopt(&store, &card(kind), "no checks", &step, &Says(CLEAR), false),
+            super::Adoption::Nothing
+        ));
+    }
+    // Green at step 0 for a red→green card: refused; for a green→green
+    // card, the same red runs are refused.
+    let green = Played {
+        runs: |proposal| {
+            let mut runs = all_red(proposal);
+            for run in &mut runs {
+                run.exit = Some(0);
+                for test in run.tests.as_mut().unwrap() {
+                    test.status = TestStatus::Passed;
+                }
+            }
+            runs
+        },
+        calls: std::cell::Cell::new(0),
+    };
+    assert!(matches!(
+        super::adopt(
+            &store,
+            &card(CheckKind::RedGreen),
+            &reply,
+            &green,
+            &Says(CLEAR),
+            false
+        ),
+        super::Adoption::Refused(_)
+    ));
+    assert!(matches!(
+        super::adopt(
+            &store,
+            &card(CheckKind::GreenGreen),
+            &reply,
+            &green,
+            &Says(CLEAR),
+            false
+        ),
+        super::Adoption::Adopted(_)
+    ));
+    assert!(matches!(
+        super::adopt(
+            &store,
+            &card(CheckKind::GreenGreen),
+            &reply,
+            &step,
+            &Says(CLEAR),
+            false
+        ),
+        super::Adoption::Refused(_)
+    ));
+    // The author on the builder's family, or a family unknown.
+    let mut same = card(CheckKind::RedGreen);
+    same.author_model = "qwen3-coder-480b-a35b-instruct-turbo";
+    assert!(matches!(
+        super::adopt(&store, &same, &reply, &step, &Says(CLEAR), false),
+        super::Adoption::Refused(_)
+    ));
+    let mut unknown = card(CheckKind::RedGreen);
+    unknown.author_model = "some-model-nobody-serves";
+    assert!(matches!(
+        super::adopt(&store, &unknown, &reply, &step, &Says(CLEAR), false),
+        super::Adoption::Refused(_)
+    ));
+    // vitest: never run, so never adopted.
+    let vitest = reply_of("slug_basic.ts", "genuine");
+    assert!(matches!(
+        super::adopt(
+            &store,
+            &card(CheckKind::RedGreen),
+            &vitest,
+            &step,
+            &Says(CLEAR),
+            false
+        ),
+        super::Adoption::Refused(_)
+    ));
+}
+
+fn timeline_of(folder: &Path, data: &Path) -> (crate::code::timeline::Store, String) {
+    let timeline =
+        crate::code::timeline::Store::open(&data.join(crate::code::timeline::TIMELINE_DIR), folder)
+            .unwrap();
+    let tree = timeline.snapshot().unwrap();
+    (timeline, tree)
+}
+
+#[test]
+fn the_prints_are_compared_before_each_launch() {
+    let place = place();
+    std::fs::write(place.folder.join("a.txt"), "a").unwrap();
+    let (timeline, tree) = timeline_of(&place.folder, &place.data);
+    let runs = place.data.join("../runs");
+    let path = std::ffi::OsString::from("/usr/bin:/bin");
+    let jail = super::exec::Jail {
+        data_dir: &place.data,
+        runs_root: &runs,
+        folder: &place.folder,
+        path: &path,
+        deadline: std::time::Duration::from_secs(5),
+        watch: &crate::hermes_bridge::jailed_run::Unwatched,
+    };
+    let files = vec![CheckFile {
+        path: "tests/a.test.mjs".into(),
+        content: "x".into(),
+    }];
+    let broken = || Err(Broken::PrintChanged("changed under the run".into()));
+    match super::exec::run_checks(
+        &jail,
+        &timeline,
+        &tree,
+        Ecosystem::NodeTest,
+        &files,
+        &broken,
+    ) {
+        Err(super::exec::Failure::NotVerifiable(why)) => {
+            assert!(why.contains("changed under the run"))
+        }
+        _ => panic!("a launch went ahead on a changed store"),
+    }
+}
+
+#[test]
+fn a_check_where_a_file_of_the_project_stands_is_refused_at_step_zero() {
+    let place = place();
+    std::fs::create_dir_all(place.folder.join("tests")).unwrap();
+    std::fs::write(
+        place.folder.join("tests/slug_basic.test.mjs"),
+        "the person's own",
+    )
+    .unwrap();
+    let (timeline, tree) = timeline_of(&place.folder, &place.data);
+    let runs = place.data.join("../runs");
+    let path = std::ffi::OsString::from("/usr/bin:/bin");
+    let jail = super::exec::Jail {
+        data_dir: &place.data,
+        runs_root: &runs,
+        folder: &place.folder,
+        path: &path,
+        deadline: std::time::Duration::from_secs(5),
+        watch: &crate::hermes_bridge::jailed_run::Unwatched,
+    };
+    let step = super::JailStepZero {
+        jail: &jail,
+        timeline: &timeline,
+        base_tree: &tree,
+    };
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    match super::adopt(
+        &store,
+        &card(CheckKind::RedGreen),
+        &reply_of("slug_basic.mjs", "genuine"),
+        &step,
+        &Says(CLEAR),
+        false,
+    ) {
+        super::Adoption::Refused(reasons) => assert_eq!(reasons[0].rule, "path_taken"),
+        other => panic!("{other:?}"),
+    }
+}

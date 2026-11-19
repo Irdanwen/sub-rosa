@@ -1,0 +1,34 @@
+
+running 3 tests
+test keeps_ascii ... FAILED
+test lowercases ... FAILED
+test plain ... FAILED
+
+failures:
+
+---- keeps_ascii stdout ----
+
+thread 'keeps_ascii' (81242026) panicked at tests/slug.rs:11:18:
+called `Option::unwrap()` on a `None` value
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- lowercases stdout ----
+
+thread 'lowercases' (81242027) panicked at tests/slug.rs:5:5:
+assertion `left == right` failed
+  left: "Hello World"
+ right: "hello-world"
+
+---- plain stdout ----
+
+thread 'plain' (81242028) panicked at tests/slug.rs:16:5:
+assertion failed: slugify("A") == "a"
+
+
+failures:
+    keeps_ascii
+    lowercases
+    plain
+
+test result: FAILED. 0 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
