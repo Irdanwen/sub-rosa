@@ -983,3 +983,15 @@ follows.
   `MobileApp` itself is not rendered by a test (its bootstrap is the whole
   app); it is held by the pinned statement, the pinned frame and the exact
   keys.
+
+**The phone shows the mark (after C6.3's merge, 2026-11-19).** The run's
+screen and each approval card say "Without a sandbox: the agent has the
+service's rights on this machine." on an explicit `false` only, say that
+the device did not say on an absent or null mark (never that the run is
+sandboxed), and say nothing on `true`. A card reads the mirror of the run
+its request names (`sandboxState`, never `rule-approval.ts`'s
+`!== false`). Tested on both surfaces for the three values under the
+simulated clock, with no read without the sync event; four mutants
+(absent read as jailed, the card reading another mark, the card without
+its note, the `!== false` idiom) killed. A run of the app's Code mode does
+not set the mark yet, so it reads as unknown (follow-up).
