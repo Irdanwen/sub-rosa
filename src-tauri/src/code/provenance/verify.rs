@@ -619,21 +619,15 @@ fn journal(note: &str, trust: &Trust) -> Result<Checked, Fault> {
                     ));
                 };
                 for forgot in seqs.iter().filter_map(Value::as_u64) {
-                    if forgot >= line.seq {
-                        return Err(fault(
-                            n,
-                            seq,
-                            "condensation",
-                            format!("the condensation forgets line {forgot}, which comes after it"),
-                        ));
-                    }
+                    // `kinds` holds exactly the lines before this one: a
+                    // seq it does not hold is this line or a later one.
                     let index = usize::try_from(forgot - 1).unwrap_or(usize::MAX);
                     let Some(kind) = kinds.get(index) else {
                         return Err(fault(
                             n,
                             seq,
                             "condensation",
-                            format!("the condensation forgets line {forgot}, which does not exist"),
+                            format!("the condensation forgets line {forgot}, which does not come before it"),
                         ));
                     };
                     if !FORGETTABLE.contains(&kind.as_str()) {
