@@ -80,11 +80,18 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
         };
         loop {
             for step in run.drain() {
-                if let Err(error) = runs::put_step(&pool, &run.run_id, &step).await {
-                    tracing::warn!(code = %error.code, "a timeline step was not saved");
+                match runs::put_step(&pool, &run.run_id, &step).await {
+                    // Its write enters the provenance journal (lot C8.2).
+                    Ok(()) => {
+                        crate::code::provenance::journal::record_step(&pool, &run, &step).await
+                    }
+                    Err(error) => {
+                        tracing::warn!(code = %error.code, "a timeline step was not saved")
+                    }
                 }
             }
             if run.is_closed() {
+                seal_on_release(&app, &pool, &run.run_id).await;
                 break;
             }
             // Woken by a step, or once a minute to see whether the run has
@@ -105,8 +112,13 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
                 let observed = run.clone();
                 let _ = blocking(move || observed.observe()).await;
                 for step in run.drain() {
-                    if let Err(error) = runs::put_step(&pool, &run.run_id, &step).await {
-                        tracing::warn!(code = %error.code, "a timeline step was not saved");
+                    match runs::put_step(&pool, &run.run_id, &step).await {
+                        Ok(()) => {
+                            crate::code::provenance::journal::record_step(&pool, &run, &step).await;
+                        }
+                        Err(error) => {
+                            tracing::warn!(code = %error.code, "a timeline step was not saved");
+                        }
                     }
                 }
                 if service::unregister_if(&session_id, &run) {
@@ -115,6 +127,14 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
             }
         }
     });
+}
+
+/// The app lets go of a run: its journal is closed by a `run_end`
+/// checkpoint signed by the app's key (lot C8.2, ADR-0131).
+async fn seal_on_release(app: &AppHandle, pool: &sqlx_sqlite::SqlitePool, run_id: &str) {
+    if let Ok(dir) = data_dir(app) {
+        crate::code::provenance::seal_app_run(pool, &dir, run_id).await;
+    }
 }
 
 fn go_live(
@@ -691,6 +711,7 @@ pub async fn code_timeline_restore(
     let report = blocking(move || rewinding.rewind_with(to, include, keep_moved)).await?;
     for step in timeline.drain() {
         runs::put_step(&pool, &run.id, &step).await?;
+        crate::code::provenance::journal::record_step(&pool, &timeline, &step).await;
     }
     drop(lock);
     Ok(report)

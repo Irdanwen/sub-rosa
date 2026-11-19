@@ -56,6 +56,9 @@
 //! - `egress_proxy` (desktop): a run's own proxy on the loopback, the one
 //!   way out of its jail, opening only the run's list of hosts (lot C4.1,
 //!   ADR-0127).
+//! - `provenance` (desktop): the run's journal appended to only, chained
+//!   by hash and signed by this device's key, exported as a git note and
+//!   verified offline (lot C8.2, ADR-0131).
 
 pub mod approvals;
 pub mod event;
@@ -91,6 +94,8 @@ pub mod guard;
 pub mod plugin;
 #[cfg(desktop)]
 pub mod prompts;
+#[cfg(desktop)]
+pub mod provenance;
 #[cfg(desktop)]
 pub mod repo_git;
 #[cfg(desktop)]

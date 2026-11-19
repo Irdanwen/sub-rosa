@@ -1,0 +1,1878 @@
+{
+  "cases": [
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "sane-01-commit",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "sane-02-condensed-run-end",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000004"
+            },
+            "path": "sub/app/x.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000005"
+            },
+            "path": "sub/api_key_holder.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000006"
+            },
+            "path": "sub/notes.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "sane-03-subfolder-before-run",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000007"
+            },
+            "path": "f.txt"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "sane-04-run-end-then-commit",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000008"
+            },
+            "path": "f.txt"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "sane-05-later-write-wins",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "sane-06-untouched-journaled-file",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-01-line-removed",
+      "refused": "seq"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-02-first-line-removed",
+      "refused": "seq"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-03-lines-swapped",
+      "refused": "seq"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-04-line-duplicated",
+      "refused": "seq"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-05-reordered-renumbered",
+      "refused": "chain"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-06-line-inserted",
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-07-body-changed",
+      "refused": "chain"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-08-chain-restitched",
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-09-restitched-resigned-other-key",
+      "refused": "untrusted_key"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-10-whole-note-other-key",
+      "refused": "untrusted_key"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-11-signature-of-other-key",
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-12-signature-flipped",
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-13-signature-not-base64",
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-14-key-not-a-key",
+      "refused": "bad_key"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-15-model-changed",
+      "refused": "chain"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-16-route-declared-changed",
+      "refused": "chain"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-17-other-run",
+      "refused": "other_run"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-18-first-line-linked",
+      "refused": "chain"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-19-seq-from-two",
+      "refused": "seq"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-20-note-cut-mid-line",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-21-note-cut-before-checkpoint",
+      "refused": "unsigned"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-22-line-after-checkpoint",
+      "refused": "unsigned"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-23-no-header",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-24-other-version",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-25-empty-line",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-26-not-canonical-spaces",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-27-fields-reordered",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-28-float-number",
+      "refused": "malformed"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-29-note-without-checkpoint",
+      "refused": "unsigned"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-30-unknown-type",
+      "refused": "type"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-31-extra-field",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-32-missing-field",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-33-receipt-invented",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-34-receipt-with-attestation",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-35-path-not-its-hash",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-36-present-without-object",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-37-run-end-names-commit",
+      "refused": "checkpoint"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-38-checkpoint-signs-older-line",
+      "refused": "checkpoint"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-39-checkpoint-names-other-head",
+      "refused": "checkpoint"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-40-condensation-forgets-a-write",
+      "refused": "condensation"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-41-condensation-forgets-the-start",
+      "refused": "condensation"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-42-condensation-forgets-the-future",
+      "refused": "condensation"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-43-condensation-forgets-itself",
+      "refused": "condensation"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-44-condensation-forgets-twice",
+      "refused": "condensation"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-45-condensation-out-of-order",
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-46-condensation-inserted-unsigned",
+      "refused": "bad_signature"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000063"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-47-file-changed-after",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "000000000000000000000000000000000000002a"
+            },
+            "path": "src/secret_backdoor.rs"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-48-file-added-undeclared",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          },
+          {
+            "after": null,
+            "path": "Cargo.toml"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-49-file-deleted-undeclared",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100755",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-50-mode-changed",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "000000000000000000000000000000000000000b"
+            },
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-51-deleted-file-restored",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000004"
+            },
+            "path": "sub/app/x.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000005"
+            },
+            "path": "sub/api_key_holder.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000006"
+            },
+            "path": "sub/notes.md"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "000000000000000000000000000000000000000c"
+            },
+            "path": "elsewhere/x.rs"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-52-change-outside-folder",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "dddddddddddddddddddddddddddddddddddddddd",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-53-diff-from-other-base",
+      "refused": "commit"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+      },
+      "name": "bad-54-diff-of-other-commit",
+      "refused": "commit"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-55-diff-not-compared",
+      "refused": "diff_not_compared"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000004"
+            },
+            "path": "sub/app/x.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000005"
+            },
+            "path": "sub/api_key_holder.txt"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-56-before-run-lies",
+      "refused": "before_run"
+    },
+    {
+      "commit": null,
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000007"
+            },
+            "path": "f.txt"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-57-unknown-state-in-diff",
+      "refused": "undeclared_change"
+    },
+    {
+      "commit": "ffffffffffffffffffffffffffffffffffffffff",
+      "facts": {
+        "base": "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11",
+        "changes": [
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000001"
+            },
+            "path": "src/lib.rs"
+          },
+          {
+            "after": null,
+            "path": "old.txt"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000002"
+            },
+            "path": "src/main.rs"
+          },
+          {
+            "after": {
+              "mode": "100644",
+              "oid": "0000000000000000000000000000000000000003"
+            },
+            "path": "README.md"
+          }
+        ],
+        "commit": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+      },
+      "name": "bad-58-note-of-another-commit",
+      "refused": "commit"
+    }
+  ]
+}

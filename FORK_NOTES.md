@@ -6636,3 +6636,52 @@ du téléphone. Aucune migration : les tables de C6.2 portent tout.
   (`code/phone/desk_tests.rs::mirror`, `code/phone/tests.rs::mirror`) devront
   porter la colonne si elle n'a pas de défaut ; l'énoncé exact du montage de
   `MobileApp.tsx` changera si C6.4 y touche.
+
+## Le journal de provenance signé (lot C8.2, 2026-11-19, ADR-0131)
+
+Chaque run tient un journal en ajout seul, chaîné par SHA-256 (migration 086
+`code_run_events`), fermé par des points de contrôle signés par une clé
+Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
+(`refs/notes/subrosa-provenance`) au commit, et vérifié hors ligne par
+`subrosa-code provenance verify`.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/provenance/` (`canonical.rs`,
+  `format.rs`, `key.rs`, `journal.rs`, `verify.rs`, `export.rs`, `mod.rs`,
+  `tests.rs`, `corpus_tests.rs`, `corpus/` : 64 notes versionnées, `index.json`,
+  `trusted.json`), `src-tauri/src/code/cli/provenance.rs`,
+  `src-tauri/migrations/086_code_run_events.sql`,
+  `src-tauri/tests/code_provenance_cli.rs`, `src/lib/code/provenance.ts`,
+  `src/components/code/RunProvenance.tsx`, `src/test/code-provenance.test.tsx`,
+  `docs/adr/0131-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::provenance::code_run_provenance` dans la
+    liste desktop seulement (déclarée dans `tests/shared_commands.rs`).
+  - `src-tauri/src/db/migrations.rs` : 086 rejouée après 089, et son test
+    depuis une base 089.
+  - `CONTEXT.md`, `docs/index.md` : « journal de provenance », ADR-0131,
+    migration 086.
+- **Fichiers fork modifiés** : `code/runs.rs` (`create` n'insère qu'un run
+  nouveau, `WHERE NOT EXISTS`, pour ne pas atteindre le déclencheur de 086
+  qui refuse de remplacer un run journalisé ; ligne `run.started`),
+  `code/commands.rs` (lignes `write` de la boucle de persistance et du
+  rembobinage, point de contrôle quand l'app lâche le run),
+  `code/cli/{args.rs, mod.rs, run.rs, engine_run.rs, timeline.rs}` (la
+  sous-commande, `journal::observe` dans les deux émetteurs, `follow` à
+  l'ouverture, `close_cli_run` à la fin, `record_step` après chaque étape),
+  `code/git_panel/{git.rs (run_input), mod.rs (export au commit)}`,
+  `code/mod.rs`, `src/components/agent/CodeModeControls.tsx`,
+  `docs/parity/code.md` (+ `OPEN_CEILING` à 37 : une ligne nouvelle),
+  `docs/code-cli.md`, `src/locales/*.json`.
+- **Pièges** :
+  - Un déclencheur `BEFORE INSERT` s'exécute avant la résolution de
+    `ON CONFLICT` : `runs::create` doit rester `INSERT … SELECT … WHERE NOT
+    EXISTS`, sinon un run repris échoue.
+  - Sous `cfg(test)` la clé du trousseau est indisponible par construction
+    (`key::read_or_make`) : aucun test n'écrit dans le trousseau de la
+    personne. Un run du CLI dont la clé vient de l'environnement ne touche
+    jamais au trousseau (ADR-0123) : son journal reste non signé.
+  - `diagnostics::redact` prend `task-list.md` pour un jeton (`sk-`) : la
+    garde de la note ignore les champs `path`, déjà passés par
+    `safe_relative`.
+  - Le corpus se réécrit avec `SUBROSA_WRITE_PROVENANCE_CORPUS=1` ; un
+    fichier périmé fait échouer le test.

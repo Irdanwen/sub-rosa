@@ -1,0 +1,1100 @@
+//! The gate corpus (lot C8.2, ADR-0131): healthy notes and tampered ones,
+//! written by this file into `corpus/` and versioned there.
+//!
+//! The test rebuilds every case and fails when a committed file differs
+//! (`SUBROSA_WRITE_PROVENANCE_CORPUS=1` writes them again), then verifies
+//! each committed note as a third party would, from the files alone: every
+//! healthy note verified, every tampered one refused, with the fault it was
+//! made to show. The gate is 100 % of refusals and no false refusal.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use serde_json::{json, Value};
+
+use super::format::{self, b64, sha256_hex, Line, GENESIS};
+use super::key::{DeviceKey, Held};
+use super::verify::{self, Change, CommitFacts, Expect, Trust};
+
+const RUN: &str = "run_corpus_0001";
+const COMMIT: &str = "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00";
+const PARENT: &str = "ba5eba11ba5eba11ba5eba11ba5eba11ba5eba11";
+const TREE: &str = "7ee07ee07ee07ee07ee07ee07ee07ee07ee07ee0";
+
+fn trusted() -> Held {
+    Held::from_seed([7; 32])
+}
+fn intruder() -> Held {
+    Held::from_seed([9; 32])
+}
+
+fn oid(n: u32) -> String {
+    format!("{n:040x}")
+}
+
+/// One file of a `write` line.
+fn file(path: &str, state: &str, mode: Option<&str>, oid: Option<String>) -> Value {
+    json!({
+        "path": crate::code::mirror::safe_relative(path),
+        "path_sha256": sha256_hex(path.as_bytes()),
+        "state": state,
+        "mode": mode,
+        "oid": oid,
+        "uncertain": false,
+    })
+}
+
+fn present(path: &str, n: u32) -> Value {
+    file(path, "present", Some("100644"), Some(oid(n)))
+}
+
+fn write(step: u32, attribution: &str, files: Vec<Value>) -> (String, Value) {
+    (
+        "write".into(),
+        json!({
+            "step": step, "attribution": attribution, "call": sha256_hex(format!("call-{step}").as_bytes()),
+            "tool": "write_file", "tree": TREE, "files": files,
+        }),
+    )
+}
+
+fn tool(n: u32) -> (String, Value) {
+    (
+        "tool.call".into(),
+        json!({
+            "call": sha256_hex(format!("call-{n}").as_bytes()), "tool": "terminal", "kind": "shell", "ok": true,
+            "path": null, "path_sha256": null, "command_sha256": sha256_hex(b"cargo test"), "query_sha256": null,
+        }),
+    )
+}
+
+fn usage() -> (String, Value) {
+    (
+        "model.usage".into(),
+        json!({
+            "model": "kimi-k2-7-code", "input_tokens": 1767, "output_tokens": 6, "cached_tokens": 0,
+            "cost_micro_usd": 80, "estimated": false, "route_declared": "tee",
+            "receipt": {"status": "absent", "reason": "the operator provides no attestation receipt per completion"},
+        }),
+    )
+}
+
+fn approval() -> (String, Value) {
+    (
+        "approval".into(),
+        json!({
+            "phase": "resolved", "request": sha256_hex(b"req-1"), "kind": null, "command_sha256": null,
+            "rule_sha256": null, "decision": "once", "by": "user",
+        }),
+    )
+}
+
+fn started() -> (String, Value) {
+    (
+        "run.started".into(),
+        json!({
+            "engine": "hermes", "mode": "build", "model": "kimi-k2-7-code", "source": "cli",
+            "attestation": "inference only, by the operator; this device's signature covers the rest",
+        }),
+    )
+}
+
+fn run_end() -> (String, Value) {
+    (
+        "checkpoint".into(),
+        json!({"kind": "run_end", "commit": null, "base": null, "prefix": null, "before_run": []}),
+    )
+}
+
+fn commit_seal(prefix: &str, before_run: Vec<Value>) -> (String, Value) {
+    (
+        "checkpoint".into(),
+        json!({"kind": "commit", "commit": COMMIT, "base": PARENT, "prefix": prefix, "before_run": before_run}),
+    )
+}
+
+/// Builds the lines of `items`: seq from 1, chained, each checkpoint
+/// filled (`alg`, `signed_seq`, `head`, `key`) and signed by `key`.
+fn build(items: &[(String, Value)], key: &dyn DeviceKey) -> Vec<Line> {
+    build_from(items, key, 1, GENESIS, RUN)
+}
+
+fn build_from(
+    items: &[(String, Value)],
+    key: &dyn DeviceKey,
+    first: u64,
+    genesis: &str,
+    run: &str,
+) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut prev = genesis.to_string();
+    for (i, (kind, body)) in items.iter().enumerate() {
+        let seq = first + i as u64;
+        let mut body = body.clone();
+        if kind == "checkpoint" {
+            body["alg"] = json!("ed25519");
+            body["signed_seq"] = json!(seq - 1);
+            body["head"] = json!(prev);
+            body["key"] = json!(b64(&key.public().unwrap()));
+            body["signature"] = json!("");
+            let message = format::signed_message(run, seq, &body).unwrap();
+            body["signature"] = json!(b64(&key.sign(&message).unwrap()));
+        }
+        let at = format!("2026-11-19T10:{:02}:{:02}.000Z", seq / 60, seq % 60);
+        let line = format::line(run, seq, kind, &at, body, &prev).unwrap();
+        prev = line.hash.clone();
+        lines.push(line);
+    }
+    lines
+}
+
+fn note(lines: &[Line]) -> String {
+    format::render_note(lines)
+}
+
+fn facts(changes: Vec<(&str, Option<(&str, String)>)>) -> CommitFacts {
+    CommitFacts {
+        commit: COMMIT.into(),
+        base: Some(PARENT.into()),
+        changes: changes
+            .into_iter()
+            .map(|(path, after)| Change {
+                path: path.into(),
+                after: after.map(|(m, o)| (m.to_string(), o)),
+            })
+            .collect(),
+    }
+}
+
+/// The healthy runs the tampered ones are made from.
+fn journal_commit() -> Vec<(String, Value)> {
+    vec![
+        started(),
+        tool(1),
+        usage(),
+        write(
+            1,
+            "tool",
+            vec![
+                present("src/lib.rs", 1),
+                file("old.txt", "absent", None, None),
+            ],
+        ),
+        approval(),
+        tool(2),
+        usage(),
+        write(2, "tool", vec![present("src/main.rs", 2)]),
+        write(3, "hand", vec![present("README.md", 3)]),
+        commit_seal("", vec![]),
+    ]
+}
+
+fn facts_commit() -> CommitFacts {
+    facts(vec![
+        ("src/lib.rs", Some(("100644", oid(1)))),
+        ("old.txt", None),
+        ("src/main.rs", Some(("100644", oid(2)))),
+        ("README.md", Some(("100644", oid(3)))),
+    ])
+}
+
+fn journal_condensed() -> Vec<(String, Value)> {
+    let mut items = vec![started(), tool(1), usage(), tool(2), usage()];
+    items.push((
+        "condensation".into(),
+        json!({"forgotten": [2, 3], "reason": "the context was compacted"}),
+    ));
+    items.push(write(1, "tool", vec![present("a.txt", 9)]));
+    items.push(run_end());
+    items
+}
+
+fn journal_prefix() -> Vec<(String, Value)> {
+    vec![
+        started(),
+        write(
+            1,
+            "tool",
+            vec![present("app/x.rs", 4), present("api_key_holder.txt", 5)],
+        ),
+        commit_seal("sub", vec![present("notes.md", 6)]),
+    ]
+}
+
+fn facts_prefix() -> CommitFacts {
+    facts(vec![
+        ("sub/app/x.rs", Some(("100644", oid(4)))),
+        ("sub/api_key_holder.txt", Some(("100644", oid(5)))),
+        ("sub/notes.md", Some(("100644", oid(6)))),
+    ])
+}
+
+/// A case: a note, what it is compared with, and the verdict it must get.
+struct Case {
+    name: String,
+    note: String,
+    facts: Option<CommitFacts>,
+    commit: Option<String>,
+    /// `None`: verified. Otherwise the fault's code.
+    refused: Option<&'static str>,
+}
+
+fn case(
+    name: &str,
+    note: String,
+    facts: Option<CommitFacts>,
+    refused: Option<&'static str>,
+) -> Case {
+    Case {
+        name: name.into(),
+        note,
+        facts,
+        commit: None,
+        refused,
+    }
+}
+
+/// Replaces line `i` (0-based) of a note's journal lines by `text`.
+fn with_line(lines: &[Line], i: usize, text: &str) -> String {
+    let mut texts: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    texts[i] = text.to_string();
+    joined(&texts)
+}
+
+fn joined(texts: &[String]) -> String {
+    let mut out = format!("{}\n", format::NOTE_HEADER);
+    for t in texts {
+        out.push_str(t);
+        out.push('\n');
+    }
+    out
+}
+
+/// The text of `line` with its body changed by `edit`, its hash left as
+/// is (the next line's `prev` no longer matches).
+fn edited(line: &Line, edit: impl FnOnce(&mut Value)) -> String {
+    let mut body = line.body.clone();
+    edit(&mut body);
+    format::line(&line.run, line.seq, &line.kind, &line.at, body, &line.prev)
+        .unwrap()
+        .text
+}
+
+/// The run's original checkpoint moved to the end of `lines`, relinked
+/// (`prev`, `head`, `signed_seq`, `seq`) but not signed again: a chain
+/// restitched by someone who does not hold the key.
+fn stale_checkpoint(original: &Line, lines: &[Line]) -> String {
+    let mut texts: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    let before = &lines[lines.len() - 2];
+    let mut body = original.body.clone();
+    body["head"] = json!(before.hash);
+    body["signed_seq"] = json!(before.seq);
+    let moved = format::line(
+        &original.run,
+        before.seq + 1,
+        "checkpoint",
+        &original.at,
+        body,
+        &before.hash,
+    )
+    .unwrap();
+    let n = texts.len();
+    texts[n - 1] = moved.text;
+    joined(&texts)
+}
+
+fn items_edited(
+    items: &[(String, Value)],
+    i: usize,
+    edit: impl FnOnce(&mut Value),
+) -> Vec<(String, Value)> {
+    let mut items = items.to_vec();
+    edit(&mut items[i].1);
+    items
+}
+
+#[allow(clippy::too_many_lines)]
+fn cases() -> Vec<Case> {
+    let key = trusted();
+    let other = intruder();
+    let c = journal_commit();
+    let lc = build(&c, &key);
+    let fc = facts_commit();
+    let k = journal_condensed();
+    let lk = build(&k, &key);
+    let p = journal_prefix();
+    let lp = build(&p, &key);
+    let fp = facts_prefix();
+    let last = lc.len() - 1;
+    let texts = |lines: &[Line]| -> Vec<String> { lines.iter().map(|l| l.text.clone()).collect() };
+
+    let mut out = vec![
+        // Healthy.
+        case("sane-01-commit", note(&lc), Some(fc.clone()), None),
+        case("sane-02-condensed-run-end", note(&lk), None, None),
+        case(
+            "sane-03-subfolder-before-run",
+            note(&lp),
+            Some(fp.clone()),
+            None,
+        ),
+        case(
+            "sane-04-run-end-then-commit",
+            note(&build(
+                &[
+                    started(),
+                    write(1, "tool", vec![present("f.txt", 7)]),
+                    run_end(),
+                    commit_seal("", vec![]),
+                ],
+                &key,
+            )),
+            Some(facts(vec![("f.txt", Some(("100644", oid(7))))])),
+            None,
+        ),
+        case(
+            "sane-05-later-write-wins",
+            note(&build(
+                &[
+                    started(),
+                    write(1, "tool", vec![present("f.txt", 7)]),
+                    write(2, "rewind", vec![present("f.txt", 8)]),
+                    commit_seal("", vec![]),
+                ],
+                &key,
+            )),
+            Some(facts(vec![("f.txt", Some(("100644", oid(8))))])),
+            None,
+        ),
+        case(
+            "sane-06-untouched-journaled-file",
+            note(&lc),
+            Some(facts(vec![("src/lib.rs", Some(("100644", oid(1))))])),
+            None,
+        ),
+    ];
+
+    // Lines removed, moved, inserted.
+    let mut t = texts(&lc);
+    t.remove(3);
+    out.push(case(
+        "bad-01-line-removed",
+        joined(&t),
+        Some(fc.clone()),
+        Some("seq"),
+    ));
+    let mut t = texts(&lc);
+    t.remove(0);
+    out.push(case(
+        "bad-02-first-line-removed",
+        joined(&t),
+        Some(fc.clone()),
+        Some("seq"),
+    ));
+    let mut t = texts(&lc);
+    t.swap(4, 5);
+    out.push(case(
+        "bad-03-lines-swapped",
+        joined(&t),
+        Some(fc.clone()),
+        Some("seq"),
+    ));
+    let mut t = texts(&lc);
+    t.insert(2, lc[1].text.clone());
+    out.push(case(
+        "bad-04-line-duplicated",
+        joined(&t),
+        Some(fc.clone()),
+        Some("seq"),
+    ));
+    // Moved and renumbered: the chain breaks.
+    let mut moved = c.clone();
+    moved.swap(1, 2);
+    let renumbered = build(&moved, &key);
+    let mut t = texts(&lc);
+    t[1] = renumbered[1].text.clone();
+    t[2] = renumbered[2].text.clone();
+    out.push(case(
+        "bad-05-reordered-renumbered",
+        joined(&t),
+        Some(fc.clone()),
+        Some("chain"),
+    ));
+    // A line inserted with its own seq and the rest renumbered, unsigned anew.
+    let mut inserted = c.clone();
+    inserted.insert(3, tool(9));
+    out.push(case(
+        "bad-06-line-inserted",
+        stale_checkpoint(&lc[last], &build(&inserted, &key)),
+        Some(fc.clone()),
+        Some("bad_signature"),
+    ));
+
+    // Lines changed.
+    out.push(case(
+        "bad-07-body-changed",
+        with_line(
+            &lc,
+            2,
+            &edited(&lc[2], |b| b["output_tokens"] = json!(6000)),
+        ),
+        Some(fc.clone()),
+        Some("chain"),
+    ));
+    // Changed and every hash after it recomputed: the signature fails.
+    let restitched = build(
+        &items_edited(&c, 2, |b| b["output_tokens"] = json!(6000)),
+        &key,
+    );
+    out.push(case(
+        "bad-08-chain-restitched",
+        stale_checkpoint(&lc[last], &restitched),
+        Some(fc.clone()),
+        Some("bad_signature"),
+    ));
+    // Restitched and signed again, by a key nobody trusts.
+    out.push(case(
+        "bad-09-restitched-resigned-other-key",
+        note(&build(
+            &items_edited(&c, 2, |b| b["output_tokens"] = json!(6000)),
+            &other,
+        )),
+        Some(fc.clone()),
+        Some("untrusted_key"),
+    ));
+    out.push(case(
+        "bad-10-whole-note-other-key",
+        note(&build(&c, &other)),
+        Some(fc.clone()),
+        Some("untrusted_key"),
+    ));
+    out.push(case(
+        "bad-11-signature-of-other-key",
+        with_line(
+            &lc,
+            last,
+            &edited(&lc[last], |b| {
+                let message = format::signed_message(RUN, lc[last].seq, b).unwrap();
+                b["signature"] = json!(b64(&intruder().sign(&message).unwrap()));
+            }),
+        ),
+        Some(fc.clone()),
+        Some("bad_signature"),
+    ));
+    out.push(case(
+        "bad-12-signature-flipped",
+        with_line(
+            &lc,
+            last,
+            &edited(&lc[last], |b| {
+                let mut sig = format::unb64(b["signature"].as_str().unwrap()).unwrap();
+                sig[10] ^= 1;
+                b["signature"] = json!(b64(&sig));
+            }),
+        ),
+        Some(fc.clone()),
+        Some("bad_signature"),
+    ));
+    out.push(case(
+        "bad-13-signature-not-base64",
+        with_line(
+            &lc,
+            last,
+            &edited(&lc[last], |b| b["signature"] = json!("not a signature")),
+        ),
+        Some(fc.clone()),
+        Some("bad_signature"),
+    ));
+    out.push(case(
+        "bad-14-key-not-a-key",
+        with_line(&lc, last, &edited(&lc[last], |b| b["key"] = json!("AAAA"))),
+        Some(fc.clone()),
+        Some("bad_key"),
+    ));
+    out.push(case(
+        "bad-15-model-changed",
+        with_line(
+            &lc,
+            2,
+            &edited(&lc[2], |b| b["model"] = json!("another-model")),
+        ),
+        Some(fc.clone()),
+        Some("chain"),
+    ));
+    out.push(case(
+        "bad-16-route-declared-changed",
+        with_line(
+            &lc,
+            6,
+            &edited(&lc[6], |b| b["route_declared"] = json!("direct")),
+        ),
+        Some(fc.clone()),
+        Some("chain"),
+    ));
+    out.push(case(
+        "bad-17-other-run",
+        with_line(
+            &lc,
+            1,
+            &format::line(
+                "run_other",
+                2,
+                &lc[1].kind,
+                &lc[1].at,
+                lc[1].body.clone(),
+                &lc[1].prev,
+            )
+            .unwrap()
+            .text,
+        ),
+        Some(fc.clone()),
+        Some("other_run"),
+    ));
+    out.push(case(
+        "bad-18-first-line-linked",
+        note(&build_from(&c, &key, 1, &"1".repeat(64), RUN)),
+        Some(fc.clone()),
+        Some("chain"),
+    ));
+    out.push(case(
+        "bad-19-seq-from-two",
+        note(&build_from(&c, &other, 2, GENESIS, RUN)),
+        Some(fc.clone()),
+        Some("seq"),
+    ));
+
+    // Cut, extended, not a note.
+    let whole = note(&lc);
+    out.push(case(
+        "bad-20-note-cut-mid-line",
+        whole[..whole.len() - 40].to_string(),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-21-note-cut-before-checkpoint",
+        note(&lc[..last]),
+        Some(fc.clone()),
+        Some("unsigned"),
+    ));
+    let mut extended = c.clone();
+    extended.push(tool(7));
+    out.push(case(
+        "bad-22-line-after-checkpoint",
+        note(&build(&extended, &key)),
+        Some(fc.clone()),
+        Some("unsigned"),
+    ));
+    out.push(case(
+        "bad-23-no-header",
+        whole.replacen("subrosa-provenance/1\n", "", 1),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-24-other-version",
+        whole.replacen("subrosa-provenance/1", "subrosa-provenance/2", 1),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-25-empty-line",
+        whole.replacen(
+            &format!("{}\n", lc[2].text),
+            &format!("{}\n\n", lc[2].text),
+            1,
+        ),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-26-not-canonical-spaces",
+        with_line(&lc, 1, &lc[1].text.replacen(",", ", ", 1)),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-27-fields-reordered",
+        with_line(
+            &lc,
+            1,
+            &lc[1].text.replacen("{\"at\":", "{\"zz\":0,\"at\":", 1),
+        ),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-28-float-number",
+        with_line(
+            &lc,
+            2,
+            &lc[2]
+                .text
+                .replacen("\"output_tokens\":6", "\"output_tokens\":6.0", 1),
+        ),
+        Some(fc.clone()),
+        Some("malformed"),
+    ));
+    out.push(case(
+        "bad-29-note-without-checkpoint",
+        note(&build(&[started(), tool(1)], &key)),
+        None,
+        Some("unsigned"),
+    ));
+
+    // Bodies that lie.
+    out.push(case(
+        "bad-30-unknown-type",
+        note(&build(
+            &[started(), ("shell.secret".into(), json!({})), run_end()],
+            &key,
+        )),
+        None,
+        Some("type"),
+    ));
+    out.push(case(
+        "bad-31-extra-field",
+        note(&build(
+            &items_edited(&c, 1, |b| b["note"] = json!("hi")),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-32-missing-field",
+        note(&build(
+            &items_edited(&c, 1, |b| {
+                b.as_object_mut().unwrap().remove("ok");
+            }),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-33-receipt-invented",
+        note(&build(
+            &items_edited(&c, 2, |b| {
+                b["receipt"] = json!({"status": "present", "reason": "attested in a TEE"});
+            }),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-34-receipt-with-attestation",
+        note(&build(
+            &items_edited(&c, 2, |b| {
+                b["receipt"]["quote"] = json!("AAAA");
+            }),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-35-path-not-its-hash",
+        note(&build(
+            &items_edited(&c, 3, |b| b["files"][0]["path"] = json!("src/other.rs")),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-36-present-without-object",
+        note(&build(
+            &items_edited(&c, 3, |b| b["files"][0]["oid"] = json!(null)),
+            &key,
+        )),
+        Some(fc.clone()),
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-37-run-end-names-commit",
+        note(&build(
+            &[started(), (
+                "checkpoint".into(),
+                json!({"kind": "run_end", "commit": COMMIT, "base": null, "prefix": null, "before_run": []}),
+            )],
+            &key,
+        )),
+        None,
+        Some("checkpoint"),
+    ));
+    out.push(case(
+        "bad-38-checkpoint-signs-older-line",
+        with_line(
+            &lc,
+            last,
+            &edited(&lc[last], |b| b["signed_seq"] = json!(3)),
+        ),
+        Some(fc.clone()),
+        Some("checkpoint"),
+    ));
+    out.push(case(
+        "bad-39-checkpoint-names-other-head",
+        with_line(
+            &lc,
+            last,
+            &edited(&lc[last], |b| b["head"] = json!("2".repeat(64))),
+        ),
+        Some(fc.clone()),
+        Some("checkpoint"),
+    ));
+
+    // Condensations that lie.
+    let condensation = |forgotten: Value| -> String {
+        note(&build(
+            &items_edited(&k, 5, |b| b["forgotten"] = forgotten),
+            &key,
+        ))
+    };
+    out.push(case(
+        "bad-40-condensation-forgets-a-write",
+        {
+            let mut items = k.clone();
+            items.insert(1, write(9, "tool", vec![present("z.txt", 10)]));
+            items[6].1["forgotten"] = json!([2, 3]);
+            note(&build(&items, &key))
+        },
+        None,
+        Some("condensation"),
+    ));
+    out.push(case(
+        "bad-41-condensation-forgets-the-start",
+        condensation(json!([1])),
+        None,
+        Some("condensation"),
+    ));
+    out.push(case(
+        "bad-42-condensation-forgets-the-future",
+        condensation(json!([2, 7])),
+        None,
+        Some("condensation"),
+    ));
+    out.push(case(
+        "bad-43-condensation-forgets-itself",
+        condensation(json!([6])),
+        None,
+        Some("condensation"),
+    ));
+    out.push(case(
+        "bad-44-condensation-forgets-twice",
+        {
+            let mut items = k.clone();
+            items.insert(
+                6,
+                (
+                    "condensation".into(),
+                    json!({"forgotten": [3], "reason": "again"}),
+                ),
+            );
+            note(&build(&items, &key))
+        },
+        None,
+        Some("condensation"),
+    ));
+    out.push(case(
+        "bad-45-condensation-out-of-order",
+        condensation(json!([3, 2])),
+        None,
+        Some("body"),
+    ));
+    out.push(case(
+        "bad-46-condensation-inserted-unsigned",
+        {
+            let mut items = k.clone();
+            items.insert(
+                5,
+                (
+                    "condensation".into(),
+                    json!({"forgotten": [4], "reason": "x"}),
+                ),
+            );
+            stale_checkpoint(&lk[lk.len() - 1], &build(&items, &key))
+        },
+        None,
+        Some("bad_signature"),
+    ));
+
+    // The diff does not match.
+    let mut f = fc.clone();
+    f.changes[2].after = Some(("100644".into(), oid(99)));
+    out.push(case(
+        "bad-47-file-changed-after",
+        note(&lc),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    let mut f = fc.clone();
+    f.changes.push(Change {
+        path: "src/secret_backdoor.rs".into(),
+        after: Some(("100644".into(), oid(42))),
+    });
+    out.push(case(
+        "bad-48-file-added-undeclared",
+        note(&lc),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    let mut f = fc.clone();
+    f.changes.push(Change {
+        path: "Cargo.toml".into(),
+        after: None,
+    });
+    out.push(case(
+        "bad-49-file-deleted-undeclared",
+        note(&lc),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    let mut f = fc.clone();
+    f.changes[0].after = Some(("100755".into(), oid(1)));
+    out.push(case(
+        "bad-50-mode-changed",
+        note(&lc),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    let mut f = fc.clone();
+    f.changes[1].after = Some(("100644".into(), oid(11)));
+    out.push(case(
+        "bad-51-deleted-file-restored",
+        note(&lc),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    let mut f = fp.clone();
+    f.changes.push(Change {
+        path: "elsewhere/x.rs".into(),
+        after: Some(("100644".into(), oid(12))),
+    });
+    out.push(case(
+        "bad-52-change-outside-folder",
+        note(&lp),
+        Some(f),
+        Some("undeclared_change"),
+    ));
+    let mut f = fc.clone();
+    f.base = Some("d".repeat(40));
+    out.push(case(
+        "bad-53-diff-from-other-base",
+        note(&lc),
+        Some(f),
+        Some("commit"),
+    ));
+    let mut f = fc.clone();
+    f.commit = "e".repeat(40);
+    out.push(case(
+        "bad-54-diff-of-other-commit",
+        note(&lc),
+        Some(f),
+        Some("commit"),
+    ));
+    out.push(case(
+        "bad-55-diff-not-compared",
+        note(&lc),
+        None,
+        Some("diff_not_compared"),
+    ));
+    let mut f = fp.clone();
+    f.changes.retain(|c| c.path != "sub/notes.md");
+    out.push(case(
+        "bad-56-before-run-lies",
+        note(&lp),
+        Some(f),
+        Some("before_run"),
+    ));
+    out.push(case(
+        "bad-57-unknown-state-in-diff",
+        note(&build(
+            &[
+                started(),
+                write(1, "tool", vec![file("f.txt", "unknown", None, None)]),
+                commit_seal("", vec![]),
+            ],
+            &key,
+        )),
+        Some(facts(vec![("f.txt", Some(("100644", oid(7))))])),
+        Some("undeclared_change"),
+    ));
+    let mut attached = case(
+        "bad-58-note-of-another-commit",
+        note(&lc),
+        Some(fc),
+        Some("commit"),
+    );
+    attached.commit = Some("f".repeat(40));
+    out.push(attached);
+    out
+}
+
+fn corpus_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/code/provenance/corpus")
+}
+
+fn facts_json(facts: &CommitFacts) -> Value {
+    json!({
+        "commit": facts.commit,
+        "base": facts.base,
+        "changes": facts.changes.iter().map(|c| json!({
+            "path": c.path,
+            "after": c.after.as_ref().map(|(m, o)| json!({"mode": m, "oid": o})),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn facts_from(value: &Value) -> CommitFacts {
+    CommitFacts {
+        commit: value["commit"].as_str().unwrap().into(),
+        base: value["base"].as_str().map(str::to_string),
+        changes: value["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| Change {
+                path: c["path"].as_str().unwrap().into(),
+                after: c["after"].as_object().map(|a| {
+                    (
+                        a["mode"].as_str().unwrap().into(),
+                        a["oid"].as_str().unwrap().into(),
+                    )
+                }),
+            })
+            .collect(),
+    }
+}
+
+/// The files the corpus is made of: one note per case, and `index.json`
+/// (what each is compared with and the verdict it must get), and
+/// `trusted.json` (the one key the corpus trusts, `keys.json`'s format).
+fn rendered() -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let mut index = Vec::new();
+    for case in cases() {
+        files.insert(format!("{}.note", case.name), case.note.clone());
+        index.push(json!({
+            "name": case.name,
+            "commit": case.commit,
+            "facts": case.facts.as_ref().map(facts_json),
+            "refused": case.refused,
+        }));
+    }
+    let public = trusted().public().unwrap();
+    files.insert(
+        "trusted.json".into(),
+        serde_json::to_string_pretty(&json!({"keys": [{
+            "public": b64(&public), "fingerprint": format::fingerprint(&public), "label": "corpus",
+        }]}))
+        .unwrap()
+            + "\n",
+    );
+    files.insert(
+        "index.json".into(),
+        serde_json::to_string_pretty(&json!({"cases": index})).unwrap() + "\n",
+    );
+    files
+}
+
+/// Writes the corpus again when asked, once per process, before either
+/// test reads it.
+fn written_if_asked() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        if std::env::var_os("SUBROSA_WRITE_PROVENANCE_CORPUS").is_none() {
+            return;
+        }
+        let dir = corpus_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        for (name, text) in &rendered() {
+            std::fs::write(dir.join(name), text).unwrap();
+        }
+    });
+}
+
+#[test]
+fn the_corpus_on_disk_is_the_one_this_file_makes() {
+    written_if_asked();
+    let dir = corpus_dir();
+    let files = rendered();
+    let mut on_disk: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    on_disk.sort();
+    let made: Vec<String> = files.keys().cloned().collect();
+    assert_eq!(on_disk, made, "run with SUBROSA_WRITE_PROVENANCE_CORPUS=1");
+    for (name, text) in &files {
+        let disk = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(
+            &disk, text,
+            "{name} is stale: run with SUBROSA_WRITE_PROVENANCE_CORPUS=1"
+        );
+    }
+}
+
+/// The gate: from the committed files alone, as a third party reads them.
+#[test]
+fn the_gate_refuses_every_tampered_note_and_no_healthy_one() {
+    written_if_asked();
+    let dir = corpus_dir();
+    let trust = Trust {
+        keys: super::key::trusted_from(&std::fs::read(dir.join("trusted.json")).unwrap())
+            .iter()
+            .filter_map(|k| super::key::decode_public(&k.public))
+            .collect(),
+    };
+    assert_eq!(trust.keys.len(), 1);
+    let index: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
+    let (mut tampered, mut refused, mut healthy, mut passed) = (0, 0, 0, 0);
+    let mut wrong = Vec::new();
+    for case in index["cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let note = std::fs::read_to_string(dir.join(format!("{name}.note"))).unwrap();
+        let expect = Expect {
+            commit: case["commit"].as_str().map(str::to_string),
+            facts: case["facts"]
+                .as_object()
+                .map(|_| facts_from(&case["facts"])),
+        };
+        let verdict = verify::verify(&note, &trust, &expect);
+        match case["refused"].as_str() {
+            None => {
+                healthy += 1;
+                match verdict {
+                    Ok(_) => passed += 1,
+                    Err(fault) => wrong.push(format!("{name}: refused a healthy note: {fault:?}")),
+                }
+            }
+            Some(code) => {
+                tampered += 1;
+                match verdict {
+                    Err(fault) if fault.code == code => refused += 1,
+                    Err(fault) => {
+                        refused += 1;
+                        wrong.push(format!(
+                            "{name}: refused, but as {} ({}), not {code}",
+                            fault.code, fault.message
+                        ));
+                    }
+                    Ok(_) => wrong.push(format!("{name}: VERIFIED a tampered note")),
+                }
+            }
+        }
+    }
+    println!("provenance gate: {refused}/{tampered} tampered refused, {passed}/{healthy} healthy verified");
+    assert!(tampered >= 50, "the corpus has {tampered} tampered notes");
+    assert!(healthy >= 5);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(refused, tampered);
+    assert_eq!(passed, healthy);
+}

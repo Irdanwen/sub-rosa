@@ -10,6 +10,7 @@ pub mod args;
 pub mod budget;
 mod engine_run;
 pub mod gateway;
+mod provenance;
 mod run;
 pub mod sink;
 pub mod state;
@@ -62,6 +63,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                 .write_all(crate::code::server::USAGE.as_bytes());
             run::EXIT_COMPLETED
         }
+        Ok(args::Invocation::Provenance(provenance_args)) => provenance::main(&provenance_args),
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
             run::EXIT_COMPLETED

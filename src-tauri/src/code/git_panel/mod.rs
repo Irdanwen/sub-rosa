@@ -264,11 +264,16 @@ pub async fn code_git_commit(
     if let Some(refused) = gate::refusal(&gate::blockers(&review)) {
         return Err(refused);
     }
-    blocking(move || {
+    let session_id = request.session_id.clone();
+    let committed = blocking(move || {
         let repo = git::Repo::open(&folder, Some(&data))?;
         git::commit(&repo, &request.message).map(|commit| Committed { commit })
     })
-    .await
+    .await?;
+    // The run's journal closes on the commit and goes with it as its note
+    // (lot C8.2, ADR-0131). Best effort: the commit stands either way.
+    crate::code::provenance::export_app_commit(&app, &session_id, &committed.commit).await;
+    Ok(committed)
 }
 
 #[derive(Debug, Deserialize)]

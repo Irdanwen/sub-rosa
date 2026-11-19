@@ -74,13 +74,17 @@ fn now() -> String {
 }
 
 /// Inserts the run, or leaves an existing one as it is (a resumed run).
+/// The `WHERE NOT EXISTS` keeps a resumed run's insert from reaching the
+/// trigger of 086 that refuses to replace a run with a provenance journal
+/// (a `BEFORE INSERT` trigger fires before `ON CONFLICT` is resolved).
 pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError> {
     let now = now();
-    query(
+    let inserted = query(
         "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd,
                                 spent_usd, status, source, created_at, updated_at, temporary)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9,
-                 EXISTS(SELECT 1 FROM agent_tasks WHERE hermes_session_id = ?3 AND ephemeral = 1))
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9,
+                EXISTS(SELECT 1 FROM agent_tasks WHERE hermes_session_id = ?3 AND ephemeral = 1)
+         WHERE NOT EXISTS (SELECT 1 FROM code_runs WHERE id = ?1)
          ON CONFLICT(id) DO NOTHING",
     )
     .bind(run.id)
@@ -94,7 +98,24 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .bind(&now)
     .execute(pool)
     .await
-    .map_err(failed)?;
+    .map_err(failed)?
+    .rows_affected()
+        > 0;
+    // A new run opens its provenance journal (lot C8.2, ADR-0131); a
+    // resumed one goes on with its own.
+    if inserted {
+        let body = crate::code::provenance::journal::run_started(
+            run.engine,
+            run.mode,
+            run.model,
+            run.source.as_str(),
+        );
+        if let Err(error) =
+            crate::code::provenance::journal::append(pool, run.id, "run.started", body).await
+        {
+            tracing::warn!(code = %error.code, "provenance: the run's first line was not written");
+        }
+    }
     // The code service learns the run's mode from its row (lot C2.5): a run
     // resumed keeps the mode it was left in.
     let mode: Option<String> = query("SELECT mode FROM code_runs WHERE id = ?1")

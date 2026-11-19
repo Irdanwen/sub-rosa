@@ -299,6 +299,33 @@ last message.
 `src/test/subrosa-code-workflow.test.ts` holds these rules on the template,
 and runs the publishing job's own scripts on a scratch repository.
 
+## Provenance (lot C8.2)
+
+Every run keeps a **provenance journal** (ADR-0131): its start, each step's
+writes with the git object of every file, its tool calls, approvals,
+completions' metering and errors, appended to only and chained by SHA-256 in
+the app's database (`code_run_events`). At the end of a run whose key came
+from the keychain, the CLI signs a checkpoint with its own provenance key
+(Ed25519, keychain item `xyz.carpediem.subrosa.code-provenance` / `cli`); a
+run keyed by `SUBROSA_DEV_API_KEY` never touches the keychain, and its
+journal stays unsigned.
+
+    subrosa-code provenance attach <run_id> <commit>   # close the journal on a commit, write its note
+    subrosa-code provenance export <run_id>            # the journal up to its last checkpoint
+    subrosa-code provenance verify HEAD                # offline: the note of HEAD, in this repository
+    subrosa-code provenance verify note.txt --key <base64> --repo <folder>
+
+The note lives under `refs/notes/subrosa-provenance` (push it with
+`git push origin refs/notes/subrosa-provenance`). `verify` trusts this
+device's keys (`<data>/code-provenance/keys.json`), each `--key`, and a
+`--trusted` list in the same format; it prints `verified: …` and exits 0, or
+`not verified: line N (seq S): <why> [<code>]` and exits 1. It checks the
+chain, the signature, the continuity, the condensations and, for a commit,
+that every file the diff changes is what the journal last recorded (a change
+no step declared is refused). Carpe Diem returns no attestation receipt per
+completion, so every receipt reads absent: its TEE attests the inference,
+not what ran on the Mac, which only the device's signature covers.
+
 ## What it does not do yet
 
 - Claude Code runs a new run only (no `--resume`), in build mode, in a

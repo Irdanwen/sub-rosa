@@ -25,6 +25,11 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
                            [--data-dir <folder>]
        subrosa-code timeline set-aside-discard <run_id> <id>
                            [--data-dir <folder>]
+       subrosa-code provenance verify <commit|file> [--repo <folder>]
+                           [--key <base64>] [--trusted <keys.json>]
+                           [--data-dir <folder>]
+       subrosa-code provenance attach <run_id> <commit> [--data-dir <folder>]
+       subrosa-code provenance export <run_id> [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
@@ -48,6 +53,14 @@ names): what it covered is then an ordinary folder of the timeline, named
 once. `rewind --keep-moved-repos`
 keeps what a call changed in a nested repository whose branch or commit
 moved during that call (by default it is undone, and named).
+`provenance verify` checks a commit's provenance note (or a note in a
+file) offline: its chain, its signature by a trusted key (this device's
+own, `--key` and `--trusted`), its continuity, its condensations, and that
+the commit's diff is what the journal recorded; it prints the verdict and
+the first faulty line, and exits 0 only when verified (docs/code-cli.md).
+`provenance attach` closes a run's journal on a commit and writes it as
+the commit's note; `provenance export` prints a run's journal up to its
+last checkpoint.
 
 Options:
   --dir <folder>        The folder the run works in.
@@ -120,8 +133,71 @@ pub enum Invocation {
     /// `serve --help` and its siblings.
     #[cfg(unix)]
     ServerHelp,
+    /// `provenance verify|attach|export` (lot C8.2, ADR-0131).
+    Provenance(ProvenanceArgs),
     Help,
     Version,
+}
+
+/// `provenance verify <commit|file>`, `attach <run> <commit>`, `export <run>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvenanceArgs {
+    /// `verify`, `attach` or `export`.
+    pub command: String,
+    /// The commit or the file (`verify`), the run (`attach`, `export`).
+    pub target: String,
+    /// `attach`: the commit.
+    pub commit: Option<String>,
+    /// `verify`: the repository (default: the current folder).
+    pub repo: Option<PathBuf>,
+    /// `verify`: public keys trusted besides this device's own.
+    pub keys: Vec<String>,
+    pub trusted: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+}
+
+fn parse_provenance<I: Iterator<Item = String>>(mut args: I) -> Result<ProvenanceArgs, String> {
+    let usage = "`provenance` takes `verify <commit|file>`, `attach <run_id> <commit>` or `export <run_id>`. Try `subrosa-code --help`.";
+    let command = args.next().ok_or(usage)?;
+    if !matches!(command.as_str(), "verify" | "attach" | "export") {
+        return Err(usage.into());
+    }
+    let mut out = ProvenanceArgs {
+        command: command.clone(),
+        ..ProvenanceArgs::default()
+    };
+    let mut positional = Vec::new();
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("`{name}` takes a value."));
+        match arg.as_str() {
+            "--data-dir" if out.data_dir.is_none() => {
+                out.data_dir = Some(PathBuf::from(value("--data-dir")?));
+            }
+            "--repo" if command == "verify" && out.repo.is_none() => {
+                out.repo = Some(PathBuf::from(value("--repo")?));
+            }
+            "--key" if command == "verify" => out.keys.push(value("--key")?),
+            "--trusted" if command == "verify" && out.trusted.is_none() => {
+                out.trusted = Some(PathBuf::from(value("--trusted")?));
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("`provenance {command}` does not take `{other}`."))
+            }
+            _ => positional.push(arg),
+        }
+    }
+    let wanted = if command == "attach" { 2 } else { 1 };
+    if positional.len() != wanted {
+        return Err(usage.into());
+    }
+    out.target = positional.remove(0);
+    if command == "attach" {
+        out.commit = positional.pop();
+    }
+    if command != "verify" {
+        parse_run_id(&out.target)?;
+    }
+    Ok(out)
 }
 
 /// `steps` and `rewind`.
@@ -342,6 +418,7 @@ where
             return crate::code::server::parse(command, rest.into_iter()).map(Invocation::Server);
         }
         Some("run") => {}
+        Some("provenance") => return parse_provenance(args).map(Invocation::Provenance),
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
         Some("timeline") => {
@@ -869,5 +946,43 @@ mod tests {
         for name in ["RUST_LOG", "NODE_OPTIONS", "LANG", "CI"] {
             assert!(run(&["--pass-env", name]).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn provenance_takes_its_three_commands_and_nothing_else() {
+        let Invocation::Provenance(verify) = parse([
+            "provenance",
+            "verify",
+            "HEAD",
+            "--repo",
+            "/r",
+            "--key",
+            "k1",
+            "--key",
+            "k2",
+        ])
+        .unwrap() else {
+            panic!("verify");
+        };
+        assert_eq!(verify.target, "HEAD");
+        assert_eq!(verify.repo, Some(PathBuf::from("/r")));
+        assert_eq!(verify.keys, vec!["k1".to_string(), "k2".to_string()]);
+        let Invocation::Provenance(attach) =
+            parse(["provenance", "attach", "run_1", "abc"]).unwrap()
+        else {
+            panic!("attach");
+        };
+        assert_eq!(
+            (attach.target.as_str(), attach.commit.as_deref()),
+            ("run_1", Some("abc"))
+        );
+        assert!(parse(["provenance"]).is_err());
+        assert!(parse(["provenance", "sign", "x"]).is_err());
+        assert!(parse(["provenance", "verify"]).is_err());
+        assert!(parse(["provenance", "verify", "a", "b"]).is_err());
+        assert!(parse(["provenance", "attach", "run_1"]).is_err());
+        assert!(parse(["provenance", "attach", "../x", "abc"]).is_err());
+        assert!(parse(["provenance", "export", "run_1", "--key", "k"]).is_err());
+        assert!(parse(["provenance", "verify", "HEAD", "--force"]).is_err());
     }
 }

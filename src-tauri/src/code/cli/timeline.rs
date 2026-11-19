@@ -129,6 +129,8 @@ pub(super) async fn register(
     .await?;
     runs::set_status(&pool, &state.run_id, "running", None).await?;
     runs::set_sandboxed(&pool, &state.run_id, sandboxed).await?;
+    // Its provenance journal follows its events (lot C8.2).
+    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone());
     crate::code::mirror::follow_phases(pool, state.run_id.clone());
     Ok(())
 }
@@ -170,6 +172,7 @@ pub(super) async fn attach_engine(
     runs::set_status(&pool, &state.run_id, "running", None).await?;
     // The phases the run's events report reach its mirror (lot C6.1).
     crate::code::mirror::follow_phases(pool.clone(), state.run_id.clone());
+    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone());
     let steps = runs::steps(&pool, &state.run_id).await?;
     let run_id = state.run_id.clone();
     // The lock taken before the snapshot of step 0 is the run's: no other
@@ -300,8 +303,13 @@ impl CliTimeline {
                 step.cost_usd = Some((cost * 1_000_000.0).round() / 1_000_000.0);
                 self.costed_at = spent_usd;
             }
-            if let Err(error) = runs::put_step(&self.pool, &self.run.run_id, &step).await {
-                eprintln!("A step of the timeline was not saved: {}", error.message);
+            match runs::put_step(&self.pool, &self.run.run_id, &step).await {
+                // Its write enters the provenance journal (lot C8.2).
+                Ok(()) => {
+                    crate::code::provenance::journal::record_step(&self.pool, &self.run, &step)
+                        .await;
+                }
+                Err(error) => eprintln!("A step of the timeline was not saved: {}", error.message),
             }
             if step.attribution != Attribution::Start {
                 let count = repeats.get(&step.n).copied();
@@ -651,6 +659,7 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
         runs::put_step(&pool, &run.id, &step)
             .await
             .map_err(|error| error.message)?;
+        crate::code::provenance::journal::record_step(&pool, &timeline, &step).await;
     }
     drop(held);
     let mut out = std::io::stdout().lock();

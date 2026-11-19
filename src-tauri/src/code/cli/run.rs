@@ -105,6 +105,9 @@ impl<W: Write> Emitter<W> {
         // The run's mirror follows its phase (lot C6.1): only the events
         // that change it, coalesced by the writer.
         crate::code::mirror::observe(self.lines.run_id(), &event);
+        // And its provenance journal (lot C8.2): a body made here, written
+        // by the journal's own task.
+        crate::code::provenance::journal::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
         // A closed stdout must not stop the run: the state file still
         // records how it ended.
@@ -265,6 +268,9 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         return EXIT_USAGE;
     }
     let turn_running = Arc::new(AtomicBool::new(false));
+    // A run whose key came from the keychain may sign its journal there;
+    // one that took it from elsewhere never touches the keychain (ADR-0123).
+    let keychain = env_key.is_none();
     let mut ctx = Ctx {
         out: Emitter {
             lines: LineWriter::new(state.run_id.clone(), state.last_seq),
@@ -386,6 +392,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     if let Err(error) = state::save(&data_dir, &mut state) {
         eprintln!("The run's state could not be saved: {error}");
     }
+    crate::code::provenance::close_cli_run(&data_dir, &state.run_id, keychain).await;
     match finish.status {
         RunStatus::Completed => EXIT_COMPLETED,
         RunStatus::Failed => EXIT_FAILED,

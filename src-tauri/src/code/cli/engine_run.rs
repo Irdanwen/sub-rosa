@@ -110,6 +110,7 @@ struct Out {
 impl Out {
     fn emit(&mut self, event: CodeEvent) {
         crate::code::mirror::observe(self.lines.run_id(), &event);
+        crate::code::provenance::journal::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
         // One buffer, one write: a line never interleaves with another.
         let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
@@ -403,13 +404,19 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         flavor: Some(flavor),
         ..Held::default()
     };
+    // A run whose key came from the keychain may sign its journal there;
+    // one that took it from elsewhere never touches the keychain (ADR-0123).
+    let keychain = env_key.is_none();
     let finish = drive(
         &mut out, state, &args, &data_dir, &dir, &prompt, env_key, stops, &mut held,
     )
     .await;
     held.stop(&data_dir).await;
     let spend = held.spend(&finish.run_id);
-    finish.finish(out, &data_dir, spend).await
+    let run_id = finish.run_id.clone();
+    let code = finish.finish(out, &data_dir, spend).await;
+    crate::code::provenance::close_cli_run(&data_dir, &run_id, keychain).await;
+    code
 }
 
 /// What a run spent and what its model gates refused, whichever engine:
