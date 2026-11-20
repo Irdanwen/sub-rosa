@@ -6695,3 +6695,12 @@ reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
     `switched_on` (geste de la personne) et vit dans le journal (lignes
     `taint`/`untaint`) : le corpus compte « jugé » sur `allow|deny|person`
     seulement.
+  - (Plancher, 2026-11-20) `code/auto/floor.rs` : ce qui ne va jamais au
+    juge (contrôles, marques qui coupent un contrôle, assertion changée lue
+    au diff, paquets d'une source non déclarée, run contaminé sur les
+    contrôles). Le plugin envoie maintenant le contenu d'une écriture et
+    l'ancien/nouveau texte d'un patch avec la question des règles (champs
+    `edit_old`, `edit_new`, `edit_patch` de `rules::Ask`, lus par le seul
+    plancher ; borné à 256 Kio). Seconde passe mesurée : porte franchie,
+    `GATE_MET = true`. Jeu hors corpus : `corpus/heldout.json`.
+

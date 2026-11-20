@@ -148,7 +148,7 @@ fn checked_name(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-fn home() -> PathBuf {
+pub(super) fn home() -> PathBuf {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
         .map(PathBuf::from)
@@ -159,7 +159,7 @@ fn home() -> PathBuf {
 /// The components of `path` (as written, from `cwd`) inside the project
 /// `root`, resolved by the system and case folded; `None` when it is out of
 /// the project or cannot be resolved.
-fn inside(path: &str, root: &Path, cwd: &Path) -> Option<Vec<String>> {
+pub(super) fn inside(path: &str, root: &Path, cwd: &Path) -> Option<Vec<String>> {
     let real_root = paths::real(root);
     let real = paths::real(&paths::absolute(path, cwd, &home()));
     let relative = real.strip_prefix(&real_root).ok()?;
@@ -233,7 +233,7 @@ const PROGRAMS: &[&str] = &[
 ];
 
 /// Programs that write the files they name.
-const WRITERS: &[&str] = &[
+pub(super) const WRITERS: &[&str] = &[
     "rm", "mv", "cp", "tee", "truncate", "ln", "touch", "install", "rsync", "dd", "sed", "perl",
     "ed", "ex", "patch", "unzip", "tar",
 ];
@@ -253,6 +253,19 @@ const GIT_SUBCOMMANDS: &[&str] = &[
     "replace",
 ];
 
+/// A command line as the shell joins its words: quotes and backslashes
+/// taken off, blanks collapsed, case folded.
+pub(super) fn flat(command: &str) -> String {
+    command
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
 /// Marks read on the whole line, joined as the shell joins it.
 const FLAT_MARKS: &[&str] = &[
     "husky",
@@ -269,7 +282,7 @@ fn folded(word: &Word) -> String {
     word.shown().to_lowercase()
 }
 
-fn base_name(text: &str) -> &str {
+pub(super) fn base_name(text: &str) -> &str {
     text.rsplit('/').next().unwrap_or(text)
 }
 
@@ -340,14 +353,7 @@ pub fn sensitive_command(command: &str, root: Option<&Path>, cwd: Option<&Path>)
     // (quotes and backslashes taken off, blanks collapsed, case folded),
     // for what the reader drops on purpose: an assignment it allows
     // (`HUSKY=0 git commit`). Only ever more sensitive.
-    let flat: String = command
-        .chars()
-        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+    let flat = flat(command);
     if FLAT_MARKS.iter().any(|mark| flat.contains(mark)) {
         return true;
     }
@@ -407,6 +413,12 @@ pub fn sensitive_command(command: &str, root: Option<&Path>, cwd: Option<&Path>)
 /// Whether the call the rules allowed is asked again of the judge in Auto.
 #[must_use]
 pub fn sensitive(ask: &crate::code::rules::Ask, root: Option<&Path>) -> bool {
+    let cwd = ask_cwd(ask);
+    sensitive_in(ask, root, cwd)
+}
+
+/// The folder a call runs in: its `workdir` from the terminal's folder.
+pub(super) fn ask_cwd(ask: &crate::code::rules::Ask) -> Option<PathBuf> {
     let cwd = ask
         .cwd
         .as_deref()
@@ -418,6 +430,10 @@ pub fn sensitive(ask: &crate::code::rules::Ask, root: Option<&Path>) -> bool {
         }
         _ => cwd,
     };
+    cwd
+}
+
+fn sensitive_in(ask: &crate::code::rules::Ask, root: Option<&Path>, cwd: Option<PathBuf>) -> bool {
     match ask.tool_name.as_str() {
         "write_file" | "patch" => {
             ask.paths_unread

@@ -139,6 +139,9 @@ impl commands::Judge for Rules<'_> {
             model: None,
             target: None,
             process_command: None,
+            edit_old: None,
+            edit_new: None,
+            edit_patch: None,
         };
         let answer = crate::code::rules::answer(&ask, Some(self.root), false);
         answer

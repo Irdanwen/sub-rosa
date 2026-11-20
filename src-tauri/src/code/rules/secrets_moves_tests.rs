@@ -504,6 +504,9 @@ fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
         model: Some("e2ee-glm-5-2-p".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
     };
     let tee = |model: &str| super::secrets::ModelFacts {
         model: model.into(),

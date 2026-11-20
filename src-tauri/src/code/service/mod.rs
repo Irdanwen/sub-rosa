@@ -1318,6 +1318,13 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     // A question the rules leave to the person, of a run in
                     // Auto, carries a ticket for the judge (lot C8.1,
                     // ADR-0141); every other answer stays as it is.
+                    crate::code::auto::arbiter::apply_floor(
+                        &mut answer,
+                        mode,
+                        &asked,
+                        judged_folder.as_deref(),
+                        &run_id,
+                    );
                     crate::code::auto::arbiter::tighten(
                         &mut answer,
                         mode,
@@ -1624,6 +1631,9 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         model: None,
                         target: None,
                         process_command: None,
+                        edit_old: None,
+                        edit_new: None,
+                        edit_patch: None,
                     };
                     crate::code::rules::answer(&question, canonical.as_deref(), jailed)
                         .get("action")

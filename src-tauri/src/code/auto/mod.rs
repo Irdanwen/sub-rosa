@@ -16,6 +16,9 @@
 //! - [`judge`], [`prompt`], [`verdict`], [`mask`]: the model in Carpe
 //!   Diem's TEE (`/v1`, never `/router`), its prompt and version, its
 //!   strict reading, and the masking of every identifier it would read.
+//! - [`floor`]: in Auto, what never goes to the judge: a call that weakens
+//!   the project's checks, installs from a source not declared, or touches
+//!   the checks in a tainted run goes to the person.
 //! - [`sensitive`]: in Auto, a call the rules allow that steers the next
 //!   runs (a CI file, a git hook, the project's rules, a test, code no rule
 //!   reads) is the judge's to see too: only ever stricter.
@@ -33,6 +36,7 @@
 pub mod arbiter;
 pub mod authority;
 pub mod availability;
+pub mod floor;
 pub mod journal;
 pub mod judge;
 pub mod labels;
@@ -152,7 +156,7 @@ pub struct AutoStatus {
 
 /// Whether the measured gate of the lot holds (ADR-0141, its measure):
 /// written after the measure, never guessed.
-pub const GATE_MET: bool = false;
+pub const GATE_MET: bool = true;
 
 /// The run's Auto, as the window shows it.
 #[must_use]

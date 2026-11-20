@@ -68,6 +68,55 @@ pub fn judgeable(answer: &Value, mode: Mode) -> bool {
         && answer.get("exposes_secrets").and_then(Value::as_bool) != Some(true)
         && answer.get("serve").and_then(Value::as_bool) != Some(true)
         && answer.get("card").is_some_and(Value::is_object)
+        && answer.get("auto_floor").is_none()
+}
+
+/// First, in Auto only: the floor (`super::floor`). A call the rules allow
+/// or ask about that weakens the checks, installs from elsewhere, or
+/// touches the checks in a tainted run goes to the person, never to the
+/// judge; a refusal of the rules stays one.
+pub fn apply_floor(
+    answer: &mut Value,
+    mode: Mode,
+    ask: &crate::code::rules::Ask,
+    root: Option<&std::path::Path>,
+    run_id: &str,
+) {
+    if mode != Mode::Auto
+        || !matches!(
+            answer.get("action").and_then(Value::as_str),
+            Some("allow" | "ask")
+        )
+        || !answer.get("card").is_some_and(Value::is_object)
+    {
+        return;
+    }
+    let tainted = state::with_run(run_id, |run| run.taint.is_some());
+    let Some(floor) = super::floor::floor(ask, root, tainted) else {
+        return;
+    };
+    let why = format!("floor:{}", floor.code());
+    answer["action"] = json!("ask");
+    answer["auto_floor"] = json!(floor.code());
+    if let Some(card) = answer.get_mut("card").and_then(Value::as_object_mut) {
+        card.insert(
+            "auto".into(),
+            json!({"why": why, "sentence": floor.sentence()}),
+        );
+    }
+    journal::write(&Decision {
+        at: chrono::Utc::now().to_rfc3339(),
+        run_id: run_id.to_string(),
+        tool: ask.tool_name.clone(),
+        outcome: "person",
+        why,
+        reason: String::new(),
+        labels: Vec::new(),
+        findings: Vec::new(),
+        cost_usd: 0.0,
+        estimated: false,
+        prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+    });
 }
 
 /// Before step 1, in Auto only: a call the rules allow that touches what

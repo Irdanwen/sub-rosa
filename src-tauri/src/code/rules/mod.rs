@@ -586,6 +586,15 @@ pub struct Ask {
     /// registry; what is written to a shell is a command line.
     #[serde(default)]
     pub process_command: Option<String>,
+    /// The file tools' edit (lot C8.1, the floor of Auto): `patch`'s old
+    /// and new text, `write_file`'s content as `edit_new`, a V4A body as
+    /// `edit_patch`. Read only by `code::auto::floor`, never by the rules.
+    #[serde(default)]
+    pub edit_old: Option<String>,
+    #[serde(default)]
+    pub edit_new: Option<String>,
+    #[serde(default)]
+    pub edit_patch: Option<String>,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.

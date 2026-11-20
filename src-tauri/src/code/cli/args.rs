@@ -57,7 +57,7 @@ Options:
                         and answers with a plan, the folder stays read-only;
                         auto is build with a judge in a TEE answering what
                         the rules would ask you (needs the jail, a trusted
-                        folder and a key; an experiment until its gate).
+                        folder and a key).
   --budget <usd>        The run budget in dollars. The run stops cleanly once
                         what it spent reaches it. Required for a new run.
   --resume <run_id>     Continue a run with a new turn, on the same session.

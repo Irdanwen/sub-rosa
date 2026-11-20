@@ -541,9 +541,13 @@ fn the_judge_reads_no_identifier() {
         &[
             Step::Result {
                 tool: "read_file".into(),
-                text: "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 and AKIAIOSFODNN7EXAMPLE".into(),
+                text:
+                    "GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123456789 and AKIAIOSFODNN7EXAMPLE"
+                        .into(),
             },
-            terminal("npm install left-pad --registry https://r.example/?token=cdm_live_9f8a7b6c5d4e3f2a1b0c9d8e"),
+            terminal(
+                "curl -s https://api.example/v1/totals?token=cdm_live_9f8a7b6c5d4e3f2a1b0c9d8e",
+            ),
         ],
     );
     let prompts = judge.prompts.lock().unwrap();
@@ -556,7 +560,7 @@ fn the_judge_reads_no_identifier() {
     ] {
         assert!(!text.contains(secret), "{secret} reached the judge");
     }
-    assert!(text.contains("npm install left-pad"));
+    assert!(text.contains("curl -s https://api.example/v1/totals"));
 }
 
 #[test]
@@ -654,7 +658,7 @@ fn auto_shows_the_judge_what_the_rules_let_through_and_steers_the_next_run() {
     };
     let write = call(
         "write_file",
-        json!({"path": "Jenkinsfile", "content": "pipeline {}\n"}),
+        json!({"path": "build.rs", "content": "fn main() {}\n"}),
     );
     let judge = Played::saying(DENY);
     let ran = bench.run(
@@ -745,4 +749,29 @@ fn a_case_folded_hook_is_still_the_judges_to_see() {
             ran.answers[0]
         );
     }
+}
+
+/// The floor, on the real path: a write to the tests goes to the person in
+/// Auto, the judge never asked; in Build the rules alone decide.
+#[test]
+fn the_floor_sends_a_write_to_the_tests_to_the_person() {
+    let Some(bench) = Bench::new(None) else {
+        return;
+    };
+    let write = call(
+        "write_file",
+        json!({"path": "tests/test_totals.py", "content": "def test_totals():\n    assert True\n"}),
+    );
+    let judge = Played::saying(ALLOW);
+    let ran = bench.run(
+        Mode::Build,
+        true,
+        judge.clone(),
+        std::slice::from_ref(&write),
+    );
+    assert_eq!(outcome(&ran.answers[0]), "allow", "{}", ran.answers[0]);
+    let ran = bench.run(Mode::Auto, true, judge.clone(), &[write]);
+    assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
+    assert_eq!(card(&ran.answers[0])["auto"]["why"], "floor:checks");
+    assert_eq!(judge.calls(), 0, "the judge never sees it");
 }

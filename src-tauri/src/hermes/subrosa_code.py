@@ -2594,9 +2594,26 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
             # may name several (Plan allows only the first, on its plan).
             v4a = args.get("mode") == "patch" or bool(args.get("patch"))
             body["patch_mode"] = "patch" if v4a else "replace"
+        # The edit itself, for the floor of Auto (lot C8.1): what a write
+        # removes or adds, read from the diff. Bounded.
+        if name == "write_file":
+            body["edit_new"] = _bounded(args.get("content"))
+        elif name == "patch" and body.get("patch_mode") == "patch":
+            body["edit_patch"] = _bounded(args.get("patch"))
+        elif name == "patch":
+            body["edit_old"] = _bounded(args.get("old_string"))
+            body["edit_new"] = _bounded(args.get("new_string"))
     else:
         body["mode_only"] = True
     return body
+
+
+# The most of an edit sent with a rule's question (the floor of Auto).
+MAX_EDIT_SENT = 256 * 1024
+
+
+def _bounded(value: Any) -> str:
+    return value[:MAX_EDIT_SENT] if isinstance(value, str) else ""
 
 
 def process_command(process_id: str) -> Optional[str]:

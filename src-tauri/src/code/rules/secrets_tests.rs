@@ -106,6 +106,9 @@ fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
         model: Some("e2ee-glm-5-2-p@reasoning-effort=high".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
     }
 }
 

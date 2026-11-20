@@ -1669,7 +1669,10 @@ it cannot answer clearly goes back to the person, and so does every
 question after 3 blocks in a row or 20 in a run (**handed back**). A run
 whose untrusted context once carried a signal (a scanner's finding, a claim
 of approval) is **tainted** until the person switches Auto on again: every
-allow is then the person's question. _Avoid_:
+allow is then the person's question. The **floor** of Auto sends to the
+person, never to the judge, what weakens the project's checks (a test, a
+test or CI configuration, a skip, a hook bypassed, an assertion changed)
+or installs from a source the project does not declare. _Avoid_:
 "classifier" in copy a person reads, "auto-approve" (it approves nothing:
 it allows one call).
 
