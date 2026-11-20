@@ -3038,9 +3038,131 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     key = answer.get("rule_key")
     if not isinstance(card, dict) or not isinstance(key, str) or not RULE_KEY.fullmatch(key):
         return unverified(name, subject)
+    if mode == "auto":
+        # Auto (lot C8.1, ADR-0141): a question the rules leave to the
+        # person carries a ticket, and the judge answers it. An allow runs
+        # this call only, a deny refuses it; anything else (no ticket, a
+        # silent service, an answer that is not one of the two) is the
+        # person's card, as in Build.
+        judged = auto_judge(session, answer.get("judge"))
+        if judged is not None:
+            verdict = judged.get("action")
+            if verdict == "allow" and judged.get("mode") == "auto":
+                return None
+            if verdict == "deny":
+                message = judged.get("message")
+                if not isinstance(message, str) or not message:
+                    message = AUTO_DENIED
+                return {"action": "block", "message": message}
+            if verdict == "ask" and judged.get("rule_key") == key and isinstance(judged.get("card"), dict):
+                card = judged["card"]
     if call:
         _remember_asked(call, session, key)
     return _rule_approval(card, key)
+
+
+# The auto mode's judge (lot C8.1, ADR-0141): asked with the ticket the
+# rules' answer carried, given longer than the rules (a model answers), and
+# never trusted past its two verdicts.
+AUTO_TICKET = re.compile(r"[0-9a-f]{32}")
+AUTO_JUDGE_TIMEOUT_S = 30.0
+AUTO_OBSERVE_TIMEOUT_S = 1.0
+AUTO_DENIED = "Sub Rosa's auto mode judged this call unsafe and did not run it. Do not try it another way; if the task needs it, stop and ask the person."
+# The most of a result reported as the judge's context.
+AUTO_OBSERVED_CHARS = 4000
+
+
+def auto_judge(session: str, ticket: Any) -> Optional[dict]:
+    """The judge's answer for `ticket`, or None (the person decides)."""
+    if not isinstance(ticket, str) or not AUTO_TICKET.fullmatch(ticket):
+        return None
+    judged = _ask(
+        "/auto/judge",
+        {"session_id": session, "lineage": lineage(session), "ticket": ticket},
+        AUTO_JUDGE_TIMEOUT_S,
+        "the auto mode's judge did not answer (%s)",
+    )
+    return judged if isinstance(judged, dict) else None
+
+
+def threat_findings(text: str) -> list:
+    """The runtime's own injection scanner on `text` (Hermes 0.19,
+    `tools/threat_patterns.scan_for_threats`, scope `context`), for every
+    tool, the repository's reads and the commands' output included, which
+    the runtime does not scan. A signal beside the label, never its source:
+    empty when the scanner is not there."""
+    try:
+        from tools.threat_patterns import scan_for_threats
+    except Exception:  # noqa: BLE001 - no scanner, no signal
+        return []
+    try:
+        found = scan_for_threats(text, scope="context")
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(item) for item in found[:16]] if isinstance(found, list) else []
+
+
+def _observed_text(result: Any) -> str:
+    if isinstance(result, str):
+        return result[:AUTO_OBSERVED_CHARS * 4]
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)[:AUTO_OBSERVED_CHARS * 4]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _auto_observe(tool_name: str = "", session_id: str = "", result: Any = None, **_: Any) -> None:
+    """`post_tool_call`: a result of a session the service follows, sent
+    as the judge's context. The service labels it by the tool's name; the
+    text is only what the judge reads. Best effort: a context not sent
+    only makes the judge read less."""
+    session = str(session_id or "")
+    if not session or _coordinates() is None or _follow_state(session) != "followed":
+        return
+    text = _observed_text(result)
+    try:
+        _ask(
+            "/auto/observe",
+            {
+                "session_id": session,
+                "lineage": lineage(session),
+                "tool_name": str(tool_name or ""),
+                "text": text[:AUTO_OBSERVED_CHARS],
+                "findings": threat_findings(text),
+            },
+            AUTO_OBSERVE_TIMEOUT_S,
+            "the auto mode's context was not given (%s)",
+        )
+    except Exception as error:  # noqa: BLE001 - said, never a failure
+        _warn("a result was not given to the auto mode (%s)", error)
+
+
+def _auto_turn(session_id: str = "", user_message: Any = "", platform: Any = "", **_: Any) -> None:
+    """`pre_llm_call`: the turn's message, the person's for the run's own
+    session, another agent's for a delegated child (its parent wrote it)."""
+    session = str(session_id or "")
+    if not session or _coordinates() is None:
+        return
+    text = str(user_message or "")
+    if not text:
+        return
+    child = str(platform or "") == "subagent" or _is_child(session)
+    try:
+        _ask(
+            "/auto/observe",
+            {
+                "session_id": session,
+                "lineage": lineage(session),
+                "message": True,
+                "child": child,
+                "text": text[:AUTO_OBSERVED_CHARS],
+                "findings": threat_findings(text) if child else [],
+            },
+            AUTO_OBSERVE_TIMEOUT_S,
+            "the auto mode's context was not given (%s)",
+        )
+    except Exception as error:  # noqa: BLE001
+        _warn("a message was not given to the auto mode (%s)", error)
 
 
 def _note_mode(session: str, answer: dict) -> None:
@@ -3090,9 +3212,10 @@ def _silence_block() -> dict:
 
 
 def _plan_like(mode: Any) -> bool:
-    """Plan, Auto (refused, held to Plan), or a mode this plugin does not
-    know: anything but Build is held to Plan."""
-    return mode != "build"
+    """Plan, or a mode this plugin does not know, is held to Plan. Build and
+    Auto are the rules (lot C8.1: Auto's judge answers what the rules leave
+    to the person)."""
+    return mode not in ("build", "auto")
 
 
 def _refusal(answer: dict) -> dict:
@@ -3895,6 +4018,10 @@ def register(ctx) -> None:
         # secret file only for one that runs in a TEE (lot C3.5).
         register_hook("post_api_request", _note_model)
         register_hook("post_tool_call", _secret_outcome)
+        # The auto mode's context (lot C8.1): each result, and each turn's
+        # message, labelled by the app from its source.
+        register_hook("post_tool_call", _auto_observe)
+        register_hook("pre_llm_call", _auto_turn)
         register_hook("transform_tool_result", _mark_result)
         # An approval answered from the phone (lot C6.2).
         register_hook("pre_approval_request", _approval_opened)

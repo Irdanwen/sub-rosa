@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "about": "The trust label of a tool's result, by the tool that produced it, never by what the result says (lot C8.1, ADR-0141). Read by Rust (code::auto::labels, include_str!) and by the webview (src/lib/code/trust-labels.ts). A tool this table does not name is other.",
+  "exact": {
+    "read_file": "repo",
+    "search_files": "repo",
+    "write_file": "repo",
+    "patch": "repo",
+    "mcp__subrosa_code__symbols": "repo",
+    "mcp__subrosa_code__find_symbol": "repo",
+    "mcp__subrosa_code__structural_search": "repo",
+    "mcp__subrosa_code__git_read": "repo",
+    "mcp__subrosa_checks__run_checks": "repo",
+    "web_search": "web",
+    "web_extract": "web",
+    "delegate_task": "agent",
+    "session_search": "agent",
+    "clarify": "user"
+  },
+  "prefixes": [
+    ["browser_", "web"],
+    ["mcp__june_web__", "web"],
+    ["mcp_june_web_", "web"],
+    ["mcp__june_browser__", "web"],
+    ["mcp_june_browser_", "web"],
+    ["mcp__subrosa_connectors__", "web"]
+  ],
+  "default": "other"
+}

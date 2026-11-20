@@ -488,6 +488,7 @@ fn always_proposes_the_prefix_and_keeps_the_edited_rule() {
             pattern: "git checkout -b *".into(),
             subject: "git checkout -b x".into(),
         }],
+        &crate::code::auto::authority::PersonGesture::for_tests(),
     )
     .unwrap();
     assert_eq!(kept.len(), 1);
@@ -509,6 +510,7 @@ fn always_proposes_the_prefix_and_keeps_the_edited_rule() {
             pattern: "git switch *".into(),
             subject: "git checkout -b x".into(),
         }],
+        &crate::code::auto::authority::PersonGesture::for_tests(),
     );
     assert!(refused.is_err());
     assert_eq!(std::fs::read(&file).unwrap(), before);

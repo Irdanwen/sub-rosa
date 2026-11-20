@@ -551,6 +551,9 @@ async fn drive<W: Write>(
             "Plan mode keeps the folder read-only with the macOS write jail (Seatbelt), which is not available here. Run in build mode, or on a Mac.",
         );
     }
+    if ctx.state.mode == RunMode::Auto && !jail {
+        return Finish::failed(crate::code::auto::availability::Unavailable::NoSandbox.sentence());
+    }
     if !jail {
         eprintln!("Running WITHOUT an OS sandbox: the agent can write anywhere you can.");
     }
@@ -567,6 +570,22 @@ async fn drive<W: Write>(
             "No Carpe Diem key: set {KEY_ENV}, or store a key in Sub Rosa."
         ));
     };
+    // Auto's judge (lot C8.1): the run's own key and base, on the `/v1`
+    // rail whatever the base names (`code::auto::judge::endpoint`).
+    if ctx.state.mode == RunMode::Auto && crate::code::auto::judge::installed().is_none() {
+        let judged = (
+            base_url.clone(),
+            Redacted::new(key.expose_str().to_string()),
+        );
+        crate::code::auto::judge::install(std::sync::Arc::new(
+            crate::code::auto::judge::CarpeJudge::new(Box::new(move || {
+                Some((
+                    judged.0.clone(),
+                    Redacted::new(judged.1.expose_str().to_string()),
+                ))
+            })),
+        ));
+    }
 
     // The `/v1` rail: the default `/router` rail streams no usage, and the
     // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
@@ -635,6 +654,7 @@ async fn drive<W: Write>(
             }
         }
     }
+
     // Lot C6.4: a run of the code service (`subrosa-code serve`, which
     // installs the approvals desk in its process) may wait on the phone,
     // once the person accepted a phone's key on this machine. A plain
@@ -644,7 +664,7 @@ async fn drive<W: Write>(
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
-        write_grant: ctx.state.mode == RunMode::Build,
+        write_grant: ctx.state.mode != RunMode::Plan,
         model: &ctx.state.model,
         proxy_port: proxy.port,
         proxy_token: &proxy.token,
@@ -676,6 +696,18 @@ async fn drive<W: Write>(
         }
     }
     ctx.session.proxy = Some(proxy);
+    // Auto (lot C8.1) needs the run's proxy, a trusted folder (the trust is
+    // read when the runtime starts, `--trust-folder` included) and a key,
+    // here as in the app: the first one missing refuses the run.
+    if ctx.state.mode == RunMode::Auto {
+        if let Err(reason) =
+            crate::code::auto::availability::available(&ctx.state.run_id, Some(&dir))
+        {
+            ctx.session.runtime = Some(runtime);
+            return Finish::failed(reason.sentence());
+        }
+        crate::code::auto::switched_on(&ctx.state.run_id);
+    }
     let sandboxed = runtime.sandboxed;
     let gateway_path = runtime.gateway_path();
     let runtime_port = runtime.port;
@@ -708,7 +740,7 @@ async fn drive<W: Write>(
         ));
     }
     let mut timeline_error = None;
-    if ctx.state.mode == RunMode::Build {
+    if ctx.state.mode != RunMode::Plan {
         let spent = ctx.budget.spent_usd(cache_stats::snapshot());
         match super::timeline::attach(data_dir, &ctx.state, &dir, spent).await {
             Ok(timeline) => ctx.timeline = Some(timeline),
@@ -759,7 +791,7 @@ async fn drive<W: Write>(
     ctx.out.emit(begin);
     let text = match ctx.state.mode {
         RunMode::Plan => format!("{PLAN_PREFIX}{prompt}"),
-        RunMode::Build => prompt.to_string(),
+        RunMode::Build | RunMode::Auto => prompt.to_string(),
     };
     if let Err(error) = gateway
         .request(

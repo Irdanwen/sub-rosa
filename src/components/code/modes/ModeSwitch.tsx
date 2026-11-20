@@ -1,14 +1,16 @@
 import "../../../styles/code-modes.css";
 import { useState } from "react";
-import { MODES, type RunModeName, useRunMode } from "../../../lib/code/modes";
 import { openDock } from "../../../lib/code/dock";
+import { autoBlocked, MODES, type RunModeName, useRunMode } from "../../../lib/code/modes";
 import { t } from "../../../lib/i18n";
 
 /**
  * Plan, Build and Auto in the session bar (lot C2.5), beside the run's
  * budget: the run bar of the plan. Plan reads only and writes its plan;
- * Build is the code rules; Auto is offered but refused, and says why, until
- * its action judge and the egress proxy exist (lot C8.1). ⇧Tab switches
+ * Build is the code rules; Auto is the rules with a judge, in a TEE,
+ * answering what they would ask you (lot C8.1, ADR-0141). Auto is offered
+ * only when Rust says it may be on (the run's network filter, a sandbox, a
+ * trusted project, a key), and says why not otherwise. ⇧Tab switches
  * between Plan and Build (lot C2.7).
  */
 
@@ -30,13 +32,15 @@ function hint(mode: RunModeName): string {
     case "build":
       return t("The assistant works under your code rules");
     default:
-      return t("Not available yet: Auto needs an action judge and the egress proxy");
+      return t("Your code rules, with a judge that answers what they would ask you");
   }
 }
 
 export function ModeSwitch({ sessionId }: { sessionId: string }) {
   const { mode, set, error } = useRunMode(sessionId, true);
   const [autoNote, setAutoNote] = useState(false);
+  const blocked = autoBlocked(mode);
+  const auto = mode.auto;
   return (
     <span className="code-modes">
       {/* biome-ignore lint/a11y/useSemanticElements: a segmented control */}
@@ -48,10 +52,10 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
             role="radio"
             className="code-modes-option"
             aria-checked={mode.mode === name}
-            aria-disabled={name === "auto" ? true : undefined}
-            title={hint(name)}
+            aria-disabled={name === "auto" && blocked ? true : undefined}
+            title={name === "auto" && blocked ? blocked : hint(name)}
             onClick={() => {
-              if (name === "auto") {
+              if (name === "auto" && blocked) {
                 setAutoNote((shown) => !shown);
                 return;
               }
@@ -67,9 +71,19 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
           </button>
         ))}
       </span>
-      {autoNote ? (
+      {mode.mode === "auto" && auto?.experimental ? (
+        <span className="code-modes-chip" title={t("Auto has not met its measured gate yet")}>
+          {t("Experiment")}
+        </span>
+      ) : null}
+      {autoNote && blocked ? (
         <span className="code-modes-note" role="status">
-          {t("Auto is not available yet: it needs an action judge and the egress proxy.")}
+          {blocked}
+        </span>
+      ) : null}
+      {mode.mode === "auto" && auto?.handedBackSentence ? (
+        <span className="code-modes-note" data-tone="warning" role="status">
+          {t(auto.handedBackSentence)}
         </span>
       ) : null}
       {error ? (

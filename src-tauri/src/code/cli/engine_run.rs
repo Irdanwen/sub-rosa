@@ -365,7 +365,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         eprintln!("An engine run cannot be resumed yet: start a new run.");
         return EXIT_USAGE;
     }
-    if args.mode == Some(RunMode::Plan) {
+    if matches!(args.mode, Some(RunMode::Plan | RunMode::Auto)) {
         eprintln!("An engine run works in build mode only for now.");
         return EXIT_USAGE;
     }

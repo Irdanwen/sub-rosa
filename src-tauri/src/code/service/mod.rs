@@ -1291,6 +1291,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
             let run_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
+            // Auto's judge reads the run's folder for its availability (lot
+            // C8.1): the same folder the rules judged in.
+            let judged_folder = root.clone();
+            let asked = ask.clone();
             // A tool no rule speaks about, asked for the mode alone.
             if ask.mode_only {
                 return (
@@ -1311,6 +1315,22 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             {
                 Ok(mut answer) => {
                     answer["mode"] = json!(mode.as_str());
+                    // A question the rules leave to the person, of a run in
+                    // Auto, carries a ticket for the judge (lot C8.1,
+                    // ADR-0141); every other answer stays as it is.
+                    crate::code::auto::arbiter::tighten(
+                        &mut answer,
+                        mode,
+                        &asked,
+                        judged_folder.as_deref(),
+                    );
+                    crate::code::auto::arbiter::offer(
+                        &mut answer,
+                        mode,
+                        &run_id,
+                        &lineage,
+                        judged_folder,
+                    );
                     // A call the rules ask about may be answered from the
                     // phone once the runtime waits on it (lot C6.2): what
                     // was judged is remembered here, never taken from the
@@ -1337,6 +1357,62 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 }
                 Err(_) => (500, json!({"error": "the rules were not read"})),
             }
+        }
+        // The auto mode (lot C8.1, ADR-0141): the judge's answer for a
+        // ticket the rules' answer carried, and the results the plugin
+        // reports as the judge's context. Behind the same spawn-bound
+        // tokens as a rule's question, for a run the asker may act on.
+        ("POST", path @ ("/auto/judge" | "/auto/observe")) => {
+            #[derive(serde::Deserialize)]
+            struct Judge {
+                session_id: String,
+                #[serde(default)]
+                lineage: Vec<String>,
+                ticket: String,
+            }
+            let (session_id, lineage) = if path == "/auto/judge" {
+                match serde_json::from_slice::<Judge>(&request.body) {
+                    Ok(asked) => (asked.session_id, asked.lineage),
+                    Err(_) => return (400, json!({"error": "a judge's question names a ticket"})),
+                }
+            } else {
+                match serde_json::from_slice::<crate::code::auto::Observed>(&request.body) {
+                    Ok(seen) => (seen.session_id, seen.lineage),
+                    Err(_) => return (400, json!({"error": "an observation names its session"})),
+                }
+            };
+            let lineage = lineage_of(&session_id, &lineage);
+            let (allowed, run_id) = match lookup(&lineage) {
+                Some(run) => (
+                    may_act(request, own_token, &run, false).await,
+                    run.run_id.clone(),
+                ),
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) => (
+                        may_act_on(request, own_token, &run_id, None, false).await,
+                        run_id,
+                    ),
+                    None => return (200, json!({"tracked": false, "action": "unknown"})),
+                },
+            };
+            if !allowed {
+                return (200, json!({"tracked": false, "action": "unknown"}));
+            }
+            if path == "/auto/observe" {
+                if let Ok(seen) =
+                    serde_json::from_slice::<crate::code::auto::Observed>(&request.body)
+                {
+                    crate::code::auto::observe(&run_id, &seen);
+                }
+                return (200, json!({"tracked": true}));
+            }
+            let Ok(asked) = serde_json::from_slice::<Judge>(&request.body) else {
+                return (400, json!({"error": "a judge's question names a ticket"}));
+            };
+            (
+                200,
+                crate::code::auto::arbiter::judge(&asked.ticket, &session_id, &lineage).await,
+            )
         }
         // The sessions that received a secret's content (lot C3.5, third
         // and fourth passes, `code::rules::secret_sessions`): marked when a

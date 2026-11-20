@@ -52,8 +52,12 @@ moved during that call (by default it is undone, and named).
 Options:
   --dir <folder>        The folder the run works in.
   --model <id>          A Carpe Diem model id, for example kimi-k2-7-code.
-  --mode build|plan     build may change the folder (default); plan reads it
-                        and answers with a plan, the folder stays read-only.
+  --mode build|plan|auto
+                        build may change the folder (default); plan reads it
+                        and answers with a plan, the folder stays read-only;
+                        auto is build with a judge in a TEE answering what
+                        the rules would ask you (needs the jail, a trusted
+                        folder and a key; an experiment until its gate).
   --budget <usd>        The run budget in dollars. The run stops cleanly once
                         what it spent reaches it. Required for a new run.
   --resume <run_id>     Continue a run with a new turn, on the same session.
@@ -422,7 +426,10 @@ where
                 let parsed = match value()?.as_str() {
                     "build" => RunMode::Build,
                     "plan" => RunMode::Plan,
-                    other => return Err(format!("`--mode` is build or plan, not `{other}`.")),
+                    "auto" => RunMode::Auto,
+                    other => {
+                        return Err(format!("`--mode` is build, plan or auto, not `{other}`."))
+                    }
                 };
                 set_once(&mut mode, parsed, &name)?;
             }

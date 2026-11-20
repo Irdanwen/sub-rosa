@@ -5,8 +5,11 @@
 //!   and every piece of code is refused, with the reason. The person reads
 //!   the plan and approves it, which switches the run to Build.
 //! - **Build** is the code rules as they are (lot C3.1).
-//! - **Auto** is refused until the action judge and the egress proxy exist
-//!   (lot C8.1).
+//! - **Auto** is Build's rules, with a judge in the person's place for what
+//!   they leave to the person (lot C8.1, ADR-0141, `code::auto`). It is
+//!   offered only with the run's egress proxy, a sandbox, a trusted project
+//!   and a key; whatever stops holding during the run hands its questions
+//!   back to the person.
 //!
 //! The mode is kept on the run's row (`code_runs.mode`) and in memory for
 //! the code service, which answers the plugin's question before the rules
@@ -175,13 +178,14 @@ pub struct PlanCall<'a> {
     pub patch_mode: Option<&'a str>,
 }
 
-/// The service's answer to a call of a run in Plan (or in Auto, refused,
-/// held to Plan), before the rules are asked; `None` lets the rules answer.
+/// The service's answer to a call of a run in Plan, before the rules are
+/// asked; `None` lets the rules answer (Build and Auto: the rules judge,
+/// and in Auto the judge answers what they leave to the person).
 /// A closed list: the reads, `write_file` on the plan, `patch` replacing
 /// text in the plan; everything else is refused.
 #[must_use]
 pub fn plan_gate(mode: Mode, call: &PlanCall<'_>, root: Option<&Path>) -> Option<Value> {
-    if mode == Mode::Build
+    if mode != Mode::Plan
         || READ_TOOLS.contains(&call.tool)
         || PLAN_READ_ONLY_TOOLS.contains(&call.tool)
     {
@@ -228,6 +232,8 @@ pub struct RunMode {
     pub mode: Mode,
     /// The plan's path, absolute, when the run has a folder.
     pub plan_path: Option<String>,
+    /// Whether Auto may be on, and what it decided (lot C8.1).
+    pub auto: Option<crate::code::auto::AutoStatus>,
 }
 
 /// The plan's text and its print (sha-256), read without following a link,
@@ -375,6 +381,10 @@ async fn run_of(
 
 fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
     RunMode {
+        auto: run.as_ref().map(|run| {
+            crate::code::auto::judge::install_app();
+            crate::code::auto::status(&run.id, Some(Path::new(&run.folder)))
+        }),
         plan_path: run.as_ref().map(|run| {
             Path::new(&run.folder)
                 .join(PLAN_FILE)
@@ -399,22 +409,30 @@ pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMo
     Ok(shown(run, mode))
 }
 
-/// Switches the chat's run to Plan or Build. Auto is refused until lot C8.1.
+/// Switches the chat's run to Plan, Build or Auto. Auto is refused, with
+/// its reason, without the run's egress proxy, on Windows, in a project not
+/// trusted, or without a key (lot C8.1, `code::auto::availability`).
 #[tauri::command]
 pub async fn code_run_set_mode(app: AppHandle, request: ModeRequest) -> Result<RunMode, AppError> {
     let mode = Mode::parse(request.mode.as_deref().unwrap_or("build"));
-    if mode == Mode::Auto {
-        return Err(AppError::new(
-            "code_mode_auto_unavailable",
-            "Auto needs an action judge and the egress proxy, which are not in this version.",
-        ));
-    }
     let Some(run) = run_of(&app, &request.session_id).await? else {
         return Err(AppError::new(
             "code_timeline_no_run",
             "This chat has no code run.",
         ));
     };
+    if mode == Mode::Auto {
+        crate::code::auto::judge::install_app();
+        if let Err(reason) =
+            crate::code::auto::availability::available(&run.id, Some(Path::new(&run.folder)))
+        {
+            return Err(AppError::new(
+                "code_mode_auto_unavailable",
+                reason.sentence(),
+            ));
+        }
+        crate::code::auto::switched_on(&run.id);
+    }
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     crate::code::runs::set_mode(&pool, &run.id, mode.as_str()).await?;
     remember(&run.id, mode);
@@ -548,15 +566,18 @@ mod tests {
     }
 
     #[test]
-    fn auto_is_held_to_plan() {
+    fn auto_lets_the_rules_judge_and_plan_still_refuses() {
         let (_dir, root) = project();
         let call = PlanCall {
             tool: "terminal",
             paths: &[],
             patch_mode: None,
         };
+        // Auto is Build's rules (lot C8.1): Plan's gate lets them answer.
+        assert!(plan_gate(Mode::Auto, &call, Some(&root)).is_none());
+        assert!(plan_gate(Mode::Build, &call, Some(&root)).is_none());
         assert_eq!(
-            plan_gate(Mode::Auto, &call, Some(&root)).unwrap()["action"],
+            plan_gate(Mode::Plan, &call, Some(&root)).unwrap()["action"],
             "deny"
         );
     }

@@ -310,6 +310,9 @@ pub enum RunMode {
     Build,
     /// Reads and proposes; the folder stays as it was.
     Plan,
+    /// Build, with the auto mode's judge answering what the rules would ask
+    /// the person (lot C8.1, ADR-0141).
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

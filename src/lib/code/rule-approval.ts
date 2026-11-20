@@ -51,6 +51,8 @@ type RuleCard = {
   secrets_unknown?: unknown;
   kernel?: unknown;
   model?: unknown;
+  /** Auto handed this call to the person (lot C8.1): why, in a sentence. */
+  auto?: unknown;
 };
 
 function text(value: unknown): string {
@@ -350,6 +352,10 @@ export function ruleApprovalDescription(description: unknown): string | null {
   const card = parseCard(description);
   if (card === null) return null;
   const sentences = [headline(card)];
+  // Auto's judge gave this call back to the person (lot C8.1): the reason
+  // first, as Rust wrote it, in the person's language.
+  const auto = (card.auto ?? {}) as { sentence?: unknown };
+  if (text(auto.sentence)) sentences.push(t(text(auto.sentence)));
   const judged = Array.isArray(card.subcommands) ? (card.subcommands as Judged[]) : [];
   for (const sub of judged) {
     const reasons = Array.isArray(sub.reasons) ? (sub.reasons as Reason[]) : [];

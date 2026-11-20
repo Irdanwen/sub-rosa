@@ -112,6 +112,7 @@ pub(super) async fn register(
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
+        RunMode::Auto => "auto",
     };
     runs::create(
         &pool,
@@ -152,6 +153,7 @@ pub(super) async fn attach_engine(
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
+        RunMode::Auto => "auto",
     };
     runs::create(
         &pool,

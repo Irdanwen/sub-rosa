@@ -484,6 +484,7 @@ fn a_persons_rule_about_secrets_is_written_with_its_tool() {
             pattern: ".env".into(),
             subject: ".env".into(),
         }],
+        &crate::code::auto::authority::PersonGesture::for_tests(),
     );
     assert!(kept.is_err());
 }

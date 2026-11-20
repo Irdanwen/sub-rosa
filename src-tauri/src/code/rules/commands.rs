@@ -20,8 +20,11 @@ pub fn code_rules_keep(
     rules: Vec<Kept>,
     card_id: Option<String>,
 ) -> Result<usize, AppError> {
+    // The person's gesture on the card: the only maker of a rule (lot C8.1,
+    // `code::auto::authority`).
+    let gesture = crate::code::auto::authority::PersonGesture::desk_card();
     if let Some(card) = card_id {
-        return super::session::keep(&card, &rules).map_err(|message| {
+        return super::session::keep(&card, &rules, &gesture).map_err(|message| {
             tracing::warn!(%message, "a rule's \"session\" was not kept");
             AppError::new(
                 "code_rules_refused",
@@ -37,7 +40,7 @@ pub fn code_rules_keep(
     }
     let dir = crate::app_paths::app_data_dir(&app)
         .map_err(|error| AppError::new("code_rules_failed", error.to_string()))?;
-    match keep(&dir.join(FILE_NAME), &rules) {
+    match keep(&dir.join(FILE_NAME), &rules, &gesture) {
         Ok(kept) => Ok(kept.len()),
         Err(message) => {
             tracing::warn!(%message, "a rule's \"always\" was not kept");

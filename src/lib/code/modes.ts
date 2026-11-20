@@ -8,18 +8,59 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { messageFromError } from "../errors";
+import { t } from "../i18n";
 
 export type RunModeName = "plan" | "build" | "auto";
+
+/** What Rust says of a run's Auto (lot C8.1, `code::auto::AutoStatus`). */
+export type AutoStatus = {
+  /** Why Auto may not be on now, or null when it may. */
+  unavailable?: "no_proxy" | "no_sandbox" | "untrusted" | "no_key" | "no_run" | null;
+  /** That reason as an English sentence the catalog translates. */
+  unavailableSentence?: string | null;
+  judged?: number;
+  blocksInARow?: number;
+  blocksTotal?: number;
+  handedBack?: "in_a_row" | "total" | null;
+  handedBackSentence?: string | null;
+  recent?: AutoDecision[];
+  /** The lot's measured gate is not met: Auto is an experiment. */
+  experimental?: boolean;
+};
+
+/** One decision of the judge, as its journal keeps it. */
+export type AutoDecision = {
+  at?: string;
+  tool?: string;
+  outcome?: "allow" | "deny" | "person";
+  why?: string;
+  reason?: string;
+  labels?: string[];
+};
 
 export type RunMode = {
   runId?: string | null;
   mode: RunModeName;
   /** The plan's file, absolute (`.subrosa/plan.md` in the run's folder). */
   planPath?: string | null;
+  auto?: AutoStatus | null;
 };
 
-/** The modes in their order, the one ⇧Tab steps through (Auto skipped
- * until it exists). */
+/** Why Auto cannot be switched on for this run, translated; null when it
+ * can. A run Rust said nothing about cannot. */
+export function autoBlocked(mode: RunMode): string | null {
+  const auto = mode.auto;
+  if (!auto) return t("Auto needs a code run: send a first message in Code mode.");
+  if (auto.unavailable) {
+    return auto.unavailableSentence
+      ? t(auto.unavailableSentence)
+      : t("Auto is not available for this run.");
+  }
+  return null;
+}
+
+/** The modes in their order. ⇧Tab steps between Plan and Build only:
+ * Auto is a choice made with the pointer, never by a habit of the keys. */
 export const MODES: RunModeName[] = ["plan", "build", "auto"];
 
 export function codeRunMode(sessionId: string): Promise<RunMode> {

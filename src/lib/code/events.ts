@@ -56,7 +56,7 @@ export type StepUncertainty = {
 };
 
 export type Engine = "hermes" | "claude_code" | "opencode";
-export type RunMode = "build" | "plan";
+export type RunMode = "build" | "plan" | "auto";
 export type RunStatus = "completed" | "failed" | "budget_exceeded" | "interrupted";
 export type TurnStatus = "completed" | "failed" | "interrupted";
 export type MessageChannel = "answer" | "reasoning";
@@ -244,7 +244,7 @@ type Field = "string" | "number" | "boolean" | "object" | "array";
 type Shape = Record<string, { type: Field; optional?: boolean; oneOf?: readonly string[] }>;
 
 const ENGINES = ["hermes", "claude_code", "opencode"] as const;
-const RUN_MODES = ["build", "plan"] as const;
+const RUN_MODES = ["build", "plan", "auto"] as const;
 const RUN_STATUSES = ["completed", "failed", "budget_exceeded", "interrupted"] as const;
 const TURN_STATUSES = ["completed", "failed", "interrupted"] as const;
 const TOOL_KINDS = ["read", "edit", "shell", "search", "delegate", "other"] as const;

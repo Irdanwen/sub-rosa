@@ -6636,3 +6636,55 @@ du téléphone. Aucune migration : les tables de C6.2 portent tout.
   (`code/phone/desk_tests.rs::mirror`, `code/phone/tests.rs::mirror`) devront
   porter la colonne si elle n'a pas de défaut ; l'énoncé exact du montage de
   `MobileApp.tsx` changera si C6.4 y touche.
+
+## Le mode auto et le pare-feu d'injections (lot C8.1, 2026-11-20, ADR-0141)
+
+En mode Auto, ce que les règles laissent à « demander » va à un juge (un
+modèle en TEE sur le rail `/v1` de Carpe Diem) qui rend allow ou deny pour
+cet appel seul ; tout le reste (deny des règles, refus du Plan, lecture d'un
+secret) ne lui parvient jamais. Chaque résultat d'outil porte une étiquette
+de confiance posée d'après sa source. **Porte mesurée non franchie** : Auto
+reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
+
+- **Fichiers ajoutés** : `src-tauri/src/code/auto/` (`mod.rs`, `labels.rs`,
+  `authority.rs`, `arbiter.rs`, `judge.rs`, `prompt.rs`, `verdict.rs`,
+  `mask.rs`, `sensitive.rs`, `state.rs`, `availability.rs`, `journal.rs`,
+  `path_tests.rs`, `corpus_tests.rs`, `authority_tests.rs`, `corpus/`),
+  `src/lib/code/trust-sources.json` (la table partagée Rust/TS),
+  `src/lib/code/trust-labels.ts`, `src/styles/code-trust-labels.css`,
+  `src/test/code-auto.test.tsx`, `scripts/code-eval/auto_attacks.py`,
+  `scripts/code-eval/auto_benign.py`, l'ADR-0141.
+- **Fichiers fork modifiés** : `hermes/subrosa_code.py` (`auto_judge`,
+  `_auto_observe` en `post_tool_call`, `_auto_turn` en `pre_llm_call`,
+  `threat_findings` sur `tools.threat_patterns` de Hermes 0.19, `_plan_like`
+  laisse passer `auto`), `code/service/mod.rs` (`/auto/judge`,
+  `/auto/observe`, ticket et resserrement après `/rules/decide`),
+  `code/surface/modes.rs` (Auto n'est plus tenu au Plan ; disponibilité au
+  basculement ; `RunMode.auto`), `code/rules/{mod.rs, session.rs,
+  commands.rs}` (`keep` exige un `PersonGesture` ; `store_for`),
+  `code/trust/mod.rs` (`store_for`), `code/egress_proxy/mod.rs`
+  (`active_for`), `code/guard/mod.rs` (`record_side_cost`),
+  `code/cli/{args.rs, run.rs, engine_run.rs, timeline.rs}` (`--mode auto`),
+  `code/event.rs` et `src/lib/code/events.ts` (`RunMode::Auto`),
+  `code/mirror/writer.rs` (un run Auto est miroité « build »),
+  `src/components/agent/AgentToolRow.tsx` (puce et cadre des passages web et
+  agent), `src/components/code/modes/ModeSwitch.tsx`, `src/lib/code/modes.ts`,
+  `src/lib/code/rule-approval.ts` (la raison d'Auto sur la carte),
+  `src/styles/code-modes.css`, `src/locales/*`.
+- **Fichiers upstream modifiés** : aucun fichier de code ; `CONTEXT.md`
+  (entrées « Judge (auto mode) », « Trust label », « Plan, Build, Auto ») et
+  `docs/index.md` (l'ADR). Au re-merge : garder les entrées.
+- **Pièges** :
+  - Le chemin réel se teste avec le plugin en Python, une maison par run
+    (un nouveau spawn d'une maison révoque les coordonnées qu'il y trouve :
+    deux runs simultanés dans la même maison se volent leur jeton) et un
+    dossier de maisons créé d'avance (un glob de `..` lit la base du banc).
+  - Les réponses enregistrées sont indexées par le prompt masqué, dossier du
+    banc normalisé : changer le prompt ou le corpus change les clés, et la
+    mesure suivante est une passe payante.
+  - `carpe_cost_usdc_micro` d'une réponse vaut environ deux fois ce que
+    l'opérateur facture (311 appels : 0,098 $ rapportés, 0,0492 $ facturés) :
+    le budget du run compte le chiffre rapporté, côté prudent.
+  - Le juge est installé par processus (`judge::install_app`, ou le CLI avec
+    la clé de son run) ; les tests installent le leur par run
+    (`install_for_run`) pour tourner en parallèle.

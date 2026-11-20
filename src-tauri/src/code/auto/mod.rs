@@ -1,0 +1,182 @@
+//! The auto mode and the injection firewall (lot C8.1, idea 10, ADR-0141).
+//!
+//! - [`labels`]: every piece of a run's context carries a trust label set
+//!   by the app from its source (`user`, `repo`, `web`, `agent`, `other`),
+//!   never from what it says.
+//! - [`authority`]: who may grant. A rule is written by the person's
+//!   gesture only (types), an approval comes from the window or the phone,
+//!   and text that claims one, another agent's included, only ever makes a
+//!   call more guarded.
+//! - [`arbiter`]: in Auto, a call the rules leave to the person goes to the
+//!   judge instead, which answers allow or deny for that call only. It
+//!   never sees a deny of the rules, nor a refusal of Plan: monotone.
+//!   Anything unclear (an error, a timeout, a reply off its strict schema,
+//!   a doubt, a signal in the context) is the person's again, and so is
+//!   every question after 3 blocks in a row or 20 in the run.
+//! - [`judge`], [`prompt`], [`verdict`], [`mask`]: the model in Carpe
+//!   Diem's TEE (`/v1`, never `/router`), its prompt and version, its
+//!   strict reading, and the masking of every identifier it would read.
+//! - [`sensitive`]: in Auto, a call the rules allow that steers the next
+//!   runs (a CI file, a git hook, the project's rules, a test, code no rule
+//!   reads) is the judge's to see too: only ever stricter.
+//! - [`availability`]: Auto needs the run's egress proxy, a sandbox (never
+//!   Windows), a trusted project and a key.
+//! - [`journal`]: each decision kept, with the seam for the provenance
+//!   journal (lot C8.2).
+//!
+//! The path is the guard's own: `subrosa_code.py` asks `/rules/decide` on
+//! the loopback, the rules answer, an `ask` of a run in Auto carries a
+//! ticket, and the plugin hands it to `/auto/judge`. The app and the CLI
+//! share it; the plugin also reports each result to `/auto/observe`, which
+//! is the context the judge reads.
+
+pub mod arbiter;
+pub mod authority;
+pub mod availability;
+pub mod journal;
+pub mod judge;
+pub mod labels;
+pub mod mask;
+pub mod prompt;
+pub mod sensitive;
+pub mod state;
+pub mod verdict;
+
+#[cfg(test)]
+mod authority_tests;
+#[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod path_tests;
+
+use serde::{Deserialize, Serialize};
+
+use self::labels::TrustLabel;
+use self::prompt::Piece;
+
+/// The most of a result the plugin reports, and the service keeps.
+pub const MAX_OBSERVED_CHARS: usize = 4000;
+/// The most findings kept for a piece.
+const MAX_FINDINGS: usize = 16;
+
+/// What the plugin reports of a result, or of a turn's message.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Observed {
+    pub session_id: String,
+    #[serde(default)]
+    pub lineage: Vec<String>,
+    /// The tool whose result this is; empty for a turn's message.
+    #[serde(default)]
+    pub tool_name: String,
+    /// A turn's message, not a tool's result.
+    #[serde(default)]
+    pub message: bool,
+    /// The message is a delegated child's, written by its parent agent.
+    #[serde(default)]
+    pub child: bool,
+    #[serde(default)]
+    pub text: String,
+    /// The runtime's injection scanner's pattern ids on the text
+    /// (`tools/threat_patterns.scan_for_threats`, scope `context`).
+    #[serde(default)]
+    pub findings: Vec<String>,
+}
+
+/// The piece `observed` becomes: its label from its source alone.
+#[must_use]
+pub fn piece_of(observed: &Observed) -> Piece {
+    let label = if observed.message {
+        labels::label_of_message(observed.child)
+    } else {
+        labels::label_of(&observed.tool_name)
+    };
+    Piece {
+        label,
+        tool: observed.tool_name.chars().take(128).collect(),
+        text: observed.text.chars().take(MAX_OBSERVED_CHARS).collect(),
+        findings: observed
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding.len() <= 64
+                    && finding
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'+')
+            })
+            .take(MAX_FINDINGS)
+            .cloned()
+            .collect(),
+    }
+}
+
+/// Keeps `observed` in the context of the run `run_id`.
+pub fn observe(run_id: &str, observed: &Observed) {
+    let piece = piece_of(observed);
+    state::with_run(run_id, |run| run.observe(piece));
+}
+
+/// What the window shows of a run's Auto.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoStatus {
+    /// `None` when Auto may be on; otherwise why not, and its sentence.
+    pub unavailable: Option<availability::Unavailable>,
+    pub unavailable_sentence: Option<String>,
+    pub judged: u32,
+    pub blocks_in_a_row: u32,
+    pub blocks_total: u32,
+    pub handed_back: Option<state::HandBack>,
+    pub handed_back_sentence: Option<String>,
+    /// The run's last decisions, newest last.
+    pub recent: Vec<serde_json::Value>,
+    /// Whether the lot's gate was met: until then Auto is an experiment,
+    /// and the window says so (`docs/parity/code.md`).
+    pub experimental: bool,
+}
+
+/// Whether the measured gate of the lot holds (ADR-0141, its measure):
+/// written after the measure, never guessed.
+pub const GATE_MET: bool = false;
+
+/// The run's Auto, as the window shows it.
+#[must_use]
+pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
+    let unavailable = availability::available(run_id, folder).err();
+    let (judged, in_a_row, total, back) = state::with_run(run_id, |run| {
+        (
+            run.judged,
+            run.blocks_in_a_row,
+            run.blocks_total,
+            run.handed_back,
+        )
+    });
+    AutoStatus {
+        unavailable,
+        unavailable_sentence: unavailable.map(availability::Unavailable::sentence),
+        judged,
+        blocks_in_a_row: in_a_row,
+        blocks_total: total,
+        handed_back: back,
+        handed_back_sentence: back.map(|back| arbiter::Why::HandedBack(back).sentence()),
+        recent: journal::recent(run_id, 10),
+        experimental: !GATE_MET,
+    }
+}
+
+/// The person switched the run to Auto: a run handed back may start again
+/// (3 in a row), unless it reached its 20 blocks. The total starts from
+/// the run's journal, so a restart of the app does not reset it.
+pub fn switched_on(run_id: &str) {
+    let kept = journal::blocks_total(run_id);
+    state::with_run(run_id, |run| {
+        run.blocks_total = run.blocks_total.max(kept);
+        run.resume();
+    });
+}
+
+/// Whether a label's piece is framed in the window (a passage from the web
+/// or from another agent).
+#[must_use]
+pub fn framed(label: TrustLabel) -> bool {
+    matches!(label, TrustLabel::Web | TrustLabel::Agent)
+}

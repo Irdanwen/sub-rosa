@@ -307,7 +307,10 @@ async fn write(
             json!(project_name(&run.get::<String, _>("folder"))),
         ),
         ("engine", json!(run.get::<String, _>("engine"))),
-        ("mode", json!(run.get::<String, _>("mode"))),
+        // Auto is Build with a judge (lot C8.1): the mirror's closed list of
+        // modes stays `build`/`plan`, so every phone, older ones included,
+        // keeps reading the run (ADR-0130).
+        ("mode", json!(mirrored_mode(&run.get::<String, _>("mode")))),
         (
             "model",
             json!(run
@@ -443,5 +446,14 @@ pub fn observe(run_id: &str, event: &CodeEvent) {
                 });
             }
         }
+    }
+}
+
+/// The mode a mirror carries: an Auto run is mirrored as Build.
+fn mirrored_mode(mode: &str) -> &str {
+    if mode == "auto" {
+        "build"
+    } else {
+        mode
     }
 }

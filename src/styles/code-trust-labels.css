@@ -1,0 +1,33 @@
+/* Trust labels on tool rows (lot C8.1, idea 10): a passage from the web or
+ * from another agent is framed and named. Seen on many rows: no motion. */
+.agent-tool-trust {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--r-sm);
+  padding: 0 var(--sp-2);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.agent-tool-untrusted {
+  margin-top: var(--sp-2);
+  border: 1px dashed var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: var(--r-md);
+  padding: var(--sp-2) var(--sp-3);
+}
+
+.agent-tool-untrusted-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin: 0 0 var(--sp-2);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.agent-tool-untrusted > .agent-tool-output {
+  margin-top: 0;
+}

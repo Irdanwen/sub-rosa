@@ -374,7 +374,14 @@ fn this_session_keeps_the_rule_as_the_person_edited_it() {
         pattern: "curl -s https://example.com/*".into(),
         subject: "curl -s https://example.com/a".into(),
     }];
-    assert_eq!(session::keep(&key, &kept), Ok(1));
+    assert_eq!(
+        session::keep(
+            &key,
+            &kept,
+            &crate::code::auto::authority::PersonGesture::for_tests()
+        ),
+        Ok(1)
+    );
     let again = answer(
         &ask(&session_id, "curl -s https://example.com/b", &toy.root),
         Some(&toy.root),
@@ -407,7 +414,12 @@ fn this_session_keeps_the_rule_as_the_person_edited_it() {
         subject: "curl -s https://example.com/b".into(),
     }];
     let stranger_card = stranger["card"]["card_id"].as_str().unwrap().to_string();
-    assert!(session::keep(&stranger_card, &wrong).is_err());
+    assert!(session::keep(
+        &stranger_card,
+        &wrong,
+        &crate::code::auto::authority::PersonGesture::for_tests()
+    )
+    .is_err());
 }
 
 #[test]
@@ -422,7 +434,14 @@ fn this_session_holds_an_exact_request_only_when_every_word_is_known() {
     assert_eq!(plain["action"], "ask");
     assert_eq!(plain["card"]["session"], true, "{plain}");
     let key = plain["card"]["card_id"].as_str().unwrap().to_string();
-    assert_eq!(session::keep(&key, &[]), Ok(1));
+    assert_eq!(
+        session::keep(
+            &key,
+            &[],
+            &crate::code::auto::authority::PersonGesture::for_tests()
+        ),
+        Ok(1)
+    );
     let again = answer(
         &ask(&session_id, "eval ls", &toy.root),
         Some(&toy.root),
@@ -444,5 +463,10 @@ fn this_session_holds_an_exact_request_only_when_every_word_is_known() {
     );
     assert_eq!(computed["card"]["session"], false, "{computed}");
     let key = computed["card"]["card_id"].as_str().unwrap().to_string();
-    assert!(session::keep(&key, &[]).is_err());
+    assert!(session::keep(
+        &key,
+        &[],
+        &crate::code::auto::authority::PersonGesture::for_tests()
+    )
+    .is_err());
 }

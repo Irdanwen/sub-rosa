@@ -1654,9 +1654,30 @@ the folder, can be reverted.
 **Plan, Build, Auto (run modes)** — when a run asks before it acts (lot
 C2.5). **Plan** reads only: the one file it may write is its plan,
 `.subrosa/plan.md` in the folder, which the person approves to switch to
-**Build**, the code rules as they are. **Auto** is offered and refused,
-with its reason, until the action judge and the egress proxy exist (C8.1).
-Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+**Build**, the code rules as they are. **Auto** is Build with the **judge**
+answering, for one call at a time, what the rules would ask the person
+(lot C8.1, ADR-0141); it is offered only with the run's egress proxy, a
+sandbox (never Windows), a trusted project and a key, and says why not
+otherwise. Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+
+**Judge (auto mode)** — the model in Carpe Diem's TEE that answers `allow`
+or `deny` for one call the rules left to the person, in Auto only (lot
+C8.1, ADR-0141). It reads the action, the recent context and each piece's
+trust label, every identifier masked; it never sees a deny of the rules or
+a refusal of Plan, never writes a rule, never approves anything; whatever
+it cannot answer clearly goes back to the person, and so does every
+question after 3 blocks in a row or 20 in a run (**handed back**). _Avoid_:
+"classifier" in copy a person reads, "auto-approve" (it approves nothing:
+it allows one call).
+
+**Trust label** — where a piece of a run's context came from, set by the
+app from its source, never from what it says: `user` (the person's own
+words), `repo` (a read of the working folder), `web` (a search, a page, a
+connector's content), `agent` (another agent's words, a delegated child's
+answer or a message a parent agent wrote), `other` (a command's output, any
+tool not named). Only `user` is trusted, and even it grants nothing: a
+permission comes from the window or the phone only. The window frames a
+passage labelled `web` or `agent` on its tool row (lot C8.1, idea 10).
 
 **Your terminal** — the person's own shell in the run's folder, in Code
 mode's panel (lot C2.4): it runs as them, outside the jail, and the agent

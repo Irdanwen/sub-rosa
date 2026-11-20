@@ -474,7 +474,11 @@ pub struct Kept {
 /// request it answered as its `match` example: a pattern that no longer
 /// matches it is refused, and nothing is written. Owner only, replaced
 /// atomically.
-pub fn keep(path: &Path, kept: &[Kept]) -> Result<Vec<Rule>, String> {
+pub fn keep(
+    path: &Path,
+    kept: &[Kept],
+    _by: &crate::code::auto::authority::PersonGesture,
+) -> Result<Vec<Rule>, String> {
     let mut written = read_file(path)?;
     let mut added = Vec::new();
     for rule in kept {
@@ -643,7 +647,7 @@ pub fn answer_with(
         ask,
         root,
         sandboxed,
-        crate::code::trust::store_path().as_deref(),
+        crate::code::trust::store_for(root).as_deref(),
         facts,
     )
 }

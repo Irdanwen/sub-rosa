@@ -333,6 +333,29 @@ impl RunGuard {
         });
     }
 
+    /// What a side call of the run cost, billed by the operator: the auto
+    /// mode's judge (lot C8.1, ADR-0141). An app run counts it here; a run
+    /// of the CLI meters its process ledger, which the judge feeds itself
+    /// (`code::auto::arbiter::charge`).
+    pub fn record_side_cost(&self, cost_usd: f64) {
+        if self.driver != Driver::App || !cost_usd.is_finite() || cost_usd <= 0.0 {
+            return;
+        }
+        let reached = {
+            let mut state = self.lock();
+            state.spent_usd += cost_usd;
+            match state.budget_usd {
+                Some(budget) if state.spent_usd >= budget && state.wrap_up.is_none() => {
+                    Some(state.spent_usd)
+                }
+                _ => None,
+            }
+        };
+        if let Some(spent) = reached {
+            self.reach_budget(spent);
+        }
+    }
+
     /// A completion of an app run, priced when the table is there: what
     /// waited for prices goes first. A model the table has no price for is
     /// said once and not counted.

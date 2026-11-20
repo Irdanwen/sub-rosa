@@ -72,6 +72,23 @@ pub fn store_path() -> Option<PathBuf> {
     file().clone()
 }
 
+/// The answers' file the code rules read for a run in `root`: this
+/// process's; in tests, the one a test set for that folder
+/// ([`use_store_for_tests`]), so a test trusts its own folder without
+/// touching the process's answers.
+#[must_use]
+pub fn store_for(root: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(store) = root
+        .and_then(|root| root.canonicalize().ok())
+        .and_then(|root| test_store(&root))
+    {
+        return Some(store);
+    }
+    let _ = root;
+    store_path()
+}
+
 /// The person's home folder, where `~` points.
 fn home_dir() -> PathBuf {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
