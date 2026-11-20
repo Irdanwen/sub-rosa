@@ -174,13 +174,15 @@ pub fn is_at(at: &str) -> bool {
 }
 
 /// The one escaper of everything a note, a repository or a run brings
-/// to a display (lot C8.2, second pass, E1): every control character
-/// (U+0000 to U+001F, U+007F to U+009F: escape sequences, carriage
-/// return, backspace, new lines), every direction or invisible format
-/// mark (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069,
-/// U+FEFF) and the line and paragraph separators (U+2028, U+2029) are
-/// written `\u{..}`. The verifier's sentences hold no other text, so what
-/// it prints is one line a terminal shows as it is. Idempotent: what it
+/// to a display (lot C8.2, E1; third pass, N3): a character is written
+/// `\u{..}` (its code point in lowercase hex) when its general category
+/// is `Cc` (controls: escape sequences, carriage return, backspace, new
+/// lines, the C1 controls among them), `Cf` (every format mark: direction
+/// marks, isolates, zero widths, the soft hyphen, the tags), `Zl`, `Zp`,
+/// `Co` (private use) or `Cn` (unassigned in the table [`UNICODE_VERSION`]
+/// names), or when it is in [`INVISIBLE`], the closed list kept whatever
+/// the table says. The verifier's sentences hold no other text, so what it
+/// prints is one line a terminal shows as it is. Idempotent: what it
 /// writes holds nothing it escapes.
 #[must_use]
 pub fn shown(text: &str) -> String {
@@ -195,13 +197,74 @@ pub fn shown(text: &str) -> String {
     out
 }
 
+/// A name a sentence cites (a path of the diff, of the journal, a key's
+/// label): between double quotes, a backslash and a double quote inside it
+/// written with a backslash before them, then escaped by [`shown`]. Nothing
+/// in it can close the quotes, end the line or pass for an escape the
+/// escaper wrote (third pass, N3).
+#[must_use]
+pub fn quoted(name: &str) -> String {
+    let mut out = String::with_capacity(name.len() + 2);
+    out.push('"');
+    for c in name.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if escaped(c) => out.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The version of the Unicode table [`escaped`] reads the general
+/// categories from (`unicode-properties`).
+pub const UNICODE_VERSION: (u64, u64, u64) = unicode_properties::UNICODE_VERSION;
+
+/// What [`shown`] escapes whatever the table's version: the Default
+/// Ignorable Code Points of Unicode (`DerivedCoreProperties.txt`, stable
+/// since 6.0), which a terminal draws as nothing, the hangul fillers
+/// (U+115F, U+1160, U+3164, U+FFA0, letters by category), the variation
+/// selectors (U+180B to U+180F, U+FE00 to U+FE0F, U+E0100 to U+E01EF,
+/// marks by category), the tags (U+E0000 to U+E007F), plus the direction
+/// marks and separators the first escaper named.
+pub const INVISIBLE: &[(u32, u32)] = &[
+    (0x00ad, 0x00ad),
+    (0x034f, 0x034f),
+    (0x061c, 0x061c),
+    (0x115f, 0x1160),
+    (0x17b4, 0x17b5),
+    (0x180b, 0x180f),
+    (0x200b, 0x200f),
+    (0x2028, 0x202e),
+    (0x2060, 0x206f),
+    (0x3164, 0x3164),
+    (0xfe00, 0xfe0f),
+    (0xfeff, 0xfeff),
+    (0xffa0, 0xffa0),
+    (0x1bca0, 0x1bca3),
+    (0x1d173, 0x1d17a),
+    (0xe0000, 0xe0fff),
+];
+
 /// Whether [`shown`] escapes `c`.
 #[must_use]
 pub fn escaped(c: char) -> bool {
-    c.is_control()
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    let n = u32::from(c);
+    INVISIBLE
+        .iter()
+        .any(|(from, to)| (*from..=*to).contains(&n))
         || matches!(
-            u32::from(c),
-            0x061c | 0x200b..=0x200f | 0x202a..=0x202e | 0x2060..=0x2069 | 0xfeff | 0x2028 | 0x2029
+            c.general_category(),
+            GeneralCategory::Control
+                | GeneralCategory::Format
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
+                | GeneralCategory::PrivateUse
+                | GeneralCategory::Unassigned
+                | GeneralCategory::Surrogate
         )
 }
 

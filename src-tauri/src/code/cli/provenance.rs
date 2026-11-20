@@ -62,7 +62,7 @@ fn verify_command(args: &ProvenanceArgs) -> i32 {
             Err(error) => {
                 say(&format::shown(&format!(
                     "not verified: {} cannot be read: {error} [unreadable]",
-                    as_file.display()
+                    format::quoted(&as_file.display().to_string())
                 )));
                 return EXIT_FAILED;
             }
@@ -120,7 +120,9 @@ fn keys_command(data_dir: &Path) -> i32 {
     for entry in listed {
         say(&format::shown(&format!(
             "{} fingerprint {} public {}",
-            entry.label, entry.fingerprint, entry.public
+            format::quoted(&entry.label),
+            entry.fingerprint,
+            entry.public
         )));
     }
     EXIT_COMPLETED
@@ -137,13 +139,14 @@ async fn attach_command(args: &ProvenanceArgs, data_dir: &Path) -> Result<(), St
     let commit = args.commit.clone().unwrap_or_default();
     let folder = PathBuf::from(&run.folder);
     let start = export::start_reader(&pool, data_dir, &run.id, &folder).await;
-    let ready = {
-        let data = data_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || key::list_in(&data, key::CLI.account(), &key::CLI))
-            .await
-            .map_err(|e| e.to_string())?
-    };
-    ready.map_err(|e| e.message)?;
+    // The keychain within a bound (third pass, B1).
+    crate::code::provenance::key_ready(
+        data_dir,
+        key::CLI.account(),
+        &key::CLI,
+        crate::code::provenance::ATTACH_KEY_PATIENCE,
+    )
+    .await?;
     let done = export::export_commit(&pool, data_dir, &run.id, &folder, &commit, &key::CLI, start)
         .await
         .map_err(|e| e.message)?;

@@ -2373,7 +2373,7 @@
       "facts": null,
       "name": "bad-79-weak-key",
       "outcome": null,
-      "refused": "bad_signature"
+      "refused": "bad_key"
     },
     {
       "commit": "ffffffffffffffffffffffffffffffffffffffff",

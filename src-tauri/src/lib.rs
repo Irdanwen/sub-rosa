@@ -1593,6 +1593,7 @@ pub fn run() {
                     dictation::stop_helper(app);
                     hermes_bridge::shutdown(app);
                     hermes_bridge::code_runtime::stop_all();
+                    code::provenance::settle_on_exit(); // ADR-0131, third pass
                 }
                 carpe_diem::sidecar::shutdown(app);
             }

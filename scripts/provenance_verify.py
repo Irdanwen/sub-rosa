@@ -470,8 +470,11 @@ def verify(note_bytes, trusted, facts=None, attached=None):
                   or body["before_run"] != [] or body["opened"] != []):
                 raise Refused("checkpoint", i, "a run's end names a commit")
             public = b64(body["key"])
-            if public is None or len(public) != 32 or _decode(public, True) is None:
-                raise Refused("bad_key", i, "not an Ed25519 public key")
+            point = _decode(public, True) if public is not None and len(public) == 32 else None
+            if point is None or _small_order(point):
+                # Not a point, not its canonical encoding, or of small order: a key
+                # version 1 refuses as a key (ADR-0131, third pass, N4).
+                raise Refused("bad_key", i, "not an Ed25519 public key version 1 admits")
             signature = b64(body["signature"])
             if signature is None or len(signature) != 64:
                 raise Refused("bad_signature", i, "not a signature")

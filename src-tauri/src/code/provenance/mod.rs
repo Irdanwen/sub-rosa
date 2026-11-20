@@ -84,6 +84,52 @@ pub async fn seal_with(
     }
 }
 
+/// How long the app's exit waits for the runs it follows to settle.
+pub const EXIT_PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The app's exit (`RunEvent::Exit`, and a relaunch for an update): every
+/// run this process follows is settled, its queue written, its losses
+/// counted, its mark and its lock gone (third pass, N1), within
+/// [`EXIT_PATIENCE`]. A run the app quits in the middle of is then not
+/// taken for one whose follower died: the next launch seals it complete.
+/// Called outside the async runtime (the exit's event loop).
+pub fn settle_on_exit() {
+    if journal::follows_any() {
+        tauri::async_runtime::block_on(journal::settle_all(EXIT_PATIENCE));
+    }
+}
+
+/// How long `provenance attach` waits for the keychain (a prompt the
+/// person may have to answer) before it gives up, nothing attached
+/// (third pass, B1).
+pub const ATTACH_KEY_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Lists `key`'s public half in `data_dir`, reading it off the async
+/// runtime and waiting at most `patience`: a keychain that does not
+/// answer is a refusal, never a wait without end.
+pub async fn key_ready(
+    data_dir: &Path,
+    label: &'static str,
+    key: &'static dyn key::DeviceKey,
+    patience: std::time::Duration,
+) -> Result<(), String> {
+    let data = data_dir.to_path_buf();
+    match tokio::time::timeout(
+        patience,
+        tokio::task::spawn_blocking(move || key::list_in(&data, label, key)),
+    )
+    .await
+    {
+        Ok(Ok(Ok(_))) => Ok(()),
+        Ok(Ok(Err(error))) => Err(error.message),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!(
+            "The keychain did not answer within {} s: nothing was attached. Try again, and answer its prompt if one shows.",
+            patience.as_secs()
+        )),
+    }
+}
+
 /// The end of a run of the code CLI: its queued lines written, then a
 /// `run_end` checkpoint signed by the CLI's key, when the run may use the
 /// keychain (its key came from there, not from the environment or a

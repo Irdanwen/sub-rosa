@@ -681,6 +681,10 @@ struct Followed {
     /// difference.
     queued: Arc<std::sync::atomic::AtomicU64>,
     handled: Arc<std::sync::atomic::AtomicU64>,
+    /// The lock that says this process is alive and follows the run
+    /// (third pass, N1): held while the mark stands, released by the
+    /// kernel when the process dies.
+    lock: Option<FollowLock>,
 }
 
 static FOLLOWED: std::sync::LazyLock<Mutex<HashMap<String, Followed>>> =
@@ -722,6 +726,8 @@ pub fn lost_of(run_id: &str) -> u64 {
 /// task it has. A task whose print key cannot be read counts every entry
 /// it receives lost rather than ending.
 pub async fn follow(pool: SqlitePool, run_id: String) {
+    let turn = follow_turn(&run_id);
+    let _turn = turn.lock().await;
     if FOLLOWED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -729,9 +735,22 @@ pub async fn follow(pool: SqlitePool, run_id: String) {
     {
         return;
     }
-    // This process follows the run from now: said in the database first,
-    // where a process that seals the run later reads it (second pass, M3).
-    // A mark that cannot be written is a loss of its own.
+    // This process follows the run from now: its lock taken first (what
+    // tells a process that seals the run that this one is alive, third
+    // pass, N1), then said in the database, where that process reads it
+    // (second pass, M3). A lock or a mark that cannot be made is a loss of
+    // its own.
+    let dir = follow_dir(&pool);
+    let lock = {
+        let run = run_id.clone();
+        tokio::task::spawn_blocking(move || FollowLock::take(&dir, process_mark(), &run))
+            .await
+            .ok()
+            .and_then(Result::ok)
+    };
+    if lock.is_none() {
+        lost(&run_id, 1);
+    }
     let marked = query(
         "INSERT OR IGNORE INTO code_run_event_follows (run_id, follower, since) VALUES (?1, ?2, ?3)",
     )
@@ -813,6 +832,7 @@ pub async fn follow(pool: SqlitePool, run_id: String) {
             writer,
             queued,
             handled,
+            lock,
         },
     );
 }
@@ -883,8 +903,14 @@ pub async fn drained(run_id: &str, patience: std::time::Duration) {
 
 /// Stops following `run_id` once every queued line is written. A writer
 /// that fell (it panicked, or was stopped) leaves what it did not handle
-/// counted lost.
+/// counted lost. What this process lost goes to the database, then its
+/// mark goes, then its lock: in that order, so no moment holds neither. A
+/// loss that cannot be written keeps the mark (third pass, N5): the next
+/// process that seals the run finds a follower that is gone without
+/// accounting for its lines, and seals it incomplete.
 pub async fn settle(run_id: &str) {
+    let turn = follow_turn(run_id);
+    let _turn = turn.lock().await;
     let taken = FOLLOWED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -895,6 +921,7 @@ pub async fn settle(run_id: &str) {
         writer,
         queued,
         handled,
+        lock,
     }) = taken
     {
         drop(sink);
@@ -903,8 +930,6 @@ pub async fn settle(run_id: &str) {
             let handled = handled.load(std::sync::atomic::Ordering::SeqCst);
             lost(run_id, queued.saturating_sub(handled).max(1));
         }
-        // What this process lost goes to the database, then its mark goes:
-        // in that order, so no moment holds neither.
         let counted = LOST
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -912,14 +937,241 @@ pub async fn settle(run_id: &str) {
             .unwrap_or(0);
         if counted > 0 && !add_lost(&pool, run_id, counted).await {
             lost(run_id, counted);
+            // The mark stays; the lock goes with `lock` (the process stays
+            // alive, but nothing it holds accounts for these lines).
             return;
         }
-        let _ = query("DELETE FROM code_run_event_follows WHERE run_id = ?1 AND follower = ?2")
-            .bind(run_id)
-            .bind(process_mark())
-            .execute(&pool)
-            .await;
+        let unmarked =
+            query("DELETE FROM code_run_event_follows WHERE run_id = ?1 AND follower = ?2")
+                .bind(run_id)
+                .bind(process_mark())
+                .execute(&pool)
+                .await
+                .is_ok();
+        if unmarked {
+            if let Some(lock) = lock {
+                lock.release();
+            }
+        }
     }
+}
+
+/// Settles every run this process follows, within `patience` (third
+/// pass, N1): what the app's exit and a relaunch for an update call, so a
+/// run followed when the app quits is not taken for one whose follower
+/// died. Returns how many runs were settled in time.
+pub async fn settle_all(patience: std::time::Duration) -> usize {
+    let runs: Vec<String> = FOLLOWED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .keys()
+        .cloned()
+        .collect();
+    let mut settled = 0;
+    let all = async {
+        for run in &runs {
+            settle(run).await;
+            settled += 1;
+        }
+    };
+    if tokio::time::timeout(patience, all).await.is_err() {
+        tracing::warn!(
+            "provenance: the runs this process follows were not all settled in time; the next seal counts them lost"
+        );
+    }
+    settled
+}
+
+/// Whether this process follows any run now.
+#[must_use]
+pub fn follows_any() -> bool {
+    !FOLLOWED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_empty()
+}
+
+/// Whether this process follows `run_id` now.
+#[must_use]
+pub fn follows(run_id: &str) -> bool {
+    FOLLOWED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains_key(run_id)
+}
+
+/// One turn per run for following and settling it, so a run is never
+/// followed twice by this process, nor followed while it settles.
+fn follow_turn(run_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: std::sync::LazyLock<RunLocks> = std::sync::LazyLock::new(RunLocks::default);
+    TURNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(run_id.to_string())
+        .or_default()
+        .clone()
+}
+
+// ---------------------------------------------------------------------------
+// Whether a follower is alive (third pass, N1)
+// ---------------------------------------------------------------------------
+
+/// The folder of the follow locks of the database `pool` opens: beside
+/// the database, where the run (in its jail) cannot write. An in-memory
+/// database is this process's alone: its locks go to a folder of its own.
+fn follow_dir(pool: &SqlitePool) -> std::path::PathBuf {
+    let options = pool.connect_options();
+    let file = options.get_filename();
+    match file.parent() {
+        Some(parent) if file.is_absolute() => parent.join("code-provenance-follows"),
+        _ => std::env::temp_dir().join(format!("subrosa-provenance-follows-{}", process_mark())),
+    }
+}
+
+/// The lock file of `follower`'s following of `run_id` in `dir`: named by
+/// a hash of both, so neither reaches the file system.
+fn follow_lock_path(dir: &std::path::Path, follower: &str, run_id: &str) -> std::path::PathBuf {
+    let name = format::sha256_hex(format!("{follower}\n{run_id}").as_bytes());
+    dir.join(format!("{}.lock", &name[..40]))
+}
+
+/// An exclusive lock on a file, held by the process that follows a run
+/// for as long as its mark stands (`File::try_lock`: `flock` on a Unix,
+/// `LockFileEx` on Windows). The kernel releases it when the process
+/// ends, however it ends: a lock no one holds is a follower that is gone,
+/// without the doubt of a pid used again.
+struct FollowLock {
+    file: std::fs::File,
+    path: std::path::PathBuf,
+}
+
+/// How long taking a follow lock may wait: a process that seals holds it
+/// only for the moment it looks.
+const FOLLOW_LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+impl FollowLock {
+    fn take(dir: &std::path::Path, follower: &str, run_id: &str) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let path = follow_lock_path(dir, follower, run_id);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)?;
+        let since = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { file, path }),
+                Err(std::fs::TryLockError::WouldBlock)
+                    if since.elapsed() < FOLLOW_LOCK_PATIENCE =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    return Err(std::io::ErrorKind::WouldBlock.into())
+                }
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    }
+
+    /// Lets go once the mark is gone: the file removed, then the lock.
+    fn release(self) {
+        let _ = std::fs::remove_file(&self.path);
+        drop(self.file);
+    }
+}
+
+/// What a process that seals finds of another follower of the run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Follower {
+    /// Its lock is held: it may still write lines. Also the answer when
+    /// it cannot be told (fail closed: wait or refuse, never count).
+    Alive,
+    /// Its mark stands and no one holds its lock: it ended without
+    /// settling (a crash, a kill). Its lines are not accounted for.
+    Dead,
+    /// It settled while it was looked at.
+    Gone,
+}
+
+/// Whether `follower`, whose mark of `run_id` was read, is alive.
+pub async fn probe(pool: &SqlitePool, run_id: &str, follower: &str) -> Follower {
+    let path = follow_lock_path(&follow_dir(pool), follower, run_id);
+    let held = {
+        let path = path.clone();
+        tokio::task::spawn_blocking(move || -> Result<Option<std::fs::File>, ()> {
+            match std::fs::File::open(&path) {
+                Ok(file) => match file.try_lock() {
+                    Ok(()) => Ok(Some(file)),
+                    Err(_) => Err(()),
+                },
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(()),
+            }
+        })
+        .await
+    };
+    // Held by someone (its follower), or a doubt: alive.
+    let Ok(Ok(file)) = held else {
+        return Follower::Alive;
+    };
+    // No one holds it: a follower removes its mark before it lets go, so
+    // a mark that still stands is a follower that died.
+    let mark = query("SELECT 1 FROM code_run_event_follows WHERE run_id = ?1 AND follower = ?2")
+        .bind(run_id)
+        .bind(follower)
+        .fetch_optional(pool)
+        .await;
+    match mark {
+        Ok(None) => Follower::Gone,
+        Ok(Some(_)) if same_file(file.as_ref(), &path) => Follower::Dead,
+        // Followed anew since (another file at that name), or unreadable.
+        _ => Follower::Alive,
+    }
+}
+
+/// Whether `file` (the one locked, if there was one) is still the file at
+/// `path`: a process that followed the run anew made another.
+fn same_file(file: Option<&std::fs::File>, path: &std::path::Path) -> bool {
+    match (file, std::fs::metadata(path)) {
+        (None, Err(error)) => error.kind() == std::io::ErrorKind::NotFound,
+        (None, Ok(_)) => false,
+        (Some(_), Err(_)) => false,
+        #[cfg(unix)]
+        (Some(file), Ok(now)) => {
+            use std::os::unix::fs::MetadataExt as _;
+            file.metadata()
+                .is_ok_and(|held| held.ino() == now.ino() && held.dev() == now.dev())
+        }
+        #[cfg(not(unix))]
+        (Some(_), Ok(_)) => true,
+    }
+}
+
+/// The other followers of `run_id` than `me`: how many are alive, how
+/// many died without settling.
+async fn others(pool: &SqlitePool, run_id: &str, me: &str) -> Result<(usize, u64), AppError> {
+    let marks: Vec<String> =
+        query("SELECT follower FROM code_run_event_follows WHERE run_id = ?1 AND follower != ?2")
+            .bind(run_id)
+            .bind(me)
+            .fetch_all(pool)
+            .await
+            .map_err(failed)?
+            .iter()
+            .map(|row| row.get::<String, _>("follower"))
+            .collect();
+    let (mut alive, mut dead) = (0, 0);
+    for mark in &marks {
+        match probe(pool, run_id, mark).await {
+            Follower::Alive => alive += 1,
+            Follower::Dead => dead += 1,
+            Follower::Gone => {}
+        }
+    }
+    Ok((alive, dead))
 }
 
 /// This process's mark in `code_run_event_follows`: random, made once.
@@ -934,15 +1186,31 @@ async fn add_lost(pool: &SqlitePool, run_id: &str, n: u64) -> bool {
     let Ok(n) = i64::try_from(n) else {
         return false;
     };
-    query(
-        "INSERT INTO code_run_event_losses (run_id, lost) VALUES (?1, ?2)
-         ON CONFLICT(run_id) DO UPDATE SET lost = lost + excluded.lost",
-    )
-    .bind(run_id)
-    .bind(n)
-    .execute(pool)
-    .await
-    .is_ok()
+    // An update first, an insert when there is no row yet: 086 refuses an
+    // insert over a row (an upsert or a REPLACE could lower it, third
+    // pass, N6). Another process that inserted first is added to.
+    for _ in 0..3 {
+        match query("UPDATE code_run_event_losses SET lost = lost + ?2 WHERE run_id = ?1")
+            .bind(run_id)
+            .bind(n)
+            .execute(pool)
+            .await
+        {
+            Ok(done) if done.rows_affected() == 1 => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+        if query("INSERT INTO code_run_event_losses (run_id, lost) VALUES (?1, ?2)")
+            .bind(run_id)
+            .bind(n)
+            .execute(pool)
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Counts `n` lines of `run_id` lost, in the database (where any process
@@ -954,32 +1222,30 @@ pub async fn lost_durably(pool: &SqlitePool, run_id: &str, n: u64) {
     }
 }
 
-/// What a checkpoint sealed by the process `me` must say was lost: the
-/// losses the database holds, those this process holds, and one for each
-/// other process that follows the run and has not settled (it died, or it
-/// still writes: its lines are not accounted for). A count that cannot be
+/// The losses the database holds for `run_id`. A count that cannot be
 /// read is one loss: never zero by default.
-pub async fn lost_for_seal(pool: &SqlitePool, run_id: &str, me: &str) -> u64 {
-    let stored = query("SELECT lost FROM code_run_event_losses WHERE run_id = ?1")
+async fn stored_lost(pool: &SqlitePool, run_id: &str) -> u64 {
+    query("SELECT lost FROM code_run_event_losses WHERE run_id = ?1")
         .bind(run_id)
         .fetch_optional(pool)
         .await
-        .map(|row| row.map_or(0, |row| row.get::<i64, _>("lost")));
-    let others = query(
-        "SELECT COUNT(*) AS n FROM code_run_event_follows WHERE run_id = ?1 AND follower != ?2",
-    )
-    .bind(run_id)
-    .bind(me)
-    .fetch_one(pool)
-    .await
-    .map(|row| row.get::<i64, _>("n"));
-    let durable = match (stored, others) {
-        (Ok(stored), Ok(others)) => {
-            u64::try_from(stored).unwrap_or(1) + u64::try_from(others).unwrap_or(1)
-        }
-        _ => 1,
-    };
-    durable + lost_of(run_id)
+        .map_or(1, |row| {
+            row.map_or(0, |row| {
+                u64::try_from(row.get::<i64, _>("lost")).unwrap_or(1)
+            })
+        })
+}
+
+/// What a checkpoint sealed now by the process `me` would say was lost:
+/// the losses the database holds, those this process holds, and one for
+/// each other process that follows the run (alive, it could not seal
+/// now: [`seal_as`] waits for it; dead, its lines are not accounted
+/// for). Followers that cannot be read are one loss.
+pub async fn lost_for_seal(pool: &SqlitePool, run_id: &str, me: &str) -> u64 {
+    let others = others(pool, run_id, me)
+        .await
+        .map_or(1, |(alive, dead)| alive as u64 + dead);
+    stored_lost(pool, run_id).await + others + lost_of(run_id)
 }
 
 /// Forgets what this process holds of `run_id` without settling it: a
@@ -992,6 +1258,9 @@ pub fn die_for_tests(run_id: &str) {
         .remove(run_id)
     {
         run.writer.abort();
+        // The kernel lets go of a dead process's lock; its file and its
+        // mark stay.
+        drop(run.lock);
     }
     LOST.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1037,15 +1306,26 @@ pub struct Seal {
     pub opened: Vec<Value>,
 }
 
+/// How long a seal waits for another process that follows the run to let
+/// it go before it refuses (third pass, N1).
+pub const FOLLOWED_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The refusal of a seal while another process follows the run.
+pub const FOLLOWED_CODE: &str = "code_provenance_followed";
+
 /// Appends a checkpoint signed by `key` over the run's last line. Refused
-/// for a run with no line yet: there is nothing to sign.
+/// for a run with no line yet: there is nothing to sign. Waits (at most
+/// [`FOLLOWED_PATIENCE`]) for another process that follows the run and is
+/// alive, then refuses: such a follower may still write lines this
+/// checkpoint would claim to cover (third pass, N1). Only a follower that
+/// died without settling is counted lost.
 pub async fn seal(
     pool: &SqlitePool,
     run_id: &str,
     key: &dyn DeviceKey,
     seal: &Seal,
 ) -> Result<Line, AppError> {
-    seal_as(pool, run_id, key, seal, process_mark()).await
+    seal_as_within(pool, run_id, key, seal, process_mark(), FOLLOWED_PATIENCE).await
 }
 
 /// [`seal`] by the process `me` (a test plays another process with it).
@@ -1056,9 +1336,46 @@ pub async fn seal_as(
     seal: &Seal,
     me: &str,
 ) -> Result<Line, AppError> {
+    seal_as_within(pool, run_id, key, seal, me, FOLLOWED_PATIENCE).await
+}
+
+/// [`seal`] waiting at most `patience` for a live follower.
+pub async fn seal_within(
+    pool: &SqlitePool,
+    run_id: &str,
+    key: &dyn DeviceKey,
+    seal: &Seal,
+    patience: std::time::Duration,
+) -> Result<Line, AppError> {
+    seal_as_within(pool, run_id, key, seal, process_mark(), patience).await
+}
+
+/// [`seal_as`] waiting at most `patience` for a live follower.
+pub async fn seal_as_within(
+    pool: &SqlitePool,
+    run_id: &str,
+    key: &dyn DeviceKey,
+    seal: &Seal,
+    me: &str,
+    patience: std::time::Duration,
+) -> Result<Line, AppError> {
     let public = key.public()?;
+    let since = std::time::Instant::now();
+    let dead = loop {
+        let (alive, dead) = others(pool, run_id, me).await?;
+        if alive == 0 {
+            break dead;
+        }
+        if since.elapsed() >= patience {
+            return Err(AppError::new(
+                FOLLOWED_CODE,
+                "This run is still followed by another process (the app, or a run of the code CLI), which may still write its lines: nothing was sealed. Try again once it has let the run go.",
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    };
     // What was lost, read where every process wrote it (second pass, M3).
-    let lost = lost_for_seal(pool, run_id, me).await;
+    let lost = stored_lost(pool, run_id).await + dead + lost_of(run_id);
     append_with(pool, run_id, |seq, prev| {
         if seq == 1 {
             return Err(AppError::new(

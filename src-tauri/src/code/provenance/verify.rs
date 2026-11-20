@@ -551,14 +551,15 @@ struct Records {
     by_print: HashMap<String, Recorded>,
 }
 
-/// Whether `public` is the canonical encoding of an Ed25519 point (its `y`
-/// under the field's prime, no sign on a zero `x`): re-encoding the point
-/// gives the same bytes. With `verify_strict` (a key or an `R` of small
-/// order refused, `S` under the group's order), what ADR-0131 calls
-/// strict.
+/// Whether `public` is a key version 1 admits: the canonical encoding of
+/// an Ed25519 point (its `y` under the field's prime, no sign on a zero
+/// `x`: re-encoding the point gives the same bytes), not of small order
+/// (third pass, N4: a weak key is refused as a key, `bad_key`, before any
+/// signature is looked at). With `verify_strict` (an `R` of small order
+/// refused, `S` under the group's order), what ADR-0131 calls strict.
 fn canonical_point(public: &[u8; 32]) -> Option<VerifyingKey> {
     let key = VerifyingKey::from_bytes(public).ok()?;
-    (key.to_edwards().compress().to_bytes() == *public).then_some(key)
+    (key.to_edwards().compress().to_bytes() == *public && !key.is_weak()).then_some(key)
 }
 
 /// [`canonical_point`], for a test.
@@ -1072,7 +1073,10 @@ fn compare(
         return Err(at(
             "before_run",
             checkpoint_line,
-            format!("\"{both}\" is said both written by the run and changed before it"),
+            format!(
+                "{} is said both written by the run and changed before it",
+                format::quoted(both)
+            ),
         ));
     }
     let mut used: BTreeSet<String> = BTreeSet::new();
@@ -1082,8 +1086,8 @@ fn compare(
                 "undeclared_change",
                 checkpoint_line,
                 format!(
-                    "\"{}\" changed in the commit, outside the run's folder: a change the journal does not declare",
-                    change.path
+                    "{} changed in the commit, outside the run's folder: a change the journal does not declare",
+                    format::quoted(&change.path)
                 ),
             ));
         };
@@ -1101,8 +1105,8 @@ fn compare(
                     "opened",
                     checkpoint_line,
                     format!(
-                        "the checkpoint opens \"{}\" as a file the journal records, and it records none by that name",
-                        change.path
+                        "the checkpoint opens {} as a file the journal records, and it records none by that name",
+                        format::quoted(&change.path)
                     ),
                 ));
             };
@@ -1111,8 +1115,8 @@ fn compare(
                     "opened",
                     checkpoint_line,
                     format!(
-                        "the checkpoint opens another state of \"{}\" than the last one the journal records",
-                        change.path
+                        "the checkpoint opens another state of {} than the last one the journal records",
+                        format::quoted(&change.path)
                     ),
                 ));
             }
@@ -1121,8 +1125,8 @@ fn compare(
                     "undeclared_change",
                     recorded.line,
                     format!(
-                        "the journal could not read what \"{}\" held, so its change is not declared",
-                        change.path
+                        "the journal could not read what {} held, so its change is not declared",
+                        format::quoted(&change.path)
                     ),
                 ));
             }
@@ -1132,8 +1136,8 @@ fn compare(
                     "undeclared_change",
                     recorded.line,
                     format!(
-                        "\"{}\" in the commit is not what the journal last recorded: a change it does not declare",
-                        change.path
+                        "{} in the commit is not what the journal last recorded: a change it does not declare",
+                        format::quoted(&change.path)
                     ),
                 ));
             }
@@ -1150,8 +1154,8 @@ fn compare(
                     "undeclared_change",
                     checkpoint_line,
                     format!(
-                        "\"{}\" in the commit is not what it was when the run started: a change the journal does not declare",
-                        change.path
+                        "{} in the commit is not what it was when the run started: a change the journal does not declare",
+                        format::quoted(&change.path)
                     ),
                 ));
             }
@@ -1164,8 +1168,8 @@ fn compare(
                 "opened",
                 checkpoint_line,
                 format!(
-                    "the checkpoint does not open the journal's last state of \"{}\", which the commit changes",
-                    change.path
+                    "the checkpoint does not open the journal's last state of {}, which the commit changes",
+                    format::quoted(&change.path)
                 ),
             ));
         }
@@ -1173,8 +1177,8 @@ fn compare(
             "undeclared_change",
             checkpoint_line,
             format!(
-                "\"{}\" changed in the commit and the journal records no write of it: a change it does not declare",
-                change.path
+                "{} changed in the commit and the journal records no write of it: a change it does not declare",
+                format::quoted(&change.path)
             ),
         ));
     }

@@ -1351,7 +1351,7 @@ fn cases() -> Vec<Case> {
             with_line(&lines, n, &line.text)
         },
         None,
-        Some("bad_signature"),
+        Some("bad_key"),
     ));
     let mut attached = case(
         "bad-58-note-of-another-commit",
@@ -1515,7 +1515,7 @@ fn the_gate_refuses_every_tampered_note_and_no_healthy_one() {
         // act on, and a refusal that never reads as verified (second
         // pass, E1).
         let (text, exit) = super::verdict_text(&verdict);
-        if text.chars().any(super::format::escaped) {
+        if !text.bytes().all(|b| (0x20..0x7f).contains(&b)) {
             wrong.push(format!("{name}: the verdict carries a control: {text:?}"));
         }
         if verdict.is_err()

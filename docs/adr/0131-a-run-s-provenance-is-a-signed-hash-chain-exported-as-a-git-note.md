@@ -541,3 +541,167 @@ key); 8 healthy, verified as the index says (`verified` or
 `verified_outside_jail`). The binary gives the same verdicts and exit codes
 (`tests/code_provenance_cli.rs`), and the reference verifier gives the same
 verdict and code on all 87.
+
+## Addendum 2026-11-20: a live follower is waited for, the escaper reads categories, a weak key is a bad key (third pass)
+
+The counter-audit of the second pass (8.5/10) found that an honest run
+became `incomplete` for good on two ordinary paths (N1), that the
+escaper's tests used the escaper as their oracle (N2), and five low
+points. This addendum changes four decisions of the 2026-11-19 one; where
+they differ, this one holds.
+
+### A follower alive is never counted dead (N1)
+
+**Decision: a follower proves it is alive by holding a file lock.** Each
+process that follows a run holds an exclusive lock (`File::try_lock`:
+`flock` on a Unix, `LockFileEx` on Windows) on
+`<data>/code-provenance-follows/<the first 40 hex digits of SHA-256(follower
+mark, "\n", run id)>.lock`, beside the database and as far from a jailed
+run as it (an in-memory database, a test's, keeps its locks in a folder of
+its own process). The kernel releases the lock when the process ends,
+however it ends. A heartbeat in the database was rejected: it needs a
+threshold, it reads a sleeping Mac's app as dead, and a stopped process as
+alive until the threshold; a pid was rejected for its reuse.
+
+The order is fixed. Following: the lock, then the mark
+(`code_run_event_follows`). Settling: the queue written, the process's
+losses added to `code_run_event_losses`, the mark deleted, then the file
+removed and the lock released. A loss that cannot be written keeps the
+mark (N5: the process then releases its lock, and whoever seals next finds
+a follower gone without accounting for its lines).
+
+A process that seals reads the other marks of the run and, for each:
+
+- its lock is held, or the lock cannot be read: **alive**;
+- no one holds it (or its file is gone) and the mark still stands, and the
+  file is the one it locked (same inode): **dead**;
+- the mark is gone: it **settled** meanwhile, nothing to count.
+
+While a follower is alive, the seal waits (at most 10 s,
+`FOLLOWED_PATIENCE`), then **refuses**, code `code_provenance_followed`:
+"This run is still followed by another process (the app, or a run of the
+code CLI), which may still write its lines: nothing was sealed. Try again
+once it has let the run go." Nothing is sealed and nothing is counted.
+Each dead follower is one loss, and the checkpoint is `incomplete`. That
+is the only way a follower makes a run incomplete: a process that died
+without settling (a crash, `kill -9`, a power cut, or an exit that did not
+settle within its bound).
+
+Every ordinary end settles:
+
+- the app's exit (`RunEvent::Exit`) and its relaunch for an update call
+  `code::provenance::settle_on_exit()`: every run the app follows settled
+  within 3 s (`EXIT_PATIENCE`);
+- a run of the CLI already ends through its own stop path on SIGINT,
+  SIGTERM and SIGHUP (the first signal stops the turn, the second the run
+  at once; both reach `close_cli_run`, which settles):
+  `a_run_stopped_by_a_signal_settles_its_journal` sends SIGTERM, then
+  SIGINT, to a real CLI run in the middle of a turn and finds no mark and
+  no loss.
+
+The price, accepted: `subrosa-code provenance attach` is refused while the
+app still follows the run (until the app lets it go, 10 min after its last
+activity, or quits), and the app's export at a commit is refused (logged,
+the commit has no note) while a CLI run follows the same run. A process
+with the person's rights can hold a lock to make every seal wait (a
+refusal, never a false verdict) or remove one (an `incomplete`, never a
+false verdict); a run in the jail reaches neither `<data>` nor the
+database. The sentence of the 2026-11-19 addendum "a run still followed
+when its process ended without settling (a crash, the app killed mid-run)
+is never complete again" stays true, and the app's normal quit is no longer
+such an end.
+
+Tests: the counter-audit's two cases, now `verified`
+(`a_live_follower_makes_another_process_s_seal_wait_never_incomplete`,
+`a_clean_quit_settles_its_runs_and_the_next_launch_seals_them_complete`);
+across real processes, a child of the test binary following a run (`a_follower_in_another_process_is_waited_for_and_a_killed_one_is_counted`):
+alive, the seal is refused; quit through `settle_on_exit`, the run seals
+`verified`; killed by SIGKILL (the test's own child, its exact pid),
+`incomplete`; what tells them apart
+(`a_follower_is_alive_while_its_lock_is_held_and_dead_after`); the exit
+hooks read in the sources
+(`the_app_s_exit_and_relaunch_settle_the_runs_they_follow`).
+
+### What is shown, exactly (N2, N3)
+
+**The escaper reads general categories.** `format::shown` writes
+`\u{<lowercase hex, no padding>}` for every character whose general
+category is `Cc`, `Cf`, `Zl`, `Zp`, `Co` or `Cn` in **Unicode 17.0.0**
+(the table of `unicode-properties` 0.1.4, `format::UNICODE_VERSION`), and
+for every character of a closed list kept whatever a table says
+(`format::INVISIBLE`): the Default Ignorable Code Points of
+`DerivedCoreProperties.txt` (U+00AD, U+034F, U+061C, U+115F to U+1160,
+U+17B4 to U+17B5, U+180B to U+180F, U+200B to U+200F, U+2060 to U+206F,
+U+3164, U+FE00 to U+FE0F, U+FEFF, U+FFA0, U+1BCA0 to U+1BCA3, U+1D173 to
+U+1D17A, U+E0000 to U+E0FFF: the soft hyphen, the hangul fillers, the
+variation selectors and the tags among them), plus U+2028 to U+202E.
+Anything else is shown as it is (letters with accents, CJK, emoji,
+homoglyphs: a homoglyph is a letter, and is shown). A later table can only
+show as a letter a point that was unassigned. The tests hold literal lists
+written by hand, never the escaper's own answer: 100 code points escaped
+(the C1 controls with CSI U+009B and NEL, the isolates U+2066 to U+2069,
+the tags, the selectors, private use, unassigned, non-characters) and
+texts that pass (`the_escaper_escapes_exactly_the_code_points_listed_by_hand`).
+
+**The verdict's form.** `provenance verify` prints one line on stdout and
+nothing on stderr. Accepted, it starts `verified: ` (exit 0) or `verified
+outside the jail: ` (exit 4). Refused, it is exactly `not verified:
+<where>: <sentence> [<code>]` (exit 1): `<where>` is `the note`, `line N`
+or `line N (seq S)`, `<code>` one of the closed list above, the last thing
+on the line. A refusal never starts with `verified`. A name the sentence
+cites (a path of the commit's diff or of the signed journal, a file the CLI
+could not read, a key's label in `provenance keys`) comes after the
+verdict, between double quotes, written by `format::quoted`: a backslash
+and a double quote inside it are written `\\` and `\"`, then every
+character the escaper escapes is written `\u{..}`. So a name may hold the
+word "verified" or a bracket: it stays inside its quotes, and a reader
+takes the verdict from the line's first words and the code from its last
+brackets. What a note says before its signature passed is never cited.
+This replaces "never reads "verified" after it" of the 2026-11-19
+addendum, which a quoted name could make false. The counter-audit's
+`e1_paths.py` is in the suite
+(`a_hostile_name_after_the_signature_is_quoted_escaped_and_never_a_verdict`,
+17 names, each expected citation written by hand).
+
+### For a third party (N4)
+
+- The `path` of an **opening** and of a **before-run entry** is relative to
+  the run's folder, like a file entry's: the checkpoint's `prefix` is that
+  folder relative to the repository's top, and the diff's path is
+  `prefix + "/" + path` (`path` alone when `prefix` is `""`).
+- **A key of small order is `bad_key`**: the key must be 32 bytes, the
+  canonical encoding of a point, and not of small order ([8]A ≠ the
+  identity: the identity and the seven other points of small order are
+  refused as keys, before any signature is read). `bad_signature` is the
+  signature's own faults: not 64 bytes, `R` not a point or of small order,
+  `S` ≥ L, the equation false. The binary (`VerifyingKey::is_weak`) and
+  `scripts/provenance_verify.py` give `bad_key` for the corpus's
+  `bad-79-weak-key` and the audit's `a15`.
+
+### The losses and the follows in the database (N6)
+
+Migration 086 (not shipped before this pass; its statements are all `IF
+NOT EXISTS`, and a library that took an earlier form replays it, its
+checksum changed: `a_library_with_the_first_086_takes_the_new_tables_and_triggers`)
+now refuses: an update that lowers a run's `lost` or moves it to another
+run, a delete of a run's losses while the run stands, an insert over a
+row (an upsert or an `INSERT OR REPLACE`, whose conflict would remove the
+row without the delete trigger), and any update of a follow mark
+(`a_run_s_losses_never_decrease`). The app adds a loss by an update, and
+inserts only the first. A follow mark's delete is not guarded: it is what
+settling does, and no trigger can tell it from a connection that removes
+it. **Threat model**, added to the 2026-11-19 one: like
+`code_run_event_keys`, the tables `code_run_event_losses` and
+`code_run_event_follows` guard against the app's own bugs, not against a
+connection that writes the database: it can drop their triggers, lower a
+count, or remove a dead follower's mark, and the next seal reads the run
+complete. A signature is worth what the database was worth.
+
+### The rest
+
+- **Merge commits** (N5): the base of a merge is its first parent,
+  tested on a real merge (`the_base_of_a_merge_commit_is_its_first_parent`).
+- **`provenance attach` and the keychain** (B1): it waits at most 60 s
+  (`ATTACH_KEY_PATIENCE`, a prompt the person may have to answer), then
+  says "The keychain did not answer within 60 s: nothing was attached",
+  exit 1 (`attach_gives_up_on_a_keychain_that_does_not_answer`).

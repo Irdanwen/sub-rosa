@@ -16,13 +16,16 @@
 //! - the run's configuration folder is gone after the run;
 //! - SIGKILL to the CLI leaves nothing alive of an engine that ignores the
 //!   end of its input, children of every kind included (M3).
+//! - a stop signal (SIGTERM, SIGINT) in the middle of a turn ends the run
+//!   through its own stop path, which settles its provenance journal: no
+//!   follow mark left, no loss counted (lot C8.2, third pass, N1).
 //!
 //! Ignored by default: it needs `sandbox-exec` and `node`. Run
 //! `cargo test --features code-cli --test code_acp_cli -- --ignored --test-threads=1`.
-//! The only signals sent: SIGKILL to the CLI this test started (its exact
-//! pid), and to the leftover pids the fake agent reported, each checked
-//! to still run the `sleep` it started, should the CLI's watch have
-//! missed one (the test then fails).
+//! The only signals sent: SIGKILL, SIGTERM and SIGINT to the CLI this
+//! test started (its exact pid), and SIGKILL to the leftover pids the fake
+//! agent reported, each checked to still run the `sleep` it started,
+//! should the CLI's watch have missed one (the test then fails).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 #![cfg(all(feature = "code-cli", target_os = "macos"))]
 
@@ -526,4 +529,70 @@ fn nothing_of_the_engine_survives_the_cli() {
         }
     }
     assert!(alive.is_empty(), "alive after the CLI died: {alive:?}");
+}
+
+/// The answer `sqlite3` gives to `sql` on the case's database.
+fn sql(case: &Case, sql: &str) -> String {
+    let out = Command::new("/usr/bin/sqlite3")
+        .arg(case.data.join("notes.sqlite3"))
+        .arg(sql)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// N1 (lot C8.2, third pass): SIGTERM, then SIGINT, to the CLI in the
+/// middle of a turn that never ends on its own. The run stops through its
+/// own stop path, which settles its journal: no follow mark is left and
+/// no loss is counted, so the run is not taken for one whose follower
+/// died.
+#[test]
+#[ignore = "needs sandbox-exec and node"]
+fn a_run_stopped_by_a_signal_settles_its_journal() {
+    for (name, signal) in [("stop-term", "-TERM"), ("stop-int", "-INT")] {
+        let case = case(name, &json!({"hang": true}));
+        let port = fake_operator();
+        let cli = command(&case, port, &["--approvals", "deny"])
+            .spawn()
+            .unwrap();
+        let seen_path = case.work.join(".acp-seen.json");
+        let started = Instant::now();
+        loop {
+            let seen: Option<Value> = std::fs::read_to_string(&seen_path)
+                .ok()
+                .and_then(|text| serde_json::from_str(&text).ok());
+            if seen.is_some_and(|seen| seen["hanging"] == true) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the turn never started"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let follows = sql(&case, "SELECT COUNT(*) FROM code_run_event_follows");
+        assert_eq!(follows, "1", "{name}: the run is followed while it works");
+        // The signal, to the CLI this test started, by its exact pid.
+        let sent = Command::new("/bin/kill")
+            .args([signal, &cli.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+        let (code, _, err) = wait(cli, Duration::from_secs(90));
+        assert_eq!(code, Some(130), "{name}: {err}");
+        assert_eq!(
+            sql(&case, "SELECT COUNT(*) FROM code_run_event_follows"),
+            "0",
+            "{name}: no follow mark left: {err}"
+        );
+        assert_eq!(
+            sql(
+                &case,
+                "SELECT COALESCE(SUM(lost), 0) FROM code_run_event_losses"
+            ),
+            "0",
+            "{name}: nothing lost"
+        );
+    }
 }

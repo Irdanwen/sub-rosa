@@ -282,6 +282,9 @@ pub fn relaunch_for_update(app: AppHandle) {
     // can skip the normal `RunEvent::Exit` teardown and orphan it, leaking its
     // loopback listener (JUN-338).
     crate::carpe_diem::sidecar::shutdown(&app);
+    // The runs the app follows are settled before the restart, as at quit
+    // (ADR-0131, third pass, N1).
+    crate::code::provenance::settle_on_exit();
     app.restart();
 }
 

@@ -6710,3 +6710,26 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
     note non signée n'est citée. `Kind::Int` refuse les négatifs. Le corpus
     se réécrit avec `SUBROSA_WRITE_PROVENANCE_CORPUS=1`, puis le
     vérificateur Python doit rester à 0 divergence.
+
+- **Passe 3 (contre-audit du 2026-11-20, ADR-0131 addendum 2026-11-20)** :
+  - Fichiers upstream modifiés : `src-tauri/src/lib.rs` (`RunEvent::Exit`
+    appelle `code::provenance::settle_on_exit()` dans son bloc
+    `#[cfg(desktop)]`, le journal n'existant que sur le bureau ; `lib.rs`
+    est au plafond du cliquet de taille, 2000 lignes)
+    et `src-tauri/src/updates.rs` (`relaunch_for_update` l'appelle avant
+    `app.restart()`). À la re-fusion, garder ces deux appels :
+    `the_app_s_exit_and_relaunch_settle_the_runs_they_follow` les lit dans
+    les sources.
+  - `Cargo.toml` : `unicode-properties` (déjà dans le lockfile, Unicode
+    17.0.0) en dépendance directe, pour les catégories de l'échappeur.
+  - Fichiers fork modifiés : `code/provenance/journal.rs` (verrou de suivi
+    `code-provenance-follows/` à côté de la base, sceau qui attend puis
+    refuse un suiveur vivant, `settle_all`), `code/cli/provenance.rs`
+    (`attach` borné sur le trousseau), migration 086 étendue (déclencheurs
+    des pertes, non livrée avant), `tests/fixtures/acp_fake_agent.mjs`
+    (`"hang"`).
+  - Pièges : un sceau peut maintenant être refusé
+    (`code_provenance_followed`) tant qu'un autre processus suit le run ;
+    un test qui joue « un autre processus » avec `seal_as` doit `settle`
+    avant, ou attendre ce refus. Une perte s'ajoute par UPDATE puis INSERT,
+    jamais par un upsert (086 refuse un INSERT sur une ligne existante).

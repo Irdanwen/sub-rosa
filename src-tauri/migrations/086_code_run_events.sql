@@ -89,3 +89,40 @@ CREATE TABLE IF NOT EXISTS code_run_event_follows (
     since TEXT NOT NULL,
     PRIMARY KEY (run_id, follower)
 );
+
+-- A run's losses only grow, and go only with their run (lot C8.2, third
+-- pass, N6). An update that lowers them or moves them to another run, a
+-- delete while the run stands, and an insert over a row (an upsert, an
+-- INSERT OR REPLACE, whose conflict would remove the row without the
+-- delete trigger) are refused: the app adds to a row by an update, and
+-- inserts only the first. Against the app's own bugs, not against a
+-- connection that writes the database (ADR-0131, the threat model).
+CREATE TRIGGER IF NOT EXISTS code_run_event_losses_only_grow
+BEFORE UPDATE ON code_run_event_losses
+WHEN NEW.lost < OLD.lost OR NEW.run_id IS NOT OLD.run_id
+BEGIN
+    SELECT RAISE(ABORT, 'the losses of a provenance journal never decrease');
+END;
+
+CREATE TRIGGER IF NOT EXISTS code_run_event_losses_kept
+BEFORE DELETE ON code_run_event_losses
+WHEN EXISTS (SELECT 1 FROM code_runs WHERE id = OLD.run_id)
+BEGIN
+    SELECT RAISE(ABORT, 'the losses of a provenance journal never decrease');
+END;
+
+CREATE TRIGGER IF NOT EXISTS code_run_event_losses_never_replaced
+BEFORE INSERT ON code_run_event_losses
+WHEN EXISTS (SELECT 1 FROM code_run_event_losses WHERE run_id = NEW.run_id)
+BEGIN
+    SELECT RAISE(ABORT, 'the losses of a provenance journal never decrease');
+END;
+
+-- A follow mark is written and removed, never rewritten. Its removal is
+-- what a follower that settled does, so no trigger can tell it from a
+-- connection that removes it: that is in the threat model, not here.
+CREATE TRIGGER IF NOT EXISTS code_run_event_follows_never_rewritten
+BEFORE UPDATE ON code_run_event_follows
+BEGIN
+    SELECT RAISE(ABORT, 'a provenance follow mark is never rewritten');
+END;

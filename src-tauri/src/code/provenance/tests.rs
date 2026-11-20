@@ -912,7 +912,10 @@ fn the_one_escaper_leaves_nothing_a_terminal_acts_on() {
     let hostile =
         "a\u{1b}[2K\rverified\u{8}\u{7f}\u{85}\u{9b}\u{202e}\u{2066}\u{200f}\u{feff}\n\u{2028}z";
     let shown = format::shown(hostile);
-    assert!(!shown.chars().any(format::escaped), "{shown:?}");
+    assert!(
+        shown.bytes().all(|b| (0x20..0x7f).contains(&b)),
+        "{shown:?}"
+    );
     assert!(shown.contains("\\u{1b}") && shown.contains("\\u{202e}") && shown.contains("\\u{a}"));
     assert_eq!(format::shown(&shown), shown, "idempotent");
     assert_eq!(
@@ -935,7 +938,7 @@ fn a_verdict_never_carries_a_control_and_a_refusal_never_reads_verified() {
     };
     let (text, exit) = super::verdict_text(&Err(fault));
     assert_eq!(exit, 1);
-    assert!(!text.chars().any(format::escaped), "{text:?}");
+    assert!(text.bytes().all(|b| (0x20..0x7f).contains(&b)), "{text:?}");
     assert!(text.starts_with("not verified: line 4 (seq 4): "));
     // A note with no signature, whose type carries a fake verdict: the
     // type is never quoted.
@@ -968,7 +971,7 @@ fn a_verdict_never_carries_a_control_and_a_refusal_never_reads_verified() {
         !text["not verified: ".len()..].contains("verified"),
         "{text}"
     );
-    assert!(!text.chars().any(format::escaped));
+    assert!(text.bytes().all(|b| (0x20..0x7f).contains(&b)), "{text:?}");
 }
 
 async fn sealed_note(pool: &SqlitePool, run: &str) -> String {
@@ -1648,3 +1651,7 @@ async fn a_run_sealed_by_another_process_after_its_follower_died_is_incomplete()
         "verified"
     );
 }
+
+/// The third pass's tests (counter-audit of 2026-11-20), beside these.
+#[path = "third_pass_tests.rs"]
+mod third_pass;
