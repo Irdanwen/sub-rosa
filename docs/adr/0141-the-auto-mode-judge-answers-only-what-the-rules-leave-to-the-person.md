@@ -404,8 +404,15 @@ by the jail; the reading stays a cheap first filter.
    carried. Nothing else is written that way: one call, used once, a
    `write_file` or a `patch` that replaces text, a locked path in the run's
    folder. The card also offers "Unlock this file for this run": a ticket
-   of the app's (never a path the runtime relays) that `code_auto_unlock`
-   turns into `authority::unlock`, which needs a `PersonGesture`. The
+   of the app's, single use, valid 30 minutes, bound to the run, the
+   session that asked, the call that raised it and the file the card shows.
+   `code_auto_unlock` receives the ticket, the session and the file the
+   card showed; Rust refuses (and spends the ticket) when the session is
+   not the ticket's, the session's run is not its run, or the file differs
+   from the one bound, as written or as the kernel reaches it now; then
+   `authority::unlock`, which needs a `PersonGesture`, and the card says
+   the file Rust names (a security review found the first version showed
+   the card's file while unlocking the ticket's). The
    gesture is made in `code/rules/commands.rs` alone (the closed list of
    makers now counts two there). An unlocked file's next edits in that run
    are allowed without a card, still written by the app; the shell still

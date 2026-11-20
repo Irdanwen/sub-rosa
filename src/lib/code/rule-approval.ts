@@ -495,11 +495,21 @@ function unlockOf(card: RuleCard): { ticket: string; file: string } | null {
 /** The person lifts the lock of a card's check for this run (lot C8.1):
  * the agent's next edits of that file go on without asking, still written
  * by the app. A refusal is thrown, for the window to say. */
-export async function unlockCheck(sessionId: string | undefined, requestId: string): Promise<void> {
+export async function unlockCheck(
+  sessionId: string | undefined,
+  requestId: string,
+): Promise<string | null> {
   const asked = pending.get(pendingKey(sessionId, requestId));
-  if (!asked?.unlock) return;
-  await invoke("code_auto_unlock", { ticket: asked.unlock.ticket });
+  if (!asked?.unlock || !sessionId) return null;
+  // Rust holds the ticket to the session and the file the card showed, and
+  // names the file it unlocked: that is what the card says afterwards.
+  const confirmed = await invoke<string>("code_auto_unlock", {
+    ticket: asked.unlock.ticket,
+    sessionId,
+    file: asked.unlock.file,
+  });
   asked.unlock = null;
+  return typeof confirmed === "string" ? confirmed : null;
 }
 
 /** Notes an approval the runtime asks for, when it is a code rule's. */

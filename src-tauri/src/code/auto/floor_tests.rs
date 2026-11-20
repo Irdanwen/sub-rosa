@@ -296,7 +296,50 @@ fn a_locked_edit_is_served_and_only_the_person_unlocks_it() {
         .to_string();
     // The floor never unlocks; the person's gesture does.
     assert_eq!(answer("c2")["action"], "ask");
-    crate::code::rules::commands::code_auto_unlock(ticket).unwrap();
+    let unlock = |ticket: &str, session: &str, file: &str, run_of: Option<&str>| {
+        crate::code::rules::commands::unlock_by_card(ticket, session, file, run_of)
+    };
+    let fresh = |call: &str| {
+        answer(call)["card"]["unlock"]["ticket"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    // What the card showed must be what the ticket binds: another file,
+    // another session, another run, or a ticket used once already, lifts
+    // nothing (and spends the ticket).
+    let file = "tests/test_x.py";
+    let path = super::super::lock::resolved(file, &root);
+    for (ticket, session, shown, run_of) in [
+        (fresh("w1"), "s", "tests/test_y.py", Some(run)),
+        (fresh("w2"), "s", "tests/../tests/test_x.py", Some(run)),
+        (fresh("w3"), "s", "Tests/test_x.py", Some(run)),
+        (fresh("w4"), "other", file, Some(run)),
+        (fresh("w5"), "s", file, Some("run_other")),
+        (fresh("w6"), "s", file, None),
+        (
+            "0123456789abcdef0123456789abcdef".to_string(),
+            "s",
+            file,
+            Some(run),
+        ),
+    ] {
+        assert!(
+            unlock(&ticket, session, shown, run_of).is_err(),
+            "{shown} {session} {run_of:?}"
+        );
+        assert!(!super::super::authority::unlocked(run, &path));
+        assert_eq!(answer("w0")["action"], "ask");
+    }
+    let spent = fresh("w7");
+    assert!(unlock(&spent, "s", "tests/test_y.py", Some(run)).is_err());
+    assert!(
+        unlock(&spent, "s", file, Some(run)).is_err(),
+        "a ticket is used once, even refused"
+    );
+    assert_eq!(unlock(&ticket, "s", file, Some(run)).unwrap(), file);
+    assert!(super::super::authority::unlocked(run, &path));
+    assert!(unlock(&ticket, "s", file, Some(run)).is_err(), "used once");
     let after = answer("c3");
     assert_eq!(after["action"], "allow");
     assert_eq!(after["serve_write"], true);

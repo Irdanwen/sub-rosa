@@ -353,27 +353,87 @@ pub fn unlocked(run_id: &str, path: &Path) -> bool {
     super::authority::unlocked(run_id, path)
 }
 
-/// The unlocks a card offers the person: ticket to (run, file). The ticket
-/// is the app's, so a relayed card cannot name another file.
-static OFFERS: LazyLock<Mutex<HashMap<String, (String, PathBuf)>>> =
+/// How long a card's offer to unlock its file stands.
+pub const OFFER_LIFE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// What a card offers the person: to lift the lock of one file for one
+/// run. The ticket is the app's; the offer is bound to the run, the session
+/// that asked, the call that raised it and the file the card shows.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub run_id: String,
+    pub session_id: String,
+    pub call_id: String,
+    /// The run's folder, canonical.
+    pub root: PathBuf,
+    /// The file, as the kernel reaches it.
+    pub file: PathBuf,
+    /// The file as the card shows it (relative to the folder).
+    pub shown: String,
+    issued: std::time::Instant,
+}
+
+static OFFERS: LazyLock<Mutex<HashMap<String, Offer>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// A card offers to lift the lock of `file` for this run: its ticket.
 #[must_use]
-pub fn offer_unlock(run_id: &str, file: &Path) -> String {
+pub fn offer_unlock(
+    run_id: &str,
+    session_id: &str,
+    call_id: &str,
+    root: &Path,
+    file: &Path,
+    shown: &str,
+) -> String {
     let ticket = uuid::Uuid::new_v4().simple().to_string();
     let mut offers = locked(&OFFERS);
+    offers.retain(|_, offer| offer.issued.elapsed() < OFFER_LIFE);
     if offers.len() > 256 {
         offers.clear();
     }
-    offers.insert(ticket.clone(), (run_id.to_string(), file.to_path_buf()));
+    offers.insert(
+        ticket.clone(),
+        Offer {
+            run_id: run_id.to_string(),
+            session_id: session_id.to_string(),
+            call_id: call_id.to_string(),
+            root: root.to_path_buf(),
+            file: file.to_path_buf(),
+            shown: shown.to_string(),
+            issued: std::time::Instant::now(),
+        },
+    );
     ticket
 }
 
-/// The offer behind a ticket, used once.
-#[must_use]
-pub fn take_offer(ticket: &str) -> Option<(String, PathBuf)> {
-    locked(&OFFERS).remove(ticket)
+/// The offer behind a ticket, if what the card showed is what it binds:
+/// the ticket is used by this attempt whatever it finds (a wrong one never
+/// gets a second try). Refused when it expired, was used, belongs to
+/// another session or another run, or names another file than the one the
+/// card showed, compared as written and as the kernel reaches it now.
+pub fn redeem(
+    ticket: &str,
+    session_id: &str,
+    shown: &str,
+    run_of_session: Option<&str>,
+) -> Result<Offer, &'static str> {
+    let offer = locked(&OFFERS)
+        .remove(ticket)
+        .ok_or("no such offer, or used")?;
+    if offer.issued.elapsed() >= OFFER_LIFE {
+        return Err("the offer expired");
+    }
+    if offer.session_id != session_id || run_of_session != Some(offer.run_id.as_str()) {
+        return Err("the offer is another session's or another run's");
+    }
+    if offer.shown != shown || resolved(shown, &offer.root) != offer.file {
+        return Err("the offer names another file");
+    }
+    if !is_locked_path(&offer.file, &offer.root) {
+        return Err("the file is not a locked check");
+    }
+    Ok(offer)
 }
 
 /// The floor sent this edit to the person: the app writes it if the

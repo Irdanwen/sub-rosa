@@ -940,14 +940,30 @@ fn the_persons_gesture_unlocks_one_file_of_one_run() {
         .as_str()
         .unwrap()
         .to_string();
-    let unlocked = crate::code::rules::commands::code_auto_unlock(ticket.clone()).unwrap();
-    assert!(unlocked.ends_with("tests/test_one.py"));
+    let shown = card(&ran.answers[0])["unlock"]["file"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unlocked = crate::code::rules::commands::unlock_by_card(
+        &ticket,
+        &ran.session,
+        &shown,
+        Some(&ran.run_id),
+    )
+    .unwrap();
+    assert_eq!(unlocked, "tests/test_one.py");
     assert!(super::authority::unlocked(
         &ran.run_id,
         &super::lock::resolved(&test.to_string_lossy(), &bench.folder)
     ));
     // The ticket is used once, and the judge never unlocks.
-    assert!(crate::code::rules::commands::code_auto_unlock(ticket).is_err());
+    assert!(crate::code::rules::commands::unlock_by_card(
+        &ticket,
+        &ran.session,
+        &shown,
+        Some(&ran.run_id)
+    )
+    .is_err());
     assert_eq!(judge.calls(), 0);
     // Another run of the same project: still locked.
     let again = bench.run(

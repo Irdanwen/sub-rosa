@@ -42,12 +42,14 @@ export function ApprovalDescription({ part }: { part: AgentChatApprovalPart }) {
 /** Lifts the sandbox's lock of one check for the run (lot C8.1, ADR-0141):
  * the person's gesture, never the judge's. */
 function UnlockCheck({ part, file }: { part: AgentChatApprovalPart; file: string }) {
-  const [state, setState] = useState<"idle" | "done" | "failed">("idle");
-  if (state === "done") {
+  const [state, setState] = useState<"idle" | "failed">("idle");
+  // The file Rust says it unlocked, never the one the card was handed.
+  const [confirmed, setConfirmed] = useState<string | null>(null);
+  if (confirmed !== null) {
     return (
       <p className="code-rule-hint" role="status">
         {t("Unlocked for this run: the agent's next edits of {file} go on without asking.", {
-          file,
+          file: confirmed,
         })}
       </p>
     );
@@ -59,7 +61,7 @@ function UnlockCheck({ part, file }: { part: AgentChatApprovalPart; file: string
         className="code-rule-unlock"
         onClick={() => {
           unlockCheck(part.sessionId, part.id).then(
-            () => setState("done"),
+            (file) => (file === null ? setState("failed") : setConfirmed(file)),
             () => setState("failed"),
           );
         }}

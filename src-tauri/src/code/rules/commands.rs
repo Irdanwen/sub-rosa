@@ -85,18 +85,45 @@ pub fn code_secret_marks(app: tauri::AppHandle) -> SecretMarks {
 /// (lot C8.1, ADR-0141): the file a card offered, by its ticket. Its
 /// edits then go on without asking; the app still writes them, as the
 /// run's sandbox keeps the checks closed to every other way.
+/// The card sends what it showed: its ticket, its session and its file;
+/// Rust holds the offer to all three and to the session's run, and the card
+/// then shows the file Rust names.
 #[tauri::command]
-pub fn code_auto_unlock(ticket: String) -> Result<String, AppError> {
-    let Some((run_id, file)) = crate::code::auto::lock::take_offer(&ticket) else {
-        return Err(AppError::new(
-            "code_auto_unlock_unknown",
-            "This card can no longer unlock its file. Answer it, and Sub Rosa asks again next time.",
-        ));
-    };
+pub async fn code_auto_unlock(
+    app: tauri::AppHandle,
+    ticket: String,
+    session_id: String,
+    file: String,
+) -> Result<String, AppError> {
+    let pool = crate::commands::repositories(&app).await?.pool.clone();
+    let run = crate::code::runs::latest_for_session(&pool, &session_id).await?;
+    unlock_by_card(
+        &ticket,
+        &session_id,
+        &file,
+        run.as_ref().map(|run| run.id.as_str()),
+    )
+}
+
+/// [`code_auto_unlock`] once the session's run is read.
+pub fn unlock_by_card(
+    ticket: &str,
+    session_id: &str,
+    file: &str,
+    run_of_session: Option<&str>,
+) -> Result<String, AppError> {
+    let offer = crate::code::auto::lock::redeem(ticket, session_id, file, run_of_session)
+        .map_err(|why| {
+            tracing::warn!(why, "an unlock of a check was refused");
+            AppError::new(
+                "code_auto_unlock_refused",
+                "This card can no longer unlock its file. Answer it, and Sub Rosa asks again next time.",
+            )
+        })?;
     // The person's gesture on the card (`code::auto::authority`).
     let gesture = crate::code::auto::authority::PersonGesture::desk_card();
-    crate::code::auto::authority::unlock(&run_id, &file, &gesture);
-    Ok(file.to_string_lossy().into_owned())
+    crate::code::auto::authority::unlock(&offer.run_id, &offer.file, &gesture);
+    Ok(offer.shown)
 }
 
 /// The person forgets those conversations and the values Sub Rosa served

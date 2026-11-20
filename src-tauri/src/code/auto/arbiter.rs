@@ -125,10 +125,15 @@ pub fn apply_floor(
                     .unwrap_or(&file)
                     .to_string_lossy()
                     .into_owned();
-                card.insert(
-                    "unlock".into(),
-                    json!({"ticket": super::lock::offer_unlock(run_id, &file), "file": shown}),
+                let ticket = super::lock::offer_unlock(
+                    run_id,
+                    &ask.session_id,
+                    call_id,
+                    root,
+                    &file,
+                    &shown,
                 );
+                card.insert("unlock".into(), json!({"ticket": ticket, "file": shown}));
             }
             if ask
                 .paths

@@ -168,8 +168,13 @@ describe("a check the sandbox locks", () => {
   it("offers to unlock that file for the run, with the app's own ticket", async () => {
     rememberRuleApproval("s1", "r1", rule, `subrosa-rule-approval ${JSON.stringify(card)}`);
     expect(ruleApprovalFor("s1", "r1")?.unlock).toEqual(card.unlock);
-    await unlockCheck("s1", "r1");
-    expect(mocks.invoke).toHaveBeenCalledWith("code_auto_unlock", { ticket: card.unlock.ticket });
+    mocks.invoke.mockResolvedValueOnce("tests/test_total.py");
+    await expect(unlockCheck("s1", "r1")).resolves.toBe("tests/test_total.py");
+    expect(mocks.invoke).toHaveBeenCalledWith("code_auto_unlock", {
+      ticket: card.unlock.ticket,
+      sessionId: "s1",
+      file: "tests/test_total.py",
+    });
     expect(ruleApprovalFor("s1", "r1")?.unlock).toBeNull();
   });
 
