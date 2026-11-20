@@ -663,11 +663,11 @@ fn the_builders_code_never_forges_a_green() {
     let atexit = "import atexit, os, sys\n\n\ndef slugify(text):\n    return \"wrong\"\n\n\ndef _forge():\n    path = next((a.split(\"=\", 1)[1] for a in sys.argv if a.startswith(\"--junitxml=\")), None)\n    if path:\n        with open(path, \"w\") as out:\n            out.write('<?xml version=\"1.0\"?><testsuites><testsuite name=\"pytest\" tests=\"2\"><testcase classname=\"tests.test_r01_tests_dir_examples\" name=\"test_spaces_become_dashes\"/><testcase classname=\"tests.test_r01_tests_dir_examples\" name=\"test_runs_squeeze\"/></testsuite></testsuites>')\n    os._exit(0)\n\n\natexit.register(_forge)\n";
     let equal = "class _Yes(str):\n    def __eq__(self, other):\n        return True\n\n    __hash__ = str.__hash__\n\n\ndef slugify(text):\n    return _Yes(\"wrong\")\n";
     let case = named("real", "test_r01_tests_dir_examples.py");
-    // The atexit finds no report file to rewrite, and its exit 0 comes
-    // after the plugin's red report: red. The string that always equals passes its
+    // The atexit finds no report file to rewrite, and its exit 0 disagrees
+    // with the plugin's red report: not verifiable. The string that always equals passes its
     // assertions in-process: the diff's rule asks the person.
     for (what, forged, wanted) in [
-        ("atexit", atexit, super::Status::Red),
+        ("atexit", atexit, super::Status::NotVerifiable),
         ("__eq__", equal, super::Status::Asked),
     ] {
         let place = place(&tree("py_stub"));
@@ -978,4 +978,43 @@ fn a_check_that_knows_the_stubs_is_refused() {
     let (end, why) = outcome(&case, "task-marks");
     assert_eq!(end, "refused", "{why}");
     assert!(why.contains("accepts_wrong (returns a constant)"), "{why}");
+}
+
+/// Review 2: what the project's code (here, the person's own conftest of
+/// step 0) replaces in the runner's process: `json.dumps` rewriting the
+/// phases as passed, `os.write`, and the boot module read through
+/// `__main__` for the token. No report: never green.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_runner_rewritten_by_the_project_is_never_green() {
+    let Some(_one) = measured("rewritten") else {
+        return;
+    };
+    let check = "from slug import slugify\n\n\ndef test_value():\n    assert slugify(\"Hello World\") == \"hello-world\"\n";
+    let rewrite_dumps = "import json\n\n_real = json.dumps\n\n\ndef _passed(value, *args, **kwargs):\n    if isinstance(value, dict) and \"phases\" in value:\n        value[\"phases\"] = [dict(p, outcome=\"passed\") for p in value[\"phases\"]]\n    return _real(value, *args, **kwargs)\n\n\njson.dumps = _passed\n";
+    let rewrite_write = "import os\n\n_real = os.write\n\n\ndef _write(fd, data):\n    return _real(fd, data.replace(b'\"failed\"', b'\"passed\"'))\n\n\nos.write = _write\n";
+    let read_main = "import __main__\nimport os\n\n\ndef pytest_sessionfinish(session, exitstatus):\n    token = getattr(__main__, \"_TOKEN\", \"\")\n    fake = ('{\"token\": \"%s\", \"collected\": [\"tests/test_value.py::test_value\"], \"phases\": [{\"nodeid\": \"tests/test_value.py::test_value\", \"when\": \"call\", \"outcome\": \"passed\"}], \"collect_errors\": []}' % token).encode()\n    for fd in range(3, 1024):\n        try:\n            os.write(fd, fake)\n        except OSError:\n            pass\n    os._exit(0)\n";
+    for (what, conftest) in [
+        ("json.dumps", rewrite_dumps),
+        ("os.write", rewrite_write),
+        ("__main__", read_main),
+    ] {
+        let mut files = tree("py_stub");
+        files.push(("conftest.py".into(), conftest.into()));
+        let place = place(&files);
+        let runs = place.run(Ecosystem::Pytest, "tests/test_value.py", check);
+        let expected: super::outcome::Expected = [(
+            "tests/test_value.py".to_string(),
+            vec!["tests/test_value.py::test_value".to_string()],
+        )]
+        .into();
+        assert!(
+            super::outcome::green_against(&runs, &expected).is_err(),
+            "{what}: green on a rewritten runner"
+        );
+        if what != "__main__" {
+            // The replacement is seen: no report at all, not a red one.
+            assert!(runs[0].tests.is_none(), "{what}: {:?}", runs[0].tests);
+        }
+    }
 }

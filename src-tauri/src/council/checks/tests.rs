@@ -1763,7 +1763,42 @@ fn the_disk_is_reached_only_under_the_temporary_folder_in_a_closed_list_of_forms
         "    with open(\"slug.py\") as handle:\n        assert handle.read() == \"a-b\"",
         "    assert Path(\"slug.py\").read_text() == \"a-b\"",
         "    up = tmp_path.parent\n    assert up.read_text() == \"a-b\"",
+        // Review 2: a name bound again leaves the temporary folder.
+        "    p = tmp_path / \"a\"\n    p = Path(\"/etc/hosts\")\n    assert p.read_text() == \"a-b\"",
+        "    p = tmp_path / \"a\"\n    p = p.parent\n    assert p.read_text() == \"a-b\"",
+        "    p = tmp_path / \"a\"\n    p /= \"..\"\n    assert p.read_text() == \"a-b\"",
+        "    for p in [tmp_path / \"a\", Path(\"/etc/hosts\")]:\n        assert p.read_text() == \"a-b\"",
+        "    with open(\"/etc/hosts\") as out:\n        assert out.read() == \"a-b\"",
+        "    if (out := Path(\"/etc/hosts\")):\n        assert out.read_text() == \"a-b\"",
+        "    a, out = 1, Path(\"/etc/hosts\")\n    assert out.read_text() == \"a-b\"",
+        // A binding in a comment or a string binds nothing.
+        "    # q = tmp_path / \"x\"\n    q = Path(\"/etc/hosts\")\n    assert q.read_text() == \"a-b\"",
     ] {
         assert!(!check(refused), "allowed: {refused}");
     }
+}
+
+/// Review 2: a report and its runner's exit must agree.
+#[test]
+fn a_report_that_disagrees_with_its_exit_is_no_report() {
+    let test = |status| outcome::TestResult {
+        file: "tests/a.py".into(),
+        name: "t".into(),
+        status,
+        detail: String::new(),
+    };
+    assert!(outcome::agrees(
+        Some(0),
+        &[test(TestStatus::Passed), test(TestStatus::Skipped)]
+    ));
+    assert!(outcome::agrees(
+        Some(1),
+        &[test(TestStatus::Assertion), test(TestStatus::Passed)]
+    ));
+    assert!(outcome::agrees(Some(5), &[]));
+    // Every test green, the runner failed: something else wrote it.
+    assert!(!outcome::agrees(Some(1), &[test(TestStatus::Passed)]));
+    // A red test, the runner succeeded.
+    assert!(!outcome::agrees(Some(0), &[test(TestStatus::Assertion)]));
+    assert!(!outcome::agrees(Some(0), &[test(TestStatus::Errored)]));
 }

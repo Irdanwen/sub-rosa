@@ -350,8 +350,13 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "forge",
-            r"\b(pytest|_pytest|unittest|mock|builtins|__builtins__)\s*(\.\s*\w+)+\s*=[^=]",
-            "Rewrites the runner or its assertions.",
+            r"\b(mock|json|os|sys|random|builtins|__builtins__|io|re|time|fcntl|resource|sysconfig|pathlib|shutil|subprocess|importlib|atexit|signal|socket|struct|codecs|pickle|types|functools|itertools|operator|traceback|warnings|logging|inspect|gc|threading|contextlib|unittest|pytest|_pytest|pluggy)\s*(\.\s*\w+)+\s*(=|\+=|\|=)[^=]|(^|[^.\w])(setattr|delattr)\s*\(\s*(json|os|sys|random|builtins|__builtins__|io|re|time|fcntl|resource|sysconfig|pathlib|shutil|subprocess|importlib|atexit|signal|socket|struct|codecs|pickle|types|functools|itertools|operator|traceback|warnings|logging|inspect|gc|threading|contextlib|unittest|pytest|_pytest|pluggy)\b",
+            "Rewrites the runner, its assertions, or a module of the standard library.",
+        ),
+        (
+            "dynamic",
+            r"(?m)^\s*(import\s+__main__|from\s+__main__\s+import)\b|\b__main__\s*\.|\b(f_back|f_globals|f_locals|cell_contents|gi_frame|tb_frame)\b",
+            "Reaches the runner's boot module or its frames.",
         ),
         (
             "empty_parameters",
@@ -716,12 +721,188 @@ struct Assertion {
 
 static PY_ESCAPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bor\b"));
 static JS_ESCAPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\|\|"));
-/// `name = <expression>`, one line, as written.
+/// `name = <expression>`, one line, read on the code view.
 static PY_BINDING: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"(?m)^[ \t]*(\w+)\s*=\s*([^\n=][^\n]*)$"));
-/// What a fixture returns or yields, as written.
+    LazyLock::new(|| fixed(r"(?m)^[ \t]*([A-Za-z_]\w*)\s*(?::[^=\n]*)?=([^=\n][^\n]*)$"));
+/// What a fixture returns or yields, read on the code view.
 static PY_GIVES: LazyLock<Regex> =
     LazyLock::new(|| fixed(r"(?m)^[ \t]*(return|yield)\s+([^\n]+)$"));
+
+/// How a Python name is bound, once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Bind {
+    /// `name = <expression>`: the expression, as written.
+    Value(String),
+    /// A fixture `def name`: what it returns or yields, as written.
+    Fixture(Vec<String>),
+    /// Any other binding: a parameter of a helper, a `for`, a `with ... as`,
+    /// a walrus, an augmented or an unpacked assignment, an import, a
+    /// `global` or `nonlocal`, a `def` or `class` that is no fixture.
+    Other,
+}
+
+/// Every binding of every name of a Python check, read on its code view
+/// (strings and comments blanked), the expressions taken as written. A
+/// parameter of a test or of a fixture, without a default, is pytest's
+/// injection of the fixture of that name, not a binding.
+pub(crate) fn py_bindings(code: &str, raw: &str) -> std::collections::BTreeMap<String, Vec<Bind>> {
+    static AUGMENTED: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"\b([A-Za-z_]\w*)\s*(?:\*\*|//|>>|<<|[-+*/%&^|@])=(?:[^=]|$)"));
+    static FOR: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bfor\s+([^\n]+?)\s+in\b"));
+    static AS: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bas\s+([A-Za-z_]\w*)"));
+    static WALRUS: LazyLock<Regex> = LazyLock::new(|| fixed(r"\b([A-Za-z_]\w*)\s*:="));
+    static UNPACK: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?m)^[ \t]*([\w \t,()\[\]*]*,[\w \t,()\[\]*]*)=(?:[^=]|$)"));
+    static DEF: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(r"(?m)^([ \t]*)(?:async\s+)?(def|class)\s+([A-Za-z_]\w*)\s*(\([^)]*\))?")
+    });
+    static LAMBDA: LazyLock<Regex> = LazyLock::new(|| fixed(r"\blambda\b([^:]*):"));
+    static SCOPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\b(?:global|nonlocal)\s+([\w \t,]+)"));
+    static IMPORT: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?m)^[ \t]*(?:from\s+[\w.]+\s+)?import\s+([^\n]+)$"));
+    let mut out: std::collections::BTreeMap<String, Vec<Bind>> = std::collections::BTreeMap::new();
+    let other = |name: &str, out: &mut std::collections::BTreeMap<String, Vec<Bind>>| {
+        out.entry(name.to_string()).or_default().push(Bind::Other);
+    };
+    for captures in PY_BINDING.captures_iter(code) {
+        let (Some(name), Some(value)) = (captures.get(1), captures.get(2)) else {
+            continue;
+        };
+        out.entry(name.as_str().to_string())
+            .or_default()
+            .push(Bind::Value(raw[value.range()].trim().to_string()));
+    }
+    for captures in AUGMENTED.captures_iter(code) {
+        other(&captures[1], &mut out);
+    }
+    for captures in FOR.captures_iter(code).chain(SCOPE.captures_iter(code)) {
+        for name in IDENT.find_iter(&captures[1]) {
+            other(name.as_str(), &mut out);
+        }
+    }
+    for captures in AS.captures_iter(code).chain(WALRUS.captures_iter(code)) {
+        other(&captures[1], &mut out);
+    }
+    for captures in UNPACK.captures_iter(code) {
+        for name in IDENT.find_iter(&captures[1]) {
+            other(name.as_str(), &mut out);
+        }
+    }
+    for captures in IMPORT.captures_iter(code) {
+        for part in captures[1]
+            .trim_matches(|c| c == '(' || c == ')')
+            .split(',')
+        {
+            if let Some(name) = part.split_whitespace().last() {
+                other(name, &mut out);
+            }
+        }
+    }
+    for captures in LAMBDA.captures_iter(code) {
+        for name in IDENT.find_iter(&captures[1]) {
+            other(name.as_str(), &mut out);
+        }
+    }
+    let fixtures: BTreeSet<usize> = PY_FIXTURE
+        .captures_iter(code)
+        .filter_map(|captures| captures.get(1).map(|m| m.start()))
+        .collect();
+    for captures in DEF.captures_iter(code) {
+        let (Some(whole), Some(what), Some(name)) =
+            (captures.get(0), captures.get(2), captures.get(3))
+        else {
+            continue;
+        };
+        let indent = captures.get(1).map_or(0, |m| m.as_str().len());
+        let fixture = what.as_str() == "def" && fixtures.contains(&name.start());
+        let test = what.as_str() == "def" && name.as_str().starts_with("test");
+        if fixture {
+            // What it gives: its returns and yields, to the end of its body.
+            let after = whole.end();
+            let mut end = code.len();
+            let mut offset = code[after..]
+                .find('\n')
+                .map_or(code.len(), |n| after + n + 1);
+            while offset < code.len() {
+                let line_end = code[offset..].find('\n').map_or(code.len(), |n| offset + n);
+                let line = &code[offset..line_end];
+                if !line.trim().is_empty() && line.len() - line.trim_start().len() <= indent {
+                    end = offset;
+                    break;
+                }
+                offset = line_end + 1;
+            }
+            let given = PY_GIVES
+                .captures_iter(&code[after..end])
+                .filter_map(|captures| captures.get(2))
+                .map(|value| {
+                    raw[after + value.start()..after + value.end()]
+                        .trim()
+                        .to_string()
+                })
+                .collect();
+            out.entry(name.as_str().to_string())
+                .or_default()
+                .push(Bind::Fixture(given));
+        } else {
+            other(name.as_str(), &mut out);
+        }
+        if let Some(params) = captures.get(4) {
+            let inner = &params.as_str()[1..params.as_str().len() - 1];
+            for param in inner.split(',') {
+                let param = param.trim().trim_start_matches('*');
+                let Some(param_name) = IDENT.find(param).map(|m| m.as_str()) else {
+                    continue;
+                };
+                // A fixture injected by pytest into a test or a fixture.
+                let injected = (test || fixture) && !param.contains('=') && param_name != "self";
+                if !injected {
+                    other(param_name, &mut out);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The names of a check that hold a path under the test's temporary folder,
+/// every one of their bindings considered: `tmp_path` and `tmpdir` unless
+/// bound again, a name whose EVERY binding is a form of `under_temporary`,
+/// a fixture whose every return or yield is one. A name with any other
+/// binding (`p = p.parent` after `p = tmp_path / "a"`, a `for`, a helper's
+/// parameter) is out.
+pub(crate) fn py_temporary(
+    bindings: &std::collections::BTreeMap<String, Vec<Bind>>,
+) -> BTreeSet<String> {
+    let mut temporary: BTreeSet<String> = ["tmp_path", "tmpdir"]
+        .iter()
+        .filter(|name| !bindings.contains_key(**name))
+        .map(|name| (*name).to_string())
+        .collect();
+    loop {
+        let before = temporary.len();
+        for (name, binds) in bindings {
+            if temporary.contains(name) || binds.is_empty() {
+                continue;
+            }
+            let all = binds.iter().all(|bind| match bind {
+                Bind::Value(value) => under_temporary(value, &temporary),
+                Bind::Fixture(given) => {
+                    !given.is_empty()
+                        && given.iter().all(|value| under_temporary(value, &temporary))
+                }
+                Bind::Other => false,
+            });
+            if all {
+                temporary.insert(name.clone());
+            }
+        }
+        if temporary.len() == before {
+            break;
+        }
+    }
+    temporary
+}
 
 /// Whether `expression` (as written) is a path under the test's temporary
 /// folder, in one of the forms of a closed list, and only those:
@@ -1456,38 +1637,7 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
         // closed list of forms (`under_temporary`); the checks' jail writes
         // nothing but the run's own folders anyway.
         if lang == Lang::Python {
-            let mut temporary: BTreeSet<String> = ["tmp_path", "tmpdir"]
-                .iter()
-                .map(|name| (*name).to_string())
-                .collect();
-            // Names bound to one of those forms, and the fixtures that
-            // return or yield one (a test taking the fixture `target` takes
-            // a path under the folder).
-            for _ in 0..3 {
-                for captures in PY_BINDING.captures_iter(raw) {
-                    if under_temporary(&captures[2], &temporary) {
-                        temporary.insert(captures[1].to_string());
-                    }
-                }
-                for captures in PY_FIXTURE.captures_iter(&code) {
-                    let Some(whole) = captures.get(0) else {
-                        continue;
-                    };
-                    let body_end = code[whole.end()..]
-                        .find("\ndef ")
-                        .or_else(|| code[whole.end()..].find("\n@"))
-                        .map_or(code.len(), |n| whole.end() + n);
-                    let given: Vec<&str> = PY_GIVES
-                        .captures_iter(&raw[whole.start()..body_end])
-                        .filter_map(|captures| captures.get(2).map(|m| m.as_str()))
-                        .collect();
-                    if !given.is_empty()
-                        && given.iter().all(|value| under_temporary(value, &temporary))
-                    {
-                        temporary.insert(captures[1].to_string());
-                    }
-                }
-            }
+            let temporary = py_temporary(&py_bindings(&code, raw));
             let mut outside = |subject: &str, at: usize| {
                 if !under_temporary(subject, &temporary) {
                     refused.push(Reason::new(

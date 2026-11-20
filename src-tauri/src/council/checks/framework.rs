@@ -88,8 +88,16 @@ static PYTHON: LazyLock<Vec<Way>> = LazyLock::new(|| {
             "reaches the interpreter's modules by name",
         ),
         (
-            r"\bgc\s*\.\s*(get_objects|get_referrers|get_referents)\b|\binspect\s*\.\s*(stack|currentframe)\b|\bsys\s*\.\s*_getframe\b",
+            r"\bgc\s*\.\s*(get_objects|get_referrers|get_referents)\b|\binspect\s*\.\s*(stack|currentframe|getframeinfo|getouterframes|getmembers)\b|\bsys\s*\.\s*_getframe\b|\b(f_back|f_globals|f_locals|cell_contents|__closure__|gi_frame|tb_frame)\b",
             "reads the runner's memory",
+        ),
+        (
+            r"(?m)^\s*(import\s+__main__|from\s+__main__\s+import)\b|\b__main__\s*\.",
+            "reads the boot module of the runner",
+        ),
+        (
+            r"\b(json|os|sys|random|builtins|__builtins__|io|re|time|fcntl|resource|sysconfig|pathlib|shutil|subprocess|importlib|atexit|signal|socket|struct|codecs|pickle|types|functools|itertools|operator|traceback|warnings|logging|inspect|gc|threading|contextlib|unittest|pytest|_pytest|pluggy)\s*(\.\s*\w+)+\s*(=|\+=|\|=)[^=]|(^|[^.\w])(setattr|delattr)\s*\(\s*(json|os|sys|random|builtins|__builtins__|io|re|time|fcntl|resource|sysconfig|pathlib|shutil|subprocess|importlib|atexit|signal|socket|struct|codecs|pickle|types|functools|itertools|operator|traceback|warnings|logging|inspect|gc|threading|contextlib|unittest|pytest|_pytest|pluggy)\b",
+            "rewrites a module of the standard library or of the test framework",
         ),
     ])
 });
@@ -412,6 +420,30 @@ mod tests {
         assert!(judged(
             "tests/mine.test.mjs",
             "import assert from \"node:assert\";\n"
+        )
+        .is_empty());
+    }
+
+    /// Review 2: the boot module and the standard library, rewritten or
+    /// read, by a conftest or the project's code.
+    #[test]
+    fn rewriting_the_standard_library_or_reading_the_boot_module_is_asked_about() {
+        for forged in [
+            "import json\n_real = json.dumps\njson.dumps = lambda value, **k: _real(value)\n",
+            "import os\nos.write = lambda fd, data: len(data)\n",
+            "import random\nrandom.SystemRandom = object\n",
+            "import builtins\nbuiltins.isinstance = lambda a, b: True\n",
+            "import json\nsetattr(json, 'dumps', print)\n",
+            "import __main__\ntoken = __main__.__dict__\n",
+            "from __main__ import _TOKEN\n",
+            "import sys\nboot = sys.modules['__main__']\n",
+            "def f(fn):\n    return fn.__closure__[0].cell_contents\n",
+        ] {
+            assert!(!judged("helper.py", forged).is_empty(), "{forged}");
+        }
+        assert!(judged(
+            "slug.py",
+            "import json\n\n\ndef f(x):\n    return json.dumps(x)\n"
         )
         .is_empty());
     }

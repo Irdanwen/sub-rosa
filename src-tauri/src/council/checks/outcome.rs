@@ -611,6 +611,26 @@ pub fn read_js_json(
     Some(out)
 }
 
+/// Whether a report agrees with its runner's exit: the success exit with
+/// no test failing, any other exit with at least one test that did not
+/// pass (or none at all). A report that disagrees with its exit (every test
+/// green and a failed exit, or a red test and exit 0) is no report: one of
+/// the two was written by something else than the runner.
+#[must_use]
+pub fn agrees(exit: Option<i32>, tests: &[TestResult]) -> bool {
+    let failing = tests.iter().any(|test| {
+        matches!(
+            test.status,
+            TestStatus::Assertion | TestStatus::Failed | TestStatus::Errored
+        )
+    });
+    match exit {
+        Some(0) => !failing,
+        Some(_) => failing || tests.is_empty(),
+        None => true,
+    }
+}
+
 // --- Judging -------------------------------------------------------------
 
 /// The tests each check file holds, as step 0 established them.

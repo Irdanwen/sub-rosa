@@ -336,104 +336,152 @@ struct Line {
 ///   import. The runner's own packages, a closed list, may still be found
 ///   there by a finder of the app's.
 ///
-/// The report is the app's plugin's (`_Report`), never pytest's junit: it
+/// The report is the app's plugin's (`Report`), never pytest's junit: it
 /// records every phase of every test and the collection, and writes one
 /// JSON document, with the token, on the channel at the session's end.
-/// What remains: the code under test shares the runner's process, and code
-/// clever enough can find the channel and the token in memory; the
-/// builder's diff is read for those ways in (`framework`), and the token
-/// stops a report written blind.
-const PYTEST_BOOT: &str = r#"import fcntl
-import importlib.machinery
-import json
-import os
-import random
-import resource
-import sys
-import sysconfig
+/// Everything it needs (the token, the channel, `json.dumps`, `os.write`,
+/// `os.close`) is taken before anything of the project is imported and
+/// lives in the cells of the boot function, never in a global: `import
+/// __main__` finds none of it. At the end, the module attributes it took
+/// are compared with what it took (`is`): one replaced (a conftest swapping
+/// `json.dumps` to rewrite the phases) and it writes nothing, so the run is
+/// not verifiable. What remains: the code under test shares the runner's
+/// process, and code clever enough can still reach the cells through the
+/// plugin manager or rewrite pytest's own reports; the builder's diff is
+/// read for those ways in (`framework`), the probe runs the checks against
+/// wrong code, and the verdict seats and the review hold the rest.
+const PYTEST_BOOT: &str = r#"def _start():
+    import fcntl
+    import importlib.machinery
+    import json
+    import os
+    import random
+    import resource
+    import sys
+    import sysconfig
 
-TREE = __TREE__
-FOLDER = __FOLDER__
-VENV = __VENV__
-RUNNER = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "pygments", "colorama", "py")
+    tree = __TREE__
+    folder = __FOLDER__
+    venv = __VENV__
+    runner = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "pygments", "colorama", "py")
 
-_TOKEN = sys.stdin.readline().strip()
-_null = os.open(os.devnull, os.O_RDONLY)
-os.dup2(_null, 0)
-os.close(_null)
-sys.stdin = open(os.devnull)
-_soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-_top = min(_soft if _soft > 0 else 256, 1024) - 1
-_CHANNEL = fcntl.fcntl(9, fcntl.F_DUPFD, random.SystemRandom().randrange(16, max(_top, 17)))
-os.set_inheritable(_CHANNEL, False)
-os.close(9)
+    # What the report needs, taken before anything of the project runs, and
+    # kept in this function's cells: no global names them.
+    write, close, devnull_open = os.write, os.close, os.open
+    kind, number, text, code_of, joined = type, int, str, ord, "".join
+    boolean, listed, tupled, mapping, get, anything = bool, list, tuple, dict, getattr, any
+    import builtins
+    taken = ((json, "dumps", json.dumps), (os, "write", write), (os, "close", close), (os, "open", devnull_open), (builtins, "type", kind), (builtins, "getattr", get), (builtins, "any", anything), (builtins, "int", number), (builtins, "str", text), (builtins, "ord", code_of))
+
+    def quoted(value):
+        out = ['"']
+        for char in value:
+            point = code_of(char)
+            if char == '"' or char == "\\":
+                out.append("\\" + char)
+            elif 0x20 <= point < 0x7F:
+                out.append(char)
+            elif point < 0x10000:
+                out.append("\\u%04x" % point)
+            else:
+                point -= 0x10000
+                out.append("\\u%04x\\u%04x" % (0xD800 + (point >> 10), 0xDC00 + (point & 0x3FF)))
+        out.append('"')
+        return joined(out)
+
+    def dumps(value):
+        # The report's own encoder: built-in types only, the functions it
+        # calls taken at the start (never the json module's, which the
+        # project could have rewritten by the end).
+        if value is None:
+            return "null"
+        if kind(value) is boolean:
+            return "true" if value else "false"
+        if kind(value) is number:
+            return "%d" % value
+        if kind(value) is text:
+            return quoted(value)
+        if kind(value) is listed or kind(value) is tupled:
+            return "[" + ",".join([dumps(item) for item in value]) + "]"
+        if kind(value) is mapping:
+            return "{" + ",".join([quoted(key) + ":" + dumps(item) for key, item in value.items()]) + "}"
+        return quoted("%r" % (value,))
+    token = sys.stdin.readline().strip()
+    null = devnull_open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    close(null)
+    sys.stdin = open(os.devnull)
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    top = min(soft if soft > 0 else 256, 1024) - 1
+    channel = fcntl.fcntl(9, fcntl.F_DUPFD, random.SystemRandom().randrange(16, max(top, 17)))
+    os.set_inheritable(channel, False)
+    close(9)
+
+    def under(path, root):
+        return path == root or path.startswith(root.rstrip("/") + "/")
+
+    std = [sysconfig.get_paths()[key] for key in ("stdlib", "platstdlib")]
+
+    def stdlib(path):
+        return "site-packages" not in path and any(under(path, root) for root in std)
+
+    site = [path for path in sys.path[1:] if path and not stdlib(path)]
+    import pytest
+    import _pytest.python  # noqa: F401
+    import pluggy  # noqa: F401
+
+    class Runner:
+        @classmethod
+        def find_spec(cls, name, path=None, target=None):
+            if path is None and name.split(".")[0] in runner:
+                return importlib.machinery.PathFinder.find_spec(name, site)
+            return None
+
+    def crash(report):
+        found = getattr(report.longrepr, "reprcrash", None)
+        if found is not None:
+            return {"path": str(found.path), "line": int(found.lineno or 0), "message": str(found.message)[:2000]}
+        return {"path": "", "line": 0, "message": str(report.longrepr)[:2000]}
+
+    collected = [None]
+    phases = []
+    collect_errors = []
+
+    class Report:
+        def pytest_collection_finish(self, session):
+            collected[0] = [item.nodeid for item in session.items]
+
+        def pytest_collectreport(self, report):
+            if report.failed:
+                collect_errors.append(dict(nodeid=report.nodeid, **crash(report)))
+
+        def pytest_runtest_logreport(self, report):
+            entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
+            if report.failed:
+                entry.update(crash(report))
+            phases.append(entry)
+
+        def pytest_sessionfinish(self, session, exitstatus):
+            # Replaced since the start (by the project's code, a conftest):
+            # no report at all, so the run is not verifiable.
+            if anything(get(module, name, None) is not kept for module, name, kept in taken):
+                close(channel)
+                return
+            body = dumps({"token": token, "collected": collected[0], "phases": phases, "collect_errors": collect_errors}).encode("ascii")
+            while body:
+                body = body[write(channel, body):]
+            close(channel)
+
+    if venv:
+        kept = [path for path in sys.path if path and not under(path, folder)]
+    else:
+        kept = [path for path in sys.path if path and stdlib(path)]
+    sys.path[:] = [tree, tree + "/src"] + kept
+    sys.meta_path.append(Runner)
+    return pytest.main(sys.argv[1:], plugins=[Report()])
 
 
-def _under(path, root):
-    return path == root or path.startswith(root.rstrip("/") + "/")
-
-
-_std = [sysconfig.get_paths()[key] for key in ("stdlib", "platstdlib")]
-
-
-def _stdlib(path):
-    return "site-packages" not in path and any(_under(path, root) for root in _std)
-
-
-_site = [path for path in sys.path[1:] if path and not _stdlib(path)]
-import pytest  # noqa: E402
-import _pytest.python  # noqa: E402,F401
-import pluggy  # noqa: E402,F401
-
-
-class _Runner:
-    @classmethod
-    def find_spec(cls, name, path=None, target=None):
-        if path is None and name.split(".")[0] in RUNNER:
-            return importlib.machinery.PathFinder.find_spec(name, _site)
-        return None
-
-
-def _crash(report):
-    crash = getattr(report.longrepr, "reprcrash", None)
-    if crash is not None:
-        return {"path": str(crash.path), "line": int(crash.lineno or 0), "message": str(crash.message)[:2000]}
-    return {"path": "", "line": 0, "message": str(report.longrepr)[:2000]}
-
-
-class _Report:
-    def __init__(self):
-        self.collected = None
-        self.phases = []
-        self.collect_errors = []
-
-    def pytest_collection_finish(self, session):
-        self.collected = [item.nodeid for item in session.items]
-
-    def pytest_collectreport(self, report):
-        if report.failed:
-            self.collect_errors.append(dict(nodeid=report.nodeid, **_crash(report)))
-
-    def pytest_runtest_logreport(self, report):
-        entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
-        if report.failed:
-            entry.update(_crash(report))
-        self.phases.append(entry)
-
-    def pytest_sessionfinish(self, session, exitstatus):
-        body = json.dumps({"token": _TOKEN, "collected": self.collected, "phases": self.phases, "collect_errors": self.collect_errors}).encode()
-        while body:
-            body = body[os.write(_CHANNEL, body):]
-        os.close(_CHANNEL)
-
-
-if VENV:
-    _kept = [path for path in sys.path if path and not _under(path, FOLDER)]
-else:
-    _kept = [path for path in sys.path if path and _stdlib(path)]
-sys.path[:] = [TREE, TREE + "/src"] + _kept
-sys.meta_path.append(_Runner)
-sys.exit(pytest.main(sys.argv[1:], plugins=[_Report()]))
+raise SystemExit(_start())
 "#;
 
 /// The app's reporter for vitest: the token read on the standard input,
@@ -666,7 +714,11 @@ fn command(
             envs.push(("PYTHONHASHSEED".into(), "0".into()));
             let ini = export.aux.join("pytest.ini");
             write_file(&ini, b"[pytest]\naddopts =\n", false)?;
-            let boot = export.aux.join("subrosa_pytest.py");
+            // Its name drawn for this run: nothing of the project can name
+            // the boot script's module in advance.
+            let boot = export
+                .aux
+                .join(format!("b{}.py", uuid::Uuid::new_v4().simple()));
             let literal = |text: &str| serde_json::to_string(text).unwrap_or_default();
             let folder = jail
                 .folder
@@ -898,6 +950,8 @@ pub fn run_checks_with(
                 }
             }
         };
+        // A report and an exit that disagree: not verifiable.
+        let tests = tests.filter(|tests| outcome::agrees(ran.exit, tests));
         runs.push(Run {
             files: names,
             exit: ran.exit,
