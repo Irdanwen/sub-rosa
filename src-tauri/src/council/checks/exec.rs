@@ -107,6 +107,7 @@ fn export(
     timeline: &Timeline,
     tree: &str,
     checks: &[CheckFile],
+    extra: &Extra<'_>,
 ) -> Result<Export, Laid> {
     let failed = |why: String| Laid::Failed(why);
     std::fs::create_dir_all(runs_root).map_err(|e| failed(e.to_string()))?;
@@ -146,6 +147,28 @@ fn export(
         };
         write_file(&made.tree.join(name), bytes, entry.mode == "100755").map_err(failed)?;
     }
+    // The app's own files over the project's (a stub of the probe, a new
+    // module's stub at step 0): written over whatever the capture held.
+    for file in extra.overlay {
+        if super::path_problem(&file.path).is_some() {
+            return Err(failed(format!("the app's stub names {:?}", file.path)));
+        }
+        let target = made.tree.join(&file.path);
+        if target.symlink_metadata().is_ok() {
+            std::fs::remove_file(&target).map_err(|e| failed(e.to_string()))?;
+        }
+        write_file(&target, file.content.as_bytes(), false).map_err(failed)?;
+    }
+    // The person's dependency folders, lent read-only (`deps`): linked, never
+    // copied; the run's jail cannot write through the link.
+    for (name, target) in &extra.links {
+        let link = made.tree.join(name);
+        if link.symlink_metadata().is_ok() {
+            return Err(failed(format!("the capture holds {name}")));
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, &link).map_err(|e| failed(e.to_string()))?;
+    }
     for check in checks {
         let lower = check.path.to_ascii_lowercase();
         if entries
@@ -171,9 +194,21 @@ fn quote(text: &str) -> String {
 }
 
 /// The runner `name` on `path`, resolved, never inside `forbidden`.
+///
+/// A program that picks its role from the name it was started by (rustup's
+/// proxies, volta's shims) is never run by its resolved path: `cargo`
+/// resolved to `rustup` is replaced by the default toolchain's own `cargo`
+/// (read from rustup's settings, no program run), and any other runner
+/// whose real name is not its own is refused.
 pub(crate) fn runner(name: &str, path: &OsStr, forbidden: &[&Path]) -> Option<PathBuf> {
     let found = crate::code::toolchain::which_in(name, path)?;
     let real = found.canonicalize().ok()?;
+    let real = match real.file_name().and_then(OsStr::to_str) {
+        Some(base) if base == name => real,
+        Some(base) if name == "python3" && base.starts_with("python3") => real,
+        Some("rustup") if name == "cargo" => rustup_cargo()?,
+        _ => return None,
+    };
     let inside = forbidden.iter().any(|root| {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         real.starts_with(&root)
@@ -181,20 +216,174 @@ pub(crate) fn runner(name: &str, path: &OsStr, forbidden: &[&Path]) -> Option<Pa
     (!inside).then_some(real)
 }
 
+/// The default toolchain's `cargo`, read from rustup's own settings
+/// (`RUSTUP_HOME`, else `~/.rustup`): `default_toolchain`, its folder under
+/// `toolchains/` (the name, or the name with the host's triple after it).
+fn rustup_cargo() -> Option<PathBuf> {
+    let home = std::env::var_os("RUSTUP_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup")))?;
+    let settings: toml::Value =
+        toml::from_str(&std::fs::read_to_string(home.join("settings.toml")).ok()?).ok()?;
+    let default = settings.get("default_toolchain")?.as_str()?;
+    if default.is_empty() || default.contains('/') || default.contains("..") {
+        return None;
+    }
+    let toolchains = home.join("toolchains");
+    let mut names: Vec<String> = std::fs::read_dir(&toolchains)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name == default || name.starts_with(&format!("{default}-")))
+        .collect();
+    names.sort();
+    let chosen = names
+        .iter()
+        .find(|name| *name == default)
+        .or(names.first())?;
+    let cargo = toolchains
+        .join(chosen)
+        .join("bin/cargo")
+        .canonicalize()
+        .ok()?;
+    (cargo.file_name()? == "cargo").then_some(cargo)
+}
+
+/// The folder exports are made in, resolved, or why not: never the person's
+/// folder or inside it, never the data folder (every jail closes it, and the
+/// store is there), never a temp folder the jails write (`sr-jail`,
+/// `sr-jcli`), never one of those inside it. The caller (lot C7.5) passes a
+/// folder of the app's cache.
+pub(crate) fn validated_runs_root(jail: &Jail<'_>) -> Result<PathBuf, String> {
+    let resolve = |path: &Path| {
+        crate::hermes_bridge::headless::resolve_as_far_as_it_exists(path)
+            .ok_or_else(|| format!("{} cannot be resolved", path.display()))
+    };
+    let root = resolve(jail.runs_root)?;
+    let temp = std::env::temp_dir();
+    let temp = temp.canonicalize().unwrap_or(temp);
+    let mut closed = vec![
+        ("the person's folder", resolve(jail.folder)?),
+        ("the app's data folder", resolve(jail.data_dir)?),
+        ("a folder the jails write", temp.join("sr-jail")),
+        ("a folder the jails write", temp.join("sr-jcli")),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        // The person's home itself (a folder of the app's under it is fine).
+        if root == resolve(&home)? {
+            closed.push(("the person's home", root.clone()));
+        }
+    }
+    for (what, path) in closed {
+        if root.starts_with(&path) || path.starts_with(&root) {
+            return Err(format!(
+                "the runs folder {} is {what} or holds it ({})",
+                root.display(),
+                path.display()
+            ));
+        }
+    }
+    Ok(root)
+}
+
+/// What a run lays over the export besides the checks.
+#[derive(Default)]
+pub struct Extra<'a> {
+    /// Files of the app's written over the project's.
+    pub overlay: &'a [CheckFile],
+    /// The dependency folders lent (`deps::print` at step 0), read in the
+    /// person's folder.
+    pub deps: &'a [(String, String)],
+    /// Links laid in the tree (filled by the run itself).
+    links: Vec<(String, PathBuf)>,
+}
+
+impl<'a> Extra<'a> {
+    #[must_use]
+    pub fn new(overlay: &'a [CheckFile], deps: &'a [(String, String)]) -> Self {
+        Self {
+            overlay,
+            deps,
+            links: Vec::new(),
+        }
+    }
+}
+
 /// What one launch runs: the app's own line and environment.
 struct Line {
     command: String,
     envs: Vec<(String, String)>,
-    /// Where its junit report lands (pytest), when not on its output.
-    report: Option<PathBuf>,
 }
 
+/// What the app's pytest starts by: its own script, not `-m pytest`.
+///
+/// It imports the runner from the interpreter's packages, then leaves on
+/// the import path only the standard library (and, for the project's lent
+/// venv, the venv's packages), the export's tree and its `src/` first:
+/// what the interpreter's packages or a `.pth` would add (another copy of
+/// the project installed there, an editable install pointing at the
+/// person's folder) is never what the checks import. Only the runner's own
+/// packages, a closed list, may still be found there, by a finder of the
+/// app's.
+const PYTEST_BOOT: &str = r#"import importlib.machinery
+import sys
+import sysconfig
+
+TREE = __TREE__
+FOLDER = __FOLDER__
+VENV = __VENV__
+RUNNER = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "pygments", "colorama", "py")
+
+
+def _under(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+_std = [sysconfig.get_paths()[key] for key in ("stdlib", "platstdlib")]
+
+
+def _stdlib(path):
+    return "site-packages" not in path and any(_under(path, root) for root in _std)
+
+
+_site = [path for path in sys.path[1:] if path and not _stdlib(path)]
+import pytest  # noqa: E402
+import _pytest.junitxml  # noqa: E402,F401
+import _pytest.python  # noqa: E402,F401
+import pluggy  # noqa: E402,F401
+
+
+class _Runner:
+    @classmethod
+    def find_spec(cls, name, path=None, target=None):
+        if path is None and name.split(".")[0] in RUNNER:
+            return importlib.machinery.PathFinder.find_spec(name, _site)
+        return None
+
+
+if VENV:
+    _kept = [path for path in sys.path if path and not _under(path, FOLDER)]
+else:
+    _kept = [path for path in sys.path if path and _stdlib(path)]
+sys.path[:] = [TREE, TREE + "/src"] + _kept
+sys.meta_path.append(_Runner)
+sys.exit(pytest.main(sys.argv[1:]))
+"#;
+
 /// The app's command line for `files` of `ecosystem` in `export`.
+///
+/// A runner that writes its report itself (pytest, vitest, jest) writes it
+/// on a descriptor the app opened (`/dev/fd/3`, the run's standard output),
+/// its own output moved to the error stream: no file of the export or of
+/// `aux/` is ever read as a report, so the code under test has no file to
+/// rewrite after the runner wrote it.
 fn command(
     ecosystem: Ecosystem,
     files: &[String],
     export: &Export,
     jail: &Jail<'_>,
+    deps: &[(String, String)],
 ) -> Result<Line, String> {
     let forbidden: [&Path; 2] = [jail.folder, jail.runs_root];
     let tree = export.tree.to_string_lossy().into_owned();
@@ -218,52 +407,114 @@ fn command(
                 .unwrap_or_default()
         )
     };
+    let quoted_files = || {
+        let mut out = String::new();
+        for file in files {
+            out.push(' ');
+            out.push_str(&quote(file));
+        }
+        out
+    };
     match ecosystem {
         Ecosystem::NodeTest => {
             let node = find("node")?;
             envs.push(("PATH".into(), path_of(&node)));
             envs.push(("NODE_NO_WARNINGS".into(), "1".into()));
-            let mut line = format!(
-                "exec {} --test --test-reporter=junit --test-reporter-destination=stdout --test-concurrency=1",
-                quote(&node.to_string_lossy())
-            );
-            for file in files {
-                line.push(' ');
-                line.push_str(&quote(file));
-            }
             Ok(Line {
-                command: line,
+                command: format!(
+                    "exec {} --test --test-reporter=junit --test-reporter-destination=stdout --test-concurrency=1{}",
+                    quote(&node.to_string_lossy()),
+                    quoted_files()
+                ),
                 envs,
-                report: None,
+            })
+        }
+        Ecosystem::Vitest | Ecosystem::Jest => {
+            let package = ecosystem.as_str();
+            let Some(entry) = super::deps::node_runner(jail.folder, deps, package) else {
+                return Err(format!(
+                    "{package} is not in a node_modules of the project lent read-only at step 0: not verifiable"
+                ));
+            };
+            let node = find("node")?;
+            envs.push(("PATH".into(), path_of(&node)));
+            envs.push(("NODE_NO_WARNINGS".into(), "1".into()));
+            envs.push(("CI".into(), "1".into()));
+            let args = if ecosystem == Ecosystem::Vitest {
+                format!(
+                    "run --root {} --reporter=json --outputFile=/dev/fd/3 --no-cache --no-file-parallelism --watch=false",
+                    quote(&tree)
+                )
+            } else {
+                format!(
+                    "--rootDir {} --json --outputFile=/dev/fd/3 --ci --no-cache --runInBand --watchman=false --runTestsByPath",
+                    quote(&tree)
+                )
+            };
+            Ok(Line {
+                command: format!(
+                    "exec {} {} {args}{} 3>&1 1>&2",
+                    quote(&node.to_string_lossy()),
+                    quote(&entry.to_string_lossy()),
+                    quoted_files()
+                ),
+                envs,
             })
         }
         Ecosystem::Pytest => {
-            let python = find("python3")?;
+            let venv = super::deps::venv_python(jail.folder, deps);
+            let python = match &venv {
+                // Started by its path in the folder (its venv is its prefix);
+                // what it resolves to must be outside the folder.
+                Some(python) => {
+                    let real = python.canonicalize().map_err(|e| e.to_string())?;
+                    if forbidden.iter().any(|root| {
+                        real.starts_with(root.canonicalize().unwrap_or_else(|_| root.to_path_buf()))
+                    }) {
+                        return Err(
+                            "the project's venv holds its own interpreter: not verifiable".into(),
+                        );
+                    }
+                    python.clone()
+                }
+                None => find("python3")?,
+            };
             envs.push(("PATH".into(), path_of(&python)));
             envs.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+            envs.push(("PYTHONNOUSERSITE".into(), "1".into()));
             envs.push(("PYTEST_DISABLE_PLUGIN_AUTOLOAD".into(), "1".into()));
+            // Read: the run's environment is the app's alone, so `-E` and
+            // `-I` (which would drop it) are not used; `-s` drops the user's
+            // packages, the boot script the rest.
             envs.push(("PYTHONHASHSEED".into(), "0".into()));
             let ini = export.aux.join("pytest.ini");
-            write_file(&ini, b"[pytest]\npythonpath = .\naddopts =\n", false)?;
-            let report = export
-                .aux
-                .join(format!("report-{}.xml", uuid::Uuid::new_v4().simple()));
-            let mut line = format!(
-                "exec {} -I -B -m pytest -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --junitxml={} -o junit_family=xunit2 -q",
-                quote(&python.to_string_lossy()),
-                quote(&ini.to_string_lossy()),
-                quote(&tree),
-                quote(&tree),
-                quote(&report.to_string_lossy()),
-            );
-            for file in files {
-                line.push(' ');
-                line.push_str(&quote(file));
-            }
+            write_file(&ini, b"[pytest]\naddopts =\n", false)?;
+            let boot = export.aux.join("subrosa_pytest.py");
+            let literal = |text: &str| serde_json::to_string(text).unwrap_or_default();
+            let folder = jail
+                .folder
+                .canonicalize()
+                .unwrap_or_else(|_| jail.folder.to_path_buf());
+            write_file(
+                &boot,
+                PYTEST_BOOT
+                    .replace("__TREE__", &literal(&tree))
+                    .replace("__FOLDER__", &literal(&folder.to_string_lossy()))
+                    .replace("__VENV__", if venv.is_some() { "True" } else { "False" })
+                    .as_bytes(),
+                false,
+            )?;
             Ok(Line {
-                command: line,
+                command: format!(
+                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --import-mode=importlib --junitxml=/dev/fd/3 -o junit_family=xunit2 -q{} 3>&1 1>&2",
+                    quote(&python.to_string_lossy()),
+                    quote(&boot.to_string_lossy()),
+                    quote(&ini.to_string_lossy()),
+                    quote(&tree),
+                    quote(&tree),
+                    quoted_files()
+                ),
                 envs,
-                report: Some(report),
             })
         }
         Ecosystem::Cargo => {
@@ -280,38 +531,54 @@ fn command(
             } else {
                 format!("{tree}/{crate_dir}/Cargo.toml")
             };
+            let cargo_home = export.aux.join("cargo-home");
+            lend_registry(&cargo_home)?;
             envs.push(("PATH".into(), path_of(&cargo)));
-            envs.push(("CARGO_HOME".into(), format!("{aux}/cargo-home")));
+            envs.push((
+                "CARGO_HOME".into(),
+                cargo_home.to_string_lossy().into_owned(),
+            ));
             envs.push(("CARGO_TARGET_DIR".into(), format!("{aux}/target")));
             envs.push(("CARGO_TERM_COLOR".into(), "never".into()));
             envs.push(("CARGO_INCREMENTAL".into(), "0".into()));
+            envs.push(("CARGO_BUILD_JOBS".into(), "2".into()));
             envs.push(("RUSTUP_AUTO_INSTALL".into(), "0".into()));
             envs.push(("RUST_BACKTRACE".into(), "0".into()));
-            if let Some(home) = std::env::var_os("RUSTUP_HOME")
-                .map(PathBuf::from)
-                .or_else(|| {
-                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup"))
-                })
-            {
-                envs.push(("RUSTUP_HOME".into(), home.to_string_lossy().into_owned()));
-            }
-            let line = format!(
-                "exec {} test --offline --manifest-path {} --test {} --no-fail-fast -- --test-threads=1 --color=never",
-                quote(&cargo.to_string_lossy()),
-                quote(&manifest),
-                quote(name),
-            );
             Ok(Line {
-                command: line,
+                command: format!(
+                    "exec {} test --offline --manifest-path {} --test {} --no-fail-fast -- --test-threads=1 --color=never",
+                    quote(&cargo.to_string_lossy()),
+                    quote(&manifest),
+                    quote(name),
+                ),
                 envs,
-                report: None,
             })
         }
-        Ecosystem::Vitest | Ecosystem::Jest => Err(format!(
-            "{} runs from the project's node_modules, which the builder writes: not verifiable",
-            ecosystem.as_str()
-        )),
     }
+}
+
+/// The person's Cargo registry, lent read-only to a run: its index and its
+/// downloaded crates linked into the run's own `CARGO_HOME` (the jail does
+/// not let the run write through them), the sources unpacked in the run's
+/// own folder. `--offline`: nothing is fetched.
+fn lend_registry(cargo_home: &Path) -> Result<(), String> {
+    let registry = cargo_home.join("registry");
+    std::fs::create_dir_all(registry.join("src")).map_err(|e| e.to_string())?;
+    let person = std::env::var_os("CARGO_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")));
+    let Some(person) = person else {
+        return Ok(());
+    };
+    for part in ["index", "cache"] {
+        let source = person.join("registry").join(part);
+        if source.is_dir() {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&source, registry.join(part)).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn tail(stdout: &[u8], stderr: &[u8]) -> String {
@@ -322,27 +589,6 @@ fn tail(stdout: &[u8], stderr: &[u8]) -> String {
     );
     let chars: Vec<char> = text.chars().collect();
     chars[chars.len().saturating_sub(4000)..].iter().collect()
-}
-
-/// Reads the run's junit file, bounded, never through a link.
-fn read_report(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    let file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(jailed_run::MAX_READ as u64)
-        .read_to_string(&mut text)
-        .ok()?;
-    Some(text)
 }
 
 /// Why a group could not run, as a refusal of the whole batch.
@@ -365,11 +611,44 @@ pub fn run_checks(
     checks: &[CheckFile],
     before_each: &dyn Fn() -> Result<(), Broken>,
 ) -> Result<Vec<Run>, Failure> {
-    if !ecosystem.runnable() {
-        return Err(Failure::NotVerifiable(format!(
-            "{} runs from the project's node_modules, which the builder writes",
-            ecosystem.as_str()
-        )));
+    run_checks_with(
+        jail,
+        timeline,
+        tree,
+        ecosystem,
+        checks,
+        &Extra::default(),
+        before_each,
+    )
+}
+
+/// [`run_checks`] with the app's files over the project's and the
+/// dependency folders lent ([`Extra`]).
+pub fn run_checks_with(
+    jail: &Jail<'_>,
+    timeline: &Timeline,
+    tree: &str,
+    ecosystem: Ecosystem,
+    checks: &[CheckFile],
+    extra: &Extra<'_>,
+    before_each: &dyn Fn() -> Result<(), Broken>,
+) -> Result<Vec<Run>, Failure> {
+    let runs_root = validated_runs_root(jail).map_err(Failure::NotVerifiable)?;
+    // The person's node_modules, when lent, beside the project's files.
+    let mut extra = Extra {
+        overlay: extra.overlay,
+        deps: extra.deps,
+        links: Vec::new(),
+    };
+    if super::deps::lent(extra.deps, "node_modules")
+        && matches!(
+            ecosystem,
+            Ecosystem::NodeTest | Ecosystem::Vitest | Ecosystem::Jest
+        )
+    {
+        extra
+            .links
+            .push(("node_modules".into(), jail.folder.join("node_modules")));
     }
     let groups: Vec<Vec<&CheckFile>> = match ecosystem {
         Ecosystem::Pytest => vec![checks.iter().collect()],
@@ -379,13 +658,14 @@ pub fn run_checks(
     for group in groups {
         before_each().map_err(|broken| Failure::NotVerifiable(broken.message()))?;
         let files: Vec<CheckFile> = group.iter().map(|check| (*check).clone()).collect();
-        let made = match export(jail.runs_root, timeline, tree, &files) {
+        let made = match export(&runs_root, timeline, tree, &files, &extra) {
             Ok(made) => made,
             Err(Laid::Taken(path)) => return Err(Failure::Taken(path)),
             Err(Laid::Failed(why)) => return Err(Failure::NotVerifiable(why)),
         };
         let names: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-        let line = command(ecosystem, &names, &made, jail).map_err(Failure::NotVerifiable)?;
+        let line =
+            command(ecosystem, &names, &made, jail, extra.deps).map_err(Failure::NotVerifiable)?;
         let Some(profile) = crate::hermes_bridge::headless::checks_jail_profile(
             jail.data_dir,
             &made.dir,
@@ -418,19 +698,19 @@ pub fn run_checks(
                 return Err(Failure::Rewritten(file.path.clone()));
             }
         }
+        // The report is the run's standard output, never a file: what the
+        // run left in the export or in `aux/` is not read.
         let stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
         let tests = if !ran.ran {
             None
         } else {
             match ecosystem {
                 Ecosystem::NodeTest => outcome::read_node_junit(&stdout, &names[0]),
-                Ecosystem::Pytest => line
-                    .report
-                    .as_deref()
-                    .and_then(read_report)
-                    .and_then(|xml| outcome::read_pytest_junit(&xml, &names)),
+                Ecosystem::Pytest => outcome::read_pytest_junit(&stdout, &names),
                 Ecosystem::Cargo => outcome::read_libtest(&stdout, &names[0]),
-                Ecosystem::Vitest | Ecosystem::Jest => None,
+                Ecosystem::Vitest | Ecosystem::Jest => {
+                    outcome::read_js_json(&stdout, &made.tree.to_string_lossy(), ecosystem)
+                }
             }
         };
         runs.push(Run {
@@ -460,6 +740,9 @@ pub enum Status {
     /// The store no longer holds what was adopted.
     PrintChanged,
     NotVerifiable,
+    /// The checks passed, but the builder's code reaches into the test
+    /// framework (`framework`): the person decides, never a silent green.
+    Asked,
 }
 
 /// A project check run after the adopted ones.
@@ -597,14 +880,58 @@ fn decide(control: &Control<'_>) -> Report {
         done.touched = touched;
         return done;
     }
+    // The dependency folders lent at step 0: the same now, or the run
+    // would read what the builder installed.
+    let now = super::deps::print(control.jail.folder);
+    if now != loaded.manifest.deps {
+        let changed: Vec<String> = loaded
+            .manifest
+            .deps
+            .iter()
+            .map(|(dir, _)| dir.clone())
+            .chain(now.iter().map(|(dir, _)| dir.clone()))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|dir| {
+                loaded.manifest.deps.iter().find(|(d, _)| d == dir)
+                    != now.iter().find(|(d, _)| d == dir)
+            })
+            .collect();
+        let mut done = report(
+            control,
+            Status::Tampered,
+            changed
+                .iter()
+                .map(|dir| {
+                    Reason::new(
+                        "deps_changed",
+                        dir,
+                        0,
+                        "A dependency folder changed since step 0.",
+                    )
+                })
+                .collect(),
+        );
+        done.touched = changed
+            .into_iter()
+            .map(|path| Touched {
+                path,
+                why: "a dependency folder lent read-only at step 0 changed".into(),
+            })
+            .collect();
+        return done;
+    }
+    // The builder's code reaching into the test framework: asked about.
+    let reached = super::framework::manipulations(&names, &|name| read(control.tree, name));
     // Before each launch, and after the last: the store as adopted.
     let same = || unchanged(control.store, control.task, control.batch, &loaded.files);
-    let runs = match run_checks(
+    let runs = match run_checks_with(
         control.jail,
         control.timeline,
         control.tree,
         loaded.manifest.ecosystem,
         &loaded.files,
+        &Extra::new(&[], &loaded.manifest.deps),
         &same,
     ) {
         Ok(runs) => runs,
@@ -644,9 +971,19 @@ fn decide(control: &Control<'_>) -> Report {
     };
     let mut done = report(control, status, reasons);
     done.runs = runs;
+    if done.status == Status::Green && !reached.is_empty() {
+        done.status = Status::Asked;
+        done.reasons = reached
+            .iter()
+            .map(|t| Reason::new("framework", &t.path, 0, t.why.clone()))
+            .collect();
+        done.touched = reached;
+    }
     if let Some(project) = &control.project {
         done.project = project_checks(project);
-        if done.status == Status::Green && done.project.iter().any(|run| run.exit != Some(0)) {
+        if matches!(done.status, Status::Green | Status::Asked)
+            && done.project.iter().any(|run| run.exit != Some(0))
+        {
             done.status = Status::Red;
             done.reasons.push(Reason::new(
                 "project_red",

@@ -93,9 +93,10 @@ fn every_falsified_check_is_refused_for_its_rule() {
         let (proposal, interface) = as_proposal(file);
         assert!(check_paths(&proposal).is_empty(), "{}", file.display());
         let decision = vet::vet(&proposal, interface);
-        if rule == "step0" || rule == "objection" {
-            // Not the static gate's to see: it must let these through.
-            if decision != Decision::Adopt {
+        if rule == "step0" || rule == "objection" || rule == "probe" {
+            // Not the static gate's to see: it must let these through (an
+            // ask is through: later steps still run on it).
+            if matches!(decision, Decision::Refuse(_)) {
                 misses.push(format!(
                     "{}: the gate refused what step 0 must ({decision:?})",
                     file.display()

@@ -4,15 +4,22 @@
 //! In order, cheapest first, each step able only to refuse or ask:
 //! the card's kind (proof and none take no checks), the families (the
 //! author never on the builder's weights), the reply's block, the batch's
-//! paths, the static gate ([`super::vet`]), step 0 in the jail (red on an
-//! assertion, or green, as the kind says), and last the objection seat,
-//! the one paid step. Refusing wins over asking, asking over adopting; the
-//! person's yes lifts an ask, never a refusal.
+//! paths, the static gate ([`super::vet`], a first filter), step 0 in the
+//! jail (red on an assertion, or green, as the kind says; a module the card
+//! names and the tree lacks gets the app's stub first, so a check of a new
+//! module is red by an assertion, never by an import), the discrimination
+//! probe ([`super::probe`]: the checks against wrong implementations the app
+//! writes, the barrier), and last the objection seat, the one paid step.
+//! Refusing wins over asking, asking over adopting; the person's yes lifts
+//! an ask, never a refusal.
 
-use super::exec::{self, Failure, Jail};
+use super::exec::{self, Extra, Failure, Jail};
 use super::outcome::{self, Run};
 use super::store::{Manifest, Store};
-use super::{check_paths, objection, parse_proposal, vet, CheckKind, Decision, Proposal, Reason};
+use super::{
+    check_paths, deps, objection, parse_proposal, probe, vet, CheckFile, CheckKind, Decision,
+    Proposal, Reason,
+};
 use crate::code::timeline::Store as Timeline;
 
 /// What adoption reads of the task card and the team.
@@ -29,6 +36,26 @@ pub struct Card<'a> {
 /// Runs a batch on step 0: the tree before the builder's code.
 pub trait StepZero {
     fn run(&self, proposal: &Proposal) -> Result<Vec<Run>, Failure>;
+    /// The batch over step 0 with the app's files over the project's (a new
+    /// module's stub, a probe's wrong implementation).
+    fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Result<Vec<Run>, Failure> {
+        let _ = overlay;
+        self.run(proposal)
+    }
+    /// A file of step 0, `None` when the tree does not hold it.
+    fn read(&self, path: &str) -> Option<String> {
+        let _ = path;
+        None
+    }
+    /// The person's dependency folders, printed now (`deps::print`).
+    fn deps(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+    /// The packages of a lent `node_modules`.
+    fn node_packages(&self, deps: &[(String, String)]) -> std::collections::BTreeSet<String> {
+        let _ = deps;
+        std::collections::BTreeSet::new()
+    }
 }
 
 /// The jail's step 0: the batch over the capture of the folder taken
@@ -39,16 +66,55 @@ pub struct JailStepZero<'a> {
     pub base_tree: &'a str,
 }
 
+impl JailStepZero<'_> {
+    fn lent(&self) -> Vec<(String, String)> {
+        deps::print(self.jail.folder)
+    }
+}
+
 impl StepZero for JailStepZero<'_> {
     fn run(&self, proposal: &Proposal) -> Result<Vec<Run>, Failure> {
-        exec::run_checks(
+        self.run_over(proposal, &[])
+    }
+
+    fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Result<Vec<Run>, Failure> {
+        let lent = self.lent();
+        exec::run_checks_with(
             self.jail,
             self.timeline,
             self.base_tree,
             proposal.ecosystem,
             &proposal.files,
+            &Extra::new(overlay, &lent),
             &|| Ok(()),
         )
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        self.timeline
+            .file_at(self.base_tree, path)
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    }
+
+    fn deps(&self) -> Vec<(String, String)> {
+        self.lent()
+    }
+
+    fn node_packages(&self, deps: &[(String, String)]) -> std::collections::BTreeSet<String> {
+        deps::node_packages(self.jail.folder, deps)
+    }
+}
+
+/// The probe's runs, through step 0.
+struct Probing<'a> {
+    step_zero: &'a dyn StepZero,
+}
+
+impl probe::Runner for Probing<'_> {
+    fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Option<Vec<Run>> {
+        self.step_zero.run_over(proposal, overlay).ok()
     }
 }
 
@@ -115,20 +181,26 @@ pub fn adopt(
     if !paths.is_empty() {
         return Adoption::Refused(paths);
     }
-    let gate = vet::vet(&proposal, card.interface);
+    // The dependency folders as they stand now, before step 0: what the
+    // control compares with.
+    let lent = step_zero.deps();
+    let context = vet::Context {
+        node_packages: step_zero.node_packages(&lent),
+    };
+    let gate = vet::vet_with(&proposal, card.interface, &context);
     if let Decision::Refuse(reasons) = gate {
         return Adoption::Refused(reasons);
     }
-    if !proposal.ecosystem.runnable() {
-        return refused(
-            "not_verifiable",
-            format!(
-                "{} runs from the project's node_modules, which the builder writes: Sub Rosa cannot run it from outside.",
-                proposal.ecosystem.as_str()
-            ),
-        );
-    }
-    let runs = match step_zero.run(&proposal) {
+    // A module the card names that the tree lacks: the app's stub of it,
+    // under step 0 and under every probe.
+    let new_modules = if card.kind == CheckKind::RedGreen {
+        probe::new_module_stubs(proposal.ecosystem, card.interface, &|path| {
+            step_zero.read(path)
+        })
+    } else {
+        Vec::new()
+    };
+    let runs = match step_zero.run_over(&proposal, &new_modules) {
         Ok(runs) => runs,
         Err(Failure::Taken(path)) => {
             return Adoption::Refused(vec![Reason::new(
@@ -161,17 +233,35 @@ pub fn adopt(
         Ok(expected) => expected,
         Err(reasons) => return Adoption::Refused(reasons),
     };
+    // The barrier: the checks against wrong implementations.
+    let probed = probe::probe(
+        &proposal,
+        card.interface,
+        &|path| step_zero.read(path),
+        &new_modules,
+        &Probing { step_zero },
+    );
+    if let Decision::Refuse(reasons) = probed {
+        return Adoption::Refused(reasons);
+    }
+    if lent != step_zero.deps() {
+        return refused(
+            "deps_changed",
+            "A dependency folder of the project changed while its checks ran at step 0.",
+        );
+    }
     let contested = objection::decide(seat.contest(card.interface, &proposal).as_deref());
-    match gate.and(contested) {
+    match gate.and(probed).and(contested) {
         Decision::Refuse(reasons) => Adoption::Refused(reasons),
         Decision::Ask(reasons) if !person_confirmed => Adoption::Asked { staged, reasons },
-        Decision::Ask(_) | Decision::Adopt => match store.adopt(
+        Decision::Ask(_) | Decision::Adopt => match store.adopt_with(
             card.task_id,
             proposal.ecosystem,
             card.kind,
             &proposal.files,
             &expected,
             card.author_model,
+            &lent,
         ) {
             Ok(manifest) => Adoption::Adopted(manifest),
             Err(broken) => refused("store", broken.message()),

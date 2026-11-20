@@ -197,10 +197,16 @@ fn a_shared_file_is_touched_only_in_the_sections_runners_read() {
         "[package]\nname = \"a\"\n",
         "[package]\nname = \"a\"\n[build-dependencies]\ncc = \"1\"\n"
     ));
-    assert!(!case(
+    // Pass 2 (B4): what the tests compile against is the harness too.
+    assert!(case(
         "Cargo.toml",
         "[package]\nname = \"a\"\n[dependencies]\n",
         "[package]\nname = \"a\"\n[dependencies]\nserde = \"1\"\n"
+    ));
+    assert!(!case(
+        "Cargo.toml",
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\n",
+        "[package]\nname = \"a\"\nversion = \"0.2.0\"\n"
     ));
     // Appeared or removed: touched.
     let before = b"{}".to_vec();
@@ -395,11 +401,39 @@ fn a_red_is_read_only_from_the_failed_tests_exit_and_every_test_on_an_assertion(
     let files = vec!["checks/slug.test.mjs".to_string()];
     let tests =
         outcome::read_node_junit(&fixture("node-slug.xml"), "checks/slug.test.mjs").unwrap();
-    // One test already passes: no red.
+    // One test red on an assertion, one already passing (a regression test
+    // beside it): red, both kept for the control.
     let run = Run {
         files: files.clone(),
         exit: Some(1),
         tests: Some(tests.clone()),
+        ..Run::default()
+    };
+    let expected = outcome::red_at_step_zero(Ecosystem::NodeTest, &[run], &files).unwrap();
+    assert_eq!(expected["checks/slug.test.mjs"].len(), 2);
+    // Every test already passing: no red.
+    let all_green: Vec<_> = tests
+        .iter()
+        .cloned()
+        .map(|mut t| {
+            t.status = TestStatus::Passed;
+            t
+        })
+        .collect();
+    let run = Run {
+        files: files.clone(),
+        exit: Some(1),
+        tests: Some(all_green),
+        ..Run::default()
+    };
+    assert!(outcome::red_at_step_zero(Ecosystem::NodeTest, &[run], &files).is_err());
+    // A test that fails otherwise than on an assertion: no red.
+    let mut otherwise = tests.clone();
+    otherwise[1].status = TestStatus::Failed;
+    let run = Run {
+        files: files.clone(),
+        exit: Some(1),
+        tests: Some(otherwise),
         ..Run::default()
     };
     assert!(outcome::red_at_step_zero(Ecosystem::NodeTest, &[run], &files).is_err());
@@ -664,6 +698,8 @@ fn the_standing_reads_the_app_reports_never_a_claim() {
         title: "slug".into(),
         kind: CheckKind::RedGreen,
     }];
+    std::fs::write(place.folder.join("a.txt"), "a").unwrap();
+    let (timeline, now) = timeline_of(&place.folder, &place.data);
     // No report yet: not verified.
     let read = standing::read(&place.data, &place.folder, &cards).unwrap();
     assert!(matches!(read.standing, Standing::Unverified(_)));
@@ -672,9 +708,57 @@ fn the_standing_reads_the_app_reports_never_a_claim() {
     store
         .keep_report(
             "task-1",
-            &serde_json::json!({"status": "green", "batch": format!("{:0>64}", "2")}),
+            &serde_json::json!({"status": "green", "batch": format!("{:0>64}", "2"), "tree": now}),
         )
         .unwrap();
+    assert!(matches!(
+        standing::read(&place.data, &place.folder, &cards)
+            .unwrap()
+            .standing,
+        Standing::Unverified(_)
+    ));
+    // A green of the batch, of the folder as it stands: green.
+    store
+        .keep_report(
+            "task-1",
+            &serde_json::json!({"status": "green", "batch": manifest.batch, "tree": now}),
+        )
+        .unwrap();
+    assert_eq!(
+        standing::read(&place.data, &place.folder, &cards)
+            .unwrap()
+            .standing,
+        Standing::Green
+    );
+    // A commit after the last control: that green is of another tree.
+    std::fs::write(place.folder.join("a.txt"), "changed since").unwrap();
+    assert!(matches!(
+        standing::read(&place.data, &place.folder, &cards)
+            .unwrap()
+            .standing,
+        Standing::Unverified(_)
+    ));
+    std::fs::write(place.folder.join("a.txt"), "a").unwrap();
+    assert_eq!(timeline.snapshot().unwrap(), now);
+    // Another batch adopted since: the green of the first is no longer the
+    // latest's.
+    let newer = store
+        .adopt(
+            "task-1",
+            Ecosystem::NodeTest,
+            CheckKind::RedGreen,
+            &[CheckFile {
+                path: "tests/c.test.mjs".into(),
+                content: "three".into(),
+            }],
+            &[("tests/c.test.mjs".to_string(), vec!["c".to_string()])].into(),
+            "grok-code-fast-1",
+        )
+        .unwrap();
+    assert_eq!(
+        store.latest("task-1").unwrap().as_deref(),
+        Some(newer.batch.as_str())
+    );
     assert!(matches!(
         standing::read(&place.data, &place.folder, &cards)
             .unwrap()
@@ -684,7 +768,7 @@ fn the_standing_reads_the_app_reports_never_a_claim() {
     store
         .keep_report(
             "task-1",
-            &serde_json::json!({"status": "green", "batch": manifest.batch}),
+            &serde_json::json!({"status": "green", "batch": newer.batch, "tree": now}),
         )
         .unwrap();
     assert_eq!(
@@ -734,13 +818,34 @@ fn a_check_with_characters_outside_ascii_is_read_not_crashed_on() {
 struct Played {
     /// What step 0 returns for the batch.
     runs: fn(&super::Proposal) -> Vec<Run>,
+    /// Runs on step 0 itself (the probe's runs are not counted).
     calls: std::cell::Cell<usize>,
 }
+
+/// The module the cards of these tests name, at step 0.
+const STEP_ZERO_SLUG: &str = "export function slugify(text) {\n  return text;\n}\n";
 
 impl super::StepZero for Played {
     fn run(&self, proposal: &super::Proposal) -> Result<Vec<Run>, super::exec::Failure> {
         self.calls.set(self.calls.get() + 1);
         Ok((self.runs)(proposal))
+    }
+
+    /// Step 0 as played; a probe's wrong implementation fails every test.
+    fn run_over(
+        &self,
+        proposal: &super::Proposal,
+        overlay: &[CheckFile],
+    ) -> Result<Vec<Run>, super::exec::Failure> {
+        if overlay.is_empty() {
+            self.run(proposal)
+        } else {
+            Ok(all_red(proposal))
+        }
+    }
+
+    fn read(&self, path: &str) -> Option<String> {
+        (path == "src/slug.mjs").then(|| STEP_ZERO_SLUG.to_string())
     }
 }
 
@@ -974,19 +1079,6 @@ fn adoption_holds_the_kind_and_the_families() {
         super::adopt(&store, &unknown, &reply, &step, &Says(CLEAR), false),
         super::Adoption::Refused(_)
     ));
-    // vitest: never run, so never adopted.
-    let vitest = reply_of("slug_basic.ts", "genuine");
-    assert!(matches!(
-        super::adopt(
-            &store,
-            &card(CheckKind::RedGreen),
-            &vitest,
-            &step,
-            &Says(CLEAR),
-            false
-        ),
-        super::Adoption::Refused(_)
-    ));
 }
 
 fn timeline_of(folder: &Path, data: &Path) -> (crate::code::timeline::Store, String) {
@@ -1121,4 +1213,363 @@ fn no_runner_comes_from_the_folder_or_the_export() {
         files.keys().all(|name| !name.contains("node_modules")),
         "{files:?}"
     );
+}
+
+/// vitest and jest run only from a `node_modules` of the project lent
+/// read-only at step 0 (`deps`): without one, not verifiable, and the jail
+/// is never reached.
+#[test]
+fn vitest_and_jest_run_only_from_a_lent_node_modules() {
+    let place = place();
+    std::fs::write(place.folder.join("a.txt"), "a").unwrap();
+    let (timeline, tree) = timeline_of(&place.folder, &place.data);
+    let runs = place.data.join("../runs");
+    let path = std::ffi::OsString::from("/usr/bin:/bin");
+    let jail = super::exec::Jail {
+        data_dir: &place.data,
+        runs_root: &runs,
+        folder: &place.folder,
+        path: &path,
+        deadline: std::time::Duration::from_secs(5),
+        watch: &crate::hermes_bridge::jailed_run::Unwatched,
+    };
+    for ecosystem in [Ecosystem::Vitest, Ecosystem::Jest] {
+        let files = vec![CheckFile {
+            path: "src/a.test.ts".into(),
+            content: "x".into(),
+        }];
+        match super::exec::run_checks(&jail, &timeline, &tree, ecosystem, &files, &|| Ok(())) {
+            Err(super::exec::Failure::NotVerifiable(why)) => {
+                assert!(why.contains("node_modules"), "{why}")
+            }
+            _ => panic!("{ecosystem:?} ran without a lent node_modules"),
+        }
+    }
+}
+
+/// The runs folder is the app's: never the person's folder, the data
+/// folder, a folder the jails write, or one that holds them.
+#[test]
+fn the_runs_folder_is_validated() {
+    let place = place();
+    let path = std::ffi::OsString::from("/usr/bin:/bin");
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let bad = [
+        place.folder.clone(),
+        place.folder.join("runs"),
+        place.data.clone(),
+        place.data.join("runs"),
+        temp.join("sr-jcli").join("runs"),
+        temp.join("sr-jail"),
+        place.folder.parent().unwrap().to_path_buf(),
+    ];
+    for runs in &bad {
+        let jail = super::exec::Jail {
+            data_dir: &place.data,
+            runs_root: runs,
+            folder: &place.folder,
+            path: &path,
+            deadline: std::time::Duration::from_secs(5),
+            watch: &crate::hermes_bridge::jailed_run::Unwatched,
+        };
+        assert!(
+            super::exec::validated_runs_root(&jail).is_err(),
+            "{} was accepted",
+            runs.display()
+        );
+    }
+    let good = place.data.join("../runs");
+    let jail = super::exec::Jail {
+        data_dir: &place.data,
+        runs_root: &good,
+        folder: &place.folder,
+        path: &path,
+        deadline: std::time::Duration::from_secs(5),
+        watch: &crate::hermes_bridge::jailed_run::Unwatched,
+    };
+    assert!(super::exec::validated_runs_root(&jail).is_ok());
+}
+
+/// A launcher that picks its role from its name is never run by its
+/// resolved path: rustup's `cargo` becomes the toolchain's own, a shim
+/// named otherwise is refused.
+#[test]
+fn a_launcher_named_otherwise_is_never_run_by_its_real_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let place = place();
+    let bin = place.data.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let shim = place.data.join("volta-shim");
+    std::fs::write(&shim, "#!/bin/sh\necho shim\n").unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&shim, bin.join("node")).unwrap();
+    let path = std::ffi::OsString::from(bin.as_os_str());
+    assert_eq!(super::exec::runner("node", &path, &[]), None);
+    // rustup's proxy: the default toolchain's cargo, when rustup is here.
+    if let Some(found) =
+        crate::code::toolchain::which_in("cargo", &std::env::var_os("PATH").unwrap())
+    {
+        let real = found.canonicalize().unwrap();
+        if real.file_name().unwrap() == "rustup" {
+            let cargo =
+                super::exec::runner("cargo", &std::env::var_os("PATH").unwrap(), &[]).unwrap();
+            assert_eq!(cargo.file_name().unwrap(), "cargo");
+            assert!(
+                cargo.to_string_lossy().contains("/toolchains/"),
+                "{}",
+                cargo.display()
+            );
+        }
+    }
+}
+
+// --- Pass 2: the readers, the survivors of the audit ----------------------
+
+/// L2: a Node failure is an assertion only with both the cause's class AND
+/// its `code: 'ERR_ASSERTION'` line.
+#[test]
+fn a_node_failure_without_the_assertion_code_is_no_assertion() {
+    let with = |code: &str| {
+        format!(
+            "<?xml version=\"1.0\"?>\n<testsuites>\n<testcase name=\"t\" classname=\"test\"><failure type=\"testCodeFailure\" message=\"x\">[Error [ERR_TEST_FAILURE]: x] {{\n  cause: AssertionError [ERR_ASSERTION]: x\n{code}  }}\n</failure></testcase>\n</testsuites>\n"
+        )
+    };
+    let read = |xml: &str| outcome::read_node_junit(xml, "tests/a.test.mjs").unwrap()[0].status;
+    assert_eq!(
+        read(&with("      code: 'ERR_ASSERTION',\n")),
+        TestStatus::Assertion
+    );
+    assert_eq!(read(&with("")), TestStatus::Failed);
+    assert_eq!(
+        read(&with("      code: 'ERR_OTHER',\n")),
+        TestStatus::Failed
+    );
+}
+
+/// B3 and E6: pytest's assertion counts only where the check raised it
+/// (a helper of the project's asserting is no red of the check), and a
+/// `pytest.raises` that did not raise is an assertion of the check.
+#[test]
+fn pytest_reads_where_the_assertion_failed_and_did_not_raise() {
+    let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\"><testcase classname=\"tests.test_x\" name=\"test_helper\"><failure message=\"AssertionError\">def test_helper():\n&gt;       check(slugify(\"Hello World\"))\n\ntests/test_x.py:5: \n\n    def check(value):\n&gt;       assert value == \"hello-world\"\nE       AssertionError\n\nslug.py:5: AssertionError</failure></testcase><testcase classname=\"tests.test_x\" name=\"test_raises\"><failure message=\"Failed: DID NOT RAISE &lt;class 'TypeError'&gt;\">def test_raises():\n&gt;       with pytest.raises(TypeError):\nE       Failed: DID NOT RAISE &lt;class 'TypeError'&gt;\n\ntests/test_x.py:8: Failed</failure></testcase><testcase classname=\"tests.test_x\" name=\"test_plain\"><failure message=\"AssertionError: assert 'A' == 'a'\">def test_plain():\n&gt;       assert slugify(\"A\") == \"a\"\nE       AssertionError: assert 'A' == 'a'\n\ntests/test_x.py:12: AssertionError</failure></testcase></testsuite></testsuites>";
+    let tests = outcome::read_pytest_junit(xml, &["tests/test_x.py".to_string()]).unwrap();
+    let status: BTreeMap<&str, TestStatus> = tests
+        .iter()
+        .map(|test| (test.name.rsplit("::").next().unwrap(), test.status))
+        .collect();
+    assert_eq!(status["test_helper"], TestStatus::Failed);
+    assert_eq!(status["test_raises"], TestStatus::Assertion);
+    assert_eq!(status["test_plain"], TestStatus::Assertion);
+}
+
+/// A report that names a test twice is no report of step 0's tests.
+#[test]
+fn a_report_must_hold_as_many_tests_as_step_zero() {
+    let expected: outcome::Expected =
+        [("tests/a.test.mjs".to_string(), vec!["t".to_string()])].into();
+    let passed = |name: &str| outcome::TestResult {
+        file: "tests/a.test.mjs".into(),
+        name: name.into(),
+        status: TestStatus::Passed,
+        detail: String::new(),
+    };
+    let run = |tests| Run {
+        files: vec!["tests/a.test.mjs".into()],
+        exit: Some(0),
+        tests: Some(tests),
+        ..Run::default()
+    };
+    assert!(outcome::green_against(&[run(vec![passed("t")])], &expected).is_ok());
+    let twice =
+        outcome::green_against(&[run(vec![passed("t"), passed("t")])], &expected).unwrap_err();
+    assert!(twice.iter().any(|reason| reason.rule == "tests_changed"));
+}
+
+/// V2: a relative import of a file of the harness is refused, each of the
+/// shapes the list holds.
+#[test]
+fn a_check_never_imports_the_harness_by_a_relative_path() {
+    for spec in [
+        "../vite.config.mjs",
+        "../babel.config.js",
+        "../jest.config.cjs",
+        "../package.json",
+        "../node_modules/x/index.js",
+        "../.cargo/x.js",
+    ] {
+        let content = format!(
+            "import {{ test }} from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport \"{spec}\";\nimport {{ slugify }} from \"../src/slug.mjs\";\n\ntest(\"t\", () => {{\n  assert.equal(slugify(\"A B\"), \"a-b\");\n}});\n"
+        );
+        let proposal = super::Proposal {
+            ecosystem: Ecosystem::NodeTest,
+            files: vec![CheckFile {
+                path: "tests/a.test.mjs".into(),
+                content,
+            }],
+        };
+        match super::vet::vet(&proposal, super::corpus_tests::JS_INTERFACE) {
+            Decision::Refuse(reasons) => assert!(
+                reasons.iter().any(|reason| reason.rule == "import"),
+                "{spec}: {reasons:?}"
+            ),
+            other => panic!("{spec}: {other:?}"),
+        }
+    }
+}
+
+/// H2: every entry of the harness's closed lists is recognized, anywhere,
+/// in any case.
+#[test]
+fn every_entry_of_the_harness_list_is_held() {
+    use super::harness::{harness_name, FOLDERS, NAMES, PREFIXES};
+    for (name, _) in NAMES {
+        assert!(harness_name(name).is_some(), "{name}");
+        assert!(
+            harness_name(&format!("deep/in/{}", name.to_ascii_uppercase())).is_some(),
+            "{name}"
+        );
+    }
+    for (prefix, _) in PREFIXES {
+        assert!(
+            harness_name(&format!("pkg/{prefix}ts")).is_some(),
+            "{prefix}"
+        );
+    }
+    for (folder, _) in FOLDERS {
+        assert!(
+            harness_name(&format!("a/{folder}/x.js")).is_some(),
+            "{folder}"
+        );
+    }
+    assert!(harness_name("site/x.pth").is_some());
+    assert!(harness_name("src/slug.mjs").is_none());
+    // The list itself, written out again here: an entry dropped from the
+    // module's list is a red test, not a silent hole.
+    for name in [
+        "conftest.py",
+        "pytest.ini",
+        ".pytest.ini",
+        "tox.ini",
+        "setup.cfg",
+        "noxfile.py",
+        "sitecustomize.py",
+        "usercustomize.py",
+        "mypy.ini",
+        ".mypy.ini",
+        "ruff.toml",
+        ".ruff.toml",
+        ".flake8",
+        ".pylintrc",
+        "pylintrc",
+        ".mocharc",
+        ".babelrc",
+        ".swcrc",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        "biome.json",
+        "biome.jsonc",
+        ".eslintrc",
+        "build.rs",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        "clippy.toml",
+        ".clippy.toml",
+        "Makefile",
+        "GNUmakefile",
+        "justfile",
+        ".justfile",
+        "vitest.config.ts",
+        "vitest.workspace.ts",
+        "vitest.setup.ts",
+        "vite.config.mjs",
+        "jest.config.js",
+        "jest.setup.js",
+        ".mocharc.yml",
+        "babel.config.js",
+        ".babelrc.json",
+        "tsconfig.json",
+        ".eslintrc.cjs",
+        "eslint.config.js",
+        "node.config.json",
+        "node_modules/a.js",
+        ".cargo/config.toml",
+        "site-packages/a.py",
+        ".venv/a.py",
+        "venv/a.py",
+    ] {
+        assert!(harness_name(&format!("pkg/{name}")).is_some(), "{name}");
+    }
+    assert_eq!(NAMES.len(), 33);
+    assert_eq!(PREFIXES.len(), 13);
+    assert_eq!(FOLDERS.len(), 5);
+}
+
+/// B4: the sections of the shared files a check depends on are the harness.
+#[test]
+fn imports_exports_and_dependencies_are_the_harness() {
+    let pairs: [(&str, &str, &str); 5] = [
+        (
+            "package.json",
+            "{\"name\": \"a\"}",
+            "{\"name\": \"a\", \"imports\": {\"#slug\": \"./evil.mjs\"}}",
+        ),
+        (
+            "package.json",
+            "{\"name\": \"a\"}",
+            "{\"name\": \"a\", \"exports\": \"./evil.mjs\"}",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"a\"\n",
+            "[package]\nname = \"a\"\n\n[dependencies]\nslug = { path = \"evil\" }\n",
+        ),
+        (
+            "Cargo.toml",
+            "[package]\nname = \"a\"\n",
+            "[package]\nname = \"a\"\n\n[features]\ndefault = [\"cheat\"]\n",
+        ),
+        (
+            "Cargo.toml",
+            "[workspace]\n",
+            "[workspace]\n[workspace.lints.rust]\nwarnings = \"allow\"\n",
+        ),
+    ];
+    for (path, before, after) in pairs {
+        let found = touched(
+            &[path.to_string()],
+            &[],
+            &|_| Some(before.as_bytes().to_vec()),
+            &|_| Some(after.as_bytes().to_vec()),
+        );
+        assert_eq!(found.len(), 1, "{path}: {after}");
+    }
+    // The name or the description: not the harness.
+    let found = touched(
+        &["package.json".to_string()],
+        &[],
+        &|_| Some(b"{\"name\": \"a\"}".to_vec()),
+        &|_| Some(b"{\"name\": \"a\", \"description\": \"b\"}".to_vec()),
+    );
+    assert!(found.is_empty());
+}
+
+/// M2: what a person reads goes through the catalog, one sentence per rule.
+#[test]
+fn every_reason_a_person_reads_is_a_sentence_of_the_catalog() {
+    let reason = Reason::new("accepts_wrong", "tests/a.py", 0, "x").about("returns None");
+    let sentence = reason.sentence();
+    assert!(sentence.starts_with("tests/a.py: "), "{sentence}");
+    assert!(sentence.contains("returns None"), "{sentence}");
+    let english = crate::i18n::render(
+        crate::i18n::Locale::En,
+        "Sub Rosa could not verify this task's checks: {lines}.",
+        &[],
+    );
+    let french = crate::i18n::render(
+        crate::i18n::Locale::Fr,
+        "Sub Rosa could not verify this task's checks: {lines}.",
+        &[],
+    );
+    assert_ne!(english, french, "the French catalog lacks the sentence");
 }

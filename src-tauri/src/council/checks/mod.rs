@@ -31,15 +31,25 @@
 //! the verdict's third source of evidence (`council::verdict`).
 //!
 //! Nothing here takes a model's word: neither "it is green" nor the command
-//! that tests. An ecosystem the app cannot run from outside the folder the
-//! builder writes (vitest and jest, whose runner lives in `node_modules`)
-//! is "not verifiable", and a task is never green on it.
+//! that tests. vitest and jest, whose runner lives in `node_modules`, run
+//! only when the project's `node_modules` was there at step 0: the
+//! builder's jail cannot write it, and its print is compared at the control
+//! ([`deps`]). Without it they are "not verifiable", and a task is never
+//! green on them.
+//!
+//! The static gate is a cheap first filter, never the barrier: after step 0
+//! the discrimination probe ([`probe`]) runs the checks against wrong
+//! implementations the app writes itself, and a check green on one of them
+//! is refused.
 
 pub mod adopt;
+pub mod deps;
 pub mod exec;
+pub mod framework;
 pub mod harness;
 pub mod objection;
 pub mod outcome;
+pub mod probe;
 pub mod standing;
 pub mod store;
 pub mod vet;
@@ -72,11 +82,10 @@ pub enum Ecosystem {
     /// Node's own runner (`node --test`, `node:test` and `node:assert`),
     /// read through its junit reporter.
     NodeTest,
-    /// vitest, read through `--reporter=json` (not run: see [`runnable`]).
-    ///
-    /// [`runnable`]: Ecosystem::runnable
+    /// vitest, read through `--reporter=json`: run only from a
+    /// `node_modules` of the project lent read-only at step 0 (`deps`).
     Vitest,
-    /// jest, read through `--json` (not run either).
+    /// jest, read through `--json`, on the same terms as vitest.
     Jest,
     /// `cargo test` on an integration test, read through libtest's text.
     Cargo,
@@ -104,17 +113,6 @@ impl Ecosystem {
             "cargo" => Some(Self::Cargo),
             _ => None,
         }
-    }
-
-    /// Whether the app runs this ecosystem's checks. Its runner must come
-    /// from outside every folder the builder writes: the interpreter, Node
-    /// or Cargo the app finds on the person's `PATH`. vitest and jest run
-    /// from the project's `node_modules`, which the builder writes and the
-    /// capture leaves out whole: a runner rewritten there would report what
-    /// it likes. Their reports are read, never trusted to decide.
-    #[must_use]
-    pub fn runnable(self) -> bool {
-        matches!(self, Self::Pytest | Self::NodeTest | Self::Cargo)
     }
 
     /// The exit code the runner gives when tests ran and some failed (the
@@ -201,9 +199,9 @@ struct Wire {
 }
 
 /// Why a batch is refused or asked about: a rule of a closed list, where,
-/// and what the author or the person reads. In English: it goes to the
-/// check author as feedback and to the run's log; the interface (C7.6)
-/// names the rule, never this sentence.
+/// and what the author reads. `detail` is English: it goes to the check
+/// author as feedback and to the run's log. What a person reads is
+/// [`Reason::sentence`], one translated sentence per rule.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Reason {
@@ -212,6 +210,9 @@ pub struct Reason {
     /// 1-based, 0 when the reason is the file's or the batch's.
     pub line: usize,
     pub detail: String,
+    /// What the rule is about, when it names one: the probe's stub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 impl Reason {
@@ -222,7 +223,91 @@ impl Reason {
             path: path.to_string(),
             line,
             detail: detail.into(),
+            subject: None,
         }
+    }
+
+    #[must_use]
+    pub fn about(mut self, subject: impl Into<String>) -> Self {
+        self.subject = Some(subject.into());
+        self
+    }
+
+    /// The sentence a person reads, in their language: one per rule of the
+    /// closed list, the file named when there is one.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let what = match self.rule {
+            "accepts_wrong" => crate::tr!(
+                "This check passes on a wrong implementation Sub Rosa wrote ({stub}): it would pass without the task done.",
+                stub = stub_label(self.subject.as_deref().unwrap_or_default())
+            ),
+            "accepts_written_answer" => crate::tr!(
+                "This check passes on an implementation that returns the expected answer written in advance ({stub}): you decide whether it is enough.",
+                stub = stub_label(self.subject.as_deref().unwrap_or_default())
+            ),
+            "probe_inconclusive" => crate::tr!("Sub Rosa could not run this check against a wrong implementation: you decide."),
+            "accepts_any" => crate::tr!("This check never compares a result with a fixed expected value: it may accept any output."),
+            "not_verifiable" => crate::tr!("Sub Rosa cannot run this check from outside what the builder writes: it is not verifiable."),
+            "not_red_by_assertion" => crate::tr!("Before the code exists, this check must fail on an assertion: it does not."),
+            "always_true" | "dead" => crate::tr!("This check holds an assertion that cannot fail."),
+            "skip" => crate::tr!("This check skips tests or expects them to fail."),
+            "exit" => crate::tr!("This check leaves or signals the test runner."),
+            "swallow" => crate::tr!("This check catches what a failed assertion raises."),
+            "forge" => crate::tr!("This check raises or forges an assertion by hand, or rewrites the runner."),
+            "dynamic" => crate::tr!("This check builds code at run time, or reaches the disk or the environment."),
+            "harness" | "harness_file" => crate::tr!("This check names or replaces what decides how tests run."),
+            "async" => crate::tr!("This check is a test pytest never runs to its end."),
+            "mock_interface" => crate::tr!("This check replaces what the card asks for: it would test its own copy."),
+            "import" => crate::tr!("This check imports something other than the runner, the project and its installed packages."),
+            "early_return" => crate::tr!("This check returns before its assertions."),
+            "no_assertion" | "empty" | "empty_parameters" => crate::tr!("This check asserts nothing."),
+            "assert_message" => crate::tr!("This check's assertion fails like any panic: Sub Rosa cannot read it."),
+            "no_interface" => crate::tr!("This check never touches what the card asks for."),
+            "no_interface_named" => crate::tr!("The card names no interface: the checks cannot be held to one."),
+            "duplicate_test" => crate::tr!("Two tests of this check share a name: one hides the other."),
+            "contested" => crate::tr!("The objection seat found this check too easy to satisfy."),
+            "objection_unsure" => crate::tr!("The objection seat is unsure this check is enough: you decide."),
+            "objection_unread" => crate::tr!("The objection seat gave no answer Sub Rosa can read."),
+            "path" | "path_taken" | "bounds" => crate::tr!("This check is not a new test file where its runner looks for one."),
+            "unreadable" | "ecosystem_unknown" => crate::tr!("The check author's reply cannot be read."),
+            "family" => crate::tr!("The check author runs on the builder's family of models."),
+            "kind_without_checks" | "kind" => crate::tr!("This card's kind takes no checks."),
+            "store" | "print_changed" => crate::tr!("The adopted checks are not what was adopted."),
+            "tampered" => crate::tr!("The builder's changes touch a check or what decides how the checks run."),
+            "deps_changed" => crate::tr!("A dependency folder of the project changed since the checks were adopted."),
+            "framework" => crate::tr!("The builder's code reaches into the test framework: you decide."),
+            "red" | "tests_changed" => crate::tr!("The adopted checks did not pass."),
+            "project_red" => crate::tr!("A check of the project did not pass."),
+            _ => crate::tr!("Sub Rosa refused these checks."),
+        };
+        if self.path.is_empty() {
+            what
+        } else {
+            format!("{}: {what}", self.path)
+        }
+    }
+}
+
+/// A stub's name, as a person reads it.
+fn stub_label(name: &str) -> String {
+    match name {
+        "returns None" => crate::tr!("returns None"),
+        "returns undefined" => crate::tr!("returns undefined"),
+        "returns null" => crate::tr!("returns null"),
+        "returns its input" => crate::tr!("returns its input"),
+        "returns an empty value" => crate::tr!("returns an empty value"),
+        "returns a constant" => crate::tr!("returns a constant"),
+        "returns its type's default" => crate::tr!("returns its type's default"),
+        "panics" => crate::tr!("panics"),
+        other => match (
+            other.strip_prefix("raises "),
+            other.strip_prefix("returns "),
+        ) {
+            (Some(class), _) => crate::tr!("raises {class}", class = class),
+            (_, Some(value)) => crate::tr!("returns {value}", value = value),
+            _ => other.to_string(),
+        },
     }
 }
 
@@ -414,7 +499,7 @@ pub fn check_paths(proposal: &Proposal) -> Vec<Reason> {
 
 /// Why `path` cannot name a check: absolute, climbing, hidden, generated,
 /// odd bytes, too long.
-fn path_problem(path: &str) -> Option<&'static str> {
+pub(super) fn path_problem(path: &str) -> Option<&'static str> {
     if path.is_empty() || path.chars().count() > MAX_PATH_CHARS {
         return Some("Empty or longer than 200 characters.");
     }
@@ -456,6 +541,10 @@ mod corpus_tests;
 #[cfg(target_os = "macos")]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod jail_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod run_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

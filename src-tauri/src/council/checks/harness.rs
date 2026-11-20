@@ -18,7 +18,7 @@
 use std::collections::BTreeSet;
 
 /// Basenames that are the harness wherever they are.
-const NAMES: &[(&str, &str)] = &[
+pub(super) const NAMES: &[(&str, &str)] = &[
     // pytest
     ("conftest.py", "pytest loads it before any test"),
     ("pytest.ini", "pytest's configuration"),
@@ -59,7 +59,7 @@ const NAMES: &[(&str, &str)] = &[
 ];
 
 /// Basename prefixes (any extension after them) that are the harness.
-const PREFIXES: &[(&str, &str)] = &[
+pub(super) const PREFIXES: &[(&str, &str)] = &[
     ("vitest.config.", "vitest's configuration"),
     ("vitest.workspace.", "vitest's configuration"),
     ("vitest.setup.", "vitest's setup"),
@@ -77,7 +77,7 @@ const PREFIXES: &[(&str, &str)] = &[
 
 /// Folders that are the harness wherever they are: a runner or its
 /// configuration lives there.
-const FOLDERS: &[(&str, &str)] = &[
+pub(super) const FOLDERS: &[(&str, &str)] = &[
     ("node_modules", "the runners and their plugins live there"),
     (".cargo", "Cargo's configuration"),
     ("site-packages", "the interpreter's packages"),
@@ -130,6 +130,11 @@ enum Shared {
 const PACKAGE_KEYS: &[&str] = &[
     "scripts",
     "type",
+    // How the project's own modules resolve (a check imports them).
+    "imports",
+    "exports",
+    "main",
+    "module",
     "jest",
     "vitest",
     "mocha",
@@ -142,6 +147,11 @@ const PACKAGE_KEYS: &[&str] = &[
 /// The sections of `Cargo.toml` that decide how the tests build and run.
 const CARGO_KEYS: &[&str] = &[
     "build-dependencies",
+    // What the tests compile against (a dependency swapped for a crate of
+    // the builder's), and what turns code on.
+    "dependencies",
+    "dev-dependencies",
+    "features",
     "lib",
     "test",
     "bench",
@@ -198,6 +208,20 @@ fn guarded(kind: Shared, bytes: &[u8]) -> Option<serde_json::Value> {
                     .cloned(),
             ));
             kept.push(("lints".into(), table.get("lints").cloned()));
+            kept.push((
+                "workspace.lints".into(),
+                table
+                    .get("workspace")
+                    .and_then(|workspace| workspace.get("lints"))
+                    .cloned(),
+            ));
+            kept.push((
+                "workspace.dependencies".into(),
+                table
+                    .get("workspace")
+                    .and_then(|workspace| workspace.get("dependencies"))
+                    .cloned(),
+            ));
             // `[target.'cfg(..)'.build-dependencies]`
             let targets = table
                 .get("target")
@@ -206,7 +230,13 @@ fn guarded(kind: Shared, bytes: &[u8]) -> Option<serde_json::Value> {
                     targets
                         .iter()
                         .map(|(name, target)| {
-                            (name.clone(), target.get("build-dependencies").cloned())
+                            (
+                                name.clone(),
+                                ["build-dependencies", "dependencies", "dev-dependencies"]
+                                    .iter()
+                                    .map(|key| target.get(*key).cloned())
+                                    .collect::<Vec<_>>(),
+                            )
                         })
                         .collect::<Vec<_>>()
                 });

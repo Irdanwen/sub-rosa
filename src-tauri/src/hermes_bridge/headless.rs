@@ -760,7 +760,7 @@ pub(crate) fn checks_jail_profile(
 ) -> Option<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let hermes_home = code_hermes_home(data_dir);
-    Some(cli_sandbox_profile(
+    let mut profile = cli_sandbox_profile(
         &CliJail {
             home: &home,
             data_dir,
@@ -771,7 +771,12 @@ pub(crate) fn checks_jail_profile(
         },
         &[],
         &[],
-    ))
+    );
+    // The run's network (lot C4.1), with no port at all: a check, and the
+    // builder's code it runs, reach nothing outside the machine and nothing
+    // on it either (pass 2 of C7.3/C7.4). Last: the last matching rule wins.
+    profile.push_str(&crate::code::egress_proxy::profile::network_section(&[]));
+    Some(profile)
 }
 
 /// Off macOS there is no jail: no profile, and nothing runs.
@@ -870,6 +875,14 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
             app_data: Some(&data),
             data_reads: &reads,
         });
+    if jail.write_grant {
+        // Lot C7.3/C7.4, pass 2: the project's dependency folders stay as
+        // they were at step 0 for the whole run (their print is compared at
+        // the control), so the checks may use them.
+        profile.push_str(&super::sandbox_profile::dependency_folders_read_only(
+            &working_dir,
+        ));
+    }
     if !jail.write_grant {
         profile
             .push_str("\n;; Read-only run (plan mode): the folder is denied after every grant\n");

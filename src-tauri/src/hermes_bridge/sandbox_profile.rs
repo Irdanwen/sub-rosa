@@ -1068,7 +1068,7 @@ pub(super) fn app_jail_profile(jail: &AppJail<'_>) -> String {
     // `hermes_working_dir::validate_working_dir` (the spawn re-validates on
     // every start): the "explicit, validated grant" that lets the jail span
     // one user-picked folder without ever widening past it.
-    build_sandbox_profile(&SandboxGrants {
+    let mut profile = build_sandbox_profile(&SandboxGrants {
         home: jail.person,
         hermes_home: jail.hermes_home,
         runtime_dir: jail.runtime_dir,
@@ -1082,6 +1082,60 @@ pub(super) fn app_jail_profile(jail: &AppJail<'_>) -> String {
         listen_ports: jail.listen_ports,
         app_data: Some(jail.app_data),
         data_reads: &reads,
+    });
+    // Lot C7.3/C7.4, pass 2: a Code mode runtime (the builder's, in the
+    // window) leaves the project's dependency folders as they were, like
+    // the CLI's (`headless::cli_sandbox_profile`).
+    if let (JailKind::CodeRuntime, Some(working_dir)) = (jail.kind, jail.working_dir) {
+        profile.push_str(&dependency_folders_read_only(working_dir));
+    }
+    profile
+}
+
+/// The project's dependency folders, never written (lot C7.3/C7.4, pass 2):
+/// a deny written after every grant (the last matching rule wins), so the
+/// checks may use them as they were at step 0.
+pub(crate) fn dependency_folders_read_only(working_dir: &Path) -> String {
+    let working_dir =
+        std::fs::canonicalize(working_dir).unwrap_or_else(|_| working_dir.to_path_buf());
+    let mut out = String::from(
+        "\n;; The project's dependency folders: read, never written (C7.3/C7.4).\n(deny file-write*\n",
+    );
+    for dir in crate::council::checks::deps::DEP_DIRS {
+        out.push_str(&format!(
+            "  (subpath {})\n",
+            sbpl_quote(&working_dir.join(dir).to_string_lossy())
+        ));
+    }
+    out.push_str(")\n");
+    out
+}
+
+/// A Code mode runtime's jail as the app writes it (lot C4.1b), for the
+/// checks' tests: the store must stay out of its reach.
+#[cfg(test)]
+pub(crate) fn code_runtime_profile_for_tests(
+    app_data: &Path,
+    hermes_home: &Path,
+    runtime_dir: &Path,
+    working_dir: &Path,
+    jail_tmp: &Path,
+) -> String {
+    let person = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    app_jail_profile(&AppJail {
+        person: &person,
+        app_data,
+        hermes_home,
+        runtime_dir,
+        agent_cli_access: false,
+        working_dir: Some(working_dir),
+        result_dir: None,
+        jail_tmp: Some(jail_tmp),
+        loopback_ports: &[],
+        listen_ports: &[],
+        kind: JailKind::CodeRuntime,
     })
 }
 

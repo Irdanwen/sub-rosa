@@ -1,0 +1,246 @@
+//! The person's dependency folders, lent to the checks read-only (lot
+//! C7.3/C7.4, pass 2).
+//!
+//! A project's `node_modules/`, `.venv/` or `venv/` is what its tests need,
+//! and what the capture leaves out. The builder's jail denies writing them
+//! for the whole run (`headless::cli_sandbox_profile`), and their print
+//! (every entry's path, kind, size, modification time and link target,
+//! bounded) is taken when the checks are adopted and taken again at the
+//! control: a print that differs fails the task. Only then may a run of the
+//! checks read them: the project's `node_modules` linked into the export
+//! (vitest, jest, a dependency the check imports), the project's venv as the
+//! interpreter.
+//!
+//! Anything that cannot be printed (a folder past the bound, a link that
+//! points back into the person's folder, which the builder could write) is
+//! printed as unprintable: the control then cannot match it, and the checks
+//! that would need it are not verifiable.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use sha2::Digest as _;
+
+/// The dependency folders, at the top of the person's folder. A closed list.
+pub const DEP_DIRS: &[&str] = &["node_modules", ".venv", "venv"];
+
+/// The most entries one dependency folder is printed over.
+const MAX_ENTRIES: usize = 500_000;
+
+/// The print of each dependency folder present: `(name, print)`, sorted.
+#[must_use]
+pub fn print(folder: &Path) -> Vec<(String, String)> {
+    let folder_real = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
+    let mut out = Vec::new();
+    for name in DEP_DIRS {
+        let path = folder.join(name);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        out.push(((*name).to_string(), print_one(&path, &meta, &folder_real)));
+    }
+    // Sorted as the manifest keeps them: a print is compared whole.
+    out.sort();
+    out
+}
+
+fn print_one(path: &Path, meta: &std::fs::Metadata, folder_real: &Path) -> String {
+    let root = if meta.file_type().is_symlink() {
+        // A link the builder could not write through: outside the folder.
+        match path.canonicalize() {
+            Ok(real) if !real.starts_with(folder_real) && real.is_dir() => real,
+            _ => return "unprintable: a link into the folder, or to nothing".into(),
+        }
+    } else if meta.is_dir() {
+        path.to_path_buf()
+    } else {
+        return "unprintable: not a folder".into();
+    };
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(root.to_string_lossy().as_bytes());
+    hasher.update(b"\n");
+    let mut count = 0usize;
+    let mut stack = vec![(root.clone(), String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return format!("unprintable: {} cannot be read", dir.display());
+        };
+        let mut names: Vec<(String, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .map(|entry| {
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    entry.path(),
+                )
+            })
+            .collect();
+        names.sort();
+        for (name, entry) in names {
+            count += 1;
+            if count > MAX_ENTRIES {
+                return "unprintable: too many files".into();
+            }
+            let relative = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            let Ok(meta) = std::fs::symlink_metadata(&entry) else {
+                return format!("unprintable: {relative} cannot be read");
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_nanos());
+            let kind = if meta.file_type().is_symlink() {
+                let target = std::fs::read_link(&entry)
+                    .map(|target| target.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                format!("l {target}")
+            } else if meta.is_dir() {
+                stack.push((entry.clone(), relative.clone()));
+                "d".to_string()
+            } else {
+                format!("f {}", meta.len())
+            };
+            hasher.update(format!("{relative}\0{kind}\0{mtime}\n").as_bytes());
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Whether `name` was printed, and printable, in `prints`.
+#[must_use]
+pub fn lent(prints: &[(String, String)], name: &str) -> bool {
+    prints
+        .iter()
+        .any(|(dir, print)| dir == name && !print.starts_with("unprintable"))
+}
+
+/// The packages at the top of a lent `node_modules` (`name`,
+/// `@scope/name`): what a check may import besides the runner.
+#[must_use]
+pub fn node_packages(folder: &Path, prints: &[(String, String)]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if !lent(prints, "node_modules") {
+        return out;
+    }
+    let Ok(entries) = std::fs::read_dir(folder.join("node_modules")) else {
+        return out;
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        if name.starts_with('@') {
+            if let Ok(scoped) = std::fs::read_dir(entry.path()) {
+                for inner in scoped.filter_map(Result::ok) {
+                    out.insert(format!("{name}/{}", inner.file_name().to_string_lossy()));
+                }
+            }
+        } else {
+            out.insert(name);
+        }
+    }
+    out
+}
+
+/// The project's venv interpreter, when its venv is lent: its `bin/python3`
+/// (or `bin/python`), started by its path so that the venv is its prefix.
+#[must_use]
+pub fn venv_python(folder: &Path, prints: &[(String, String)]) -> Option<PathBuf> {
+    for dir in [".venv", "venv"] {
+        if !lent(prints, dir) {
+            continue;
+        }
+        for name in ["python3", "python"] {
+            let python = folder.join(dir).join("bin").join(name);
+            if python.exists() {
+                return Some(python);
+            }
+        }
+    }
+    None
+}
+
+/// The entry script of the runner `package` (vitest, jest) in a lent
+/// `node_modules`, from its own `package.json` (`bin`), canonical, never
+/// outside the package's folder.
+#[must_use]
+pub fn node_runner(folder: &Path, prints: &[(String, String)], package: &str) -> Option<PathBuf> {
+    if !lent(prints, "node_modules") {
+        return None;
+    }
+    let dir = folder.join("node_modules").join(package);
+    let real_dir = dir.canonicalize().ok()?;
+    let manifest = std::fs::read_to_string(real_dir.join("package.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&manifest).ok()?;
+    let bin = value.get("bin")?;
+    let relative = match bin {
+        serde_json::Value::String(path) => path.clone(),
+        serde_json::Value::Object(map) => map.get(package)?.as_str()?.to_string(),
+        _ => return None,
+    };
+    let entry = real_dir.join(relative).canonicalize().ok()?;
+    entry.starts_with(&real_dir).then_some(entry)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dependency_folder_is_printed_and_any_change_shows() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap();
+        assert!(print(&folder).is_empty());
+        std::fs::create_dir_all(folder.join("node_modules/left-pad")).unwrap();
+        std::fs::write(folder.join("node_modules/left-pad/index.js"), "x").unwrap();
+        let first = print(&folder);
+        assert_eq!(first.len(), 1);
+        // Several folders: in the manifest's order (sorted), whatever the
+        // closed list's.
+        std::fs::create_dir_all(folder.join(".venv")).unwrap();
+        let both = print(&folder);
+        assert_eq!(both[0].0, ".venv");
+        assert_eq!(both[1].0, "node_modules");
+        std::fs::remove_dir_all(folder.join(".venv")).unwrap();
+        assert!(lent(&first, "node_modules"));
+        assert_eq!(print(&folder), first, "a print is stable");
+        std::fs::write(folder.join("node_modules/left-pad/index.js"), "xy").unwrap();
+        assert_ne!(print(&folder), first, "a size changed");
+        let second = print(&folder);
+        std::fs::write(folder.join("node_modules/added.js"), "").unwrap();
+        assert_ne!(print(&folder), second, "a file added");
+        assert_eq!(
+            node_packages(&folder, &print(&folder)),
+            ["added.js".to_string(), "left-pad".to_string()].into()
+        );
+    }
+
+    #[test]
+    fn a_link_back_into_the_folder_is_unprintable() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("project");
+        std::fs::create_dir_all(folder.join("vendor")).unwrap();
+        std::os::unix::fs::symlink(folder.join("vendor"), folder.join("node_modules")).unwrap();
+        let prints = print(&folder);
+        assert!(!lent(&prints, "node_modules"), "{prints:?}");
+        assert!(node_packages(&folder, &prints).is_empty());
+        // A link outside the folder (the builder cannot write through it).
+        let outside = dir.path().canonicalize().unwrap().join("shared-modules");
+        std::fs::create_dir_all(outside.join("pkg")).unwrap();
+        std::fs::remove_file(folder.join("node_modules")).unwrap();
+        std::os::unix::fs::symlink(&outside, folder.join("node_modules")).unwrap();
+        assert!(lent(&print(&folder), "node_modules"));
+    }
+}

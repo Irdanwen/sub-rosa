@@ -6,9 +6,15 @@
 //! The rule is the app's, after the seats: a task whose checks are not
 //! green fails its criteria. Red, tampered, or a store that no longer holds
 //! what was adopted: every "satisfied" becomes "unsatisfied". Not verified
-//! (no report, a runner the app cannot trust, a run it could not read):
-//! every "satisfied" becomes "unverifiable". The seats only ever lose a
-//! pass here; the checks never grant one.
+//! (no report, a runner the app cannot trust, a run it could not read, a
+//! green report of an older batch or of another tree than the folder now,
+//! code that reaches into the test framework): every "satisfied" becomes
+//! "unverifiable". The seats only ever lose a pass here; the checks never
+//! grant one.
+//!
+//! A green counts only for the batch adopted last for its card, and only
+//! when the report's tree is the folder as it stands now (the timeline's
+//! capture taken here): a commit after the last control keeps no green.
 
 use std::path::Path;
 
@@ -66,6 +72,13 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
             None
         }
     };
+    // The folder as it stands now: the tree a green must be of.
+    let now = crate::code::timeline::Store::open(
+        &data_dir.join(crate::code::timeline::TIMELINE_DIR),
+        folder,
+    )
+    .and_then(|timeline| timeline.snapshot())
+    .ok();
     for card in checked {
         let Some(store) = &store else { break };
         let batches = store.batches(&card.task);
@@ -79,15 +92,28 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
             .and_then(serde_json::Value::as_str)
             .unwrap_or("missing")
             .to_string();
-        let batch_known = report
-            .as_ref()
-            .and_then(|report| report.get("batch"))
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|batch| batches.contains_key(batch));
-        let line = format!("{}: {status}", card.title);
-        match (status.as_str(), batch_known) {
-            ("green", true) => {}
-            ("red" | "tampered" | "print_changed", _) => red.push(line.clone()),
+        let field = |name: &str| {
+            report
+                .as_ref()
+                .and_then(|report| report.get(name))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        let latest = store.latest(&card.task).ok().flatten();
+        let batch_latest = field("batch").is_some_and(|batch| {
+            batches.contains_key(&batch) && latest.as_deref() == Some(batch.as_str())
+        });
+        let tree_now = field("tree").is_some_and(|tree| now.as_deref() == Some(tree.as_str()));
+        let standing_of = match (status.as_str(), batch_latest, tree_now) {
+            ("green", true, true) => "green",
+            ("green", false, _) => "older_batch",
+            ("green", true, false) => "other_tree",
+            (other, ..) => other,
+        };
+        let line = format!("{}: {}", card.title, status_phrase(standing_of));
+        match standing_of {
+            "green" => {}
+            "red" | "tampered" | "print_changed" => red.push(line.clone()),
             _ => unverified.push(line.clone()),
         }
         block.push_str(&format!("- {line}\n"));
@@ -131,15 +157,33 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
     })
 }
 
+/// What a person reads for a card's standing: the report's status, or
+/// why a green does not count. In their language.
+#[must_use]
+pub fn status_phrase(status: &str) -> String {
+    match status {
+        "green" => crate::tr!("passed"),
+        "red" => crate::tr!("did not pass"),
+        "tampered" => crate::tr!("the builder touched a check or what runs them"),
+        "print_changed" => crate::tr!("the adopted checks changed in the store"),
+        "not_verifiable" => crate::tr!("could not be verified"),
+        "asked" => crate::tr!("passed, but the code reaches into the test framework: you decide"),
+        "older_batch" => crate::tr!("passed for checks that are no longer the latest adopted"),
+        "other_tree" => crate::tr!("passed on another state of the folder than the one judged"),
+        "missing" => crate::tr!("not run yet"),
+        _ => crate::tr!("in a state Sub Rosa does not know"),
+    }
+}
+
 /// The app's rule over the seats' criteria. `tampered`: paths the
 /// evidence's harness guard found.
 pub fn apply(criteria: &mut [CriterionVerdictDto], standing: &Standing, tampered: &[String]) {
     let (to, why) = if !tampered.is_empty() {
         (
             "unsatisfied",
-            format!(
-                "The builder's diff touches a check or the harness: {}.",
-                tampered.join(", ")
+            crate::tr!(
+                "The builder's changes touch a check or what decides how the checks run: {paths}.",
+                paths = tampered.join(", ")
             ),
         )
     } else {
@@ -147,11 +191,17 @@ pub fn apply(criteria: &mut [CriterionVerdictDto], standing: &Standing, tampered
             Standing::Green => return,
             Standing::Red(lines) => (
                 "unsatisfied",
-                format!("The app's checks are not green: {}.", lines.join("; ")),
+                crate::tr!(
+                    "Sub Rosa ran this task's checks and they did not pass: {lines}.",
+                    lines = lines.join("; ")
+                ),
             ),
             Standing::Unverified(lines) => (
                 "unverifiable",
-                format!("The app could not verify the checks: {}.", lines.join("; ")),
+                crate::tr!(
+                    "Sub Rosa could not verify this task's checks: {lines}.",
+                    lines = lines.join("; ")
+                ),
             ),
         }
     };

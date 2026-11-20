@@ -309,10 +309,28 @@ pub fn read_pytest_junit(xml: &str, files: &[String]) -> Option<Vec<TestResult>>
             (TestStatus::Skipped, String::new())
         } else if let Some((message, body)) = case.failure {
             // pytest records the exception's own line: `AssertionError`
-            // for a failed `assert`, its rewritten comparison in the text.
+            // for a failed `assert`, its rewritten comparison in the text;
+            // `Failed: DID NOT RAISE` for a `pytest.raises` whose block did
+            // not raise. Either counts only when the failure is located in
+            // the check file itself (the traceback's last `path:line:`): an
+            // assertion of a helper of the project's is no red of the check.
             let head = message.trim_start();
-            let assertion = head.starts_with("AssertionError")
+            let kind = head.starts_with("AssertionError")
+                || head.starts_with("Failed: DID NOT RAISE")
                 || (head.starts_with("assert ") && body.lines().any(|line| line.starts_with("E ")));
+            let located = body
+                .lines()
+                .rev()
+                .map(str::trim_end)
+                .find(|line| !line.is_empty())
+                .and_then(|last| last.split_once(':'))
+                .is_some_and(|(path, rest)| {
+                    file == path
+                        && rest.split_once(':').is_some_and(|(line, _)| {
+                            !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
+                        })
+                });
+            let assertion = kind && located;
             let status = if assertion {
                 TestStatus::Assertion
             } else {
@@ -585,8 +603,11 @@ fn readable(runs: &[Run], files: &[String]) -> Result<Expected, Vec<Reason>> {
     }
 }
 
-/// Step 0 of a red→green task: every test of every check fails on an
-/// assertion, and the runner says tests failed. Returns the tests.
+/// Step 0 of a red→green task: the runner says tests failed, every check
+/// file holds at least one test that fails on an assertion, and every other
+/// test either fails on an assertion or passes (a regression test beside
+/// the red ones: it must still pass after the commit). A test that does not
+/// run, fails otherwise, or is skipped refuses. Returns the tests.
 pub fn red_at_step_zero(
     ecosystem: Ecosystem,
     runs: &[Run],
@@ -605,8 +626,22 @@ pub fn red_at_step_zero(
                 ),
             ));
         }
+        for file in &run.files {
+            let red = run
+                .tests
+                .iter()
+                .flatten()
+                .any(|test| &test.file == file && test.status == TestStatus::Assertion);
+            if !red {
+                problems.push(refused(
+                    "not_red_by_assertion",
+                    file,
+                    "No test of this check fails on an assertion before the code: it shows nothing missing.",
+                ));
+            }
+        }
         for test in run.tests.iter().flatten() {
-            if test.status != TestStatus::Assertion {
+            if !matches!(test.status, TestStatus::Assertion | TestStatus::Passed) {
                 problems.push(refused(
                     "not_red_by_assertion",
                     &test.file,
@@ -682,9 +717,15 @@ pub fn green_against(runs: &[Run], expected: &Expected) -> Result<(), Vec<Reason
             }
         }
     }
-    let normal = |map: &Expected| -> BTreeMap<String, BTreeSet<String>> {
+    // Exactly the tests of step 0, as many as there were: a name twice in a
+    // report is a report the run wrote itself.
+    let normal = |map: &Expected| -> BTreeMap<String, Vec<String>> {
         map.iter()
-            .map(|(file, names)| (file.clone(), names.iter().cloned().collect()))
+            .map(|(file, names)| {
+                let mut names = names.clone();
+                names.sort();
+                (file.clone(), names)
+            })
             .collect()
     };
     if normal(&seen) != normal(expected) {

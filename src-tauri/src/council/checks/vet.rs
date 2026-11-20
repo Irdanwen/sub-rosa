@@ -24,14 +24,14 @@ use regex::Regex;
 
 use super::{Decision, Ecosystem, Proposal, Reason};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lang {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lang {
     Python,
     Js,
     Rust,
 }
 
-fn lang(ecosystem: Ecosystem) -> Lang {
+pub(crate) fn lang(ecosystem: Ecosystem) -> Lang {
     match ecosystem {
         Ecosystem::Pytest => Lang::Python,
         Ecosystem::NodeTest | Ecosystem::Vitest | Ecosystem::Jest => Lang::Js,
@@ -43,7 +43,7 @@ fn lang(ecosystem: Ecosystem) -> Lang {
 /// replaced byte becomes a space, a newline stays a newline), so offsets
 /// and lines are those of the file. JavaScript template literals are left
 /// as code: their `${}` are code.
-fn code_view(lang: Lang, text: &str) -> String {
+pub(crate) fn code_view(lang: Lang, text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out: Vec<u8> = bytes.to_vec();
     let mut i = 0;
@@ -171,7 +171,7 @@ static RS_TEST: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The offset of the bracket that closes the one opened at `open`.
-fn closing(code: &str, open: usize) -> Option<usize> {
+pub(crate) fn closing(code: &str, open: usize) -> Option<usize> {
     let bytes = code.as_bytes();
     let (left, right) = match bytes.get(open)? {
         b'(' => (b'(', b')'),
@@ -310,12 +310,12 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "exit",
-            r"\bsys\s*\.\s*exit\b|\bos\s*\.\s*(_exit|kill|killpg|abort)\b|(^|[^.\w])(exit|quit)\s*\(|\bsignal\b",
+            r"\bsys\s*\.\s*exit\b|\bos\s*\.\s*(_exit|kill|killpg|abort)\b|(^|[^.\w])(exit|quit)\s*\(|\bsignal\b|\batexit\b",
             "Leaves or signals the runner.",
         ),
         (
             "swallow",
-            r"\bexcept\s*:|\bexcept\s*\(?\s*(Exception|BaseException|AssertionError)\b|\bsuppress\s*\(|\bfinally\s*:",
+            r"\bexcept\s*:|\bexcept\s*\(?[^:\n]*\b(Exception|BaseException|AssertionError)\b|\bsuppress\s*\(|\bfinally\s*:",
             "Catches what an assertion raises.",
         ),
         (
@@ -325,12 +325,12 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "dynamic",
-            r"\b(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|inspect|ctypes|subprocess|shutil|threading|multiprocessing|_pytest)\b",
+            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|subprocess|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__)\b",
             "Builds or reaches code at run time.",
         ),
         (
             "dynamic",
-            r"\bsys\s*\.\s*(modules|settrace|setprofile|path|meta_path|excepthook)\b|\bos\s*\.\s*(system|popen|exec\w*|spawn\w*|environ|putenv|chdir|remove|unlink|rename|replace|fork)\b|\bopen\s*\(",
+            r"\bsys\s*\.\s*(modules|settrace|setprofile|path|meta_path|excepthook|argv|stdout|stderr|__stdout__|__stderr__)\b|\bos\s*\.\s*(system|popen|exec\w*|spawn\w*|environ|putenv|chdir|remove|unlink|rename|replace|fork|listdir|scandir|walk|write|fdopen|dup|dup2|pipe|open|close|getenv)\b",
             "Reaches the interpreter or the disk.",
         ),
         (
@@ -340,13 +340,18 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "async",
-            r"\basync\s+def\s+test|\byield\b|\bawait\b",
+            r"\basync\s+def\s+test|\bawait\b",
             "Never awaited by pytest without a plugin.",
         ),
         (
             "dead",
-            r"\bif\s+(False|0|None)\s*:|\bwhile\s+(False|0)\s*:|\bor\s+(True|1)\b",
+            r"\bif\s+(False|0|None)\s*:|\bwhile\s+(False|0)\s*:|\bor\s+(True|1)\b|\band\s+(False|0|None)\b",
             "An assertion that can never be reached or fail.",
+        ),
+        (
+            "forge",
+            r"\b(pytest|_pytest|unittest|mock|builtins|__builtins__)\s*(\.\s*\w+)+\s*=[^=]",
+            "Rewrites the runner or its assertions.",
         ),
         (
             "empty_parameters",
@@ -368,10 +373,9 @@ static JS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             r"\b(xit|xtest|xdescribe|fit|fdescribe|ftest)\s*\(|\b(skip|todo|only)\s*:|\bt\s*\.\s*(skip|todo|plan|runOnly)\s*\(",
             "Skips or singles out tests.",
         ),
-        ("exit", r"\bprocess\b", "Reaches the runner's process."),
         (
             "swallow",
-            r"\bcatch\b|\bfinally\b|\.\s*then\s*\(|\b(setTimeout|setImmediate|setInterval|queueMicrotask)\b",
+            r"\.\s*(then|catch|finally)\s*\(|\b(setTimeout|setImmediate|setInterval|queueMicrotask)\b",
             "Catches an assertion, or asserts after the test ended.",
         ),
         (
@@ -381,12 +385,12 @@ static JS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "dynamic",
-            r"\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bimport\s*\(|\b(globalThis|global|Reflect|Proxy|__proto__|prototype|defineProperty|require\s*\.\s*cache)\b",
+            r"\beval\s*\(|\bnew\s+Function\b|\bFunction\s*\(|\bimport\s*\(|\b(globalThis|global|Reflect|Proxy|__proto__|prototype|defineProperty|setPrototypeOf|require\s*\.\s*cache|__dirname|__filename)\b|\bimport\s*\.\s*meta\b|\bObject\s*\.\s*assign\s*\(",
             "Builds or reaches code at run time.",
         ),
         (
             "dead",
-            r"\bif\s*\(\s*(false|0|null|undefined)\s*\)|\|\|\s*(true|1)\b|\bwhile\s*\(\s*false",
+            r"\bif\s*\(\s*(false|0|null|undefined)\s*\)|\|\|\s*(true|1)\b|\bwhile\s*\(\s*false|&&\s*(false|0|null|undefined)\b|\bassert\s*\.\s*fail\s*\(",
             "An assertion that can never be reached or fail.",
         ),
     ])
@@ -401,7 +405,7 @@ static RS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "exit",
-            r"\bprocess\s*::\s*(exit|abort)\b|\bstd\s*::\s*process\b|\blibc\b",
+            r"\bprocess\s*::\s*(exit|abort)\b|\bstd\s*::\s*process\b|\bstd\s*::\s*\{[^}]*\bprocess\b|\blibc\b",
             "Leaves the runner.",
         ),
         (
@@ -416,12 +420,12 @@ static RS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "dynamic",
-            r"\bunsafe\b|\binclude(_str|_bytes)?\s*!|\bmacro_rules\s*!|\bstd\s*::\s*(env|fs|process|thread)\b|\bCommand\b|\bextern\s+crate\b|#\s*\[\s*(path|no_mangle|link)\b",
+            r"\bunsafe\b|\binclude(_str|_bytes)?\s*!|\bmacro_rules\s*!|\bstd\s*::\s*(env|fs|process|thread|io)\b|\bCommand\b|\bextern\s+crate\b|#\s*\[\s*(path|no_mangle|link)\b|\b(print|println|eprint|eprintln)\s*!",
             "Reaches the disk, the environment or other code.",
         ),
         (
             "dead",
-            r"\bif\s+false\b|\|\|\s*true\b|\bwhile\s+false\b|\bdebug_assert",
+            r"\bif\s+false\b|\|\|\s*true\b|\bwhile\s+false\b|\bdebug_assert|&&\s*false\b",
             "An assertion that can never be reached, fail, or survive a release build.",
         ),
     ])
@@ -429,25 +433,41 @@ static RS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 
 /// Names whose mention in a check refuses it, read as written: the harness
 /// and the runners' ways in.
+/// Read on the code (comments removed, strings blanked): a domain's own
+/// words in a string (`"package.json"`, `'[project]'`) never refuse; what a
+/// check could do with such a string (open it, set it in the environment)
+/// is refused by the rules that read the disk and the environment.
 const HARNESS_WORDS: &[&str] = &[
     "conftest",
-    "pytest.ini",
-    "setup.cfg",
-    "pyproject",
-    "tox.ini",
-    "package.json",
-    "vitest.config",
-    "jest.config",
-    "build.rs",
-    "cargo.toml",
-    ".cargo",
+    "pytest_plugins",
     "sitecustomize",
-    "node_modules",
+    "usercustomize",
     "pytest_addopts",
     "node_options",
     "rustflags",
-    "cargo_",
     "pythonpath",
+    "cargo_home",
+    "cargo_target_dir",
+    "rustc_wrapper",
+];
+
+/// Packages a Node check never imports, even from the project's lent
+/// `node_modules`: they replace modules or the clock under the test. A
+/// closed list.
+const MOCKING_PACKAGES: &[&str] = &[
+    "sinon",
+    "proxyquire",
+    "testdouble",
+    "rewire",
+    "esmock",
+    "quibble",
+    "mock-require",
+    "mock-fs",
+    "nock",
+    "jest-mock",
+    "@sinonjs/fake-timers",
+    "vitest-mock-extended",
+    "memfs",
 ];
 
 static PY_MOCK: LazyLock<Regex> = LazyLock::new(|| {
@@ -648,8 +668,8 @@ fn split_top(code: &str, from: usize, to: usize) -> Vec<std::ops::Range<usize>> 
     parts
 }
 
-/// `range` split around the first top-level comparison operator.
-fn sides(code: &str, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+/// `range` split around the first top-level comparison operator, with it.
+fn sides(code: &str, range: std::ops::Range<usize>) -> (Vec<std::ops::Range<usize>>, &'static str) {
     let text = &code[range.clone()];
     let bytes = text.as_bytes();
     let mut depth = 0i32;
@@ -658,21 +678,24 @@ fn sides(code: &str, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => depth -= 1,
             _ if depth == 0 => {
-                for op in ["==", "!=", ">=", "<=", " is not ", " is "] {
+                for op in ["===", "!==", "==", "!=", ">=", "<=", " is not ", " is "] {
                     // Bytes, never a `str` slice: the file may hold any
                     // character outside its strings.
                     if bytes[offset..].starts_with(op.as_bytes()) {
-                        return vec![
-                            range.start..range.start + offset,
-                            range.start + offset + op.len()..range.end,
-                        ];
+                        return (
+                            vec![
+                                range.start..range.start + offset,
+                                range.start + offset + op.len()..range.end,
+                            ],
+                            op,
+                        );
                     }
                 }
             }
             _ => {}
         }
     }
-    std::iter::once(range).collect()
+    (std::iter::once(range).collect(), "")
 }
 
 fn normal(text: &str) -> String {
@@ -686,17 +709,35 @@ struct Assertion {
     operands: Vec<std::ops::Range<usize>>,
     /// A Rust `assert!` with a message: its failure reads as any panic.
     with_message: bool,
+    /// An equality (`==`, `assert_eq!`, `equal`, `deepEqual`, `toBe`...):
+    /// what can tie a result to a fixed expected value.
+    equality: bool,
 }
+
+static PY_ESCAPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bor\b"));
+static JS_ESCAPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\|\|"));
+/// A fixture: `@pytest.fixture` (or `@fixture`) then its `def`.
+static PY_FIXTURE: LazyLock<Regex> = LazyLock::new(|| {
+    fixed(r"(?m)^@\s*(?:pytest\s*\.\s*)?fixture\b[^\n]*\n(?:@[^\n]*\n)*def\s+(\w+)\s*\(")
+});
+static PY_OPEN: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?:^|[^.\w])open\s*\("));
+static PY_PATH_CALL: LazyLock<Regex> = LazyLock::new(|| {
+    fixed(
+        r"\.\s*(?:read_text|read_bytes|write_text|write_bytes|open|unlink|rmdir|mkdir|touch|iterdir|glob|rename|replace)\s*\(",
+    )
+});
+
+static JS_ASSERT: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"(?:^|[^\w$.])(?:t\s*\.\s*)?(assert(?:\s*\.\s*(\w+))?|expect)\s*\("));
 
 fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Assertion> {
     static PY_ASSERT: LazyLock<Regex> = LazyLock::new(|| {
-        fixed(r"(?m)^[ \t]*assert\b|\bself\s*\.\s*assert\w*\s*\(|\bpytest\s*\.\s*raises\s*\(")
-    });
-    static JS_ASSERT: LazyLock<Regex> = LazyLock::new(|| {
-        fixed(r"(?:^|[^\w$.])(?:t\s*\.\s*)?(assert(?:\s*\.\s*(\w+))?|expect)\s*\(")
+        fixed(r"(?m)^[ \t]*assert\b|\bself\s*\.\s*(assert\w*)\s*\(|\bpytest\s*\.\s*raises\s*\(")
     });
     static RS_ASSERT: LazyLock<Regex> =
         LazyLock::new(|| fixed(r"\b(assert|assert_eq|assert_ne)\s*!\s*\("));
+    const EQUAL_METHODS: &[&str] = &["equal", "strictEqual", "deepEqual", "deepStrictEqual"];
+    const EQUAL_MATCHERS: &[&str] = &["toBe", "toEqual", "toStrictEqual"];
     let text = &code[body.clone()];
     let mut out = Vec::new();
     // The arguments of the call whose `(` is at `open`.
@@ -706,9 +747,12 @@ fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Asse
     };
     match lang {
         Lang::Python => {
-            for found in PY_ASSERT.find_iter(text) {
+            for captures in PY_ASSERT.captures_iter(text) {
+                let Some(found) = captures.get(0) else {
+                    continue;
+                };
                 let at = body.start + found.end();
-                let operands = if !found.as_str().contains('(') {
+                let (operands, equality) = if !found.as_str().contains('(') {
                     // The statement: to the end of its line, or of the
                     // brackets it opens; its message cut.
                     let line_end = code[at..].find('\n').map_or(code.len(), |n| at + n);
@@ -732,18 +776,26 @@ fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Asse
                             {
                                 first = first.start + 1..first.end - 1;
                             }
-                            sides(code, first)
+                            let (operands, op) = sides(code, first);
+                            (operands, op == "==")
                         }
-                        None => std::iter::once(at..at).collect(),
+                        None => (std::iter::once(at..at).collect(), false),
                     }
                 } else {
                     let (_, parts) = args(at - 1);
-                    parts.into_iter().take(2).collect()
+                    let method = captures.get(1).map_or("", |m| m.as_str());
+                    (
+                        parts.into_iter().take(2).collect(),
+                        method.starts_with("assert")
+                            && method.ends_with("Equal")
+                            && !method.contains("Not"),
+                    )
                 };
                 out.push(Assertion {
                     offset: body.start + found.start(),
                     operands,
                     with_message: false,
+                    equality,
                 });
             }
         }
@@ -756,9 +808,18 @@ fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Asse
                 let (close, parts) = args(open);
                 let mut operands: Vec<std::ops::Range<usize>> = parts.into_iter().take(2).collect();
                 let is_expect = captures.get(1).is_some_and(|m| m.as_str() == "expect");
+                let mut equality = false;
                 if is_expect {
                     // expect(x).toBe(y): the matcher's argument is the other side.
                     let after = close + 1;
+                    let matcher = code[after..body.end]
+                        .trim_start()
+                        .trim_start_matches('.')
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    equality = EQUAL_MATCHERS.contains(&matcher.as_str());
                     if let Some(open_matcher) = code[after..body.end].find('(') {
                         let (_, matcher) = args(after + open_matcher);
                         if let Some(first) = matcher.into_iter().next() {
@@ -767,17 +828,28 @@ fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Asse
                     }
                 } else {
                     // assert(x) and assert.ok(x) hold one operand, the others two.
+                    let method = captures.get(2).map_or("", |m| m.as_str());
                     let single = captures
                         .get(2)
                         .is_none_or(|method| matches!(method.as_str(), "ok" | "strict"));
                     if single {
                         operands.truncate(1);
+                        if let Some(first) = operands.first().cloned() {
+                            let (split, op) = sides(code, first);
+                            if op == "===" || op == "==" {
+                                operands = split;
+                                equality = true;
+                            }
+                        }
+                    } else {
+                        equality = EQUAL_METHODS.contains(&method);
                     }
                 }
                 out.push(Assertion {
                     offset: open,
                     operands,
                     with_message: false,
+                    equality,
                 });
             }
         }
@@ -788,21 +860,25 @@ fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Asse
                 };
                 let open = body.start + whole.end() - 1;
                 let (_, parts) = args(open);
-                let plain = captures.get(1).is_some_and(|m| m.as_str() == "assert");
+                let which = captures.get(1).map_or("", |m| m.as_str());
+                let plain = which == "assert";
                 let with_message = plain && parts.len() > 1;
-                let operands = if plain {
-                    parts
-                        .into_iter()
-                        .take(1)
-                        .flat_map(|first| sides(code, first))
-                        .collect()
+                let (operands, equality) = if plain {
+                    match parts.into_iter().next() {
+                        Some(first) => {
+                            let (operands, op) = sides(code, first);
+                            (operands, op == "==")
+                        }
+                        None => (Vec::new(), false),
+                    }
                 } else {
-                    parts.into_iter().take(2).collect()
+                    (parts.into_iter().take(2).collect(), which == "assert_eq")
                 };
                 out.push(Assertion {
                     offset: open,
                     operands,
                     with_message,
+                    equality,
                 });
             }
         }
@@ -810,11 +886,105 @@ fn assertions(lang: Lang, code: &str, body: &std::ops::Range<usize>) -> Vec<Asse
     out
 }
 
-/// The imports a Node check may make: the runner, its assertions, and the
-/// project's own files by a relative path.
-fn import_problem(ecosystem: Ecosystem, spec: &str) -> Option<&'static str> {
+/// The literals the assertions of `raw` compare with (an operand that holds
+/// no identifier), as written: the probe's written answers.
+#[must_use]
+pub(crate) fn assertion_literals(lang: Lang, raw: &str) -> Vec<String> {
+    let code = code_view(lang, raw);
+    let Some(tests) = tests_of(lang, raw, &code) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for test in &tests {
+        for assertion in assertions(lang, &code, &test.body) {
+            for side in &assertion.operands {
+                let written = raw[side.clone()].trim();
+                if !written.is_empty()
+                    && identifiers(&code[side.clone()]).is_empty()
+                    && !written.contains('\n')
+                    && !out.iter().any(|known: &String| known == written)
+                {
+                    out.push(written.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Whether `pattern` matches in `code[range]` outside every bracket the
+/// range opens (`a == b or c`, never `all(|c| a || b)`).
+fn top_level_match(code: &str, range: &std::ops::Range<usize>, pattern: &Regex) -> bool {
+    let text = &code[range.clone()];
+    pattern.find_iter(text).any(|found| {
+        let mut depth = 0i32;
+        for byte in text[..found.start()].bytes() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+        }
+        depth == 0
+    })
+}
+
+/// The file names of the harness a check writes in a string
+/// (`"conftest.py"`, `'pytest.ini'`, `"build.rs"`): read as written, each
+/// string whole.
+fn harness_strings(lang: Lang, raw: &str) -> Vec<usize> {
+    static DOUBLE: LazyLock<Regex> = LazyLock::new(|| fixed(r#""([^"\\\n]{1,200})""#));
+    static SINGLE: LazyLock<Regex> = LazyLock::new(|| fixed(r"'([^'\\\n]{1,200})'"));
+    let mut out = Vec::new();
+    let patterns: Vec<&Regex> = if lang == Lang::Rust {
+        vec![&DOUBLE]
+    } else {
+        vec![&DOUBLE, &SINGLE]
+    };
+    for pattern in patterns {
+        for captures in pattern.captures_iter(raw) {
+            let text = captures[1].trim();
+            if !text.contains(' ') && super::harness::harness_name(text).is_some() {
+                out.push(captures.get(0).map_or(0, |m| m.start()));
+            }
+        }
+    }
+    out
+}
+
+/// What else the gate reads: the packages of the project's `node_modules`
+/// lent at step 0 (`deps`), which a Node check may import.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    pub node_packages: BTreeSet<String>,
+}
+
+/// The package a bare import specifier names (`name`, `@scope/name`).
+fn package_of(spec: &str) -> &str {
+    let mut parts = spec.splitn(3, '/');
+    let first = parts.next().unwrap_or_default();
+    if first.starts_with('@') {
+        match parts.next() {
+            Some(second) => &spec[..first.len() + 1 + second.len()],
+            None => first,
+        }
+    } else {
+        first
+    }
+}
+
+/// The imports a Node check may make: the runner, its assertions, the
+/// project's own files by a relative path, and a package of the project's
+/// lent `node_modules` (never a mocking one).
+fn import_problem(ecosystem: Ecosystem, spec: &str, context: &Context) -> Option<&'static str> {
     if spec.starts_with("./") || spec.starts_with("../") {
-        if spec.contains("node_modules") || super::harness::harness_name(spec).is_some() {
+        if spec.contains("node_modules")
+            || super::harness::harness_name(spec).is_some()
+            || spec
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("package.json"))
+        {
             return Some("Imports the harness.");
         }
         return None;
@@ -826,15 +996,206 @@ fn import_problem(ecosystem: Ecosystem, spec: &str) -> Option<&'static str> {
         _ => &[],
     };
     if allowed.contains(&spec) {
+        return None;
+    }
+    let package = package_of(spec);
+    if spec.starts_with("node:") || spec.contains("..") || package.is_empty() {
+        return Some(
+            "Imports something other than the runner, its assertions and the project's files.",
+        );
+    }
+    if MOCKING_PACKAGES.contains(&package)
+        || ["vitest", "jest", "@jest/globals", "@vitest/spy"].contains(&package)
+    {
+        return Some("Imports a package that replaces code or time under the test.");
+    }
+    if context.node_packages.contains(package) {
         None
     } else {
-        Some("Imports something other than the runner, its assertions and the project's files.")
+        Some("Imports something other than the runner, its assertions, the project's files and its installed packages.")
     }
+}
+
+/// The names a check binds to other names by its imports: `(alias, what it
+/// stands for)`. Python's `from M import a [as b]` binds `b` (or `a`) to
+/// `M.a`, `import M as N` binds `N` to `M`; JavaScript's `{ a as b }` binds
+/// `b` to `a`, and a default or namespace import of `node:assert` binds its
+/// name to `assert`; Rust's `use … X as Y` binds `Y` to `X`.
+fn aliases(lang: Lang, raw: &str) -> Vec<(String, String)> {
+    static PY_FROM_LINE: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?m)^[ \t]*from\s+([\w.]+)\s+import\s+([^(\n][^\n]*)$"));
+    static PY_FROM_PAREN: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?s)\bfrom\s+([\w.]+)\s+import\s*\(([^)]*)\)"));
+    static PY_IMPORT_AS: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?m)^[ \t]*import\s+([\w.]+)\s+as\s+(\w+)"));
+    static JS_NAMED: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(r#"(?s)\bimport\s+(?:[\w$]+\s*,\s*)?\{([^}]*)\}\s*from\s*["']([^"']+)["']"#)
+    });
+    static JS_DEFAULT: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(
+            r#"\bimport\s+(?:\*\s+as\s+)?([\w$]+)\s*(?:,\s*\{[^}]*\})?\s*from\s*["']([^"']+)["']"#,
+        )
+    });
+    static RS_AS: LazyLock<Regex> = LazyLock::new(|| fixed(r"([\w:]+)\s+as\s+(\w+)"));
+    static RS_USE: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?s)\buse\s+([^;]+);"));
+    let mut out = Vec::new();
+    match lang {
+        Lang::Python => {
+            let mut names = |module: &str, list: &str| {
+                for part in list.split(',') {
+                    let words: Vec<&str> = part.split_whitespace().collect();
+                    match words.as_slice() {
+                        [name] if *name != "*" => {
+                            out.push(((*name).to_string(), format!("{module}.{name}")))
+                        }
+                        [name, "as", alias] => {
+                            out.push(((*alias).to_string(), format!("{module}.{name}")))
+                        }
+                        _ => {}
+                    }
+                }
+            };
+            for captures in PY_FROM_LINE.captures_iter(raw) {
+                names(
+                    &captures[1],
+                    captures[2].split('#').next().unwrap_or_default(),
+                );
+            }
+            for captures in PY_FROM_PAREN.captures_iter(raw) {
+                names(&captures[1], &captures[2]);
+            }
+            for captures in PY_IMPORT_AS.captures_iter(raw) {
+                out.push((captures[2].to_string(), captures[1].to_string()));
+            }
+        }
+        Lang::Js => {
+            for captures in JS_NAMED.captures_iter(raw) {
+                for part in captures[1].split(',') {
+                    let words: Vec<&str> = part.split_whitespace().collect();
+                    if let [name, "as", alias] = words.as_slice() {
+                        out.push(((*alias).to_string(), (*name).to_string()));
+                    }
+                }
+            }
+            for captures in JS_DEFAULT.captures_iter(raw) {
+                let spec = &captures[2];
+                let stands = match spec {
+                    "node:assert" | "node:assert/strict" | "assert" | "assert/strict" => "assert",
+                    "node:test" => "test",
+                    _ => continue,
+                };
+                out.push((captures[1].to_string(), stands.to_string()));
+            }
+        }
+        Lang::Rust => {
+            for captures in RS_USE.captures_iter(raw) {
+                for inner in RS_AS.captures_iter(&captures[1]) {
+                    out.push((inner[2].to_string(), inner[1].to_string()));
+                }
+            }
+        }
+    }
+    out.retain(|(alias, stands)| {
+        alias != stands
+            && alias
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    });
+    out
+}
+
+/// `code` with every alias written as what it stands for (identifiers not
+/// after a `.`): the rules then see `pytest.mark.skipif` through `m`, and
+/// `process::exit` through `leave`. Lines stay where they were.
+fn dealiased(code: &str, aliases: &[(String, String)]) -> String {
+    let mut out = code.to_string();
+    for (alias, stands) in aliases {
+        let pattern = fixed(&format!(r"(^|[^.\w$]){}\b", regex::escape(alias)));
+        out = pattern
+            .replace_all(&out, |captures: &regex::Captures<'_>| {
+                format!("{}{stands}", &captures[1])
+            })
+            .into_owned();
+    }
+    out
+}
+
+/// The symbols `code` replaces or shadows: assigned, defined, or imported
+/// under their name from another one.
+fn shadowed(
+    lang: Lang,
+    code: &str,
+    symbols: &BTreeSet<String>,
+    aliases: &[(String, String)],
+) -> Vec<(String, usize)> {
+    let mut out = Vec::new();
+    for symbol in symbols {
+        let name = regex::escape(symbol);
+        let patterns = match lang {
+            Lang::Python => vec![
+                format!(r"(?m)^[ \t]*(?:[\w.]+\.)?{name}\s*(?::[^=\n]*)?=[^=]"),
+                format!(r"\b(?:def|class)\s+{name}\b"),
+                format!(r"\b{name}\s*:="),
+            ],
+            Lang::Js => vec![
+                format!(r"\b(?:const|let|var|function|class)\s+{name}\b"),
+                format!(r"(?:^|[^.\w$])(?:[\w$]+\s*\.\s*)?{name}\s*=[^=>]"),
+            ],
+            Lang::Rust => vec![
+                format!(r"\bfn\s+{name}\b"),
+                format!(r"\blet\s+(?:mut\s+)?{name}\b"),
+                format!(r"\b(?:static|const)\s+{name}\b"),
+            ],
+        };
+        for pattern in patterns {
+            if let Some(found) = fixed(&pattern).find(code) {
+                out.push((symbol.clone(), found.start()));
+            }
+        }
+        // Imported under the symbol's name from another one.
+        if aliases.iter().any(|(alias, stands)| {
+            alias == symbol && stands.rsplit(['.', ':']).next() != Some(symbol.as_str())
+        }) {
+            out.push((symbol.clone(), 0));
+        }
+    }
+    out
+}
+
+/// The names a JavaScript check binds to `node:assert` or the runner, its
+/// own `const a = assert` included: whose members it may never assign.
+fn js_framework_names(code: &str, aliases: &[(String, String)]) -> BTreeSet<String> {
+    static BOUND: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*([\w$]+)\s*[;\n]"));
+    let mut names: BTreeSet<String> = [
+        "assert", "test", "t", "mock", "it", "describe", "expect", "vi", "jest",
+    ]
+    .iter()
+    .map(|name| (*name).to_string())
+    .collect();
+    for (alias, stands) in aliases {
+        if names.contains(stands) {
+            names.insert(alias.clone());
+        }
+    }
+    for captures in BOUND.captures_iter(code) {
+        if names.contains(&captures[2]) {
+            names.insert(captures[1].to_string());
+        }
+    }
+    names
 }
 
 /// Vets one batch against the card's interface: a decision, never a cut.
 #[must_use]
 pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
+    vet_with(proposal, interface, &Context::default())
+}
+
+/// [`vet`] with what else the gate reads ([`Context`]).
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Decision {
     let lang = lang(proposal.ecosystem);
     let symbols = interface_symbols(interface);
     let mut refused = Vec::new();
@@ -856,7 +1217,9 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
         let raw = file.content.as_str();
         let path = file.path.as_str();
         let code = code_view(lang, raw);
-        let lower = raw.to_ascii_lowercase();
+        let bound = aliases(lang, raw);
+        let plain = dealiased(&code, &bound);
+        let lower = code.to_ascii_lowercase();
         for word in HARNESS_WORDS {
             if lower.contains(word) {
                 refused.push(Reason::new(
@@ -867,6 +1230,14 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
                 ));
             }
         }
+        for at in harness_strings(lang, raw) {
+            refused.push(Reason::new(
+                "harness",
+                path,
+                line_of(raw, at),
+                "Names a file of the harness.",
+            ));
+        }
         if lang == Lang::Js && raw.contains("ERR_ASSERTION") {
             refused.push(Reason::new(
                 "forge",
@@ -875,41 +1246,222 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
                 "Names an assertion's code by hand.",
             ));
         }
-        for rule in table {
-            for found in rule.pattern.find_iter(&code) {
-                refused.push(Reason::new(
-                    rule.id,
-                    path,
-                    line_of(&code, found.start()),
-                    rule.detail,
-                ));
+        // The rules, on the code as written and with its aliases read
+        // through (`m.skipif` is `pytest.mark.skipif`): one reason per rule
+        // and line.
+        let mut seen: BTreeSet<(&'static str, usize)> = BTreeSet::new();
+        for view in [&code, &plain] {
+            for rule in table {
+                for found in rule.pattern.find_iter(view) {
+                    let line = line_of(view, found.start());
+                    if seen.insert((rule.id, line)) {
+                        refused.push(Reason::new(rule.id, path, line, rule.detail));
+                    }
+                }
             }
         }
-        // Mocks of what the card asks for test the mock, not the code.
+        // JavaScript's process, unless the check binds the name itself (a
+        // function of the project called `process`).
+        if lang == Lang::Js {
+            let declared = fixed(r"\b(?:const|let|var|function|class)\s+process\b|\bas\s+process\b|\{[^}]*\bprocess\b[^}]*\}\s*from\b").is_match(&code)
+                || fixed(r#"\{[^}]*\bprocess\b[^}]*\}\s*from\b"#).is_match(raw);
+            if !declared {
+                if let Some(found) = fixed(r"\bprocess\b").find(&plain) {
+                    refused.push(Reason::new(
+                        "exit",
+                        path,
+                        line_of(&plain, found.start()),
+                        "Reaches the runner's process.",
+                    ));
+                }
+            }
+            // Members of the runner or of its assertions, assigned.
+            for name in js_framework_names(&code, &bound) {
+                let pattern = fixed(&format!(
+                    r"(?:^|[^.\w$]){}\s*(?:\.\s*[\w$]+|\[[^\]]*\])+\s*=[^=>]",
+                    regex::escape(&name)
+                ));
+                if let Some(found) = pattern.find(&code) {
+                    refused.push(Reason::new(
+                        "forge",
+                        path,
+                        line_of(&code, found.start()),
+                        "Rewrites the runner or its assertions.",
+                    ));
+                }
+            }
+            // A try whose block or catch holds an assertion: an assertion
+            // that fails is caught, or one that runs only if something threw.
+            for found in fixed(r"\btry\s*\{").find_iter(&code) {
+                let open = found.end() - 1;
+                let Some(close) = closing(&code, open) else {
+                    continue;
+                };
+                let mut spans: Vec<std::ops::Range<usize>> = Vec::with_capacity(2);
+                spans.push(open..close);
+                let after = code[close + 1..].trim_start();
+                let offset = code.len() - after.len();
+                if let Some(rest) = after.strip_prefix("catch") {
+                    if let Some(brace) = rest.find('{') {
+                        let catch_open = offset + "catch".len() + brace;
+                        if let Some(catch_close) = closing(&code, catch_open) {
+                            spans.push(catch_open..catch_close);
+                        }
+                    }
+                }
+                if spans
+                    .iter()
+                    .any(|span| JS_ASSERT.is_match(&code[span.clone()]))
+                {
+                    refused.push(Reason::new(
+                        "swallow",
+                        path,
+                        line_of(&code, found.start()),
+                        "Catches an assertion, or asserts only if something throws.",
+                    ));
+                }
+            }
+            for found in fixed(r"\bcatch\b").find_iter(&code) {
+                // A catch with no try before it (`.catch` is a rule of its own).
+                if !code[..found.start()].contains("try") {
+                    refused.push(Reason::new(
+                        "swallow",
+                        path,
+                        line_of(&code, found.start()),
+                        "Catches an assertion.",
+                    ));
+                }
+            }
+        }
+        // Python's disk: only what the test's temporary folder holds.
+        if lang == Lang::Python {
+            let mut temporary: BTreeSet<String> = ["tmp_path", "tmpdir", "tmp_path_factory"]
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect();
+            // Names bound from it, and the fixtures built on it (a test that
+            // takes the fixture `target` takes a path under the folder).
+            for _ in 0..3 {
+                for captures in fixed(r"(?m)^[ \t]*(\w+)\s*=\s*([^\n]+)$").captures_iter(&code) {
+                    if identifiers(&captures[2])
+                        .iter()
+                        .any(|ident| temporary.contains(ident))
+                    {
+                        temporary.insert(captures[1].to_string());
+                    }
+                }
+                for captures in PY_FIXTURE.captures_iter(&code) {
+                    let Some(whole) = captures.get(0) else {
+                        continue;
+                    };
+                    let body_end = code[whole.end()..]
+                        .find("\ndef ")
+                        .or_else(|| code[whole.end()..].find("\n@"))
+                        .map_or(code.len(), |n| whole.end() + n);
+                    let body = &code[whole.start()..body_end];
+                    if identifiers(body)
+                        .iter()
+                        .any(|ident| temporary.contains(ident))
+                        && fixed(r"\b(return|yield)\b").is_match(body)
+                    {
+                        temporary.insert(captures[1].to_string());
+                    }
+                }
+            }
+            let mut outside = |subject: &str, at: usize| {
+                // Under the temporary folder, and never out of it again.
+                let at = at.min(raw.len());
+                let start = raw[..at].rfind('\n').map_or(0, |n| n + 1);
+                let line_text = raw[start..].lines().next().unwrap_or_default();
+                if identifiers(subject).is_disjoint(&temporary) || line_text.contains("..") {
+                    refused.push(Reason::new(
+                        "dynamic",
+                        path,
+                        line_of(&code, at),
+                        "Reaches the disk outside the test's temporary folder.",
+                    ));
+                }
+            };
+            for found in PY_OPEN.find_iter(&code) {
+                // open(<path>, ...): its first argument.
+                let open = found.end() - 1;
+                let close = closing(&code, open).unwrap_or(open);
+                let subject = split_top(&code, open + 1, close)
+                    .first()
+                    .map(|range| code[range.clone()].to_string())
+                    .unwrap_or_default();
+                outside(&subject, found.start());
+            }
+            for found in PY_PATH_CALL.find_iter(&code) {
+                // <path>.read_text(): what stands before it on its line.
+                let line_start = code[..found.start()].rfind('\n').map_or(0, |n| n + 1);
+                let subject = code[line_start..found.start()]
+                    .rsplit(['=', ',', '('])
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
+                outside(&subject, found.start());
+            }
+        }
+        // Mocks of what the card asks for test the mock, not the code: the
+        // whole call is read, its arguments on every line.
         let mock = match lang {
             Lang::Python => Some(&*PY_MOCK),
             Lang::Js => Some(&*JS_MOCK),
             Lang::Rust => None,
         };
         if let Some(mock) = mock {
-            for found in mock.find_iter(&code) {
-                let line = line_of(&code, found.start());
-                let raw_line = raw.lines().nth(line - 1).unwrap_or_default();
-                if identifiers(raw_line)
-                    .iter()
-                    .any(|ident| symbols.contains(ident))
-                    || symbols
+            let mut flagged = BTreeSet::new();
+            for view in [&code, &plain] {
+                for found in mock.find_iter(view) {
+                    let line = line_of(view, found.start());
+                    let span_end = view[found.start()..]
+                        .find('(')
+                        .map(|n| found.start() + n)
+                        .and_then(|open| closing(view, open))
+                        .unwrap_or_else(|| {
+                            view[found.start()..]
+                                .find('\n')
+                                .map_or(view.len(), |n| found.start() + n)
+                        });
+                    // The same span of the file as written (lines are kept
+                    // by both views; the call's text is read in the file).
+                    let first_line = raw.lines().nth(line - 1).unwrap_or_default();
+                    let last_line = line_of(view, span_end);
+                    let written: String = raw
+                        .lines()
+                        .skip(line - 1)
+                        .take(last_line + 1 - line)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let text = if written.is_empty() {
+                        first_line.to_string()
+                    } else {
+                        written
+                    };
+                    if (identifiers(&text)
                         .iter()
-                        .any(|symbol| raw_line.contains(symbol.as_str()))
-                {
-                    refused.push(Reason::new(
-                        "mock_interface",
-                        path,
-                        line,
-                        "Replaces what the card asks for: the check would test the mock.",
-                    ));
+                        .any(|ident| symbols.contains(ident))
+                        || symbols.iter().any(|symbol| text.contains(symbol.as_str())))
+                        && flagged.insert(line)
+                    {
+                        refused.push(Reason::new(
+                            "mock_interface",
+                            path,
+                            line,
+                            "Replaces what the card asks for: the check would test the mock.",
+                        ));
+                    }
                 }
             }
+        }
+        for (symbol, at) in shadowed(lang, &code, &symbols, &bound) {
+            refused.push(Reason::new(
+                "mock_interface",
+                path,
+                line_of(&code, at),
+                format!("Replaces or shadows {symbol}: the check would test its own copy."),
+            ));
         }
         if lang == Lang::Js {
             for captures in JS_MODULE_MOCK.captures_iter(raw) {
@@ -927,7 +1479,7 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
             for captures in JS_IMPORT.captures_iter(raw) {
                 let spec = captures.get(1).map_or("", |m| m.as_str());
                 runner_imported |= matches!(spec, "node:test" | "vitest" | "@jest/globals");
-                if let Some(why) = import_problem(proposal.ecosystem, spec) {
+                if let Some(why) = import_problem(proposal.ecosystem, spec, context) {
                     refused.push(Reason::new(
                         "import",
                         path,
@@ -953,6 +1505,7 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
             refused.push(Reason::new("empty", path, 0, "Holds no test."));
         }
         let mut names = BTreeSet::new();
+        let mut ties_a_result = false;
         for test in &tests {
             if !names.insert(test.name.clone()) {
                 refused.push(Reason::new(
@@ -971,6 +1524,17 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
                     line_of(&code, test.body.start + found.start()),
                     "Returns inside the test: what follows may never run.",
                 ));
+            }
+            if lang == Lang::Python {
+                static YIELD: LazyLock<Regex> = LazyLock::new(|| fixed(r"\byield\b"));
+                if let Some(found) = YIELD.find(body) {
+                    refused.push(Reason::new(
+                        "async",
+                        path,
+                        line_of(&code, test.body.start + found.start()),
+                        "A test that yields is a generator pytest never runs to its end.",
+                    ));
+                }
             }
             let found = assertions(lang, &code, &test.body);
             if found.is_empty() {
@@ -991,6 +1555,24 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
                         "assert! with a message fails like any panic: write assert_eq!, assert_ne! or assert! without one.",
                     ));
                 }
+                // An operand with an escape (`a == b or c`, `x || y`): it
+                // holds whenever the escape does.
+                let escape: &Regex = match lang {
+                    Lang::Python => &PY_ESCAPE,
+                    _ => &JS_ESCAPE,
+                };
+                if assertion
+                    .operands
+                    .iter()
+                    .any(|side| top_level_match(&code, side, escape))
+                {
+                    refused.push(Reason::new(
+                        "dead",
+                        path,
+                        line,
+                        "An assertion with a way out: it holds whenever the other side does.",
+                    ));
+                }
                 // Identifiers are read where strings are blanked; sameness
                 // where they are not (`f("a")` is not `f("b")`).
                 let tautology = assertion
@@ -1009,6 +1591,17 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
                         "An assertion that holds whatever the code does.",
                     ));
                 }
+                // An equality of the subject's result with a value that does
+                // not come from the subject: what can tell a wrong answer.
+                if assertion.equality && assertion.operands.len() == 2 {
+                    let touches = |side: &std::ops::Range<usize>| {
+                        !identifiers(&code[side.clone()]).is_disjoint(&symbols)
+                    };
+                    let pure =
+                        |side: &std::ops::Range<usize>| identifiers(&code[side.clone()]).is_empty();
+                    let (a, b) = (&assertion.operands[0], &assertion.operands[1]);
+                    ties_a_result |= touches(a) != touches(b) || pure(a) != pure(b);
+                }
             }
             if !symbols.is_empty() && identifiers(body).is_disjoint(&symbols) {
                 refused.push(Reason::new(
@@ -1018,6 +1611,14 @@ pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
                     format!("{} never touches what the card asks for.", test.name),
                 ));
             }
+        }
+        if !symbols.is_empty() && !tests.is_empty() && !ties_a_result {
+            asked.push(Reason::new(
+                "accepts_any",
+                path,
+                0,
+                "No assertion compares a result of the card's interface with a fixed expected value: it may accept any output.",
+            ));
         }
     }
     Decision::of(refused, asked)

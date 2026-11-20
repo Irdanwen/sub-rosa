@@ -41,7 +41,7 @@ struct Place {
 
 /// These tests one at a time: each run's end sweeps what it started, and
 /// what one leaves is never another's.
-static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn place(files: &[(&str, &str)]) -> Option<Place> {
     if !Path::new("/usr/bin/sandbox-exec").exists() {

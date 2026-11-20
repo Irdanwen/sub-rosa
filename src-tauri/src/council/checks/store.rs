@@ -29,7 +29,10 @@ use super::{CheckFile, CheckKind, Ecosystem};
 /// Under the app's data folder.
 pub const STORE_DIR: &str = "code-team-checks";
 const MANIFEST: &str = "manifest.json";
-const PRINT_VERSION: &str = "subrosa-checks-v1";
+/// v2: the dependency folders lent at step 0 are part of the print (pass 2).
+const PRINT_VERSION: &str = "subrosa-checks-v2";
+/// The name of the last batch adopted for a task.
+const LATEST: &str = "latest";
 
 /// Why the store refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,6 +76,10 @@ pub struct Manifest {
     /// The tests step 0 found, per file.
     pub tests: Expected,
     pub author_model: String,
+    /// The person's dependency folders lent at step 0, each with its print
+    /// (`deps::print`): the control fails when one differs.
+    #[serde(default)]
+    pub deps: Vec<(String, String)>,
     pub batch: String,
 }
 
@@ -98,6 +105,7 @@ pub fn batch_print(
     kind: CheckKind,
     files: &[(String, String)],
     tests: &Expected,
+    deps: &[(String, String)],
 ) -> String {
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
     let mut text = format!(
@@ -116,6 +124,11 @@ pub fn batch_print(
         for name in names {
             text.push_str(&format!("test {} {}\n", quote(file), quote(name)));
         }
+    }
+    let mut deps: Vec<&(String, String)> = deps.iter().collect();
+    deps.sort();
+    for (dir, print) in deps {
+        text.push_str(&format!("deps {} {}\n", quote(dir), quote(print)));
     }
     sha256_hex(text.as_bytes())
 }
@@ -301,12 +314,46 @@ impl Store {
         tests: &Expected,
         author_model: &str,
     ) -> Result<Manifest, Broken> {
+        self.adopt_with(task, ecosystem, kind, files, tests, author_model, &[])
+    }
+
+    /// [`Store::adopt`] with the dependency folders lent at step 0. The
+    /// batch becomes the task's latest ([`Store::latest`]).
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt_with(
+        &self,
+        task: &str,
+        ecosystem: Ecosystem,
+        kind: CheckKind,
+        files: &[CheckFile],
+        tests: &Expected,
+        author_model: &str,
+        deps: &[(String, String)],
+    ) -> Result<Manifest, Broken> {
+        let manifest = self.write_batch(task, ecosystem, kind, files, tests, author_model, deps)?;
+        self.set_latest(task, &manifest.batch)?;
+        Ok(manifest)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_batch(
+        &self,
+        task: &str,
+        ecosystem: Ecosystem,
+        kind: CheckKind,
+        files: &[CheckFile],
+        tests: &Expected,
+        author_model: &str,
+        deps: &[(String, String)],
+    ) -> Result<Manifest, Broken> {
         let mut prints: Vec<(String, String)> = files
             .iter()
             .map(|file| (file.path.clone(), sha256_hex(file.content.as_bytes())))
             .collect();
         prints.sort();
-        let batch = batch_print(ecosystem, kind, &prints, tests);
+        let mut deps = deps.to_vec();
+        deps.sort();
+        let batch = batch_print(ecosystem, kind, &prints, tests, &deps);
         let dir = self.task_dir(task)?.join("adopted").join(&batch);
         if dir.exists() {
             // The same batch adopted again: what is there must be it.
@@ -323,6 +370,7 @@ impl Store {
             files: prints,
             tests: tests.clone(),
             author_model: author_model.to_string(),
+            deps,
             batch,
         };
         write_owned(
@@ -353,6 +401,7 @@ impl Store {
             manifest.kind,
             &manifest.files,
             &manifest.tests,
+            &manifest.deps,
         );
         if recomputed != batch {
             return Err(Broken::PrintChanged(
@@ -389,6 +438,29 @@ impl Store {
             });
         }
         Ok(Loaded { manifest, files })
+    }
+
+    /// Names `batch` the last one adopted for `task`: replaced whole (a new
+    /// file renamed over the old one), never written in place.
+    fn set_latest(&self, task: &str, batch: &str) -> Result<(), Broken> {
+        let dir = self.task_dir(task)?;
+        let fresh = dir.join(format!("{LATEST}.{}", uuid::Uuid::new_v4().simple()));
+        write_owned(&fresh, batch.as_bytes())?;
+        std::fs::rename(&fresh, dir.join(LATEST)).map_err(io)
+    }
+
+    /// The last batch adopted for `task`, when one was (verified: its
+    /// manifest loads).
+    pub fn latest(&self, task: &str) -> Result<Option<String>, Broken> {
+        let path = self.task_dir(task)?.join(LATEST);
+        if std::fs::symlink_metadata(&path).is_err() {
+            return Ok(None);
+        }
+        let bytes = read_owned(&path, 128)?;
+        let batch = String::from_utf8(bytes)
+            .map_err(|_| Broken::PrintChanged("the latest batch is no print".into()))?;
+        self.load(task, &batch)?;
+        Ok(Some(batch))
     }
 
     /// Keeps a control's report.
