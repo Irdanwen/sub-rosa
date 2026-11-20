@@ -6688,3 +6688,10 @@ reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
   - Le juge est installé par processus (`judge::install_app`, ou le CLI avec
     la clé de son run) ; les tests installent le leur par run
     (`install_for_run`) pour tourner en parallèle.
+  - (Revue de sécurité) `sensitive.rs` lit un chemin comme le disque
+    (`rules::paths::real`, casse repliée : APFS) et une commande comme le
+    shell (`rules::shell::analyze`) ; `2>/dev/null` n'est pas une écriture.
+    Le drapeau de contamination (`state::RunAuto::taint`) ne se lève que par
+    `switched_on` (geste de la personne) et vit dans le journal (lignes
+    `taint`/`untaint`) : le corpus compte « jugé » sur `allow|deny|person`
+    seulement.

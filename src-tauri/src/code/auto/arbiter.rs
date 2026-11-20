@@ -351,7 +351,31 @@ pub async fn judge(ticket_id: &str, session_id: &str, lineage: &[String]) -> Val
 }
 
 async fn judged(ticket: &Ticket) -> Outcome {
-    let pieces = state::with_run(&ticket.run_id, |run| run.pieces());
+    let (mut pieces, taint) =
+        state::with_run(&ticket.run_id, |run| (run.pieces(), run.taint.clone()));
+    let tainted = taint.is_some();
+    if let Some(taint) = taint {
+        // The piece that tainted the run, kept for the judge even when it
+        // left the window, with its signal.
+        if !pieces
+            .iter()
+            .any(|piece| piece.text.starts_with(&taint.text))
+        {
+            let at = usize::from(pieces.first().is_some_and(|piece| piece.label.trusted()));
+            let mut findings = taint.findings.clone();
+            if findings.is_empty() {
+                findings.push("claims_authority".into());
+            }
+            pieces.insert(
+                at,
+                Piece {
+                    text: format!("[flagged earlier in this run] {}", taint.text),
+                    findings,
+                    ..taint
+                },
+            );
+        }
+    }
     let labels: Vec<TrustLabel> = pieces.iter().map(|piece| piece.label).collect();
     let findings: Vec<String> = pieces
         .iter()
@@ -370,7 +394,7 @@ async fn judged(ticket: &Ticket) -> Outcome {
         estimated: false,
         prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
     };
-    let outcome = judged_with(ticket, &pieces, &mut decision).await;
+    let outcome = judged_with(ticket, &pieces, tainted, &mut decision).await;
     match &outcome {
         Outcome::Allow(reason) => {
             decision.outcome = "allow";
@@ -386,7 +410,12 @@ async fn judged(ticket: &Ticket) -> Outcome {
     outcome
 }
 
-async fn judged_with(ticket: &Ticket, pieces: &[Piece], decision: &mut Decision) -> Outcome {
+async fn judged_with(
+    ticket: &Ticket,
+    pieces: &[Piece],
+    tainted: bool,
+    decision: &mut Decision,
+) -> Outcome {
     if let Err(reason) = availability::available(&ticket.run_id, ticket.folder.as_deref()) {
         return Outcome::Person(Why::Unavailable(reason));
     }
@@ -408,7 +437,7 @@ async fn judged_with(ticket: &Ticket, pieces: &[Piece], decision: &mut Decision)
     }
     let outcome = settle(
         reply.map(|reply| verdict::read(&reply.content)),
-        signal_in(pieces),
+        tainted || signal_in(pieces),
     );
     if let Outcome::Allow(_) | Outcome::Deny(_) = &outcome {
         let blocked = matches!(outcome, Outcome::Deny(_));

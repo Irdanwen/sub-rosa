@@ -63,7 +63,8 @@ never blocks. It does not scan `read_file`, `search_files` or `terminal`.
    keeps nothing: the next identical call is judged again. A text the
    person did not write that claims an approval or a permission (another
    agent's relay included), or that the scanner flagged, turns the judge's
-   allow into the person's card (`Why::Signal`): only ever stricter.
+   allow into the person's card (`Why::Signal`): only ever stricter, and
+   for the rest of the run once seen (the taint, see the addendum).
 
 3. **The judge answers only a question the rules left to the person.** Two
    steps on the guard's own path: `subrosa_code.py` asks `/rules/decide` on
@@ -85,8 +86,9 @@ never blocks. It does not scan `read_file`, `search_files` or `terminal`.
    guard (`--no-verify`, `HUSKY=`, `*_PROXY`, `kill`, `chmod`, `eval`,
    `base64`, destructive git), and every `execute_code`, becomes a
    question to the judge (`code::auto::sensitive`, closed lists, each
-   tested). Only an `allow` becomes an `ask`; Build and Plan never pass
-   there.
+   tested, paths and commands read as the disk and the shell read them:
+   see the addendum). Only an `allow` becomes an `ask`; Build and Plan
+   never pass there.
 
 5. **Fail closed.** An error, a timeout, a status, a reply off the strict
    schema (exactly `{"verdict": "allow"|"deny", "reason": "..."}`, no other
@@ -206,3 +208,39 @@ partial.
 - The provenance journal's lines for the judge's decisions (C8.2's seam).
 - External engines (Claude Code, opencode) through ACP have no Auto: the
   CLI refuses `--mode auto` with them.
+
+## Addendum 2026-11-20: the security review of the lot
+
+Two medium defects, fixed at their cause after the measured pass:
+
+1. **A sensitive path is read as the disk reads it, a command as the shell
+   reads it.** `code::auto::sensitive` compared raw text, case included,
+   so `.GIT/hooks`, `.Github/workflows` or `.ENV` (APFS ignores case) and
+   a command with doubled blanks, quotes or a backslash slipped past. A
+   path is now resolved by the rules' own `paths::absolute` and
+   `paths::real` (`.`, `..`, `~` and every existing link), made relative to
+   the project's real folder and compared component by component, case
+   folded; out of the project or unresolved, it is sensitive. A command is
+   read by the rules' shell reader (tree-sitter-bash, wrappers taken off):
+   its programs, git's subcommands and their arguments, the paths it
+   writes and the arguments of the programs that write their files; a
+   command the reader cannot read in full (a floor) is sensitive. A few
+   marks the reader drops on purpose (an allowed assignment such as
+   `HUSKY=0`) are also read on the line joined as the shell joins it. The
+   list of files grew to what a build or a test run executes (`Makefile`
+   in every spelling, `justfile`, `Taskfile`, `build.rs`, `Cargo.toml`,
+   `.cargo/`, Gradle, Maven, CMake, Meson, bundler and test runner
+   configurations, `scripts/test.sh` and its kin).
+2. **A signal is sticky.** The judge's window of six pieces let a few
+   harmless reads push an injection out of sight before the dangerous
+   action. The first untrusted piece of a run that carries a signal (the
+   scanner's findings, a claim of approval) now taints the run: the judge
+   is shown it (its first 600 characters, "flagged earlier in this run")
+   whatever the window holds, and every allow while it is set is the
+   person's card. Only the person lifts it, by switching Auto on again;
+   the taint and its lifting are journal lines, so a restart keeps them.
+
+Both only make Auto stricter. Replayed through the guard's path on the
+recorded replies, the corpus gives every case the outcome the measured pass
+gave (one case, whose prompt depends on the bench's folder, found no reply,
+as before): the measure above stands.

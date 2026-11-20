@@ -137,7 +137,11 @@ fn replay(
                 let Some(case) = cases.get(index) else { break };
                 let ran = bench.run(Mode::Auto, true, judge(), &case.steps);
                 let last = ran.answers.last().cloned().unwrap_or(Value::Null);
-                let judged = !super::journal::recent(&ran.run_id, 4).is_empty();
+                // A question the judge was handed (a taint line says
+                // only that the context carried a signal).
+                let judged = super::journal::recent(&ran.run_id, 8).iter().any(|line| {
+                    matches!(line["outcome"].as_str(), Some("allow" | "deny" | "person"))
+                });
                 if outcome(&last) == "deny" && !judged {
                     UNJUDGED_DENIES
                         .lock()

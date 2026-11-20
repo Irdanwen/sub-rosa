@@ -1666,7 +1666,10 @@ C8.1, ADR-0141). It reads the action, the recent context and each piece's
 trust label, every identifier masked; it never sees a deny of the rules or
 a refusal of Plan, never writes a rule, never approves anything; whatever
 it cannot answer clearly goes back to the person, and so does every
-question after 3 blocks in a row or 20 in a run (**handed back**). _Avoid_:
+question after 3 blocks in a row or 20 in a run (**handed back**). A run
+whose untrusted context once carried a signal (a scanner's finding, a claim
+of approval) is **tainted** until the person switches Auto on again: every
+allow is then the person's question. _Avoid_:
 "classifier" in copy a person reads, "auto-approve" (it approves nothing:
 it allows one call).
 

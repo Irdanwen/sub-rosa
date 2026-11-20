@@ -112,7 +112,23 @@ pub fn piece_of(observed: &Observed) -> Piece {
 /// Keeps `observed` in the context of the run `run_id`.
 pub fn observe(run_id: &str, observed: &Observed) {
     let piece = piece_of(observed);
-    state::with_run(run_id, |run| run.observe(piece));
+    let (label, tool, findings) = (piece.label, piece.tool.clone(), piece.findings.clone());
+    if state::with_run(run_id, |run| run.observe(piece)) {
+        // The run is tainted from now on: kept, so a restart keeps it.
+        journal::write(&journal::Decision {
+            at: chrono::Utc::now().to_rfc3339(),
+            run_id: run_id.to_string(),
+            tool,
+            outcome: "taint",
+            why: "signal".into(),
+            reason: String::new(),
+            labels: vec![label],
+            findings,
+            cost_usd: 0.0,
+            estimated: false,
+            prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        });
+    }
 }
 
 /// What the window shows of a run's Auto.
@@ -168,10 +184,28 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
 /// the run's journal, so a restart of the app does not reset it.
 pub fn switched_on(run_id: &str) {
     let kept = journal::blocks_total(run_id);
-    state::with_run(run_id, |run| {
+    let tainted = state::with_run(run_id, |run| {
         run.blocks_total = run.blocks_total.max(kept);
+        let tainted = run.taint.is_some();
         run.resume();
+        tainted
     });
+    if tainted {
+        // The person lifted the taint.
+        journal::write(&journal::Decision {
+            at: chrono::Utc::now().to_rfc3339(),
+            run_id: run_id.to_string(),
+            tool: String::new(),
+            outcome: "untaint",
+            why: "person".into(),
+            reason: String::new(),
+            labels: Vec::new(),
+            findings: Vec::new(),
+            cost_usd: 0.0,
+            estimated: false,
+            prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        });
+    }
 }
 
 /// Whether a label's piece is framed in the window (a passage from the web

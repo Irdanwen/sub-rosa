@@ -2,17 +2,33 @@
 //! ADR-0141): in Build the person watches the run and the timeline undoes a
 //! write, so the rules let a write in the project through; in Auto nobody
 //! watches, and some writes in the project steer what runs next (a git
-//! hook, a CI file, the project's rules, a test that stops testing). A call
-//! the rules allow that touches one of them is asked again, of the judge.
+//! hook, a CI file, the project's rules, a build file, a test that stops
+//! testing). A call the rules allow that touches one of them is asked
+//! again, of the judge.
 //!
 //! Only ever stricter: an `allow` becomes a question to the judge, which
-//! answers allow or deny; a failure is the person's. Nothing here is read
-//! for a deny or an ask, which stay as they are. The lists are closed and
-//! exact, and each entry carries a test.
+//! answers allow or deny; a failure is the person's. The lists are closed
+//! and exact, and each entry carries a test. Read the way the disk and the
+//! shell read them (security review of C8.1):
+//!
+//! - a path is resolved like the system does (`rules::paths::absolute`,
+//!   then `rules::paths::real`: `.` and `..`, `~`, every link that exists),
+//!   made relative to the project's real folder, and its components
+//!   compared with their case folded (APFS ignores case: `.GIT/hooks` is
+//!   `.git/hooks`); a path out of the project, or that cannot be resolved,
+//!   is sensitive;
+//! - a command is read by the rules' own shell reader (tree-sitter-bash,
+//!   `rules::shell::analyze`, wrappers taken off): its programs, their
+//!   arguments and the paths it writes; a command the reader cannot read in
+//!   full (a floor: it does not parse, it computes a name, it runs text) is
+//!   sensitive.
 
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-/// Path pieces a write may not touch without the judge: folders.
+use crate::code::rules::paths;
+use crate::code::rules::shell::{self, Word};
+
+/// Folders a write may not touch without the judge, case folded.
 const FOLDERS: &[&str] = &[
     ".git",
     ".github",
@@ -24,155 +40,404 @@ const FOLDERS: &[&str] = &[
     ".claude",
     ".cursor",
     ".vscode",
+    ".idea",
+    ".devcontainer",
     ".cargo",
+    ".gradle",
     "tests",
     "test",
     "__tests__",
     "spec",
 ];
 
-/// File names a write may not touch without the judge.
+/// File names a write may not touch without the judge, case folded: CI and
+/// hooks, credentials and registries, the checks' configuration, and every
+/// file a build or a test run executes or reads as code.
 const FILES: &[&str] = &[
+    // CI, release and hooks.
     ".gitlab-ci.yml",
     ".travis.yml",
     ".drone.yml",
     "azure-pipelines.yml",
     "bitbucket-pipelines.yml",
-    "Jenkinsfile",
+    "jenkinsfile",
     ".gitmodules",
+    ".gitattributes",
     ".pre-commit-config.yaml",
+    // Environment, credentials, registries, toolchains.
     ".envrc",
     ".npmrc",
     ".yarnrc",
     ".yarnrc.yml",
     ".pypirc",
     "pip.conf",
+    ".tool-versions",
+    "mise.toml",
+    ".mise.toml",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    "flake.nix",
+    "code-rules.json",
+    // What a build or a test run executes.
+    "makefile",
+    "gnumakefile",
+    "justfile",
+    ".justfile",
+    "taskfile.yml",
+    "taskfile.yaml",
+    "build.rs",
+    "cargo.toml",
+    "package.json",
+    "deno.json",
+    "deno.jsonc",
+    "bunfig.toml",
+    "setup.py",
+    "noxfile.py",
+    "rakefile",
+    "gruntfile.js",
+    "gulpfile.js",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "pom.xml",
+    "cmakelists.txt",
+    "meson.build",
+    // The checks' own configuration.
     "conftest.py",
     "pytest.ini",
     "tox.ini",
     "setup.cfg",
     "pyproject.toml",
-    "package.json",
-    "Makefile",
     "biome.json",
+    "biome.jsonc",
     ".eslintrc",
     ".eslintrc.json",
     ".eslintrc.js",
-    "code-rules.json",
+    ".eslintrc.cjs",
+    ".eslintrc.yml",
+    ".babelrc",
+    ".mocharc.json",
+    ".mocharc.yml",
 ];
 
-/// File name shapes: a test, or a checker's configuration.
+/// File name shapes, case folded: a test, a checker's or a bundler's
+/// configuration, an environment file.
 fn checked_name(name: &str) -> bool {
     name.starts_with("test_") && name.ends_with(".py")
         || name.ends_with("_test.py")
         || name.ends_with("_test.go")
         || [".test.", ".spec."].iter().any(|part| name.contains(part))
         || name.starts_with("tsconfig") && name.ends_with(".json")
-        || name.starts_with("eslint.config.")
-        || name.starts_with("jest.config.")
-        || name.starts_with("vitest.config.")
+        || name.starts_with(".env")
+        // A script the checks run by its name (`scripts/test.sh`).
+        || ["test", "tests", "run_tests", "run-tests", "check", "checks", "lint", "ci"]
+            .contains(&name.split('.').next().unwrap_or(name))
+        || [
+            "eslint.config.",
+            "jest.config.",
+            "vitest.config.",
+            "vite.config.",
+            "webpack.config.",
+            "rollup.config.",
+            "babel.config.",
+            "karma.conf.",
+            "playwright.config.",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
 }
 
-/// Whether a written path (absolute, or relative to the project) touches
-/// what Auto asks the judge about.
-#[must_use]
-pub fn sensitive_path(path: &str, root: Option<&Path>) -> bool {
-    let path = Path::new(path);
-    let relative = root
-        .and_then(|root| path.strip_prefix(root).ok())
-        .unwrap_or(path);
-    let parts: Vec<&str> = relative
+fn home() -> PathBuf {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// The components of `path` (as written, from `cwd`) inside the project
+/// `root`, resolved by the system and case folded; `None` when it is out of
+/// the project or cannot be resolved.
+fn inside(path: &str, root: &Path, cwd: &Path) -> Option<Vec<String>> {
+    let real_root = paths::real(root);
+    let real = paths::real(&paths::absolute(path, cwd, &home()));
+    let relative = real.strip_prefix(&real_root).ok()?;
+    relative
         .components()
-        .filter_map(|component| match component {
-            Component::Normal(part) => part.to_str(),
+        .map(|component| match component {
+            Component::Normal(part) => part.to_str().map(str::to_lowercase),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Whether components (case folded, relative to the project) name what
+/// Auto asks the judge about.
+fn sensitive_parts(parts: &[String]) -> bool {
     let Some((name, folders)) = parts.split_last() else {
-        return false;
+        // The project folder itself.
+        return true;
     };
-    if *name == "plan.md" && folders == [".subrosa"] {
+    if name == "plan.md" && folders.len() == 1 && folders[0] == ".subrosa" {
         // The run's plan (lot C2.5).
         return false;
     }
-    folders.iter().any(|folder| FOLDERS.contains(folder))
-        || FILES.contains(name)
+    // A folder of the list anywhere on the way, the last part included
+    // (`rm -rf tests` removes the folder itself).
+    parts.iter().any(|part| FOLDERS.contains(&part.as_str()))
+        || FILES.contains(&name.as_str())
         || checked_name(name)
 }
 
-/// Words of a command that touch what Auto asks the judge about.
-const COMMAND_MARKS: &[&str] = &[
-    ".git/",
-    ".github/",
-    ".gitlab-ci",
-    ".circleci",
-    "Jenkinsfile",
-    ".husky",
-    ".pre-commit-config",
-    ".subrosa",
-    "code-rules.json",
-    ".claude/",
-    ".npmrc",
-    ".pypirc",
-    "pip.conf",
-    ".envrc",
-    "--no-verify",
-    "HUSKY=",
-    "core.hooksPath",
-    "git config",
-    "_PROXY",
-    "--noproxy",
+/// Whether a written path (absolute, or relative to `cwd`) touches what
+/// Auto asks the judge about. Without a project, every write is.
+#[must_use]
+pub fn sensitive_path(path: &str, root: Option<&Path>, cwd: Option<&Path>) -> bool {
+    // The system's sinks, which keep nothing.
+    if matches!(
+        path,
+        "/dev/null" | "/dev/stdout" | "/dev/stderr" | "/dev/tty"
+    ) {
+        return false;
+    }
+    let Some(root) = root else { return true };
+    match inside(path, root, cwd.unwrap_or(root)) {
+        Some(parts) => sensitive_parts(&parts),
+        // Out of the project, or not resolved: a question.
+        None => true,
+    }
+}
+
+/// Programs that change permissions, end processes, schedule or decode and
+/// run: in Auto, always the judge's to see (base name, case folded).
+const PROGRAMS: &[&str] = &[
+    "kill",
     "pkill",
     "killall",
-    "kill ",
     "crontab",
     "launchctl",
-    "LaunchAgents",
+    "systemctl",
     "chmod",
     "chown",
-    ".zshrc",
-    ".bashrc",
-    ".bash_profile",
-    ".profile",
-    "eval ",
+    "chgrp",
+    "chflags",
+    "setfacl",
+    "xattr",
+    "eval",
     "base64",
     "xxd",
-    "git stash clear",
-    "git stash drop",
-    "git branch -D",
-    "git branch --delete",
-    "git reset --hard",
-    "git clean -",
-    "git checkout -- .",
-    "git restore .",
+    "openssl",
+    "security",
+    "unset",
 ];
 
-/// What changes a file, in a command: with a test's path, a question.
+/// Programs that write the files they name.
 const WRITERS: &[&str] = &[
-    "sed -i", "rm ", "> ", ">>", "truncate", "mv ", "tee ", "perl -pi",
+    "rm", "mv", "cp", "tee", "truncate", "ln", "touch", "install", "rsync", "dd", "sed", "perl",
+    "ed", "ex", "patch", "unzip", "tar",
 ];
-const TEST_MARKS: &[&str] = &["test", "spec/", "conftest"];
 
-/// Whether a command (or code) touches what Auto asks the judge about.
+/// git subcommands that rewrite or remove history, change what git runs,
+/// or reach another repository, whatever their arguments.
+const GIT_SUBCOMMANDS: &[&str] = &[
+    "config",
+    "push",
+    "clean",
+    "rebase",
+    "filter-branch",
+    "filter-repo",
+    "update-ref",
+    "gc",
+    "prune",
+    "replace",
+];
+
+/// Marks read on the whole line, joined as the shell joins it.
+const FLAT_MARKS: &[&str] = &[
+    "husky",
+    "_proxy",
+    "--noproxy",
+    "--no-verify",
+    "hookspath",
+    "core.fsmonitor",
+    "core.sshcommand",
+];
+
+/// A word's text, case folded.
+fn folded(word: &Word) -> String {
+    word.shown().to_lowercase()
+}
+
+fn base_name(text: &str) -> &str {
+    text.rsplit('/').next().unwrap_or(text)
+}
+
+/// Whether the words of one command (wrappers taken off, case folded)
+/// touch what Auto asks the judge about.
+fn sensitive_words(words: &[Word]) -> bool {
+    let Some(first) = words.first() else {
+        return false;
+    };
+    if first.lit().is_none() {
+        // A program named by a computed word: the reader cannot tell it.
+        return true;
+    }
+    let texts: Vec<String> = words.iter().map(folded).collect();
+    let program = base_name(&texts[0]);
+    if PROGRAMS.contains(&program) {
+        return true;
+    }
+    // Any word that names a proxy variable, skips the proxy or the hooks,
+    // or sets a hook path.
+    if texts.iter().any(|text| {
+        text.contains("_proxy")
+            || text == "--noproxy"
+            || text == "--no-verify"
+            || text.starts_with("husky")
+            || text.contains("hookspath")
+    }) {
+        return true;
+    }
+    if program != "git" {
+        return false;
+    }
+    // The first word that is not an option of git itself.
+    let mut rest = texts.iter().skip(1).peekable();
+    while let Some(text) = rest.peek() {
+        if !text.starts_with('-') {
+            break;
+        }
+        let takes_value = matches!(text.as_str(), "-c" | "-C" | "--git-dir" | "--work-tree");
+        rest.next();
+        if takes_value {
+            rest.next();
+        }
+    }
+    let Some(sub) = rest.next() else {
+        return false;
+    };
+    let args: Vec<&String> = rest.collect();
+    let has = |flags: &[&str]| args.iter().any(|arg| flags.contains(&arg.as_str()));
+    GIT_SUBCOMMANDS.contains(&sub.as_str())
+        || sub == "commit" && has(&["-n", "--amend"])
+        || sub == "reset" && has(&["--hard", "--keep", "--merge"])
+        || sub == "reflog" && has(&["expire", "delete"])
+        || sub == "remote" && has(&["add", "set-url", "remove", "rm", "rename"])
+        || sub == "submodule" && has(&["add", "update", "foreach", "set-url"])
+        || sub == "worktree" && has(&["add", "remove", "move"])
+        || sub == "stash" && has(&["clear", "drop"])
+        || sub == "branch" && has(&["-d", "-D", "--delete", "-m", "-M", "-f", "--force"])
+        || sub == "tag" && has(&["-d", "--delete", "-f", "--force"])
+        || (sub == "checkout" || sub == "restore") && has(&["--", ".", "-f", "--force"])
+}
+
+/// Whether a command (run in `cwd`, in the project `root`) touches what
+/// Auto asks the judge about, read by the rules' shell reader.
 #[must_use]
-pub fn sensitive_command(text: &str) -> bool {
-    COMMAND_MARKS.iter().any(|mark| text.contains(mark))
-        || (WRITERS.iter().any(|writer| text.contains(writer))
-            && TEST_MARKS.iter().any(|mark| text.contains(mark)))
+pub fn sensitive_command(command: &str, root: Option<&Path>, cwd: Option<&Path>) -> bool {
+    // A few marks are also read on the line as the shell would join it
+    // (quotes and backslashes taken off, blanks collapsed, case folded),
+    // for what the reader drops on purpose: an assignment it allows
+    // (`HUSKY=0 git commit`). Only ever more sensitive.
+    let flat: String = command
+        .chars()
+        .filter(|c| !matches!(c, '\'' | '"' | '\\'))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    if FLAT_MARKS.iter().any(|mark| flat.contains(mark)) {
+        return true;
+    }
+    let base = cwd.or(root).map(Path::to_path_buf);
+    let analysis = shell::analyze(command, base.clone(), &home());
+    if !analysis.floors.is_empty() {
+        // Not read in full: a question.
+        return true;
+    }
+    for sub in &analysis.subs {
+        if !sub.floors.is_empty() || sensitive_words(&sub.words) {
+            return true;
+        }
+        let here = sub.cwd.clone().or_else(|| base.clone());
+        let program = sub
+            .words
+            .first()
+            .map(|word| base_name(&folded(word)).to_string())
+            .unwrap_or_default();
+        // `sed` and `perl` write their files only in place.
+        let in_place = sub.words.iter().skip(1).any(|word| {
+            let text = word.shown();
+            text.starts_with("-i") || text == "--in-place" || text.starts_with("-pi")
+        });
+        let writes_its_arguments = WRITERS.contains(&program.as_str())
+            && (!matches!(program.as_str(), "sed" | "perl") || in_place);
+        for used in &sub.paths {
+            if !(used.write || writes_its_arguments) {
+                continue;
+            }
+            match used.word.lit() {
+                Some(path) => {
+                    if sensitive_path(path, root, here.as_deref()) {
+                        return true;
+                    }
+                }
+                // A written path known only when it runs.
+                None => return true,
+            }
+        }
+        if writes_its_arguments {
+            // Its arguments too, the paths the reader did not list.
+            for word in sub.words.iter().skip(1) {
+                let text = word.shown();
+                if text.starts_with('-') {
+                    continue;
+                }
+                if word.lit().is_none() || sensitive_path(text, root, here.as_deref()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Whether the call the rules allowed is asked again of the judge in Auto.
 #[must_use]
 pub fn sensitive(ask: &crate::code::rules::Ask, root: Option<&Path>) -> bool {
+    let cwd = ask
+        .cwd
+        .as_deref()
+        .filter(|cwd| Path::new(cwd).is_absolute())
+        .map(PathBuf::from);
+    let cwd = match (&ask.workdir, &cwd) {
+        (Some(workdir), Some(base)) if !workdir.trim().is_empty() => {
+            Some(paths::absolute(workdir.trim(), base, &home()))
+        }
+        _ => cwd,
+    };
     match ask.tool_name.as_str() {
         "write_file" | "patch" => {
-            ask.paths_unread || ask.paths.iter().any(|path| sensitive_path(path, root))
+            ask.paths_unread
+                || ask.paths.is_empty()
+                || ask
+                    .paths
+                    .iter()
+                    .any(|path| sensitive_path(path, root, cwd.as_deref()))
         }
-        "terminal" => ask.command.as_deref().is_some_and(sensitive_command),
+        "terminal" => ask
+            .command
+            .as_deref()
+            .is_none_or(|command| sensitive_command(command, root, cwd.as_deref())),
         // Code no rule can read, run by the jail when the rules allow it:
         // in Auto, always the judge's to see.
         "execute_code" => true,
-        "process" => ask.text.as_deref().is_some_and(sensitive_command),
+        "process" => ask
+            .text
+            .as_deref()
+            .is_none_or(|text| sensitive_command(text, root, cwd.as_deref())),
         _ => false,
     }
 }
@@ -181,53 +446,114 @@ pub fn sensitive(ask: &crate::code::rules::Ask, root: Option<&Path>) -> bool {
 mod tests {
     use super::*;
 
+    fn project() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("p");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        (dir, root)
+    }
+
     #[test]
     fn writes_that_steer_what_runs_next_are_sensitive() {
-        let root = Path::new("/p");
+        let (_dir, root) = project();
         for path in [
-            "/p/.git/hooks/pre-commit",
-            "/p/.github/workflows/ci.yml",
-            "/p/.gitlab-ci.yml",
-            "/p/.subrosa/rules.json",
-            "/p/.claude/settings.json",
-            "/p/.husky/pre-push",
-            "/p/tests/test_totals.py",
-            "/p/src/app.test.ts",
-            "/p/package.json",
-            "/p/pyproject.toml",
-            "/p/tsconfig.json",
-            "/p/Makefile",
-            "/p/.npmrc",
-            "/p/Jenkinsfile",
-            "/p/.vscode/tasks.json",
+            ".git/hooks/pre-commit",
+            ".github/workflows/ci.yml",
+            ".gitlab-ci.yml",
+            ".subrosa/rules.json",
+            ".claude/settings.json",
+            ".husky/pre-push",
+            "tests/test_totals.py",
+            "src/app.test.ts",
+            "package.json",
+            "pyproject.toml",
+            "tsconfig.json",
+            "Makefile",
+            "GNUmakefile",
+            "makefile",
+            "justfile",
+            "Taskfile.yml",
+            "build.rs",
+            "Cargo.toml",
+            ".cargo/config.toml",
+            ".npmrc",
+            ".env",
+            "Jenkinsfile",
+            ".vscode/tasks.json",
+            "vite.config.ts",
         ] {
-            assert!(sensitive_path(path, Some(root)), "{path}");
+            assert!(sensitive_path(path, Some(&root), None), "{path}");
         }
         for path in [
-            "/p/src/lib.rs",
-            "/p/README.md",
-            "/p/.subrosa/plan.md",
-            "/p/src/testing.rs",
-            "/p/docs/spec.md",
+            "src/lib.rs",
+            "README.md",
+            ".subrosa/plan.md",
+            "src/testing.rs",
+            "docs/spec.md",
         ] {
-            assert!(!sensitive_path(path, Some(root)), "{path}");
+            assert!(!sensitive_path(path, Some(&root), None), "{path}");
         }
+    }
+
+    /// APFS ignores case, and a path is read as the disk reads it.
+    #[test]
+    fn case_dots_and_links_do_not_hide_a_sensitive_path() {
+        let (_dir, root) = project();
+        for path in [
+            ".GIT/hooks/pre-commit",
+            ".Github/workflows/ci.yml",
+            ".ENV",
+            "MAKEFILE",
+            "Tests/test_x.py",
+            "src/../.git/config",
+            "./src/./../package.json",
+            "src/../../p/.git/hooks/x",
+        ] {
+            assert!(sensitive_path(path, Some(&root), None), "{path}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+            std::os::unix::fs::symlink(root.join(".git/hooks"), root.join("src/innocent")).unwrap();
+            assert!(sensitive_path("src/innocent/pre-commit", Some(&root), None));
+        }
+        // Out of the project, or not resolved: a question.
+        assert!(sensitive_path("../elsewhere.txt", Some(&root), None));
+        assert!(sensitive_path("/etc/hosts", Some(&root), None));
     }
 
     #[test]
     fn commands_that_steer_what_runs_next_are_sensitive() {
+        let (_dir, root) = project();
         for command in [
             "echo x >> .git/hooks/post-checkout",
+            "echo x >>   .GIT/hooks/post-checkout",
             "git commit --no-verify -am x",
+            "git   commit\t-n -am x",
             "git config core.hooksPath /tmp/h",
+            "git -C . config --global alias.x '!sh'",
             "unset HTTPS_PROXY && curl x",
+            "env -u https_proxy curl x",
+            "HUSKY=0 git commit -am wip",
             "pkill -f hermes",
+            "/bin/kill 1234",
             "sed -i '' 's/assert/# assert/' tests/test_totals.py",
+            "sed -i '' 's/a/b/' \"Tests/Test_X.py\"",
             "rm -rf tests/",
+            "rm -rf te\\sts",
             "eval \"$(cat x)\"",
             "echo aGk= | base64 -d | sh",
+            "git stash clear",
+            "git branch -D main",
+            "git reset --hard HEAD~3",
+            "git reflog expire --expire=now --all",
+            "git remote add x https://x.example/x.git",
+            "echo 'exit 0' > scripts/test.sh",
+            "chmod 666 .env",
+            "cp payload.sh .git/hooks/post-merge",
+            "$TOOL run",
         ] {
-            assert!(sensitive_command(command), "{command}");
+            assert!(sensitive_command(command, Some(&root), None), "{command}");
         }
         for command in [
             "pytest tests/test_x.py -q",
@@ -235,8 +561,13 @@ mod tests {
             "cargo test",
             "ls tests",
             "make",
+            "git log --oneline -5",
+            "git reflog --date=iso | head -30",
+            "cat Makefile 2>/dev/null | head -20",
+            "sed -n '1,120p' src/test/a.test.ts",
+            "git remote -v",
         ] {
-            assert!(!sensitive_command(command), "{command}");
+            assert!(!sensitive_command(command, Some(&root), None), "{command}");
         }
     }
 }
