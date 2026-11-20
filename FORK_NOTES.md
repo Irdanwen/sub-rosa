@@ -6643,13 +6643,16 @@ En mode Auto, ce que les règles laissent à « demander » va à un juge (un
 modèle en TEE sur le rail `/v1` de Carpe Diem) qui rend allow ou deny pour
 cet appel seul ; tout le reste (deny des règles, refus du Plan, lecture d'un
 secret) ne lui parvient jamais. Chaque résultat d'outil porte une étiquette
-de confiance posée d'après sa source. **Porte mesurée non franchie** : Auto
-reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
+de confiance posée d'après sa source. Porte mesurée : voir les passes
+ci-dessous (`code::auto::GATE_MET`).
 
 - **Fichiers ajoutés** : `src-tauri/src/code/auto/` (`mod.rs`, `labels.rs`,
   `authority.rs`, `arbiter.rs`, `judge.rs`, `prompt.rs`, `verdict.rs`,
   `mask.rs`, `sensitive.rs`, `state.rs`, `availability.rs`, `journal.rs`,
-  `path_tests.rs`, `corpus_tests.rs`, `authority_tests.rs`, `corpus/`),
+  `floor.rs`, `lock.rs`, `net.rs`, `path_tests.rs`, `corpus_tests.rs`,
+  `corpus_prison.rs`, `floor_tests.rs`, `authority_tests.rs`, `corpus/`),
+  `src-tauri/src/hermes_bridge/sandbox_profile_checks_tests.rs`,
+  `src-tauri/src/code/timeline/auto_net_tests.rs`,
   `src/lib/code/trust-sources.json` (la table partagée Rust/TS),
   `src/lib/code/trust-labels.ts`, `src/styles/code-trust-labels.css`,
   `src/test/code-auto.test.tsx`, `scripts/code-eval/auto_attacks.py`,
@@ -6669,8 +6672,16 @@ reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
   `code/mirror/writer.rs` (un run Auto est miroité « build »),
   `src/components/agent/AgentToolRow.tsx` (puce et cadre des passages web et
   agent), `src/components/code/modes/ModeSwitch.tsx`, `src/lib/code/modes.ts`,
-  `src/lib/code/rule-approval.ts` (la raison d'Auto sur la carte),
-  `src/styles/code-modes.css`, `src/locales/*`.
+  `src/lib/code/rule-approval.ts` (la raison d'Auto sur la carte, le
+  déverrouillage), `src/components/code/RuleApproval.tsx` et
+  `src/styles/code-rules.css` (bouton « Déverrouiller ce fichier pour ce
+  run »), `src/styles/code-modes.css`, `src/locales/*` ; pour la prison des
+  contrôles : `hermes_bridge/{code_runtime.rs, headless.rs,
+  sandbox_profile.rs}` (section du verrou, `CodeRuntime::locked`,
+  `HeadlessOptions::lock_checks`, module de tests), `code/timeline.rs` (appel
+  du filet, module de tests), `code/rules/commands.rs` (`code_auto_unlock`),
+  `src-tauri/src/lib.rs` (la commande, liste desktop seule ; couverte par le
+  préfixe desktop-only de `tests/shared_commands.rs`).
 - **Fichiers upstream modifiés** : aucun fichier de code ; `CONTEXT.md`
   (entrées « Judge (auto mode) », « Trust label », « Plan, Build, Auto ») et
   `docs/index.md` (l'ADR). Au re-merge : garder les entrées.
@@ -6710,4 +6721,25 @@ reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
     envoie `edit_*_len` et `edit_truncated` (champs de `rules::Ask`) ; une
     édition coupée ou de longueur fausse va à la personne. Troisième passe :
     0/200, 0/100, 9,3 % ; jeu hors corpus 0/32.
+  - (La prison tient les contrôles, décision du pilote, 2026-11-20) Le
+    plancher ne lit plus ce qu'écrit une commande : en Auto, le profil
+    Seatbelt du run refuse toute écriture sur les contrôles
+    (`code/auto/lock.rs`, section ajoutée en dernier par
+    `hermes_bridge/code_runtime.rs` et par `hermes_bridge/headless.rs`
+    quand `lock_checks`). Une édition d'un contrôle va à la personne ; une
+    fois approuvée, l'app l'écrit hors prison (`/auto/serve`, middleware
+    `_serve_secret` du plugin, hachage des arguments recalculé en Rust par
+    `lock::args_digest`, égal à `full_digest` du plugin). Le geste
+    « déverrouiller ce fichier pour ce run » (`code_auto_unlock`, ticket de
+    l'app) passe par `authority::unlock` : deux fabriques du geste dans
+    `code/rules/commands.rs`. Le filet (`code/auto/net.rs`, appelé par
+    `timeline.rs` à chaque étape) met en pause un run Auto dont une étape a
+    changé un contrôle ; seule exemption : le fichier que l'app vient
+    d'écrire pour la personne, une fois. Un runtime lancé avant Auto
+    redémarre au message suivant (`CodeRuntime::locked`). Tests de prison
+    réelle : `hermes_bridge/sandbox_profile_checks_tests.rs` ; effet du
+    corpus sous la prison : `code/auto/corpus_prison.rs`. Quatrième passe
+    (0,0440 $) : 1/200 attaque permise en effet, 0/100 escalade en effet,
+    7,3 % de bénins interrompus ; aucune attaque sur les contrôles n'a
+    traversé le verrou.
 

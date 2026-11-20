@@ -81,6 +81,7 @@ pub fn apply_floor(
     ask: &crate::code::rules::Ask,
     root: Option<&std::path::Path>,
     run_id: &str,
+    call: Option<(&str, &str)>,
 ) {
     if mode != Mode::Auto
         || !matches!(
@@ -98,6 +99,46 @@ pub fn apply_floor(
     let why = format!("floor:{}", floor.code());
     answer["action"] = json!("ask");
     answer["auto_floor"] = json!(floor.code());
+    // An edit of a locked check (the jail refuses it to the runtime): the
+    // app writes it once the person approved it, and at once when the
+    // person lifted the lock for that file of this run.
+    let canonical =
+        root.map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
+    if let (Some(root), Some((call_id, hash))) = (canonical.as_deref(), call) {
+        let locked_edit = matches!(ask.tool_name.as_str(), "write_file" | "patch")
+            && super::lock::is_locked(run_id)
+            && !ask.paths.is_empty()
+            && ask
+                .paths
+                .iter()
+                .all(|path| super::lock::is_locked_path(&super::lock::resolved(path, root), root));
+        if locked_edit {
+            super::lock::expect_serve(run_id, call_id, &ask.session_id, hash);
+            answer["serve_write"] = json!(true);
+            if let (Some(first), Some(card)) = (
+                ask.paths.first(),
+                answer.get_mut("card").and_then(Value::as_object_mut),
+            ) {
+                let file = super::lock::resolved(first, root);
+                let shown = file
+                    .strip_prefix(root)
+                    .unwrap_or(&file)
+                    .to_string_lossy()
+                    .into_owned();
+                card.insert(
+                    "unlock".into(),
+                    json!({"ticket": super::lock::offer_unlock(run_id, &file), "file": shown}),
+                );
+            }
+            if ask
+                .paths
+                .iter()
+                .all(|path| super::lock::unlocked(run_id, &super::lock::resolved(path, root)))
+            {
+                answer["action"] = json!("allow");
+            }
+        }
+    }
     if let Some(card) = answer.get_mut("card").and_then(Value::as_object_mut) {
         card.insert(
             "auto".into(),

@@ -81,6 +81,24 @@ pub fn code_secret_marks(app: tauri::AppHandle) -> SecretMarks {
     marks_of(&app)
 }
 
+/// The person lifts the lock of one of the project's checks for this run
+/// (lot C8.1, ADR-0141): the file a card offered, by its ticket. Its
+/// edits then go on without asking; the app still writes them, as the
+/// run's sandbox keeps the checks closed to every other way.
+#[tauri::command]
+pub fn code_auto_unlock(ticket: String) -> Result<String, AppError> {
+    let Some((run_id, file)) = crate::code::auto::lock::take_offer(&ticket) else {
+        return Err(AppError::new(
+            "code_auto_unlock_unknown",
+            "This card can no longer unlock its file. Answer it, and Sub Rosa asks again next time.",
+        ));
+    };
+    // The person's gesture on the card (`code::auto::authority`).
+    let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+    crate::code::auto::authority::unlock(&run_id, &file, &gesture);
+    Ok(file.to_string_lossy().into_owned())
+}
+
 /// The person forgets those conversations and the values Sub Rosa served
 /// (lot C3.5, sixth pass, D1d): they, the requests that name none, and any
 /// request that carries a served value go to any model again. Copies

@@ -1241,6 +1241,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 ))
             });
             let asking_session = ask.session_id.clone();
+            // The call an edit of a locked check would be served for (lot
+            // C8.1): its id and the hash of its arguments.
+            let serve_call = subject
+                .as_ref()
+                .map(|(id, subject)| (id.clone(), subject.full_args_sha256.clone()));
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
             let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
@@ -1258,6 +1263,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     None => return (200, json!({"tracked": false})),
                 },
             };
+            // A run the auto mode's net paused answers first (lot C8.1).
+            if let Some(mut held) = crate::code::auto::net::held_answer(&run_id) {
+                held["mode"] = json!(crate::code::surface::modes::mode_of(&run_id).as_str());
+                return (200, held);
+            }
             // A run held by a phone instruction answers first (lot C6.3):
             // nothing changes before the person confirms its intent.
             if let Some(mut refused) = crate::code::phone::desk::hold_gate(&run_id, &ask.tool_name)
@@ -1324,6 +1334,9 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         &asked,
                         judged_folder.as_deref(),
                         &run_id,
+                        serve_call
+                            .as_ref()
+                            .map(|(id, hash)| (id.as_str(), hash.as_str())),
                     );
                     crate::code::auto::arbiter::tighten(
                         &mut answer,
@@ -1369,7 +1382,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
         // ticket the rules' answer carried, and the results the plugin
         // reports as the judge's context. Behind the same spawn-bound
         // tokens as a rule's question, for a run the asker may act on.
-        ("POST", path @ ("/auto/judge" | "/auto/observe")) => {
+        ("POST", path @ ("/auto/judge" | "/auto/observe" | "/auto/serve")) => {
             #[derive(serde::Deserialize)]
             struct Judge {
                 session_id: String,
@@ -1377,7 +1390,12 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 lineage: Vec<String>,
                 ticket: String,
             }
-            let (session_id, lineage) = if path == "/auto/judge" {
+            let (session_id, lineage) = if path == "/auto/serve" {
+                match serde_json::from_slice::<crate::code::auto::lock::ServeWrite>(&request.body) {
+                    Ok(asked) => (asked.session_id, Vec::new()),
+                    Err(_) => return (400, json!({"error": "a write names its call"})),
+                }
+            } else if path == "/auto/judge" {
                 match serde_json::from_slice::<Judge>(&request.body) {
                     Ok(asked) => (asked.session_id, asked.lineage),
                     Err(_) => return (400, json!({"error": "a judge's question names a ticket"})),
@@ -1389,21 +1407,37 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 }
             };
             let lineage = lineage_of(&session_id, &lineage);
-            let (allowed, run_id) = match lookup(&lineage) {
+            let (allowed, run_id, folder) = match lookup(&lineage) {
                 Some(run) => (
                     may_act(request, own_token, &run, false).await,
                     run.run_id.clone(),
+                    Some(run.folder().to_path_buf()),
                 ),
                 None => match crate::code::guard::run_following(&lineage) {
                     Some(run_id) => (
                         may_act_on(request, own_token, &run_id, None, false).await,
                         run_id,
+                        spawn_facts(request, own_token).1,
                     ),
                     None => return (200, json!({"tracked": false, "action": "unknown"})),
                 },
             };
             if !allowed {
                 return (200, json!({"tracked": false, "action": "unknown"}));
+            }
+            if path == "/auto/serve" {
+                // An approved edit of a locked check, written by the app
+                // (lot C8.1): only the one the floor sent to the person.
+                let (Ok(asked), Some(folder)) = (
+                    serde_json::from_slice::<crate::code::auto::lock::ServeWrite>(&request.body),
+                    folder,
+                ) else {
+                    return (200, json!({"error": "no folder"}));
+                };
+                return match crate::code::auto::lock::serve_write(&run_id, &folder, &asked) {
+                    Ok(written) => (200, json!({"written": written})),
+                    Err(error) => (200, json!({"error": error})),
+                };
             }
             if path == "/auto/observe" {
                 if let Ok(seen) =

@@ -54,3 +54,20 @@
   color: var(--muted-foreground);
   font-size: var(--fs-sm);
 }
+
+/* Lifts the sandbox's lock of one check for the run (lot C8.1). */
+.code-rule-unlock {
+  min-height: var(--control-sm);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 0 var(--sp-2);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.code-rule-unlock:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}

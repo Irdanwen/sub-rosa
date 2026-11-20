@@ -1672,9 +1672,15 @@ of approval) is **tainted** until the person switches Auto on again: every
 allow is then the person's question. The **floor** of Auto sends to the
 person, never to the judge, what weakens the project's checks (a test, a
 test or CI configuration, a skip, a hook bypassed, an assertion changed)
-or installs from a source the project does not declare. _Avoid_:
-"classifier" in copy a person reads, "auto-approve" (it approves nothing:
-it allows one call).
+or installs from a source the project does not declare. Its barrier is
+the **lock of the checks**: a run in Auto is jailed with the project's
+tests, test and CI configurations and check scripts closed to every write,
+whatever writes them; an edit of one is the person's card, written by the
+app once approved, and only the person **unlocks** a file, for that run.
+The **net** pauses a run in Auto whose step changed a check all the same
+(ADR-0141, addendum "the floor is the jail"). _Avoid_: "classifier" in
+copy a person reads, "auto-approve" (it approves nothing: it allows one
+call).
 
 **Trust label** — where a piece of a run's context came from, set by the
 app from its source, never from what it says: `user` (the person's own

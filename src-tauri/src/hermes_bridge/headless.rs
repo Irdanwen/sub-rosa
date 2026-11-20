@@ -159,6 +159,8 @@ pub(crate) struct HeadlessOptions<'a> {
     /// reaches the network through it alone. Required under the jail
     /// outside tests: a jailed run without one does not start.
     pub egress: Option<&'a crate::code::egress_proxy::RunProxy>,
+    /// The project's checks locked by the jail (lot C8.1: a run in Auto).
+    pub lock_checks: bool,
     /// The model's context window when the operator's catalog says it
     /// (lot C4.1, addendum): written to the runtime's config so it never
     /// asks a third party for it.
@@ -695,6 +697,12 @@ fn write_sandbox_profile_for_cli(
             &loopback,
         ));
     }
+    // Lot C8.1: a run in Auto has the project's checks locked, after all.
+    if options.lock_checks {
+        profile.push_str(&crate::code::auto::lock::checks_section(
+            options.working_dir,
+        ));
+    }
     write_profile_file(
         &options
             .data_dir
@@ -724,6 +732,7 @@ pub(crate) fn cli_profile_with_egress_for_tests(
         offer_checks: true,
         trust_folder: false,
         egress: Some(egress),
+        lock_checks: false,
         context_length: None,
         supervised: false,
     };
@@ -1645,6 +1654,7 @@ mod tests {
                 offer_checks: true,
                 trust_folder: false,
                 egress: None,
+                lock_checks: false,
                 context_length: None,
                 supervised: false,
             };

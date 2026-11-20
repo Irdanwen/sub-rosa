@@ -424,7 +424,7 @@ pub async fn code_run_set_mode(app: AppHandle, request: ModeRequest) -> Result<R
     if mode == Mode::Auto {
         crate::code::auto::judge::install_app();
         if let Err(reason) =
-            crate::code::auto::availability::available(&run.id, Some(Path::new(&run.folder)))
+            crate::code::auto::availability::may_switch(&run.id, Some(Path::new(&run.folder)))
         {
             return Err(AppError::new(
                 "code_mode_auto_unavailable",
@@ -436,6 +436,8 @@ pub async fn code_run_set_mode(app: AppHandle, request: ModeRequest) -> Result<R
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     crate::code::runs::set_mode(&pool, &run.id, mode.as_str()).await?;
     remember(&run.id, mode);
+    // The person chose a mode: a pause of the auto mode's net is over.
+    crate::code::auto::net::resume(&run.id);
     Ok(shown(Some(run), mode))
 }
 

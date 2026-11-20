@@ -101,6 +101,8 @@ struct CodeRuntime {
     relay: Option<super::context_relay::OwnRelay>,
     /// Its jail's mark: what of it outlives its leader is swept by it.
     mark: String,
+    /// Its jail locks the project's checks (lot C8.1: a run in Auto).
+    locked: bool,
 }
 
 static RUNTIMES: std::sync::LazyLock<Mutex<HashMap<String, CodeRuntime>>> =
@@ -459,7 +461,11 @@ fn live(session_id: &str, run_id: &str, folder: &Path) -> Option<HermesBridgeCon
     let mut map = lock(&RUNTIMES);
     let runtime = map.get_mut(session_id)?;
     let running = matches!(runtime.child.try_wait(), Ok(None));
-    (running && runtime.run_id == run_id && runtime.folder == folder)
+    // A run switched into Auto, or out of it, starts again with its checks
+    // locked, or no longer (lot C8.1): the jail is fixed at the start.
+    let locked =
+        crate::code::surface::modes::mode_of(run_id) == crate::code::surface::modes::Mode::Auto;
+    (running && runtime.run_id == run_id && runtime.folder == folder && runtime.locked == locked)
         .then(|| runtime.connection.clone())
 }
 
@@ -1040,7 +1046,14 @@ async fn start(
     others.push(relay.port);
     let ports = loopback_ports(completion.port, port, egress.port(), &others);
     let (profile_name, jail_tmp_name) = names(session_id);
-    let network = crate::code::egress_proxy::profile::network_section(&ports);
+    // A run in Auto: the project's checks locked by its jail, after its
+    // network (lot C8.1, ADR-0141).
+    let locked =
+        crate::code::surface::modes::mode_of(run_id) == crate::code::surface::modes::Mode::Auto;
+    let mut network = crate::code::egress_proxy::profile::network_section(&ports);
+    if locked {
+        network.push_str(&crate::code::auto::lock::checks_section(folder));
+    }
     let Some(profile) = super::sandbox_profile::prepare_code(
         app,
         &home,
@@ -1132,7 +1145,9 @@ async fn start(
         _completion: completion,
         relay: Some(own_relay),
         mark: mark.clone(),
+        locked,
     };
+    crate::code::auto::lock::mark_locked(run_id, locked);
     // Read again just before it is registered (third pass, M4): a stop
     // that came while it started finds it stopped, never left running.
     let wanted = still_its_run(&data_dir, session_id, run_id, folder);

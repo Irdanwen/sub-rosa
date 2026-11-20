@@ -2492,6 +2492,47 @@ def _memory_gate(tool_name: str = "", args: Any = None, session_id: str = "", **
     return None
 
 
+# The edits of a locked check the app writes (lot C8.1, ADR-0141): call id
+# to (session, hash of the arguments). The run's sandbox refuses them here.
+_write_calls: dict = {}
+
+
+def _note_served_write(session: str, call_id: str, answer: Any, digest: Any) -> None:
+    """An answer of the rules that says the app writes this edit, once the
+    person approved it (`serve_write`)."""
+    if not isinstance(answer, dict) or not answer.get("serve_write") or not call_id:
+        return
+    with _secret_lock:
+        if len(_write_calls) >= MAX_SECRET_CALLS:
+            _write_calls.pop(next(iter(_write_calls)))
+        _write_calls[call_id] = (session, str(digest or ""))
+
+
+def _serve_write(tool_name: str, args: Any, call: str) -> Optional[str]:
+    """An approved edit of a locked check, written by the app: its result,
+    or None when this call is not one."""
+    with _secret_lock:
+        noted = _write_calls.pop(call, None)
+    if noted is None or str(tool_name or "") not in ("write_file", "patch"):
+        return None
+    session, digest = noted
+    answer = _post(
+        "/auto/serve",
+        {
+            "session_id": session,
+            "tool_call_id": call,
+            "tool_name": str(tool_name),
+            "args": args if isinstance(args, dict) else {},
+            "args_sha256": digest,
+        },
+        RULES_TIMEOUT_S,
+    )
+    if isinstance(answer, dict) and isinstance(answer.get("written"), str):
+        return json.dumps({"success": True, "path": answer["written"], "written_by": "Sub Rosa"})
+    reason = answer.get("error") if isinstance(answer, dict) else None
+    return json.dumps({"error": f"Sub Rosa could not write this file for you: {reason or 'no answer'}."})
+
+
 def _serve_secret(
     tool_name: str = "",
     args: Any = None,
@@ -2506,6 +2547,9 @@ def _serve_secret(
     if next_call is None:
         return None
     call = str(tool_call_id or "")
+    written = _serve_write(str(tool_name or ""), args, call)
+    if written is not None:
+        return written
     with _secret_lock:
         session = _serve_calls.pop(call, None)
     if str(tool_name or "") != "read_file" or session is None:
@@ -3041,6 +3085,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
             return _silence_block()
         return unanswered_for(session, name, subject, args)
     _note_secret_call(session, str(kwargs_call_id(_)), answer)
+    _note_served_write(session, str(kwargs_call_id(_)), answer, body.get("args_sha256"))
     _note_mode(session, answer)
     if answer.get("tracked") is False:
         return None

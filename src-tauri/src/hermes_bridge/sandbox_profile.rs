@@ -1653,3 +1653,8 @@ mod secret_tests;
 #[cfg(target_os = "macos")]
 #[path = "sandbox_profile_data_tests.rs"]
 mod data_tests;
+
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+#[path = "sandbox_profile_checks_tests.rs"]
+mod checks_tests;

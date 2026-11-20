@@ -760,6 +760,7 @@ pub fn run() {
             code::prompts::code_prompt_block,
             code::checks::trust::code_trust_confirm,
             code::rules::commands::code_rules_keep,
+            code::rules::commands::code_auto_unlock,
             code::trust::commands::code_project_trust_status,
             code::trust::commands::code_project_trust_decide,
             code::rules::commands::code_secret_marks,

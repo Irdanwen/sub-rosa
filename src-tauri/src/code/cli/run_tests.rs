@@ -534,6 +534,7 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             offer_checks: false,
             trust_folder: false,
             egress: None,
+            lock_checks: false,
             context_length: None,
             supervised: false,
         })

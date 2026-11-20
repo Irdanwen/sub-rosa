@@ -22,6 +22,9 @@ pub enum Unavailable {
     Untrusted,
     NoKey,
     NoRun,
+    /// The run's jail does not lock its checks yet (its runtime started
+    /// before Auto): it starts again, locked, with the next message.
+    Unlocked,
 }
 
 impl Unavailable {
@@ -34,6 +37,9 @@ impl Unavailable {
             Self::Untrusted => crate::tr!("Auto needs you to trust this project first."),
             Self::NoKey => crate::tr!("Auto needs your Carpe Diem key to judge actions."),
             Self::NoRun => crate::tr!("This chat has no code run."),
+            Self::Unlocked => crate::tr!(
+                "Auto locks the project's tests in the run's sandbox: the run starts again with your next message."
+            ),
         }
     }
 }
@@ -45,6 +51,8 @@ pub struct Facts {
     pub proxy: bool,
     pub trusted: bool,
     pub key: bool,
+    /// The run's jail locks its checks (`super::lock`).
+    pub locked: bool,
 }
 
 /// Whether Auto may be on, from `facts`; the first missing condition.
@@ -61,7 +69,19 @@ pub fn check(facts: Facts) -> Result<(), Unavailable> {
     if !facts.key {
         return Err(Unavailable::NoKey);
     }
+    if !facts.locked {
+        return Err(Unavailable::Unlocked);
+    }
     Ok(())
+}
+
+/// Whether the person may switch Auto on: every condition but the lock,
+/// which the run's next start applies.
+pub fn check_switch(facts: Facts) -> Result<(), Unavailable> {
+    check(Facts {
+        locked: true,
+        ..facts
+    })
 }
 
 /// The facts for the run `run_id` in `folder`, as this process knows them.
@@ -75,12 +95,18 @@ pub fn facts(run_id: &str, folder: Option<&Path>) -> Facts {
         proxy: crate::code::egress_proxy::active_for(run_id),
         trusted,
         key: super::judge::installed_for(run_id).is_some_and(|judge| judge.ready()),
+        locked: super::lock::is_locked(run_id),
     }
 }
 
 /// [`check`] of [`facts`].
 pub fn available(run_id: &str, folder: Option<&Path>) -> Result<(), Unavailable> {
     check(facts(run_id, folder))
+}
+
+/// [`check_switch`] of [`facts`].
+pub fn may_switch(run_id: &str, folder: Option<&Path>) -> Result<(), Unavailable> {
+    check_switch(facts(run_id, folder))
 }
 
 #[cfg(test)]
@@ -92,6 +118,7 @@ mod tests {
         proxy: true,
         trusted: true,
         key: true,
+        locked: true,
     };
 
     #[test]
@@ -119,6 +146,20 @@ mod tests {
             Err(Unavailable::Untrusted)
         );
         assert_eq!(check(Facts { key: false, ..ALL }), Err(Unavailable::NoKey));
+        assert_eq!(
+            check(Facts {
+                locked: false,
+                ..ALL
+            }),
+            Err(Unavailable::Unlocked)
+        );
+        assert_eq!(
+            check_switch(Facts {
+                locked: false,
+                ..ALL
+            }),
+            Ok(())
+        );
     }
 
     #[test]

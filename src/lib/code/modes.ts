@@ -15,7 +15,7 @@ export type RunModeName = "plan" | "build" | "auto";
 /** What Rust says of a run's Auto (lot C8.1, `code::auto::AutoStatus`). */
 export type AutoStatus = {
   /** Why Auto may not be on now, or null when it may. */
-  unavailable?: "no_proxy" | "no_sandbox" | "untrusted" | "no_key" | "no_run" | null;
+  unavailable?: "no_proxy" | "no_sandbox" | "untrusted" | "no_key" | "no_run" | "unlocked" | null;
   /** That reason as an English sentence the catalog translates. */
   unavailableSentence?: string | null;
   judged?: number;
@@ -23,6 +23,11 @@ export type AutoStatus = {
   blocksTotal?: number;
   handedBack?: "in_a_row" | "total" | null;
   handedBackSentence?: string | null;
+  /** The run's sandbox locks the checks from its next start (lot C8.1). */
+  lockPendingSentence?: string | null;
+  /** The net paused the run: the step, and the checks it changed. */
+  paused?: [number, string[]] | null;
+  pausedSentence?: string | null;
   recent?: AutoDecision[];
   /** The lot's measured gate is not met: Auto is an experiment. */
   experimental?: boolean;

@@ -11,8 +11,9 @@ use std::path::{Path, PathBuf};
 /// Every place a gesture is made, a closed list: (file, how many times).
 /// A new one is a decision for ADR-0141, never a convenience.
 const MAKERS: &[(&str, usize)] = &[
-    // The window's approval card ("always", "this session").
-    ("src/code/rules/commands.rs", 1),
+    // The window's approval card ("always", "this session"), and its
+    // "unlock this file for this run" (the jail's lock of the checks).
+    ("src/code/rules/commands.rs", 2),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

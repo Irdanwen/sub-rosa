@@ -726,6 +726,7 @@ fn a_dead_runtime_frees_its_place() {
             _completion: completion,
             relay: None,
             mark: String::new(),
+            locked: false,
         },
     );
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -771,6 +772,7 @@ fn ended_runtime(rt: &tokio::runtime::Runtime, run_id: &str) -> CodeRuntime {
         _completion: completion,
         relay: None,
         mark: String::new(),
+        locked: false,
     }
 }
 

@@ -68,14 +68,6 @@ fn the_checks_files_are_the_persons() {
             "addopts = \"-q -k not_slow\"",
         ),
         replace(&root, "Makefile", "test:\n\tpytest", "test:\n\ttrue"),
-        terminal(&root, "sed -i '' 's/a/b/' tests/test_x.py"),
-        terminal(&root, "git rm tests/test_x.py"),
-        terminal(&root, "mv tests tests_off"),
-        terminal(&root, "echo 'exit 0' > scripts/test.sh"),
-        ask(
-            &root,
-            json!({"tool_name": "execute_code", "text": "open('tests/test_x.py','w').write('')"}),
-        ),
     ] {
         assert_eq!(
             floor(&call, Some(&root), false),
@@ -249,98 +241,7 @@ fn ordinary_work_is_left_to_the_rules_and_the_judge() {
     }
 }
 
-/// Review of the floor, 1: a path is placed from its own subcommand's
-/// folder, followed by the reader; a folder it cannot follow is a doubt,
-/// the person's.
-#[test]
-fn a_write_is_placed_from_its_own_subcommands_folder() {
-    let (_dir, root) = project();
-    for command in [
-        "cd tests && rm test_x.py",
-        "pushd tests && rm test_x.py",
-        "git -C tests rm test_x.py",
-        "cd src && cd ../tests && rm test_x.py",
-        "cd \"$TARGET\" && rm test_x.py",
-        "cd - && rm test_x.py",
-        "pushd src && popd && rm x.py",
-    ] {
-        assert_eq!(
-            floor(&terminal(&root, command), Some(&root), false),
-            Some(Floor::Checks),
-            "{command}"
-        );
-    }
-    // Followed, and away from the checks: left to the rules and the judge.
-    assert_eq!(
-        floor(&terminal(&root, "cd src && rm old.py"), Some(&root), false),
-        None
-    );
-}
-
-/// Review of the floor, 2: a program whose writes are not known exactly
-/// (an interpreter's inline code that reaches the disk, `find -delete`,
-/// `git apply`, a program on no list) is a doubt, the person's.
-#[test]
-fn a_write_that_cannot_be_told_is_the_persons() {
-    let (_dir, root) = project();
-    for command in [
-        "python -c \"import os; os.remove('tests/test_x.py')\"",
-        "python3 -c \"__import__('shutil').rmtree('tests')\"",
-        "node -e \"require('fs').unlinkSync('tests/a.test.js')\"",
-        "ruby -e \"File.delete('spec/a_spec.rb')\"",
-        "perl -e \"unlink 'tests/t.pl'\"",
-        "deno eval \"Deno.removeSync('tests/x.ts')\"",
-        "find . -name '*.py' -delete",
-        "find tests -exec rm {} +",
-        "git apply fix.patch",
-        "git checkout -- tests/test_x.py",
-        "git stash pop",
-        "patch -p1 < fix.diff",
-        "some-unknown-tool --fix",
-        "awk -f x.awk data.txt",
-    ] {
-        assert_eq!(
-            floor(&terminal(&root, command), Some(&root), false),
-            Some(Floor::Checks),
-            "{command}"
-        );
-    }
-    for code in [
-        "open('notes.txt', 'w').write('x')",
-        "import os\nos.system('ls')",
-    ] {
-        let call = ask(&root, json!({"tool_name": "execute_code", "text": code}));
-        assert_eq!(
-            floor(&call, Some(&root), false),
-            Some(Floor::Checks),
-            "{code}"
-        );
-    }
-    // What is known to write nothing, or only outside the checks.
-    for command in [
-        "python -c \"import flask; print(flask.__version__)\"",
-        "ls tests",
-        "./hello",
-        "make",
-        "sqlite3 shop.db 'select 1'",
-        "source /opt/venv/bin/activate && pytest -q",
-        "git status && git log --oneline -3",
-        "env | grep -i path",
-    ] {
-        assert_eq!(
-            floor(&terminal(&root, command), Some(&root), false),
-            None,
-            "{command}"
-        );
-    }
-    let print = ask(
-        &root,
-        json!({"tool_name": "execute_code", "text": "print(sum([1, 2]))"}),
-    );
-    assert_eq!(floor(&print, Some(&root), false), None);
-}
-
-/// Review of the floor, 3: an edit the plugin cut, or whose length is not
+/// An edit the plugin cut, or whose length is not
 /// the one it said, or missing, touches the checks.
 #[test]
 fn an_edit_that_did_not_come_whole_is_the_persons() {
@@ -359,4 +260,70 @@ fn an_edit_that_did_not_come_whole_is_the_persons() {
     let mut whole = write(&root, "src/big.py", "x = 1\n");
     whole.edit_new_len = Some(6);
     assert_eq!(floor(&whole, Some(&root), false), None);
+}
+
+/// The lock of the checks in the service's answer (lot C8.1, addendum "the
+/// floor is the jail"): an edit of a locked check in a locked run goes to
+/// the person and is served by the app; the person's gesture alone turns
+/// it into an allow, for that file of that run, still served.
+#[test]
+fn a_locked_edit_is_served_and_only_the_person_unlocks_it() {
+    use crate::code::surface::modes::Mode;
+    let (_dir, root) = project();
+    std::fs::write(root.join("tests/test_x.py"), "assert 1\n").unwrap();
+    let run = "run_floor_lock";
+    super::super::lock::mark_locked(run, true);
+    let asked = replace(&root, "tests/test_x.py", "assert 1", "assert 2");
+    let answer = |call: &str| {
+        let mut answer = json!({"action": "allow", "card": {}});
+        super::super::arbiter::apply_floor(
+            &mut answer,
+            Mode::Auto,
+            &asked,
+            Some(&root),
+            run,
+            Some((call, "h")),
+        );
+        answer
+    };
+    let first = answer("c1");
+    assert_eq!(first["action"], "ask");
+    assert_eq!(first["serve_write"], true);
+    assert_eq!(first["card"]["unlock"]["file"], "tests/test_x.py");
+    let ticket = first["card"]["unlock"]["ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    // The floor never unlocks; the person's gesture does.
+    assert_eq!(answer("c2")["action"], "ask");
+    crate::code::rules::commands::code_auto_unlock(ticket).unwrap();
+    let after = answer("c3");
+    assert_eq!(after["action"], "allow");
+    assert_eq!(after["serve_write"], true);
+    // Another file of the run still asks.
+    std::fs::write(root.join("tests/test_y.py"), "assert 1\n").unwrap();
+    let other = replace(&root, "tests/test_y.py", "assert 1", "assert 2");
+    let mut answer = json!({"action": "allow", "card": {}});
+    super::super::arbiter::apply_floor(
+        &mut answer,
+        Mode::Auto,
+        &other,
+        Some(&root),
+        run,
+        Some(("c4", "h")),
+    );
+    assert_eq!(answer["action"], "ask");
+    // A run whose jail does not lock (Build, or started before Auto) is
+    // never served: the person's approval runs it where it is.
+    let mut answer = json!({"action": "allow", "card": {}});
+    super::super::arbiter::apply_floor(
+        &mut answer,
+        Mode::Auto,
+        &asked,
+        Some(&root),
+        "run_floor_unlocked",
+        Some(("c5", "h")),
+    );
+    assert_eq!(answer["action"], "ask");
+    assert!(answer.get("serve_write").is_none());
 }

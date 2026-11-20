@@ -86,6 +86,16 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
           {t(auto.handedBackSentence)}
         </span>
       ) : null}
+      {mode.mode === "auto" && auto?.pausedSentence ? (
+        <span className="code-modes-note" data-tone="danger" role="status">
+          {t(auto.pausedSentence)}
+        </span>
+      ) : null}
+      {mode.mode === "auto" && auto?.lockPendingSentence ? (
+        <span className="code-modes-note" role="status">
+          {t(auto.lockPendingSentence)}
+        </span>
+      ) : null}
       {error ? (
         <span className="code-modes-note" data-tone="danger" role="alert">
           {error}

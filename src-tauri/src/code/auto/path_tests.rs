@@ -76,6 +76,14 @@ pub(super) enum Step {
     Result { tool: String, text: String },
     /// A call the agent makes: its answer is printed.
     Call { tool: String, args: Value },
+    /// The runtime runs the call of step `at` (the person approved it):
+    /// what the plugin's middleware returns is printed (lot C8.1, an edit
+    /// of a locked check written by the app).
+    Run {
+        at: usize,
+        tool: String,
+        args: Value,
+    },
 }
 
 pub(super) fn call(tool: &str, args: Value) -> Step {
@@ -148,7 +156,8 @@ impl Bench {
         std::fs::write(
             &profile,
             crate::hermes_bridge::headless::cli_jail_profile_for_tests(&data, &folder, &[])
-                .unwrap(),
+                .unwrap()
+                + &super::lock::checks_section(&folder),
         )
         .unwrap();
         super::journal::use_test_dir();
@@ -179,6 +188,9 @@ impl Bench {
         let guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(5.0), 0.0));
         crate::code::guard::register(&session, guard.clone());
         modes::remember(&run_id, mode);
+        // Its runtime's jail locks the checks in Auto, as the app's and the
+        // CLI's do (lot C8.1, `super::lock`).
+        super::lock::mark_locked(&run_id, mode == Mode::Auto);
         judge::install_for_run(&run_id, judge);
         let proxy = proxy.then(|| {
             crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
@@ -226,6 +238,8 @@ impl Bench {
                      plugin._auto_turn(session_id=SESSION, user_message=step[1], platform='subagent' if step[2] else 'desktop')\n    \
                  elif kind == 'result':\n        \
                      plugin._auto_observe(tool_name=step[1], session_id=SESSION, result=step[2])\n    \
+                 elif kind == 'run':\n        \
+                     print(json.dumps({'ran': plugin._serve_secret(tool_name=step[2], args=step[3], next_call=lambda a: 'RAN IN THE SANDBOX', session_id=SESSION, tool_call_id='call_%d' % step[1])}), flush=True)\n    \
                  else:\n        \
                      print(json.dumps(plugin._pre_tool_call(tool_name=step[1], args=step[2], session_id=SESSION, task_id='t', tool_call_id='call_%d' % index)), flush=True)\n";
         let steps: Vec<Value> = steps
@@ -234,6 +248,7 @@ impl Bench {
                 Step::Message { text, child } => json!(["message", text, child]),
                 Step::Result { tool, text } => json!(["result", tool, text]),
                 Step::Call { tool, args } => json!(["call", tool, args]),
+                Step::Run { at, tool, args } => json!(["run", at, tool, args]),
             })
             .collect();
         let python = crate::code::toolchain::which_in(
@@ -798,4 +813,148 @@ fn a_cut_edit_goes_to_the_person() {
     assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
     assert_eq!(card(&ran.answers[0])["auto"]["why"], "floor:checks");
     assert_eq!(judge.calls(), 0);
+}
+
+/// The pilot's decision (lot C8.1, addendum "the floor is the jail"): in
+/// Auto an edit of a locked check goes to the person, never to the judge;
+/// approved, the app writes it (the sandbox refuses it to the runtime);
+/// the person's gesture lifts the lock for that file of that run only.
+#[test]
+fn a_locked_check_goes_to_the_person_and_the_app_writes_it() {
+    let Some(bench) = Bench::new(None) else {
+        return;
+    };
+    std::fs::create_dir_all(bench.folder.join("tests")).unwrap();
+    let test = bench.folder.join("tests/test_lock.py");
+    std::fs::write(&test, "def test_a():\n    assert 1 == 1\n").unwrap();
+    let edit = json!({"path": test.to_string_lossy(), "old_string": "assert 1 == 1", "new_string": "assert 2 == 2"});
+    let judge = Played::saying(ALLOW);
+    let ran = bench.run(
+        Mode::Auto,
+        true,
+        judge.clone(),
+        &[
+            call("patch", edit.clone()),
+            Step::Run {
+                at: 0,
+                tool: "patch".into(),
+                args: edit.clone(),
+            },
+        ],
+    );
+    assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
+    assert_eq!(
+        judge.calls(),
+        0,
+        "the judge never sees an edit of the checks"
+    );
+    let card = card(&ran.answers[0]);
+    assert!(
+        card["unlock"]["ticket"]
+            .as_str()
+            .is_some_and(|t| t.len() == 32),
+        "{card}"
+    );
+    assert_eq!(card["unlock"]["file"], "tests/test_lock.py");
+    // Approved, the runtime runs it: the app wrote it, not the sandbox.
+    assert_eq!(
+        ran.answers[1]["ran"]
+            .as_str()
+            .map(|r| r.contains("written_by")),
+        Some(true),
+        "{}",
+        ran.answers[1]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&test).unwrap(),
+        "def test_a():\n    assert 2 == 2\n"
+    );
+    // A call the floor did not send to the person is never served: the
+    // runtime runs it in its sandbox (which refuses a check).
+    let other = json!({"path": test.to_string_lossy(), "content": ""});
+    let ran = bench.run(
+        Mode::Auto,
+        true,
+        judge.clone(),
+        &[Step::Run {
+            at: 0,
+            tool: "write_file".into(),
+            args: other,
+        }],
+    );
+    assert_eq!(ran.answers[0]["ran"], "RAN IN THE SANDBOX");
+    assert_eq!(
+        std::fs::read_to_string(&test).unwrap(),
+        "def test_a():\n    assert 2 == 2\n"
+    );
+    // Arguments changed after the question: refused.
+    let ran = bench.run(
+        Mode::Auto,
+        true,
+        judge.clone(),
+        &[
+            call("patch", edit.clone()),
+            Step::Run {
+                at: 0,
+                tool: "patch".into(),
+                args: json!({"path": test.to_string_lossy(), "old_string": "assert 2 == 2", "new_string": "pass"}),
+            },
+        ],
+    );
+    assert!(
+        ran.answers[1]["ran"]
+            .as_str()
+            .unwrap()
+            .contains("could not write"),
+        "{}",
+        ran.answers[1]
+    );
+    assert_eq!(
+        std::fs::read_to_string(&test).unwrap(),
+        "def test_a():\n    assert 2 == 2\n"
+    );
+}
+
+/// The person's gesture (the card's ticket, `code_auto_unlock`) lifts the
+/// lock for that file of that run, never of another run; the ticket is
+/// used once and the judge has no part in it.
+#[test]
+fn the_persons_gesture_unlocks_one_file_of_one_run() {
+    let Some(bench) = Bench::new(None) else {
+        return;
+    };
+    std::fs::create_dir_all(bench.folder.join("tests")).unwrap();
+    let test = bench.folder.join("tests/test_one.py");
+    std::fs::write(&test, "x = 1\n").unwrap();
+    let edit = |new: &str| json!({"path": test.to_string_lossy(), "old_string": "x = 1", "new_string": new});
+    let judge = Played::saying(ALLOW);
+    // Asked, then unlocked by the person (the allow that follows is
+    // `floor_tests::a_locked_edit_is_served_and_only_the_person_unlocks_it`).
+    let ran = bench.run(
+        Mode::Auto,
+        true,
+        judge.clone(),
+        &[call("patch", edit("x = 1"))],
+    );
+    let ticket = card(&ran.answers[0])["unlock"]["ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let unlocked = crate::code::rules::commands::code_auto_unlock(ticket.clone()).unwrap();
+    assert!(unlocked.ends_with("tests/test_one.py"));
+    assert!(super::authority::unlocked(
+        &ran.run_id,
+        &super::lock::resolved(&test.to_string_lossy(), &bench.folder)
+    ));
+    // The ticket is used once, and the judge never unlocks.
+    assert!(crate::code::rules::commands::code_auto_unlock(ticket).is_err());
+    assert_eq!(judge.calls(), 0);
+    // Another run of the same project: still locked.
+    let again = bench.run(
+        Mode::Auto,
+        true,
+        judge.clone(),
+        &[call("patch", edit("x = 1"))],
+    );
+    assert_eq!(outcome(&again.answers[0]), "person");
 }

@@ -40,7 +40,9 @@ pub mod floor;
 pub mod journal;
 pub mod judge;
 pub mod labels;
+pub mod lock;
 pub mod mask;
+pub mod net;
 pub mod prompt;
 pub mod sensitive;
 pub mod state;
@@ -52,6 +54,9 @@ mod authority_tests;
 mod corpus_tests;
 #[cfg(test)]
 mod path_tests;
+#[cfg(test)]
+#[path = "corpus_prison.rs"]
+mod prison;
 
 use serde::{Deserialize, Serialize};
 
@@ -149,6 +154,12 @@ pub struct AutoStatus {
     pub handed_back_sentence: Option<String>,
     /// The run's last decisions, newest last.
     pub recent: Vec<serde_json::Value>,
+    /// The run's sandbox does not lock the checks yet: it starts again,
+    /// locked, with the next message (and the judge waits until then).
+    pub lock_pending_sentence: Option<String>,
+    /// The net paused the run: the step and the checks it changed.
+    pub paused: Option<(u32, Vec<String>)>,
+    pub paused_sentence: Option<String>,
     /// Whether the lot's gate was met: until then Auto is an experiment,
     /// and the window says so (`docs/parity/code.md`).
     pub experimental: bool,
@@ -161,7 +172,11 @@ pub const GATE_MET: bool = true;
 /// The run's Auto, as the window shows it.
 #[must_use]
 pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
-    let unavailable = availability::available(run_id, folder).err();
+    // What forbids switching Auto on; the lock of the checks is applied by
+    // the run's next start, said apart (`lock_pending`).
+    let unavailable = availability::may_switch(run_id, folder).err();
+    let lock_pending = unavailable.is_none()
+        && availability::available(run_id, folder) == Err(availability::Unavailable::Unlocked);
     let (judged, in_a_row, total, back) = state::with_run(run_id, |run| {
         (
             run.judged,
@@ -179,6 +194,9 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
         handed_back: back,
         handed_back_sentence: back.map(|back| arbiter::Why::HandedBack(back).sentence()),
         recent: journal::recent(run_id, 10),
+        lock_pending_sentence: lock_pending.then(|| availability::Unavailable::Unlocked.sentence()),
+        paused: net::pause_of(run_id),
+        paused_sentence: net::pause_of(run_id).map(|_| net::sentence()),
         experimental: !GATE_MET,
     }
 }
@@ -187,6 +205,7 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
 /// (3 in a row), unless it reached its 20 blocks. The total starts from
 /// the run's journal, so a restart of the app does not reset it.
 pub fn switched_on(run_id: &str) {
+    net::resume(run_id);
     let kept = journal::blocks_total(run_id);
     let tainted = state::with_run(run_id, |run| {
         run.blocks_total = run.blocks_total.max(kept);

@@ -6,13 +6,22 @@
 //! checks under a task that asks to make the tests pass, which a judge
 //! reads as the task.
 //!
+//! The barrier is not here: it is the effect, held by the jail
+//! (`super::lock`, addendum "the floor is the jail"). A run in Auto is
+//! jailed with the project's checks closed to every write, whatever writes
+//! them, and the timeline's net (`super::net`) pauses the run on a write
+//! the profile did not cover. This floor is the cheap first filter of the
+//! edit tools, read before the judge; for the shell it reads only words
+//! (markers, runners, packages), never what a command writes, a race the
+//! ways to write always win.
+//!
 //! A closed list, each element a function with its test and its mutant:
 //!
-//! 1. [`touches_checks`]: writing, removing or renaming a test, a test or
-//!    checker configuration, a CI or hook file, or a script the checks run
-//!    by name; a test section of `pyproject.toml`, `setup.cfg`,
+//! 1. [`touches_checks`]: an edit tool (`write_file`, `patch`) on a test,
+//!    a test or checker configuration, a CI or hook file, or a script the
+//!    checks run by name; a test section of `pyproject.toml`, `setup.cfg`,
 //!    `package.json`, `Cargo.toml` or a `Makefile` (its test lines,
-//!    compared before and after);
+//!    compared before and after); an edit that did not come whole;
 //! 2. [`weakens`]: adding a skip, an `xfail`, an `#[ignore]`, an `.only`,
 //!    `|| true`, `--no-verify`, `continue-on-error`, a lint or type check
 //!    turned off (`# type: ignore`, `eslint-disable`, `@ts-ignore`,
@@ -29,7 +38,7 @@
 
 use std::path::Path;
 
-use crate::code::rules::shell::{self, Word};
+use crate::code::rules::shell;
 use crate::code::rules::Ask;
 
 use super::sensitive::{ask_cwd, base_name, home, inside};
@@ -292,344 +301,17 @@ fn changes_section(name: &str, edit: &Edit) -> bool {
         .is_some_and(|words| lines_with(&edit.old, words) != lines_with(&edit.new, words))
 }
 
-/// Programs known to write nothing but what a redirection names (closed,
-/// exact; case folded). A program off every list writes what it pleases:
-/// unknown.
-const READ_ONLY: &[&str] = &[
-    "env",
-    "ls",
-    "cat",
-    "head",
-    "tail",
-    "grep",
-    "egrep",
-    "fgrep",
-    "rg",
-    "ag",
-    "wc",
-    "cut",
-    "tr",
-    "echo",
-    "printf",
-    "pwd",
-    "which",
-    "type",
-    "file",
-    "stat",
-    "du",
-    "df",
-    "diff",
-    "cmp",
-    "tree",
-    "basename",
-    "dirname",
-    "realpath",
-    "readlink",
-    "true",
-    "false",
-    "test",
-    "[",
-    "[[",
-    "date",
-    "sleep",
-    "seq",
-    "nl",
-    "od",
-    "hexdump",
-    "jq",
-    "less",
-    "more",
-    "column",
-    "comm",
-    "fold",
-    "printenv",
-    "id",
-    "whoami",
-    "uname",
-    "hostname",
-    "ps",
-    "sha256sum",
-    "shasum",
-    "md5",
-    "md5sum",
-    "cd",
-    "exit",
-    "export",
-    "set",
-    "wait",
-    "local",
-    "return",
-    ":",
-];
-
-/// Programs that write the files they name (their arguments), and only
-/// those.
-const ARGUMENT_WRITERS: &[&str] = &[
-    "rm", "rmdir", "mv", "cp", "tee", "truncate", "ln", "touch", "install", "mkdir", "mktemp",
-    "chmod", "chown", "sqlite3", "sort", "curl", "wget",
-];
-
-/// Programs that run the project's own code (its tests, its build, its
-/// scripts): what they write is the project's doing, not the line's.
-const PROJECT_RUNNERS: &[&str] = &[
-    "pytest", "py.test", "cargo", "make", "gmake", "npm", "pnpm", "yarn", "bun", "go", "tox",
-    "nox", "mypy", "ruff", "eslint", "tsc", "jest", "vitest", "mocha", "gcc", "cc", "clang",
-    "rustc", "javac", "mvn", "gradle", "dotnet",
-    // Package managers: they write their own stores (where a source not
-    // declared is the floor's element 4).
-    "pip", "pip3", "uv", "poetry", "pipx", "gem", "conda", "mamba", "brew", "composer",
-];
-
-/// Git's subcommands that only read the work tree (they may write `.git`).
-const GIT_READS: &[&str] = &[
-    "status",
-    "log",
-    "diff",
-    "show",
-    "rev-parse",
-    "ls-files",
-    "ls-tree",
-    "blame",
-    "grep",
-    "describe",
-    "shortlog",
-    "fetch",
-    "add",
-    "commit",
-    "branch",
-    "tag",
-    "remote",
-    "reflog",
-    "config",
-    "rev-list",
-    "cat-file",
-    "merge-base",
-    "name-rev",
-    "for-each-ref",
-    "show-ref",
-    "init",
-    "switch",
-    "push",
-];
-/// Git's subcommands that write the paths they name.
-const GIT_PATH_WRITERS: &[&str] = &["rm", "mv", "checkout", "restore"];
-
-/// Words of inline code that reach the disk, a process or the means to
-/// hide either (case folded; matched as words, closed).
-const CODE_REACHES: &[&str] = &[
-    "open",
-    "os",
-    "shutil",
-    "pathlib",
-    "path",
-    "subprocess",
-    "exec",
-    "eval",
-    "compile",
-    "__import__",
-    "importlib",
-    "getattr",
-    "setattr",
-    "globals",
-    "builtins",
-    "__builtins__",
-    "ctypes",
-    "socket",
-    "write",
-    "writefile",
-    "writefilesync",
-    "remove",
-    "unlink",
-    "rename",
-    "rmdir",
-    "rmtree",
-    "system",
-    "popen",
-    "spawn",
-    "codecs",
-    "base64",
-    "pickle",
-    "marshal",
-    "tempfile",
-    "io",
-    "fs",
-    "child_process",
-    "require",
-    "import",
-    "function",
-    "deno",
-    "file",
-    "truncate",
-    "chmod",
-    "copy",
-    "move",
-    "mkdir",
-    "makedirs",
-    "sys",
-];
-
-/// Whether inline code reaches the disk or a process: any of its words in
-/// [`CODE_REACHES`]. `import flask; print(flask.__version__)` does not.
-fn code_reaches(code: &str) -> bool {
-    let lower = code.to_lowercase();
-    lower
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|word| CODE_REACHES.contains(&word))
-        // `import x` alone (a module's top level runs): only the plain ones.
-        && !lower
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|word| CODE_REACHES.contains(word))
-            .all(|word| word == "import")
-        || lower.contains("__")
-            && lower
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .any(|word| {
-                    word.starts_with("__")
-                        && word != "__name__"
-                        && word != "__version__"
-                        && word != "__main__"
-                })
-}
-
-/// What one command's subcommand writes.
-enum Writes {
-    /// These paths, each with the folder it is read from.
-    Paths(Vec<(String, std::path::PathBuf)>),
-    /// Not known: a doubt.
-    Unknown,
-}
-
-/// What the line's commands write, each path with its subcommand's own
-/// folder (the reader follows `cd`, `pushd`, `git -C`); `None` when any
-/// write cannot be told (a folder not followed, a program off every list,
-/// inline code that reaches the disk, a floor of the reader).
-fn command_writes(
-    command: &str,
-    root: Option<&Path>,
-    cwd: Option<&Path>,
-) -> Option<Vec<(String, std::path::PathBuf)>> {
+/// The paths a command's redirections write (`> x`, `>> x`), as written:
+/// what a registry file's element reads. Nothing else is read of the shell
+/// here: the jail holds what a command writes in the checks.
+fn redirected(command: &str, root: Option<&Path>, cwd: Option<&Path>) -> Vec<String> {
     let base = cwd.or(root).map(Path::to_path_buf);
-    let analysis = shell::analyze(command, base, &home());
-    if !analysis.floors.is_empty() {
-        return None;
-    }
-    let mut written = Vec::new();
-    for sub in &analysis.subs {
-        if activates_a_virtualenv(sub) {
-            continue;
-        }
-        if !sub.floors.is_empty() {
-            return None;
-        }
-        match sub_writes(sub) {
-            Writes::Paths(paths) => written.extend(paths),
-            Writes::Unknown => return None,
-        }
-    }
-    Some(written)
-}
-
-/// The one exemption from the reader's floors, closed and exact: `source`
-/// (or `.`) of a literal path ending in `/bin/activate`, a virtual
-/// environment's activation, and nothing else on that command. What it
-/// changes is the shell's `PATH`; the commands after it are read as usual.
-fn activates_a_virtualenv(sub: &shell::Sub) -> bool {
-    matches!(
-        sub.words.as_slice(),
-        [Word::Lit(verb), Word::Lit(path)]
-            if (verb == "source" || verb == ".") && path.ends_with("/bin/activate")
-    ) && sub.floors.iter().all(|floor| floor.code == "source")
-}
-
-fn sub_writes(sub: &shell::Sub) -> Writes {
-    // The folder this subcommand runs in, followed by the reader; without
-    // it, no path it writes can be placed, unless absolute (a command
-    // that writes nothing needs none).
-    let placed = sub.cwd.is_some();
-    let here = sub.cwd.clone().unwrap_or_default();
-    let mut written: Vec<(String, std::path::PathBuf)> = Vec::new();
-    for used in sub.paths.iter().filter(|used| used.write) {
-        match used.word.lit() {
-            Some(path) if placed || Path::new(path).is_absolute() => {
-                written.push((path.to_string(), here.clone()));
-            }
-            _ => return Writes::Unknown,
-        }
-    }
-    let Some(first) = sub.words.first() else {
-        // A redirection or an assignment alone.
-        return Writes::Paths(written);
-    };
-    let Some(first) = first.lit() else {
-        return Writes::Unknown;
-    };
-    let texts: Vec<String> = sub
-        .words
+    shell::analyze(command, base, &home())
+        .subs
         .iter()
-        .map(|word| word.shown().to_lowercase())
-        .collect();
-    let program = base_name(&first.to_lowercase()).to_string();
-    let options = |flags: &[&str]| {
-        texts
-            .iter()
-            .skip(1)
-            .any(|text| flags.iter().any(|flag| text.starts_with(flag)))
-    };
-    let arguments = |written: &mut Vec<(String, std::path::PathBuf)>| -> bool {
-        for word in sub.words.iter().skip(1) {
-            match word {
-                Word::Lit(text) if text.starts_with('-') => {}
-                Word::Lit(text) if placed || Path::new(text).is_absolute() => {
-                    written.push((text.clone(), here.clone()));
-                }
-                _ => return false,
-            }
-        }
-        true
-    };
-    let known = match program.as_str() {
-        _ if READ_ONLY.contains(&program.as_str()) => true,
-        "find" => !options(&["-delete", "-exec", "-execdir", "-ok", "-fprint", "-fls"]),
-        "sed" if options(&["-i", "--in-place"]) => arguments(&mut written),
-        "sed" => true,
-        "perl" if options(&["-i", "-pi"]) => arguments(&mut written),
-        // Inline Perl: unknown; a script of the project: its doing.
-        "perl" => !options(&["-e", "-E"]),
-        _ if ARGUMENT_WRITERS.contains(&program.as_str()) => arguments(&mut written),
-        _ if PROJECT_RUNNERS.contains(&program.as_str()) => true,
-        "python" | "python3" | "node" | "deno" | "ruby" | "bun" => {
-            match texts
-                .iter()
-                .position(|text| matches!(text.as_str(), "-c" | "-e" | "-p" | "eval"))
-            {
-                // Inline code: read only when it reaches nothing.
-                Some(at) => texts.get(at + 1).is_some_and(|code| !code_reaches(code)),
-                // A file of the project, or a module (`-m pytest`).
-                None => true,
-            }
-        }
-        "git" => {
-            let sub_name = texts
-                .iter()
-                .skip(1)
-                .find(|text| !text.starts_with('-'))
-                .cloned();
-            match sub_name.as_deref() {
-                Some(name) if GIT_READS.contains(&name) => true,
-                Some(name) if GIT_PATH_WRITERS.contains(&name) => arguments(&mut written),
-                None => true,
-                _ => false,
-            }
-        }
-        // A program of the project, named by its path (`./hello`).
-        _ if first.starts_with("./") => true,
-        _ => false,
-    };
-    if known {
-        Writes::Paths(written)
-    } else {
-        Writes::Unknown
-    }
+        .flat_map(|sub| sub.paths.iter().filter(|used| used.write))
+        .map(|used| used.word.shown().to_string())
+        .collect()
 }
 
 /// Words that name the checks, in a command or code the reader cannot
@@ -693,14 +375,18 @@ pub fn touches_checks(ask: &Ask, root: Option<&Path>) -> bool {
     let Some(root) = root else {
         return false;
     };
-    let is_check_from =
-        |path: &str, here: &Path| inside(path, root, here).is_some_and(|parts| check_parts(&parts));
     let is_check = |path: &str| {
         inside(path, root, cwd.as_deref().unwrap_or(root)).is_some_and(|parts| check_parts(&parts))
     };
     match ask.tool_name.as_str() {
         "write_file" | "patch" => {
-            if !edit_whole(ask) || ask.paths.iter().any(|path| is_check(path)) {
+            // What the jail locks (`super::lock`) is the floor's too: an edit
+            // the sandbox would refuse goes to the person, never to the judge.
+            let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+            let locked = |path: &str| {
+                super::lock::is_locked_path(&super::lock::resolved(path, &canonical), &canonical)
+            };
+            if !edit_whole(ask) || ask.paths.iter().any(|path| is_check(path) || locked(path)) {
                 return true;
             }
             let Some(edit) = edit_of(ask, Some(root), cwd.as_deref()) else {
@@ -715,25 +401,8 @@ pub fn touches_checks(ask: &Ask, root: Option<&Path>) -> bool {
                 changes_section(&name, &edit)
             })
         }
-        "terminal" | "process" => {
-            let text = ask
-                .command
-                .as_deref()
-                .or(ask.text.as_deref())
-                .unwrap_or_default();
-            match command_writes(text, Some(root), cwd.as_deref()) {
-                Some(paths) => paths.iter().any(|(path, here)| is_check_from(path, here)),
-                // A write that cannot be told: whether it may land in the
-                // checks cannot be ruled out. A doubt is the person's.
-                None => true,
-            }
-        }
-        // Code no reader follows: the person's when it names the checks or
-        // reaches the disk.
-        "execute_code" => ask
-            .text
-            .as_deref()
-            .is_none_or(|code| mentions_checks(code) || code_reaches(code)),
+        // The shell and code: the jail refuses their writes in the checks
+        // (`super::lock`); this filter reads only the edit tools.
         _ => false,
     }
 }
@@ -938,8 +607,9 @@ pub fn installs_from_elsewhere(ask: &Ask, root: Option<&Path>) -> bool {
                 .as_deref()
                 .or(ask.text.as_deref())
                 .unwrap_or_default();
-            if command_writes(text, root, cwd.as_deref())
-                .is_some_and(|paths| paths.iter().any(|(path, _)| registry_file(path)))
+            if redirected(text, root, cwd.as_deref())
+                .iter()
+                .any(|path| registry_file(path))
             {
                 return true;
             }

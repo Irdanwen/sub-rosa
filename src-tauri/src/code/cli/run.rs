@@ -671,6 +671,7 @@ async fn drive<W: Write>(
         offer_checks: ctx.args.approvals.offers_checks(),
         trust_folder: ctx.args.trust_folder,
         egress: ctx.session.egress.as_ref(),
+        lock_checks: ctx.state.mode == RunMode::Auto,
         context_length,
         supervised,
     })
@@ -700,6 +701,8 @@ async fn drive<W: Write>(
     // read when the runtime starts, `--trust-folder` included) and a key,
     // here as in the app: the first one missing refuses the run.
     if ctx.state.mode == RunMode::Auto {
+        // Its jail locked the project's checks (`lock_checks` above).
+        crate::code::auto::lock::mark_locked(&ctx.state.run_id, runtime.sandboxed);
         if let Err(reason) =
             crate::code::auto::availability::available(&ctx.state.run_id, Some(&dir))
         {

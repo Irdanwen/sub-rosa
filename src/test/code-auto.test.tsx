@@ -12,7 +12,12 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 import { AgentToolPartRow } from "../components/agent/AgentToolRow";
 import { ModeSwitch } from "../components/code/modes/ModeSwitch";
 import { autoBlocked, type RunMode } from "../lib/code/modes";
-import { ruleApprovalDescription } from "../lib/code/rule-approval";
+import {
+  rememberRuleApproval,
+  ruleApprovalDescription,
+  ruleApprovalFor,
+  unlockCheck,
+} from "../lib/code/rule-approval";
 import { isFramed, trustLabelOf } from "../lib/code/trust-labels";
 import sources from "../lib/code/trust-sources.json";
 
@@ -148,5 +153,29 @@ describe("a card Auto gave back", () => {
     };
     const text = ruleApprovalDescription(`subrosa-rule-approval ${JSON.stringify(card)}`);
     expect(text).toContain("Auto handed control back to you: it blocked 3 actions in a row.");
+  });
+});
+
+describe("a check the sandbox locks", () => {
+  const card = {
+    tool: "patch",
+    command: "tests/test_total.py",
+    auto: { why: "floor:checks", sentence: "Auto sends a change to the tests to you." },
+    unlock: { ticket: "0123456789abcdef0123456789abcdef", file: "tests/test_total.py" },
+  };
+  const rule = "plugin_rule:subrosa_rule:0123456789abcdef";
+
+  it("offers to unlock that file for the run, with the app's own ticket", async () => {
+    rememberRuleApproval("s1", "r1", rule, `subrosa-rule-approval ${JSON.stringify(card)}`);
+    expect(ruleApprovalFor("s1", "r1")?.unlock).toEqual(card.unlock);
+    await unlockCheck("s1", "r1");
+    expect(mocks.invoke).toHaveBeenCalledWith("code_auto_unlock", { ticket: card.unlock.ticket });
+    expect(ruleApprovalFor("s1", "r1")?.unlock).toBeNull();
+  });
+
+  it("offers nothing for a ticket that is not the app's shape", () => {
+    const forged = { ...card, unlock: { ticket: "../../x", file: "tests/test_total.py" } };
+    rememberRuleApproval("s1", "r2", rule, `subrosa-rule-approval ${JSON.stringify(forged)}`);
+    expect(ruleApprovalFor("s1", "r2")?.unlock).toBeNull();
   });
 });

@@ -3,7 +3,7 @@ import { IconShieldBreak } from "central-icons/IconShieldBreak";
 import { useId, useState } from "react";
 import type { AgentChatApprovalPart } from "../../lib/agent-chat-runtime";
 import { t } from "../../lib/i18n";
-import { ruleApprovalFor, setRuleEdit } from "../../lib/code/rule-approval";
+import { ruleApprovalFor, setRuleEdit, unlockCheck } from "../../lib/code/rule-approval";
 import { TrustFromApproval } from "./ProjectTrust";
 
 // The card's "always" note lives with the check approvals; the approval card
@@ -34,7 +34,47 @@ export function ApprovalDescription({ part }: { part: AgentChatApprovalPart }) {
         <RuleEditor part={part} proposals={rule.proposals} />
       ) : null}
       {rule?.offerTrust && pending ? <TrustFromApproval /> : null}
+      {rule?.unlock && pending ? <UnlockCheck part={part} file={rule.unlock.file} /> : null}
     </>
+  );
+}
+
+/** Lifts the sandbox's lock of one check for the run (lot C8.1, ADR-0141):
+ * the person's gesture, never the judge's. */
+function UnlockCheck({ part, file }: { part: AgentChatApprovalPart; file: string }) {
+  const [state, setState] = useState<"idle" | "done" | "failed">("idle");
+  if (state === "done") {
+    return (
+      <p className="code-rule-hint" role="status">
+        {t("Unlocked for this run: the agent's next edits of {file} go on without asking.", {
+          file,
+        })}
+      </p>
+    );
+  }
+  return (
+    <p className="code-rule-hint">
+      <button
+        type="button"
+        className="code-rule-unlock"
+        onClick={() => {
+          unlockCheck(part.sessionId, part.id).then(
+            () => setState("done"),
+            () => setState("failed"),
+          );
+        }}
+      >
+        {t("Unlock {file} for this run", { file })}
+      </button>
+      {state === "failed" ? (
+        <span role="alert">
+          {" "}
+          {t(
+            "This card can no longer unlock its file. Answer it, and Sub Rosa asks again next time.",
+          )}
+        </span>
+      ) : null}
+    </p>
   );
 }
 
