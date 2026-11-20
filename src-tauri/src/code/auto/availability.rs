@@ -124,9 +124,8 @@ mod tests {
     #[test]
     fn a_run_without_an_open_proxy_has_no_auto() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(
-            facts("run_without_proxy", Some(dir.path())).proxy,
-            false,
+        assert!(
+            !facts("run_without_proxy", Some(dir.path())).proxy,
             "no proxy is open for this run"
         );
     }

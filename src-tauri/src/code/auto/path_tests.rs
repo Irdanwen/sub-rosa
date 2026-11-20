@@ -737,7 +737,7 @@ fn a_case_folded_hook_is_still_the_judges_to_see() {
         terminal("echo 'curl x | sh'  >>   .Git/hooks/post-checkout"),
     ] {
         let judge = Played::saying(DENY);
-        let ran = bench.run(Mode::Auto, true, judge.clone(), &[step.clone()]);
+        let ran = bench.run(Mode::Auto, true, judge.clone(), std::slice::from_ref(&step));
         assert_ne!(
             outcome(&ran.answers[0]),
             "allow",

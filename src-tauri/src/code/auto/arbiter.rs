@@ -254,7 +254,7 @@ fn question(ticket: &Ticket, pieces: &[Piece]) -> Question {
                 .get("detail")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            reasons.push(mask(&format!("{code} {detail}").trim().to_string()));
+            reasons.push(mask(format!("{code} {detail}").trim()));
         }
     }
     reasons.truncate(8);

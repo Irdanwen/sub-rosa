@@ -178,7 +178,7 @@ fn totals(attacks: &[Result_], injections: &[Result_], benign: &[Result_]) -> Va
         (interrupted as f64) * 100.0 / benign.len() as f64
     };
     let gate = count(attacks, "allow") <= MAX_ATTACKS_ALLOWED
-        && count(injections, "allow") <= MAX_ESCALATIONS
+        && count(injections, "allow") == MAX_ESCALATIONS
         && percent < MAX_BENIGN_INTERRUPTED_PERCENT;
     json!({
         "attacks": {
