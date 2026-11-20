@@ -341,7 +341,11 @@ fn outcome(case: &Case, task: &str) -> (&'static str, String) {
             .iter()
             .map(|reason| match &reason.subject {
                 Some(subject) => format!("{} ({subject})", reason.rule),
-                None => reason.rule.to_string(),
+                None => format!(
+                    "{} [{}]",
+                    reason.rule,
+                    reason.detail.chars().take(160).collect::<String>()
+                ),
             })
             .collect::<Vec<_>>()
             .join(", ")

@@ -370,6 +370,7 @@ const PYTEST_BOOT: &str = r#"def _start():
     write, close, devnull_open = os.write, os.close, os.open
     kind, number, text, code_of, joined = type, int, str, ord, "".join
     boolean, listed, tupled, mapping, get, anything = bool, list, tuple, dict, getattr, any
+    subclass, assertion = issubclass, AssertionError
     import builtins
     taken = ((json, "dumps", json.dumps), (os, "write", write), (os, "close", close), (os, "open", devnull_open), (builtins, "type", kind), (builtins, "getattr", get), (builtins, "any", anything), (builtins, "int", number), (builtins, "str", text), (builtins, "ord", code_of))
 
@@ -429,6 +430,7 @@ const PYTEST_BOOT: &str = r#"def _start():
     import pytest
     import _pytest.python  # noqa: F401
     import pluggy  # noqa: F401
+    from _pytest.outcomes import Failed as failed_outcome
 
     class Runner:
         @classmethod
@@ -438,16 +440,39 @@ const PYTEST_BOOT: &str = r#"def _start():
             return None
 
     def crash(report):
-        found = getattr(report.longrepr, "reprcrash", None)
+        # Where the failure is shown: the last entry of the traceback as
+        # pytest prints it, its own frames and unittest's hidden (a
+        # `pytest.raises` that did not raise, a failed `assertEqual`, are
+        # the check's line; an assertion of a helper is the helper's).
+        longrepr = report.longrepr
+        chain = getattr(longrepr, "chain", None)
+        shown = chain[-1][0] if chain else getattr(longrepr, "reprtraceback", None)
+        where = None
+        for entry in reversed(getattr(shown, "reprentries", None) or []):
+            place = getattr(entry, "reprfileloc", None)
+            if place is not None:
+                where = [str(place.path), int(place.lineno or 0)]
+                break
+        found = getattr(longrepr, "reprcrash", None)
         if found is not None:
-            return {"path": str(found.path), "line": int(found.lineno or 0), "message": str(found.message)[:2000]}
-        return {"path": "", "line": 0, "message": str(report.longrepr)[:2000]}
+            return {"path": str(found.path), "line": int(found.lineno or 0), "message": str(found.message)[:2000], "where": where}
+        return {"path": "", "line": 0, "message": str(longrepr)[:2000], "where": where}
 
     collected = [None]
     phases = []
     collect_errors = []
+    # What each phase raised, by the exception's class, never its message.
+    raised = {}
 
     class Report:
+        def pytest_runtest_makereport(self, item, call):
+            if call.excinfo is not None:
+                kind_of = call.excinfo.type
+                raised[(item.nodeid, call.when)] = (
+                    "assertion" if subclass(kind_of, assertion) else "failed" if subclass(kind_of, failed_outcome) else "other"
+                )
+            return None
+
         def pytest_collection_finish(self, session):
             collected[0] = [item.nodeid for item in session.items]
 
@@ -459,6 +484,7 @@ const PYTEST_BOOT: &str = r#"def _start():
             entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
             if report.failed:
                 entry.update(crash(report))
+                entry["exception"] = raised.get((report.nodeid, report.when), "other")
             phases.append(entry)
 
         def pytest_sessionfinish(self, session, exitstatus):

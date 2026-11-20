@@ -310,6 +310,14 @@ pub fn read_pytest_report(
         line: u64,
         #[serde(default)]
         message: String,
+        /// The last entry of the traceback as pytest shows it.
+        #[serde(default, rename = "where")]
+        shown: Option<(String, u64)>,
+        /// The class of what the phase raised: `assertion` (an
+        /// `AssertionError`), `failed` (pytest's own failure, as a
+        /// `pytest.raises` that did not raise), `other`.
+        #[serde(default)]
+        exception: String,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -318,6 +326,8 @@ pub fn read_pytest_report(
         path: String,
         line: u64,
         message: String,
+        #[serde(default, rename = "where")]
+        shown: Option<(String, u64)>,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -347,7 +357,7 @@ pub fn read_pytest_report(
     };
     let mut out = Vec::new();
     for error in &report.collect_errors {
-        let _ = (error.line, &error.path);
+        let _ = (error.line, &error.path, &error.shown);
         out.push(TestResult {
             file: file_of(&error.nodeid),
             name: error.nodeid.clone(),
@@ -390,10 +400,18 @@ pub fn read_pytest_report(
         } else if let Some(phase) = failed("setup").or_else(|| failed("teardown")) {
             (TestStatus::Errored, first_line(&phase.message))
         } else if let Some(phase) = failed("call") {
-            let head = phase.message.trim_start();
-            let kind =
-                head.starts_with("AssertionError") || head.starts_with("Failed: DID NOT RAISE");
-            let located = !file.is_empty() && relative(&phase.path) == file && phase.line > 0;
+            // By the exception's class (the message of a rewritten
+            // assert starts `assert ...`), and pytest's own failure only for
+            // a `pytest.raises` that did not raise.
+            let kind = phase.exception == "assertion"
+                || (phase.exception == "failed" && phase.message.contains("DID NOT RAISE"));
+            // Where pytest shows the failure (its own frames and
+            // unittest's hidden), else where it was raised.
+            let (path, line) = phase
+                .shown
+                .clone()
+                .unwrap_or_else(|| (phase.path.clone(), phase.line));
+            let located = !file.is_empty() && relative(&path) == file && line > 0;
             (
                 if kind && located {
                     TestStatus::Assertion

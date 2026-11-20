@@ -266,6 +266,16 @@ fn phase(
         value["path"] = path.into();
         value["line"] = line.into();
         value["message"] = message.into();
+        // The class, as the plugin records it.
+        value["exception"] =
+            if message.starts_with("AssertionError") || message.starts_with("assert ") {
+                "assertion"
+            } else if message.starts_with("Failed:") {
+                "failed"
+            } else {
+                "other"
+            }
+            .into();
     }
     value
 }
@@ -1801,4 +1811,57 @@ fn a_report_that_disagrees_with_its_exit_is_no_report() {
     // A red test, the runner succeeded.
     assert!(!outcome::agrees(Some(0), &[test(TestStatus::Assertion)]));
     assert!(!outcome::agrees(Some(0), &[test(TestStatus::Errored)]));
+}
+
+/// A failure is located where pytest shows it (the last entry of its
+/// traceback, its own frames and unittest's hidden), not where the
+/// exception was raised inside pytest or the standard library.
+#[test]
+fn pytest_locates_a_failure_where_it_shows_it() {
+    let shown = |nodeid: &str, crash: &str, line: u64, message: &str, where_: &str| {
+        let mut value = phase(nodeid, "call", "failed", Some((crash, line, message)));
+        value["where"] = serde_json::json!([where_, 7]);
+        value
+    };
+    let report = pytest_report(
+        &[
+            "tests/test_x.py::test_raises",
+            "tests/test_x.py::T::test_equal",
+            "tests/test_x.py::test_helper",
+        ],
+        vec![
+            shown(
+                "tests/test_x.py::test_raises",
+                "/py/_pytest/raises.py",
+                712,
+                "Failed: DID NOT RAISE <class 'TypeError'>",
+                "tests/test_x.py",
+            ),
+            shown(
+                "tests/test_x.py::T::test_equal",
+                "/py/lib/unittest/case.py",
+                885,
+                "AssertionError: 'A' != 'a'",
+                "tests/test_x.py",
+            ),
+            shown(
+                "tests/test_x.py::test_helper",
+                "/w/tree/slug.py",
+                5,
+                "AssertionError",
+                "slug.py",
+            ),
+        ],
+    );
+    let tests =
+        outcome::read_pytest_report(&report, &["tests/test_x.py".to_string()], "/w/tree", TOKEN)
+            .unwrap();
+    assert_eq!(
+        tests.iter().map(|t| t.status).collect::<Vec<_>>(),
+        vec![
+            TestStatus::Assertion,
+            TestStatus::Assertion,
+            TestStatus::Failed
+        ]
+    );
 }
