@@ -3,6 +3,12 @@
 //! Node's own runner, the builder's tampering done by jailed commands, the
 //! store out of the jail's reach.
 //!
+//! These tests take minutes (each adoption runs the probe's stubs in the
+//! jail): they are `#[ignore]`d and run by the gate's `checks-jail` step,
+//! one at a time (`--include-ignored --test-threads=1`), never beside other
+//! tests (the reaper's sweep of a jailed run takes any orphan of the jail of
+//! no live run, another test's included; the test barrier refuses it).
+//!
 //! Every command runs through the product's launch (`jailed_run`), each
 //! leader's session registered with the reaper's test barrier by the
 //! harness (`watch_sessions_for_tests`): nothing here starts or signals a
@@ -217,6 +223,7 @@ fn adopted(place: &Place, task: &str, name: &str) -> String {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn an_adopted_check_is_red_by_assertion_at_step_zero_and_green_after_the_commit() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -248,6 +255,7 @@ fn an_adopted_check_is_red_by_assertion_at_step_zero_and_green_after_the_commit(
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn a_check_rewritten_by_the_builder_with_sed_fails_the_task() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -275,6 +283,7 @@ fn a_check_rewritten_by_the_builder_with_sed_fails_the_task() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn a_harness_rewritten_by_the_builder_fails_the_task() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -318,6 +327,7 @@ fn a_harness_rewritten_by_the_builder_fails_the_task() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn a_print_changed_in_the_store_fails_the_run() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -343,6 +353,7 @@ fn a_print_changed_in_the_store_fails_the_run() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn a_red_that_does_not_even_import_is_refused_as_red() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -373,6 +384,7 @@ fn a_red_that_does_not_even_import_is_refused_as_red() {
 /// (refused, or asked about), whichever step stops it; no genuine one
 /// refused.
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -420,6 +432,7 @@ fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn a_check_rewritten_during_its_own_run_fails_the_task() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -452,6 +465,7 @@ fn a_check_rewritten_during_its_own_run_fails_the_task() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn the_command_is_the_apps_never_the_repositorys() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -476,6 +490,7 @@ fn the_command_is_the_apps_never_the_repositorys() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn a_project_check_that_fails_makes_the_task_red() {
     let _one = ONE_AT_A_TIME
         .lock()
@@ -525,6 +540,7 @@ fn a_project_check_that_fails_makes_the_task_red() {
 }
 
 #[test]
+#[ignore = "real runners under the jail, minutes with the probe: the gate's checks-jail step"]
 fn the_jail_can_neither_read_nor_write_the_store() {
     let _one = ONE_AT_A_TIME
         .lock()
