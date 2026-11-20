@@ -700,6 +700,12 @@ mod tests {
         assert_eq!(args.dir, Some(PathBuf::from("/work/repo")));
         assert_eq!(args.model.as_deref(), Some("kimi-k2-7-code"));
         assert_eq!(args.mode, Some(RunMode::Plan));
+        // Auto (lot C8.1) is read too; whether it may run is the run's.
+        let auto = run(&[
+            "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "p", "--mode", "auto",
+        ])
+        .unwrap();
+        assert_eq!(auto.mode, Some(RunMode::Auto));
         assert_eq!(args.budget_usd, Some(0.5));
         assert_eq!(args.prompt, PromptSource::Text("crée hello.py".into()));
         assert_eq!(args.data_dir, Some(PathBuf::from("/data")));
@@ -741,7 +747,7 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
-        assert!(run(&["--resume", "r", "--prompt", "p", "--mode", "auto"]).is_err());
+        assert!(run(&["--resume", "r", "--prompt", "p", "--mode", "yolo"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--budget", "0"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--budget", "250"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--model", "two words"]).is_err());
