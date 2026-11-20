@@ -68,7 +68,7 @@ pub struct JailStepZero<'a> {
 
 impl JailStepZero<'_> {
     fn lent(&self) -> Vec<(String, String)> {
-        deps::print(self.jail.folder)
+        deps::print_lent(self.jail.folder, &[self.jail.runs_root])
     }
 }
 

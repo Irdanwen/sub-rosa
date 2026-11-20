@@ -8,9 +8,10 @@
 //! An assertion failure is told from every other failure by what the
 //! runner itself records, never by a loose pattern over the output:
 //!
-//! - pytest: a `<failure>` (never an `<error>`: a collection error, an
-//!   import that fails, a fixture that breaks) whose message is the
-//!   `AssertionError` the assert statement raised;
+//! - pytest: the app's own plugin's report (`read_pytest_report`): a call
+//!   that failed on the `AssertionError` the assert statement raised (or a
+//!   `pytest.raises` that did not raise), located in the check file; never a
+//!   setup, a teardown or a collection that failed;
 //! - Node: a failure whose cause is `AssertionError [ERR_ASSERTION]`, with
 //!   its `code: 'ERR_ASSERTION'`; a file that does not import is reported
 //!   as a test named after the file, its cause no assertion;
@@ -280,73 +281,138 @@ pub fn read_node_junit(xml: &str, file: &str) -> Option<Vec<TestResult>> {
     Some(out)
 }
 
-/// pytest's junit report of a run over `files`: each testcase is placed in
-/// the check file its `file` attribute or its `classname` names (a dotted
-/// module path); one placed in none is an error of the run.
+/// The report of the app's pytest plugin (`exec`'s boot script) for a run
+/// over `files` in `tree`: one JSON document, nothing beside it, carrying
+/// this run's `token`; the collection's test ids and every phase of every
+/// test, each test collected reported and none reported uncollected. Then,
+/// per test: skipped in any phase, skipped; its setup or teardown failed,
+/// errored (a fixture, an import); its call failed on an `AssertionError`
+/// or a `pytest.raises` that did not raise, LOCATED in the check file (the
+/// crash's frame: an assertion of a helper of the project's is no red of
+/// the check), an assertion; any other failure, failed. A collection error
+/// is a test that errored. Anything else: `None`, not verifiable.
 #[must_use]
-pub fn read_pytest_junit(xml: &str, files: &[String]) -> Option<Vec<TestResult>> {
-    let cases = read_junit(xml)?;
-    let module_of = |path: &str| path.trim_end_matches(".py").replace('/', ".");
-    let mut out = Vec::new();
-    for case in cases {
-        let name = case.attrs.get("name").cloned().unwrap_or_default();
-        let classname = case.attrs.get("classname").cloned().unwrap_or_default();
-        let declared = case.attrs.get("file").cloned();
-        let file = files
+pub fn read_pytest_report(
+    text: &str,
+    files: &[String],
+    tree: &str,
+    token: &str,
+) -> Option<Vec<TestResult>> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Phase {
+        nodeid: String,
+        when: String,
+        outcome: String,
+        #[serde(default)]
+        path: String,
+        #[serde(default)]
+        line: u64,
+        #[serde(default)]
+        message: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Failed {
+        nodeid: String,
+        path: String,
+        line: u64,
+        message: String,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Report {
+        token: String,
+        collected: Option<Vec<String>>,
+        phases: Vec<Phase>,
+        collect_errors: Vec<Failed>,
+    }
+    // One document: serde refuses anything after it but whitespace.
+    let report: Report = serde_json::from_str(text.trim()).ok()?;
+    if token.is_empty() || report.token != token {
+        return None;
+    }
+    let file_of = |nodeid: &str| {
+        let path = nodeid.split("::").next().unwrap_or_default();
+        files
             .iter()
-            .find(|file| {
-                declared.as_deref() == Some(file.as_str())
-                    || classname == module_of(file)
-                    || classname.starts_with(&format!("{}.", module_of(file)))
-                    // A collection error names the module in `name`.
-                    || (classname.is_empty() && name == module_of(file))
-            })
+            .find(|file| file.as_str() == path)
             .cloned()
-            .unwrap_or_default();
-        let (status, detail) = if let Some((message, _)) = case.error {
-            (TestStatus::Errored, first_line(&message))
-        } else if case.skipped {
+            .unwrap_or_default()
+    };
+    let relative = |path: &str| {
+        path.strip_prefix(tree)
+            .map(|rest| rest.trim_start_matches('/').to_string())
+            .unwrap_or_else(|| path.to_string())
+    };
+    let mut out = Vec::new();
+    for error in &report.collect_errors {
+        let _ = (error.line, &error.path);
+        out.push(TestResult {
+            file: file_of(&error.nodeid),
+            name: error.nodeid.clone(),
+            status: TestStatus::Errored,
+            detail: first_line(&error.message),
+        });
+    }
+    let collected = match report.collected {
+        Some(collected) => collected,
+        // No collection finished: only its errors to read.
+        None if !report.collect_errors.is_empty() && report.phases.is_empty() => Vec::new(),
+        None => return None,
+    };
+    let unique: BTreeSet<&String> = collected.iter().collect();
+    if unique.len() != collected.len() {
+        return None;
+    }
+    // Every phase of a collected test, every collected test reported.
+    let mut phases: BTreeMap<&str, Vec<&Phase>> = BTreeMap::new();
+    for phase in &report.phases {
+        if !unique.contains(&phase.nodeid)
+            || !["setup", "call", "teardown"].contains(&phase.when.as_str())
+        {
+            return None;
+        }
+        phases.entry(phase.nodeid.as_str()).or_default().push(phase);
+    }
+    if phases.len() != collected.len() {
+        return None;
+    }
+    for nodeid in &collected {
+        let file = file_of(nodeid);
+        let seen = &phases[nodeid.as_str()];
+        let failed = |when: &str| {
+            seen.iter()
+                .find(|p| p.when == when && p.outcome == "failed")
+        };
+        let (status, detail) = if seen.iter().any(|p| p.outcome == "skipped") {
             (TestStatus::Skipped, String::new())
-        } else if let Some((message, body)) = case.failure {
-            // pytest records the exception's own line: `AssertionError`
-            // for a failed `assert`, its rewritten comparison in the text;
-            // `Failed: DID NOT RAISE` for a `pytest.raises` whose block did
-            // not raise. Either counts only when the failure is located in
-            // the check file itself (the traceback's last `path:line:`): an
-            // assertion of a helper of the project's is no red of the check.
-            let head = message.trim_start();
-            let kind = head.starts_with("AssertionError")
-                || head.starts_with("Failed: DID NOT RAISE")
-                || (head.starts_with("assert ") && body.lines().any(|line| line.starts_with("E ")));
-            let located = body
-                .lines()
-                .rev()
-                .map(str::trim_end)
-                .find(|line| !line.is_empty())
-                .and_then(|last| last.split_once(':'))
-                .is_some_and(|(path, rest)| {
-                    file == path
-                        && rest.split_once(':').is_some_and(|(line, _)| {
-                            !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit())
-                        })
-                });
-            let assertion = kind && located;
-            let status = if assertion {
-                TestStatus::Assertion
-            } else {
-                TestStatus::Failed
-            };
-            (status, first_line(&message))
-        } else {
+        } else if let Some(phase) = failed("setup").or_else(|| failed("teardown")) {
+            (TestStatus::Errored, first_line(&phase.message))
+        } else if let Some(phase) = failed("call") {
+            let head = phase.message.trim_start();
+            let kind =
+                head.starts_with("AssertionError") || head.starts_with("Failed: DID NOT RAISE");
+            let located = !file.is_empty() && relative(&phase.path) == file && phase.line > 0;
+            (
+                if kind && located {
+                    TestStatus::Assertion
+                } else {
+                    TestStatus::Failed
+                },
+                first_line(&phase.message),
+            )
+        } else if seen
+            .iter()
+            .any(|p| p.when == "call" && p.outcome == "passed")
+        {
             (TestStatus::Passed, String::new())
+        } else {
+            (TestStatus::Errored, "no call was reported".to_string())
         };
         out.push(TestResult {
             file,
-            name: if classname.is_empty() {
-                name
-            } else {
-                format!("{classname}::{name}")
-            },
+            name: nodeid.clone(),
             status,
             detail,
         });
@@ -450,12 +516,34 @@ pub fn read_libtest(text: &str, file: &str) -> Option<Vec<TestResult>> {
     Some(out)
 }
 
-/// vitest's (`--reporter=json`) or jest's (`--json`) report, its files
-/// relative to `root`.
+/// The report of the app's reporter for vitest or jest (`exec`): one JSON
+/// document carrying this run's `token`, its files relative to `root`, as
+/// many tests as its `numTotalTests` says.
 #[must_use]
-pub fn read_js_json(json: &str, root: &str, ecosystem: Ecosystem) -> Option<Vec<TestResult>> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+pub fn read_js_json(
+    json: &str,
+    root: &str,
+    ecosystem: Ecosystem,
+    token: &str,
+) -> Option<Vec<TestResult>> {
+    let value: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    if token.is_empty() || value.get("token")?.as_str()? != token {
+        return None;
+    }
+    let declared = value.get("numTotalTests")?.as_u64()?;
     let suites = value.get("testResults")?.as_array()?;
+    let counted: usize = suites
+        .iter()
+        .map(|suite| {
+            suite
+                .get("assertionResults")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len)
+        })
+        .sum();
+    if counted as u64 != declared {
+        return None;
+    }
     let mut out = Vec::new();
     for suite in suites {
         let name = suite.get("name")?.as_str()?;

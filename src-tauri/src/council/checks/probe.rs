@@ -311,7 +311,7 @@ fn py_defines(code: &str, symbol: &str) -> bool {
 
 /// `text` with `symbol`'s exported definition renamed, or `None` when none
 /// of the forms the app rewrites is there.
-fn js_renamed(text: &str, symbol: &str) -> Option<String> {
+fn js_renamed(text: &str, symbol: &str, marks: &Marks) -> Option<String> {
     let code = vet::code_view(Lang::Js, text);
     let pattern = fixed(&format!(
         r"\bexport\s+(?:(async\s+)?function\s*(\*?)\s*|(const|let|var)\s+){symbol}\b"
@@ -319,11 +319,12 @@ fn js_renamed(text: &str, symbol: &str) -> Option<String> {
     let found = pattern.captures(&code)?;
     let whole = found.get(0)?;
     let replacement = match found.get(3) {
-        Some(kind) => format!("{} __subrosa_original_{symbol}", kind.as_str()),
+        Some(kind) => format!("{} {}{symbol}", kind.as_str(), marks.original),
         None => format!(
-            "{}function{} __subrosa_original_{symbol}",
+            "{}function{} {}{symbol}",
             found.get(1).map_or("", |m| m.as_str()),
-            found.get(2).map_or("", |m| m.as_str())
+            found.get(2).map_or("", |m| m.as_str()),
+            marks.original
         ),
     };
     let mut out = String::with_capacity(text.len() + 32);
@@ -427,6 +428,7 @@ pub fn stubs(
     if functions.is_empty() {
         return Err("the card names no function the app can replace".into());
     }
+    let marks = Marks::drawn();
     // Each target with the file's content once its subject is renamed (JS)
     // or as it is (Python, Rust).
     let mut targets: Vec<(Target, String)> = Vec::new();
@@ -441,7 +443,7 @@ pub fn stubs(
                     let code = vet::code_view(Lang::Python, &text);
                     (named || py_defines(&code, symbol)).then(|| text.clone())
                 }
-                Lang::Js => js_renamed(&text, symbol),
+                Lang::Js => js_renamed(&text, symbol, &marks),
                 Lang::Rust => rs_body(&text, symbol).map(|_| text.clone()),
             };
             if let Some(base) = base {
@@ -460,7 +462,7 @@ pub fn stubs(
             "no function the card names could be replaced where the checks import it".into(),
         );
     }
-    let mut answers: Vec<(String, bool, Answer)> = generic(lang)
+    let mut answers: Vec<(String, bool, Answer)> = generic(lang, &marks)
         .into_iter()
         .map(|(name, answer)| (name.to_string(), false, answer))
         .collect();
@@ -499,7 +501,7 @@ pub fn stubs(
                 .position(|file| file.path == target.path)
                 .map(|at| files.remove(at).content)
                 .unwrap_or_else(|| base.clone());
-            let Some(content) = install(lang, &current, &target.symbol, &answer) else {
+            let Some(content) = install(lang, &current, &target.symbol, &answer, &marks) else {
                 continue;
             };
             files.push(CheckFile {
@@ -518,6 +520,44 @@ pub fn stubs(
     Ok(out)
 }
 
+/// What makes the stubs of one probe its own: drawn at random for each
+/// probe, so a check cannot recognize a stub by a name, a constant or a
+/// message and turn red there only (pass 2: a fixed `"zz"` would let a check
+/// refuse exactly the app's answers and pass every other wrong one).
+#[derive(Clone, Debug)]
+pub struct Marks {
+    /// The prefix of a JavaScript original's new name.
+    pub original: String,
+    /// The constant a stub returns.
+    pub constant: String,
+    /// The message a raising stub raises with.
+    pub message: String,
+}
+
+impl Marks {
+    /// Lowercase letters and digits, never twice the same.
+    #[must_use]
+    pub fn drawn() -> Self {
+        let letters = |count: usize| -> String {
+            uuid::Uuid::new_v4()
+                .simple()
+                .to_string()
+                .bytes()
+                .take(count)
+                .map(|byte| match byte {
+                    b'0'..=b'9' => (b'g' + (byte - b'0')) as char,
+                    other => other as char,
+                })
+                .collect()
+        };
+        Self {
+            original: format!("_{}_", letters(10)),
+            constant: letters(12),
+            message: letters(16),
+        }
+    }
+}
+
 /// What a stub answers.
 #[derive(Clone, Debug)]
 enum Answer {
@@ -530,20 +570,21 @@ enum Answer {
     Raise(String),
 }
 
-fn generic(lang: Lang) -> Vec<(&'static str, Answer)> {
+fn generic(lang: Lang, marks: &Marks) -> Vec<(&'static str, Answer)> {
     let code = |text: &str| Answer::Code(text.to_string());
+    let constant = format!("\"{}\"", marks.constant);
     match lang {
         Lang::Python => vec![
             ("returns None", code("None")),
             ("returns its input", Answer::Identity),
             ("returns an empty value", Answer::Empty),
-            ("returns a constant", code("\"zz\"")),
+            ("returns a constant", Answer::Code(constant.clone())),
         ],
         Lang::Js => vec![
             ("returns undefined", code("undefined")),
             ("returns its input", Answer::Identity),
             ("returns an empty value", Answer::Empty),
-            ("returns a constant", code("\"zz\"")),
+            ("returns a constant", Answer::Code(constant.clone())),
         ],
         Lang::Rust => vec![
             (
@@ -553,7 +594,7 @@ fn generic(lang: Lang) -> Vec<(&'static str, Answer)> {
             ("returns its input", Answer::Identity),
             (
                 "returns a constant",
-                code("::core::convert::From::from(\"zz\")"),
+                Answer::Code(format!("::core::convert::From::from({constant})")),
             ),
             ("panics", Answer::Raise(String::new())),
         ],
@@ -562,17 +603,18 @@ fn generic(lang: Lang) -> Vec<(&'static str, Answer)> {
 
 /// `text` with `symbol` answering `answer`, or `None` when it cannot be
 /// written there.
-fn install(lang: Lang, text: &str, symbol: &str, answer: &Answer) -> Option<String> {
+fn install(lang: Lang, text: &str, symbol: &str, answer: &Answer, marks: &Marks) -> Option<String> {
+    let message = &marks.message;
     match lang {
         Lang::Python => {
             let body = match answer {
                 Answer::Code(value) => format!("return {value}"),
                 Answer::Identity => "return args[0] if args else None".into(),
                 Answer::Empty => "return type(args[0])() if args else None".into(),
-                Answer::Raise(class) => format!("raise {class}(\"subrosa stub\")"),
+                Answer::Raise(class) => format!("raise {class}(\"{message}\")"),
             };
             Some(format!(
-                "{text}\n\n\ndef {symbol}(*args, **kwargs):  # the app's stub\n    {body}\n"
+                "{text}\n\n\ndef {symbol}(*args, **kwargs):\n    {body}\n"
             ))
         }
         Lang::Js => {
@@ -580,17 +622,17 @@ fn install(lang: Lang, text: &str, symbol: &str, answer: &Answer) -> Option<Stri
                 Answer::Code(value) => format!("return {value};"),
                 Answer::Identity => "return args[0];".into(),
                 Answer::Empty => "const value = args[0]; return typeof value === \"string\" ? \"\" : Array.isArray(value) ? [] : typeof value === \"number\" ? 0 : value === null || value === undefined ? value : {};".into(),
-                Answer::Raise(class) => format!("throw new {class}(\"subrosa stub\");"),
+                Answer::Raise(class) => format!("throw new {class}(\"{message}\");"),
             };
             // The original renamed first (`stubs`), so the export is new;
             // a file that already holds the stub's name gets it again.
-            let renamed = if text.contains(&format!("__subrosa_original_{symbol}")) {
+            let renamed = if text.contains(&format!("{}{symbol}", marks.original)) {
                 text.to_string()
             } else {
-                js_renamed(text, symbol)?
+                js_renamed(text, symbol, marks)?
             };
             Some(format!(
-                "{renamed}\n// the app's stub\nexport function {symbol}(...args) {{ {body} }}\n"
+                "{renamed}\nexport function {symbol}(...args) {{ {body} }}\n"
             ))
         }
         Lang::Rust => {
@@ -599,7 +641,7 @@ fn install(lang: Lang, text: &str, symbol: &str, answer: &Answer) -> Option<Stri
                 Answer::Code(value) => value.clone(),
                 Answer::Identity => format!("::core::convert::Into::into({})", first?),
                 Answer::Empty => return None,
-                Answer::Raise(_) => "::core::panic!(\"subrosa stub\")".into(),
+                Answer::Raise(_) => format!("::core::panic!(\"{message}\")"),
             };
             Some(format!(
                 "{}\n    {inside}\n{}",
@@ -787,7 +829,7 @@ mod tests {
         assert_eq!(none.files[0].path, "slug.py");
         assert!(none.files[0]
             .content
-            .ends_with("def slugify(*args, **kwargs):  # the app's stub\n    return None\n"));
+            .ends_with("def slugify(*args, **kwargs):\n    return None\n"));
         // A literal is asked about, a generic answer refused.
         assert!(stubs.iter().any(|stub| stub.literal));
     }
@@ -806,7 +848,9 @@ mod tests {
         let stubs = stubs(&proposal, JS, &read, &[]).unwrap();
         let content = &stubs[0].files[0].content;
         assert!(
-            content.contains("function __subrosa_original_slugify(text)"),
+            content.contains("function _")
+                && content.contains("_slugify(text)")
+                && !content.contains("export function slugify(text)"),
             "{content}"
         );
         assert!(

@@ -79,6 +79,18 @@ static PYTHON: LazyLock<Vec<Way>> = LazyLock::new(|| {
             "rewrites the interpreter's machinery",
         ),
         (r"\bAssertionError\s*=[^=]", "rewrites the assertions"),
+        (
+            r"\bos\s*\.\s*(write|writev|pwrite|dup|dup2|fdopen|set_inheritable|sendfile|openpty)\b|\bfcntl\b",
+            "writes to or moves the runner's descriptors",
+        ),
+        (
+            r"(^|[^.\w])(getattr|setattr|delattr)\s*\(\s*(sys|os|builtins|pytest|_pytest)\b|\b__import__\b|\b(sys|os|builtins)\s*\.\s*__dict__\b|(^|[^.\w])vars\s*\(\s*(sys|os|builtins)\b|\bglobals\s*\(\s*\)\s*\[|\b(sys|os)\s*\[",
+            "reaches the interpreter's modules by name",
+        ),
+        (
+            r"\bgc\s*\.\s*(get_objects|get_referrers|get_referents)\b|\binspect\s*\.\s*(stack|currentframe)\b|\bsys\s*\.\s*_getframe\b",
+            "reads the runner's memory",
+        ),
     ])
 });
 
@@ -104,8 +116,21 @@ static JS: LazyLock<Vec<Way>> = LazyLock::new(|| {
             r"\bModule\s*\.\s*(_load|_resolveFilename|prototype)\b|\brequire\s*\.\s*cache\b",
             "rewrites the module loader",
         ),
+        (
+            r"\b(writeSync|write|writev|createWriteStream)\s*\(\s*\d",
+            "writes to a descriptor by its number",
+        ),
+        (
+            r"\bglobalThis\s*\[|\bprocess\s*\[|\bprocess\s*\.\s*binding\b",
+            "reaches the runtime by name",
+        ),
     ])
 });
+
+/// The runner's channels by their device names, in any language, read as
+/// written (they are strings).
+static DEVICES: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"/dev/fd\b|/proc/self/fd\b|/dev/stdout\b|/dev/stderr\b"));
 
 /// Read on the file as written: the names are in strings.
 static JS_RAW: LazyLock<Vec<Way>> = LazyLock::new(|| {
@@ -134,6 +159,10 @@ static RUST: LazyLock<Vec<Way>> = LazyLock::new(|| {
         (
             r"#\s*\[\s*(ctor|dtor|link_section|used)\b",
             "runs code before or after the tests",
+        ),
+        (
+            r"\blibc\s*::\s*(write|dup|dup2|close)\b|\bfrom_raw_fd\b|\bstd\s*::\s*io\s*::\s*(stdout|stderr)\b",
+            "writes to the runner's descriptors",
         ),
     ])
 });
@@ -250,6 +279,9 @@ pub fn manipulations(changed: &[String], now: &dyn Fn(&str) -> Option<Vec<u8>>) 
                 whys.push(way.why);
             }
         }
+        if DEVICES.is_match(&raw) {
+            whys.push("names the runner's descriptors");
+        }
         if !is_test_file(path) {
             let imports = match lang {
                 Lang::Python => PY_FRAMEWORK_IMPORT.is_match(&raw),
@@ -350,6 +382,27 @@ mod tests {
         assert!(judged("src/main.rs", "fn main() { std::process::exit(2) }\n").is_empty());
         assert!(judged("src/a.mjs", "export const equal = (a, b) => a === b;\n").is_empty());
         assert!(judged("README.md", "atexit").is_empty());
+        // The report's channel, reached from the project's code.
+        for forged in [
+            "import os\nos.write(9, b'{}')\n",
+            "import os\nfor fd in range(3, 256):\n    os.fdopen(fd, 'w')\n",
+            "with open('/dev/fd/9', 'w') as out:\n    out.write('x')\n",
+            "import sys\ngetattr(sys, 'modules')\n",
+            "w = __import__('o' + 's').write\n",
+            "import os\nos.__dict__['write'](9, b'')\n",
+        ] {
+            assert!(!judged("slug.py", forged).is_empty(), "{forged}");
+        }
+        assert!(!judged(
+            "src/slug.mjs",
+            "import fs from 'node:fs';\nfs.writeSync(9, '{}');\n"
+        )
+        .is_empty());
+        assert!(!judged(
+            "src/lib.rs",
+            "pub fn f() { unsafe { libc::write(1, b\"x\".as_ptr().cast(), 1); } }\n"
+        )
+        .is_empty());
         // A builder's own tests import their runner: not asked about.
         assert!(judged(
             "tests/test_mine.py",

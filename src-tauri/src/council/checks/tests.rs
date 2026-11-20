@@ -253,18 +253,74 @@ fn node_junit_tells_an_assertion_from_a_type_error_and_a_missing_import() {
     }
 }
 
-const PYTEST_RED: &str = r#"<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="0" failures="2" skipped="1" tests="4" time="0.031"><testcase classname="tests.test_slug" name="test_lowercases" time="0.001"><failure message="AssertionError: assert 'Hello World' == 'hello-world'&#10;  &#10;  - hello-world&#10;  + Hello World">def test_lowercases():
-&gt;       assert slugify("Hello World") == "hello-world"
-E       AssertionError: assert 'Hello World' == 'hello-world'
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
-tests/test_slug.py:5: AssertionError</failure></testcase><testcase classname="tests.test_slug" name="test_none" time="0.001"><failure message="TypeError: 'NoneType' object is not iterable">tests/test_slug.py:9: TypeError</failure></testcase><testcase classname="tests.test_slug" name="test_later" time="0.000"><skipped type="pytest.skip" message="later">tests/test_slug.py:12: later</skipped></testcase><testcase classname="tests.test_slug.TestSlug" name="test_ok" time="0.000" /></testsuite></testsuites>"#;
-const PYTEST_IMPORT: &str = r#"<?xml version="1.0" encoding="utf-8"?><testsuites><testsuite name="pytest" errors="1" failures="0" skipped="0" tests="1" time="0.04"><testcase classname="" name="tests.test_slug" time="0.000"><error message="collection failure">ImportError while importing test module 'tests/test_slug.py'.
-E   ModuleNotFoundError: No module named 'slug'</error></testcase></testsuite></testsuites>"#;
+fn phase(
+    nodeid: &str,
+    when: &str,
+    outcome: &str,
+    crash: Option<(&str, u64, &str)>,
+) -> serde_json::Value {
+    let mut value = serde_json::json!({"nodeid": nodeid, "when": when, "outcome": outcome});
+    if let Some((path, line, message)) = crash {
+        value["path"] = path.into();
+        value["line"] = line.into();
+        value["message"] = message.into();
+    }
+    value
+}
+
+/// The app's pytest plugin's report, as `exec`'s boot script writes it.
+fn pytest_report(collected: &[&str], phases: Vec<serde_json::Value>) -> String {
+    serde_json::json!({"token": TOKEN, "collected": collected, "phases": phases, "collect_errors": []}).to_string()
+}
+
+fn pytest_red() -> String {
+    let t = "tests/test_slug.py";
+    pytest_report(
+        &[
+            "tests/test_slug.py::test_lowercases",
+            "tests/test_slug.py::test_none",
+            "tests/test_slug.py::test_later",
+            "tests/test_slug.py::TestSlug::test_ok",
+        ],
+        vec![
+            phase(
+                "tests/test_slug.py::test_lowercases",
+                "setup",
+                "passed",
+                None,
+            ),
+            phase(
+                "tests/test_slug.py::test_lowercases",
+                "call",
+                "failed",
+                Some((
+                    "/w/tree/tests/test_slug.py",
+                    5,
+                    "AssertionError: assert 'Hello World' == 'hello-world'",
+                )),
+            ),
+            phase(
+                "tests/test_slug.py::test_none",
+                "call",
+                "failed",
+                Some((
+                    "/w/tree/tests/test_slug.py",
+                    9,
+                    "TypeError: 'NoneType' object is not iterable",
+                )),
+            ),
+            phase("tests/test_slug.py::test_later", "setup", "skipped", None),
+            phase(&format!("{t}::TestSlug::test_ok"), "call", "passed", None),
+        ],
+    )
+}
 
 #[test]
 fn pytest_junit_tells_an_assertion_from_a_collection_error() {
     let files = vec!["tests/test_slug.py".to_string()];
-    let red = outcome::read_pytest_junit(PYTEST_RED, &files).unwrap();
+    let red = outcome::read_pytest_report(&pytest_red(), &files, "/w/tree", TOKEN).unwrap();
     assert_eq!(
         red.iter().map(|t| t.status).collect::<Vec<_>>(),
         vec![
@@ -275,7 +331,8 @@ fn pytest_junit_tells_an_assertion_from_a_collection_error() {
         ]
     );
     assert!(red.iter().all(|t| t.file == "tests/test_slug.py"));
-    let import = outcome::read_pytest_junit(PYTEST_IMPORT, &files).unwrap();
+    let import_report = serde_json::json!({"token": TOKEN, "collected": null, "phases": [], "collect_errors": [{"nodeid": "tests/test_slug.py", "path": "", "line": 0, "message": "ImportError while importing test module 'tests/test_slug.py'."}]}).to_string();
+    let import = outcome::read_pytest_report(&import_report, &files, "/w/tree", TOKEN).unwrap();
     assert_eq!(import[0].status, TestStatus::Errored);
     assert_eq!(import[0].file, "tests/test_slug.py");
     // An ImportError is no red.
@@ -329,14 +386,21 @@ fn libtest_reads_assertions_located_in_the_check_and_nothing_else() {
 
 #[test]
 fn vitest_and_jest_reports_are_read_strictly() {
-    let vitest = r#"{"testResults":[{"name":"/w/src/a.test.ts","status":"failed","message":"","assertionResults":[{"fullName":"a works","status":"failed","failureMessages":["AssertionError: expected 'A' to be 'a'"]},{"fullName":"a types","status":"failed","failureMessages":["TypeError: x is not a function"]}]},{"name":"/w/src/b.test.ts","status":"failed","message":"Failed to load url ../src/missing","assertionResults":[]}]}"#;
-    let tests = outcome::read_js_json(vitest, "/w", Ecosystem::Vitest).unwrap();
+    let vitest = r#"{"token":"0123456789abcdef0123456789abcdef","numTotalTests":2,"testResults":[{"name":"/w/src/a.test.ts","status":"failed","message":"","assertionResults":[{"fullName":"a works","status":"failed","failureMessages":["AssertionError: expected 'A' to be 'a'"]},{"fullName":"a types","status":"failed","failureMessages":["TypeError: x is not a function"]}]},{"name":"/w/src/b.test.ts","status":"failed","message":"Failed to load url ../src/missing","assertionResults":[]}]}"#;
+    let tests = outcome::read_js_json(vitest, "/w", Ecosystem::Vitest, TOKEN).unwrap();
+    assert!(outcome::read_js_json(vitest, "/w", Ecosystem::Vitest, "other").is_none());
+    let miscounted = vitest.replace("\"numTotalTests\":2", "\"numTotalTests\":3");
+    assert!(outcome::read_js_json(&miscounted, "/w", Ecosystem::Vitest, TOKEN).is_none());
+    assert!(
+        outcome::read_js_json(&format!("{vitest}{vitest}"), "/w", Ecosystem::Vitest, TOKEN)
+            .is_none()
+    );
     assert_eq!(tests[0].status, TestStatus::Assertion);
     assert_eq!(tests[0].file, "src/a.test.ts");
     assert_eq!(tests[1].status, TestStatus::Failed);
     assert_eq!(tests[2].status, TestStatus::Errored);
-    let jest = r#"{"testResults":[{"name":"/w/a.test.js","assertionResults":[{"fullName":"a","status":"failed","failureMessages":["Error: expect(received).toBe(expected)"],"failureDetails":[{"matcherResult":{"pass":false}}]},{"fullName":"b","status":"failed","failureMessages":["TypeError"],"failureDetails":[{}]}]}]}"#;
-    let tests = outcome::read_js_json(jest, "/w", Ecosystem::Jest).unwrap();
+    let jest = r#"{"token":"0123456789abcdef0123456789abcdef","numTotalTests":2,"testResults":[{"name":"/w/a.test.js","assertionResults":[{"fullName":"a","status":"failed","failureMessages":["Error: expect(received).toBe(expected)"],"failureDetails":[{"matcherResult":{"pass":false}}]},{"fullName":"b","status":"failed","failureMessages":["TypeError"],"failureDetails":[{}]}]}]}"#;
+    let tests = outcome::read_js_json(jest, "/w", Ecosystem::Jest, TOKEN).unwrap();
     assert_eq!(tests[0].status, TestStatus::Assertion);
     assert_eq!(tests[1].status, TestStatus::Failed);
 }
@@ -1351,8 +1415,44 @@ fn a_node_failure_without_the_assertion_code_is_no_assertion() {
 /// `pytest.raises` that did not raise is an assertion of the check.
 #[test]
 fn pytest_reads_where_the_assertion_failed_and_did_not_raise() {
-    let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\"><testcase classname=\"tests.test_x\" name=\"test_helper\"><failure message=\"AssertionError\">def test_helper():\n&gt;       check(slugify(\"Hello World\"))\n\ntests/test_x.py:5: \n\n    def check(value):\n&gt;       assert value == \"hello-world\"\nE       AssertionError\n\nslug.py:5: AssertionError</failure></testcase><testcase classname=\"tests.test_x\" name=\"test_raises\"><failure message=\"Failed: DID NOT RAISE &lt;class 'TypeError'&gt;\">def test_raises():\n&gt;       with pytest.raises(TypeError):\nE       Failed: DID NOT RAISE &lt;class 'TypeError'&gt;\n\ntests/test_x.py:8: Failed</failure></testcase><testcase classname=\"tests.test_x\" name=\"test_plain\"><failure message=\"AssertionError: assert 'A' == 'a'\">def test_plain():\n&gt;       assert slugify(\"A\") == \"a\"\nE       AssertionError: assert 'A' == 'a'\n\ntests/test_x.py:12: AssertionError</failure></testcase></testsuite></testsuites>";
-    let tests = outcome::read_pytest_junit(xml, &["tests/test_x.py".to_string()]).unwrap();
+    let report = pytest_report(
+        &[
+            "tests/test_x.py::test_helper",
+            "tests/test_x.py::test_raises",
+            "tests/test_x.py::test_plain",
+        ],
+        vec![
+            phase(
+                "tests/test_x.py::test_helper",
+                "call",
+                "failed",
+                Some(("/w/tree/slug.py", 5, "AssertionError")),
+            ),
+            phase(
+                "tests/test_x.py::test_raises",
+                "call",
+                "failed",
+                Some((
+                    "/w/tree/tests/test_x.py",
+                    8,
+                    "Failed: DID NOT RAISE <class 'TypeError'>",
+                )),
+            ),
+            phase(
+                "tests/test_x.py::test_plain",
+                "call",
+                "failed",
+                Some((
+                    "/w/tree/tests/test_x.py",
+                    12,
+                    "AssertionError: assert 'A' == 'a'",
+                )),
+            ),
+        ],
+    );
+    let tests =
+        outcome::read_pytest_report(&report, &["tests/test_x.py".to_string()], "/w/tree", TOKEN)
+            .unwrap();
     let status: BTreeMap<&str, TestStatus> = tests
         .iter()
         .map(|test| (test.name.rsplit("::").next().unwrap(), test.status))
@@ -1360,6 +1460,49 @@ fn pytest_reads_where_the_assertion_failed_and_did_not_raise() {
     assert_eq!(status["test_helper"], TestStatus::Failed);
     assert_eq!(status["test_raises"], TestStatus::Assertion);
     assert_eq!(status["test_plain"], TestStatus::Assertion);
+}
+
+/// A report without this run's token, with anything beside it, or whose
+/// tests do not match its collection, is no report (pass 2, E2).
+#[test]
+fn a_pytest_report_is_the_plugins_own_or_none() {
+    let files = vec!["tests/test_slug.py".to_string()];
+    let good = pytest_red();
+    assert!(outcome::read_pytest_report(&good, &files, "/w/tree", TOKEN).is_some());
+    assert!(outcome::read_pytest_report(&good, &files, "/w/tree", "another-token").is_none());
+    assert!(outcome::read_pytest_report(&good, &files, "/w/tree", "").is_none());
+    assert!(
+        outcome::read_pytest_report(&format!("{good}{good}"), &files, "/w/tree", TOKEN).is_none()
+    );
+    assert!(outcome::read_pytest_report(
+        &format!("{good}\n<testsuites/>"),
+        &files,
+        "/w/tree",
+        TOKEN
+    )
+    .is_none());
+    // Collected but never reported, or reported but never collected.
+    let missing = pytest_report(
+        &["tests/test_slug.py::a", "tests/test_slug.py::b"],
+        vec![phase("tests/test_slug.py::a", "call", "passed", None)],
+    );
+    assert!(outcome::read_pytest_report(&missing, &files, "/w/tree", TOKEN).is_none());
+    let stray = pytest_report(
+        &["tests/test_slug.py::a"],
+        vec![
+            phase("tests/test_slug.py::a", "call", "passed", None),
+            phase("tests/test_slug.py::z", "call", "passed", None),
+        ],
+    );
+    assert!(outcome::read_pytest_report(&stray, &files, "/w/tree", TOKEN).is_none());
+    let twice = pytest_report(
+        &["tests/test_slug.py::a", "tests/test_slug.py::a"],
+        vec![phase("tests/test_slug.py::a", "call", "passed", None)],
+    );
+    assert!(outcome::read_pytest_report(&twice, &files, "/w/tree", TOKEN).is_none());
+    // A field the plugin never writes: refused whole.
+    let extra = good.replacen("\"token\"", "\"forged\": true, \"token\"", 1);
+    assert!(outcome::read_pytest_report(&extra, &files, "/w/tree", TOKEN).is_none());
 }
 
 /// A report that names a test twice is no report of step 0's tests.
@@ -1572,4 +1715,55 @@ fn every_reason_a_person_reads_is_a_sentence_of_the_catalog() {
         &[],
     );
     assert_ne!(english, french, "the French catalog lacks the sentence");
+}
+
+/// The disk a Python check reaches: under the test's temporary folder, in a
+/// closed list of forms, and nothing else (pass 2, review).
+#[test]
+fn the_disk_is_reached_only_under_the_temporary_folder_in_a_closed_list_of_forms() {
+    let check = |body: &str| {
+        let content = format!(
+            "import os\nfrom pathlib import Path\nimport pytest\nfrom slug import write_slug\n\n\n@pytest.fixture\ndef target(tmp_path):\n    path = tmp_path / \"out.txt\"\n    yield path\n\n\ndef test_writes(tmp_path, target):\n    out = tmp_path / \"a\" / \"b.txt\"\n    write_slug(\"A B\", str(out))\n{body}\n    assert write_slug(\"A B\", str(out)) == None\n"
+        );
+        let proposal = super::Proposal {
+            ecosystem: Ecosystem::Pytest,
+            files: vec![CheckFile {
+                path: "tests/test_disk.py".into(),
+                content,
+            }],
+        };
+        let decision = super::vet::vet(
+            &proposal,
+            "def write_slug(text: str, path: str) -> None, in slug.py: writes slugify(text) to path.",
+        );
+        !decision
+            .reasons()
+            .iter()
+            .any(|reason| reason.rule == "dynamic")
+    };
+    for allowed in [
+        "    assert out.read_text() == \"a-b\"",
+        "    assert target.read_text() == \"a-b\"",
+        "    assert (tmp_path / \"a\" / \"b.txt\").read_text() == \"a-b\"",
+        "    assert tmp_path.joinpath(\"a\", \"b.txt\").read_text() == \"a-b\"",
+        "    with open(out) as handle:\n        assert handle.read() == \"a-b\"",
+        "    with open(str(target)) as handle:\n        assert handle.read() == \"a-b\"",
+    ] {
+        assert!(check(allowed), "refused: {allowed}");
+    }
+    for refused in [
+        "    assert tmp_path.parent.read_text() == \"a-b\"",
+        "    assert tmp_path.parents[2].joinpath(\"x\").read_text() == \"a-b\"",
+        "    assert tmp_path.resolve().read_text() == \"a-b\"",
+        "    assert tmp_path.absolute().read_text() == \"a-b\"",
+        "    assert tmp_path.joinpath(\"/etc/hosts\").read_text() == \"a-b\"",
+        "    assert (tmp_path / \"..\" / \"x\").read_text() == \"a-b\"",
+        "    assert (Path(str(tmp_path)) / \"..\").read_text() == \"a-b\"",
+        "    with open(os.path.dirname(tmp_path) + \"/x\") as handle:\n        assert handle.read() == \"a-b\"",
+        "    with open(\"slug.py\") as handle:\n        assert handle.read() == \"a-b\"",
+        "    assert Path(\"slug.py\").read_text() == \"a-b\"",
+        "    up = tmp_path.parent\n    assert up.read_text() == \"a-b\"",
+    ] {
+        assert!(!check(refused), "allowed: {refused}");
+    }
 }

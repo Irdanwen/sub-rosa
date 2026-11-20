@@ -30,31 +30,66 @@ const MAX_ENTRIES: usize = 500_000;
 /// The print of each dependency folder present: `(name, print)`, sorted.
 #[must_use]
 pub fn print(folder: &Path) -> Vec<(String, String)> {
+    print_lent(folder, &[])
+}
+
+/// The folders the builder (or a run of the checks) can write, canonical:
+/// the person's folder, `writable` (the runs' folder), the jails' own temp
+/// folders. A link of a lent folder must never resolve into one of them,
+/// but inside the lent folder itself.
+fn writable_roots(folder_real: &Path, writable: &[&Path]) -> Vec<PathBuf> {
+    let temp = std::env::temp_dir();
+    let temp = temp.canonicalize().unwrap_or(temp);
+    let mut roots = vec![
+        folder_real.to_path_buf(),
+        temp.join("sr-jail"),
+        temp.join("sr-jcli"),
+    ];
+    roots.extend(
+        writable
+            .iter()
+            .map(|root| root.canonicalize().unwrap_or_else(|_| root.to_path_buf())),
+    );
+    roots
+}
+
+/// [`print`], `writable` naming more folders the builder can write (the
+/// runs' folder): what adoption and the control both print with.
+#[must_use]
+pub fn print_lent(folder: &Path, writable: &[&Path]) -> Vec<(String, String)> {
     let folder_real = folder
         .canonicalize()
         .unwrap_or_else(|_| folder.to_path_buf());
+    let roots = writable_roots(&folder_real, writable);
     let mut out = Vec::new();
     for name in DEP_DIRS {
         let path = folder.join(name);
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        out.push(((*name).to_string(), print_one(&path, &meta, &folder_real)));
+        out.push(((*name).to_string(), print_one(&path, &meta, &roots)));
     }
     // Sorted as the manifest keeps them: a print is compared whole.
     out.sort();
     out
 }
 
-fn print_one(path: &Path, meta: &std::fs::Metadata, folder_real: &Path) -> String {
+fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> String {
+    let in_writable = |real: &Path| writable.iter().any(|root| real.starts_with(root));
     let root = if meta.file_type().is_symlink() {
-        // A link the builder could not write through: outside the folder.
+        // A link the builder could not write through: outside every folder
+        // it writes.
         match path.canonicalize() {
-            Ok(real) if !real.starts_with(folder_real) && real.is_dir() => real,
-            _ => return "unprintable: a link into the folder, or to nothing".into(),
+            Ok(real) if !in_writable(&real) && real.is_dir() => real,
+            _ => {
+                return "unprintable: a link into a folder the builder writes, or to nothing".into()
+            }
         }
     } else if meta.is_dir() {
-        path.to_path_buf()
+        match path.canonicalize() {
+            Ok(real) => real,
+            Err(_) => return "unprintable: cannot be resolved".into(),
+        }
     } else {
         return "unprintable: not a folder".into();
     };
@@ -99,6 +134,19 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, folder_real: &Path) -> Strin
                 let target = std::fs::read_link(&entry)
                     .map(|target| target.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                // Wherever it is: inside this lent folder (pnpm's `.pnpm`),
+                // or outside every folder the builder writes. A link to
+                // nothing, or into the project, the runs or a jail's temp
+                // folder, makes the whole folder unlendable.
+                match entry.canonicalize() {
+                    Ok(real) if real.starts_with(&root) || !in_writable(&real) => {}
+                    Ok(_) => {
+                        return format!(
+                            "unprintable: {relative} links into a folder the builder writes"
+                        )
+                    }
+                    Err(_) => return format!("unprintable: {relative} links to nothing"),
+                }
                 format!("l {target}")
             } else if meta.is_dir() {
                 stack.push((entry.clone(), relative.clone()));
@@ -190,6 +238,14 @@ pub fn node_runner(folder: &Path, prints: &[(String, String)], package: &str) ->
         _ => return None,
     };
     let entry = real_dir.join(relative).canonicalize().ok()?;
+    // Never a runner whose files the builder could write: inside the
+    // project but outside its lent node_modules.
+    let folder_real = folder.canonicalize().ok()?;
+    let modules_real = folder.join("node_modules").canonicalize().ok()?;
+    let writable = |path: &Path| path.starts_with(&folder_real) && !path.starts_with(&modules_real);
+    if writable(&real_dir) || writable(&entry) {
+        return None;
+    }
     entry.starts_with(&real_dir).then_some(entry)
 }
 
@@ -225,6 +281,77 @@ mod tests {
             node_packages(&folder, &print(&folder)),
             ["added.js".to_string(), "left-pad".to_string()].into()
         );
+    }
+
+    /// A link anywhere in a lent folder: inside it (pnpm), or outside every
+    /// folder the builder writes; a link into the project, the runs, or to
+    /// nothing, and the folder is not lent.
+    #[test]
+    fn links_inside_a_lent_folder_are_held_to_where_they_resolve() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let folder = base.join("project");
+        // A real pnpm layout: the package under `.pnpm`, linked from the top.
+        let store = folder.join("node_modules/.pnpm/vitest@4.1.11/node_modules/vitest");
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(
+            store.join("package.json"),
+            "{\"name\": \"vitest\", \"bin\": {\"vitest\": \"./vitest.mjs\"}}",
+        )
+        .unwrap();
+        std::fs::write(store.join("vitest.mjs"), "").unwrap();
+        std::os::unix::fs::symlink(
+            ".pnpm/vitest@4.1.11/node_modules/vitest",
+            folder.join("node_modules/vitest"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(folder.join("node_modules/.bin")).unwrap();
+        std::os::unix::fs::symlink(
+            "../vitest/vitest.mjs",
+            folder.join("node_modules/.bin/vitest"),
+        )
+        .unwrap();
+        let prints = print(&folder);
+        assert!(lent(&prints, "node_modules"), "{prints:?}");
+        assert!(node_runner(&folder, &prints, "vitest").is_some());
+        // `.bin/vitest` pointing at a file of the project: not lent.
+        std::fs::write(folder.join("cheat.mjs"), "").unwrap();
+        std::fs::remove_file(folder.join("node_modules/.bin/vitest")).unwrap();
+        std::os::unix::fs::symlink("../../cheat.mjs", folder.join("node_modules/.bin/vitest"))
+            .unwrap();
+        let prints = print(&folder);
+        assert!(!lent(&prints, "node_modules"), "{prints:?}");
+        assert!(node_runner(&folder, &prints, "vitest").is_none());
+        // Into the runs' folder, or to nothing: not lent either.
+        let runs = base.join("runs");
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("x.js"), "").unwrap();
+        std::fs::remove_file(folder.join("node_modules/.bin/vitest")).unwrap();
+        std::os::unix::fs::symlink(runs.join("x.js"), folder.join("node_modules/.bin/vitest"))
+            .unwrap();
+        assert!(
+            lent(&print(&folder), "node_modules"),
+            "the runs are writable only when named"
+        );
+        assert!(!lent(&print_lent(&folder, &[&runs]), "node_modules"));
+        std::fs::remove_file(folder.join("node_modules/.bin/vitest")).unwrap();
+        std::os::unix::fs::symlink(base.join("gone"), folder.join("node_modules/.bin/vitest"))
+            .unwrap();
+        assert!(!lent(&print(&folder), "node_modules"));
+        // A package whose real folder is the project's own (not lent).
+        std::fs::remove_file(folder.join("node_modules/.bin/vitest")).unwrap();
+        std::fs::remove_file(folder.join("node_modules/vitest")).unwrap();
+        std::fs::create_dir_all(folder.join("tools/vitest")).unwrap();
+        std::fs::write(
+            folder.join("tools/vitest/package.json"),
+            "{\"bin\": \"./v.mjs\"}",
+        )
+        .unwrap();
+        std::fs::write(folder.join("tools/vitest/v.mjs"), "").unwrap();
+        std::os::unix::fs::symlink("../tools/vitest", folder.join("node_modules/vitest")).unwrap();
+        let prints = print(&folder);
+        assert!(!lent(&prints, "node_modules"));
+        assert!(node_runner(&folder, &[("node_modules".into(), "x".into())], "vitest").is_none());
     }
 
     #[test]

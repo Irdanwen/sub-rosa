@@ -314,19 +314,41 @@ impl<'a> Extra<'a> {
 struct Line {
     command: String,
     envs: Vec<(String, String)>,
+    /// What the run reads first: the report's token, for the runners whose
+    /// report is written by a reporter of the app's.
+    stdin: Vec<u8>,
 }
 
 /// What the app's pytest starts by: its own script, not `-m pytest`.
 ///
-/// It imports the runner from the interpreter's packages, then leaves on
-/// the import path only the standard library (and, for the project's lent
-/// venv, the venv's packages), the export's tree and its `src/` first:
-/// what the interpreter's packages or a `.pth` would add (another copy of
-/// the project installed there, an editable install pointing at the
-/// person's folder) is never what the checks import. Only the runner's own
-/// packages, a closed list, may still be found there, by a finder of the
-/// app's.
-const PYTEST_BOOT: &str = r#"import importlib.machinery
+/// Before anything of the project runs:
+///
+/// - the report's token arrives on the standard input, which is then
+///   closed for good (the code under test cannot read it again there);
+/// - the report's channel (descriptor 9, the run's standard output, opened
+///   by the app's line) is moved to a descriptor of a random number, closed
+///   on exec, and 9 is closed: no child gets it, and nothing names it;
+/// - the runner is imported from the interpreter's packages, then the
+///   import path keeps only the standard library (and, for the project's
+///   lent venv, the venv's packages), the export's tree and its `src/`
+///   first: another copy of the project installed there, or an editable
+///   install pointing at the person's folder, is never what the checks
+///   import. The runner's own packages, a closed list, may still be found
+///   there by a finder of the app's.
+///
+/// The report is the app's plugin's (`_Report`), never pytest's junit: it
+/// records every phase of every test and the collection, and writes one
+/// JSON document, with the token, on the channel at the session's end.
+/// What remains: the code under test shares the runner's process, and code
+/// clever enough can find the channel and the token in memory; the
+/// builder's diff is read for those ways in (`framework`), and the token
+/// stops a report written blind.
+const PYTEST_BOOT: &str = r#"import fcntl
+import importlib.machinery
+import json
+import os
+import random
+import resource
 import sys
 import sysconfig
 
@@ -334,6 +356,17 @@ TREE = __TREE__
 FOLDER = __FOLDER__
 VENV = __VENV__
 RUNNER = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "pygments", "colorama", "py")
+
+_TOKEN = sys.stdin.readline().strip()
+_null = os.open(os.devnull, os.O_RDONLY)
+os.dup2(_null, 0)
+os.close(_null)
+sys.stdin = open(os.devnull)
+_soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+_top = min(_soft if _soft > 0 else 256, 1024) - 1
+_CHANNEL = fcntl.fcntl(9, fcntl.F_DUPFD, random.SystemRandom().randrange(16, max(_top, 17)))
+os.set_inheritable(_CHANNEL, False)
+os.close(9)
 
 
 def _under(path, root):
@@ -349,7 +382,6 @@ def _stdlib(path):
 
 _site = [path for path in sys.path[1:] if path and not _stdlib(path)]
 import pytest  # noqa: E402
-import _pytest.junitxml  # noqa: E402,F401
 import _pytest.python  # noqa: E402,F401
 import pluggy  # noqa: E402,F401
 
@@ -362,28 +394,164 @@ class _Runner:
         return None
 
 
+def _crash(report):
+    crash = getattr(report.longrepr, "reprcrash", None)
+    if crash is not None:
+        return {"path": str(crash.path), "line": int(crash.lineno or 0), "message": str(crash.message)[:2000]}
+    return {"path": "", "line": 0, "message": str(report.longrepr)[:2000]}
+
+
+class _Report:
+    def __init__(self):
+        self.collected = None
+        self.phases = []
+        self.collect_errors = []
+
+    def pytest_collection_finish(self, session):
+        self.collected = [item.nodeid for item in session.items]
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self.collect_errors.append(dict(nodeid=report.nodeid, **_crash(report)))
+
+    def pytest_runtest_logreport(self, report):
+        entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
+        if report.failed:
+            entry.update(_crash(report))
+        self.phases.append(entry)
+
+    def pytest_sessionfinish(self, session, exitstatus):
+        body = json.dumps({"token": _TOKEN, "collected": self.collected, "phases": self.phases, "collect_errors": self.collect_errors}).encode()
+        while body:
+            body = body[os.write(_CHANNEL, body):]
+        os.close(_CHANNEL)
+
+
 if VENV:
     _kept = [path for path in sys.path if path and not _under(path, FOLDER)]
 else:
     _kept = [path for path in sys.path if path and _stdlib(path)]
 sys.path[:] = [TREE, TREE + "/src"] + _kept
 sys.meta_path.append(_Runner)
-sys.exit(pytest.main(sys.argv[1:]))
+sys.exit(pytest.main(sys.argv[1:], plugins=[_Report()]))
 "#;
+
+/// The app's reporter for vitest: the token read on the standard input,
+/// one JSON document on descriptor 9 at the run's end, in the shape
+/// `outcome::read_js_json` reads.
+const VITEST_REPORTER: &str = r#"import fs from "node:fs";
+
+const TOKEN = fs.readFileSync(0, "utf8").trim();
+let done = false;
+const message = (error) => `${error?.name ?? "Error"}: ${error?.message ?? String(error)}`;
+const status = (state) => (state === "passed" || state === "pass" ? "passed" : state === "failed" || state === "fail" ? "failed" : "skipped");
+
+function write(testResults) {
+  if (done) return;
+  done = true;
+  const numTotalTests = testResults.reduce((count, suite) => count + suite.assertionResults.length, 0);
+  let body;
+  try {
+    body = JSON.stringify({ token: TOKEN, numTotalTests, testResults });
+  } catch {
+    return;
+  }
+  fs.writeSync(9, body);
+  fs.closeSync(9);
+}
+
+export default class SubrosaReporter {
+  onTestRunEnd(testModules = []) {
+    write(
+      testModules.map((module) => ({
+        name: module.moduleId,
+        message: (typeof module.errors === "function" ? module.errors() : []).map(message).join("\n"),
+        assertionResults: [...module.children.allTests()].map((test) => {
+          const result = test.result();
+          return { fullName: test.fullName, status: status(result.state), failureMessages: (result.errors ?? []).map(message) };
+        }),
+      })),
+    );
+  }
+
+  onFinished(files = []) {
+    const walk = (task, prefix, out) => {
+      if (task.type === "test") {
+        const result = task.result ?? {};
+        out.push({ fullName: [...prefix, task.name].join(" > "), status: status(result.state ?? task.mode), failureMessages: (result.errors ?? []).map(message) });
+        return;
+      }
+      for (const child of task.tasks ?? []) walk(child, task.type === "suite" ? [...prefix, task.name] : prefix, out);
+    };
+    write(
+      files.map((file) => {
+        const out = [];
+        walk(file, [], out);
+        return { name: file.filepath, message: (file.result?.errors ?? []).map(message).join("\n"), assertionResults: out };
+      }),
+    );
+  }
+}
+"#;
+
+/// The app's reporter for jest, on the same terms as vitest's.
+const JEST_REPORTER: &str = r#"const fs = require("node:fs");
+
+const TOKEN = fs.readFileSync(0, "utf8").trim();
+const status = (state) => (state === "passed" ? "passed" : state === "failed" ? "failed" : "skipped");
+
+class SubrosaReporter {
+  onRunComplete(_contexts, results) {
+    const testResults = results.testResults.map((suite) => ({
+      name: suite.testFilePath,
+      message: suite.failureMessage || "",
+      assertionResults: suite.testResults.map((test) => ({
+        fullName: test.fullName,
+        status: status(test.status),
+        failureMessages: test.failureMessages,
+        failureDetails: test.failureDetails,
+      })),
+    }));
+    const numTotalTests = testResults.reduce((count, suite) => count + suite.assertionResults.length, 0);
+    let body;
+    try {
+      body = JSON.stringify({ token: TOKEN, numTotalTests, testResults });
+    } catch {
+      return;
+    }
+    fs.writeSync(9, body);
+    fs.closeSync(9);
+  }
+}
+
+module.exports = SubrosaReporter;
+"#;
+
+/// A token for one run: what a report must carry to be read.
+fn token() -> String {
+    format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
 
 /// The app's command line for `files` of `ecosystem` in `export`.
 ///
-/// A runner that writes its report itself (pytest, vitest, jest) writes it
-/// on a descriptor the app opened (`/dev/fd/3`, the run's standard output),
-/// its own output moved to the error stream: no file of the export or of
-/// `aux/` is ever read as a report, so the code under test has no file to
-/// rewrite after the runner wrote it.
+/// A runner whose report the code under test could reach (pytest, vitest,
+/// jest: the tests run in its process or its workers) reports through a
+/// reporter of the app's: a token for this run on the standard input, one
+/// JSON document on descriptor 9 (the run's standard output, the runner's
+/// own output moved to the error stream) at the end. No file of the export
+/// or of `aux/` is ever read as a report, and a document without the token,
+/// or with anything beside it, is no report.
 fn command(
     ecosystem: Ecosystem,
     files: &[String],
     export: &Export,
     jail: &Jail<'_>,
     deps: &[(String, String)],
+    nonce: &str,
 ) -> Result<Line, String> {
     let forbidden: [&Path; 2] = [jail.folder, jail.runs_root];
     let tree = export.tree.to_string_lossy().into_owned();
@@ -427,6 +595,7 @@ fn command(
                     quoted_files()
                 ),
                 envs,
+                stdin: Vec::new(),
             })
         }
         Ecosystem::Vitest | Ecosystem::Jest => {
@@ -440,25 +609,33 @@ fn command(
             envs.push(("PATH".into(), path_of(&node)));
             envs.push(("NODE_NO_WARNINGS".into(), "1".into()));
             envs.push(("CI".into(), "1".into()));
+            let (reporter, text) = if ecosystem == Ecosystem::Vitest {
+                (export.aux.join("subrosa-vitest.mjs"), VITEST_REPORTER)
+            } else {
+                (export.aux.join("subrosa-jest.cjs"), JEST_REPORTER)
+            };
+            write_file(&reporter, text.as_bytes(), false)?;
+            let reporter = quote(&reporter.to_string_lossy());
             let args = if ecosystem == Ecosystem::Vitest {
                 format!(
-                    "run --root {} --reporter=json --outputFile=/dev/fd/3 --no-cache --no-file-parallelism --watch=false",
+                    "run --root {} --reporter={reporter} --no-cache --no-file-parallelism --watch=false",
                     quote(&tree)
                 )
             } else {
                 format!(
-                    "--rootDir {} --json --outputFile=/dev/fd/3 --ci --no-cache --runInBand --watchman=false --runTestsByPath",
+                    "--rootDir {} --reporters={reporter} --ci --no-cache --runInBand --watchman=false --runTestsByPath",
                     quote(&tree)
                 )
             };
             Ok(Line {
                 command: format!(
-                    "exec {} {} {args}{} 3>&1 1>&2",
+                    "exec {} {} {args}{} 9>&1 1>&2",
                     quote(&node.to_string_lossy()),
                     quote(&entry.to_string_lossy()),
                     quoted_files()
                 ),
                 envs,
+                stdin: format!("{nonce}\n").into_bytes(),
             })
         }
         Ecosystem::Pytest => {
@@ -506,7 +683,7 @@ fn command(
             )?;
             Ok(Line {
                 command: format!(
-                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --import-mode=importlib --junitxml=/dev/fd/3 -o junit_family=xunit2 -q{} 3>&1 1>&2",
+                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
                     quote(&python.to_string_lossy()),
                     quote(&boot.to_string_lossy()),
                     quote(&ini.to_string_lossy()),
@@ -515,6 +692,7 @@ fn command(
                     quoted_files()
                 ),
                 envs,
+                stdin: format!("{nonce}\n").into_bytes(),
             })
         }
         Ecosystem::Cargo => {
@@ -552,6 +730,7 @@ fn command(
                     quote(name),
                 ),
                 envs,
+                stdin: Vec::new(),
             })
         }
     }
@@ -664,8 +843,9 @@ pub fn run_checks_with(
             Err(Laid::Failed(why)) => return Err(Failure::NotVerifiable(why)),
         };
         let names: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
-        let line =
-            command(ecosystem, &names, &made, jail, extra.deps).map_err(Failure::NotVerifiable)?;
+        let nonce = token();
+        let line = command(ecosystem, &names, &made, jail, extra.deps, &nonce)
+            .map_err(Failure::NotVerifiable)?;
         let Some(profile) = crate::hermes_bridge::headless::checks_jail_profile(
             jail.data_dir,
             &made.dir,
@@ -685,7 +865,7 @@ pub fn run_checks_with(
                 launch: &launch,
                 command: &line.command,
                 cwd: &made.tree,
-                stdin: Vec::new(),
+                stdin: line.stdin.clone(),
                 deadline: jail.deadline,
                 extra: line.envs.clone(),
             },
@@ -706,10 +886,15 @@ pub fn run_checks_with(
         } else {
             match ecosystem {
                 Ecosystem::NodeTest => outcome::read_node_junit(&stdout, &names[0]),
-                Ecosystem::Pytest => outcome::read_pytest_junit(&stdout, &names),
+                Ecosystem::Pytest => outcome::read_pytest_report(
+                    &stdout,
+                    &names,
+                    &made.tree.to_string_lossy(),
+                    &nonce,
+                ),
                 Ecosystem::Cargo => outcome::read_libtest(&stdout, &names[0]),
                 Ecosystem::Vitest | Ecosystem::Jest => {
-                    outcome::read_js_json(&stdout, &made.tree.to_string_lossy(), ecosystem)
+                    outcome::read_js_json(&stdout, &made.tree.to_string_lossy(), ecosystem, &nonce)
                 }
             }
         };
@@ -882,7 +1067,7 @@ fn decide(control: &Control<'_>) -> Report {
     }
     // The dependency folders lent at step 0: the same now, or the run
     // would read what the builder installed.
-    let now = super::deps::print(control.jail.folder);
+    let now = super::deps::print_lent(control.jail.folder, &[control.jail.runs_root]);
     if now != loaded.manifest.deps {
         let changed: Vec<String> = loaded
             .manifest

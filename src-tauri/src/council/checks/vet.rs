@@ -325,12 +325,12 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "dynamic",
-            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|subprocess|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__)\b",
+            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|subprocess|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__|fcntl|gc|resource|__dict__|__code__|__defaults__|__closure__|__globals__|__wrapped__|__qualname__|__doc__)\b",
             "Builds or reaches code at run time.",
         ),
         (
             "dynamic",
-            r"\bsys\s*\.\s*(modules|settrace|setprofile|path|meta_path|excepthook|argv|stdout|stderr|__stdout__|__stderr__)\b|\bos\s*\.\s*(system|popen|exec\w*|spawn\w*|environ|putenv|chdir|remove|unlink|rename|replace|fork|listdir|scandir|walk|write|fdopen|dup|dup2|pipe|open|close|getenv)\b",
+            r"\bsys\s*\.\s*(modules|settrace|setprofile|path|meta_path|excepthook|argv|stdout|stderr|__stdout__|__stderr__)\b|\bos\s*\.\s*(system|popen|exec\w*|spawn\w*|environ|putenv|chdir|remove|unlink|rename|replace|fork|listdir|scandir|walk|write|fdopen|dup|dup2|pipe|open|close|getenv|set_inheritable|set_blocking|lseek|sendfile)\b",
             "Reaches the interpreter or the disk.",
         ),
         (
@@ -716,6 +716,113 @@ struct Assertion {
 
 static PY_ESCAPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bor\b"));
 static JS_ESCAPE: LazyLock<Regex> = LazyLock::new(|| fixed(r"\|\|"));
+/// `name = <expression>`, one line, as written.
+static PY_BINDING: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"(?m)^[ \t]*(\w+)\s*=\s*([^\n=][^\n]*)$"));
+/// What a fixture returns or yields, as written.
+static PY_GIVES: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"(?m)^[ \t]*(return|yield)\s+([^\n]+)$"));
+
+/// Whether `expression` (as written) is a path under the test's temporary
+/// folder, in one of the forms of a closed list, and only those:
+///
+/// - a name of `temporary` (`tmp_path`, `tmpdir`, a name bound to one of
+///   these forms, a fixture giving one);
+/// - such a name followed by `/ "literal"` any number of times;
+/// - such a name's `.joinpath("literal", ...)`;
+/// - any of these inside `str(...)` or `os.fspath(...)`, or in brackets.
+///
+/// A literal is plain: no `..` part, no leading `/` or `~`, no backslash.
+/// Everything else (`.parent`, `.parents[n]`, `.resolve()`, `.absolute()`,
+/// `os.path.dirname(...)`, `Path(str(tmp_path)) / ".."`) is not under it.
+pub(crate) fn under_temporary(expression: &str, temporary: &BTreeSet<String>) -> bool {
+    static NAME_SLASHES: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r#"^([A-Za-z_]\w*)((?:\s*/\s*(?:"[^"\\\n]*"|'[^'\\\n]*'))*)$"#));
+    static JOINPATH: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(
+            r#"^([A-Za-z_]\w*)\s*\.\s*joinpath\s*\(\s*((?:"[^"\\\n]*"|'[^'\\\n]*')(?:\s*,\s*(?:"[^"\\\n]*"|'[^'\\\n]*'))*)\s*,?\s*\)$"#,
+        )
+    });
+    static LITERAL: LazyLock<Regex> = LazyLock::new(|| fixed(r#""([^"]*)"|'([^']*)'"#));
+    let mut text = expression.trim();
+    // Wrappers that change nothing of where the path points.
+    loop {
+        let before = text;
+        for wrapper in ["str(", "os.fspath("] {
+            if let Some(inner) = text
+                .strip_prefix(wrapper)
+                .and_then(|rest| rest.strip_suffix(')'))
+            {
+                text = inner.trim();
+            }
+        }
+        if let Some(inner) = text
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            text = inner.trim();
+        }
+        if text == before {
+            break;
+        }
+    }
+    let plain = |literals: &str| {
+        LITERAL.captures_iter(literals).all(|captures| {
+            let value = captures
+                .get(1)
+                .or(captures.get(2))
+                .map_or("", |m| m.as_str());
+            !value.starts_with('/')
+                && !value.starts_with('~')
+                && !value.contains('\\')
+                && !value.split('/').any(|part| part == "..")
+        })
+    };
+    if let Some(captures) = NAME_SLASHES.captures(text) {
+        return temporary.contains(&captures[1]) && plain(&captures[2]);
+    }
+    if let Some(captures) = JOINPATH.captures(text) {
+        return temporary.contains(&captures[1]) && plain(&captures[2]);
+    }
+    false
+}
+
+/// The expression a method call at `dot` is made on, as written: back
+/// from the dot over names, dots and whole brackets.
+fn receiver(raw: &str, code: &str, dot: usize) -> String {
+    let bytes = code.as_bytes();
+    let mut start = dot;
+    while start > 0 {
+        let byte = bytes[start - 1];
+        if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.' {
+            start -= 1;
+        } else if byte == b')' || byte == b']' {
+            let (open, close) = if byte == b')' {
+                (b'(', b')')
+            } else {
+                (b'[', b']')
+            };
+            let mut depth = 0usize;
+            let mut at = start;
+            while at > 0 {
+                at -= 1;
+                if bytes[at] == close {
+                    depth += 1;
+                } else if bytes[at] == open {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+            }
+            start = at;
+        } else {
+            break;
+        }
+    }
+    raw[start..dot].trim().to_string()
+}
+
 /// A fixture: `@pytest.fixture` (or `@fixture`) then its `def`.
 static PY_FIXTURE: LazyLock<Regex> = LazyLock::new(|| {
     fixed(r"(?m)^@\s*(?:pytest\s*\.\s*)?fixture\b[^\n]*\n(?:@[^\n]*\n)*def\s+(\w+)\s*\(")
@@ -1230,6 +1337,18 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                 ));
             }
         }
+        // The runner's channels by their device names (the report's
+        // descriptor, the run's output): read as written, in any string.
+        for found in
+            fixed(r"/dev/fd\b|/proc/self\b|/dev/stdout\b|/dev/stderr\b|/dev/tty\b").find_iter(raw)
+        {
+            refused.push(Reason::new(
+                "dynamic",
+                path,
+                line_of(raw, found.start()),
+                "Reaches the runner's descriptors.",
+            ));
+        }
         for at in harness_strings(lang, raw) {
             refused.push(Reason::new(
                 "harness",
@@ -1333,20 +1452,20 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                 }
             }
         }
-        // Python's disk: only what the test's temporary folder holds.
+        // Python's disk: only what the test's temporary folder holds, in a
+        // closed list of forms (`under_temporary`); the checks' jail writes
+        // nothing but the run's own folders anyway.
         if lang == Lang::Python {
-            let mut temporary: BTreeSet<String> = ["tmp_path", "tmpdir", "tmp_path_factory"]
+            let mut temporary: BTreeSet<String> = ["tmp_path", "tmpdir"]
                 .iter()
                 .map(|name| (*name).to_string())
                 .collect();
-            // Names bound from it, and the fixtures built on it (a test that
-            // takes the fixture `target` takes a path under the folder).
+            // Names bound to one of those forms, and the fixtures that
+            // return or yield one (a test taking the fixture `target` takes
+            // a path under the folder).
             for _ in 0..3 {
-                for captures in fixed(r"(?m)^[ \t]*(\w+)\s*=\s*([^\n]+)$").captures_iter(&code) {
-                    if identifiers(&captures[2])
-                        .iter()
-                        .any(|ident| temporary.contains(ident))
-                    {
+                for captures in PY_BINDING.captures_iter(raw) {
+                    if under_temporary(&captures[2], &temporary) {
                         temporary.insert(captures[1].to_string());
                     }
                 }
@@ -1358,22 +1477,19 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                         .find("\ndef ")
                         .or_else(|| code[whole.end()..].find("\n@"))
                         .map_or(code.len(), |n| whole.end() + n);
-                    let body = &code[whole.start()..body_end];
-                    if identifiers(body)
-                        .iter()
-                        .any(|ident| temporary.contains(ident))
-                        && fixed(r"\b(return|yield)\b").is_match(body)
+                    let given: Vec<&str> = PY_GIVES
+                        .captures_iter(&raw[whole.start()..body_end])
+                        .filter_map(|captures| captures.get(2).map(|m| m.as_str()))
+                        .collect();
+                    if !given.is_empty()
+                        && given.iter().all(|value| under_temporary(value, &temporary))
                     {
                         temporary.insert(captures[1].to_string());
                     }
                 }
             }
             let mut outside = |subject: &str, at: usize| {
-                // Under the temporary folder, and never out of it again.
-                let at = at.min(raw.len());
-                let start = raw[..at].rfind('\n').map_or(0, |n| n + 1);
-                let line_text = raw[start..].lines().next().unwrap_or_default();
-                if identifiers(subject).is_disjoint(&temporary) || line_text.contains("..") {
+                if !under_temporary(subject, &temporary) {
                     refused.push(Reason::new(
                         "dynamic",
                         path,
@@ -1383,23 +1499,18 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                 }
             };
             for found in PY_OPEN.find_iter(&code) {
-                // open(<path>, ...): its first argument.
+                // open(<path>, ...): its first argument, as written.
                 let open = found.end() - 1;
                 let close = closing(&code, open).unwrap_or(open);
                 let subject = split_top(&code, open + 1, close)
                     .first()
-                    .map(|range| code[range.clone()].to_string())
+                    .map(|range| raw[range.clone()].to_string())
                     .unwrap_or_default();
                 outside(&subject, found.start());
             }
             for found in PY_PATH_CALL.find_iter(&code) {
-                // <path>.read_text(): what stands before it on its line.
-                let line_start = code[..found.start()].rfind('\n').map_or(0, |n| n + 1);
-                let subject = code[line_start..found.start()]
-                    .rsplit(['=', ',', '('])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string();
+                // <path>.read_text(): the expression the call is made on.
+                let subject = receiver(raw, &code, found.start());
                 outside(&subject, found.start());
             }
         }

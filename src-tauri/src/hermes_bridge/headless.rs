@@ -772,6 +772,22 @@ pub(crate) fn checks_jail_profile(
         &[],
         &[],
     );
+    // The exported tree, read-only (pass 2 of C7.3/C7.4): a check, and the
+    // builder's code it runs, write only the run's own folders (`aux/`: its
+    // home, its temp folder, Cargo's target), never the tree they are judged
+    // on. Cargo writes one file there, a crate's `Cargo.lock`.
+    let tree = std::fs::canonicalize(run_dir)
+        .unwrap_or_else(|_| run_dir.to_path_buf())
+        .join("tree");
+    profile.push_str("\n;; The exported tree: read, never written (C7.3/C7.4, pass 2).\n");
+    profile.push_str(&format!(
+        "(deny file-write* (subpath {}))\n",
+        super::sandbox_profile::sbpl_quote(&tree.to_string_lossy())
+    ));
+    profile.push_str(&format!(
+        "(allow file-write* (regex #\"^{}/(.+/)?Cargo\\.lock$\"))\n",
+        super::sandbox_profile::sbpl_regex_escape(&tree.to_string_lossy())
+    ));
     // The run's network (lot C4.1), with no port at all: a check, and the
     // builder's code it runs, reach nothing outside the machine and nothing
     // on it either (pass 2 of C7.3/C7.4). Last: the last matching rule wins.

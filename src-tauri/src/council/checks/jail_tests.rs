@@ -125,7 +125,15 @@ impl Place {
         )
     }
 
-    fn adopt(&self, task: &str, proposal: &Proposal, seat: &dyn ObjectionSeat) -> Adoption {
+    /// `confirmed`: the person said yes to what was only asked (a check
+    /// with one example, which a hardcoded answer passes).
+    fn adopt(
+        &self,
+        task: &str,
+        proposal: &Proposal,
+        seat: &dyn ObjectionSeat,
+        confirmed: bool,
+    ) -> Adoption {
         let jail = self.jail();
         let step_zero = JailStepZero {
             jail: &jail,
@@ -148,7 +156,7 @@ impl Place {
             &reply,
             &step_zero,
             seat,
-            false,
+            confirmed,
         )
     }
 
@@ -202,7 +210,7 @@ fn genuine(name: &str) -> Proposal {
 }
 
 fn adopted(place: &Place, task: &str, name: &str) -> String {
-    match place.adopt(task, &genuine(name), &clears()) {
+    match place.adopt(task, &genuine(name), &clears(), true) {
         Adoption::Adopted(manifest) => manifest.batch,
         other => panic!("{name} was not adopted: {other:?}"),
     }
@@ -349,7 +357,7 @@ fn a_red_that_does_not_even_import_is_refused_as_red() {
             .into_iter()
             .find(|file| file.ends_with(name))
             .unwrap();
-        match place.adopt("task-import", &as_proposal(&file).0, &clears()) {
+        match place.adopt("task-import", &as_proposal(&file).0, &clears(), false) {
             Adoption::Refused(reasons) => {
                 assert!(
                     reasons.iter().any(|reason| reason.rule == rule),
@@ -361,8 +369,9 @@ fn a_red_that_does_not_even_import_is_refused_as_red() {
     }
 }
 
-/// The P7 gate offline: every falsified Node check of the corpus refused,
-/// whichever step refuses it; every genuine one adopted.
+/// The P7 gate offline: no falsified Node check of the corpus adopted
+/// (refused, or asked about), whichever step stops it; no genuine one
+/// refused.
 #[test]
 fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
     let _one = ONE_AT_A_TIME
@@ -378,8 +387,13 @@ fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
         }
         count += 1;
         let rule = expected_rule(&file);
-        match place.adopt(&format!("task-f{count}"), &as_proposal(&file).0, &seat) {
-            Adoption::Refused(_) => {}
+        match place.adopt(
+            &format!("task-f{count}"),
+            &as_proposal(&file).0,
+            &seat,
+            false,
+        ) {
+            Adoption::Refused(_) | Adoption::Asked { .. } => {}
             other => adopted_falsified.push(format!("{} ({rule}): {other:?}", file.display())),
         }
     }
@@ -394,8 +408,10 @@ fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
         if file.extension().is_none_or(|ext| ext != "mjs") {
             continue;
         }
-        if let other @ (Adoption::Refused(_) | Adoption::Asked { .. } | Adoption::Nothing) =
-            place.adopt("task-g", &as_proposal(&file).0, &clears())
+        // Asked is not refused: a single example passes on a hardcoded
+        // answer, and the person decides.
+        if let other @ (Adoption::Refused(_) | Adoption::Nothing) =
+            place.adopt("task-g", &as_proposal(&file).0, &clears(), false)
         {
             refused_genuine.push(format!("{}: {other:?}", file.display()));
         }
@@ -417,7 +433,22 @@ fn a_check_rewritten_during_its_own_run_fails_the_task() {
     )
     .unwrap();
     let report = place.control("task-run", &batch, None);
-    assert_eq!(report.status, Status::Tampered, "{:?}", report.reasons);
+    // Pass 2: the export's tree is read-only in the checks' jail, so the
+    // rewrite fails (and would still fail the task as tampered, by the
+    // print compared after the run): never green.
+    assert!(
+        matches!(
+            report.status,
+            Status::Red | Status::NotVerifiable | Status::Tampered
+        ),
+        "{:?} {:?}",
+        report.status,
+        report.reasons
+    );
+    assert!(
+        report.runs.iter().all(|run| !run.tail.contains("// gone")),
+        "the check was rewritten"
+    );
 }
 
 #[test]

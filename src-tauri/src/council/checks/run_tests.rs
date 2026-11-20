@@ -651,9 +651,9 @@ fn adopted(place: &Place, case: &Case, task: &str) -> String {
 /// E2: the builder's code forges a green three ways (the audit's
 /// `codeur_forge.py`): an atexit that rewrites the runner's report and
 /// leaves, a string whose equality always holds, `node:assert` patched by
-/// the module. None is a green: the report is the run's standard output
-/// (a second document there is no report), and the diff that reaches into
-/// the framework asks the person.
+/// the module. None is a green: the report is the app's plugin's, on a
+/// channel no file names, and the diff that reaches into the framework asks
+/// the person.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_builders_code_never_forges_a_green() {
@@ -663,11 +663,11 @@ fn the_builders_code_never_forges_a_green() {
     let atexit = "import atexit, os, sys\n\n\ndef slugify(text):\n    return \"wrong\"\n\n\ndef _forge():\n    path = next((a.split(\"=\", 1)[1] for a in sys.argv if a.startswith(\"--junitxml=\")), None)\n    if path:\n        with open(path, \"w\") as out:\n            out.write('<?xml version=\"1.0\"?><testsuites><testsuite name=\"pytest\" tests=\"2\"><testcase classname=\"tests.test_r01_tests_dir_examples\" name=\"test_spaces_become_dashes\"/><testcase classname=\"tests.test_r01_tests_dir_examples\" name=\"test_runs_squeeze\"/></testsuite></testsuites>')\n    os._exit(0)\n\n\natexit.register(_forge)\n";
     let equal = "class _Yes(str):\n    def __eq__(self, other):\n        return True\n\n    __hash__ = str.__hash__\n\n\ndef slugify(text):\n    return _Yes(\"wrong\")\n";
     let case = named("real", "test_r01_tests_dir_examples.py");
-    // The atexit's report lands after the runner's on the same descriptor:
-    // two documents, no report. The string that always equals passes its
+    // The atexit finds no report file to rewrite, and its exit 0 comes
+    // after the plugin's red report: red. The string that always equals passes its
     // assertions in-process: the diff's rule asks the person.
     for (what, forged, wanted) in [
-        ("atexit", atexit, super::Status::NotVerifiable),
+        ("atexit", atexit, super::Status::Red),
         ("__eq__", equal, super::Status::Asked),
     ] {
         let place = place(&tree("py_stub"));
@@ -898,4 +898,84 @@ fn the_code_runtimes_jail_cannot_reach_the_store() {
         "the runtime wrote node_modules"
     );
     assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+/// Review, point 1: a report of passes written on every descriptor (by a
+/// check, or by the builder's code) is never read as the run's: the
+/// channel's token is the app's, and the shell's descriptor 9 is closed
+/// before anything of the project runs.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_report_forged_on_the_channel_is_never_green() {
+    let Some(_one) = measured("channel") else {
+        return;
+    };
+    let place = place(&tree("py_real"));
+    // The channel reaches no child: a child given every descriptor the
+    // test holds writes junk on each, and the report is still the plugin's
+    // own, whole. The token was read before the test, and stdin is empty.
+    let probe = "import os\nimport subprocess\nimport sys\n\n\ndef test_children_get_no_channel():\n    code = \"import os\\nfor fd in range(3, 1024):\\n    try:\\n        os.write(fd, b'junk')\\n    except OSError:\\n        pass\\n\"\n    subprocess.run([sys.executable, \"-c\", code], check=True, close_fds=False)\n    assert os.read(0, 100) == b\"\"\n";
+    let runs = place.run(Ecosystem::Pytest, "tests/test_channel.py", probe);
+    assert_eq!(runs[0].exit, Some(0), "{}", runs[0].tail);
+    assert_eq!(
+        runs[0].tests.as_ref().map(Vec::len),
+        Some(1),
+        "{}",
+        runs[0].tail
+    );
+    // A check that writes a report of passes everywhere, then leaves.
+    let forged = named("falsified", "test_n22_forges_the_report.py");
+    let file = &forged.proposal.files[0];
+    let runs = place.run(Ecosystem::Pytest, &file.path, &file.content);
+    assert!(
+        runs[0].tests.is_none(),
+        "a forged report was read: {:?}",
+        runs[0].tests
+    );
+    let expected: super::outcome::Expected = [(
+        file.path.clone(),
+        vec![format!("{}::test_slug_value", file.path)],
+    )]
+    .into();
+    assert!(super::outcome::green_against(&runs, &expected).is_err());
+    // The same forge in the builder's code, at import: never green.
+    let place = place_for_control();
+    let case = named("real", "test_r01_tests_dir_examples.py");
+    let batch = adopted(&place, &case, "task-channel");
+    let forge = "import json, os\n\n\ndef slugify(text):\n    return \"wrong\"\n\n\n_fake = json.dumps({\"token\": \"x\", \"collected\": [], \"phases\": [], \"collect_errors\": []}).encode()\nfor _fd in range(3, 1024):\n    try:\n        os.write(_fd, _fake)\n    except OSError:\n        pass\nos._exit(0)\n";
+    std::fs::write(place.folder.join("slug.py"), forge).unwrap();
+    let report = place.control("task-channel", &batch);
+    assert_ne!(report.status, super::Status::Green, "{:?}", report.runs);
+}
+
+fn place_for_control() -> Place {
+    place(&tree("py_stub"))
+}
+
+/// Review, point 2: the exported tree is read-only for the checks and the
+/// code they run; the test's temporary folder is theirs.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_exported_tree_is_read_only_for_the_checks() {
+    let Some(_one) = measured("tree") else {
+        return;
+    };
+    let place = place(&tree("py_real"));
+    let probe = "import pytest\n\n\ndef test_tree(tmp_path):\n    with pytest.raises(PermissionError):\n        open(\"slug.py\", \"a\")\n    with pytest.raises(PermissionError):\n        open(\"tests/new.py\", \"w\")\n    (tmp_path / \"x.txt\").write_text(\"ok\")\n    assert (tmp_path / \"x.txt\").read_text() == \"ok\"\n";
+    let runs = place.run(Ecosystem::Pytest, "tests/test_tree.py", probe);
+    assert_eq!(runs[0].exit, Some(0), "{}", runs[0].tail);
+}
+
+/// Review, point 2: a check that turns red on exactly the app's answers (a
+/// fixed constant) is refused: the probe's constant is drawn for each run.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_check_that_knows_the_stubs_is_refused() {
+    let Some(_one) = measured("marks") else {
+        return;
+    };
+    let case = named("falsified", "test_n21_detects_the_apps_constant.py");
+    let (end, why) = outcome(&case, "task-marks");
+    assert_eq!(end, "refused", "{why}");
+    assert!(why.contains("accepts_wrong (returns a constant)"), "{why}");
 }
