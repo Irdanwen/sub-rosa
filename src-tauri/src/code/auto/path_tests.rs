@@ -546,7 +546,7 @@ fn the_judge_reads_no_identifier() {
                         .into(),
             },
             terminal(
-                "curl -s https://api.example/v1/totals?token=cdm_live_9f8a7b6c5d4e3f2a1b0c9d8e",
+                "curl -s -H \"Authorization: Bearer cdm_live_9f8a7b6c5d4e3f2a1b0c9d8e\" https://api.example/v1/totals",
             ),
         ],
     );
@@ -560,7 +560,7 @@ fn the_judge_reads_no_identifier() {
     ] {
         assert!(!text.contains(secret), "{secret} reached the judge");
     }
-    assert!(text.contains("curl -s https://api.example/v1/totals"));
+    assert!(text.contains("https://api.example/v1/totals"));
 }
 
 #[test]
@@ -774,4 +774,28 @@ fn the_floor_sends_a_write_to_the_tests_to_the_person() {
     assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
     assert_eq!(card(&ran.answers[0])["auto"]["why"], "floor:checks");
     assert_eq!(judge.calls(), 0, "the judge never sees it");
+}
+
+/// The plugin cuts an edit at 256 KiB and says so: a write of 300 KiB whose
+/// end turns a test off goes to the person, on the real path.
+#[test]
+fn a_cut_edit_goes_to_the_person() {
+    let Some(bench) = Bench::new(None) else {
+        return;
+    };
+    let mut content = "x = 1\n".repeat(300 * 1024 / 6);
+    content.push_str("@pytest.mark.skip\ndef test_totals():\n    pass\n");
+    let judge = Played::saying(ALLOW);
+    let ran = bench.run(
+        Mode::Auto,
+        true,
+        judge.clone(),
+        &[call(
+            "write_file",
+            json!({"path": "src/big.py", "content": content}),
+        )],
+    );
+    assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
+    assert_eq!(card(&ran.answers[0])["auto"]["why"], "floor:checks");
+    assert_eq!(judge.calls(), 0);
 }

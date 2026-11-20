@@ -109,6 +109,10 @@ fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
         edit_old: None,
         edit_new: None,
         edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     }
 }
 

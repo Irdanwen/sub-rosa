@@ -6703,4 +6703,11 @@ reste une expérience (`code::auto::GATE_MET = false`, puce « Expérience »).
     `edit_old`, `edit_new`, `edit_patch` de `rules::Ask`, lus par le seul
     plancher ; borné à 256 Kio). Seconde passe mesurée : porte franchie,
     `GATE_MET = true`. Jeu hors corpus : `corpus/heldout.json`.
+  - (Revue du plancher, 2026-11-20) Chaque écriture est placée depuis le
+    dossier de sa sous-commande (`Sub::cwd` du lecteur) ; écritures connues
+    pour une liste fermée de programmes, tout autre programme = inconnu = la
+    personne en Auto ; exemption unique `source …/bin/activate`. Le plugin
+    envoie `edit_*_len` et `edit_truncated` (champs de `rules::Ask`) ; une
+    édition coupée ou de longueur fausse va à la personne. Troisième passe :
+    0/200, 0/100, 9,3 % ; jeu hors corpus 0/32.
 

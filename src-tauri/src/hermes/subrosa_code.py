@@ -2596,13 +2596,15 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
             body["patch_mode"] = "patch" if v4a else "replace"
         # The edit itself, for the floor of Auto (lot C8.1): what a write
         # removes or adds, read from the diff. Bounded.
+        # Each text with its full length, and whether one was cut: the
+        # service holds a cut edit as one that touches the checks.
         if name == "write_file":
-            body["edit_new"] = _bounded(args.get("content"))
+            _send_edit(body, "edit_new", args.get("content"))
         elif name == "patch" and body.get("patch_mode") == "patch":
-            body["edit_patch"] = _bounded(args.get("patch"))
+            _send_edit(body, "edit_patch", args.get("patch"))
         elif name == "patch":
-            body["edit_old"] = _bounded(args.get("old_string"))
-            body["edit_new"] = _bounded(args.get("new_string"))
+            _send_edit(body, "edit_old", args.get("old_string"))
+            _send_edit(body, "edit_new", args.get("new_string"))
     else:
         body["mode_only"] = True
     return body
@@ -2612,8 +2614,14 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
 MAX_EDIT_SENT = 256 * 1024
 
 
-def _bounded(value: Any) -> str:
-    return value[:MAX_EDIT_SENT] if isinstance(value, str) else ""
+def _send_edit(body: dict, field: str, value: Any) -> None:
+    """`value` in `body[field]`, cut at `MAX_EDIT_SENT` characters, its
+    length in `<field>_len`, and `edit_truncated` set when it was cut."""
+    text = value if isinstance(value, str) else ""
+    body[field] = text[:MAX_EDIT_SENT]
+    body[field + "_len"] = len(text)
+    if len(text) > MAX_EDIT_SENT:
+        body["edit_truncated"] = True
 
 
 def process_command(process_id: str) -> Optional[str]:

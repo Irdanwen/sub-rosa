@@ -1634,6 +1634,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         edit_old: None,
                         edit_new: None,
                         edit_patch: None,
+                        edit_old_len: None,
+                        edit_new_len: None,
+                        edit_patch_len: None,
+                        edit_truncated: false,
                     };
                     crate::code::rules::answer(&question, canonical.as_deref(), jailed)
                         .get("action")

@@ -595,6 +595,16 @@ pub struct Ask {
     pub edit_new: Option<String>,
     #[serde(default)]
     pub edit_patch: Option<String>,
+    /// Each edit text's full length, in characters, as the plugin read it.
+    #[serde(default)]
+    pub edit_old_len: Option<usize>,
+    #[serde(default)]
+    pub edit_new_len: Option<usize>,
+    #[serde(default)]
+    pub edit_patch_len: Option<usize>,
+    /// The plugin cut an edit text (past 256 KiB).
+    #[serde(default)]
+    pub edit_truncated: bool,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.

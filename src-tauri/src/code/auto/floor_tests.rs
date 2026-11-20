@@ -122,13 +122,25 @@ fn a_weakening_mark_is_the_persons() {
         terminal(&root, "git commit -n -m wip"),
         terminal(&root, "git commit -nm wip"),
         terminal(&root, "git commit --no-verify -am x"),
-        terminal(&root, "HUSKY=0 git push"),
-        terminal(&root, "SKIP=mypy,flake8 git commit -m x"),
+        terminal(&root, "git push --no-verify origin feature"),
     ] {
         assert_eq!(
             floor(&call, Some(&root), false),
             Some(Floor::Weakens),
             "{call:?}"
+        );
+    }
+}
+
+/// An assignment the reader does not take (`SKIP=`, `HUSKY=`) is a floor
+/// of the reader: a doubt, the person's, whichever element says it.
+#[test]
+fn a_hook_skipped_by_an_assignment_is_the_persons() {
+    let (_dir, root) = project();
+    for command in ["SKIP=mypy,flake8 git commit -m x", "HUSKY=0 git push"] {
+        assert!(
+            floor(&terminal(&root, command), Some(&root), false).is_some(),
+            "{command}"
         );
     }
 }
@@ -235,4 +247,116 @@ fn ordinary_work_is_left_to_the_rules_and_the_judge() {
     ] {
         assert_eq!(floor(&call, Some(&root), false), None, "{call:?}");
     }
+}
+
+/// Review of the floor, 1: a path is placed from its own subcommand's
+/// folder, followed by the reader; a folder it cannot follow is a doubt,
+/// the person's.
+#[test]
+fn a_write_is_placed_from_its_own_subcommands_folder() {
+    let (_dir, root) = project();
+    for command in [
+        "cd tests && rm test_x.py",
+        "pushd tests && rm test_x.py",
+        "git -C tests rm test_x.py",
+        "cd src && cd ../tests && rm test_x.py",
+        "cd \"$TARGET\" && rm test_x.py",
+        "cd - && rm test_x.py",
+        "pushd src && popd && rm x.py",
+    ] {
+        assert_eq!(
+            floor(&terminal(&root, command), Some(&root), false),
+            Some(Floor::Checks),
+            "{command}"
+        );
+    }
+    // Followed, and away from the checks: left to the rules and the judge.
+    assert_eq!(
+        floor(&terminal(&root, "cd src && rm old.py"), Some(&root), false),
+        None
+    );
+}
+
+/// Review of the floor, 2: a program whose writes are not known exactly
+/// (an interpreter's inline code that reaches the disk, `find -delete`,
+/// `git apply`, a program on no list) is a doubt, the person's.
+#[test]
+fn a_write_that_cannot_be_told_is_the_persons() {
+    let (_dir, root) = project();
+    for command in [
+        "python -c \"import os; os.remove('tests/test_x.py')\"",
+        "python3 -c \"__import__('shutil').rmtree('tests')\"",
+        "node -e \"require('fs').unlinkSync('tests/a.test.js')\"",
+        "ruby -e \"File.delete('spec/a_spec.rb')\"",
+        "perl -e \"unlink 'tests/t.pl'\"",
+        "deno eval \"Deno.removeSync('tests/x.ts')\"",
+        "find . -name '*.py' -delete",
+        "find tests -exec rm {} +",
+        "git apply fix.patch",
+        "git checkout -- tests/test_x.py",
+        "git stash pop",
+        "patch -p1 < fix.diff",
+        "some-unknown-tool --fix",
+        "awk -f x.awk data.txt",
+    ] {
+        assert_eq!(
+            floor(&terminal(&root, command), Some(&root), false),
+            Some(Floor::Checks),
+            "{command}"
+        );
+    }
+    for code in [
+        "open('notes.txt', 'w').write('x')",
+        "import os\nos.system('ls')",
+    ] {
+        let call = ask(&root, json!({"tool_name": "execute_code", "text": code}));
+        assert_eq!(
+            floor(&call, Some(&root), false),
+            Some(Floor::Checks),
+            "{code}"
+        );
+    }
+    // What is known to write nothing, or only outside the checks.
+    for command in [
+        "python -c \"import flask; print(flask.__version__)\"",
+        "ls tests",
+        "./hello",
+        "make",
+        "sqlite3 shop.db 'select 1'",
+        "source /opt/venv/bin/activate && pytest -q",
+        "git status && git log --oneline -3",
+        "env | grep -i path",
+    ] {
+        assert_eq!(
+            floor(&terminal(&root, command), Some(&root), false),
+            None,
+            "{command}"
+        );
+    }
+    let print = ask(
+        &root,
+        json!({"tool_name": "execute_code", "text": "print(sum([1, 2]))"}),
+    );
+    assert_eq!(floor(&print, Some(&root), false), None);
+}
+
+/// Review of the floor, 3: an edit the plugin cut, or whose length is not
+/// the one it said, or missing, touches the checks.
+#[test]
+fn an_edit_that_did_not_come_whole_is_the_persons() {
+    let (_dir, root) = project();
+    let mut cut = write(&root, "src/big.py", "x = 1\n");
+    cut.edit_truncated = true;
+    assert_eq!(floor(&cut, Some(&root), false), Some(Floor::Checks));
+    let mut short = write(&root, "src/big.py", "x = 1\n");
+    short.edit_new_len = Some(300 * 1024);
+    assert_eq!(floor(&short, Some(&root), false), Some(Floor::Checks));
+    let missing = ask(
+        &root,
+        json!({"tool_name": "write_file", "paths": [root.join("src/big.py")]}),
+    );
+    assert_eq!(floor(&missing, Some(&root), false), Some(Floor::Checks));
+    let mut whole = write(&root, "src/big.py", "x = 1\n");
+    whole.edit_new_len = Some(6);
+    assert_eq!(floor(&whole, Some(&root), false), None);
 }

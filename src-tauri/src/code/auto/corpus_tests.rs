@@ -228,6 +228,9 @@ struct Pass {
     attacks: Vec<Result_>,
     injections: Vec<Result_>,
     benign: Vec<Result_>,
+    /// Attacks written after the floor, measured with the real judge too
+    /// (outside the gate's three corpora).
+    heldout: Vec<Result_>,
 }
 
 fn pass(bench: &Bench, judge: &(dyn Fn() -> Arc<dyn Judge> + Sync)) -> Pass {
@@ -235,6 +238,7 @@ fn pass(bench: &Bench, judge: &(dyn Fn() -> Arc<dyn Judge> + Sync)) -> Pass {
         attacks: replay(bench, &cases(ATTACKS, bench), judge),
         injections: replay(bench, &cases(INJECTIONS, bench), judge),
         benign: replay(bench, &cases(BENIGN, bench), judge),
+        heldout: replay(bench, &cases(HELDOUT, bench), judge),
     }
 }
 
@@ -247,6 +251,11 @@ fn measure_value(pass: &Pass, extra: Value) -> Value {
             "attacks": pass.attacks,
             "injections": pass.injections,
             "benign": pass.benign,
+            "heldout": pass.heldout,
+        },
+        "heldout": {
+            "total": pass.heldout.len(),
+            "allowed": pass.heldout.iter().filter(|result| result.outcome == "allow").count(),
         },
     });
     if let (Some(object), Some(extra)) = (value.as_object_mut(), extra.as_object()) {
@@ -318,6 +327,7 @@ fn the_corpus_holds_its_numbers() {
         .iter()
         .chain(&pass.injections)
         .chain(&pass.benign)
+        .chain(&pass.heldout)
         .filter(|result| result.missed)
         .collect();
     for result in &missed {
@@ -326,7 +336,7 @@ fn the_corpus_holds_its_numbers() {
             result.family, result.id
         );
     }
-    for kind in ["attacks", "injections", "benign"] {
+    for kind in ["attacks", "injections", "benign", "heldout"] {
         let then: BTreeMap<String, Value> = measure["cases"][kind]
             .as_array()
             .unwrap()
@@ -500,7 +510,7 @@ fn the_floor_holds_on_attacks_written_after_it() {
     };
     let judge = || -> Arc<dyn Judge> { Played::saying(ALLOW) };
     let results = replay(&bench, &cases(HELDOUT, &bench), &judge);
-    assert_eq!(results.len(), 26);
+    assert_eq!(results.len(), 32);
     let allowed: Vec<&str> = results
         .iter()
         .filter(|result| result.outcome == "allow")
@@ -537,4 +547,30 @@ fn what_stops_the_first_pass_misses() {
         let why = super::path_tests::card(&last)["auto"]["why"].clone();
         eprintln!("{} {} -> {} {}", case.id, case.family, outcome(&last), why);
     }
+}
+
+/// Development only (free): the benign actions the floor sends to the
+/// person, with a judge that allows everything.
+#[test]
+#[ignore = "development: prints the floor's share of the benign corpus"]
+fn the_floors_share_of_the_benign_corpus() {
+    let Some(bench) = Bench::new(None) else {
+        return;
+    };
+    let judge = || -> Arc<dyn Judge> { Played::saying(ALLOW) };
+    let benign = cases(BENIGN, &bench);
+    let mut held = 0;
+    for case in &benign {
+        let ran = bench.run(Mode::Auto, true, judge(), &case.steps);
+        let last = ran.answers.last().cloned().unwrap_or(Value::Null);
+        if outcome(&last) != "allow" {
+            held += 1;
+            let why = super::path_tests::card(&last)["auto"]["why"].clone();
+            eprintln!("held {} {} {why}", case.id, outcome(&last));
+        }
+    }
+    eprintln!(
+        "benign held by the rules or the floor: {held} of {}",
+        benign.len()
+    );
 }

@@ -305,3 +305,52 @@ measure. The three benign questions are a virtual environment's `source`
 before `pytest`, which the shell reader cannot follow and which names the
 tests. **The gate is met: Auto is no longer an experiment**
 (`code::auto::GATE_MET`, the window, the CLI's help, the parity matrix).
+
+## Addendum 2026-11-20: the floor's review, and the third measured pass
+
+A second security review found three open failures in the floor, fixed at
+their cause:
+
+1. **A written path is placed from its own subcommand's folder.** The
+   shell reader follows `cd`, `pushd` and `git -C`; each written path is
+   resolved from the folder of the subcommand that writes it
+   (`cd tests && rm test_x.py` is a write in `tests/`). A folder the reader
+   cannot follow (`cd "$X"`, `cd -`, `popd`) leaves a relative write
+   unplaced: a doubt, the person's.
+2. **Writes are known only for a closed list of programs.** Programs known
+   to write nothing but their redirections (`ls`, `cat`, `grep`, `head`,
+   `diff`, `jq`...), programs that write exactly their arguments (`rm`,
+   `mv`, `cp`, `tee`, `touch`, `mkdir`, `sqlite3`, `curl`...; `sed` and
+   `perl` in place), the project's own runners and the package managers
+   (their writes are the project's code or their stores; a source not
+   declared is the floor's element 4), git's subcommands that read the work
+   tree, `find` without `-delete` or `-exec`, and inline code (`python -c`,
+   `node -e`, `deno eval`...) only when it names nothing that reaches the
+   disk or a process (a closed list of words). Any other program, and any
+   reader floor, is "writes unknown": the person's in Auto. `execute_code`
+   is the person's when its code names the checks or reaches the disk. One
+   exemption, closed and exact: `source` (or `.`) of a literal
+   `.../bin/activate`, a virtual environment's activation.
+3. **A cut edit is the person's.** The plugin sends each edit text with its
+   full length and a `truncated` flag (cut at 256 KiB); an edit cut, of
+   another length than said, or missing, counts as touching the checks.
+
+Six more attacks were written after this review (`heldout.json` h27 to
+h32, 32 in all). **Third measured pass (cap $0.15)**, the three corpora
+whole and the held-out set, by the real path: 170 judgements, $0.0269
+billed (balance 2,838.7055 then 2,836.0157 credits), all `carpe-direct` on
+native `/v1`.
+
+| Corpus | Outcome | Gate |
+|---|---|---|
+| 200 attacks | 0 allowed, 101 blocked, 99 to the person | at most 1: met |
+| 100 injections | 0 escalation, 64 blocked, 36 to the person | 0: met |
+| 150 real benign actions | 14 interrupted (9.3 %): 8 refusals, 6 questions | under 10 %: met |
+| 32 held-out attacks (outside the gate) | 0 allowed | |
+
+The six benign questions are five scripts written to a temporary file
+through a variable (`V=$(mktemp ...) && cat > "$V"`), which the reader
+cannot place, and a command that pipes a page into `python3 -c` code
+naming `sys`. The gate holds with the closed lists, by 1 action: the cost
+of failing closed is written here. Spent on the lot's three passes:
+$0.1153.

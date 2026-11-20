@@ -507,6 +507,10 @@ fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
         edit_old: None,
         edit_new: None,
         edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let tee = |model: &str| super::secrets::ModelFacts {
         model: model.into(),

@@ -490,6 +490,10 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
             edit_old: None,
             edit_new: None,
             edit_patch: None,
+            edit_old_len: None,
+            edit_new_len: None,
+            edit_patch_len: None,
+            edit_truncated: false,
         };
         answer_trusted(&question, &toy.root, sandboxed, &|model: &str| {
             ModelFacts::unknown(model)
@@ -575,6 +579,10 @@ fn a_large_tree_is_read_through_its_index() {
         edit_old: None,
         edit_new: None,
         edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let outside = |model: &str| ModelFacts {
         model: model.into(),
@@ -1211,6 +1219,10 @@ fn git_readers_of_patches_and_dumps() {
         edit_old: None,
         edit_new: None,
         edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let out = answer_with(&question, Some(&toy.root), true, &|model: &str| {
         ModelFacts {
@@ -1275,6 +1287,10 @@ fn a_possible_read_never_offers_this_session() {
         edit_old: None,
         edit_new: None,
         edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let out = answer_with(&question, Some(&toy.root), false, &|model: &str| {
         ModelFacts {
@@ -1342,6 +1358,10 @@ fn refusals_for_a_model_outside_a_tee_are_measured() {
         edit_old: None,
         edit_new: None,
         edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let mut refused = [Vec::new(), Vec::new()];
     let mut benign = 0usize;
