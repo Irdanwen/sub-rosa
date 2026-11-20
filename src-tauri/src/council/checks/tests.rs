@@ -266,6 +266,9 @@ fn phase(
         value["path"] = path.into();
         value["line"] = line.into();
         value["message"] = message.into();
+        // Shown and raised there, unless the test says otherwise.
+        value["where"] = serde_json::json!([path.strip_prefix("/w/tree/").unwrap_or(path), line]);
+        value["raised_at"] = serde_json::json!([path, line]);
         // The class, as the plugin records it.
         value["exception"] =
             if message.starts_with("AssertionError") || message.starts_with("assert ") {
@@ -1818,16 +1821,19 @@ fn a_report_that_disagrees_with_its_exit_is_no_report() {
 /// exception was raised inside pytest or the standard library.
 #[test]
 fn pytest_locates_a_failure_where_it_shows_it() {
-    let shown = |nodeid: &str, crash: &str, line: u64, message: &str, where_: &str| {
-        let mut value = phase(nodeid, "call", "failed", Some((crash, line, message)));
-        value["where"] = serde_json::json!([where_, 7]);
-        value
-    };
+    let shown =
+        |nodeid: &str, crash: &str, line: u64, message: &str, where_: &str, raised: &str| {
+            let mut value = phase(nodeid, "call", "failed", Some((crash, line, message)));
+            value["where"] = serde_json::json!([where_, 7]);
+            value["raised_at"] = serde_json::json!([raised, 7]);
+            value
+        };
     let report = pytest_report(
         &[
             "tests/test_x.py::test_raises",
             "tests/test_x.py::T::test_equal",
             "tests/test_x.py::test_helper",
+            "tests/test_x.py::test_hidden_helper",
         ],
         vec![
             shown(
@@ -1836,6 +1842,7 @@ fn pytest_locates_a_failure_where_it_shows_it() {
                 712,
                 "Failed: DID NOT RAISE <class 'TypeError'>",
                 "tests/test_x.py",
+                "/w/tree/tests/test_x.py",
             ),
             shown(
                 "tests/test_x.py::T::test_equal",
@@ -1843,6 +1850,7 @@ fn pytest_locates_a_failure_where_it_shows_it() {
                 885,
                 "AssertionError: 'A' != 'a'",
                 "tests/test_x.py",
+                "/w/tree/tests/test_x.py",
             ),
             shown(
                 "tests/test_x.py::test_helper",
@@ -1850,6 +1858,17 @@ fn pytest_locates_a_failure_where_it_shows_it() {
                 5,
                 "AssertionError",
                 "slug.py",
+                "/w/tree/slug.py",
+            ),
+            // A helper with `__tracebackhide__`: shown on the check's line,
+            // raised in the helper's file. No red of the check.
+            shown(
+                "tests/test_x.py::test_hidden_helper",
+                "/w/tree/slug.py",
+                5,
+                "AssertionError",
+                "tests/test_x.py",
+                "/w/tree/slug.py",
             ),
         ],
     );
@@ -1861,6 +1880,7 @@ fn pytest_locates_a_failure_where_it_shows_it() {
         vec![
             TestStatus::Assertion,
             TestStatus::Assertion,
+            TestStatus::Failed,
             TestStatus::Failed
         ]
     );

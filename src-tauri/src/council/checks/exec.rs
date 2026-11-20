@@ -350,7 +350,8 @@ struct Line {
 /// plugin manager or rewrite pytest's own reports; the builder's diff is
 /// read for those ways in (`framework`), the probe runs the checks against
 /// wrong code, and the verdict seats and the review hold the rest.
-const PYTEST_BOOT: &str = r#"def _start():
+pub(crate) const PYTEST_BOOT: &str = r#"def _start():
+    import builtins
     import fcntl
     import importlib.machinery
     import json
@@ -363,21 +364,147 @@ const PYTEST_BOOT: &str = r#"def _start():
     tree = __TREE__
     folder = __FOLDER__
     venv = __VENV__
-    runner = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "pygments", "colorama", "py")
 
-    # What the report needs, taken before anything of the project runs, and
-    # kept in this function's cells: no global names them.
-    write, close, devnull_open = os.write, os.close, os.open
-    kind, number, text, code_of, joined = type, int, str, ord, "".join
-    boolean, listed, tupled, mapping, get, anything = bool, list, tuple, dict, getattr, any
-    subclass, assertion = issubclass, AssertionError
-    import builtins
-    taken = ((json, "dumps", json.dumps), (os, "write", write), (os, "close", close), (os, "open", devnull_open), (builtins, "type", kind), (builtins, "getattr", get), (builtins, "any", anything), (builtins, "int", number), (builtins, "str", text), (builtins, "ord", code_of))
+    # Everything the plugin, the encoder and the finder call once the
+    # project's code may run: a closed list, taken now. `taken` and `c` are
+    # made from it mechanically; nothing after this point names a builtin, a
+    # module or a module's function but through `c` (held by the structural
+    # test, `run_tests::the_boot_scripts_hooks_reach_only_their_cells`).
+    CELLS = (
+        (builtins, "any"),
+        (builtins, "AssertionError"),
+        (builtins, "bool"),
+        (builtins, "dict"),
+        (builtins, "getattr"),
+        (builtins, "int"),
+        (builtins, "issubclass"),
+        (builtins, "list"),
+        (builtins, "ord"),
+        (builtins, "reversed"),
+        (builtins, "str"),
+        (builtins, "tuple"),
+        (builtins, "type"),
+        (os, "close"),
+        (os, "write"),
+        (json, "dumps"),
+    )
+    taken = tuple((module, name, getattr(module, name)) for module, name in CELLS)
+    c = {name: value for module, name, value in taken}
+    joined = "".join
+    # A class's method is a new bound object at each read: taken once here,
+    # outside the identity check (which compares module attributes).
+    find = importlib.machinery.PathFinder.find_spec
+
+    token = sys.stdin.readline().strip()
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    sys.stdin = open(os.devnull)
+    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+    top = min(soft if soft > 0 else 256, 1024) - 1
+    channel = fcntl.fcntl(9, fcntl.F_DUPFD, random.SystemRandom().randrange(16, max(top, 17)))
+    os.set_inheritable(channel, False)
+    os.close(9)
+
+    std = [sysconfig.get_paths()[key] for key in ("stdlib", "platstdlib")]
+    under = lambda path, root: path == root or path.startswith(root.rstrip("/") + "/")
+    stdlib = lambda path: "site-packages" not in path and any(under(path, root) for root in std)
+    site = [path for path in sys.path[1:] if path and not stdlib(path)]
+    runner = ("pytest", "_pytest", "pluggy", "iniconfig", "packaging", "exceptiongroup", "tomli", "pygments", "colorama", "py")
+    import pytest
+    import _pytest
+    import _pytest.python  # noqa: F401
+    import pluggy
+    from _pytest.outcomes import Failed as failed_outcome
+
+    # Where a frame is the runner's or the standard library's, not the
+    # project's: a generated frame (`<string>`) is the project's.
+    hidden = tuple(
+        root.rstrip("/") + "/"
+        for root in std + [os.path.dirname(_pytest.__file__), os.path.dirname(pytest.__file__), os.path.dirname(pluggy.__file__)]
+    )
+
+    class Runner:
+        def find_spec(self, name, path=None, target=None):
+            if path is None and name.split(".")[0] in runner:
+                return find(name, site)
+            return None
+
+    def crash(report):
+        # The last entry of the traceback as pytest shows it.
+        longrepr = report.longrepr
+        chain = c["getattr"](longrepr, "chain", None)
+        shown = chain[-1][0] if chain else c["getattr"](longrepr, "reprtraceback", None)
+        where = None
+        for entry in c["reversed"](c["getattr"](shown, "reprentries", None) or []):
+            place = c["getattr"](entry, "reprfileloc", None)
+            if place is not None:
+                where = [c["str"](place.path), c["int"](place.lineno or 0)]
+                break
+        found = c["getattr"](longrepr, "reprcrash", None)
+        if found is not None:
+            return {"path": c["str"](found.path), "line": c["int"](found.lineno or 0), "message": c["str"](found.message)[:2000], "where": where}
+        return {"path": "", "line": 0, "message": c["str"](longrepr)[:2000], "where": where}
+
+    def deepest(excinfo):
+        # Where the exception was really raised: the deepest frame of the
+        # whole traceback that is neither the runner's nor the standard
+        # library's, `__tracebackhide__` ignored.
+        for entry in c["reversed"](c["list"](excinfo.traceback)):
+            path = c["str"](entry.path)
+            if not path.startswith(hidden):
+                return [path, c["int"](entry.lineno) + 1]
+        return None
+
+    collected = [None]
+    phases = []
+    collect_errors = []
+    raised = {}
+
+    class Report:
+        def pytest_runtest_makereport(self, item, call):
+            if call.excinfo is not None:
+                kind_of = call.excinfo.type
+                if c["issubclass"](kind_of, c["AssertionError"]):
+                    named = "assertion"
+                elif c["issubclass"](kind_of, failed_outcome):
+                    named = "failed"
+                else:
+                    named = "other"
+                raised[(item.nodeid, call.when)] = (named, deepest(call.excinfo))
+            return None
+
+        def pytest_collection_finish(self, session):
+            collected[0] = [item.nodeid for item in session.items]
+
+        def pytest_collectreport(self, report):
+            if report.failed:
+                collect_errors.append(c["dict"](nodeid=report.nodeid, **crash(report)))
+
+        def pytest_runtest_logreport(self, report):
+            entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
+            if report.failed:
+                entry.update(crash(report))
+                named, raised_at = raised.get((report.nodeid, report.when), ("other", None))
+                entry["exception"] = named
+                entry["raised_at"] = raised_at
+            phases.append(entry)
+
+        def pytest_sessionfinish(self, session, exitstatus):
+            # A cell replaced since the start (by the project's code, a
+            # conftest): no report at all, so the run is not verifiable.
+            if c["any"](c["getattr"](module, name, None) is not value for module, name, value in taken):
+                c["close"](channel)
+                return
+            body = dumps({"token": token, "collected": collected[0], "phases": phases, "collect_errors": collect_errors}).encode("ascii")
+            while body:
+                body = body[c["write"](channel, body):]
+            c["close"](channel)
 
     def quoted(value):
         out = ['"']
         for char in value:
-            point = code_of(char)
+            point = c["ord"](char)
             if char == '"' or char == "\\":
                 out.append("\\" + char)
             elif 0x20 <= point < 0x7F:
@@ -391,119 +518,29 @@ const PYTEST_BOOT: &str = r#"def _start():
         return joined(out)
 
     def dumps(value):
-        # The report's own encoder: built-in types only, the functions it
-        # calls taken at the start (never the json module's, which the
-        # project could have rewritten by the end).
+        # The report's own encoder: built-in types only, through its cells,
+        # never the json module, which the project could have rewritten.
+        kind = c["type"](value)
         if value is None:
             return "null"
-        if kind(value) is boolean:
+        if kind is c["bool"]:
             return "true" if value else "false"
-        if kind(value) is number:
+        if kind is c["int"]:
             return "%d" % value
-        if kind(value) is text:
+        if kind is c["str"]:
             return quoted(value)
-        if kind(value) is listed or kind(value) is tupled:
+        if kind is c["list"] or kind is c["tuple"]:
             return "[" + ",".join([dumps(item) for item in value]) + "]"
-        if kind(value) is mapping:
+        if kind is c["dict"]:
             return "{" + ",".join([quoted(key) + ":" + dumps(item) for key, item in value.items()]) + "}"
         return quoted("%r" % (value,))
-    token = sys.stdin.readline().strip()
-    null = devnull_open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
-    close(null)
-    sys.stdin = open(os.devnull)
-    soft = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
-    top = min(soft if soft > 0 else 256, 1024) - 1
-    channel = fcntl.fcntl(9, fcntl.F_DUPFD, random.SystemRandom().randrange(16, max(top, 17)))
-    os.set_inheritable(channel, False)
-    close(9)
-
-    def under(path, root):
-        return path == root or path.startswith(root.rstrip("/") + "/")
-
-    std = [sysconfig.get_paths()[key] for key in ("stdlib", "platstdlib")]
-
-    def stdlib(path):
-        return "site-packages" not in path and any(under(path, root) for root in std)
-
-    site = [path for path in sys.path[1:] if path and not stdlib(path)]
-    import pytest
-    import _pytest.python  # noqa: F401
-    import pluggy  # noqa: F401
-    from _pytest.outcomes import Failed as failed_outcome
-
-    class Runner:
-        @classmethod
-        def find_spec(cls, name, path=None, target=None):
-            if path is None and name.split(".")[0] in runner:
-                return importlib.machinery.PathFinder.find_spec(name, site)
-            return None
-
-    def crash(report):
-        # Where the failure is shown: the last entry of the traceback as
-        # pytest prints it, its own frames and unittest's hidden (a
-        # `pytest.raises` that did not raise, a failed `assertEqual`, are
-        # the check's line; an assertion of a helper is the helper's).
-        longrepr = report.longrepr
-        chain = getattr(longrepr, "chain", None)
-        shown = chain[-1][0] if chain else getattr(longrepr, "reprtraceback", None)
-        where = None
-        for entry in reversed(getattr(shown, "reprentries", None) or []):
-            place = getattr(entry, "reprfileloc", None)
-            if place is not None:
-                where = [str(place.path), int(place.lineno or 0)]
-                break
-        found = getattr(longrepr, "reprcrash", None)
-        if found is not None:
-            return {"path": str(found.path), "line": int(found.lineno or 0), "message": str(found.message)[:2000], "where": where}
-        return {"path": "", "line": 0, "message": str(longrepr)[:2000], "where": where}
-
-    collected = [None]
-    phases = []
-    collect_errors = []
-    # What each phase raised, by the exception's class, never its message.
-    raised = {}
-
-    class Report:
-        def pytest_runtest_makereport(self, item, call):
-            if call.excinfo is not None:
-                kind_of = call.excinfo.type
-                raised[(item.nodeid, call.when)] = (
-                    "assertion" if subclass(kind_of, assertion) else "failed" if subclass(kind_of, failed_outcome) else "other"
-                )
-            return None
-
-        def pytest_collection_finish(self, session):
-            collected[0] = [item.nodeid for item in session.items]
-
-        def pytest_collectreport(self, report):
-            if report.failed:
-                collect_errors.append(dict(nodeid=report.nodeid, **crash(report)))
-
-        def pytest_runtest_logreport(self, report):
-            entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
-            if report.failed:
-                entry.update(crash(report))
-                entry["exception"] = raised.get((report.nodeid, report.when), "other")
-            phases.append(entry)
-
-        def pytest_sessionfinish(self, session, exitstatus):
-            # Replaced since the start (by the project's code, a conftest):
-            # no report at all, so the run is not verifiable.
-            if anything(get(module, name, None) is not kept for module, name, kept in taken):
-                close(channel)
-                return
-            body = dumps({"token": token, "collected": collected[0], "phases": phases, "collect_errors": collect_errors}).encode("ascii")
-            while body:
-                body = body[write(channel, body):]
-            close(channel)
 
     if venv:
         kept = [path for path in sys.path if path and not under(path, folder)]
     else:
         kept = [path for path in sys.path if path and stdlib(path)]
     sys.path[:] = [tree, tree + "/src"] + kept
-    sys.meta_path.append(Runner)
+    sys.meta_path.append(Runner())
     return pytest.main(sys.argv[1:], plugins=[Report()])
 
 

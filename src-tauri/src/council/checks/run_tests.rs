@@ -1022,3 +1022,98 @@ fn a_runner_rewritten_by_the_project_is_never_green() {
         }
     }
 }
+
+/// What the structural test reads the boot script with: Python's own `ast`.
+const BOOT_STRUCTURE: &str = r#"import ast
+
+SOURCE = __SOURCE__
+# Values the hooks may read from the boot function besides `c`: data taken
+# at the start (the token, the channel, the lists the report fills).
+DATA = {"c", "token", "channel", "joined", "find", "collected", "phases", "collect_errors", "raised", "taken", "failed_outcome", "site", "runner", "hidden"}
+
+
+def _bound(node):
+    names = set()
+    for child in ast.walk(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(child.name)
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            arguments = child.args
+            for arg in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + [arguments.vararg, arguments.kwarg]:
+                if arg is not None:
+                    names.add(arg.arg)
+        if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
+            names.add(child.id)
+        if isinstance(child, ast.ExceptHandler) and child.name:
+            names.add(child.name)
+    return names
+
+
+def test_the_boot_scripts_hooks_reach_only_their_cells():
+    module = ast.parse(SOURCE)
+    start = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_start")
+    cells = next(node for node in start.body if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["CELLS"])
+    names = {pair.elts[1].value for pair in cells.value.elts}
+    # `taken` and `c` made from CELLS mechanically, never by hand.
+    taken = next(node for node in start.body if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["taken"])
+    assert isinstance(taken.value, ast.Call) and taken.value.func.id == "tuple"
+    assert taken.value.args[0].generators[0].iter.id == "CELLS"
+    cell_dict = next(node for node in start.body if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == ["c"])
+    assert isinstance(cell_dict.value, ast.DictComp) and cell_dict.value.generators[0].iter.id == "taken"
+    defined = {node.name for node in start.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))}
+    problems = []
+    for node in start.body:
+        if not isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            continue
+        local = _bound(node)
+        subscripted = set()
+        for child in ast.walk(node):
+            if isinstance(child, ast.Subscript) and isinstance(child.value, ast.Name) and child.value.id == "c":
+                subscripted.add(id(child.value))
+                if not (isinstance(child.slice, ast.Constant) and child.slice.value in names):
+                    problems.append("%s: c[%s] names no cell" % (node.name, ast.unparse(child.slice)))
+        for child in ast.walk(node):
+            if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load):
+                if child.id == "c" and id(child) not in subscripted:
+                    problems.append("%s: c used otherwise than by a cell's name" % node.name)
+                elif child.id not in local and child.id not in DATA and child.id not in defined:
+                    problems.append("%s: reaches %s, which no cell holds" % (node.name, child.id))
+    assert problems == [], problems
+"#;
+
+/// Review 3: everything the boot script's hooks, encoder and finder call
+/// once the project's code may run goes through the cells taken at the
+/// start (`CELLS`, `taken` and `c` made from it mechanically): held by an
+/// analysis of the script's own source with Python's `ast`, run by the
+/// app's own pipeline in the checks' jail. And an assertion raised by a
+/// helper that hides its frame (`__tracebackhide__`) is no red of the
+/// check: it was raised in the helper's file.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_boot_scripts_hooks_reach_only_their_cells() {
+    let Some(_one) = measured("cells") else {
+        return;
+    };
+    let structure = place(&tree("py_real"));
+    let check = BOOT_STRUCTURE.replace(
+        "__SOURCE__",
+        &serde_json::to_string(super::exec::PYTEST_BOOT).unwrap(),
+    );
+    let runs = structure.run(Ecosystem::Pytest, "tests/test_boot_structure.py", &check);
+    assert_eq!(runs[0].exit, Some(0), "{}", runs[0].tail);
+    // The hidden helper.
+    let mut files = tree("py_stub");
+    files[0].1.push_str("\n\ndef check(value):\n    __tracebackhide__ = True\n    assert value == \"hello-world\"\n");
+    let place = place(&files);
+    let hidden = "from slug import check, slugify\n\n\ndef test_value():\n    check(slugify(\"Hello World\"))\n";
+    let runs = place.run(Ecosystem::Pytest, "tests/test_hidden.py", hidden);
+    let tests = runs[0]
+        .tests
+        .as_ref()
+        .unwrap_or_else(|| panic!("{}", runs[0].tail));
+    assert_eq!(
+        tests[0].status,
+        super::outcome::TestStatus::Failed,
+        "{tests:?}"
+    );
+}

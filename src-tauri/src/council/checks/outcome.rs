@@ -304,9 +304,13 @@ pub fn read_pytest_report(
         nodeid: String,
         when: String,
         outcome: String,
+        // Read whole (`deny_unknown_fields`): where the exception's object
+        // says it was raised; `raised_at` is what decides.
         #[serde(default)]
+        #[allow(dead_code)]
         path: String,
         #[serde(default)]
+        #[allow(dead_code)]
         line: u64,
         #[serde(default)]
         message: String,
@@ -318,6 +322,11 @@ pub fn read_pytest_report(
         /// `pytest.raises` that did not raise), `other`.
         #[serde(default)]
         exception: String,
+        /// Where it was really raised: the deepest frame of the whole
+        /// traceback outside pytest and the standard library, hidden frames
+        /// included (the plugin's own walk).
+        #[serde(default)]
+        raised_at: Option<(String, u64)>,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -405,13 +414,16 @@ pub fn read_pytest_report(
             // a `pytest.raises` that did not raise.
             let kind = phase.exception == "assertion"
                 || (phase.exception == "failed" && phase.message.contains("DID NOT RAISE"));
-            // Where pytest shows the failure (its own frames and
-            // unittest's hidden), else where it was raised.
-            let (path, line) = phase
-                .shown
-                .clone()
-                .unwrap_or_else(|| (phase.path.clone(), phase.line));
-            let located = !file.is_empty() && relative(&path) == file && line > 0;
+            // In the check file both where pytest shows the failure and where
+            // it was really raised: a helper hiding its frame
+            // (`__tracebackhide__`) shows the check's line but raised in the
+            // helper's file.
+            let in_check = |place: &Option<(String, u64)>| {
+                place.as_ref().is_some_and(|(path, line)| {
+                    !file.is_empty() && relative(path) == file && *line > 0
+                })
+            };
+            let located = in_check(&phase.shown) && in_check(&phase.raised_at);
             (
                 if kind && located {
                     TestStatus::Assertion
