@@ -232,7 +232,7 @@ fn an_adopted_check_is_red_by_assertion_at_step_zero_and_green_after_the_commit(
     let Some(place) = place(&[]) else { return };
     let batch = adopted(&place, "task-green", "slug_cases.mjs");
     let manifest = place.store.load("task-green", &batch).unwrap().manifest;
-    assert_eq!(manifest.tests["tests/slug_cases.test.mjs"].len(), 3);
+    assert_eq!(manifest.tests["tests/slug_cases.test.mjs"].len(), 4);
     // Before the builder's code, the control is red: the stub fails them.
     let red = place.control("task-green", &batch, None);
     assert_eq!(red.status, Status::Red, "{:?}", red.reasons);
@@ -618,8 +618,14 @@ fn the_jail_can_neither_read_nor_write_the_store() {
         place.folder.join("README.md").display()
     ));
     assert_ne!(wrote.exit, Some(0), "a check wrote the person's folder");
-    // What it may write: its own folder.
-    assert_eq!(probe("printf x > own && cat own").exit, Some(0));
+    // What it may write: the run's own `aux/` (pass 3, N4), nothing beside.
+    std::fs::create_dir_all(run_dir.join("aux")).unwrap();
+    assert_eq!(probe("printf x > aux/own && cat aux/own").exit, Some(0));
+    assert_ne!(
+        probe("printf x > own").exit,
+        Some(0),
+        "a check wrote beside aux/"
+    );
     assert_eq!(std::fs::read(&file).unwrap(), before);
     assert_eq!(
         std::fs::read_to_string(place.folder.join("README.md")).unwrap(),

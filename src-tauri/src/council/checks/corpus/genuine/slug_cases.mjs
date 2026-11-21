@@ -13,3 +13,7 @@ test("replaces punctuation", () => {
 test("squeezes dashes", () => {
   assert.equal(slugify("a--b"), "a-b");
 });
+
+test("keeps digits", () => {
+  assert.equal(slugify("Route 66, C3PO"), "route-66-c3po");
+});
