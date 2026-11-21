@@ -190,9 +190,9 @@ fn print_one(
                 if hashed > MAX_WORKSPACE_BYTES {
                     return "unprintable: a workspace package too large to print".into();
                 }
-                match std::fs::read(&entry) {
-                    Ok(bytes) => format!("f {} {}", meta.len(), super::store::sha256_hex(&bytes)),
-                    Err(_) => return format!("unprintable: {relative} cannot be read"),
+                match content_print(&entry, &meta) {
+                    Ok(print) => format!("f {} {print}", meta.len()),
+                    Err(why) => return format!("unprintable: {relative} {why}"),
                 }
             } else {
                 format!("f {}", meta.len())
@@ -205,6 +205,51 @@ fn print_one(
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Whether `meta` is a regular file's: the only kind a workspace package's
+/// print reads (a FIFO or a device would be read without end).
+fn is_regular(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_file()
+}
+
+/// The sha256 of the regular file `path`, `stat`ed as `meta`: opened
+/// without following a link and without blocking, its open descriptor
+/// `fstat`ed (a regular file, the same inode, the same size), at most its
+/// size read. Anything else (another kind, a change between the two, a
+/// short read, an error) is why it cannot be printed.
+fn content_print(path: &Path, meta: &std::fs::Metadata) -> Result<String, &'static str> {
+    use std::io::Read as _;
+    if !is_regular(meta) {
+        return Err("is not a regular file");
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path).map_err(|_| "cannot be opened")?;
+    let opened = file.metadata().map_err(|_| "cannot be read")?;
+    #[cfg(unix)]
+    let same_file = {
+        use std::os::unix::fs::MetadataExt as _;
+        opened.ino() == meta.ino() && opened.dev() == meta.dev()
+    };
+    #[cfg(not(unix))]
+    let same_file = true;
+    if !is_regular(&opened) || !same_file || opened.len() != meta.len() {
+        return Err("changed while it was printed");
+    }
+    let mut bytes = Vec::new();
+    file.take(meta.len())
+        .read_to_end(&mut bytes)
+        .map_err(|_| "cannot be read")?;
+    if bytes.len() as u64 != meta.len() {
+        return Err("changed while it was printed");
+    }
+    Ok(super::store::sha256_hex(&bytes))
 }
 
 /// Whether `real` (inside the person's folder `folder_real`) is a package
@@ -563,6 +608,17 @@ mod tests {
         handle.set_modified(mtime).unwrap();
         drop(handle);
         assert_ne!(print(&folder), before);
+        // A FIFO in a workspace package: never read (it would block), the
+        // folder unprintable, promptly.
+        let fifo = folder.join("packages/p2/pipe");
+        let name = std::ffi::CString::new(fifo.as_os_str().to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: mkfifo(2) on a NUL-terminated path of the test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let started = std::time::Instant::now();
+        let prints = print(&folder);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(!lent(&prints, "node_modules"), "{prints:?}");
+        assert!(prints[0].1.contains("is not a regular file"), "{prints:?}");
     }
 
     #[test]
