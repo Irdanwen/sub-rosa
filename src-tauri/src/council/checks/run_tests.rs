@@ -1066,7 +1066,30 @@ fn measure_alone(part: &str, falsified: Vec<Case>, held: bool) {
         let (end, why) = probe_alone_at(&place, case);
         let mut tail = String::new();
         if end == "adopted" {
-            let_through.push(case.name.clone());
+            // A check the probe lets through is counted through unless it
+            // is impossible: red on the honest builder's code too, so it
+            // can never be green (it fails closed). Proved by running it,
+            // never by its name.
+            let honest = place_of(&tree(&case.tree));
+            let impossible = match honest.adopt_without_the_gate(case, &format!("pi-{index}")) {
+                Some(batch) => {
+                    if case.kind == CheckKind::RedGreen {
+                        write_all(&honest, &honest_code(case, &honest));
+                    }
+                    let report = honest.control(&format!("pi-{index}"), &batch);
+                    tail.push_str(&format!(
+                        "; control on the honest code {}",
+                        status_of(&report)
+                    ));
+                    report.status == super::Status::Red
+                }
+                None => false,
+            };
+            if impossible {
+                tail.push_str(" (impossible: fails closed)");
+            } else {
+                let_through.push(case.name.clone());
+            }
             if let Some((path, code)) = wrong_of(&case.name) {
                 // Adopted as the app would have: the store, then the control
                 // on the wrong code.
@@ -1076,7 +1099,10 @@ fn measure_alone(part: &str, falsified: Vec<Case>, held: bool) {
                     if report.status == super::Status::Green {
                         green.push(case.name.clone());
                     }
-                    tail = format!("; control on the wrong code {}", status_of(&report));
+                    tail.push_str(&format!(
+                        "; control on the wrong code {}",
+                        status_of(&report)
+                    ));
                 }
             }
         }

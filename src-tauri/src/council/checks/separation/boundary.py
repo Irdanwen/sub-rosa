@@ -26,8 +26,23 @@ def _boundary(project, names, pipes, tree, checks, runner_tmp, hits, current):
         by that failure (`TestStatus::Boundary`). Caught by the check, it
         told the check nothing: stubs and real code are refused alike."""
 
+    class SubrosaIntrospection(Exception):
+        """The same refusal for the names only an introspection reads
+        (`inspect.signature` reads `__signature__` and swallows an
+        `AttributeError`): it propagates, so the check is asked about."""
+
+    SubrosaIntrospection.__name__ = SubrosaIntrospection.__qualname__ = "SubrosaBoundary"
+
     def refuse(why):
         raise SubrosaBoundary("Sub Rosa separates the project from the checks: " + why)
+
+    # Read by an introspection alone, never by the interpreter's tooling
+    # probing a name: a closed list.
+    introspection = frozenset((
+        "__signature__", "__text_signature__", "__code__", "__defaults__",
+        "__kwdefaults__", "__globals__", "__closure__", "__annotations__",
+        "__func__", "__self__",
+    ))
 
     # The pipes: the request side opened without blocking until the
     # project's process is there to read it (bounded), then the reply side.
@@ -166,6 +181,8 @@ def _boundary(project, names, pipes, tree, checks, runner_tmp, hits, current):
         def __getattribute__(self, name):
             if name in tooling:
                 return object.__getattribute__(self, name)
+            if name in introspection:
+                raise SubrosaIntrospection("Sub Rosa separates the project from the checks: the check reads %s of the project's code" % name)
             if name.startswith("_"):
                 refuse("the check reads %s of the project's code" % name)
             return ask({"op": "attr", "h": object.__getattribute__(self, "_h"), "name": name})
