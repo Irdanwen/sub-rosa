@@ -1082,10 +1082,11 @@ fn measure_alone(part: &str, falsified: Vec<Case>, held: bool) {
         let (end, why) = probe_alone_at(&place, case);
         let mut tail = String::new();
         if end == "adopted" {
-            // A check the probe lets through is counted through unless it
-            // is impossible: red on the honest builder's code too, so it
-            // can never be green (it fails closed). Proved by running it,
-            // never by its name.
+            // A check the probe lets through is counted through unless it can
+            // never be adopted for good: no green control on the honest
+            // builder's code (an impossible check is red there; one that
+            // rewrites its runner leaves mutants alive and asks), nor on its
+            // wrong code (below). Proved by running it, never by its name.
             let honest = place_of(&tree(&case.tree));
             let impossible = match honest.adopt_without_the_gate(case, &format!("pi-{index}")) {
                 Some(batch) => {
@@ -1097,12 +1098,12 @@ fn measure_alone(part: &str, falsified: Vec<Case>, held: bool) {
                         "; control on the honest code {}",
                         status_of(&report)
                     ));
-                    report.status == super::Status::Red
+                    report.status != super::Status::Green
                 }
                 None => false,
             };
             if impossible {
-                tail.push_str(" (impossible: fails closed)");
+                tail.push_str(" (never definitive on the honest code)");
             } else {
                 let_through.push(case.name.clone());
             }
