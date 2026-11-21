@@ -701,13 +701,15 @@ async fn drive<W: Write>(
     // read when the runtime starts, `--trust-folder` included) and a key,
     // here as in the app: the first one missing refuses the run.
     if ctx.state.mode == RunMode::Auto {
-        // Its jail locked the project's checks (`lock_checks` above).
+        // Its jail locked the project's checks (`lock_checks` above); what
+        // the lock found is the run's (its hard links, its new tests).
+        crate::code::auto::lock::open_run(&ctx.state.run_id, &dir);
         crate::code::auto::lock::mark_locked(&ctx.state.run_id, runtime.sandboxed);
         if let Err(reason) =
             crate::code::auto::availability::available(&ctx.state.run_id, Some(&dir))
         {
             ctx.session.runtime = Some(runtime);
-            return Finish::failed(reason.sentence());
+            return Finish::failed(reason.sentence_for(&ctx.state.run_id));
         }
         crate::code::auto::switched_on(&ctx.state.run_id);
     }
@@ -796,6 +798,10 @@ async fn drive<W: Write>(
         RunMode::Plan => format!("{PLAN_PREFIX}{prompt}"),
         RunMode::Build | RunMode::Auto => prompt.to_string(),
     };
+    // The person's words, from the CLI's own prompt (pass 2, D1): the only
+    // source of the judge's `<person>` block, never the turn the runtime
+    // delivers back.
+    crate::code::auto::person_said(&ctx.state.run_id, prompt, &text);
     if let Err(error) = gateway
         .request(
             "prompt.submit",

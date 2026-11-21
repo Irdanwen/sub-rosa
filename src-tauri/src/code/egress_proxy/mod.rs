@@ -36,6 +36,8 @@ pub(crate) mod tls;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod auto_jail_tests;
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 mod jail_tests;
 #[cfg(test)]

@@ -1,7 +1,13 @@
 import "../../../styles/code-modes.css";
 import { useState } from "react";
 import { openDock } from "../../../lib/code/dock";
-import { autoBlocked, MODES, type RunModeName, useRunMode } from "../../../lib/code/modes";
+import {
+  autoBlocked,
+  autoLimits,
+  MODES,
+  type RunModeName,
+  useRunMode,
+} from "../../../lib/code/modes";
 import { t } from "../../../lib/i18n";
 
 /**
@@ -79,6 +85,28 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
       {autoNote && blocked ? (
         <span className="code-modes-note" role="status">
           {blocked}
+        </span>
+      ) : null}
+      {auto?.unavailable === "hard_links" && (autoNote || mode.mode === "auto") ? (
+        <span className="code-modes-note" data-tone="warning" role="status">
+          {mode.mode === "auto" && auto.unavailableSentence
+            ? `${t(auto.unavailableSentence)} `
+            : null}
+          <button
+            type="button"
+            className="code-modes-link"
+            onClick={() => {
+              setAutoNote(false);
+              void set("auto", true).catch(() => undefined);
+            }}
+          >
+            {t("Break the links and switch Auto on")}
+          </button>
+        </span>
+      ) : null}
+      {mode.mode === "auto" || autoNote ? (
+        <span className="code-modes-note" data-role="limits">
+          {autoLimits()}
         </span>
       ) : null}
       {mode.mode === "auto" && auto?.handedBackSentence ? (

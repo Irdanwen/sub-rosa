@@ -1052,6 +1052,9 @@ async fn start(
         crate::code::surface::modes::mode_of(run_id) == crate::code::surface::modes::Mode::Auto;
     let mut network = crate::code::egress_proxy::profile::network_section(&ports);
     if locked {
+        // What the lock finds is the run's (pass 2: its hard links, which
+        // keep Auto off, and the tests it creates).
+        crate::code::auto::lock::open_run(run_id, folder);
         network.push_str(&crate::code::auto::lock::checks_section(folder));
     }
     let Some(profile) = super::sandbox_profile::prepare_code(

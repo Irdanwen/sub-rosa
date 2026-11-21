@@ -15,7 +15,15 @@ export type RunModeName = "plan" | "build" | "auto";
 /** What Rust says of a run's Auto (lot C8.1, `code::auto::AutoStatus`). */
 export type AutoStatus = {
   /** Why Auto may not be on now, or null when it may. */
-  unavailable?: "no_proxy" | "no_sandbox" | "untrusted" | "no_key" | "no_run" | "unlocked" | null;
+  unavailable?:
+    | "no_proxy"
+    | "no_sandbox"
+    | "untrusted"
+    | "no_key"
+    | "no_run"
+    | "unlocked"
+    | "hard_links"
+    | null;
   /** That reason as an English sentence the catalog translates. */
   unavailableSentence?: string | null;
   judged?: number;
@@ -37,7 +45,7 @@ export type AutoStatus = {
 export type AutoDecision = {
   at?: string;
   tool?: string;
-  outcome?: "allow" | "deny" | "person";
+  outcome?: "allow" | "deny" | "person" | "app" | "taint" | "untaint";
   why?: string;
   reason?: string;
   labels?: string[];
@@ -72,8 +80,19 @@ export function codeRunMode(sessionId: string): Promise<RunMode> {
   return invoke<RunMode>("code_run_mode", { request: { sessionId } });
 }
 
-export function setCodeRunMode(sessionId: string, mode: RunModeName): Promise<RunMode> {
-  return invoke<RunMode>("code_run_set_mode", { request: { sessionId, mode } });
+export function setCodeRunMode(
+  sessionId: string,
+  mode: RunModeName,
+  breakLinks = false,
+): Promise<RunMode> {
+  return invoke<RunMode>("code_run_set_mode", { request: { sessionId, mode, breakLinks } });
+}
+
+/** What Auto does not cover, said under its button (C8.1 pass 2, D6). */
+export function autoLimits(): string {
+  return t(
+    "Auto locks the tests, checks and manifests Sub Rosa recognizes by their names: a check named otherwise is neither locked nor watched. macOS only.",
+  );
 }
 
 /** The mode after `mode` for ⇧Tab: Plan and Build in turn. */
@@ -161,10 +180,10 @@ export function useRunMode(sessionId: string, active: boolean) {
       .catch(() => undefined);
   }, [sessionId, active]);
   const set = useCallback(
-    async (mode: RunModeName) => {
+    async (mode: RunModeName, breakLinks = false) => {
       setError(null);
       try {
-        changed(sessionId, await setCodeRunMode(sessionId, mode));
+        changed(sessionId, await setCodeRunMode(sessionId, mode, breakLinks));
       } catch (cause) {
         setError(messageFromError(cause));
         throw cause;

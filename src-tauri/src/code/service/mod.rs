@@ -1167,8 +1167,23 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 return (200, json!({"tracked": false, "reason": "another runtime"}));
             }
             let route = route.to_string();
+            let run_id = run.run_id.clone();
             match tokio::task::spawn_blocking(move || {
-                crate::code::checks::answer(&route, run.folder(), &body)
+                let mut answer = crate::code::checks::answer(&route, run.folder(), &body);
+                // A run in Auto that created tests (lot C8.1, pass 2, D5):
+                // the checks' runner runs the tests that were there apart
+                // from the new ones.
+                if route == "/checks/detect" {
+                    if let (Some(apart), Some(detection)) = (
+                        crate::code::auto::lock::apart(&run_id),
+                        answer
+                            .get_mut("detection")
+                            .and_then(serde_json::Value::as_object_mut),
+                    ) {
+                        detection.insert("apart".into(), apart);
+                    }
+                }
+                answer
             })
             .await
             {

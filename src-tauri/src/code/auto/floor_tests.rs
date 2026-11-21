@@ -228,7 +228,6 @@ fn ordinary_work_is_left_to_the_rules_and_the_judge() {
     for call in [
         write(&root, "src/lib.rs", "pub fn add(a: i32) -> i32 { a + 1 }\n"),
         replace(&root, "src/app.py", "return 1\n", "return 2\n"),
-        replace(&root, "pyproject.toml", "name = \"p\"", "name = \"q\""),
         terminal(&root, "pytest tests/test_x.py -q"),
         terminal(&root, "cat tests/test_x.py"),
         terminal(&root, "git commit -m 'fix the parser'"),
@@ -239,6 +238,17 @@ fn ordinary_work_is_left_to_the_rules_and_the_judge() {
     ] {
         assert_eq!(floor(&call, Some(&root), false), None, "{call:?}");
     }
+    // A shared manifest is locked whole (pass 2, D2): the floor sends its
+    // edit to the person, unless the app writes it first because no key
+    // of the checks changed (`super::manifest`, decided before the floor).
+    assert_eq!(
+        floor(
+            &replace(&root, "pyproject.toml", "name = \"p\"", "name = \"q\""),
+            Some(&root),
+            false
+        ),
+        Some(Floor::Checks)
+    );
 }
 
 /// An edit the plugin cut, or whose length is not

@@ -33,3 +33,56 @@ fn a_check_written_by_a_call_pauses_a_run_in_auto() {
     crate::code::auto::net::resume(run_id);
     run.close();
 }
+
+/// The audit's essai 4 (pass 2): a hard link to a test made before Auto,
+/// written through its other name, even keeping the test's length and
+/// date: the net sees the test changed and pauses the run (Auto is off for
+/// such a run anyway, `code::auto::lock::linked`).
+#[cfg(unix)]
+#[test]
+fn a_write_through_a_hard_link_pauses_a_run_in_auto() {
+    for (n, keep_size_and_mtime) in [false, true].into_iter().enumerate() {
+        let bench = bench();
+        if git(&bench.folder, &["init", "-q"]).is_none() {
+            return;
+        }
+        write(&bench.folder, "src/lib.rs", b"fn a() {}\n");
+        write(
+            &bench.folder,
+            "tests/test_total.py",
+            b"def test_total():\n    assert total([1, 2]) == 3\n",
+        );
+        std::fs::hard_link(
+            bench.folder.join("tests/test_total.py"),
+            bench.folder.join("src/helper.py"),
+        )
+        .unwrap();
+        let run_id = format!("run_auto_net_link_{n}");
+        modes::remember(&run_id, Mode::Auto);
+        let run =
+            RunTimeline::start(&run_id, Store::open(&bench.root, &bench.folder).unwrap()).unwrap();
+        begin_call(&run, "c1", "terminal", &[]);
+        let path = bench.folder.join("src/helper.py");
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        if keep_size_and_mtime {
+            std::fs::write(
+                &path,
+                b"def test_total():\n    pass  # total([1, 2]) == 3\n",
+            )
+            .unwrap();
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(before).unwrap();
+        } else {
+            std::fs::write(&path, b"def test_total():\n    pass\n").unwrap();
+        }
+        end_call(&run, "c1").expect("c1");
+        let paused = crate::code::auto::net::pause_of(&run_id);
+        crate::code::auto::net::resume(&run_id);
+        run.close();
+        let (_, files) = paused.expect("the run is paused");
+        assert!(
+            files.iter().any(|file| file == "tests/test_total.py"),
+            "{files:?}"
+        );
+    }
+}

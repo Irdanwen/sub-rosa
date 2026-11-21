@@ -50,6 +50,21 @@
   color: var(--destructive);
 }
 
+.code-modes-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.code-modes-link:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
 .code-plan {
   display: flex;
   flex-direction: column;

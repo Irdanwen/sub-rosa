@@ -125,10 +125,36 @@ describe("the Auto button", () => {
     fireEvent.click(auto);
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("code_run_set_mode", {
-        request: { sessionId: "s-offered", mode: "auto" },
+        request: { sessionId: "s-offered", mode: "auto", breakLinks: false },
       }),
     );
     expect(await screen.findByText("Experiment")).toBeTruthy();
+    // What Auto does not cover is said under its button (C8.1 pass 2, D6).
+    expect(screen.getByText(/a check named otherwise is neither locked nor watched/)).toBeTruthy();
+  });
+
+  it("offers to break the run's hard links, which only the person's click asks", async () => {
+    answered = {
+      mode: "auto",
+      runId: "run_l",
+      auto: {
+        unavailable: "hard_links",
+        unavailableSentence:
+          "Auto is off for this run: these tests are hard links to other files, which the sandbox cannot lock: tests/test_total.py. Let Sub Rosa break the links to switch Auto on.",
+      },
+    };
+    render(<ModeSwitch sessionId="s-linked" />);
+    const button = await screen.findByRole("button", {
+      name: "Break the links and switch Auto on",
+    });
+    expect(screen.getByText(/tests\/test_total\.py/)).toBeTruthy();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("code_run_set_mode", expect.anything());
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("code_run_set_mode", {
+        request: { sessionId: "s-linked", mode: "auto", breakLinks: true },
+      }),
+    );
   });
 
   it("is refused for a chat without a run", () => {

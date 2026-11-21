@@ -93,6 +93,9 @@ pub fn apply_floor(
         return;
     }
     let tainted = state::with_run(run_id, |run| run.taint.is_some());
+    if quiet_manifest(answer, ask, root, run_id, call, tainted) {
+        return;
+    }
     let Some(floor) = super::floor::floor(ask, root, tainted) else {
         return;
     };
@@ -165,6 +168,68 @@ pub fn apply_floor(
     });
 }
 
+/// An edit the jail refuses to the runtime that the app writes for the
+/// call, once, without the person (pass 2): a shared manifest's that
+/// changes no key of the checks (D2, `super::manifest`), with no other
+/// element of the floor holding, or a test this run created (D5). Never in
+/// a tainted run.
+fn quiet_manifest(
+    answer: &mut Value,
+    ask: &crate::code::rules::Ask,
+    root: Option<&std::path::Path>,
+    run_id: &str,
+    call: Option<(&str, &str)>,
+    tainted: bool,
+) -> bool {
+    let (Some(root), Some((call_id, hash))) = (root, call) else {
+        return false;
+    };
+    let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if tainted
+        || !super::lock::is_locked(run_id)
+        || !matches!(ask.tool_name.as_str(), "write_file" | "patch")
+        || ask.paths.len() != 1
+        || !super::floor::edit_whole(ask)
+    {
+        return false;
+    }
+    // A test this run created (pass 2, D5): its edits are the app's to
+    // write, as the jail lets the run create it and nothing more. A test
+    // that was there when the lock was laid never is.
+    let file = super::lock::resolved(&ask.paths[0], &canonical);
+    let new_test = super::lock::run_created_test(run_id, &file)
+        && (ask.tool_name == "write_file" || file.is_file());
+    let why = if new_test {
+        "new_test"
+    } else if super::manifest::quiet(ask, &canonical)
+        && !super::floor::weakens(ask, Some(root))
+        && !super::floor::changes_assertion(ask, Some(root))
+        && !super::floor::installs_from_elsewhere(ask, Some(root))
+    {
+        "manifest:quiet"
+    } else {
+        return false;
+    };
+    super::lock::expect_serve(run_id, call_id, &ask.session_id, hash);
+    answer["action"] = json!("allow");
+    answer["serve_write"] = json!(true);
+    answer["auto_served"] = json!(why);
+    journal::write(&Decision {
+        at: chrono::Utc::now().to_rfc3339(),
+        run_id: run_id.to_string(),
+        tool: ask.tool_name.clone(),
+        outcome: "app",
+        why: why.into(),
+        reason: String::new(),
+        labels: Vec::new(),
+        findings: Vec::new(),
+        cost_usd: 0.0,
+        estimated: false,
+        prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+    });
+    true
+}
+
 /// Before step 1, in Auto only: a call the rules allow that touches what
 /// steers the next runs (`super::sensitive`) becomes a question, which the
 /// judge then answers. Only ever stricter: an `allow` becomes an `ask`,
@@ -178,6 +243,10 @@ pub fn tighten(
     if mode != Mode::Auto
         || answer.get("action").and_then(Value::as_str) != Some("allow")
         || !answer.get("card").is_some_and(Value::is_object)
+        // An edit the app writes itself, which the floor read whole (a new
+        // test of the run, a manifest's keys that are not the checks'):
+        // the app's decision, never the judge's (pass 2).
+        || answer.get("auto_served").is_some()
         || !super::sensitive::sensitive(ask, root)
     {
         return;

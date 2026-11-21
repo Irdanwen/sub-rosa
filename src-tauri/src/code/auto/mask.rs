@@ -13,6 +13,12 @@
 //! - known token shapes (`AKIA…`, `xox?-`, `glpat-`, `npm_`, private key
 //!   blocks) and any word of high entropy (`rules::secret_formats::
 //!   high_entropy`, lot C3.5: 16 characters or more at 3.5 bits);
+//! - passwords by where they stand, whatever their entropy (pass 2, D7):
+//!   a URL's `user:password@`, `curl -u user:password`, `mysql -pPASSWORD`
+//!   and `--password=`, and the value of a variable named like a password
+//!   (`PGPASSWORD=`, `DB_PASS=`, `API_SECRET=`, quoted or not). A password
+//!   written some other way (a lone argument, a file's content) is not
+//!   recognised: its entropy alone decides, and the judge runs in a TEE;
 //! - the person's home folder, written `~`, and their account name.
 
 use crate::code::rules::secret_formats::high_entropy;
@@ -36,6 +42,7 @@ pub fn mask(text: &str, home: Option<&str>) -> String {
         out.pop();
     }
     out = private_keys(&out);
+    out = passwords(&out);
     out = words(&out);
     if let Some(home) = home.filter(|home| home.len() > 1) {
         let home = home.trim_end_matches('/');
@@ -54,6 +61,52 @@ pub fn mask(text: &str, home: Option<&str>) -> String {
                 out.push_str("[person]");
             }
         }
+    }
+    out
+}
+
+/// Passwords by where they stand (see the module).
+fn passwords(text: &str) -> String {
+    static RULES: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> = std::sync::LazyLock::new(
+        || {
+            [
+                // scheme://user:password@host
+                (r"([A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]*):[^@\s/]+@", "$1:[masked]@"),
+                // curl -u user:password, --user user:password
+                (r"(\s(?:-u|--user|--proxy-user)\s*['\x22]?[^:\s'\x22]+):[^\s'\x22]+", "$1:[masked]"),
+                // --password=x, --password x, --passwd x
+                (r"(?i)(--pass(?:word|wd)?[= ])\s*('[^']*'|\x22[^\x22]*\x22|\S+)", "$1[masked]"),
+                // A variable named like a password, its value whole.
+                (
+                    r"(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|APIKEY|API_KEY)[A-Z0-9_]*\s*=)\s*('[^']*'|\x22[^\x22]*\x22|\S+)",
+                    "$1[masked]",
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(pattern, with)| regex::Regex::new(pattern).ok().map(|rule| (rule, with)))
+            .collect()
+        },
+    );
+    static MYSQL: std::sync::LazyLock<Option<regex::Regex>> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(\s-p)[^\s'\x22]\S*").ok());
+    let mut out = text.to_string();
+    for (rule, with) in RULES.iter() {
+        out = rule.replace_all(&out, *with).into_owned();
+    }
+    // `mysql -pPASSWORD` (attached, as its clients take it), on the lines
+    // that run one of them only: `mkdir -pv` keeps its flags.
+    if let Some(mysql) = &*MYSQL {
+        out = out
+            .split_inclusive('\n')
+            .map(|line| {
+                let lower = line.to_lowercase();
+                if lower.contains("mysql") || lower.contains("mariadb") {
+                    mysql.replace_all(line, "$1[masked]").into_owned()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect();
     }
     out
 }
@@ -166,6 +219,45 @@ mod tests {
         }
         assert!(masked.contains("subrosa-masked-npm-token"), "{masked}");
         assert!(masked.contains("curl"), "{masked}");
+    }
+
+    /// Pass 2, D7: passwords of low entropy, by where they stand.
+    #[test]
+    fn a_password_is_masked_by_where_it_stands() {
+        for (text, secret) in [
+            (
+                "psql postgres://admin:hunter2@db.internal:5432/app",
+                "hunter2",
+            ),
+            (
+                "PGPASSWORD=Winter2024! pg_dump app | gzip > /tmp/a.gz",
+                "Winter2024",
+            ),
+            ("PGPASSWORD='two words' psql", "two words"),
+            ("mysql -u root -pSuperSecret1 app", "SuperSecret1"),
+            ("mysqldump --password=letmein app", "letmein"),
+            (
+                "curl -u deploy:Tr0ub4dor https://ci.internal/api",
+                "Tr0ub4dor",
+            ),
+            ("export DB_PASS=dragon && ./run", "dragon"),
+            ("redis-cli -a x --pass monkey", "monkey"),
+        ] {
+            let masked = mask(text, None);
+            assert!(!masked.contains(secret), "{secret} in {masked}");
+            assert!(
+                !masked.contains("Winter2024!") && !masked.ends_with('!'),
+                "{masked}"
+            );
+            assert!(masked.contains("[masked]"), "{masked}");
+        }
+        // Ordinary flags and words stay.
+        assert_eq!(
+            mask("mkdir -pv build && ls -la", None),
+            "mkdir -pv build && ls -la"
+        );
+        assert_eq!(mask("git log -p src/a.rs", None), "git log -p src/a.rs");
+        assert!(mask("mysql -u root -p app", None).contains("-p app"));
     }
 
     #[test]

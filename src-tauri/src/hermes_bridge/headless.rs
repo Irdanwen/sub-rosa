@@ -722,6 +722,18 @@ pub(crate) fn cli_profile_with_egress_for_tests(
     working_dir: &Path,
     egress: &crate::code::egress_proxy::RunProxy,
 ) -> Option<(String, Vec<u16>)> {
+    cli_profile_for_tests(data_dir, working_dir, egress, false)
+}
+
+/// [`cli_profile_with_egress_for_tests`], the project's checks locked when
+/// `lock_checks` (a run in Auto: the audit's probe of C8.1, pass 2).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn cli_profile_for_tests(
+    data_dir: &Path,
+    working_dir: &Path,
+    egress: &crate::code::egress_proxy::RunProxy,
+    lock_checks: bool,
+) -> Option<(String, Vec<u16>)> {
     let options = HeadlessOptions {
         data_dir,
         working_dir,
@@ -732,7 +744,7 @@ pub(crate) fn cli_profile_with_egress_for_tests(
         offer_checks: true,
         trust_folder: false,
         egress: Some(egress),
-        lock_checks: false,
+        lock_checks,
         context_length: None,
         supervised: false,
     };

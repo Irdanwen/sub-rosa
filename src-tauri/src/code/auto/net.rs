@@ -180,6 +180,41 @@ mod tests {
         resume(run);
     }
 
+    /// Pass 2, D4 (M5, the audit's essai): a step of a background process
+    /// or of the person's hand (what a process started before Auto, or a
+    /// write through a hard link, shows as) pauses the run too.
+    #[test]
+    fn a_background_or_hand_step_on_a_check_pauses_the_run() {
+        for (n, attribution) in [Attribution::Background, Attribution::Hand]
+            .into_iter()
+            .enumerate()
+        {
+            let run = format!("run_net_attr_{n}");
+            modes::remember(&run, Mode::Auto);
+            let mut made = step(&run, 1, &["tests/test_total.py"]);
+            made.attribution = attribution;
+            observe(&run, &made);
+            assert_eq!(
+                pause_of(&run),
+                Some((1, vec!["tests/test_total.py".to_string()])),
+                "{attribution:?}"
+            );
+            resume(&run);
+            // A shared manifest is a check too (pass 2, D2).
+            let mut made = step(&run, 2, &["package.json", "src/lib.rs"]);
+            made.attribution = attribution;
+            observe(&run, &made);
+            assert_eq!(pause_of(&run), Some((2, vec!["package.json".to_string()])));
+            resume(&run);
+            for attribution in [Attribution::Start, Attribution::Rewind] {
+                let mut made = step(&run, 3, &["tests/test_total.py"]);
+                made.attribution = attribution;
+                observe(&run, &made);
+                assert!(pause_of(&run).is_none(), "{attribution:?}");
+            }
+        }
+    }
+
     #[test]
     fn outside_auto_the_net_holds_nothing() {
         let run = "run_net_build";

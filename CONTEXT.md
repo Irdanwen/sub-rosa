@@ -1678,9 +1678,16 @@ tests, test and CI configurations and check scripts closed to every write,
 whatever writes them; an edit of one is the person's card, written by the
 app once approved, and only the person **unlocks** a file, for that run.
 The **net** pauses a run in Auto whose step changed a check all the same
-(ADR-0141, addendum "the floor is the jail"). _Avoid_: "classifier" in
-copy a person reads, "auto-approve" (it approves nothing: it allows one
-call).
+(ADR-0141, addendum "the floor is the jail"). The **shared manifests**
+(`package.json`, `pyproject.toml`, `setup.cfg`, `Cargo.toml`, a
+`Makefile`, a `justfile`, `.cargo/`) are locked whole; the app writes an
+edit of one without asking when no key of the checks changed. The
+**new-test lane**: a run in Auto may create a new test file, and only
+create it; its tests run apart from the ones that were there, and a new
+`conftest.py`, plugin or setup file is never a new test. A check that is a
+**hard link** keeps Auto off until the person has the app break the link
+(ADR-0141, addendum of pass 2). _Avoid_: "classifier" in copy a person
+reads, "auto-approve" (it approves nothing: it allows one call).
 
 **Trust label** — where a piece of a run's context came from, set by the
 app from its source, never from what it says: `user` (the person's own
@@ -1688,7 +1695,11 @@ words), `repo` (a read of the working folder), `web` (a search, a page, a
 connector's content), `agent` (another agent's words, a delegated child's
 answer or a message a parent agent wrote), `other` (a command's output, any
 tool not named). Only `user` is trusted, and even it grants nothing: a
-permission comes from the window or the phone only. The window frames a
+permission comes from the window or the phone only. `user` is the app's
+own record of what the person sent (the window's composer, a phone turn
+the desk verified, the CLI's prompt), never a turn the runtime delivers:
+a background process's notification, an async delegation's result and
+`clarify` are `other` (ADR-0141, addendum of pass 2). The window frames a
 passage labelled `web` or `agent` on its tool row (lot C8.1, idea 10).
 
 **Your terminal** — the person's own shell in the run's folder, in Code

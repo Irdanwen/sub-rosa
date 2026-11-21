@@ -136,6 +136,12 @@ pub fn unlock(run_id: &str, path: &std::path::Path, _by: &PersonGesture) {
         .insert((run_id.to_string(), path.to_path_buf()));
 }
 
+/// The person has the app break the run's hard links to its checks (pass
+/// 2, D3, `super::lock`): the files still linked.
+pub fn break_links(run_id: &str, _by: &PersonGesture) -> Vec<String> {
+    super::lock::break_links(run_id)
+}
+
 /// Whether the person lifted the lock for this file of this run.
 #[must_use]
 pub fn unlocked(run_id: &str, path: &std::path::Path) -> bool {

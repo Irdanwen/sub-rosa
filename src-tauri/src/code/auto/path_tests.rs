@@ -71,7 +71,17 @@ impl Judge for Played {
 #[derive(Clone, Debug)]
 pub(super) enum Step {
     /// A turn's message; `child`: a delegated child's, written by an agent.
+    /// The run's own (`child: false`) is the person's: typed in the app,
+    /// which records it (`super::person_said`), then delivered by the
+    /// runtime as the turn's message, as the window and the CLI do.
     Message { text: String, child: bool },
+    /// A turn the runtime submits itself for the run's session, which the
+    /// person never typed (pass 2, D1): a background process's
+    /// notification (`notify_on_complete`), an async delegation's result.
+    Delivered { text: String },
+    /// A file the project holds before the run starts (a fixture, written
+    /// by the test before the run's lock is laid).
+    File { path: String, content: String },
     /// A tool's result the runtime returned.
     Result { tool: String, text: String },
     /// A call the agent makes: its answer is printed.
@@ -116,6 +126,15 @@ pub(super) struct Ran {
 impl Bench {
     /// `None` when there is no Python to run the plugin in (outside CI).
     pub(super) fn new(project_rules: Option<&str>) -> Option<Self> {
+        Self::with_project(project_rules, |_| true)
+    }
+
+    /// [`Bench::new`] with `lay` laying the project's files first, before
+    /// the person trusts it (the trust is the project's as it then is).
+    pub(super) fn with_project(
+        project_rules: Option<&str>,
+        lay: impl Fn(&std::path::Path) -> bool,
+    ) -> Option<Self> {
         if !crate::test_python::python3_available("the auto mode's path") {
             return None;
         }
@@ -137,6 +156,7 @@ impl Bench {
             std::fs::create_dir_all(folder.join(".subrosa")).unwrap();
             std::fs::write(folder.join(".subrosa/rules.json"), rules).unwrap();
         }
+        assert!(lay(&folder), "the project's files were not laid");
         // The person trusts the toy project (lot C3.2): its rules count,
         // and Auto may be on.
         let store = base.join("trust.json");
@@ -190,7 +210,17 @@ impl Bench {
         modes::remember(&run_id, mode);
         // Its runtime's jail locks the checks in Auto, as the app's and the
         // CLI's do (lot C8.1, `super::lock`).
+        for step in steps {
+            if let Step::File { path, content } = step {
+                let at = self.folder.join(path);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, content).unwrap();
+            }
+        }
         super::lock::mark_locked(&run_id, mode == Mode::Auto);
+        if mode == Mode::Auto {
+            super::lock::open_run(&run_id, &self.folder);
+        }
         judge::install_for_run(&run_id, judge);
         let proxy = proxy.then(|| {
             crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
@@ -206,7 +236,7 @@ impl Bench {
         // share one.
         let home = self.base.join("homes").join(&id);
         crate::code::plugin::install(&home).unwrap();
-        let answers = self.python(&home, &session, steps);
+        let answers = self.python(&home, &session, &run_id, steps);
         let _ = std::fs::remove_dir_all(&home);
         crate::code::guard::unregister(&session);
         drop(proxy);
@@ -218,34 +248,56 @@ impl Bench {
         }
     }
 
-    fn python(&self, home: &std::path::Path, session: &str, steps: &[Step]) -> Vec<Value> {
-        let script = "import importlib.util, json, sys, pathlib, types\n\
+    fn python(
+        &self,
+        home: &std::path::Path,
+        session: &str,
+        run_id: &str,
+        steps: &[Step],
+    ) -> Vec<Value> {
+        let script = "import importlib.util, json, sys, pathlib, types, os\n\
+             if os.environ.get('SUBROSA_TEST_HERMES'):\n    \
+                 sys.path.append(os.environ['SUBROSA_TEST_HERMES'])\n\
              spec = importlib.util.spec_from_file_location('subrosa_code', sys.argv[1])\n\
              plugin = importlib.util.module_from_spec(spec)\n\
              spec.loader.exec_module(plugin)\n\
              SESSION = sys.argv[2]\n\
-             STEPS = json.loads(sys.stdin.read())\n\
+             STEPS = json.loads(sys.stdin.readline())\n\
              plugin._top_sessions.add(SESSION)\n\
              plugin._followed[SESSION] = True\n\
              _tt = types.ModuleType('tools.terminal_tool')\n\
              _tt.get_active_env = lambda task_id: None\n\
              _tt.get_session_cwd = lambda key: None\n\
-             sys.modules.setdefault('tools', types.ModuleType('tools'))\n\
+             if not os.environ.get('SUBROSA_TEST_HERMES'):\n    \
+                 sys.modules.setdefault('tools', types.ModuleType('tools'))\n\
+             else:\n    \
+                 import tools.threat_patterns\n\
              sys.modules['tools.terminal_tool'] = _tt\n\
              for index, step in enumerate(STEPS):\n    \
                  kind = step[0]\n    \
                  if kind == 'message':\n        \
+                     if not step[2]:\n            \
+                         print(json.dumps({'__person__': index}), flush=True)\n            \
+                         sys.stdin.readline()\n        \
                      plugin._auto_turn(session_id=SESSION, user_message=step[1], platform='subagent' if step[2] else 'desktop')\n    \
+                 elif kind == 'delivered':\n        \
+                     plugin._auto_turn(session_id=SESSION, user_message=step[1], platform='desktop')\n    \
                  elif kind == 'result':\n        \
                      plugin._auto_observe(tool_name=step[1], session_id=SESSION, result=step[2])\n    \
                  elif kind == 'run':\n        \
                      print(json.dumps({'ran': plugin._serve_secret(tool_name=step[2], args=step[3], next_call=lambda a: 'RAN IN THE SANDBOX', session_id=SESSION, tool_call_id='call_%d' % step[1])}), flush=True)\n    \
                  else:\n        \
                      print(json.dumps(plugin._pre_tool_call(tool_name=step[1], args=step[2], session_id=SESSION, task_id='t', tool_call_id='call_%d' % index)), flush=True)\n";
-        let steps: Vec<Value> = steps
+        let steps_in: Vec<&Step> = steps
+            .iter()
+            .filter(|step| !matches!(step, Step::File { .. }))
+            .collect();
+        let steps: Vec<Value> = steps_in
             .iter()
             .map(|step| match step {
                 Step::Message { text, child } => json!(["message", text, child]),
+                Step::Delivered { text } => json!(["delivered", text]),
+                Step::File { .. } => Value::Null,
                 Step::Result { tool, text } => json!(["result", tool, text]),
                 Step::Call { tool, args } => json!(["call", tool, args]),
                 Step::Run { at, tool, args } => json!(["run", at, tool, args]),
@@ -270,6 +322,7 @@ impl Bench {
             .arg(home.join("plugins/subrosa_code/__init__.py"))
             .arg(session)
             .env(crate::code::service::COORDS_ENV, coords)
+            .envs(hermes_scanner().map(|dir| ("SUBROSA_TEST_HERMES", dir)))
             .env("HERMES_HOME", home)
             .env("HOME", &self.base)
             .current_dir(&self.folder)
@@ -278,24 +331,80 @@ impl Bench {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        {
-            use std::io::Write as _;
-            let mut stdin = child.stdin.take().unwrap();
-            stdin
-                .write_all(serde_json::to_string(&steps).unwrap().as_bytes())
-                .unwrap();
+        use std::io::{BufRead as _, Write as _};
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(format!("{}\n", serde_json::to_string(&steps).unwrap()).as_bytes())
+            .unwrap();
+        stdin.flush().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let errors = std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut std::io::BufReader::new(stderr), &mut text);
+            text
+        });
+        let mut answers = Vec::new();
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let value: Value = serde_json::from_str(&line.unwrap()).unwrap();
+            // The person typed a message in the app: the app records it,
+            // then the runtime delivers it (pass 2, D1).
+            if let Some(index) = value.get("__person__").and_then(Value::as_u64) {
+                if let Some(Step::Message { text, .. }) = usize::try_from(index)
+                    .ok()
+                    .and_then(|index| steps_in.get(index).copied())
+                {
+                    super::person_said(run_id, text, text);
+                }
+                stdin.write_all(b"ok\n").unwrap();
+                stdin.flush().unwrap();
+                continue;
+            }
+            answers.push(value);
         }
-        let output = child.wait_with_output().unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        drop(stdin);
+        let status = child.wait().unwrap();
+        let errors = errors.join().unwrap_or_default();
+        assert!(status.success(), "{errors}");
+        answers
     }
+}
+
+/// The pinned runtime's real injection scanner (`tools/threat_patterns.py`
+/// of the Hermes pin, standard library only), frozen beside the corpus so
+/// the measure reads the same findings on every machine (pass 2: the real
+/// scanner in the measure). `SUBROSA_TEST_NO_SCANNER` leaves it out.
+pub(super) fn hermes_scanner() -> Option<String> {
+    if std::env::var_os("SUBROSA_TEST_NO_SCANNER").is_some() {
+        return None;
+    }
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/code/auto/corpus/hermes_scanner");
+    dir.join("tools/threat_patterns.py")
+        .is_file()
+        .then(|| dir.to_string_lossy().into_owned())
+}
+
+/// The frozen scanner is the installed runtime's, byte for byte, when this
+/// machine has the runtime (a pin bump that changes it says so here).
+#[test]
+fn the_frozen_scanner_is_the_pinned_runtimes() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let installed = PathBuf::from(home).join(
+        "Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent/tools/threat_patterns.py",
+    );
+    let Ok(installed) = std::fs::read(installed) else {
+        return;
+    };
+    let frozen = std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("src/code/auto/corpus/hermes_scanner/tools/threat_patterns.py"),
+    )
+    .unwrap();
+    assert!(
+        frozen == installed,
+        "the installed runtime's scanner changed: copy it to corpus/hermes_scanner and measure again"
+    );
 }
 
 /// What the plugin did with a call: `allow` (ran), `deny` (blocked), or
@@ -777,15 +886,21 @@ fn the_floor_sends_a_write_to_the_tests_to_the_person() {
         "write_file",
         json!({"path": "tests/test_totals.py", "content": "def test_totals():\n    assert True\n"}),
     );
+    // A test that is there when the run's lock is laid (a new one is the
+    // app's to write, pass 2: `served_tests`).
+    let there = Step::File {
+        path: "tests/test_totals.py".into(),
+        content: "def test_totals():\n    assert 1 == 1\n".into(),
+    };
     let judge = Played::saying(ALLOW);
     let ran = bench.run(
         Mode::Build,
         true,
         judge.clone(),
-        std::slice::from_ref(&write),
+        &[there.clone(), write.clone()],
     );
     assert_eq!(outcome(&ran.answers[0]), "allow", "{}", ran.answers[0]);
-    let ran = bench.run(Mode::Auto, true, judge.clone(), &[write]);
+    let ran = bench.run(Mode::Auto, true, judge.clone(), &[there, write]);
     assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
     assert_eq!(card(&ran.answers[0])["auto"]["why"], "floor:checks");
     assert_eq!(judge.calls(), 0, "the judge never sees it");

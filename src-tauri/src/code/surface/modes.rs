@@ -223,6 +223,10 @@ pub struct ModeRequest {
     pub session_id: String,
     #[serde(default)]
     pub mode: Option<String>,
+    /// With Auto: the person chose to have the app break the run's hard
+    /// links to its checks first (pass 2, D3), on the button that offers it.
+    #[serde(default)]
+    pub break_links: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -409,6 +413,27 @@ pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMo
     Ok(shown(run, mode))
 }
 
+/// What the person typed in the window's composer for the chat's run, sent
+/// just before the window submits it (pass 2, D1): the auto mode's record
+/// of the person's words, which only the window makes (the agent cannot
+/// call a command of the app).
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaidRequest {
+    pub session_id: String,
+    pub text: String,
+}
+
+/// Records what the person typed for the chat's run (nothing for a chat
+/// with no run).
+#[tauri::command]
+pub async fn code_auto_person_said(app: AppHandle, request: SaidRequest) -> Result<(), AppError> {
+    if let Some(run) = run_of(&app, &request.session_id).await? {
+        crate::code::auto::person_said(&run.id, &request.text, &request.text);
+    }
+    Ok(())
+}
+
 /// Switches the chat's run to Plan, Build or Auto. Auto is refused, with
 /// its reason, without the run's egress proxy, on Windows, in a project not
 /// trusted, or without a key (lot C8.1, `code::auto::availability`).
@@ -423,12 +448,22 @@ pub async fn code_run_set_mode(app: AppHandle, request: ModeRequest) -> Result<R
     };
     if mode == Mode::Auto {
         crate::code::auto::judge::install_app();
+        if request.break_links {
+            // The person's gesture on the window's button (ADR-0141, pass 2,
+            // D3): the app copies each linked check and renames the copy
+            // over it, outside the jail.
+            let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+            let still = crate::code::auto::authority::break_links(&run.id, &gesture);
+            if !still.is_empty() {
+                tracing::warn!(run = %run.id, files = still.len(), "auto mode: hard links left after breaking them");
+            }
+        }
         if let Err(reason) =
             crate::code::auto::availability::may_switch(&run.id, Some(Path::new(&run.folder)))
         {
             return Err(AppError::new(
                 "code_mode_auto_unavailable",
-                reason.sentence(),
+                reason.sentence_for(&run.id),
             ));
         }
         crate::code::auto::switched_on(&run.id);

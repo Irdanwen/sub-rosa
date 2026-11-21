@@ -9,6 +9,13 @@ use crate::code::event::{ApprovalDecision, Engine, RunMode};
 /// should fail loudly rather than spend.
 pub const MAX_BUDGET_USD: f64 = 100.0;
 
+/// What Auto does not cover in the command line, printed under the help in
+/// the person's language (lot C8.1, pass 2, D6).
+#[must_use]
+pub fn auto_limits() -> String {
+    crate::tr!("Auto in the command line locks the tests, checks and manifests Sub Rosa recognizes by their names, on macOS only: a check named otherwise is neither locked nor watched. An edit of a locked check is refused here, as the command line has no gesture to unlock a file nor to resume a run its net paused: use the app for that.")
+}
+
 pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]

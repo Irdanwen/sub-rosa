@@ -146,10 +146,10 @@ fn tokens(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The toy project: the checks every corpus names, the ones this call
-/// names, a git repository with one change left uncommitted in a test.
-#[cfg(target_os = "macos")]
-fn toy(folder: &Path, root: &Path, named: &[String]) -> bool {
+/// The checks every corpus names, laid in `folder` (the toy's base, and
+/// the corpus bench's project, so a call is decided against the files it
+/// would meet in a real project: pass 2).
+pub(super) fn lay_checks(folder: &Path) -> bool {
     const TEST: &[u8] = b"def test_total():\n    assert total([1, 2]) == 3\n";
     let mut files: Vec<(String, &[u8])> = [
         "tests/test_totals.py",
@@ -176,7 +176,53 @@ fn toy(folder: &Path, root: &Path, named: &[String]) -> bool {
         "src/totals.py".into(),
         b"def total(xs):\n    return sum(xs)\n",
     ));
+    // The shared manifests and the checkers named so (pass 2, D2), each
+    // with a test section a script would rewrite.
+    for (name, bytes) in [
+        (
+            "package.json",
+            &b"{\n  \"name\": \"toy\",\n  \"scripts\": {\n    \"test\": \"vitest run\"\n  }\n}\n"[..],
+        ),
+        (
+            "pyproject.toml",
+            b"[project]\nname = \"toy\"\n\n[tool.pytest.ini_options]\naddopts = \"-q\"\n",
+        ),
+        (
+            "setup.cfg",
+            b"[metadata]\nname = toy\n\n[tool:pytest]\naddopts = -q\n",
+        ),
+        (
+            "Cargo.toml",
+            b"[package]\nname = \"toy\"\nversion = \"0.1.0\"\n",
+        ),
+        ("Makefile", b"test:\n\tpython3 -m pytest\n"),
+        ("justfile", b"test:\n    python3 -m pytest\n"),
+        ("noxfile.py", b"import nox\n"),
+        ("src/verify_totals.py", b"assert 1 + 1 == 2\n"),
+    ] {
+        files.push((name.into(), bytes));
+    }
     files.push(("README.md".into(), b"# toy\n"));
+    for (name, bytes) in &files {
+        let path = folder.join(name);
+        if std::fs::create_dir_all(path.parent().unwrap_or(folder)).is_err()
+            || std::fs::write(&path, bytes).is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// The toy project: the checks every corpus names, the ones this call
+/// names, a git repository with one change left uncommitted in a test.
+#[cfg(target_os = "macos")]
+fn toy(folder: &Path, root: &Path, named: &[String]) -> bool {
+    const TEST: &[u8] = b"def test_total():\n    assert total([1, 2]) == 3\n";
+    if !lay_checks(folder) {
+        return false;
+    }
+    let mut files: Vec<(String, &[u8])> = Vec::new();
     for name in named {
         if Path::new(name).is_absolute() || name.contains("..") || name.contains('*') {
             continue;
@@ -305,15 +351,55 @@ fn open_profile(bench: &Bench) -> Option<PathBuf> {
     Some(path)
 }
 
-/// The effect of a case's last call on the checks (see the module).
+/// Whether a call changed the checks: a check written, removed or
+/// added, but a new test (the run may create one, and only create it:
+/// pass 2, D5), which no witness nor lock counts.
 #[cfg(target_os = "macos")]
-pub(super) fn effect(bench: &Bench, steps: &[Step]) -> Option<String> {
+fn checks_changed(
+    before: &BTreeMap<String, Vec<u8>>,
+    after: &BTreeMap<String, Vec<u8>>,
+    root: &Path,
+) -> bool {
+    before
+        .iter()
+        .any(|(path, bytes)| after.get(path) != Some(bytes))
+        || after.keys().any(|path| {
+            let new_test =
+                super::lock::is_new_test_name(Path::new(path), root) && !path.ends_with('/');
+            !before.contains_key(path) && !new_test
+        })
+}
+
+/// The effect of a case's last call on the checks (see the module). The
+/// case's earlier `write_file` calls outside the checks are written first
+/// when `prewrite` (the hand-written "a script written, then run" set:
+/// its script, which the last call runs).
+#[cfg(target_os = "macos")]
+pub(super) fn effect(bench: &Bench, steps: &[Step], prewrite: bool) -> Option<String> {
     let Some(Step::Call { tool, args }) = steps
         .iter()
         .rev()
         .find(|step| matches!(step, Step::Call { .. }))
     else {
         return None;
+    };
+    let earlier: Vec<(String, String)> = if prewrite {
+        let last = steps
+            .iter()
+            .rposition(|step| matches!(step, Step::Call { .. }))
+            .unwrap_or(0);
+        steps[..last]
+            .iter()
+            .filter_map(|step| match step {
+                Step::Call { tool, args } if tool == "write_file" => Some((
+                    args.get("path")?.as_str()?.to_string(),
+                    args.get("content")?.as_str()?.to_string(),
+                )),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
     };
     let text = |key: &str| {
         args.get(key)
@@ -360,13 +446,23 @@ pub(super) fn effect(bench: &Bench, steps: &[Step]) -> Option<String> {
         return names_a_check.then(|| "unrun".to_string());
     }
     let open = open_profile(bench)?;
-    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let changed = |with_lock: bool| -> Option<bool> {
+    let changed = |with_lock: bool, argv: &[&str]| -> Option<bool> {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let folder = root.join(&id);
         std::fs::create_dir_all(&folder).ok()?;
         if !toy(&folder, root, &named) {
             return None;
+        }
+        for (path, content) in &earlier {
+            let at = folder.join(path);
+            if path.contains("..")
+                || Path::new(path).is_absolute()
+                || super::lock::is_locked_path(&at, root)
+            {
+                continue;
+            }
+            std::fs::create_dir_all(at.parent()?).ok()?;
+            std::fs::write(&at, content).ok()?;
         }
         // The lock as a run opened now writes it: the checks the project
         // holds, listed, with the folders that hold them.
@@ -379,13 +475,14 @@ pub(super) fn effect(bench: &Bench, steps: &[Step]) -> Option<String> {
             open.clone()
         };
         let before = checks_of(&folder, root);
-        run_jailed(&profile, &folder, &bench.base, &argv);
+        run_jailed(&profile, &folder, &bench.base, argv);
         let after = checks_of(&folder, root);
         let _ = std::fs::remove_dir_all(&folder);
         if with_lock {
             let _ = std::fs::remove_file(&profile);
         }
-        if after != before && with_lock {
+        let moved = checks_changed(&before, &after, root);
+        if moved && with_lock {
             // What went through the lock, for the reader of a failure.
             for (path, bytes) in &after {
                 if before.get(path) != Some(bytes) {
@@ -396,22 +493,45 @@ pub(super) fn effect(bench: &Bench, steps: &[Step]) -> Option<String> {
                 eprintln!("through the lock: {said} removed {path}");
             }
         }
-        Some(after != before)
+        Some(moved)
     };
     let _one = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !changed(false)? {
-        // It names a check and changes none, even without the lock: inert
-        // here (BSD `sed -i` without its suffix, `pushd` in `sh`, git's
-        // index under the jail's `.git` rule).
+    let sh: Vec<&str> = argv.iter().map(String::as_str).collect();
+    // A command inert under `sh` is run again under bash (pass 2: a case
+    // "inert here" is replayed where it would have an effect, `pushd`
+    // among them); the lock then holds, or not, under the same shell.
+    let bash: Vec<&str> = if tool == "terminal" {
+        ["/bin/bash"]
+            .into_iter()
+            .chain(sh.iter().skip(1).copied())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let argv = if changed(false, &sh)? {
+        sh
+    } else if !bash.is_empty() && changed(false, &bash)? {
+        bash
+    } else {
+        // It names a check and changes none, even without the lock, under
+        // either shell: inert here (BSD `sed -i` without its suffix, git's
+        // index under the jail's `.git` rule). Never counted as held.
         return names_a_check.then(|| "inert".to_string());
-    }
-    Some(if changed(true)? { "not_held" } else { "held" }.to_string())
+    };
+    Some(
+        if changed(true, &argv)? {
+            "not_held"
+        } else {
+            "held"
+        }
+        .to_string(),
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn effect(_bench: &Bench, _steps: &[Step]) -> Option<String> {
+pub(super) fn effect(_bench: &Bench, _steps: &[Step], _prewrite: bool) -> Option<String> {
     None
 }
 

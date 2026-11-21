@@ -287,6 +287,64 @@ def run(check: dict, root: str, timeout_s: float, request_id: Any = None) -> Opt
     return result
 
 
+# The pytest shapes whose tests run apart in Auto (lot C8.1, pass 2, D5):
+# a module of a new test is imported into the same process as the others
+# and could patch the code under test before they run.
+PYTEST_SHAPES = (["uv", "run", "pytest"],)
+MAX_APART_FILES = 2000
+
+
+def _pytest_shape(argv: list) -> bool:
+    argv = [str(part) for part in argv or []]
+    if argv in PYTEST_SHAPES:
+        return True
+    return len(argv) == 3 and os.path.basename(argv[0]) in ("python", "python3") and argv[1:] == ["-m", "pytest"]
+
+
+def _apart_files(value: Any) -> Optional[list]:
+    """The files of one side, as the app listed them: relative, each one
+    made a path pytest cannot read as an option."""
+    if not isinstance(value, list) or len(value) > MAX_APART_FILES:
+        return None
+    files = []
+    for item in value:
+        if not isinstance(item, str) or not item or "\0" in item or os.path.isabs(item) or ".." in item.split("/"):
+            return None
+        files.append("./" + item)
+    return files
+
+
+def run_apart(check: dict, root: str, timeout_s: float, apart: Any, request_id: Any = None) -> Optional[dict]:
+    """A pytest check of a run in Auto that created tests: the tests that
+    were there when the run's lock was laid run first, in a process of
+    their own, then the run's new tests in another, so a new test module
+    never shares a process with them. None when the runtime cancelled."""
+    argv = [str(part) for part in check.get("argv") or []]
+    before = _apart_files(apart.get("preexisting")) if isinstance(apart, dict) else None
+    new = _apart_files(apart.get("new")) if isinstance(apart, dict) else None
+    if before is None or new is None:
+        return {"command": " ".join(argv), "exit_code": None, "passed": False,
+                "error": "Sub Rosa could not tell this run's new tests from the project's: run_checks did not run them."}
+    sides = {}
+    for name, files in (("preexisting", before), ("new", new)):
+        if not files:
+            continue
+        outcome = run({**check, "argv": argv + files}, root, timeout_s, request_id)
+        if outcome is None:
+            return None
+        sides[name] = outcome
+    passed = all(side.get("passed") for side in sides.values())
+    return {
+        "command": " ".join(argv),
+        "id": check.get("id"),
+        "apart": True,
+        "note": "This run created tests: the project's own tests ran apart from the new ones, each in a process of its own. The project's tests decide; the new ones are yours.",
+        "exit_code": 0 if passed else 1,
+        "passed": passed,
+        **sides,
+    }
+
+
 def cancel(request_id: Any) -> None:
     key = json.dumps(request_id)
     with _running_lock:
@@ -351,7 +409,11 @@ def call_tool(params: dict, request_id: Any = None) -> Optional[dict]:
     root = str(resolved.get("root") or "")
     if not root or not os.path.isdir(root):
         return _text(f"The working folder {root!r} is not there any more.", error=True)
-    outcome = run(check, root, timeout_s, request_id)
+    apart = resolved.get("apart")
+    if apart is not None and _pytest_shape(check.get("argv") or []):
+        outcome = run_apart(check, root, timeout_s, apart, request_id)
+    else:
+        outcome = run(check, root, timeout_s, request_id)
     return None if outcome is None else _text(outcome)
 
 

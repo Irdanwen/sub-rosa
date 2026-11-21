@@ -15,7 +15,7 @@
     "web_extract": "web",
     "delegate_task": "agent",
     "session_search": "agent",
-    "clarify": "user"
+    "clarify": "other"
   },
   "prefixes": [
     ["browser_", "web"],

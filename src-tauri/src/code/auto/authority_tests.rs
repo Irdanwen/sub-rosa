@@ -14,6 +14,8 @@ const MAKERS: &[(&str, usize)] = &[
     // The window's approval card ("always", "this session"), and its
     // "unlock this file for this run" (the jail's lock of the checks).
     ("src/code/rules/commands.rs", 2),
+    // The window's "break the links and switch Auto on" (pass 2, D3).
+    ("src/code/surface/modes.rs", 1),
 ];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {

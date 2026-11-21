@@ -88,7 +88,11 @@ def run_command(
     construction (the bench made it): it is trusted (`--trust-folder`, project
     trust, ADR-0126 addendum), its detected checks and formatters run without
     asking (`--approvals checks`), anything else the runtime flags is denied
-    (ADR-0122 addendum)."""
+    (ADR-0122 addendum). `SUBROSA_BENCH_MODE=auto` runs it in Auto (lot
+    C8.1's measure of real use); build otherwise."""
+    mode = os.environ.get("SUBROSA_BENCH_MODE", "build")
+    if mode not in ("build", "auto"):
+        raise SystemExit(f"SUBROSA_BENCH_MODE is build or auto, not {mode!r}.")
     return [
         str(binary),
         "run",
@@ -99,7 +103,7 @@ def run_command(
         "--model",
         model,
         "--mode",
-        "build",
+        mode,
         "--budget",
         f"{budget_usd:.4f}",
         "--data-dir",

@@ -79,6 +79,8 @@ beforeEach(() => {
           };
         case "code_review_status":
           return status;
+        case "code_auto_person_said":
+          return undefined;
         case "code_review_start":
           status = ON;
           return status;
@@ -111,6 +113,12 @@ describe("the agent's context", () => {
     expect(calls).toContainEqual([
       "code_review_status",
       { request: { sessionId: "s1", follow: true } },
+    ]);
+    // The person's words are recorded by the app before the turn goes
+    // (C8.1 pass 2, D1): the auto mode never reads them from the runtime.
+    expect(calls).toContainEqual([
+      "code_auto_person_said",
+      { request: { sessionId: "s1", text: "Fix the bug" } },
     ]);
     // Asked for the chat's own model: Rust reads it from the session.
     expect(calls).toContainEqual([

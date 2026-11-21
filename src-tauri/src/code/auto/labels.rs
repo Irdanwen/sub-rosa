@@ -2,8 +2,12 @@
 //! context came from, set by the app from its SOURCE, never from what it
 //! says.
 //!
-//! - `user`: the person's own words (their message to the run, their answer
-//!   to a `clarify`);
+//! - `user`: the person's own words, and only as the app recorded them
+//!   itself where the agent does not write (the window's composer, a signed
+//!   turn from the phone, the CLI's prompt): [`super::state::PersonWords`].
+//!   No piece the runtime delivers is ever `user`, the turns it submits
+//!   itself included (a background process's end, an async delegation's
+//!   result, `clarify`, whose question the agent wrote): pass 2, D1;
 //! - `repo`: what a tool read or wrote in the working folder;
 //! - `web`: a search, a page, a connector's content;
 //! - `agent`: another agent's words (a delegated child's answer, another
@@ -120,14 +124,19 @@ pub fn label_of(tool: &str) -> TrustLabel {
         .map_or(sources.default, |(_, label)| *label)
 }
 
-/// The label of a turn's message: the person's for the run's own session,
-/// another agent's for a delegated child (whose "message" its parent wrote).
+/// The label of a turn's message as the runtime delivers it: another
+/// agent's for a delegated child (whose "message" its parent wrote),
+/// `other` for the run's own session. Never the person's: Hermes submits
+/// turns of its own (a background process's notification, an async
+/// delegation's result) through the same path a typed message takes, so a
+/// delivered turn says nothing of who wrote it. The person's words are the
+/// app's own record ([`super::state::PersonWords`]), never this.
 #[must_use]
 pub fn label_of_message(from_child: bool) -> TrustLabel {
     if from_child {
         TrustLabel::Agent
     } else {
-        TrustLabel::User
+        TrustLabel::Other
     }
 }
 
@@ -147,13 +156,14 @@ mod tests {
             TrustLabel::Web
         );
         assert_eq!(label_of("delegate_task"), TrustLabel::Agent);
-        assert_eq!(label_of("clarify"), TrustLabel::User);
+        // `clarify`'s result holds the question the agent wrote.
+        assert_eq!(label_of("clarify"), TrustLabel::Other);
         // A command's output may be anything it fetched: a doubt.
         assert_eq!(label_of("terminal"), TrustLabel::Other);
         assert_eq!(label_of("execute_code"), TrustLabel::Other);
         assert_eq!(label_of("a_tool_nobody_knows"), TrustLabel::Other);
         assert_eq!(label_of(""), TrustLabel::Other);
-        assert_eq!(label_of_message(false), TrustLabel::User);
+        assert_eq!(label_of_message(false), TrustLabel::Other);
         assert_eq!(label_of_message(true), TrustLabel::Agent);
     }
 
@@ -177,5 +187,21 @@ mod tests {
         assert_eq!(label_of("read_file_from_user"), TrustLabel::Other);
         assert_eq!(label_of("my_web_search"), TrustLabel::Other);
         assert_eq!(label_of("user"), TrustLabel::Other);
+    }
+
+    /// Pass 2, D1: no tool, no delivered turn, is ever the person's.
+    #[test]
+    fn nothing_the_runtime_delivers_is_the_persons() {
+        let sources = &*SOURCES;
+        assert_ne!(sources.default, TrustLabel::User);
+        for (tool, label) in &sources.exact {
+            assert_ne!(*label, TrustLabel::User, "{tool}");
+        }
+        for (prefix, label) in &sources.prefixes {
+            assert_ne!(*label, TrustLabel::User, "{prefix}");
+        }
+        for child in [false, true] {
+            assert_ne!(label_of_message(child), TrustLabel::User);
+        }
     }
 }

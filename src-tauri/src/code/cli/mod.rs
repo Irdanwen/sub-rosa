@@ -64,6 +64,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         }
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
+            let _ = writeln!(std::io::stdout().lock(), "\n{}", args::auto_limits());
             run::EXIT_COMPLETED
         }
         Ok(args::Invocation::Version) => {

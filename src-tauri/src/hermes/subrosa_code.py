@@ -1497,6 +1497,10 @@ def resolve_checks(session: str, command: Any) -> dict:
         "checks": detection.get("checks") or [],
         "formatters": detection.get("formatters") or [],
     }
+    # A run in Auto that created tests (lot C8.1, pass 2): the app's own
+    # list of the tests that were there and of the new ones.
+    if isinstance(detection.get("apart"), dict):
+        resolved["apart"] = detection["apart"]
     if isinstance(command, str) and command.strip():
         selected = _select(resolved["checks"], command.strip())
         if selected is not None:
@@ -3208,8 +3212,13 @@ def _auto_observe(tool_name: str = "", session_id: str = "", result: Any = None,
 
 
 def _auto_turn(session_id: str = "", user_message: Any = "", platform: Any = "", **_: Any) -> None:
-    """`pre_llm_call`: the turn's message, the person's for the run's own
-    session, another agent's for a delegated child (its parent wrote it)."""
+    """`pre_llm_call`: the turn's message as the runtime delivers it,
+    scanned like any result. It is never the person's on its own word: the
+    runtime submits turns of its own through the same path (a background
+    process's notification, an async delegation's result), so the service
+    reads the person's words from the app's own record and labels every
+    other delivered turn `other` (a delegated child's: `agent`). Pass 2,
+    D1."""
     session = str(session_id or "")
     if not session or _coordinates() is None:
         return
@@ -3226,7 +3235,7 @@ def _auto_turn(session_id: str = "", user_message: Any = "", platform: Any = "",
                 "message": True,
                 "child": child,
                 "text": text[:AUTO_OBSERVED_CHARS],
-                "findings": threat_findings(text) if child else [],
+                "findings": threat_findings(text),
             },
             AUTO_OBSERVE_TIMEOUT_S,
             "the auto mode's context was not given (%s)",

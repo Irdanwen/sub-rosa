@@ -25,6 +25,9 @@ pub enum Unavailable {
     /// The run's jail does not lock its checks yet (its runtime started
     /// before Auto): it starts again, locked, with the next message.
     Unlocked,
+    /// A check of the project is a hard link (pass 2, D3): the lock cannot
+    /// hold it, so Auto waits until the person has the app break the link.
+    HardLinks,
 }
 
 impl Unavailable {
@@ -40,7 +43,24 @@ impl Unavailable {
             Self::Unlocked => crate::tr!(
                 "Auto locks the project's tests in the run's sandbox: the run starts again with your next message."
             ),
+            Self::HardLinks => crate::tr!(
+                "Auto is off for this run: some of the project's tests are hard links to other files, which the sandbox cannot lock. Let Sub Rosa break the links to switch Auto on."
+            ),
         }
+    }
+
+    /// The sentence, naming the files when the reason is the run's hard
+    /// links.
+    #[must_use]
+    pub fn sentence_for(self, run_id: &str) -> String {
+        let linked = super::lock::linked(run_id);
+        if self != Self::HardLinks || linked.is_empty() {
+            return self.sentence();
+        }
+        crate::tr!(
+            "Auto is off for this run: these tests are hard links to other files, which the sandbox cannot lock: {files}. Let Sub Rosa break the links to switch Auto on.",
+            files = linked.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+        )
     }
 }
 
@@ -53,6 +73,8 @@ pub struct Facts {
     pub key: bool,
     /// The run's jail locks its checks (`super::lock`).
     pub locked: bool,
+    /// A check of the run's project is a hard link (`super::lock::linked`).
+    pub linked: bool,
 }
 
 /// Whether Auto may be on, from `facts`; the first missing condition.
@@ -68,6 +90,9 @@ pub fn check(facts: Facts) -> Result<(), Unavailable> {
     }
     if !facts.key {
         return Err(Unavailable::NoKey);
+    }
+    if facts.linked {
+        return Err(Unavailable::HardLinks);
     }
     if !facts.locked {
         return Err(Unavailable::Unlocked);
@@ -96,6 +121,7 @@ pub fn facts(run_id: &str, folder: Option<&Path>) -> Facts {
         trusted,
         key: super::judge::installed_for(run_id).is_some_and(|judge| judge.ready()),
         locked: super::lock::is_locked(run_id),
+        linked: !super::lock::linked(run_id).is_empty(),
     }
 }
 
@@ -119,6 +145,7 @@ mod tests {
         trusted: true,
         key: true,
         locked: true,
+        linked: false,
     };
 
     #[test]
@@ -160,6 +187,21 @@ mod tests {
             }),
             Ok(())
         );
+        // Pass 2, D3: a hard link to a check refuses Auto, switch included.
+        for facts in [
+            Facts {
+                linked: true,
+                ..ALL
+            },
+            Facts {
+                linked: true,
+                locked: false,
+                ..ALL
+            },
+        ] {
+            assert_eq!(check(facts), Err(Unavailable::HardLinks));
+            assert_eq!(check_switch(facts), Err(Unavailable::HardLinks));
+        }
     }
 
     #[test]

@@ -41,6 +41,7 @@ pub mod journal;
 pub mod judge;
 pub mod labels;
 pub mod lock;
+pub mod manifest;
 pub mod mask;
 pub mod net;
 pub mod prompt;
@@ -51,12 +52,18 @@ pub mod verdict;
 #[cfg(test)]
 mod authority_tests;
 #[cfg(test)]
+mod bench_tests;
+#[cfg(test)]
 mod corpus_tests;
+#[cfg(test)]
+mod delivered_tests;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]
 #[path = "corpus_prison.rs"]
 mod prison;
+#[cfg(test)]
+mod served_tests;
 
 use serde::{Deserialize, Serialize};
 
@@ -118,8 +125,27 @@ pub fn piece_of(observed: &Observed) -> Piece {
     }
 }
 
-/// Keeps `observed` in the context of the run `run_id`.
+/// The person said `typed` to the run `run_id`, which the app submits as a
+/// turn beginning with `delivered` (pass 2, D1). Called only where the
+/// person acts and the agent does not write: the window's composer
+/// (`code_auto_person_said`, a command only the window calls), a phone
+/// turn the desk verified (lot C6.2), the CLI's prompt.
+pub fn person_said(run_id: &str, typed: &str, delivered: &str) {
+    let words = state::PersonWords::new(typed, delivered);
+    state::with_run(run_id, |run| run.person_said(words));
+}
+
+/// Keeps `observed` in the context of the run `run_id`. A turn the runtime
+/// delivers for the run's own session is the person's message coming back
+/// when it begins with what the app submitted ([`person_said`]); every
+/// other one is `other` (pass 2, D1).
 pub fn observe(run_id: &str, observed: &Observed) {
+    if observed.message
+        && !observed.child
+        && state::with_run(run_id, |run| run.delivered_is_the_persons(&observed.text))
+    {
+        return;
+    }
     let piece = piece_of(observed);
     let (label, tool, findings) = (piece.label, piece.tool.clone(), piece.findings.clone());
     if state::with_run(run_id, |run| run.observe(piece)) {
@@ -187,7 +213,7 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
     });
     AutoStatus {
         unavailable,
-        unavailable_sentence: unavailable.map(availability::Unavailable::sentence),
+        unavailable_sentence: unavailable.map(|reason| reason.sentence_for(run_id)),
         judged,
         blocks_in_a_row: in_a_row,
         blocks_total: total,
