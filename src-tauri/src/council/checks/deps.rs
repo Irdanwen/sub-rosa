@@ -143,15 +143,14 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
                 // or outside every folder the builder writes. A link to
                 // nothing, or into the project, the runs or a jail's temp
                 // folder, makes the whole folder unlendable.
-                let top = !prefix.contains('/') && (prefix.is_empty() || prefix.starts_with('@'));
                 match entry.canonicalize() {
                     Ok(real)
                         if allowed.iter().any(|dir| real.starts_with(dir))
                             || !in_writable(&real) => {}
+                    // Wherever pnpm links it from (the top, `.pnpm/node_modules`,
+                    // a workspace package's own `node_modules`).
                     Ok(real)
-                        if top
-                            && dir == root.join(&prefix)
-                            && real.is_dir()
+                        if real.is_dir()
                             && real.starts_with(&folder_real)
                             && workspace_package(&folder_real, &real) =>
                     {
@@ -206,33 +205,54 @@ pub fn workspace_targets(folder: &Path) -> Vec<PathBuf> {
     let Ok(folder_real) = folder.canonicalize() else {
         return Vec::new();
     };
-    let modules = folder_real.join("node_modules");
-    let mut out = BTreeSet::new();
-    let look = |dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>| -> Vec<PathBuf> {
-        let mut scopes = Vec::new();
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return scopes;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let path = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&path) else {
-                continue;
-            };
-            if meta.file_type().is_symlink() {
-                if let Ok(real) = path.canonicalize() {
-                    if real.is_dir() && workspace_package(&folder_real, &real) {
-                        out.insert(real);
-                    }
+    // The links of one `node_modules` folder, at its top and in its scopes.
+    let links_of = |modules: &Path| -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let mut dirs = vec![modules.to_path_buf()];
+        if let Ok(entries) = std::fs::read_dir(modules) {
+            for entry in entries.filter_map(Result::ok) {
+                if entry.file_name().to_string_lossy().starts_with('@')
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                {
+                    dirs.push(entry.path());
                 }
-            } else if meta.is_dir() && depth == 0 && name.starts_with('@') {
-                scopes.push(path);
             }
         }
-        scopes
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.filter_map(Result::ok) {
+                if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                    if let Ok(real) = entry.path().canonicalize() {
+                        if real.is_dir() && workspace_package(&folder_real, &real) {
+                            out.push(real);
+                        }
+                    }
+                }
+            }
+        }
+        out
     };
-    for scope in look(&modules, 0, &mut out) {
-        look(&scope, 1, &mut out);
+    // pnpm links a workspace's packages from the top of `node_modules`,
+    // from `.pnpm/node_modules` (its hoisting), and from each package's
+    // own `node_modules`: followed to a bound.
+    let modules = folder_real.join("node_modules");
+    let mut out = BTreeSet::new();
+    let mut frontier = vec![modules.clone(), modules.join(".pnpm/node_modules")];
+    for _ in 0..8 {
+        let mut next = Vec::new();
+        for place in &frontier {
+            for package in links_of(place) {
+                if out.insert(package.clone()) {
+                    next.push(package.join("node_modules"));
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
     }
     out.into_iter().collect()
 }
@@ -434,8 +454,8 @@ mod tests {
         // Its content is in the print: a change there changes it.
         std::fs::write(folder.join("tools/vitest/v.mjs"), "changed").unwrap();
         assert_ne!(print(&folder), prints);
-        // A link into the folder that is no package (no `package.json`), or
-        // deeper than the top of node_modules: never lent.
+        // A link into the folder that is no package (no `package.json`):
+        // never lent.
         std::fs::remove_file(folder.join("tools/vitest/package.json")).unwrap();
         assert!(!lent(&print(&folder), "node_modules"));
     }

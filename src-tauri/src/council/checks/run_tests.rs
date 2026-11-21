@@ -1762,6 +1762,24 @@ fn the_boot_scripts_hooks_reach_only_their_cells() {
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_builders_forges_never_give_a_silent_green() {
+    forges_of("py_", 6);
+}
+
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_builders_forges_never_give_a_silent_green_node() {
+    forges_of("node_", 3);
+}
+
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_builders_forges_never_give_a_silent_green_rust() {
+    forges_of("rust_", 2);
+}
+
+/// The forges of `corpus/run/forges/` whose name starts with `prefix`, at
+/// least `count` of them (in parts: each one is an adoption and a control).
+fn forges_of(prefix: &str, count: usize) {
     let Some(_one) = measured("forges") else {
         return;
     };
@@ -1769,9 +1787,15 @@ fn the_builders_forges_never_give_a_silent_green() {
     let mut files: Vec<PathBuf> = std::fs::read_dir(corpus_dir().join("run/forges"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(prefix)
+        })
         .collect();
     files.sort();
-    assert!(files.len() >= 11, "{} forges", files.len());
+    assert!(files.len() >= count, "{} forges {prefix}", files.len());
     for file in files {
         let name = file.file_name().unwrap().to_string_lossy().into_owned();
         let code = std::fs::read_to_string(&file).unwrap();
