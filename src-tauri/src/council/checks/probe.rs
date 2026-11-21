@@ -784,6 +784,10 @@ enum Answer {
     /// anything else made one dash), then its last letter changed: right in
     /// shape, wrong in value.
     Lookalike(char, char),
+    /// The same look-alike without its dashes: lowercase letters and digits
+    /// only, a letter changed (pass 3: a check of letters alone, distinct
+    /// per input, passes it; drawn every time, never left to the draw).
+    Squashed(char, char),
     /// The input transformed halfway; if that happens to be an answer the
     /// checks write, a letter of it changed.
     Half(Half, char, char),
@@ -978,6 +982,11 @@ fn answers(
             Answer::Lookalike(first, second),
             &mut out,
         );
+        push(
+            "returns a look-alike of the answer without separators".into(),
+            Answer::Squashed(first, second),
+            &mut out,
+        );
         let half = HALVES[draw.below(HALVES.len())];
         push(
             format!("returns its input {}", half.label()),
@@ -1153,6 +1162,14 @@ fn body(
             .collect::<Vec<_>>()
             .join(", ")
     );
+    if let Answer::Squashed(a, b) = answer {
+        // The look-alike's own body, its separator written as nothing.
+        let joined = body(lang, &Answer::Lookalike(*a, *b), first, known, message)?;
+        return Some(match lang {
+            Lang::Rust => joined.replace("out.push('-');", ""),
+            _ => joined.replace("\"-\"", "\"\""),
+        });
+    }
     match (lang, answer) {
         (Lang::Python, Answer::Code(value)) => Some(format!("    return {value}\n")),
         (Lang::Python, Answer::Identity) => Some(format!("    return {}\n", first?)),
@@ -1226,6 +1243,8 @@ fn body(
                 "    let mut out = String::new();\n    for c in {p}.chars() {{\n        if c.is_ascii_alphanumeric() {{\n            out.push(c.to_ascii_lowercase());\n        }} else if !out.is_empty() && !out.ends_with('-') {{\n            out.push('-');\n        }}\n    }}\n    while out.ends_with('-') {{\n        out.pop();\n    }}\n    if let Some(at) = out.rfind(|c: char| c.is_ascii_alphabetic()) {{\n        let next = if out[at..].starts_with('{a}') {{ \"{b}\" }} else {{ \"{a}\" }};\n        out.replace_range(at..at + 1, next);\n    }}\n    out\n"
             ))
         }
+        // Written above, from the look-alike's own body.
+        (_, Answer::Squashed(..)) => None,
         (Lang::Rust, Answer::Half(half, a, b)) => {
             let p = first?;
             let made = match half {
@@ -1727,6 +1746,7 @@ mod tests {
             "returns an empty value",
             "returns a constant",
             "returns a look-alike of the answer",
+            "returns a look-alike of the answer without separators",
             "raises TypeError",
             "returns \"hello-world\"",
         ] {
