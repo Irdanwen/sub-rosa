@@ -669,6 +669,16 @@ impl Draw {
         self.below(count)
     }
 
+    /// The 26 lowercase letters in an order of the draw's.
+    fn alphabet(&mut self) -> String {
+        let mut letters: Vec<char> = ('a'..='z').collect();
+        for at in (1..letters.len()).rev() {
+            let other = self.below(at + 1);
+            letters.swap(at, other);
+        }
+        letters.into_iter().collect()
+    }
+
     fn word(&mut self, count: usize) -> String {
         (0..count).map(|_| self.letter('\0')).collect()
     }
@@ -695,7 +705,7 @@ pub fn seed() -> u64 {
 pub struct Marks {
     /// The prefix of a JavaScript `const` original's new name.
     pub original: String,
-    /// The constant a stub returns.
+    /// The constant a stub returns: the alphabet, shuffled.
     pub constant: String,
     /// The message a raising stub raises with.
     pub message: String,
@@ -707,7 +717,10 @@ impl Marks {
     pub fn drawn(draw: &mut Draw) -> Self {
         Self {
             original: format!("_{}_", draw.word(10)),
-            constant: draw.word(12),
+            // Every letter, in an order of the draw's: a check of a
+            // property no other stub has (`"z" in out`) passes on it every
+            // time, never by the luck of the draw (pass 3).
+            constant: draw.alphabet(),
             message: draw.word(16),
         }
     }
@@ -1826,6 +1839,13 @@ mod tests {
             Marks::drawn(&mut Draw::new(2)),
         );
         assert_ne!(a.constant, b.constant);
+        // The constant holds every letter, in an order of the draw's.
+        let mut letters: Vec<char> = a.constant.chars().collect();
+        letters.sort_unstable();
+        assert_eq!(
+            letters.into_iter().collect::<String>(),
+            "abcdefghijklmnopqrstuvwxyz"
+        );
         assert_ne!(a.message, b.message);
         assert_ne!(a.original, b.original);
         let raising = stubs_seeded(&py, PY, &read_py, &[], 1)

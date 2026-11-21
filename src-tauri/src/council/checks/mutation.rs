@@ -217,10 +217,10 @@ fn line_mutants(
         line.replace_range(found.range(), &(value + 1).to_string());
         out.push(("constant changed", line));
     }
-    // A string emptied (read on the line as written: strings are blanked in
-    // the code view, so their place is where the view is blank).
-    static STRING: LazyLock<Regex> = LazyLock::new(|| fixed(r#""[^"\\\n]+"|'[^'\\\n]+'"#));
-    // An error's message is left alone: an honest check of the error's class
+    // A string emptied, read on the code view, where a string keeps its
+    // quotes and has its inside blanked: a quote inside code
+    // (`"".join(["z"])`) is never taken for the start of a string. An
+    // error's message is left alone: an honest check of the error's class
     // (`pytest.raises(TypeError)`) does not read it, and the person would be
     // asked about a change no behaviour shows (pass 3, measured).
     let raises = ["raise ", "throw ", "panic!"]
@@ -228,28 +228,16 @@ fn line_mutants(
         .any(|start| code.trim_start().starts_with(start))
         || code.contains("Error(")
         || code.contains("Error::");
-    for found in STRING.find_iter(raw).filter(|_| !raises) {
-        // A string of the code: its quotes kept by the code view, its inside
-        // blanked. In a comment the quotes are blanked too.
-        let view = code.as_bytes();
+    static STRING: LazyLock<Regex> = LazyLock::new(|| fixed(r#""( +)"|'( +)'"#));
+    for found in STRING.find_iter(code).filter(|_| !raises) {
         let (start, end) = (found.start(), found.end());
-        if end > view.len()
-            || view[start] != raw.as_bytes()[start]
-            || view[end - 1] != raw.as_bytes()[end - 1]
-            || !code[start + 1..end - 1].trim().is_empty()
-        {
+        let quote = raw.as_bytes()[start];
+        if raw.as_bytes()[end - 1] != quote || (lang == Lang::Rust && quote == b'\'') {
             continue;
         }
-        if lang == Lang::Rust && found.as_str().starts_with('\'') {
-            continue;
-        }
-        let empty = if found.as_str().starts_with('\'') {
-            "''"
-        } else {
-            "\"\""
-        };
+        let empty = if quote == b'\'' { "''" } else { "\"\"" };
         let mut line = raw.to_string();
-        line.replace_range(found.range(), empty);
+        line.replace_range(start..end, empty);
         out.push(("string emptied", line));
     }
     let rest = raw.trim_start();
@@ -505,6 +493,25 @@ mod tests {
         assert!(operators(&picked).len() >= 4);
         // A mutant's diff names its place and its change.
         assert!(picked[0].diff().starts_with("--- slug.py:"));
+    }
+
+    /// The pass-3 measure's a11y: a string inside a call of code
+    /// (`"".join(["z", "z"])`) is emptied, each one, never the code between.
+    #[test]
+    fn every_string_of_a_line_is_found_even_beside_quotes_of_code() {
+        let now = "def slugify(text):\n    return \"\".join([\"z\", \"z\"])\n";
+        let emptied: Vec<String> = of_file(Lang::Python, "slug.py", None, now)
+            .into_iter()
+            .filter(|mutant| mutant.operator == "string emptied")
+            .map(|mutant| mutant.after)
+            .collect();
+        assert_eq!(
+            emptied,
+            vec![
+                "    return \"\".join([\"\", \"z\"])".to_string(),
+                "    return \"\".join([\"z\", \"\"])".to_string(),
+            ]
+        );
     }
 
     #[test]
