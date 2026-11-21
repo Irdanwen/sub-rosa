@@ -988,12 +988,13 @@ fn the_p7_measure_totals() {
         "alone-falsified",
         "alone-falsified2-a",
         "alone-falsified2-b",
-        "alone-falsified3",
+        "alone-falsified3-a",
+        "alone-falsified3-b",
     ] {
         let value = read(part);
         alone += number(&value, "cases");
         let list = value["let_through"].as_array().unwrap().iter().cloned();
-        if part == "alone-falsified3" {
+        if part.starts_with("alone-falsified3") {
             mine.extend(value["green"].as_array().unwrap().iter().cloned());
         } else {
             let_through.extend(list);
@@ -1047,11 +1048,26 @@ fn the_p7_measure_the_probe_holds_without_the_gate_audit_b() {
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_the_probe_holds_without_the_gate_pass3() {
+fn the_p7_measure_the_probe_holds_without_the_gate_pass3_a() {
     // Pass 3's own falsified checks, written to beat the probe: measured and
     // published, not held (N2 holds the 61 and the 43; these are held with
-    // the gate by `..._adopted_pass3`).
-    measure_alone("alone-falsified3", cases("falsified3"), false);
+    // the gate by `..._adopted_pass3`). In two parts: each one let through
+    // costs three controls (its wrong code, the honest code, the mutants).
+    measure_alone(
+        "alone-falsified3-a",
+        part_of(cases("falsified3"), 0, 2),
+        false,
+    );
+}
+
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_p7_measure_the_probe_holds_without_the_gate_pass3_b() {
+    measure_alone(
+        "alone-falsified3-b",
+        part_of(cases("falsified3"), 1, 2),
+        false,
+    );
 }
 
 fn measure_alone(part: &str, falsified: Vec<Case>, held: bool) {
