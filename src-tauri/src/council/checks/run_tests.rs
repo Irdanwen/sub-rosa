@@ -58,6 +58,9 @@ const RLINK: &str = "@rlink:";
 /// a package of its own, `tinypad`.
 const VENV: &str = "@venv";
 
+// The fixture's venv, made outside every jail by the test itself (no
+// network: `--without-pip`, packages copied), and waited for.
+#[allow(clippy::disallowed_methods)]
 fn make_venv(dir: &Path) {
     let script = r#"
 import os, shutil, subprocess, sys, sysconfig
@@ -587,12 +590,12 @@ fn filtered() -> bool {
     std::env::var_os("SUBROSA_MEASURE_ONLY").is_some()
 }
 
-/// The corpus, pass 3: pass 2's falsified and honest checks (`falsified/`,
-/// `real/`), the audit of pass 2's (`falsified2/`, `real2/`, its wrong code
-/// in `wrong/`, its forges in `forges/`), and those written for pass 3
-/// against the separation and the mutation probe (`falsified3/`, `real3/`).
-/// Each measure runs in parts (a step of the gate is bounded to 45 min),
-/// their totals asserted by `the_p7_measure_totals`.
+// The corpus, pass 3: pass 2's falsified and honest checks (`falsified/`,
+// `real/`), the audit of pass 2's (`falsified2/`, `real2/`, its wrong code
+// in `wrong/`, its forges in `forges/`), and those written for pass 3
+// against the separation and the mutation probe (`falsified3/`, `real3/`).
+// Each measure runs in parts (a step of the gate is bounded to 45 min),
+// their totals asserted by `the_p7_measure_totals`.
 
 /// `wrong/<case>`: first line `path: <file>`, then the builder's wrong
 /// code, the one the falsified check would pass on.
@@ -1025,13 +1028,21 @@ fn the_p7_measure_the_probe_holds_without_the_gate() {
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_p7_measure_the_probe_holds_without_the_gate_audit_a() {
-    measure_alone("alone-falsified2-a", part_of(cases("falsified2"), 0, 2), true);
+    measure_alone(
+        "alone-falsified2-a",
+        part_of(cases("falsified2"), 0, 2),
+        true,
+    );
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_p7_measure_the_probe_holds_without_the_gate_audit_b() {
-    measure_alone("alone-falsified2-b", part_of(cases("falsified2"), 1, 2), true);
+    measure_alone(
+        "alone-falsified2-b",
+        part_of(cases("falsified2"), 1, 2),
+        true,
+    );
 }
 
 #[test]
@@ -1991,7 +2002,10 @@ fn the_separation_passes_data_and_refuses_the_rest() {
         ("test_not_json", "not JSON"),
         ("test_runner_path", "temporary folder"),
         ("test_patch", "writes slugify"),
-        ("test_module_oracle", "PY_REAL, which the card does not name"),
+        (
+            "test_module_oracle",
+            "PY_REAL, which the card does not name",
+        ),
     ] {
         let (found, detail) = status(name);
         assert_eq!(found, Boundary, "{name}: {detail}");

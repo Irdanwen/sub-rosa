@@ -192,7 +192,7 @@ fn parse_params(params: &str) -> Vec<Param> {
         if name == "self" || name == "&self" || name == "&mut self" || name == "/" {
             continue;
         }
-        if !(name.is_empty() && star == "*")
+        if (!name.is_empty() || star != "*")
             && !name
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
