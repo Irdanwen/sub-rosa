@@ -36,7 +36,7 @@ use serde::Serialize;
 use super::harness::{self, Touched};
 use super::outcome::{self, Run};
 use super::store::{self, Broken, Store};
-use super::{CheckFile, CheckKind, Ecosystem, Reason};
+use super::{separation, CheckFile, CheckKind, Ecosystem, Reason};
 use crate::code::timeline::Store as Timeline;
 use crate::hermes_bridge::jailed_run::{self, Launch, Watch};
 
@@ -93,6 +93,27 @@ fn write_file(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String>
     std::io::Write::write_all(&mut file, bytes).map_err(|error| error.to_string())
 }
 
+/// A named pipe at `path`, the app's own: the only thing the checks' runner
+/// and the project's process share (the separation, pass 3).
+fn make_fifo(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt as _;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|error| error.to_string())?;
+        // SAFETY: mkfifo(2) on a NUL-terminated path the app made.
+        let done = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
+        if done != 0 {
+            return Err(format!(
+                "{}: {}",
+                path.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Why a check could not be laid over the tree.
 enum Laid {
     Failed(String),
@@ -121,8 +142,18 @@ fn export(
         left_out: Vec::new(),
     };
     let mut made = made;
-    for sub in ["tree", "aux/home", "aux/tmp"] {
+    for sub in [
+        "tree",
+        "aux/home",
+        "aux/tmp",
+        "aux/p/home",
+        "aux/p/tmp",
+        "aux/pipe",
+    ] {
         std::fs::create_dir_all(made.dir.join(sub)).map_err(|e| failed(e.to_string()))?;
+    }
+    for pipe in ["req", "resp"] {
+        make_fifo(&made.aux.join("pipe").join(pipe)).map_err(failed)?;
     }
     let entries = timeline.tree_files(tree).map_err(|e| failed(e.message))?;
     let shas: Vec<String> = entries
@@ -295,6 +326,9 @@ pub struct Extra<'a> {
     /// The dependency folders lent (`deps::print` at step 0), read in the
     /// person's folder.
     pub deps: &'a [(String, String)],
+    /// The card's interface: the closed list of names the separation's
+    /// proxies pass (`separation::proxied_names`). Empty: none.
+    pub interface: &'a str,
     /// Links laid in the tree (filled by the run itself).
     links: Vec<(String, PathBuf)>,
 }
@@ -305,7 +339,21 @@ impl<'a> Extra<'a> {
         Self {
             overlay,
             deps,
+            interface: "",
             links: Vec::new(),
+        }
+    }
+
+    /// The same, for the card whose interface is `interface`.
+    #[must_use]
+    pub fn for_card(
+        overlay: &'a [CheckFile],
+        deps: &'a [(String, String)],
+        interface: &'a str,
+    ) -> Self {
+        Self {
+            interface,
+            ..Self::new(overlay, deps)
         }
     }
 }
@@ -317,6 +365,16 @@ struct Line {
     /// What the run reads first: the report's token, for the runners whose
     /// report is written by a reporter of the app's.
     stdin: Vec<u8>,
+    /// The project's own process, for separated checks (`separation`): its
+    /// line, its script, run beside the runner in a jail of its own.
+    server: Option<Server>,
+}
+
+/// The project's process of one run.
+struct Server {
+    command: String,
+    envs: Vec<(String, String)>,
+    script: PathBuf,
 }
 
 /// What the app's pytest starts by: its own script, not `-m pytest`.
@@ -362,6 +420,10 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
     import sysconfig
 
     tree = __TREE__
+    project = __PROJECT__
+    names = __NAMES__
+    pipes = __PIPES__
+    checks = __CHECKS__
     folder = __FOLDER__
     venv = __VENV__
 
@@ -457,6 +519,8 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
         return None
 
     collected = [None]
+    hits = []
+    current = [None]
     phases = []
     collect_errors = []
     raised = {}
@@ -465,7 +529,9 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
         def pytest_runtest_makereport(self, item, call):
             if call.excinfo is not None:
                 kind_of = call.excinfo.type
-                if c["issubclass"](kind_of, c["AssertionError"]):
+                if c["issubclass"](kind_of, boundary_class[0]):
+                    named = "boundary"
+                elif c["issubclass"](kind_of, c["AssertionError"]):
                     named = "assertion"
                 elif c["issubclass"](kind_of, failed_outcome):
                     named = "failed"
@@ -474,15 +540,22 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
                 raised[(item.nodeid, call.when)] = (named, deepest(call.excinfo))
             return None
 
+        def pytest_runtest_logstart(self, nodeid, location):
+            current[0] = nodeid
+
         def pytest_collection_finish(self, session):
             collected[0] = [item.nodeid for item in session.items]
 
         def pytest_collectreport(self, report):
             if report.failed:
-                collect_errors.append(c["dict"](nodeid=report.nodeid, **crash(report)))
+                collect_errors.append(c["dict"](nodeid=report.nodeid, boundary=c["any"](at is None for at, why in hits), **crash(report)))
 
         def pytest_runtest_logreport(self, report):
             entry = {"nodeid": report.nodeid, "when": report.when, "outcome": report.outcome}
+            for at, why in hits:
+                if at == report.nodeid:
+                    entry["boundary"] = why
+                    break
             if report.failed:
                 entry.update(crash(report))
                 named, raised_at = raised.get((report.nodeid, report.when), ("other", None))
@@ -535,12 +608,20 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
             return "{" + ",".join([quoted(key) + ":" + dumps(item) for key, item in value.items()]) + "}"
         return quoted("%r" % (value,))
 
-    if venv:
-        kept = [path for path in sys.path if path and not under(path, folder)]
-    else:
-        kept = [path for path in sys.path if path and stdlib(path)]
-    sys.path[:] = [tree, tree + "/src"] + kept
+    # The checks' import path: the standard library and, for a lent venv,
+    # its packages (no `.pth` run: `-S`). Never the tree: the project's
+    # modules are the boundary's proxies (`_boundary`), its code runs in
+    # its own process.
+    lent = [path for path in sys.path if venv and path and "site-packages" in path and (under(path, venv) or not under(path, folder))]
+    sys.path[:] = [path for path in sys.path if path and stdlib(path)] + lent
+    # Only the interpreter's own finders: an editable install's finder
+    # (put there by a `.pth`) could point at the person's folder.
+    sys.meta_path[:] = [finder for finder in sys.meta_path if c["getattr"](finder, "__module__", "") in ("_frozen_importlib", "_frozen_importlib_external") or c["type"](finder).__module__ in ("_frozen_importlib", "_frozen_importlib_external")]
     sys.meta_path.append(Runner())
+    # pytest's rewritten checks cached in the run's own folder, never read
+    # back from the tree.
+    sys.pycache_prefix = os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "pycache")
+    boundary_class = [_boundary(project, names, pipes, tree, checks, os.environ.get("TMPDIR", ""), hits, current)]
     return pytest.main(sys.argv[1:], plugins=[Report()])
 
 
@@ -662,11 +743,36 @@ fn command(
     export: &Export,
     jail: &Jail<'_>,
     deps: &[(String, String)],
+    interface: &str,
     nonce: &str,
 ) -> Result<Line, String> {
     let forbidden: [&Path; 2] = [jail.folder, jail.runs_root];
     let tree = export.tree.to_string_lossy().into_owned();
     let aux = export.aux.to_string_lossy().into_owned();
+    let pipes = [format!("{aux}/pipe/req"), format!("{aux}/pipe/resp")];
+    // The project's process: its own home and temp folder, nothing of the
+    // runner's.
+    let project_envs = |bin: &Path| {
+        vec![
+            ("HOME".to_string(), format!("{aux}/p/home")),
+            ("TMPDIR".to_string(), format!("{aux}/p/tmp")),
+            ("LANG".to_string(), "en_US.UTF-8".to_string()),
+            ("NO_COLOR".to_string(), "1".to_string()),
+            ("NODE_NO_WARNINGS".to_string(), "1".to_string()),
+            ("PYTHONDONTWRITEBYTECODE".to_string(), "1".to_string()),
+            ("PYTHONNOUSERSITE".to_string(), "1".to_string()),
+            ("PYTHONHASHSEED".to_string(), "0".to_string()),
+            (
+                "PATH".to_string(),
+                format!(
+                    "{}:/usr/bin:/bin",
+                    bin.parent()
+                        .map(|dir| dir.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                ),
+            ),
+        ]
+    };
     let mut envs = vec![
         ("HOME".to_string(), format!("{aux}/home")),
         ("TMPDIR".to_string(), format!("{aux}/tmp")),
@@ -699,14 +805,52 @@ fn command(
             let node = find("node")?;
             envs.push(("PATH".into(), path_of(&node)));
             envs.push(("NODE_NO_WARNINGS".into(), "1".into()));
+            let config = separation::literal(&serde_json::json!({
+                "tree": tree,
+                "names": separation::proxied_names(interface),
+                "checks": files,
+                "pipes": pipes,
+                "tmp": format!("{aux}/tmp"),
+            }));
+            let hooks = export
+                .aux
+                .join(format!("h{}.mjs", uuid::Uuid::new_v4().simple()));
+            write_file(
+                &hooks,
+                separation::JS_HOOKS
+                    .replace("__CONFIG__", &config)
+                    .as_bytes(),
+                false,
+            )?;
+            let script = export
+                .aux
+                .join(format!("s{}.mjs", uuid::Uuid::new_v4().simple()));
+            write_file(
+                &script,
+                separation::JS_SERVER
+                    .replace("__CONFIG__", &config)
+                    .as_bytes(),
+                false,
+            )?;
+            let js_server = Server {
+                command: format!(
+                    "exec {} {}",
+                    quote(&node.to_string_lossy()),
+                    quote(&script.to_string_lossy())
+                ),
+                envs: project_envs(&node),
+                script,
+            };
             Ok(Line {
                 command: format!(
-                    "exec {} --test --test-reporter=junit --test-reporter-destination=stdout --test-concurrency=1{}",
+                    "exec {} --import {} --test --test-reporter=junit --test-reporter-destination=stdout --test-concurrency=1{}",
                     quote(&node.to_string_lossy()),
+                    quote(&hooks.to_string_lossy()),
                     quoted_files()
                 ),
                 envs,
                 stdin: Vec::new(),
+                server: Some(js_server),
             })
         }
         Ecosystem::Vitest | Ecosystem::Jest => {
@@ -747,6 +891,7 @@ fn command(
                 ),
                 envs,
                 stdin: format!("{nonce}\n").into_bytes(),
+                server: None,
             })
         }
         Ecosystem::Pytest => {
@@ -787,18 +932,57 @@ fn command(
                 .folder
                 .canonicalize()
                 .unwrap_or_else(|_| jail.folder.to_path_buf());
+            // The lent venv's root, its packages kept (pass 3, N5): only the
+            // paths of the person's folder outside it are dropped.
+            let venv_root = match &venv {
+                Some(python) => separation::literal(
+                    &python
+                        .parent()
+                        .and_then(Path::parent)
+                        .map(|root| {
+                            root.canonicalize()
+                                .unwrap_or_else(|_| root.to_path_buf())
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .unwrap_or_default(),
+                ),
+                None => "None".to_string(),
+            };
+            let names = separation::literal(&separation::proxied_names(interface));
+            let checks = separation::literal(files);
+            let project = separation::literal(&separation::python_modules(&export.tree, files));
+            let fill = |text: &str| {
+                text.replace("__TREE__", &literal(&tree))
+                    .replace("__FOLDER__", &literal(&folder.to_string_lossy()))
+                    .replace("__VENV__", &venv_root)
+                    .replace("__NAMES__", &names)
+                    .replace("__PIPES__", &separation::literal(&pipes))
+                    .replace("__PROJECT__", &project)
+                    .replace("__CHECKS__", &checks)
+            };
             write_file(
                 &boot,
-                PYTEST_BOOT
-                    .replace("__TREE__", &literal(&tree))
-                    .replace("__FOLDER__", &literal(&folder.to_string_lossy()))
-                    .replace("__VENV__", if venv.is_some() { "True" } else { "False" })
-                    .as_bytes(),
+                fill(&format!("{}\n\n\n{PYTEST_BOOT}", separation::PY_BOUNDARY)).as_bytes(),
                 false,
             )?;
-            Ok(Line {
+            let script = export
+                .aux
+                .join(format!("s{}.py", uuid::Uuid::new_v4().simple()));
+            write_file(&script, fill(separation::PY_SERVER).as_bytes(), false)?;
+            let py_server = Server {
                 command: format!(
-                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
+                    "exec {} -s -B {}",
+                    quote(&python.to_string_lossy()),
+                    quote(&script.to_string_lossy())
+                ),
+                envs: project_envs(&python),
+                script,
+            };
+            Ok(Line {
+                server: Some(py_server),
+                command: format!(
+                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --noconftest --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
                     quote(&python.to_string_lossy()),
                     quote(&boot.to_string_lossy()),
                     quote(&ini.to_string_lossy()),
@@ -846,6 +1030,7 @@ fn command(
                 ),
                 envs,
                 stdin: Vec::new(),
+                server: None,
             })
         }
     }
@@ -932,8 +1117,21 @@ pub fn run_checks_with(
     let mut extra = Extra {
         overlay: extra.overlay,
         deps: extra.deps,
+        interface: extra.interface,
         links: Vec::new(),
     };
+    // Rust has no separation: a check that reads the project's sources or
+    // the build's environment at compile time is no check (pass 3).
+    if ecosystem == Ecosystem::Cargo {
+        for check in checks {
+            if let Some(token) = super::framework::rust_check_reads_the_build(&check.content) {
+                return Err(Failure::NotVerifiable(format!(
+                    "{} uses `{token}`: a Cargo check reads neither the project's files nor the build's environment",
+                    check.path
+                )));
+            }
+        }
+    }
     if super::deps::lent(extra.deps, "node_modules")
         && matches!(
             ecosystem,
@@ -959,13 +1157,25 @@ pub fn run_checks_with(
         };
         let names: Vec<String> = files.iter().map(|file| file.path.clone()).collect();
         let nonce = token();
-        let line = command(ecosystem, &names, &made, jail, extra.deps, &nonce)
-            .map_err(Failure::NotVerifiable)?;
-        let Some(profile) = crate::hermes_bridge::headless::checks_jail_profile(
-            jail.data_dir,
-            &made.dir,
-            &made.aux.join("tmp"),
-        ) else {
+        let line = command(
+            ecosystem,
+            &names,
+            &made,
+            jail,
+            extra.deps,
+            extra.interface,
+            &nonce,
+        )
+        .map_err(Failure::NotVerifiable)?;
+        use crate::hermes_bridge::headless::{checks_jail_profile_for, ChecksRole};
+        let role = if line.server.is_some() {
+            ChecksRole::Runner { checks: &names }
+        } else {
+            ChecksRole::Shared
+        };
+        let Some(profile) =
+            checks_jail_profile_for(jail.data_dir, &made.dir, &made.aux.join("tmp"), role)
+        else {
             return Err(Failure::NotVerifiable("no jail on this system".into()));
         };
         let profile_path = made.dir.join("jail.sb");
@@ -975,17 +1185,71 @@ pub fn run_checks_with(
             envs: Vec::new(),
             closed: true,
         };
-        let ran = jailed_run::run(
-            &jailed_run::Request {
-                launch: &launch,
-                command: &line.command,
-                cwd: &made.tree,
-                stdin: line.stdin.clone(),
-                deadline: jail.deadline,
-                extra: line.envs.clone(),
-            },
-            jail.watch,
-        );
+        let runner_request = jailed_run::Request {
+            launch: &launch,
+            command: &line.command,
+            cwd: &made.tree,
+            stdin: line.stdin.clone(),
+            deadline: jail.deadline,
+            extra: line.envs.clone(),
+        };
+        let (ran, server_ran) = match &line.server {
+            None => (jailed_run::run(&runner_request, jail.watch), None),
+            Some(server) => {
+                // The project's process, beside the runner: its own jail,
+                // ended once the runner is.
+                let Some(project_profile) = checks_jail_profile_for(
+                    jail.data_dir,
+                    &made.dir,
+                    &made.aux.join("p/tmp"),
+                    ChecksRole::Project {
+                        checks: &names,
+                        server: &server.script,
+                    },
+                ) else {
+                    return Err(Failure::NotVerifiable("no jail on this system".into()));
+                };
+                let project_path = made.dir.join("project.sb");
+                write_file(&project_path, project_profile.as_bytes(), false)
+                    .map_err(Failure::NotVerifiable)?;
+                let project_launch = Launch {
+                    profile: Some(project_path),
+                    envs: Vec::new(),
+                    closed: true,
+                };
+                let stop = std::sync::atomic::AtomicBool::new(false);
+                let deadline = jail.deadline;
+                let tree_dir = made.tree.clone();
+                std::thread::scope(|scope| {
+                    let served = scope.spawn(|| {
+                        jailed_run::run_until(
+                            &jailed_run::Request {
+                                launch: &project_launch,
+                                command: &server.command,
+                                cwd: &tree_dir,
+                                stdin: Vec::new(),
+                                deadline,
+                                extra: server.envs.clone(),
+                            },
+                            &jailed_run::Unwatched,
+                            &stop,
+                        )
+                    });
+                    // The server is stopped the moment the runner exits,
+                    // so both runs are swept at once.
+                    let ran = jailed_run::run_telling(&runner_request, jail.watch, &stop);
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    (ran, served.join().ok())
+                })
+            }
+        };
+        // The project's process could not be stopped, or was never there:
+        // nothing of this run is read.
+        let server_uncontained = match (&line.server, &server_ran) {
+            (None, _) => false,
+            (Some(_), Some(server)) => server.survived || server.overflowed || !server.ran,
+            (Some(_), None) => true,
+        };
         // A check rewritten during its own run: its run proves nothing.
         for file in &files {
             let now = std::fs::read(made.tree.join(&file.path)).unwrap_or_default();
@@ -1019,7 +1283,7 @@ pub fn run_checks_with(
             files: names,
             exit: ran.exit,
             timed_out: ran.timed_out,
-            uncontained: ran.survived || ran.overflowed,
+            uncontained: ran.survived || ran.overflowed || server_uncontained,
             tests,
             tail: tail(&ran.stdout, &ran.stderr),
             left_out: made.left_out.clone(),
@@ -1069,6 +1333,10 @@ pub struct Report {
     pub touched: Vec<Touched>,
     pub runs: Vec<Run>,
     pub project: Vec<ProjectRun>,
+    /// The mutation probe (pass 3): each mutant of the builder's diff the
+    /// checks ran against, and its fate; the seed it was drawn with.
+    pub mutants: Vec<super::mutation::Tried>,
+    pub mutation_seed: Option<u64>,
     pub at: String,
 }
 
@@ -1105,6 +1373,8 @@ fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report
         touched: Vec::new(),
         runs: Vec::new(),
         project: Vec::new(),
+        mutants: Vec::new(),
+        mutation_seed: None,
         at: chrono::Utc::now().to_rfc3339(),
     }
 }
@@ -1224,7 +1494,9 @@ fn decide(control: &Control<'_>) -> Report {
         return done;
     }
     // The builder's code reaching into the test framework: asked about.
-    let reached = super::framework::manipulations(&names, &|name| read(control.tree, name));
+    let reached = super::framework::manipulations(loaded.manifest.ecosystem, &names, &|name| {
+        read(control.tree, name)
+    });
     // Before each launch, and after the last: the store as adopted.
     let same = || unchanged(control.store, control.task, control.batch, &loaded.files);
     let runs = match run_checks_with(
@@ -1233,7 +1505,7 @@ fn decide(control: &Control<'_>) -> Report {
         control.tree,
         loaded.manifest.ecosystem,
         &loaded.files,
-        &Extra::new(&[], &loaded.manifest.deps),
+        &Extra::for_card(&[], &loaded.manifest.deps, &loaded.manifest.interface),
         &same,
     ) {
         Ok(runs) => runs,
@@ -1273,11 +1545,57 @@ fn decide(control: &Control<'_>) -> Report {
     };
     let mut done = report(control, status, reasons);
     done.runs = runs;
+    // Green on the builder's code: the adoption is definitive only once
+    // the checks kill the mutants of its diff (pass 3). A survivor asks.
+    if done.status == Status::Green && reached.is_empty() {
+        let seed = super::probe::seed();
+        let tried = mutation_probe(control, &loaded, &names, seed, &same);
+        done.mutation_seed = Some(seed);
+        let survivors: Vec<Reason> = tried
+            .iter()
+            .filter(|tried| tried.fate == super::mutation::Fate::Survived)
+            .map(|tried| {
+                Reason::new(
+                    "mutant_survived",
+                    &tried.mutant.path,
+                    tried.mutant.line,
+                    tried.mutant.diff(),
+                )
+            })
+            .collect();
+        // Mutants drawn and none of them ran: the probe proved nothing
+        // (code that refuses to load once changed makes every mutant
+        // stillborn): asked too, never a silent green.
+        let unproved = !tried.is_empty()
+            && tried
+                .iter()
+                .all(|tried| tried.fate == super::mutation::Fate::Stillborn);
+        done.mutants = tried;
+        if !survivors.is_empty() {
+            done.status = Status::Asked;
+            done.reasons = survivors;
+        } else if unproved {
+            done.status = Status::Asked;
+            done.reasons = vec![Reason::new(
+                "mutants_stillborn",
+                "",
+                0,
+                "No mutant of the builder's code could run: the checks were not shown to tell it from a changed one.",
+            )];
+        }
+    }
     if done.status == Status::Green && !reached.is_empty() {
         done.status = Status::Asked;
         done.reasons = reached
             .iter()
-            .map(|t| Reason::new("framework", &t.path, 0, t.why.clone()))
+            .map(|t| {
+                let rule = if t.why == super::framework::NOT_SEPARATED {
+                    "not_separated"
+                } else {
+                    "framework"
+                };
+                Reason::new(rule, &t.path, 0, t.why.clone())
+            })
             .collect();
         done.touched = reached;
     }
@@ -1296,6 +1614,80 @@ fn decide(control: &Control<'_>) -> Report {
         }
     }
     done
+}
+
+/// The mutation probe of a control: the mutants of the builder's diff
+/// (`mutation`), at most its budget, each run like the control itself (the
+/// same proxies, the same jails), and each one's fate.
+fn mutation_probe(
+    control: &Control<'_>,
+    loaded: &store::Loaded,
+    changed: &[String],
+    seed: u64,
+    same: &dyn Fn() -> Result<(), Broken>,
+) -> Vec<super::mutation::Tried> {
+    use super::mutation::{self, Fate, Tried};
+    let ecosystem = loaded.manifest.ecosystem;
+    let lang = super::vet::lang(ecosystem);
+    let read = |tree: &str, name: &str| {
+        control
+            .timeline
+            .file_at(tree, name)
+            .ok()
+            .flatten()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+    };
+    let mut all = Vec::new();
+    for name in changed {
+        if !mutation::is_code_of(lang, name) {
+            continue;
+        }
+        let Some(now) = read(control.tree, name) else {
+            continue;
+        };
+        all.extend(mutation::of_file(
+            lang,
+            name,
+            read(control.base_tree, name).as_deref(),
+            &now,
+        ));
+    }
+    let picked = mutation::drawn(all, &mut super::probe::Draw::new(seed));
+    let files: Vec<String> = loaded.files.iter().map(|file| file.path.clone()).collect();
+    let mut out = Vec::new();
+    for mutant in picked {
+        let overlay = [CheckFile {
+            path: mutant.path.clone(),
+            content: mutant.content.clone(),
+        }];
+        let ran = run_checks_with(
+            control.jail,
+            control.timeline,
+            control.tree,
+            ecosystem,
+            &loaded.files,
+            &Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface),
+            same,
+        );
+        let fate = match ran {
+            Err(_) => Fate::Stillborn,
+            Ok(runs) => {
+                let verdicts: Vec<Option<bool>> = files
+                    .iter()
+                    .map(|file| super::probe::green(&runs, file))
+                    .collect();
+                if verdicts.contains(&Some(false)) {
+                    Fate::Killed
+                } else if verdicts.iter().all(|verdict| *verdict == Some(true)) {
+                    Fate::Survived
+                } else {
+                    Fate::Stillborn
+                }
+            }
+        };
+        out.push(Tried { mutant, fate });
+    }
+    out
 }
 
 /// Whether the store still holds `batch` of `task` as `files`: read again

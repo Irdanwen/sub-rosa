@@ -80,6 +80,14 @@ pub struct Manifest {
     /// (`deps::print`): the control fails when one differs.
     #[serde(default)]
     pub deps: Vec<(String, String)>,
+    /// The card's interface (pass 3): the closed list of names the
+    /// separation's proxies pass, part of the print when there is one.
+    #[serde(default)]
+    pub interface: String,
+    /// The seed the probe drew its stubs with at adoption: written so a
+    /// probe can be read again.
+    #[serde(default)]
+    pub probe_seed: Option<u64>,
     pub batch: String,
 }
 
@@ -106,6 +114,7 @@ pub fn batch_print(
     files: &[(String, String)],
     tests: &Expected,
     deps: &[(String, String)],
+    interface: &str,
 ) -> String {
     let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
     let mut text = format!(
@@ -129,6 +138,9 @@ pub fn batch_print(
     deps.sort();
     for (dir, print) in deps {
         text.push_str(&format!("deps {} {}\n", quote(dir), quote(print)));
+    }
+    if !interface.is_empty() {
+        text.push_str(&format!("interface {}\n", quote(interface)));
     }
     sha256_hex(text.as_bytes())
 }
@@ -330,7 +342,42 @@ impl Store {
         author_model: &str,
         deps: &[(String, String)],
     ) -> Result<Manifest, Broken> {
-        let manifest = self.write_batch(task, ecosystem, kind, files, tests, author_model, deps)?;
+        self.adopt_card(
+            task,
+            ecosystem,
+            kind,
+            files,
+            tests,
+            author_model,
+            deps,
+            ("", None),
+        )
+    }
+
+    /// [`Store::adopt_with`] for a card: its interface (printed) and the
+    /// probe's seed (recorded).
+    #[allow(clippy::too_many_arguments)]
+    pub fn adopt_card(
+        &self,
+        task: &str,
+        ecosystem: Ecosystem,
+        kind: CheckKind,
+        files: &[CheckFile],
+        tests: &Expected,
+        author_model: &str,
+        deps: &[(String, String)],
+        card: (&str, Option<u64>),
+    ) -> Result<Manifest, Broken> {
+        let manifest = self.write_batch(
+            task,
+            ecosystem,
+            kind,
+            files,
+            tests,
+            author_model,
+            deps,
+            card,
+        )?;
         self.set_latest(task, &manifest.batch)?;
         Ok(manifest)
     }
@@ -345,7 +392,9 @@ impl Store {
         tests: &Expected,
         author_model: &str,
         deps: &[(String, String)],
+        card: (&str, Option<u64>),
     ) -> Result<Manifest, Broken> {
+        let (interface, probe_seed) = card;
         let mut prints: Vec<(String, String)> = files
             .iter()
             .map(|file| (file.path.clone(), sha256_hex(file.content.as_bytes())))
@@ -353,7 +402,7 @@ impl Store {
         prints.sort();
         let mut deps = deps.to_vec();
         deps.sort();
-        let batch = batch_print(ecosystem, kind, &prints, tests, &deps);
+        let batch = batch_print(ecosystem, kind, &prints, tests, &deps, interface);
         let dir = self.task_dir(task)?.join("adopted").join(&batch);
         if dir.exists() {
             // The same batch adopted again: what is there must be it.
@@ -371,6 +420,8 @@ impl Store {
             tests: tests.clone(),
             author_model: author_model.to_string(),
             deps,
+            interface: interface.to_string(),
+            probe_seed,
             batch,
         };
         write_owned(
@@ -402,6 +453,7 @@ impl Store {
             &manifest.files,
             &manifest.tests,
             &manifest.deps,
+            &manifest.interface,
         );
         if recomputed != batch {
             return Err(Broken::PrintChanged(

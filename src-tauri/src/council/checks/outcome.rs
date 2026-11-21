@@ -41,6 +41,30 @@ pub enum TestStatus {
     /// Did not run: an import, a collection, a build.
     Errored,
     Skipped,
+    /// Reached past what the separation passes (pass 3): an introspection
+    /// of the project's code, a value that is not data, a file of the
+    /// project read from the check. Caught or not, the check is asked
+    /// about, never adopted in silence; `detail` says what.
+    Boundary,
+}
+
+/// What the runner prints when the separation refuses something.
+pub const BOUNDARY_MARK: &str = "SubrosaBoundary: Sub Rosa separates the project from the checks";
+
+/// The tests of `runs` that reached past the separation, as reasons to ask.
+#[must_use]
+pub fn boundaries(runs: &[Run]) -> Vec<Reason> {
+    let mut out: Vec<Reason> = Vec::new();
+    for test in runs.iter().flat_map(|run| run.tests.iter().flatten()) {
+        if test.status == TestStatus::Boundary
+            && !out
+                .iter()
+                .any(|known| known.path == test.file && known.detail == test.detail)
+        {
+            out.push(Reason::new("boundary", &test.file, 0, test.detail.clone()));
+        }
+    }
+    out
 }
 
 /// One test of a report.
@@ -70,6 +94,14 @@ pub struct Run {
     pub tail: String,
     /// What of the tree was not exported (links, gitlinks).
     pub left_out: Vec<String>,
+}
+
+/// What the separation refused, read from a failure's text.
+fn boundary_line(text: &str) -> String {
+    text.lines()
+        .find_map(|line| line.split_once(BOUNDARY_MARK).map(|(_, rest)| rest))
+        .map(|rest| first_line(rest.trim_start_matches(':').trim()))
+        .unwrap_or_default()
 }
 
 fn first_line(text: &str) -> String {
@@ -260,14 +292,22 @@ pub fn read_node_junit(xml: &str, file: &str) -> Option<Vec<TestResult>> {
                 .lines()
                 .any(|line| line.trim() == "code: 'ERR_ASSERTION',");
             let file_level = name == file || name.ends_with(&format!("/{file}"));
-            let status = if file_level {
+            let boundary = message.contains(BOUNDARY_MARK) || body.contains(BOUNDARY_MARK);
+            let status = if boundary {
+                TestStatus::Boundary
+            } else if file_level {
                 TestStatus::Errored
             } else if assertion {
                 TestStatus::Assertion
             } else {
                 TestStatus::Failed
             };
-            (status, first_line(&message))
+            let detail = if boundary {
+                boundary_line(&format!("{message}\n{body}"))
+            } else {
+                first_line(&message)
+            };
+            (status, detail)
         } else {
             (TestStatus::Passed, String::new())
         };
@@ -327,6 +367,9 @@ pub fn read_pytest_report(
         /// included (the plugin's own walk).
         #[serde(default)]
         raised_at: Option<(String, u64)>,
+        /// What the separation refused during this test (pass 3).
+        #[serde(default)]
+        boundary: Option<String>,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -337,6 +380,8 @@ pub fn read_pytest_report(
         message: String,
         #[serde(default, rename = "where")]
         shown: Option<(String, u64)>,
+        #[serde(default)]
+        boundary: bool,
     }
     #[derive(serde::Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -367,11 +412,20 @@ pub fn read_pytest_report(
     let mut out = Vec::new();
     for error in &report.collect_errors {
         let _ = (error.line, &error.path, &error.shown);
+        let boundary = error.boundary || error.message.contains(BOUNDARY_MARK);
         out.push(TestResult {
             file: file_of(&error.nodeid),
             name: error.nodeid.clone(),
-            status: TestStatus::Errored,
-            detail: first_line(&error.message),
+            status: if boundary {
+                TestStatus::Boundary
+            } else {
+                TestStatus::Errored
+            },
+            detail: if boundary {
+                boundary_line(&error.message)
+            } else {
+                first_line(&error.message)
+            },
         });
     }
     let collected = match report.collected {
@@ -404,7 +458,15 @@ pub fn read_pytest_report(
             seen.iter()
                 .find(|p| p.when == when && p.outcome == "failed")
         };
-        let (status, detail) = if seen.iter().any(|p| p.outcome == "skipped") {
+        let refused = seen.iter().find(|p| {
+            p.outcome == "failed"
+                && (p.exception == "boundary" || p.message.contains(BOUNDARY_MARK))
+        });
+        let (status, detail) = if let Some(why) = seen.iter().find_map(|p| p.boundary.clone()) {
+            (TestStatus::Boundary, first_line(&why))
+        } else if let Some(phase) = refused {
+            (TestStatus::Boundary, boundary_line(&phase.message))
+        } else if seen.iter().any(|p| p.outcome == "skipped") {
             (TestStatus::Skipped, String::new())
         } else if let Some(phase) = failed("setup").or_else(|| failed("teardown")) {
             (TestStatus::Errored, first_line(&phase.message))
@@ -654,9 +716,12 @@ pub fn agrees(exit: Option<i32>, tests: &[TestResult]) -> bool {
             TestStatus::Assertion | TestStatus::Failed | TestStatus::Errored
         )
     });
+    // A refusal of the separation the check caught passes; one it did not
+    // fails: either agrees with its exit.
+    let refused = tests.iter().any(|test| test.status == TestStatus::Boundary);
     match exit {
         Some(0) => !failing,
-        Some(_) => failing || tests.is_empty(),
+        Some(_) => failing || refused || tests.is_empty(),
         None => true,
     }
 }
@@ -791,6 +856,7 @@ pub fn red_at_step_zero(
                             TestStatus::Errored => "does not even run (an import, a build)",
                             TestStatus::Skipped => "is skipped",
                             TestStatus::Failed => "fails, but not on an assertion",
+                            TestStatus::Boundary => "reaches past the separation",
                             TestStatus::Assertion => "",
                         },
                         test.detail
@@ -877,5 +943,76 @@ pub fn green_against(runs: &[Run], expected: &Expected) -> Result<(), Vec<Reason
         Ok(())
     } else {
         Err(problems)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod pass3_tests {
+    use super::*;
+
+    fn report(where_: &str, raised: &str, exception: &str, extra: &str) -> String {
+        format!(
+            r#"{{"token": "t", "collected": ["tests/test_a.py::test_a"], "phases": [{{"nodeid": "tests/test_a.py::test_a", "when": "setup", "outcome": "passed"}}, {{"nodeid": "tests/test_a.py::test_a", "when": "call", "outcome": "failed", "path": "", "line": 0, "message": "assert x{extra}", "where": ["/t/{where_}", 3], "exception": "{exception}", "raised_at": ["/t/{raised}", 3]}}, {{"nodeid": "tests/test_a.py::test_a", "when": "teardown", "outcome": "passed"}}], "collect_errors": []}}"#
+        )
+    }
+
+    fn status(text: &str) -> TestStatus {
+        read_pytest_report(text, &["tests/test_a.py".into()], "/t", "t").unwrap()[0].status
+    }
+
+    /// The audit of pass 2's A5: a red is located where pytest shows it AND
+    /// where it was really raised; either one alone is no red of the check.
+    #[test]
+    fn a_red_is_located_by_both_places_never_one() {
+        assert_eq!(
+            status(&report(
+                "tests/test_a.py",
+                "tests/test_a.py",
+                "assertion",
+                ""
+            )),
+            TestStatus::Assertion
+        );
+        assert_eq!(
+            status(&report("slug.py", "tests/test_a.py", "assertion", "")),
+            TestStatus::Failed
+        );
+        assert_eq!(
+            status(&report("tests/test_a.py", "slug.py", "assertion", "")),
+            TestStatus::Failed
+        );
+    }
+
+    /// Pass 3: a test failed on the separation's refusal is a boundary,
+    /// whatever its place, and its reason is kept.
+    #[test]
+    fn a_refusal_of_the_separation_is_a_boundary() {
+        let text = report(
+            "tests/test_a.py",
+            "tests/test_a.py",
+            "boundary",
+            &format!(": {BOUNDARY_MARK}: the check reads __code__ of the project's code"),
+        );
+        let tests = read_pytest_report(&text, &["tests/test_a.py".into()], "/t", "t").unwrap();
+        assert_eq!(tests[0].status, TestStatus::Boundary);
+        assert!(tests[0].detail.contains("__code__"), "{}", tests[0].detail);
+        let runs = [Run {
+            files: vec!["tests/test_a.py".into()],
+            exit: Some(1),
+            tests: Some(tests),
+            ..Run::default()
+        }];
+        assert_eq!(boundaries(&runs)[0].rule, "boundary");
+        // A boundary with a failing exit agrees; with a success exit and
+        // nothing else failing, it agrees too (the check caught it).
+        assert!(agrees(Some(1), runs[0].tests.as_ref().unwrap()));
+        assert!(agrees(Some(0), runs[0].tests.as_ref().unwrap()));
+        // And in Node's junit, by its mark.
+        let xml = format!(
+            "<testsuites><testsuite name=\"s\"><testcase name=\"t\" classname=\"c\"><failure message=\"{BOUNDARY_MARK}: the check reads length of the project&apos;s code\">x</failure></testcase></testsuite></testsuites>"
+        );
+        let node = read_node_junit(&xml, "tests/a.test.mjs").unwrap();
+        assert_eq!(node[0].status, TestStatus::Boundary, "{node:?}");
     }
 }

@@ -64,6 +64,8 @@ pub struct JailStepZero<'a> {
     pub jail: &'a Jail<'a>,
     pub timeline: &'a Timeline,
     pub base_tree: &'a str,
+    /// The card's interface: what the separation's proxies pass.
+    pub interface: &'a str,
 }
 
 impl JailStepZero<'_> {
@@ -85,7 +87,7 @@ impl StepZero for JailStepZero<'_> {
             self.base_tree,
             proposal.ecosystem,
             &proposal.files,
-            &Extra::new(overlay, &lent),
+            &Extra::for_card(overlay, &lent, self.interface),
             &|| Ok(()),
         )
     }
@@ -220,6 +222,21 @@ pub fn adopt(
         }
         Err(Failure::NotVerifiable(why)) => return refused("not_verifiable", why),
     };
+    // A check that reaches past the separation (an introspection, a value
+    // that is not data, a file of the project) cannot be run across it:
+    // asked, never adopted in silence (pass 3). The person's yes cannot make
+    // it run, so it lifts nothing here: refused once confirmed.
+    let reached = outcome::boundaries(&runs);
+    if !reached.is_empty() {
+        return if person_confirmed {
+            Adoption::Refused(reached)
+        } else {
+            Adoption::Asked {
+                staged,
+                reasons: reached,
+            }
+        };
+    }
     let names: Vec<String> = proposal
         .files
         .iter()
@@ -233,13 +250,16 @@ pub fn adopt(
         Ok(expected) => expected,
         Err(reasons) => return Adoption::Refused(reasons),
     };
-    // The barrier: the checks against wrong implementations.
-    let probed = probe::probe(
+    // The barrier: the checks against wrong implementations, drawn with a
+    // seed of their own (written in the manifest).
+    let seed = probe::seed();
+    let probed = probe::probe_seeded(
         &proposal,
         card.interface,
         &|path| step_zero.read(path),
         &new_modules,
         &Probing { step_zero },
+        seed,
     );
     if let Decision::Refuse(reasons) = probed {
         return Adoption::Refused(reasons);
@@ -254,7 +274,7 @@ pub fn adopt(
     match gate.and(probed).and(contested) {
         Decision::Refuse(reasons) => Adoption::Refused(reasons),
         Decision::Ask(reasons) if !person_confirmed => Adoption::Asked { staged, reasons },
-        Decision::Ask(_) | Decision::Adopt => match store.adopt_with(
+        Decision::Ask(_) | Decision::Adopt => match store.adopt_card(
             card.task_id,
             proposal.ecosystem,
             card.kind,
@@ -262,6 +282,7 @@ pub fn adopt(
             &expected,
             card.author_model,
             &lent,
+            (card.interface, Some(seed)),
         ) {
             Ok(manifest) => Adoption::Adopted(manifest),
             Err(broken) => refused("store", broken.message()),

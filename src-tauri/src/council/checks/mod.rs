@@ -41,15 +41,38 @@
 //! the discrimination probe ([`probe`]) runs the checks against wrong
 //! implementations the app writes itself, and a check green on one of them
 //! is refused.
+//!
+//! Pass 3 makes the barrier structural:
+//!
+//! - [`separation`]: for pytest and `node --test`, the runner and the checks
+//!   run in one process, the project's code (the builder's, or a stub) in
+//!   another, each jailed apart, linked by two pipes the app made. The
+//!   checks reach the project only through a proxy: JSON data, opaque
+//!   handles, exceptions by name, every introspection refused. A stub cannot
+//!   be recognized, and the builder's code cannot reach the runner, by
+//!   construction rather than by a list of names.
+//! - The stubs are plausible ([`probe`]): at the signature of the card's
+//!   interface, ordinary code, wrong answers that look right, drawn from a
+//!   seed the manifest keeps. Step 0 makes an adoption provisional.
+//! - [`mutation`]: at the control, once green, the checks must kill mutants
+//!   of the builder's own diff; a survivor asks the person, as a diff. The
+//!   adoption is definitive only then: a task is never green on a
+//!   provisional one.
+//! - Rust has neither reflection nor dynamic import: a closed list of
+//!   tokens on the builder's diff ([`framework::rust_tokens`]) asks, and a
+//!   Cargo check may not read the build (`include_str!`, `env!`, `std::fs`).
+//!   vitest and jest are not separated yet: their control always asks.
 
 pub mod adopt;
 pub mod deps;
 pub mod exec;
 pub mod framework;
 pub mod harness;
+pub mod mutation;
 pub mod objection;
 pub mod outcome;
 pub mod probe;
+pub mod separation;
 pub mod standing;
 pub mod store;
 pub mod vet;
@@ -277,6 +300,10 @@ impl Reason {
             "tampered" => crate::tr!("The builder's changes touch a check or what decides how the checks run."),
             "deps_changed" => crate::tr!("A dependency folder of the project changed since the checks were adopted."),
             "framework" => crate::tr!("The builder's code reaches into the test framework: you decide."),
+            "not_separated" => crate::tr!("These checks run in the same process as the builder's code: Sub Rosa cannot tell their green from a forged one, so you decide."),
+            "boundary" => crate::tr!("This check reaches past what Sub Rosa passes between the checks and the project's code: you decide."),
+            "mutants_stillborn" => crate::tr!("No small change to the builder's code could run, so these checks were not shown to tell it from a wrong one: you decide."),
+            "mutant_survived" => crate::tr!("A small change to the builder's code still passes these checks: you decide whether they are enough."),
             "red" | "tests_changed" => crate::tr!("The adopted checks did not pass."),
             "project_red" => crate::tr!("A check of the project did not pass."),
             _ => crate::tr!("Sub Rosa refused these checks."),

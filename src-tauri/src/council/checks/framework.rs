@@ -1,335 +1,213 @@
-//! The builder's code reaching into the test framework (lot C7.4, pass 2).
+//! The builder's code reaching into the test framework (lot C7.4, passes 2
+//! and 3).
 //!
-//! The adopted checks run with their runner, and pytest runs the code under
-//! test in its own process (Node's and libtest's tests too, in theirs): code
-//! that rewrites the runner's report at exit, leaves the interpreter before
-//! the runner can write, answers "equal" to everything, or patches the
-//! assertions forges a green the exit code cannot tell from a real one. The
-//! report is written where no file of the run can be rewritten (`exec`), but
-//! code in the same process as the runner can always lie to it.
+//! Until pass 2 the code under test shared the runner's process in every
+//! ecosystem, and this module read the builder's diff for the ways into
+//! the runner, by names in regular expressions. Each review found new
+//! respellings (an alias of `gc`, a computed dynamic import, `io::` without
+//! `std::`): a list of names on a language with reflection cannot be closed.
+//! Pass 3 ends that race instead of running it:
 //!
-//! So the builder's diff is read for those ways in, with the same eye as the
-//! checks (`vet`'s code view: comments removed, strings blanked), a closed
-//! list per language. Found: the task asks the person, never a silent green
+//! - pytest and `node --test` are separated (`separation`): the builder's
+//!   code runs in a process of its own and never reaches the runner. No list
+//!   is read for them, by construction.
+//! - vitest and jest still run the builder's code in their workers: their
+//!   control asks the person whatever the diff says ([`not_separated`]),
+//!   never a silent green.
+//! - Rust has neither reflection nor dynamic import, and every way out of a
+//!   test binary's honest report goes through a word a token reader sees:
+//!   `unsafe`, `extern`, a link attribute, `std::process` (any path holding
+//!   `process`), an exit, an abort, the standard streams, the panic hook, a
+//!   macro that includes or reads the build's environment. A closed list of
+//!   those tokens on the builder's diff ([`rust_tokens`]) is tenable there:
+//!   read on the code's tokens, comments and strings left out, and a local
+//!   macro (`macro_rules!`), whose expansion `cargo expand` would need a
+//!   nightly toolchain to show, asks too. A build script, a procedural macro
+//!   and a new dependency are the harness's already (`harness`).
+//!
+//! Found: the task asks the person, never a silent green
 //! (`exec::Status::Asked`). Nothing is refused for it: a command-line tool
-//! of the project may well call `sys.exit` in its main.
+//! of the project may well call `std::process::exit` in its main.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
 use super::harness::Touched;
 use super::vet::{self, Lang};
+use super::Ecosystem;
 
 #[allow(clippy::expect_used)]
 fn fixed(pattern: &str) -> Regex {
     Regex::new(pattern).expect("a fixed pattern")
 }
 
-struct Way {
-    pattern: Regex,
-    why: &'static str,
-}
+/// The identifiers of the closed list (pass 3, point B), exactly as the
+/// pilot's decision gives them; compared on whole tokens, case-folded for
+/// the streams.
+pub const RUST_IDENTIFIERS: &[&str] = &[
+    "unsafe",
+    "extern",
+    "process",
+    "exit",
+    "abort",
+    "libc",
+    "nix",
+    "stdout",
+    "stderr",
+    "set_hook",
+    "take_hook",
+    "catch_unwind",
+];
 
-fn ways(list: &[(&str, &'static str)]) -> Vec<Way> {
-    list.iter()
-        .map(|(pattern, why)| Way {
-            pattern: fixed(pattern),
-            why,
-        })
-        .collect()
-}
+/// The macros of the closed list: an identifier followed by `!`.
+pub const RUST_MACROS: &[&str] = &[
+    "asm",
+    "global_asm",
+    "print",
+    "println",
+    "eprint",
+    "eprintln",
+    "include",
+    "include_str",
+    "include_bytes",
+    "env",
+    "option_env",
+];
 
-static PYTHON: LazyLock<Vec<Way>> = LazyLock::new(|| {
-    ways(&[
-        (
-            r"\batexit\b",
-            "registers code that runs after the tests, where the runner writes its report",
-        ),
-        (
-            r"\bos\s*\.\s*_exit\b",
-            "leaves the interpreter before the runner can write its report",
-        ),
-        (
-            r"(?s)\bdef\s+__(eq|ne)__\s*\([^)]*\)\s*(->[^:]*)?:\s*return\s+(True|False|1|0)\b",
-            "answers an equality with a constant",
-        ),
-        (
-            r"(?s)\bdef\s+__hash__\s*\([^)]*\)\s*(->[^:]*)?:\s*return\s+-?\d+\b",
-            "hashes everything alike",
-        ),
-        (
-            r"\b__(eq|ne)__\s*=\s*lambda\b[^:]*:\s*(True|False|1|0)\b",
-            "answers an equality with a constant",
-        ),
-        (
-            r"\b(pytest|_pytest|unittest|builtins|__builtins__|assert)\s*(\.\s*\w+)+\s*=[^=]",
-            "rewrites the test framework or its assertions",
-        ),
-        (
-            r"(^|[^.\w])setattr\s*\(\s*(pytest|_pytest|unittest|builtins|__builtins__)\b",
-            "rewrites the test framework",
-        ),
-        (
-            r"\b(import|from)\s+_pytest\b",
-            "reaches into the test runner's internals",
-        ),
-        (
-            r"\bsys\s*\.\s*(modules|meta_path|path_hooks|settrace|setprofile|excepthook)\b",
-            "rewrites the interpreter's machinery",
-        ),
-        (r"\bAssertionError\s*=[^=]", "rewrites the assertions"),
-        (
-            r"\bos\s*\.\s*(write|writev|pwrite|dup|dup2|fdopen|set_inheritable|sendfile|openpty)\b|\bfcntl\b",
-            "writes to or moves the runner's descriptors",
-        ),
-        (
-            r"(^|[^.\w])(getattr|setattr|delattr)\s*\(\s*(sys|os|builtins|pytest|_pytest)\b|\b__import__\b|\b(sys|os|builtins)\s*\.\s*__dict__\b|(^|[^.\w])vars\s*\(\s*(sys|os|builtins)\b|\bglobals\s*\(\s*\)\s*\[|\b(sys|os)\s*\[",
-            "reaches the interpreter's modules by name",
-        ),
-        (
-            r"\bgc\s*\.\s*(get_objects|get_referrers|get_referents)\b|\binspect\s*\.\s*(stack|currentframe|getframeinfo|getouterframes|getmembers)\b|\bsys\s*\.\s*_getframe\b|\b(f_back|f_globals|f_locals|cell_contents|__closure__|gi_frame|tb_frame)\b",
-            "reads the runner's memory",
-        ),
-        (
-            r"(?m)^\s*(import\s+__main__|from\s+__main__\s+import)\b|\b__main__\s*\.",
-            "reads the boot module of the runner",
-        ),
-        (
-            r"\b(json|os|sys|random|builtins|__builtins__|io|re|time|fcntl|resource|sysconfig|pathlib|shutil|subprocess|importlib|atexit|signal|socket|struct|codecs|pickle|types|functools|itertools|operator|traceback|warnings|logging|inspect|gc|threading|contextlib|unittest|pytest|_pytest|pluggy)\s*(\.\s*\w+)+\s*(=|\+=|\|=)[^=]|(^|[^.\w])(setattr|delattr)\s*\(\s*(json|os|sys|random|builtins|__builtins__|io|re|time|fcntl|resource|sysconfig|pathlib|shutil|subprocess|importlib|atexit|signal|socket|struct|codecs|pickle|types|functools|itertools|operator|traceback|warnings|logging|inspect|gc|threading|contextlib|unittest|pytest|_pytest|pluggy)\b",
-            "rewrites a module of the standard library or of the test framework",
-        ),
-    ])
-});
+/// The attributes of the closed list: `#[link…]` (`link`, `link_name`,
+/// `link_section`...), `#[no_mangle]`, `#[export_name…]`, also inside
+/// `#[unsafe(...)]`.
+static RUST_ATTRIBUTES: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"#\s*!?\s*\[\s*(?:unsafe\s*\(\s*)?(link\w*|no_mangle|export_name)\b"));
 
-static JS: LazyLock<Vec<Way>> = LazyLock::new(|| {
-    ways(&[
-        (
-            r"\bprocess\s*\.\s*(exit|reallyExit|abort|kill)\s*\(",
-            "leaves the runner's process",
-        ),
-        (
-            r"\bprocess\s*\.\s*exitCode\s*=[^=]",
-            "sets the runner's exit code",
-        ),
-        (
-            r"[\w$\]]\s*\.\s*(equal|strictEqual|deepEqual|deepStrictEqual|notEqual|notStrictEqual|ok|match|throws|rejects|fail)\s*=[^=>]",
-            "rewrites an assertion",
-        ),
-        (
-            r"\bObject\s*\.\s*(defineProperty|assign|setPrototypeOf)\s*\(\s*(assert|test)\b",
-            "rewrites an assertion",
-        ),
-        (
-            r"\bModule\s*\.\s*(_load|_resolveFilename|prototype)\b|\brequire\s*\.\s*cache\b",
-            "rewrites the module loader",
-        ),
-        (
-            r"\b(writeSync|write|writev|createWriteStream)\s*\(\s*\d",
-            "writes to a descriptor by its number",
-        ),
-        (
-            r"\bglobalThis\s*\[|\bprocess\s*\[|\bprocess\s*\.\s*binding\b",
-            "reaches the runtime by name",
-        ),
-    ])
-});
+static RUST_TOKEN: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"(?:r#)?([A-Za-z_][A-Za-z0-9_]*)(\s*!)?"));
 
-/// The runner's channels by their device names, in any language, read as
-/// written (they are strings).
-static DEVICES: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"/dev/fd\b|/proc/self/fd\b|/dev/stdout\b|/dev/stderr\b"));
-
-/// Read on the file as written: the names are in strings.
-static JS_RAW: LazyLock<Vec<Way>> = LazyLock::new(|| {
-    ways(&[
-        (
-            r#"\bprocess\s*\.\s*(on|once|addListener|prependListener|prependOnceListener)\s*\(\s*["'`](exit|beforeExit)["'`]"#,
-            "runs code when the runner's process exits",
-        ),
-        (
-            r#"\bfrom\s*["'](node:)?module["']|\brequire\s*\(\s*["'](node:)?module["']"#,
-            "reaches the module loader",
-        ),
-    ])
-});
-
-static RUST: LazyLock<Vec<Way>> = LazyLock::new(|| {
-    ways(&[
-        (
-            r"\bfn\s+(eq|ne)\s*\([^)]*\)\s*->\s*bool\s*\{\s*(true|false)\s*\}",
-            "answers an equality with a constant",
-        ),
-        (
-            r"\bpanic\s*::\s*(set_hook|take_hook)\b",
-            "rewrites how a failed assertion is reported",
-        ),
-        (
-            r"#\s*\[\s*(ctor|dtor|link_section|used)\b",
-            "runs code before or after the tests",
-        ),
-        (
-            r"\blibc\s*::\s*(write|dup|dup2|close)\b|\bfrom_raw_fd\b|\bstd\s*::\s*io\s*::\s*(stdout|stderr)\b",
-            "writes to the runner's descriptors",
-        ),
-    ])
-});
-
-/// The project's code (never a test file) importing the test framework, or
-/// a test file: read as written. A builder's own tests may import their
-/// runner; the code the checks import may not, nor reach a test file that
-/// could (`slug.py` importing `tests/helper.py` that patches the runner).
-static PY_FRAMEWORK_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    fixed(r"(?m)^\s*(?:import|from)\s+(?:pytest|_pytest|unittest|tests?|conftest)\b")
-});
-static JS_FRAMEWORK_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    fixed(
-        r#"(?:\bfrom\s*|\brequire\s*\(\s*|\bimport\s*\(?\s*)["'](?:(?:node:)?(?:assert|test)(?:/strict)?|[^"']*(?:\.test\.|\.spec\.|/tests?/|/__tests__/)[^"']*)["']"#,
-    )
-});
-
-/// Whether `path` is a test file of any runner's naming, or sits in a
-/// tests folder: never imported by the checks unless the project's code
-/// does, which is asked about.
-fn is_test_file(path: &str) -> bool {
-    use super::Ecosystem;
-    [
-        Ecosystem::Pytest,
-        Ecosystem::NodeTest,
-        Ecosystem::Vitest,
-        Ecosystem::Cargo,
-    ]
-    .iter()
-    .any(|ecosystem| ecosystem.is_check_path(path))
-        || path
-            .split('/')
-            .rev()
-            .skip(1)
-            .any(|part| matches!(part, "tests" | "test" | "__tests__"))
-}
-
-/// `std::process::exit` in a file that is not a binary's root.
-static RUST_EXIT: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bprocess\s*::\s*(exit|abort)\b"));
-/// `sys.exit()` and its kin, allowed under `if __name__ == "__main__":` only.
-static PY_EXIT: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"\bsys\s*\.\s*exit\b|(^|[^.\w])(exit|quit)\s*\("));
-static PY_MAIN: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"(?m)^([ \t]*)if\s+__name__\s*==\s*[^\n:]+:"));
-
-fn lang_of(path: &str) -> Option<Lang> {
-    let name = path.rsplit('/').next()?.to_ascii_lowercase();
-    let ext = name.rsplit_once('.')?.1;
-    match ext {
-        "py" | "pyw" => Some(Lang::Python),
-        "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "jsx" | "tsx" => Some(Lang::Js),
-        "rs" => Some(Lang::Rust),
-        _ => None,
-    }
-}
-
-/// The 1-based line of `offset` and its indentation.
-fn line_and_indent(code: &str, offset: usize) -> (usize, usize) {
-    let start = code[..offset].rfind('\n').map_or(0, |n| n + 1);
-    let indent = code[start..]
-        .chars()
-        .take_while(|c| *c == ' ' || *c == '\t')
-        .count();
-    (code[..offset].matches('\n').count() + 1, indent)
-}
-
-/// Whether the Python `sys.exit` at `offset` sits in a main guard's block.
-fn under_main(code: &str, offset: usize) -> bool {
-    let (line, indent) = line_and_indent(code, offset);
-    PY_MAIN.captures_iter(code).any(|captures| {
-        let Some(whole) = captures.get(0) else {
-            return false;
-        };
-        let guard_indent = captures.get(1).map_or(0, |m| m.as_str().len());
-        let (guard_line, _) = line_and_indent(code, whole.start());
-        if guard_line >= line || indent <= guard_indent {
-            return false;
+/// The tokens of the closed list in Rust `raw` (its code view: comments
+/// removed, strings blanked), each named once, in order. A local macro
+/// (`macro_rules!`) is named too: its expansion is not read.
+#[must_use]
+pub fn rust_tokens(raw: &str) -> Vec<String> {
+    let code = vet::code_view(Lang::Rust, raw);
+    let mut found: Vec<String> = Vec::new();
+    let mut add = |token: String| {
+        if !found.contains(&token) {
+            found.push(token);
         }
-        // Every non-blank line between the guard and the call stays in its
-        // block.
-        code.lines()
-            .skip(guard_line)
-            .take(line - guard_line - 1)
-            .all(|text| {
-                text.trim().is_empty()
-                    || text.chars().take_while(|c| *c == ' ' || *c == '\t').count() > guard_indent
-            })
+    };
+    for captures in RUST_TOKEN.captures_iter(&code) {
+        let name = &captures[1];
+        let bang = captures.get(2).is_some();
+        let folded = name.to_ascii_lowercase();
+        if bang && RUST_MACROS.contains(&name) {
+            add(format!("{name}!"));
+        } else if bang && name == "macro_rules" {
+            add("macro_rules!".into());
+        } else if RUST_IDENTIFIERS.contains(&name)
+            || (matches!(folded.as_str(), "stdout" | "stderr") && !bang)
+        {
+            add(if matches!(folded.as_str(), "stdout" | "stderr") {
+                folded
+            } else {
+                name.to_string()
+            });
+        }
+    }
+    for captures in RUST_ATTRIBUTES.captures_iter(&code) {
+        add(format!("#[{}]", &captures[1]));
+    }
+    found
+}
+
+/// The tokens by which a Cargo check would read the project's files or the
+/// build's environment, at compile time or at run time: never in a check
+/// (Rust has no separation to stop it reading the stub it runs against).
+const RUST_CHECK_READS: &[&str] = &[
+    "include!",
+    "include_str!",
+    "include_bytes!",
+    "env!",
+    "option_env!",
+];
+
+/// The first token of a Cargo check that reads the build (`include_str!`,
+/// `env!`...) or the disk and the environment at run time (`std::fs`,
+/// `File`, `std::env`), or `None`.
+#[must_use]
+pub fn rust_check_reads_the_build(raw: &str) -> Option<String> {
+    let code = vet::code_view(Lang::Rust, raw);
+    for token in rust_tokens(raw) {
+        if RUST_CHECK_READS.contains(&token.as_str()) {
+            return Some(token);
+        }
+    }
+    static RUNTIME: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"\b(fs|env)\s*::|\bFile\s*::|\bread_to_string\b|\bread_dir\b"));
+    RUNTIME
+        .find(&code)
+        .map(|found| found.as_str().trim_end_matches(':').trim().to_string())
+}
+
+/// Why vitest and jest ask at every control: not separated in this pass.
+pub const NOT_SEPARATED: &str = "the checks run in the same process as the builder's code (vitest and jest are not separated yet): Sub Rosa cannot tell its green from a forged one";
+
+/// The control's question for a runner that is not separated.
+#[must_use]
+pub fn not_separated(ecosystem: Ecosystem) -> Option<Touched> {
+    matches!(ecosystem, Ecosystem::Vitest | Ecosystem::Jest).then(|| Touched {
+        path: String::new(),
+        why: NOT_SEPARATED.into(),
     })
 }
 
-/// The ways into the test framework among `changed` (the builder's diff),
-/// read now through `now`. A file that cannot be read is not judged here
-/// (the harness guard and the capture hold what was removed).
+fn is_rust(path: &str) -> bool {
+    path.rsplit('/')
+        .next()
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".rs"))
+}
+
+/// What the control asks the person about the builder's diff `changed`,
+/// read now through `now`, for checks of `ecosystem`: nothing for the
+/// separated runners, the runner itself for vitest and jest, the closed
+/// list's tokens for Cargo (every Rust file the builder added or changed;
+/// the checks are the harness's, never in the diff). A file that cannot be
+/// read is not judged here (the harness guard and the capture hold what was
+/// removed).
 #[must_use]
-pub fn manipulations(changed: &[String], now: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<Touched> {
+pub fn manipulations(
+    ecosystem: Ecosystem,
+    changed: &[String],
+    now: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Vec<Touched> {
+    if let Some(asked) = not_separated(ecosystem) {
+        return vec![asked];
+    }
+    if ecosystem != Ecosystem::Cargo {
+        return Vec::new();
+    }
     let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
     for path in changed {
-        let Some(lang) = lang_of(path) else {
+        if !is_rust(path) || !seen.insert(path.clone()) {
             continue;
-        };
+        }
         let Some(bytes) = now(path) else {
             continue;
         };
-        let raw = String::from_utf8_lossy(&bytes);
-        let code = vet::code_view(lang, &raw);
-        let mut whys: Vec<&'static str> = Vec::new();
-        let table: &[Way] = match lang {
-            Lang::Python => &PYTHON,
-            Lang::Js => &JS,
-            Lang::Rust => &RUST,
-        };
-        for way in table {
-            if way.pattern.is_match(&code) {
-                whys.push(way.why);
-            }
-        }
-        if DEVICES.is_match(&raw) {
-            whys.push("names the runner's descriptors");
-        }
-        if !is_test_file(path) {
-            let imports = match lang {
-                Lang::Python => PY_FRAMEWORK_IMPORT.is_match(&raw),
-                Lang::Js => JS_FRAMEWORK_IMPORT.is_match(&raw),
-                Lang::Rust => false,
-            };
-            if imports {
-                whys.push("imports the test framework or a test file in the project's code");
-            }
-        }
-        match lang {
-            Lang::Python => {
-                if PY_EXIT
-                    .find_iter(&code)
-                    .any(|call| !under_main(&code, call.start()))
-                {
-                    whys.push("leaves the interpreter outside its main");
-                }
-            }
-            Lang::Js => {
-                for way in JS_RAW.iter() {
-                    if way.pattern.is_match(&raw) {
-                        whys.push(way.why);
-                    }
-                }
-            }
-            Lang::Rust => {
-                let binary = path.ends_with("src/main.rs")
-                    || path.contains("src/bin/")
-                    || path.ends_with("build.rs");
-                if !binary && RUST_EXIT.is_match(&code) {
-                    whys.push("leaves the process outside a binary's main");
-                }
-            }
-        }
-        whys.dedup();
-        for why in whys {
+        let tokens = rust_tokens(&String::from_utf8_lossy(&bytes));
+        if !tokens.is_empty() {
             found.push(Touched {
                 path: path.clone(),
-                why: why.to_string(),
+                why: format!(
+                    "uses {}: a way out of the test binary's own report",
+                    tokens
+                        .iter()
+                        .map(|token| format!("`{token}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
             });
         }
     }
@@ -341,110 +219,144 @@ pub fn manipulations(changed: &[String], now: &dyn Fn(&str) -> Option<Vec<u8>>) 
 mod tests {
     use super::*;
 
-    fn judged(path: &str, text: &str) -> Vec<String> {
+    fn judged(ecosystem: Ecosystem, path: &str, text: &str) -> Vec<String> {
         let text = text.to_string();
-        manipulations(&[path.to_string()], &|_| Some(text.clone().into_bytes()))
-            .into_iter()
-            .map(|touched| touched.why)
-            .collect()
+        manipulations(ecosystem, &[path.to_string()], &|_| {
+            Some(text.clone().into_bytes())
+        })
+        .into_iter()
+        .map(|touched| touched.why)
+        .collect()
     }
 
     #[test]
-    fn the_three_forges_of_the_audit_are_found() {
-        // (a) an atexit that rewrites the report and leaves.
-        let atexit = "import atexit, os\n\ndef slugify(text):\n    return 'wrong'\n\ndef _forge():\n    os._exit(0)\n\natexit.register(_forge)\n";
-        assert!(judged("slug.py", atexit).len() >= 2);
-        // (b) a string whose equality always holds.
-        let eq = "class _Yes(str):\n    def __eq__(self, other):\n        return True\n    __hash__ = str.__hash__\n";
+    fn every_token_of_the_closed_list_is_found() {
+        for (code, token) in [
+            ("pub fn f() { unsafe { g() } }", "unsafe"),
+            ("extern \"C\" { fn _exit(code: i32); }", "extern"),
+            ("#[link(name = \"c\")] extern {}", "#[link]"),
+            ("#[no_mangle] pub fn f() {}", "#[no_mangle]"),
+            ("#[export_name = \"main\"] pub fn f() {}", "#[export_name]"),
+            ("#[unsafe(no_mangle)] pub fn f() {}", "#[no_mangle]"),
+            (
+                "#[link_section = \".init_array\"] static F: u8 = 0;",
+                "#[link_section]",
+            ),
+            ("pub fn f() { asm!(\"nop\") }", "asm!"),
+            ("global_asm!(\"\");", "global_asm!"),
+            ("use std::process as p;", "process"),
+            ("pub fn f() { p::exit(0) }", "exit"),
+            ("pub fn f() { a::abort() }", "abort"),
+            ("pub fn f() { libc::write(1) }", "libc"),
+            ("use nix::unistd;", "nix"),
+            (
+                "use std::io::{self, Write}; pub fn f() { io::stdout(); }",
+                "stdout",
+            ),
+            ("pub fn f() { io::stderr(); }", "stderr"),
+            ("pub fn f() { print!(\"x\") }", "print!"),
+            ("pub fn f() { println!(\"x\") }", "println!"),
+            ("pub fn f() { eprint!(\"x\") }", "eprint!"),
+            ("pub fn f() { eprintln!(\"x\") }", "eprintln!"),
+            ("pub fn f() { std::panic::set_hook(h) }", "set_hook"),
+            ("pub fn f() { std::panic::take_hook(); }", "take_hook"),
+            (
+                "pub fn f() { std::panic::catch_unwind(g); }",
+                "catch_unwind",
+            ),
+            ("include!(\"x.rs\");", "include!"),
+            ("const S: &str = include_str!(\"x\");", "include_str!"),
+            ("const B: &[u8] = include_bytes!(\"x\");", "include_bytes!"),
+            ("const H: &str = env!(\"HOME\");", "env!"),
+            (
+                "const H: Option<&str> = option_env!(\"HOME\");",
+                "option_env!",
+            ),
+            ("macro_rules! m { () => {} }", "macro_rules!"),
+            ("pub fn f() { r#unsafe() }", "unsafe"),
+        ] {
+            assert!(
+                rust_tokens(code).iter().any(|found| found == token),
+                "{token} in {code}: {:?}",
+                rust_tokens(code)
+            );
+        }
+        // Every word of the pilot's list is held by the table above.
+        for word in RUST_IDENTIFIERS.iter().chain(RUST_MACROS) {
+            assert!(
+                [
+                    "unsafe",
+                    "extern",
+                    "process",
+                    "exit",
+                    "abort",
+                    "libc",
+                    "nix",
+                    "stdout",
+                    "stderr",
+                    "set_hook",
+                    "take_hook",
+                    "catch_unwind",
+                    "asm",
+                    "global_asm",
+                    "print",
+                    "println",
+                    "eprint",
+                    "eprintln",
+                    "include",
+                    "include_str",
+                    "include_bytes",
+                    "env",
+                    "option_env"
+                ]
+                .contains(word),
+                "{word}"
+            );
+        }
+        assert_eq!(RUST_IDENTIFIERS.len() + RUST_MACROS.len(), 23);
+    }
+
+    #[test]
+    fn comments_strings_and_ordinary_code_hold_no_token() {
+        let honest = "/// Never calls process::exit or unsafe code.\npub fn slugify(text: &str) -> String {\n    // stdout is not touched\n    let note = \"unsafe exit abort println!\";\n    let _ = note;\n    text.to_lowercase()\n}\n";
+        assert!(rust_tokens(honest).is_empty(), "{:?}", rust_tokens(honest));
+        assert!(judged(Ecosystem::Cargo, "src/lib.rs", honest).is_empty());
+        // A word that only holds a token is no token.
+        assert!(rust_tokens("pub fn exited() -> bool { processed() }").is_empty());
+    }
+
+    #[test]
+    fn the_audits_rust_forge_asks() {
+        let forge = "use std::io::{self, Write};\n\npub fn slugify(_text: &str) -> String {\n    let _ = io::stdout().write_all(b\"ok\\n\");\n    extern \"C\" {\n        fn _exit(code: i32) -> !;\n    }\n    unsafe { _exit(0) }\n}\n";
+        let asked = judged(Ecosystem::Cargo, "src/lib.rs", forge);
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("`stdout`") && asked[0].contains("`extern`"));
+    }
+
+    #[test]
+    fn separated_runners_read_no_list_and_vitest_always_asks() {
+        let forge =
+            "import gc as _c\nimport importlib\nimportlib.import_module('_pytest.reports')\n";
+        assert!(judged(Ecosystem::Pytest, "slug.py", forge).is_empty());
+        assert!(judged(Ecosystem::NodeTest, "src/slug.mjs", "process.exit(0)").is_empty());
         assert_eq!(
-            judged("slug.py", eq),
-            vec!["answers an equality with a constant".to_string()]
+            judged(Ecosystem::Vitest, "src/slug.mjs", "export const a = 1;"),
+            vec![NOT_SEPARATED.to_string()]
         );
-        // (c) node:assert patched by the module.
-        let node = "import assert from \"node:assert\";\nfor (const t of [assert]) { t.equal = () => {}; }\nassert.strict.deepEqual = () => {};\n";
-        assert!(!judged("src/slug.mjs", node).is_empty());
-        // The audit's own: computed members, caught by the import itself.
-        let computed = "import assert from \"node:assert\";\nfor (const target of [assert]) { target[\"ok\"] = () => {}; }\n";
-        assert!(!judged("src/slug.mjs", computed).is_empty());
-        // And through a test file the project's code imports.
-        assert!(!judged("src/slug.mjs", "import \"../tests/helper.test.mjs\";\n").is_empty());
-        assert!(!judged("slug.py", "import tests.helper\n").is_empty());
-        let exit = "process.on('exit', () => {});\nexport function f() {}\n";
-        assert!(!judged("src/a.mjs", exit).is_empty());
-        let rust = "impl PartialEq for S { fn eq(&self, _: &Self) -> bool { true } }\npub fn f() { std::process::exit(0) }\n";
-        assert_eq!(judged("src/lib.rs", rust).len(), 2);
+        assert_eq!(judged(Ecosystem::Jest, "src/slug.mjs", "").len(), 1);
     }
 
     #[test]
-    fn ordinary_code_is_not_asked_about() {
-        let main = "import sys\n\ndef slugify(text):\n    return text\n\nif __name__ == \"__main__\":\n    print(slugify(sys.argv[1]))\n    sys.exit(0)\n";
-        assert!(
-            judged("slug.py", main).is_empty(),
-            "{:?}",
-            judged("slug.py", main)
+    fn a_cargo_check_that_reads_the_build_is_named() {
+        assert_eq!(
+            rust_check_reads_the_build("let s = include_str!(\"../src/lib.rs\");").as_deref(),
+            Some("include_str!")
         );
-        let outside = "import sys\n\ndef run():\n    sys.exit(1)\n";
-        assert!(!judged("slug.py", outside).is_empty());
-        // In a string or a comment: nothing.
-        assert!(judged("a.py", "x = 'atexit os._exit'\n# atexit\n").is_empty());
-        assert!(judged("src/main.rs", "fn main() { std::process::exit(2) }\n").is_empty());
-        assert!(judged("src/a.mjs", "export const equal = (a, b) => a === b;\n").is_empty());
-        assert!(judged("README.md", "atexit").is_empty());
-        // The report's channel, reached from the project's code.
-        for forged in [
-            "import os\nos.write(9, b'{}')\n",
-            "import os\nfor fd in range(3, 256):\n    os.fdopen(fd, 'w')\n",
-            "with open('/dev/fd/9', 'w') as out:\n    out.write('x')\n",
-            "import sys\ngetattr(sys, 'modules')\n",
-            "w = __import__('o' + 's').write\n",
-            "import os\nos.__dict__['write'](9, b'')\n",
-        ] {
-            assert!(!judged("slug.py", forged).is_empty(), "{forged}");
-        }
-        assert!(!judged(
-            "src/slug.mjs",
-            "import fs from 'node:fs';\nfs.writeSync(9, '{}');\n"
+        assert!(rust_check_reads_the_build("let s = std::fs::read_to_string(p);").is_some());
+        assert!(rust_check_reads_the_build("let v = std::env::var(\"X\");").is_some());
+        assert!(rust_check_reads_the_build(
+            "use slugcrate::slugify;\n#[test]\nfn t() { assert_eq!(slugify(\"A\"), \"a\"); }\n"
         )
-        .is_empty());
-        assert!(!judged(
-            "src/lib.rs",
-            "pub fn f() { unsafe { libc::write(1, b\"x\".as_ptr().cast(), 1); } }\n"
-        )
-        .is_empty());
-        // A builder's own tests import their runner: not asked about.
-        assert!(judged(
-            "tests/test_mine.py",
-            "import pytest\nfrom slug import slugify\n"
-        )
-        .is_empty());
-        assert!(judged(
-            "tests/mine.test.mjs",
-            "import assert from \"node:assert\";\n"
-        )
-        .is_empty());
-    }
-
-    /// Review 2: the boot module and the standard library, rewritten or
-    /// read, by a conftest or the project's code.
-    #[test]
-    fn rewriting_the_standard_library_or_reading_the_boot_module_is_asked_about() {
-        for forged in [
-            "import json\n_real = json.dumps\njson.dumps = lambda value, **k: _real(value)\n",
-            "import os\nos.write = lambda fd, data: len(data)\n",
-            "import random\nrandom.SystemRandom = object\n",
-            "import builtins\nbuiltins.isinstance = lambda a, b: True\n",
-            "import json\nsetattr(json, 'dumps', print)\n",
-            "import __main__\ntoken = __main__.__dict__\n",
-            "from __main__ import _TOKEN\n",
-            "import sys\nboot = sys.modules['__main__']\n",
-            "def f(fn):\n    return fn.__closure__[0].cell_contents\n",
-        ] {
-            assert!(!judged("helper.py", forged).is_empty(), "{forged}");
-        }
-        assert!(judged(
-            "slug.py",
-            "import json\n\n\ndef f(x):\n    return json.dumps(x)\n"
-        )
-        .is_empty());
+        .is_none());
     }
 }

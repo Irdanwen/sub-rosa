@@ -1107,6 +1107,14 @@ pub(crate) fn dependency_folders_read_only(working_dir: &Path) -> String {
             sbpl_quote(&working_dir.join(dir).to_string_lossy())
         ));
     }
+    // The pnpm workspace's packages the project's `node_modules` links to:
+    // lent with it, so read-only too (C7.3/C7.4, pass 3).
+    for dir in crate::council::checks::deps::workspace_targets(&working_dir) {
+        out.push_str(&format!(
+            "  (subpath {})\n",
+            sbpl_quote(&dir.to_string_lossy())
+        ));
+    }
     out.push_str(")\n");
     out
 }

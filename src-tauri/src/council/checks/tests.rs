@@ -1225,6 +1225,7 @@ fn a_check_where_a_file_of_the_project_stands_is_refused_at_step_zero() {
         jail: &jail,
         timeline: &timeline,
         base_tree: &tree,
+        interface: "",
     };
     let store = Store::open(&place.data, &place.folder).unwrap();
     match super::adopt(

@@ -145,6 +145,7 @@ impl Place {
             jail: &jail,
             timeline: &self.timeline,
             base_tree: &self.base,
+            interface: JS_INTERFACE,
         };
         let reply = format!(
             "The checks.\n```subrosa-checks\n{}\n```\n",

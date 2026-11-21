@@ -97,6 +97,11 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
     hasher.update(root.to_string_lossy().as_bytes());
     hasher.update(b"\n");
     let mut count = 0usize;
+    // What a link may point into: the lent folder itself, and the pnpm
+    // workspace's packages its top-level links name (pass 3, N6), each
+    // printed whole and read-only for the builder (`workspace_targets`).
+    let folder_real = writable.first().cloned().unwrap_or_default();
+    let mut allowed: Vec<PathBuf> = vec![root.clone()];
     let mut stack = vec![(root.clone(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -138,8 +143,21 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
                 // or outside every folder the builder writes. A link to
                 // nothing, or into the project, the runs or a jail's temp
                 // folder, makes the whole folder unlendable.
+                let top = !prefix.contains('/') && (prefix.is_empty() || prefix.starts_with('@'));
                 match entry.canonicalize() {
-                    Ok(real) if real.starts_with(&root) || !in_writable(&real) => {}
+                    Ok(real)
+                        if allowed.iter().any(|dir| real.starts_with(dir))
+                            || !in_writable(&real) => {}
+                    Ok(real)
+                        if top
+                            && dir == root.join(&prefix)
+                            && real.is_dir()
+                            && real.starts_with(&folder_real)
+                            && workspace_package(&folder_real, &real) =>
+                    {
+                        allowed.push(real.clone());
+                        stack.push((real, format!("workspace:{relative}")));
+                    }
                     Ok(_) => {
                         return format!(
                             "unprintable: {relative} links into a folder the builder writes"
@@ -162,6 +180,61 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+/// Whether `real` (inside the person's folder `folder_real`) is a package
+/// of a pnpm workspace: a folder with its `package.json`, outside every
+/// `node_modules` and every hidden folder.
+fn workspace_package(folder_real: &Path, real: &Path) -> bool {
+    let Ok(inside) = real.strip_prefix(folder_real) else {
+        return false;
+    };
+    !inside.as_os_str().is_empty()
+        && inside.components().all(|part| {
+            let part = part.as_os_str().to_string_lossy();
+            part != "node_modules" && !part.starts_with('.')
+        })
+        && real.join("package.json").is_file()
+}
+
+/// The pnpm workspace's packages the project's `node_modules` links to at
+/// its top (`node_modules/<name>`, `node_modules/@scope/<name>`): lent with
+/// it, so read-only for the builder's jail like the dependency folders
+/// themselves (pass 3, N6).
+#[must_use]
+pub fn workspace_targets(folder: &Path) -> Vec<PathBuf> {
+    let Ok(folder_real) = folder.canonicalize() else {
+        return Vec::new();
+    };
+    let modules = folder_real.join("node_modules");
+    let mut out = BTreeSet::new();
+    let look = |dir: &Path, depth: usize, out: &mut BTreeSet<PathBuf>| -> Vec<PathBuf> {
+        let mut scopes = Vec::new();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return scopes;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                if let Ok(real) = path.canonicalize() {
+                    if real.is_dir() && workspace_package(&folder_real, &real) {
+                        out.insert(real);
+                    }
+                }
+            } else if meta.is_dir() && depth == 0 && name.starts_with('@') {
+                scopes.push(path);
+            }
+        }
+        scopes
+    };
+    for scope in look(&modules, 0, &mut out) {
+        look(&scope, 1, &mut out);
+    }
+    out.into_iter().collect()
 }
 
 /// Whether `name` was printed, and printable, in `prints`.
@@ -338,7 +411,9 @@ mod tests {
         std::os::unix::fs::symlink(base.join("gone"), folder.join("node_modules/.bin/vitest"))
             .unwrap();
         assert!(!lent(&print(&folder), "node_modules"));
-        // A package whose real folder is the project's own (not lent).
+        // A package whose real folder is the project's own: a pnpm
+        // workspace's package (pass 3, N6), lent with its print and
+        // read-only for the builder (`workspace_targets`); never a runner.
         std::fs::remove_file(folder.join("node_modules/.bin/vitest")).unwrap();
         std::fs::remove_file(folder.join("node_modules/vitest")).unwrap();
         std::fs::create_dir_all(folder.join("tools/vitest")).unwrap();
@@ -350,8 +425,19 @@ mod tests {
         std::fs::write(folder.join("tools/vitest/v.mjs"), "").unwrap();
         std::os::unix::fs::symlink("../tools/vitest", folder.join("node_modules/vitest")).unwrap();
         let prints = print(&folder);
-        assert!(!lent(&prints, "node_modules"));
-        assert!(node_runner(&folder, &[("node_modules".into(), "x".into())], "vitest").is_none());
+        assert!(lent(&prints, "node_modules"), "{prints:?}");
+        assert_eq!(
+            workspace_targets(&folder),
+            vec![folder.canonicalize().unwrap().join("tools/vitest")]
+        );
+        assert!(node_runner(&folder, &prints, "vitest").is_none());
+        // Its content is in the print: a change there changes it.
+        std::fs::write(folder.join("tools/vitest/v.mjs"), "changed").unwrap();
+        assert_ne!(print(&folder), prints);
+        // A link into the folder that is no package (no `package.json`), or
+        // deeper than the top of node_modules: never lent.
+        std::fs::remove_file(folder.join("tools/vitest/package.json")).unwrap();
+        assert!(!lent(&print(&folder), "node_modules"));
     }
 
     #[test]

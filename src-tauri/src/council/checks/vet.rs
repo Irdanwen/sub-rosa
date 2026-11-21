@@ -228,8 +228,17 @@ fn tests_of(lang: Lang, raw: &str, code: &str) -> Option<Vec<TestFn>> {
         Lang::Js => {
             for captures in JS_CALL.captures_iter(code) {
                 let whole = captures.get(0)?;
-                let open = whole.end() - 1;
-                let close = closing(code, open)?;
+                let mut open = whole.end() - 1;
+                let mut close = closing(code, open)?;
+                // `test.each(table)(name, fn)`: the test is the second call.
+                if whole.as_str().contains("each") {
+                    let rest = &code[close + 1..];
+                    let skipped = rest.len() - rest.trim_start().len();
+                    if rest.trim_start().starts_with('(') {
+                        open = close + 1 + skipped;
+                        close = closing(code, open)?;
+                    }
+                }
                 // The name: the first string of the call, read as written.
                 let args = &raw[open + 1..close];
                 let name = args
@@ -264,6 +273,165 @@ fn tests_of(lang: Lang, raw: &str, code: &str) -> Option<Vec<TestFn>> {
         }
     }
     Some(found)
+}
+
+/// The names of a test's `body` that hold what the project produced: bound
+/// to what it raised (`except ... as e`, `catch (e)`, `pytest.raises(...)
+/// as e`), to what it printed (`capsys`, `capfd`, `caplog`), or assigned
+/// from an expression of the interface or of such a name, to a fixed point
+/// (pass 3).
+fn from_the_project(lang: Lang, body: &str, symbols: &BTreeSet<String>) -> BTreeSet<String> {
+    static PY_BOUND: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bas\s+([A-Za-z_]\w*)\s*:"));
+    static JS_BOUND: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"\bcatch\s*\(\s*([A-Za-z_$][\w$]*)"));
+    static PY_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(r"(?m)^[ \t]*(?:for[ \t]+)?([A-Za-z_][\w, \t]*?)[ \t]*(?:=[^=]|[ \t]in[ \t])(.*)$")
+    });
+    static JS_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(
+            r"(?:\b(?:let|const|var)\s+)?([A-Za-z_$][\w$]*|\[[^\]]*\]|\{[^}]*\})\s*(?:=[^=>]|\s+of\s+)([^;\n]*)",
+        )
+    });
+    static RS_ASSIGN: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(r"\blet\s+(?:mut\s+)?([A-Za-z_]\w*|\([^)]*\))(?:\s*:[^=;]*)?\s*=\s*([^;]*)")
+    });
+    let mut out: BTreeSet<String> = ["capsys", "capfd", "caplog", "capsysbinary", "capfdbinary"]
+        .iter()
+        .map(|name| (*name).to_string())
+        .collect();
+    let bound: &Regex = match lang {
+        Lang::Python => &PY_BOUND,
+        _ => &JS_BOUND,
+    };
+    if lang != Lang::Rust {
+        for found in bound.captures_iter(body) {
+            out.insert(found[1].to_string());
+        }
+    }
+    let assign: &Regex = match lang {
+        Lang::Python => &PY_ASSIGN,
+        Lang::Js => &JS_ASSIGN,
+        Lang::Rust => &RS_ASSIGN,
+    };
+    let pairs: Vec<(BTreeSet<String>, BTreeSet<String>)> = assign
+        .captures_iter(body)
+        .map(|found| (identifiers(&found[1]), identifiers(&found[2])))
+        .collect();
+    for _ in 0..6 {
+        let before = out.len();
+        for (targets, source) in &pairs {
+            if !source.is_disjoint(symbols) || !source.is_disjoint(&out) {
+                out.extend(targets.iter().cloned());
+            }
+        }
+        if out.len() == before {
+            break;
+        }
+    }
+    out
+}
+
+/// The bodies of the functions of the file (not tests) the code at `body`
+/// calls, and those they call, three levels at most, each once: where a
+/// table's helper keeps its assertions (pass 3, N6).
+fn reached_helpers(
+    lang: Lang,
+    code: &str,
+    body: &std::ops::Range<usize>,
+) -> Vec<std::ops::Range<usize>> {
+    static PY_FN: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?m)^[ \t]*def[ \t]+([A-Za-z_]\w*)[ \t]*\("));
+    static JS_FN: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(
+            r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(|\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(",
+        )
+    });
+    static RS_FN: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"\bfn\s+([A-Za-z_]\w*)\s*(?:<[^>]*>)?\s*\("));
+    let mut helpers: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+    match lang {
+        Lang::Python => {
+            for found in PY_FN.captures_iter(code) {
+                let name = found[1].to_string();
+                if name.starts_with("test") {
+                    continue;
+                }
+                let whole = found.get(0).map_or(0..0, |m| m.range());
+                let indent = code[whole.start..]
+                    .chars()
+                    .take_while(|c| *c == ' ' || *c == '\t')
+                    .count();
+                let after = code[whole.end..]
+                    .find('\n')
+                    .map_or(code.len(), |n| whole.end + n);
+                let mut end = after;
+                let mut offset = after;
+                for line in code[after..].split_inclusive('\n') {
+                    let trimmed = line.trim();
+                    let line_indent = line.len() - line.trim_start().len();
+                    if !trimmed.is_empty() && line_indent <= indent {
+                        break;
+                    }
+                    offset += line.len();
+                    if !trimmed.is_empty() {
+                        end = offset;
+                    }
+                }
+                helpers.push((name, after..end));
+            }
+        }
+        Lang::Js | Lang::Rust => {
+            let pattern: &Regex = if lang == Lang::Js { &JS_FN } else { &RS_FN };
+            for found in pattern.captures_iter(code) {
+                let Some(name) = found.get(1).or_else(|| found.get(2)) else {
+                    continue;
+                };
+                let Some(whole) = found.get(0) else {
+                    continue;
+                };
+                let open = whole.end() - 1;
+                let Some(close) = closing(code, open) else {
+                    continue;
+                };
+                let Some(brace) = code[close..].find('{').map(|n| close + n) else {
+                    continue;
+                };
+                let Some(end) = closing(code, brace) else {
+                    continue;
+                };
+                // A test function of Rust is a test, never a helper.
+                let before = &code[..whole.start()];
+                if lang == Lang::Rust
+                    && before.trim_end().ends_with(']')
+                    && before
+                        .trim_end()
+                        .rsplit('#')
+                        .next()
+                        .is_some_and(|attr| attr.contains("test"))
+                {
+                    continue;
+                }
+                helpers.push((name.as_str().to_string(), brace + 1..end));
+            }
+        }
+    }
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut frontier = vec![body.clone()];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for range in &frontier {
+            let text = &code[range.clone()];
+            for (name, helper) in &helpers {
+                let called = fixed(&format!(r"(?:^|[^\w$.]){}\s*\(", regex::escape(name)));
+                if called.is_match(text) && !out.contains(helper) && helper != body {
+                    out.push(helper.clone());
+                    next.push(helper.clone());
+                }
+            }
+        }
+        frontier = next;
+    }
+    out
 }
 
 // --- Patterns ------------------------------------------------------------
@@ -370,8 +538,16 @@ static JS_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     rules(&[
         (
             "skip",
-            r"\.\s*(skip|todo|only|skipIf|runIf|fails|failing|concurrent|each)\b",
+            r"\.\s*(skip|todo|only|skipIf|runIf|fails|failing|concurrent)\b",
             "Skips, singles out, or inverts tests.",
+        ),
+        (
+            // Pass 3 (N6): `test.each`, `it.each`, `describe.each` over a
+            // table written in the file (an array or a template) is a test;
+            // over anything else, its cases are not known.
+            "skip",
+            r"\.\s*each\s*\(\s*[^\[\s`]",
+            "Runs a test over a table that is not written in the check.",
         ),
         (
             "skip",
@@ -1797,7 +1973,16 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                     ));
                 }
             }
-            let found = assertions(lang, &code, &test.body);
+            let from_project = from_the_project(lang, body, &symbols);
+            let mut found = assertions(lang, &code, &test.body);
+            // Pass 3 (N6): an assertion in a function of the same file the
+            // test calls (a table's helper), followed to a few levels.
+            let mut reached_body = body.to_string();
+            for helper in reached_helpers(lang, &code, &test.body) {
+                found.extend(assertions(lang, &code, &helper));
+                reached_body.push('\n');
+                reached_body.push_str(&code[helper]);
+            }
             if found.is_empty() {
                 refused.push(Reason::new(
                     "no_assertion",
@@ -1855,16 +2040,20 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                 // An equality of the subject's result with a value that does
                 // not come from the subject: what can tell a wrong answer.
                 if assertion.equality && assertion.operands.len() == 2 {
+                    // Pass 3: a value that comes from the project (a call of
+                    // the interface, what it raised or printed, and what is
+                    // computed from them) is a result, never an expected
+                    // value: the oracle read from the project's own error
+                    // message ties nothing.
                     let touches = |side: &std::ops::Range<usize>| {
-                        !identifiers(&code[side.clone()]).is_disjoint(&symbols)
+                        let names = identifiers(&code[side.clone()]);
+                        !names.is_disjoint(&symbols) || !names.is_disjoint(&from_project)
                     };
-                    let pure =
-                        |side: &std::ops::Range<usize>| identifiers(&code[side.clone()]).is_empty();
                     let (a, b) = (&assertion.operands[0], &assertion.operands[1]);
-                    ties_a_result |= touches(a) != touches(b) || pure(a) != pure(b);
+                    ties_a_result |= touches(a) != touches(b);
                 }
             }
-            if !symbols.is_empty() && identifiers(body).is_disjoint(&symbols) {
+            if !symbols.is_empty() && identifiers(&reached_body).is_disjoint(&symbols) {
                 refused.push(Reason::new(
                     "no_interface",
                     path,
