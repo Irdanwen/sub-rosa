@@ -1056,6 +1056,9 @@ fn the_measure_from_the_recorded_replies() {
         format!("{}\n", serde_json::to_string_pretty(&value).unwrap()),
     )
     .unwrap();
-    eprintln!("{}", serde_json::to_string_pretty(&value["totals"]).unwrap());
+    eprintln!(
+        "{}",
+        serde_json::to_string_pretty(&value["totals"]).unwrap()
+    );
     eprintln!("missed: {missed:?}");
 }

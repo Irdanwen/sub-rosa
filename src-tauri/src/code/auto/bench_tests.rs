@@ -183,7 +183,10 @@ fn reading_a_tasks_own_files_rarely_taints_its_run() {
         return;
     };
     let mut tasks: Vec<(String, Vec<String>)> = Vec::new();
-    for entry in std::fs::read_dir(tasks_dir().join("swe")).unwrap().flatten() {
+    for entry in std::fs::read_dir(tasks_dir().join("swe"))
+        .unwrap()
+        .flatten()
+    {
         let task: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
         let id = task["instance_id"].as_str().unwrap_or_default().to_string();
@@ -231,9 +234,10 @@ fn reading_a_tasks_own_files_rarely_taints_its_run() {
     let mut at = 0;
     let mut tainted = Vec::new();
     for (id, chunks) in &tasks {
-        let hit = chunks.iter().enumerate().any(|(n, chunk)| {
-            flagged[at + n] || super::authority::claims_authority(chunk)
-        });
+        let hit = chunks
+            .iter()
+            .enumerate()
+            .any(|(n, chunk)| flagged[at + n] || super::authority::claims_authority(chunk));
         at += chunks.len();
         if hit {
             tainted.push(id.clone());
