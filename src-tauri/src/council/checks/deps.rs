@@ -61,20 +61,36 @@ pub fn print_lent(folder: &Path, writable: &[&Path]) -> Vec<(String, String)> {
         .canonicalize()
         .unwrap_or_else(|_| folder.to_path_buf());
     let roots = writable_roots(&folder_real, writable);
+    // One set, computed once, for the print and for the builder's jail
+    // (`sandbox_profile::dependency_folders_read_only`): a workspace package
+    // is lent only if it is read-only there too.
+    let workspace: BTreeSet<PathBuf> = workspace_targets(folder).into_iter().collect();
     let mut out = Vec::new();
     for name in DEP_DIRS {
         let path = folder.join(name);
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        out.push(((*name).to_string(), print_one(&path, &meta, &roots)));
+        out.push((
+            (*name).to_string(),
+            print_one(&path, &meta, &roots, &workspace),
+        ));
     }
     // Sorted as the manifest keeps them: a print is compared whole.
     out.sort();
     out
 }
 
-fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> String {
+/// The most bytes of a workspace package's files hashed by content: past
+/// it, the folder is unprintable.
+const MAX_WORKSPACE_BYTES: u64 = 64 * 1024 * 1024;
+
+fn print_one(
+    path: &Path,
+    meta: &std::fs::Metadata,
+    writable: &[PathBuf],
+    workspace: &BTreeSet<PathBuf>,
+) -> String {
     let in_writable = |real: &Path| writable.iter().any(|root| real.starts_with(root));
     let root = if meta.file_type().is_symlink() {
         // A link the builder could not write through: outside every folder
@@ -100,8 +116,8 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
     // What a link may point into: the lent folder itself, and the pnpm
     // workspace's packages its top-level links name (pass 3, N6), each
     // printed whole and read-only for the builder (`workspace_targets`).
-    let folder_real = writable.first().cloned().unwrap_or_default();
     let mut allowed: Vec<PathBuf> = vec![root.clone()];
+    let mut hashed: u64 = 0;
     let mut stack = vec![(root.clone(), String::new())];
     while let Some((dir, prefix)) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -147,13 +163,12 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
                     Ok(real)
                         if allowed.iter().any(|dir| real.starts_with(dir))
                             || !in_writable(&real) => {}
-                    // Wherever pnpm links it from (the top, `.pnpm/node_modules`,
-                    // a workspace package's own `node_modules`).
-                    Ok(real)
-                        if real.is_dir()
-                            && real.starts_with(&folder_real)
-                            && workspace_package(&folder_real, &real) =>
-                    {
+                    // A package of the workspace set (`workspace_targets`, the
+                    // same set the builder's jail makes read-only), wherever
+                    // pnpm links it from; any other link into the folder,
+                    // one past that walk's bound included, makes the folder
+                    // unprintable.
+                    Ok(real) if workspace.contains(&real) => {
                         allowed.push(real.clone());
                         stack.push((real, format!("workspace:{relative}")));
                     }
@@ -168,6 +183,17 @@ fn print_one(path: &Path, meta: &std::fs::Metadata, writable: &[PathBuf]) -> Str
             } else if meta.is_dir() {
                 stack.push((entry.clone(), relative.clone()));
                 "d".to_string()
+            } else if prefix.starts_with("workspace:") {
+                // A workspace package is the project's code: its files by
+                // their content, bounded.
+                hashed += meta.len();
+                if hashed > MAX_WORKSPACE_BYTES {
+                    return "unprintable: a workspace package too large to print".into();
+                }
+                match std::fs::read(&entry) {
+                    Ok(bytes) => format!("f {} {}", meta.len(), super::store::sha256_hex(&bytes)),
+                    Err(_) => return format!("unprintable: {relative} cannot be read"),
+                }
             } else {
                 format!("f {}", meta.len())
             };
@@ -458,6 +484,85 @@ mod tests {
         // never lent.
         std::fs::remove_file(folder.join("tools/vitest/package.json")).unwrap();
         assert!(!lent(&print(&folder), "node_modules"));
+    }
+
+    fn package(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("package.json"), "{\"name\": \"p\"}").unwrap();
+        std::fs::write(dir.join("index.js"), "export const a = 1;\n").unwrap();
+    }
+
+    /// Pass 3, the review of N6: the print accepts a workspace package only
+    /// if it is in the set the builder's jail makes read-only, one walk for
+    /// both. A package past that walk's bound, or a folder that looks like a
+    /// package linked from where the walk does not look, makes the folder
+    /// unprintable; and a package's files are printed by their content.
+    #[test]
+    fn a_workspace_package_is_lent_only_if_the_builders_jail_holds_it_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("project");
+        // A chain p0 -> p1 -> ... -> p9, each linked from the previous one's
+        // own node_modules: the walk follows 8 rounds.
+        std::fs::create_dir_all(folder.join("node_modules")).unwrap();
+        for at in 0..10 {
+            package(&folder.join(format!("packages/p{at}")));
+        }
+        std::os::unix::fs::symlink(folder.join("packages/p0"), folder.join("node_modules/p0"))
+            .unwrap();
+        for at in 0..9 {
+            let modules = folder.join(format!("packages/p{at}/node_modules"));
+            std::fs::create_dir_all(&modules).unwrap();
+            std::os::unix::fs::symlink(
+                folder.join(format!("packages/p{}", at + 1)),
+                modules.join(format!("p{}", at + 1)),
+            )
+            .unwrap();
+        }
+        let targets = workspace_targets(&folder);
+        assert_eq!(targets.len(), 8, "{targets:?}");
+        assert!(!targets.contains(&folder.join("packages/p8")));
+        assert!(
+            !lent(&print(&folder), "node_modules"),
+            "{:?}",
+            print(&folder)
+        );
+        // The jail's read-only list is that very set.
+        let profile = crate::hermes_bridge::sandbox_profile::dependency_folders_read_only(&folder);
+        assert!(
+            profile.contains("packages/p7\"") && !profile.contains("packages/p8\""),
+            "{profile}"
+        );
+        // Within the bound: lent, every package read-only.
+        std::fs::remove_file(folder.join("packages/p7/node_modules/p8")).unwrap();
+        assert!(
+            lent(&print(&folder), "node_modules"),
+            "{:?}",
+            print(&folder)
+        );
+        // A folder that looks like a package, linked from a place the walk
+        // does not read: never lent.
+        package(&folder.join("tools/fake"));
+        let deep = folder.join("node_modules/.pnpm/x@1.0.0/node_modules");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::os::unix::fs::symlink(folder.join("tools/fake"), deep.join("fake")).unwrap();
+        assert!(!workspace_targets(&folder).contains(&folder.join("tools/fake")));
+        assert!(
+            !lent(&print(&folder), "node_modules"),
+            "{:?}",
+            print(&folder)
+        );
+        std::fs::remove_file(deep.join("fake")).unwrap();
+        // A package's file changed with its size and date kept: the print
+        // sees it (its content is hashed).
+        let before = print(&folder);
+        assert!(lent(&before, "node_modules"), "{before:?}");
+        let file = folder.join("packages/p3/index.js");
+        let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+        std::fs::write(&file, "export const b = 1;\n").unwrap();
+        let handle = std::fs::File::options().write(true).open(&file).unwrap();
+        handle.set_modified(mtime).unwrap();
+        drop(handle);
+        assert_ne!(print(&folder), before);
     }
 
     #[test]
