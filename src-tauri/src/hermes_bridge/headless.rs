@@ -38,6 +38,13 @@ pub(crate) const CODE_CLI_DIR: &str = "code-cli";
 /// An external engine's process, started as a run (lot C4.3).
 pub(crate) mod engine;
 
+/// An editor's session as the runtime's own ACP server (lot C8.7).
+pub(crate) mod acp;
+pub(crate) use acp::{
+    acp_home, acp_id_admissible, AcpLaunch, ACP_HOME_PREFIX, ACP_JAIL_TMP_PARENT,
+};
+use acp::{acp_jail_tmp_name, acp_tmp_section, check_acp_launch};
+
 /// Toolsets a code run has no use for. Hermes' `coding_context: focus` already
 /// narrows the schema in a code workspace; this list covers a folder that is
 /// not one yet, and the toolsets that need a person (clarify) or the app
@@ -167,6 +174,10 @@ pub(crate) struct HeadlessOptions<'a> {
     /// approvals desk and the desk has an accepted key. Its runtime then
     /// waits as a supervised run's waits (`HERMES_APPROVALS_SUPERVISED`).
     pub supervised: bool,
+    /// An editor's session (lot C8.7, ADR-0142): the runtime is started as
+    /// an ACP server on its pipes, in a home and a jail temp folder of its
+    /// own, rather than as the dashboard in the CLI's home.
+    pub acp: Option<AcpLaunch<'a>>,
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -180,6 +191,8 @@ fn offer_checks(cmd: &mut Command, offer: bool) {
 /// A running headless runtime. Dropping it reaps the whole process group.
 pub(crate) struct HeadlessRuntime {
     child: Option<Child>,
+    /// An ACP runtime's stdin and stdout (lot C8.7), taken once.
+    pipes: Option<(std::process::ChildStdin, std::process::ChildStdout)>,
     pub port: u16,
     pub token: String,
     pub sandboxed: bool,
@@ -197,6 +210,13 @@ impl HeadlessRuntime {
     /// CLI, so a crashed run's leftovers are found at the next run.
     pub(crate) fn jail_mark(&self) -> Option<&str> {
         self.mark.as_deref()
+    }
+
+    /// An ACP runtime's stdin and stdout (lot C8.7), taken once.
+    pub(crate) fn take_pipes(
+        &mut self,
+    ) -> Option<(std::process::ChildStdin, std::process::ChildStdout)> {
+        self.pipes.take()
     }
 
     /// The runtime's pid, which is also its process group's id.
@@ -423,7 +443,13 @@ pub(super) fn write_update_check(data_dir: &Path, hermes_home: &Path) {
 pub(crate) async fn start_runtime(
     options: HeadlessOptions<'_>,
 ) -> Result<HeadlessRuntime, AppError> {
-    let hermes_home = code_hermes_home(options.data_dir);
+    if let Some(acp) = &options.acp {
+        check_acp_launch(options.data_dir, acp)?;
+    }
+    let hermes_home = options.acp.as_ref().map_or_else(
+        || code_hermes_home(options.data_dir),
+        |acp| acp.home.to_path_buf(),
+    );
     std::fs::create_dir_all(hermes_home.join("workspace"))
         .map_err(|error| AppError::new("hermes_bridge_home_failed", error.to_string()))?;
     let command = runtime_command(options.data_dir)?;
@@ -439,7 +465,9 @@ pub(crate) async fn start_runtime(
     // decides the language servers and how git runs for this runtime. The
     // CLI keeps its answers beside its home, and writes one only for
     // `--trust-folder`.
-    let trust_store = hermes_home
+    // The CLI's own answers, whichever home the runtime has (an editor
+    // session's is beside the CLI's, lot C8.7).
+    let trust_store = code_hermes_home(options.data_dir)
         .parent()
         .map(|dir| dir.join(crate::code::trust::store::FILE_NAME));
     if options.trust_folder {
@@ -549,7 +577,11 @@ pub(crate) async fn start_runtime(
 
     let token = super::random_token();
     let port_string = port.to_string();
-    let hermes_args = super::dashboard_args(&port_string);
+    let hermes_args: Vec<&str> = if options.acp.is_some() {
+        acp::runtime_args().to_vec()
+    } else {
+        super::dashboard_args(&port_string).to_vec()
+    };
     // Its profile names its run (ADR-0140, eleventh pass).
     let jail_mark = sandboxed.then(super::jail_reaper::new_mark);
     let mut cmd = match (&sandbox_profile, &jail_mark) {
@@ -568,13 +600,22 @@ pub(crate) async fn start_runtime(
             cmd
         }
     };
-    cmd.stdin(Stdio::null());
-    match super::open_dashboard_log(&hermes_home) {
-        Some((out, err)) => {
-            cmd.stdout(out).stderr(err);
+    match (
+        super::open_dashboard_log(&hermes_home),
+        options.acp.is_some(),
+    ) {
+        // An ACP runtime speaks on its pipes; its diagnostics go to the log.
+        (log, true) => {
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
+            cmd.stderr(log.map_or_else(Stdio::null, |(_, err)| Stdio::from(err)));
         }
-        None => {
-            cmd.stdout(Stdio::null()).stderr(Stdio::null());
+        (Some((out, err)), false) => {
+            cmd.stdin(Stdio::null()).stdout(out).stderr(err);
+        }
+        (None, false) => {
+            cmd.stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
         }
     }
     let hint = environment_hint(sandboxed, options.write_grant, options.working_dir);
@@ -612,10 +653,7 @@ pub(crate) async fn start_runtime(
         cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
         super::sandbox_profile::apply_jail_env(
             &mut cmd,
-            super::sandbox_profile::jail_tmp_named_for_env(
-                super::sandbox_profile::CLI_JAIL_TMP_NAME,
-            )
-            .as_deref(),
+            super::sandbox_profile::jail_tmp_named_for_env(&jail_tmp_name(&options)).as_deref(),
         );
     }
     // No scanner download at every session (`tirith`, from GitHub): the
@@ -627,7 +665,7 @@ pub(crate) async fn start_runtime(
     }
     // The code service learns this runtime's process (ADR-0125 addendum);
     // its run is entered before the spawn (ADR-0140, twelfth pass).
-    let (child, run) = super::jail_reaper::spawn_in_run(jail_mark.as_deref(), || {
+    let (mut child, run) = super::jail_reaper::spawn_in_run(jail_mark.as_deref(), || {
         crate::code::service::spawn(&mut cmd)
     })
     .map_err(|error| {
@@ -642,13 +680,23 @@ pub(crate) async fn start_runtime(
     }
     crate::code::trust::runtime::remember(&hermes_home, spawned);
     crate::code::toolchain::start_preinstall(&hermes_home, Some(options.working_dir), sandboxed);
+    let pipes = match (child.stdin.take(), child.stdout.take()) {
+        (Some(stdin), Some(stdout)) => Some((stdin, stdout)),
+        _ => None,
+    };
     let mut runtime = HeadlessRuntime {
         child: Some(child),
+        pipes,
         port,
         token,
         sandboxed,
         mark: jail_mark,
     };
+    // An ACP runtime is ready when it answers `initialize` on its pipes,
+    // which its session's process asks.
+    if options.acp.is_some() {
+        return Ok(runtime);
+    }
     let base_url = format!("http://127.0.0.1:{port}");
     if let Err(error) = super::wait_for_hermes(&base_url, &runtime.token).await {
         runtime.shutdown();
@@ -666,9 +714,11 @@ fn write_sandbox_profile_for_cli(
     port: u16,
 ) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let jail_tmp =
-        super::sandbox_profile::prepare_jail_tmp_named(super::sandbox_profile::CLI_JAIL_TMP_NAME)
+    if options.acp.is_some() {
+        super::sandbox_profile::create_private_dir(&std::env::temp_dir().join(ACP_JAIL_TMP_PARENT))
             .ok()?;
+    }
+    let jail_tmp = super::sandbox_profile::prepare_jail_tmp_named(&jail_tmp_name(options)).ok()?;
     let mut loopback = vec![options.proxy_port, port];
     loopback.extend(super::sandbox_profile::code_service_ports());
     loopback.extend(
@@ -688,6 +738,11 @@ fn write_sandbox_profile_for_cli(
         &loopback,
         &[port],
     );
+    // An editor session reads no other session's temp folder (lot C8.7):
+    // their parent is closed, its own reopened after.
+    if options.acp.is_some() {
+        profile.push_str(&acp_tmp_section(&jail_tmp));
+    }
     // Last (lot C4.1): nothing outside the machine but through the run's
     // proxy, the run's loopback ports alone allowed again.
     if options.egress.is_some() {
@@ -695,12 +750,19 @@ fn write_sandbox_profile_for_cli(
             &loopback,
         ));
     }
-    write_profile_file(
-        &options
-            .data_dir
-            .join(CODE_CLI_DIR)
-            .join("hermes-sandbox.sb"),
-        &profile,
+    let file = options.acp.as_ref().map_or_else(
+        || "hermes-sandbox.sb".to_string(),
+        |acp| format!("{ACP_HOME_PREFIX}{}.sb", acp.id),
+    );
+    write_profile_file(&options.data_dir.join(CODE_CLI_DIR).join(file), &profile)
+}
+
+/// The jail temp folder's name of a run: the CLI's, or an editor
+/// session's own (lot C8.7).
+fn jail_tmp_name(options: &HeadlessOptions<'_>) -> String {
+    options.acp.as_ref().map_or_else(
+        || super::sandbox_profile::CLI_JAIL_TMP_NAME.to_string(),
+        |acp| acp_jail_tmp_name(acp.id),
     )
 }
 
@@ -726,6 +788,7 @@ pub(crate) fn cli_profile_with_egress_for_tests(
         egress: Some(egress),
         context_length: None,
         supervised: false,
+        acp: None,
     };
     let path = write_sandbox_profile_for_cli(&options, &code_hermes_home(data_dir), 4242)?;
     let mut ports = vec![1, 4242, egress.port()];
@@ -1647,6 +1710,7 @@ mod tests {
                 egress: None,
                 context_length: None,
                 supervised: false,
+                acp: None,
             };
             let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
             assert!(

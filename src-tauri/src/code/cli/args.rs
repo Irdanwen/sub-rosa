@@ -13,6 +13,9 @@ pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
        subrosa-code engines [--data-dir <folder>]
+       subrosa-code acp --model <id> --budget <usd> [--data-dir <folder>]
+       subrosa-code trust <folder> [--fingerprint <fp> [--read-only]]
+                           [--data-dir <folder>]
        subrosa-code steps <run_id> [--data-dir <folder>]
        subrosa-code rewind <run_id> --step <n> [--include-uncertain]
                            [--keep-moved-repos] [--data-dir <folder>]
@@ -27,7 +30,12 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
                            [--data-dir <folder>]
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
-JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
+JSON lines on stdout (docs/code-cli.md). `acp` makes Sub Rosa an agent an
+editor starts (Zed, JetBrains): it speaks the Agent Client Protocol on stdio,
+one process per session, each with the budget given (docs/code/acp-engine.md).
+`trust` shows whether a folder is approved, and with --fingerprint approves it
+as it is now (or keeps it read-only): `run` and `acp` read that answer, and an
+editor can never give it. `steps` lists a run's timeline, one
 JSON line per step; `rewind` returns the folder to a step, except the files
 changed by hand since, and the files a background process or an uncertain
 call changed since (unless --include-uncertain). `timeline kept` lists the
@@ -111,6 +119,12 @@ pub enum Invocation {
     ConfirmGit(TimelineArgs),
     DiscardGit(TimelineArgs),
     SetAsideDiscard(TimelineArgs),
+    /// `acp` (lot C8.7): Sub Rosa as an editor's ACP agent.
+    Acp(super::acp_engine::args::AcpArgs),
+    /// `__acp-session`: one editor session's process, started by `acp`.
+    AcpSession(super::acp_engine::args::SessionArgs),
+    /// `trust <folder>` (lot C8.7): a folder's standing, and its approval.
+    Trust(super::acp_engine::args::TrustArgs),
     /// `engines [--data-dir <folder>]` (lot C4.5): the engines installed.
     Engines(Option<PathBuf>),
     /// `serve`, `submit`, `jobs`, `account`, `approvals` (lot C6.4): the
@@ -340,6 +354,15 @@ where
                 return Ok(Invocation::ServerHelp);
             }
             return crate::code::server::parse(command, rest.into_iter()).map(Invocation::Server);
+        }
+        Some("acp") => {
+            return super::acp_engine::args::parse_acp(args).map(Invocation::Acp);
+        }
+        Some(super::acp_engine::args::SESSION_COMMAND) => {
+            return super::acp_engine::args::parse_session(args).map(Invocation::AcpSession);
+        }
+        Some("trust") => {
+            return super::acp_engine::args::parse_trust(args).map(Invocation::Trust);
         }
         Some("run") => {}
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),

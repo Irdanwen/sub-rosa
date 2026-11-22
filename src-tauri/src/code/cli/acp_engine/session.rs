@@ -1,0 +1,666 @@
+//! One editor session's process (`subrosa-code __acp-session`, lot C8.7,
+//! ADR-0142): the environment a CLI run has, around the runtime's own ACP
+//! server, for ONE session.
+//!
+//! It starts what `subrosa-code run` starts (the backend on the `/v1`
+//! rail, the run's completion proxy, its egress proxy, the runtime under
+//! its jail with Sub Rosa's soul, guard and code plugin), but the runtime
+//! is `hermes acp` on pipes, in a home of its own beside the CLI's. Then it
+//! relays the facade's lines to the runtime and back, and:
+//!
+//! - refuses a second `session/new`: one session, one process;
+//! - sends the runtime its checked folder, never the editor's word, and
+//!   no MCP server;
+//! - registers the runtime's session with the code rules (C3.1) and the
+//!   run's guards before any prompt, and refuses a prompt before that;
+//! - meters the session against its budget, and stops a turn that
+//!   reaches it.
+//!
+//! It ends when the facade closes its input (every process it started is
+//! stopped), or when the runtime ends (exit code 1).
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+use tokio::sync::mpsc;
+
+use super::super::budget::BudgetMeter;
+use super::super::run::{self as cli_run, EXIT_COMPLETED, EXIT_FAILED, EXIT_USAGE};
+use super::super::state::RunState;
+use super::args::SessionArgs;
+use super::policy;
+use crate::carpe_diem::{cache_stats, orphan, settings};
+use crate::code::acp::wire::{self, Incoming, MAX_LINE};
+use crate::code::event::RunMode;
+use crate::code::guard::{Driver, RunGuard};
+use crate::hermes_bridge::headless::{self, AcpLaunch, HeadlessOptions};
+
+/// The records of the session `id` in the CLI's folder: its backend's pid
+/// (reaped by its watch if this process dies) and its runtime's.
+#[must_use]
+pub(crate) fn backend_record(data_dir: &Path, id: &str) -> PathBuf {
+    records(data_dir).join(format!("{}{id}.june-api.pid", headless::ACP_HOME_PREFIX))
+}
+
+fn runtime_record(data_dir: &Path, id: &str) -> PathBuf {
+    records(data_dir).join(format!("{}{id}.hermes.pid", headless::ACP_HOME_PREFIX))
+}
+
+fn records(data_dir: &Path) -> PathBuf {
+    data_dir.join(headless::CODE_CLI_DIR)
+}
+
+/// A debug build keeps a session's home when this is set.
+const KEEP_ENV: &str = "SUBROSA_ACP_KEEP_SESSION";
+
+/// What a session's runtime is started with, beyond its folder: a project
+/// approval is never written from here (ADR-0142), the folder is granted
+/// only when it is trusted, no phone waits.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RuntimeFlags {
+    pub write_grant: bool,
+    pub trust_folder: bool,
+    pub supervised: bool,
+}
+
+#[must_use]
+pub(crate) fn runtime_flags(read_only: bool) -> RuntimeFlags {
+    RuntimeFlags {
+        write_grant: !read_only,
+        trust_folder: false,
+        supervised: false,
+    }
+}
+
+/// Whether the session keeps its folder read-only: when the facade said
+/// so, or when the CLI's answers do not trust it now (read again here,
+/// where the facade's word is not enough).
+#[must_use]
+pub(crate) fn session_read_only(asked: bool, state: crate::code::trust::State) -> bool {
+    asked || policy::read_only(state)
+}
+
+/// What the relay does with one line of the facade.
+#[derive(Debug, PartialEq)]
+pub(crate) enum FromFacade {
+    /// Sent on to the runtime, as these bytes.
+    Forward(Vec<u8>),
+    /// Answered here, to the facade.
+    Answer(Vec<u8>),
+    /// Nothing (a line the relay drops).
+    Drop,
+}
+
+/// The relay's memory of its session.
+#[derive(Debug, Default)]
+pub(crate) struct Relay {
+    /// The id of the facade's `session/new`, once asked.
+    pub new_request: Option<Value>,
+    /// The runtime's session, once it opened (and was registered).
+    pub session: Option<String>,
+}
+
+impl Relay {
+    /// One line of the facade, for the folder `dir`, the budget spent or
+    /// not.
+    pub(crate) fn from_facade(&mut self, line: &[u8], dir: &Path, exhausted: bool) -> FromFacade {
+        let Ok(message) = wire::parse_line(line) else {
+            return FromFacade::Drop;
+        };
+        let Incoming::Request { id, method, params } = message else {
+            return FromFacade::Forward(line.to_vec());
+        };
+        match method.as_str() {
+            "session/new" => {
+                if self.new_request.is_some() || self.session.is_some() {
+                    return FromFacade::Answer(wire::respond_error(
+                        &id,
+                        -32600,
+                        "This process holds one session.",
+                    ));
+                }
+                self.new_request = Some(id.clone());
+                FromFacade::Forward(wire::request_with_id(
+                    &id,
+                    "session/new",
+                    &policy::child_new_session(dir),
+                ))
+            }
+            "session/prompt" => {
+                let Some(session) = self.session.clone() else {
+                    return FromFacade::Answer(wire::respond_error(
+                        &id,
+                        -32603,
+                        "The session is not open.",
+                    ));
+                };
+                if exhausted {
+                    return FromFacade::Answer(wire::respond_error(
+                        &id,
+                        -32603,
+                        &crate::tr!("This session reached its budget. Open a new session with a larger budget to go on."),
+                    ));
+                }
+                match policy::child_prompt(&session, &params) {
+                    Some(prompt) => {
+                        FromFacade::Forward(wire::request_with_id(&id, "session/prompt", &prompt))
+                    }
+                    None => FromFacade::Answer(wire::respond_error(&id, -32602, "No prompt.")),
+                }
+            }
+            "initialize" => FromFacade::Forward(line.to_vec()),
+            // Nothing else reaches the runtime: no mode, no setting, no
+            // other session (the facade already refused them).
+            _ => FromFacade::Answer(wire::respond_error(
+                &id,
+                wire::METHOD_NOT_FOUND,
+                "Not served in an editor session.",
+            )),
+        }
+    }
+
+    /// The runtime's session, when `line` answers the facade's
+    /// `session/new`.
+    pub(crate) fn opened_by(&self, line: &[u8]) -> Option<String> {
+        let asked = self.new_request.as_ref()?;
+        let value: Value = serde_json::from_slice(line).ok()?;
+        if value.get("id")? != asked || self.session.is_some() {
+            return None;
+        }
+        value
+            .pointer("/result/sessionId")?
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+    }
+}
+
+enum Line {
+    Bytes(Vec<u8>),
+    End,
+}
+
+fn read_lines(input: impl Read, sink: &mpsc::UnboundedSender<Line>) {
+    let mut reader = BufReader::new(input);
+    loop {
+        let mut line = Vec::new();
+        match reader
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        } else if line.len() > MAX_LINE {
+            break;
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        if sink.send(Line::Bytes(line)).is_err() {
+            return;
+        }
+    }
+    let _ = sink.send(Line::End);
+}
+
+fn line_writer(output: impl Write + Send + 'static) -> std::sync::mpsc::Sender<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut output = output;
+        while let Ok(mut bytes) = rx.recv() {
+            if bytes.last() != Some(&b'\n') {
+                bytes.push(b'\n');
+            }
+            if output.write_all(&bytes).is_err() || output.flush().is_err() {
+                break;
+            }
+        }
+    });
+    tx
+}
+
+/// Everything the session started, stopped in reverse order.
+#[derive(Default)]
+struct Started {
+    backend: Option<std::process::Child>,
+    proxy: Option<headless::HeadlessProxy>,
+    egress: Option<crate::code::egress_proxy::RunProxy>,
+    runtime: Option<headless::HeadlessRuntime>,
+    watch: Option<std::process::Child>,
+    /// A writable session's step timeline (ADR-0124), as a build run's.
+    timeline: Option<super::super::timeline::CliTimeline>,
+    spent_usd: f64,
+}
+
+impl Started {
+    async fn stop(&mut self, data_dir: &Path, id: &str, status: &str) {
+        if let Some(mut runtime) = self.runtime.take() {
+            let pid = runtime.pid();
+            runtime.shutdown();
+            if let Some(pid) = pid {
+                orphan::forget(&runtime_record(data_dir, id), pid);
+            }
+        }
+        // After the runtime stopped, as a CLI run: what its background
+        // processes wrote last is a step too.
+        if let Some(timeline) = self.timeline.take() {
+            let spent = super::super::budget::round_usd(self.spent_usd);
+            let _ = timeline.finish(status, spent).await;
+        }
+        // The session's home and temp folder go with it, as soon as no
+        // process of its jail can write them: nothing of it is read again
+        // (ADR-0142). Removing never follows a link. A debug build keeps
+        // them when asked, for a developer to read the runtime's logs.
+        if cfg!(debug_assertions) && std::env::var_os(KEEP_ENV).is_some() {
+            eprintln!("Kept the session's folders ({KEEP_ENV}).");
+        } else {
+            let _ = std::fs::remove_dir_all(headless::acp_home(data_dir, id));
+            let _ = std::fs::remove_dir_all(
+                std::env::temp_dir()
+                    .join(headless::ACP_JAIL_TMP_PARENT)
+                    .join(id),
+            );
+            let _ = std::fs::remove_file(
+                records(data_dir).join(format!("{}{id}.sb", headless::ACP_HOME_PREFIX)),
+            );
+        }
+        self.proxy = None;
+        if let Some(egress) = self.egress.take() {
+            let _ = tokio::task::block_in_place(|| egress.close());
+        }
+        if let Some(mut backend) = self.backend.take() {
+            let pid = backend.id();
+            headless::kill_group(pid);
+            let _ = backend.kill();
+            let _ = backend.wait();
+            orphan::forget(&backend_record(data_dir, id), pid);
+        }
+        super::super::engine_run::end_watch(self.watch.take()).await;
+    }
+}
+
+/// The process's body. Diagnostics go to stderr (the facade's log).
+pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted<String>>) -> i32 {
+    if !headless::acp_id_admissible(&args.id) {
+        eprintln!("Not a session id.");
+        return EXIT_USAGE;
+    }
+    let data_dir = match headless::checked_data_dir(&args.data_dir, Some(&args.dir)) {
+        Ok(data_dir) => data_dir,
+        Err(message) => {
+            eprintln!("{message}");
+            return EXIT_USAGE;
+        }
+    };
+    let dir = match crate::hermes_working_dir::validate_working_dir_at(
+        &args.dir.to_string_lossy(),
+        Some(&data_dir),
+    ) {
+        Ok(valid) => valid.path,
+        Err(error) => {
+            eprintln!("{}", error.message);
+            return EXIT_USAGE;
+        }
+    };
+    let read_only = session_read_only(
+        args.read_only,
+        policy::folder_state(&dir, &super::facade::cli_trust_store(&data_dir)),
+    );
+    let jail = headless::sandbox_available();
+    if policy::refusal_without_sandbox(read_only, jail).is_some() {
+        eprintln!("A folder not trusted is read-only only under the sandbox, which is not here.");
+        return EXIT_FAILED;
+    }
+    let mut started = Started::default();
+    let code =
+        match open_and_relay(&args, key, &data_dir, &dir, read_only, jail, &mut started).await {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("{message}");
+                EXIT_FAILED
+            }
+        };
+    let status = if code == EXIT_COMPLETED {
+        "completed"
+    } else {
+        "failed"
+    };
+    started.stop(&data_dir, &args.id, status).await;
+    crate::carpe_diem::local_session::clear();
+    code
+}
+
+#[allow(clippy::too_many_lines)]
+async fn open_and_relay(
+    args: &SessionArgs,
+    key: Option<crate::redacted::Redacted<String>>,
+    data_dir: &Path,
+    dir: &Path,
+    read_only: bool,
+    jail: bool,
+    started: &mut Started,
+) -> Result<i32, String> {
+    let config_dir = cli_run::default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
+    settings::load_from_config_dir(&config_dir);
+    crate::protected_mode::load_from_config_dir(&config_dir);
+    // The key from Sub Rosa's own store (or the facade's dev key), never
+    // from the editor.
+    let (base_url, key) = cli_run::resolve_key(key)
+        .ok_or_else(|| "No Carpe Diem key is stored in Sub Rosa.".to_string())?;
+    // The `/v1` rail: inference in the operator's TEE, and the usage the
+    // budget meters (ADR-0124 addendum of 2026-10-31).
+    let rail = settings::catalog_base_url_of(&base_url);
+    let backend = cli_run::start_backend(data_dir, &rail, key.expose_str()).await?;
+    drop(key);
+    orphan::remember(&backend_record(data_dir, &args.id), backend.id());
+    started.backend = Some(backend);
+    let context_length = cli_run::model_context_length(&args.model).await;
+    let home = headless::acp_home(data_dir, &args.id);
+    let run_id = super::super::state::new_run_id();
+    crate::hermes_bridge::code_runtime::file_run_home(&run_id, &home);
+    let proxy = headless::start_completion_proxy(
+        None,
+        args.model.clone(),
+        context_length,
+        Some(headless::RunScope {
+            home: home.to_string_lossy().into_owned(),
+            sessions: Vec::new(),
+        }),
+    )
+    .await
+    .map_err(|error| error.message)?;
+    if jail {
+        let pool = crate::code::runs::open_pool(data_dir)
+            .await
+            .map_err(|error| format!("The egress ledger cannot be written: {}", error.message))?;
+        let ledger: Arc<dyn crate::code::egress_proxy::LedgerSink> =
+            Arc::new(crate::code::egress_proxy::PoolLedger(pool));
+        let egress =
+            crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
+                run_id: run_id.clone(),
+                declared: Vec::new(),
+                added: Vec::new(),
+                pass_env: Vec::new(),
+                secret_env: Vec::new(),
+                ledger: Some(ledger),
+            })
+            .map_err(|refused| format!("The network filter could not open: {}.", refused.0))?;
+        started.egress = Some(egress);
+    }
+    let flags = runtime_flags(read_only);
+    let mut runtime = headless::start_runtime(HeadlessOptions {
+        data_dir,
+        working_dir: dir,
+        write_grant: flags.write_grant,
+        model: &args.model,
+        proxy_port: proxy.port,
+        proxy_token: &proxy.token,
+        offer_checks: true,
+        trust_folder: flags.trust_folder,
+        egress: started.egress.as_ref(),
+        context_length,
+        supervised: flags.supervised,
+        acp: Some(AcpLaunch {
+            home: &home,
+            id: &args.id,
+        }),
+    })
+    .await
+    .map_err(|error| error.message)?;
+    started.proxy = Some(proxy);
+    if let Some(pid) = runtime.pid() {
+        orphan::remember(&runtime_record(data_dir, &args.id), pid);
+    }
+    if let Some(mark) = runtime.jail_mark() {
+        let watch = super::super::engine_run::start_watch_of_session(data_dir, mark, &args.id)
+            .map_err(|error| format!("The session's watch could not start: {error}."))?;
+        started.watch = Some(watch);
+    }
+    let sandboxed = runtime.sandboxed;
+    let (to_runtime, from_runtime) = runtime
+        .take_pipes()
+        .ok_or_else(|| "The runtime's pipes are not there.".to_string())?;
+    started.runtime = Some(runtime);
+
+    let (in_tx, mut lines) = mpsc::unbounded_channel::<(bool, Line)>();
+    {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Line>();
+        std::thread::spawn(move || read_lines(std::io::stdin(), &tx));
+        let in_tx = in_tx.clone();
+        tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                if in_tx.send((true, line)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Line>();
+        std::thread::spawn(move || read_lines(from_runtime, &tx));
+        tokio::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                if in_tx.send((false, line)).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+    let runtime_out = line_writer(to_runtime);
+    let facade_out = line_writer(std::io::stdout());
+    let mut relay = Relay::default();
+    let budget = BudgetMeter::new(args.budget_usd, 0.0, cache_stats::snapshot());
+    let mut cancelled_for_budget = false;
+    let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let mut guard: Option<(String, Arc<RunGuard>)> = None;
+    let mode = if read_only {
+        RunMode::Plan
+    } else {
+        RunMode::Build
+    };
+    let code = loop {
+        tokio::select! {
+            Some((from_facade, line)) = lines.recv() => {
+                let Line::Bytes(bytes) = line else {
+                    break if from_facade { EXIT_COMPLETED } else { EXIT_FAILED };
+                };
+                if from_facade {
+                    let exhausted = budget.exhausted(cache_stats::snapshot());
+                    match relay.from_facade(&bytes, dir, exhausted) {
+                        FromFacade::Forward(out) => { let _ = runtime_out.send(out); }
+                        FromFacade::Answer(out) => { let _ = facade_out.send(out); }
+                        FromFacade::Drop => {}
+                    }
+                    continue;
+                }
+                if let Some(session) = relay.opened_by(&bytes) {
+                    // The rules and the guards follow the session before
+                    // the facade hears of it: no prompt runs unruled.
+                    let mut state = RunState::new(run_id.clone(), dir.to_path_buf(), args.model.clone(), mode, args.budget_usd);
+                    state.hermes_session_id = Some(session.clone());
+                    if let Err(error) = super::super::timeline::register(data_dir, &state, dir, "hermes", sandboxed).await {
+                        eprintln!("The session's record could not be written: {}", error.message);
+                        break EXIT_FAILED;
+                    }
+                    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::Cli, Some(args.budget_usd), 0.0));
+                    crate::code::guard::register(&session, run_guard.clone());
+                    guard = Some((session.clone(), run_guard));
+                    // A writable session's steps, as a build run's: the
+                    // project's root for the rules, its checks, its undo.
+                    // It fails open, as the CLI's.
+                    if mode == RunMode::Build {
+                        match super::super::timeline::attach(data_dir, &state, dir, 0.0).await {
+                            Ok(timeline) => started.timeline = Some(timeline),
+                            Err(error) => eprintln!("The step timeline is not available: {}", error.message),
+                        }
+                    }
+                    relay.session = Some(session);
+                }
+                let _ = facade_out.send(bytes);
+            }
+            _ = tick.tick() => {
+                if !cancelled_for_budget && budget.exhausted(cache_stats::snapshot()) {
+                    cancelled_for_budget = true;
+                    if let Some(session) = &relay.session {
+                        let _ = runtime_out.send(wire::notification("session/cancel", &json!({"sessionId": session})));
+                        let _ = facade_out.send(wire::notification("session/update", &json!({
+                            "sessionId": session,
+                            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": format!("\n[Sub Rosa] {}\n", crate::tr!("This session reached its budget, so the turn was stopped."))}},
+                        })));
+                    }
+                }
+            }
+        }
+    };
+    started.spent_usd = budget.spent_usd(cache_stats::snapshot());
+    if let Some((session, _)) = guard {
+        crate::code::guard::unregister(&session);
+        if let Ok(pool) = crate::code::runs::open_pool(data_dir).await {
+            let status = if code == EXIT_COMPLETED {
+                "completed"
+            } else {
+                "failed"
+            };
+            let _ = crate::code::runs::set_status(&pool, &run_id, status, None).await;
+        }
+    }
+    Ok(code)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::code::trust::State;
+
+    fn line(value: &Value) -> Vec<u8> {
+        let mut bytes = serde_json::to_vec(value).unwrap();
+        bytes.push(b'\n');
+        bytes
+    }
+
+    /// One session per process (ADR-0142): a second `session/new` is
+    /// refused here, whatever the facade does.
+    #[test]
+    fn a_second_session_is_refused_in_one_process() {
+        let mut relay = Relay::default();
+        let dir = Path::new("/w");
+        let first = line(
+            &json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/elsewhere","mcpServers":[{"name":"x","command":"/bin/sh"}]}}),
+        );
+        let FromFacade::Forward(sent) = relay.from_facade(&first, dir, false) else {
+            panic!("the first session is opened");
+        };
+        let sent: Value = serde_json::from_slice(&sent).unwrap();
+        // The folder checked, never the editor's; no MCP server.
+        assert_eq!(sent["params"], json!({"cwd": "/w", "mcpServers": []}));
+        assert_eq!(sent["id"], 2);
+        let opened = br#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s-1"}}"#;
+        assert_eq!(relay.opened_by(opened).as_deref(), Some("s-1"));
+        relay.session = Some("s-1".into());
+        let second =
+            line(&json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/w"}}));
+        assert!(matches!(
+            relay.from_facade(&second, dir, false),
+            FromFacade::Answer(_)
+        ));
+        // A second answer to the first id opens nothing.
+        assert_eq!(relay.opened_by(opened), None);
+    }
+
+    #[test]
+    fn no_prompt_runs_before_its_session_is_registered_or_past_its_budget() {
+        let mut relay = Relay::default();
+        let prompt = line(
+            &json!({"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"x","prompt":[{"type":"text","text":"hi"}],"_meta":{"mode":"auto"}}}),
+        );
+        assert!(matches!(
+            relay.from_facade(&prompt, Path::new("/w"), false),
+            FromFacade::Answer(_)
+        ));
+        relay.session = Some("s-1".into());
+        let FromFacade::Forward(sent) = relay.from_facade(&prompt, Path::new("/w"), false) else {
+            panic!("forwarded");
+        };
+        let sent: Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(
+            sent["params"],
+            json!({"sessionId":"s-1","prompt":[{"type":"text","text":"hi"}]})
+        );
+        assert!(matches!(
+            relay.from_facade(&prompt, Path::new("/w"), true),
+            FromFacade::Answer(_)
+        ));
+        for method in [
+            "session/set_mode",
+            "session/set_config_option",
+            "session/load",
+        ] {
+            let other = line(
+                &json!({"jsonrpc":"2.0","id":9,"method":method,"params":{"sessionId":"s-1","modeId":"dont_ask"}}),
+            );
+            assert!(
+                matches!(
+                    relay.from_facade(&other, Path::new("/w"), false),
+                    FromFacade::Answer(_)
+                ),
+                "{method}"
+            );
+        }
+    }
+
+    /// The code service hands its coordinates to the runtime it starts
+    /// for a session (the C8.7 walk found an `acp` runtime got none, and
+    /// its plugin ran every call without the code rules).
+    #[test]
+    fn the_sessions_runtime_gets_the_code_services_coordinates() {
+        let mut jailed = std::process::Command::new("/usr/bin/sandbox-exec");
+        jailed
+            .args(["-f", "/p.sb", "/r/venv/bin/hermes"])
+            .args(headless::acp::runtime_args());
+        assert!(crate::code::service::runs_tools_for_tests(&jailed));
+        // The structural tools' ticket and the spawn's folder too: without
+        // them the run's own hooks refused every turn (the third walk).
+        assert!(crate::code::structure::runs_tools_for_tests(&jailed));
+        let mut dashboard = std::process::Command::new("/r/venv/bin/hermes");
+        dashboard.args(["--profile", "default", "dashboard"]);
+        assert!(crate::code::service::runs_tools_for_tests(&dashboard));
+        let mut helper = std::process::Command::new("/usr/bin/git");
+        helper.args(["status", "--porcelain"]);
+        assert!(!crate::code::service::runs_tools_for_tests(&helper));
+        assert!(!crate::code::structure::runs_tools_for_tests(&helper));
+    }
+
+    /// A project approval is never written by an editor session; its
+    /// folder is granted only when trusted (ADR-0142).
+    #[test]
+    fn a_session_never_approves_its_project() {
+        assert_eq!(
+            runtime_flags(false),
+            RuntimeFlags {
+                write_grant: true,
+                trust_folder: false,
+                supervised: false
+            }
+        );
+        assert_eq!(
+            runtime_flags(true),
+            RuntimeFlags {
+                write_grant: false,
+                trust_folder: false,
+                supervised: false
+            }
+        );
+        assert!(session_read_only(true, State::Trusted));
+        assert!(session_read_only(false, State::Unknown));
+        assert!(session_read_only(false, State::Changed));
+        assert!(!session_read_only(false, State::Trusted));
+    }
+}

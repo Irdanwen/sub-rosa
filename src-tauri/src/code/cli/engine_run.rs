@@ -220,7 +220,16 @@ pub(super) fn mode_refused(update: &Value) -> Option<String> {
 
 /// The runs a watch is started for: the external engines, and Hermes'
 /// (`hermes.mark`, the CLI's runtime). A closed list.
-pub(super) const WATCHED: &[&str] = &[engine_proc::CLAUDE_CODE, engine_proc::OPENCODE, "hermes"];
+pub(super) const WATCHED: &[&str] = &[
+    engine_proc::CLAUDE_CODE,
+    engine_proc::OPENCODE,
+    "hermes",
+    ACP_SESSION_WATCH,
+];
+
+/// The watch of an editor session's runtime (lot C8.7): its fourth
+/// argument is the session's id, whose backend record it reaps too.
+pub(super) const ACP_SESSION_WATCH: &str = "hermes-acp";
 
 /// The hidden subcommand of the engine's watch.
 pub(super) const WATCH_COMMAND: &str = "__engine-watch";
@@ -241,6 +250,28 @@ pub(super) fn start_watch(
         .arg(mark)
         .arg(data_dir)
         .arg(name)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    crate::child_env::closed(&mut command);
+    command.spawn()
+}
+
+/// The watch of an editor session `id`'s runtime (lot C8.7).
+pub(super) fn start_watch_of_session(
+    data_dir: &Path,
+    mark: &str,
+    id: &str,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .arg(WATCH_COMMAND)
+        .arg(mark)
+        .arg(data_dir)
+        .arg(ACP_SESSION_WATCH)
+        .arg(id)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -319,6 +350,15 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     // stopped it and dropped the record before closing this watch.
     if let Some(pid) = orphan::reap_group(&record_dir(Path::new(data_dir)).join(BACKEND_RECORD)) {
         eprintln!("Stopped the backend {pid} of a code run whose CLI died.");
+    }
+    // An editor session's backend, by its own record (lot C8.7).
+    if name == ACP_SESSION_WATCH {
+        if let Some(id) = args.get(3).filter(|id| headless::acp_id_admissible(id)) {
+            let record = super::acp_engine::backend_record(Path::new(data_dir), id);
+            if let Some(pid) = orphan::reap_group(&record) {
+                eprintln!("Stopped the backend {pid} of an editor session whose process died.");
+            }
+        }
     }
     let marks = record_dir(Path::new(data_dir)).join(engine_mark_record(name));
     if std::fs::read_to_string(&marks).is_ok_and(|kept| kept.trim() == mark) {

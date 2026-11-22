@@ -1,0 +1,114 @@
+# ADR-0142: An editor's session is a process of its own
+
+Date: 2026-11-22. Status: accepted. Builds on
+[ADR-0123](0123-code-events-are-one-neutral-contract-with-two-adapters.md)
+(Hermes through its gateway, ACP for the engines), [ADR-0126](0126-code-rules-judge-each-command-and-ask-what-they-cannot-read.md)
+(the code rules and project trust), [ADR-0127](0127-a-run-reaches-the-network-only-through-its-own-proxy.md)
+(a run's network), [ADR-0128](0128-an-external-engine-reaches-carpe-diem-through-a-metered-passthrough.md)
+(the ACP client) and [ADR-0140](0140-the-jail-writes-nothing-read-outside-it.md)
+(the jail). Lot C8.7 of the Code plan (idea 13). No migration.
+
+## Context
+
+Idea 13 turns the direction of ACP around: Sub Rosa becomes the agent an
+editor starts (Zed's `agent_servers`, a JetBrains IDE's ACP agents), so a
+person who stays in their editor gets Carpe Diem's inference in a TEE, Sub
+Rosa's soul, rules and jail without opening the app.
+
+The pinned runtime already has an ACP server (`hermes acp`,
+docs/hermes-code-surface.md, section 8), and it is not fit to serve two
+sessions: `prompt` runs every session's agent on one thread pool and sets the
+process-wide `os.environ["HERMES_SESSION_ID"]` around each run, so two
+concurrent prompts overwrite each other's value. It also refuses an approval
+in silence after 60 seconds, hard-coded, and it loses `clarify`, sudo and
+secret prompts, subagent events, `compress` and `branch` compared with the
+gateway.
+
+Three ways were open:
+
+- **Speak ACP from Rust over the gateway**: one runtime, the gateway's
+  methods mapped to ACP. Every session would still share one runtime's
+  process, its home and its environment, and the mapping would be a second
+  adapter to keep against every runtime bump.
+- **Patch the runtime's ACP server** (a context variable for the session id,
+  a configurable timeout). A new managed patch, re-applied at every pin, on a
+  module that changes between pins (`acp_adapter` changed in all but two
+  files between 0.17 and 0.19).
+- **One process per session**, the runtime's ACP server unpatched in each.
+
+## Decision
+
+1. **`subrosa-code acp` is a facade; each `session/new` starts a process of
+   its own.** The facade (`code::cli::acp_engine::facade`) speaks ACP to the
+   editor on stdio and starts `subrosa-code __acp-session` per session. That
+   process builds what `subrosa-code run` builds (the backend on the `/v1`
+   rail, the run's completion proxy, its egress proxy, the code service with
+   the rules and the run's guards, Sub Rosa's soul and plugins) around
+   `hermes acp` under the jail, on pipes, in a home of its own
+   (`<data>/code-cli/hermes-acp-<id>`, beside the CLI's so the person's
+   rules, trust answers and checks are the CLI's own) with a jail temp
+   folder no other session reads or writes (`$TMPDIR/sr-jacp/<id>`). No two
+   sessions share a runtime, an environment, a home or a temp folder; no
+   Hermes patch is added. The session process refuses a second
+   `session/new`, so a facade that tried would fail, not mix.
+2. **Lines never cross sessions.** A line of a session's process reaches
+   the editor only when it speaks for that process's own runtime session; a
+   line that names another session is dropped, and a permission request
+   that does is refused without asking. The facade numbers what it asks the
+   editor itself and answers the runtime by its own record.
+3. **The folder is the one `session/new` names, and its trust is read, never
+   given.** The folder is validated as any working folder; its trust comes
+   from the CLI's own answers (`<data>/code-cli/code-project-trust.json`),
+   read by the facade and again by the session's process. A folder not
+   trusted is read-only (no write grant to the jail, plan mode for the
+   rules), and the editor is told so in a sentence. **A project approval is
+   never given through ACP**: no method, option or `_meta` the editor sends
+   writes one, and the session's runtime is started with `trust_folder`
+   off. The person approves a folder in Sub Rosa or with
+   `subrosa-code trust <folder> --fingerprint <shown>`, which answers for
+   exactly the content it showed. Without the sandbox (Windows, or Seatbelt
+   missing) nothing can hold a folder read-only, so a folder not trusted
+   does not open there; a trusted one opens with the label "No sandbox"
+   sent to the editor, and the rules ask what only the jail would have
+   bounded (builds and tests ask without it).
+4. **Approvals.** The runtime's "ask" (an edit, a command the code rules
+   ask about, a check) reaches the editor as `session/request_permission`,
+   with two options only, "once" and "no" (the app keeps "this session" and
+   "always", ADR-0126); any other answer is a refusal, and so is a late one.
+   The adapter's 60 s timeout is not configurable, so the facade answers
+   first: with no answer within 45 s it refuses, out loud, and the editor
+   reads why. The plugin's approval cards reach the editor as sentences,
+   not as their code.
+5. **Auto mode is off in ACP.** The only mode offered is "ask before
+   edits"; `session/set_mode` to anything else, `session/set_config_option`
+   and `session/set_model` are refused, a mode update from the runtime to
+   another mode is not relayed, and `initialize` says `autoMode: off`. When
+   C8.1's labels of untrusted text merge, the place where an approval is
+   matched to its request (`facade::editor_answer`) is where a label must be
+   checked: in ACP only the person's own answer approves, never text.
+6. **What is lost is said.** `initialize` lists, in the person's language,
+   what the runtime's ACP server does not carry (`clarify`, sudo, secrets,
+   subagent events, `compress`, `branch`, background wake-up) and what the
+   engine does not offer (loading, resuming, listing or forking a session;
+   the editor's MCP servers, which are not started). The session's budget
+   is the one `acp --budget` gives each session.
+
+## Consequences
+
+- A session costs a backend and a runtime of its own (about 8 s to open on
+  the bench Mac); an editor that opens many sessions pays that each time.
+- The facade has no state of its own to lose: a session's process that dies
+  is said to the editor, its turn answered with an error, and the others go
+  on. Its watch stops what its jail left and its backend if it dies; the
+  facade closing its input stops it in order.
+- A session ends with its editor tab; nothing of its home is kept (a debug
+  build keeps it when `SUBROSA_ACP_KEEP_SESSION` is set).
+- The C8.7 walk found that the code service handed its coordinates only to a
+  runtime started as `dashboard`: an `acp` runtime's plugin ran every call
+  untracked. `RUNTIME_COMMANDS` is now the closed list (`dashboard`, `acp`),
+  tested on the session's own command line. The plugin still fails open when
+  it gets none; a proof that it is armed before the first prompt is a
+  follow-up.
+- The provenance journal (C8.2) is not merged: when it is, a session's
+  process is where its records start (`session::open_and_relay`, at the
+  registration of the runtime's session).

@@ -263,6 +263,17 @@ pub fn setup(app: &tauri::App) {
     apply(locale);
 }
 
+/// The same without an app (the code CLI's editor engine, lot C8.7): the
+/// language stored in the app's config folder `dir`, else the system's.
+pub fn load_from_config_dir(dir: &std::path::Path) {
+    let locale = read_stored(&dir.join(LOCALE_FILE)).unwrap_or_else(|| {
+        tauri_plugin_os::locale()
+            .map(|tag| Locale::from_tag(&tag))
+            .unwrap_or(Locale::En)
+    });
+    apply(locale);
+}
+
 /// The webview tells Rust the language it resolved, at every boot. Kept on
 /// disk so a notification posted before the next boot speaks it too.
 #[tauri::command]

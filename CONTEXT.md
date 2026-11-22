@@ -1752,6 +1752,13 @@ _Avoid:_ "plan" (Plan mode's file), "preview".
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
 
+**Editor session** — a thread an editor (Zed, a JetBrains IDE) opens with
+Sub Rosa through `subrosa-code acp` (lot C8.7, ADR-0142): one process of
+its own, with a CLI run's environment, on the folder the editor names,
+read-only unless the person approved it outside the editor. It ends with
+its tab.
+_Avoid:_ "ACP engine" for the session (the engine is Hermes), "IDE mode".
+
 **Attempt** — one execution of the same run in a worktree of its own, with
 another model or engine (lot C5.3), so several can be compared and one
 kept. Each has its own timeline.

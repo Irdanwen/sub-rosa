@@ -6,6 +6,7 @@
 //! Seatbelt profile), drives one turn through the gateway, and writes every
 //! code event as one JSON line on stdout. Diagnostics go to stderr.
 
+mod acp_engine;
 pub mod args;
 pub mod budget;
 mod engine_run;
@@ -62,6 +63,9 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                 .write_all(crate::code::server::USAGE.as_bytes());
             run::EXIT_COMPLETED
         }
+        Ok(args::Invocation::Acp(acp_args)) => acp_engine::serve_main(&acp_args),
+        Ok(args::Invocation::AcpSession(session_args)) => acp_engine::session_main(session_args),
+        Ok(args::Invocation::Trust(trust_args)) => acp_engine::trust_main(&trust_args),
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
             run::EXIT_COMPLETED

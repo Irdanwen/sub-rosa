@@ -6636,3 +6636,45 @@ du téléphone. Aucune migration : les tables de C6.2 portent tout.
   (`code/phone/desk_tests.rs::mirror`, `code/phone/tests.rs::mirror`) devront
   porter la colonne si elle n'a pas de défaut ; l'énoncé exact du montage de
   `MobileApp.tsx` changera si C6.4 y touche.
+
+## Sub Rosa comme moteur ACP pour les éditeurs (lot C8.7, 2026-11-22, ADR-0142)
+
+`subrosa-code acp --model <id> --budget <usd>` fait de Sub Rosa l'agent ACP
+qu'un éditeur lance (Zed, JetBrains). Une façade parle ACP à l'éditeur ; chaque
+`session/new` lance un processus à part (`__acp-session`) qui monte
+l'environnement d'un `subrosa-code run` autour de `hermes acp` sans patch.
+Rien dans `june-api/`, aucun patch Hermes géré, aucune migration. **Aucun
+fichier upstream de June n'est modifié** : tous les fichiers touchés sont du
+fork.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/cli/acp_engine/` (`mod.rs`
+  entrées et lanceur des sessions, `facade.rs` relais côté éditeur,
+  `session.rs` processus d'une session, `policy.rs` décisions pures, `args.rs`,
+  `facade_tests.rs`), `src-tauri/src/hermes_bridge/headless/acp.rs` (dossier,
+  temp et profil d'une session, et son test sous vraie prison),
+  `src-tauri/tests/fixtures/acp_engine_fake_session.py`,
+  `scripts/acp-engine-walk.py` (le client qui joue Zed), `docs/code/acp-engine.md`,
+  ADR-0142.
+- **Fichiers du fork modifiés** : `hermes_bridge/headless.rs`
+  (`HeadlessOptions::acp`, lancement `acp` sur tuyaux, magasin de confiance du
+  CLI quel que soit le dossier du runtime, profil et temp de prison par session),
+  `code/service/mod.rs` et `code/structure/mod.rs` (**`RUNTIME_COMMANDS`** :
+  `dashboard` et `acp`, liste fermée ; avant, un runtime `acp` ne recevait ni
+  coordonnées ni ticket et son plugin passait tout « untracked »),
+  `code/cli/{mod.rs,args.rs,run.rs,engine_run.rs}` (commandes `acp`, `trust`,
+  `__acp-session`, veille `hermes-acp`, `KEY_ENV` visible du module),
+  `code/acp/wire.rs` (`request_with_id`), `i18n.rs` (`load_from_config_dir` :
+  la langue de l'app pour un processus sans app), `src/locales/*.json`
+  (25 phrases, 6 langues), `docs/code-cli.md`, `docs/parity/code.md`,
+  `CONTEXT.md` (« Editor session »), `docs/index.md`.
+- **À la re-fusion** : un nouveau sous-commande du runtime qui fait tourner des
+  outils doit entrer dans `RUNTIME_COMMANDS`, sinon ses appels passent sans les
+  règles. Au prochain bump de Hermes, relire `acp_adapter/permissions.py` et
+  `edit_approval.py` (délai de 60 s, ids `allow_once`/`deny`) et
+  `server.py` (modes) : `policy.rs` les nomme.
+- **Pièges** : un dossier de travail sous un dossier temporaire est refusé
+  (ADR-0140), les tests créent leurs dépôts sous `~/Library/Caches` ; un
+  dossier de session supprimé à la fin (une build de debug le garde avec
+  `SUBROSA_ACP_KEEP_SESSION=1`) ; le catalogue de l'opérateur indisponible au
+  démarrage du backend donne un `422 model_not_priced` au premier prompt, comme
+  pour `run`.

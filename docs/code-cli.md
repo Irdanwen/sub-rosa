@@ -333,3 +333,21 @@ phone follows its mirror and answers its approvals, and an approval answered
 there is reported `approval.resolved` with `by: "phone"`. The commands
 (`serve`, `submit`, `jobs`, `account`, `approvals`), the sandbox on Linux and
 where the secrets live: [runbooks/code-server.md](runbooks/code-server.md).
+
+## In an editor (lot C8.7)
+
+`subrosa-code acp --model <id> --budget <usd>` makes Sub Rosa an agent that
+an editor starts (Zed, a JetBrains IDE): it speaks the Agent Client Protocol
+on stdio, one process per session, each session with that budget, in its own
+home and jail ([ADR-0142](adr/0142-an-editor-session-is-a-process-of-its-own.md)).
+A folder you have not approved opens read-only; approve it here, never from
+the editor:
+
+```sh
+subrosa-code trust <folder>                         # where it stands, its fingerprint
+subrosa-code trust <folder> --fingerprint <shown>   # trust it as it is now
+subrosa-code trust <folder> --fingerprint <shown> --read-only
+```
+
+`run` reads the same answer (`--trust-folder` writes it too). The editor's
+configuration, what works and what is missing: [code/acp-engine.md](code/acp-engine.md).
