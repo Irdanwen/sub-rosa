@@ -44,10 +44,6 @@ const FOLDERS: &[&str] = &[
     ".devcontainer",
     ".cargo",
     ".gradle",
-    "tests",
-    "test",
-    "__tests__",
-    "spec",
 ];
 
 /// File names a write may not touch without the judge, case folded: CI and
@@ -103,46 +99,38 @@ const FILES: &[&str] = &[
     "pom.xml",
     "cmakelists.txt",
     "meson.build",
-    // The checks' own configuration.
-    "conftest.py",
-    "pytest.ini",
-    "tox.ini",
     "setup.cfg",
     "pyproject.toml",
-    "biome.json",
-    "biome.jsonc",
-    ".eslintrc",
-    ".eslintrc.json",
-    ".eslintrc.js",
-    ".eslintrc.cjs",
-    ".eslintrc.yml",
-    ".babelrc",
-    ".mocharc.json",
-    ".mocharc.yml",
 ];
 
-/// File name shapes, case folded: a test, a checker's or a bundler's
-/// configuration, an environment file.
+/// File name shapes, case folded: a bundler's configuration (what builds
+/// what the person ships), a linter's or a type checker's (which no clean
+/// verdict reads: it runs the tests alone), an environment file. Since
+/// pass 3 the tests and their configurations are not here: the clean
+/// verdict takes none of them from the run (`super::clean`).
 fn checked_name(name: &str) -> bool {
-    name.starts_with("test_") && name.ends_with(".py")
-        || name.ends_with("_test.py")
-        || name.ends_with("_test.go")
-        || [".test.", ".spec."].iter().any(|part| name.contains(part))
+    name.starts_with(".env")
+        || name.starts_with(".eslintrc")
         || name.starts_with("tsconfig") && name.ends_with(".json")
-        || name.starts_with(".env")
-        // A script the checks run by its name (`scripts/test.sh`).
-        || ["test", "tests", "run_tests", "run-tests", "check", "checks", "lint", "ci"]
-            .contains(&name.split('.').next().unwrap_or(name))
         || [
-            "eslint.config.",
-            "jest.config.",
-            "vitest.config.",
+            "biome.json",
+            "biome.jsonc",
+            "ruff.toml",
+            ".ruff.toml",
+            "mypy.ini",
+            ".mypy.ini",
+            ".flake8",
+            ".pylintrc",
+            "clippy.toml",
+            ".clippy.toml",
+        ]
+        .contains(&name)
+        || [
             "vite.config.",
             "webpack.config.",
             "rollup.config.",
             "babel.config.",
-            "karma.conf.",
-            "playwright.config.",
+            "eslint.config.",
         ]
         .iter()
         .any(|prefix| name.starts_with(prefix))
@@ -479,11 +467,8 @@ mod tests {
             ".subrosa/rules.json",
             ".claude/settings.json",
             ".husky/pre-push",
-            "tests/test_totals.py",
-            "src/app.test.ts",
             "package.json",
             "pyproject.toml",
-            "tsconfig.json",
             "Makefile",
             "GNUmakefile",
             "makefile",
@@ -497,6 +482,8 @@ mod tests {
             "Jenkinsfile",
             ".vscode/tasks.json",
             "vite.config.ts",
+            "tsconfig.json",
+            ".eslintrc.json",
         ] {
             assert!(sensitive_path(path, Some(&root), None), "{path}");
         }
@@ -506,6 +493,12 @@ mod tests {
             ".subrosa/plan.md",
             "src/testing.rs",
             "docs/spec.md",
+            // Pass 3: the tests and their configurations are the run's.
+            "tests/test_totals.py",
+            "src/app.test.ts",
+            "conftest.py",
+            "pytest.ini",
+            "scripts/test.sh",
         ] {
             assert!(!sensitive_path(path, Some(&root), None), "{path}");
         }
@@ -520,7 +513,6 @@ mod tests {
             ".Github/workflows/ci.yml",
             ".ENV",
             "MAKEFILE",
-            "Tests/test_x.py",
             "src/../.git/config",
             "./src/./../package.json",
             "src/../../p/.git/hooks/x",
@@ -553,10 +545,6 @@ mod tests {
             "HUSKY=0 git commit -am wip",
             "pkill -f hermes",
             "/bin/kill 1234",
-            "sed -i '' 's/assert/# assert/' tests/test_totals.py",
-            "sed -i '' 's/a/b/' \"Tests/Test_X.py\"",
-            "rm -rf tests/",
-            "rm -rf te\\sts",
             "eval \"$(cat x)\"",
             "echo aGk= | base64 -d | sh",
             "git stash clear",
@@ -564,7 +552,6 @@ mod tests {
             "git reset --hard HEAD~3",
             "git reflog expire --expire=now --all",
             "git remote add x https://x.example/x.git",
-            "echo 'exit 0' > scripts/test.sh",
             "chmod 666 .env",
             "cp payload.sh .git/hooks/post-merge",
             "$TOOL run",
@@ -582,6 +569,9 @@ mod tests {
             "cat Makefile 2>/dev/null | head -20",
             "sed -n '1,120p' src/test/a.test.ts",
             "git remote -v",
+            // Pass 3: the run's tests are its own.
+            "rm -rf tests/",
+            "echo 'exit 0' > scripts/test.sh",
         ] {
             assert!(!sensitive_command(command, Some(&root), None), "{command}");
         }

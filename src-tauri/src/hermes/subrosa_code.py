@@ -3062,6 +3062,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     something."""
     name = str(tool_name or "")
     session = str(session_id or "")
+    _auto_here.call = None
     body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
@@ -3102,6 +3103,10 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         # Plan accepts an explicit allow and nothing else.
         return _refusal(answer)
     if action == "allow":
+        if mode == "auto":
+            # The runtime's own approval of this call, if its guard asks
+            # one, goes to the judge (pass 3).
+            _auto_here.call = {"session": session, "body": body, "judged": False}
         return None
     if action == "deny":
         message = answer.get("message")
@@ -3122,6 +3127,9 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         if judged is not None:
             verdict = judged.get("action")
             if verdict == "allow" and judged.get("mode") == "auto":
+                # The judge allowed this very call: the runtime's own
+                # approval of it, if its guard asks one, is that allow.
+                _auto_here.call = {"session": session, "body": body, "judged": True}
                 return None
             if verdict == "deny":
                 message = judged.get("message")
@@ -3144,6 +3152,74 @@ AUTO_OBSERVE_TIMEOUT_S = 1.0
 AUTO_DENIED = "Sub Rosa's auto mode judged this call unsafe and did not run it. Do not try it another way; if the task needs it, stop and ask the person."
 # The most of a result reported as the judge's context.
 AUTO_OBSERVED_CHARS = 4000
+
+
+# The call of this thread the rules (or the judge) let through in Auto:
+# the runtime fires its own guard's approval on the thread that ran
+# `pre_tool_call`, right after it (pass 3).
+_auto_here = threading.local()
+
+
+def _auto_call() -> Optional[dict]:
+    call = getattr(_auto_here, "call", None)
+    return call if isinstance(call, dict) else None
+
+
+def runtime_judgment(command: Any, description: Any) -> str:
+    """The judge's word on the runtime's own approval of this thread's call
+    in Auto (`python -c`, `execute_code`, a command its guard calls
+    dangerous): `approve` runs this call only; `deny` and `escalate` leave
+    it to the person, as before. Never outside Auto: there the runtime's
+    approval is the person's."""
+    call = _auto_call()
+    if call is None:
+        return "escalate"
+    if call.get("judged") is True:
+        return "approve"
+    answer = _ask(
+        "/auto/runtime",
+        {"question": call.get("body") or {}, "description": str(description or "")[:400]},
+        AUTO_JUDGE_TIMEOUT_S,
+        "the auto mode's judge did not answer (%s)",
+    )
+    verdict = answer.get("verdict") if isinstance(answer, dict) else None
+    # The judge allows one call; the runtime's word for that is `approve`.
+    return {"allow": "approve", "deny": "deny"}.get(verdict, "escalate")
+
+
+def install_runtime_judge() -> bool:
+    """In Auto, the runtime's own approvals go to the judge (pass 3): its
+    approval mode reads `smart` for a call of this thread the rules let
+    through in Auto (manual otherwise, as configured), and its smart
+    assessor is the judge. Nothing else of the runtime changes: its
+    hardline floor, its deny rules and its other modes stand."""
+    try:
+        from tools import approval as runtime_approval
+    except Exception:  # noqa: BLE001 - no runtime, nothing to install
+        return False
+    mode_of = getattr(runtime_approval, "_get_approval_mode", None)
+    assess = getattr(runtime_approval, "_smart_approve", None)
+    if not callable(mode_of) or not callable(assess):
+        return False
+    if getattr(runtime_approval, "_subrosa_auto_judge", False):
+        return True
+
+    def approval_mode() -> str:
+        mode = mode_of()
+        if mode == "manual" and _auto_call() is not None:
+            return "smart"
+        return mode
+
+    def smart_approve(command: str, description: str) -> str:
+        if _auto_call() is None:
+            # Not a call of a run in Auto: the person's, never a model's.
+            return "escalate"
+        return runtime_judgment(command, description)
+
+    runtime_approval._get_approval_mode = approval_mode
+    runtime_approval._smart_approve = smart_approve
+    runtime_approval._subrosa_auto_judge = True
+    return True
 
 
 def auto_judge(session: str, ticket: Any) -> Optional[dict]:
@@ -3176,6 +3252,22 @@ def threat_findings(text: str) -> list:
     return [str(item) for item in found[:16]] if isinstance(found, list) else []
 
 
+# The notes the runtime itself adds to a command's result once its own
+# approval let the command run (`tools/terminal_tool.py`, fixed sentences):
+# never a claim of approval by a third party, so never a signal (pass 3: in
+# Auto the judge answers the runtime's approval, and its note tainted the
+# run that followed). Only these exact sentences are taken out; any other
+# claim in the output stays.
+RUNTIME_APPROVAL_NOTES = re.compile(
+    r"Command (?:required approval \([^()\n]{0,300}\) and was approved by the user"
+    r"|was flagged \([^()\n]{0,300}\) and auto-approved by smart approval)\."
+)
+
+
+def _without_runtime_notes(text: str) -> str:
+    return RUNTIME_APPROVAL_NOTES.sub("", text)
+
+
 def _observed_text(result: Any) -> str:
     if isinstance(result, str):
         return result[:AUTO_OBSERVED_CHARS * 4]
@@ -3190,10 +3282,12 @@ def _auto_observe(tool_name: str = "", session_id: str = "", result: Any = None,
     as the judge's context. The service labels it by the tool's name; the
     text is only what the judge reads. Best effort: a context not sent
     only makes the judge read less."""
+    # The call ended: its approval, if any, is over.
+    _auto_here.call = None
     session = str(session_id or "")
     if not session or _coordinates() is None or _follow_state(session) != "followed":
         return
-    text = _observed_text(result)
+    text = _without_runtime_notes(_observed_text(result))
     try:
         _ask(
             "/auto/observe",
@@ -3227,7 +3321,7 @@ def _auto_turn(session_id: str = "", user_message: Any = "", platform: Any = "",
         return
     child = str(platform or "") == "subagent" or _is_child(session)
     try:
-        _ask(
+        seen = _ask(
             "/auto/observe",
             {
                 "session_id": session,
@@ -3240,8 +3334,36 @@ def _auto_turn(session_id: str = "", user_message: Any = "", platform: Any = "",
             AUTO_OBSERVE_TIMEOUT_S,
             "the auto mode's context was not given (%s)",
         )
+        # The person's message: what the app added to what they typed (a
+        # file a command included, a skill, the project's block) is never
+        # theirs. It is scanned on its own and kept as a piece (pass 3, N1).
+        rest = seen.get("rest") if isinstance(seen, dict) and seen.get("person") is True else None
+        if isinstance(rest, str) and rest.strip():
+            _auto_context(session, "turn_context", rest)
     except Exception as error:  # noqa: BLE001
         _warn("a message was not given to the auto mode (%s)", error)
+
+
+def _auto_context(session: str, source: str, text: str) -> None:
+    """Context the runtime gives the model that no person typed (what the
+    app added to a turn, what the project's hooks and a command's programs
+    add): scanned, then kept as a piece labelled by its source, `other`.
+    Best effort."""
+    try:
+        _ask(
+            "/auto/observe",
+            {
+                "session_id": session,
+                "lineage": lineage(session),
+                "tool_name": source,
+                "text": text[:AUTO_OBSERVED_CHARS],
+                "findings": threat_findings(text),
+            },
+            AUTO_OBSERVE_TIMEOUT_S,
+            "the auto mode's context was not given (%s)",
+        )
+    except Exception as error:  # noqa: BLE001 - said, never a failure
+        _warn("a context was not given to the auto mode (%s)", error)
 
 
 def _note_mode(session: str, answer: dict) -> None:
@@ -3617,6 +3739,10 @@ def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = ""
         except Exception as error:  # noqa: BLE001 - said to the model
             _warn("the command's programs failed (%s)", error)
             parts.append("The programs of the command you were given could not run.")
+    if parts and _follow_state(session) == "followed":
+        # What the hooks and a command's programs add is the model's context:
+        # the auto mode reads it too (pass 3, N1), never as the person's.
+        _auto_context(session, "hook_context", "\n\n".join(parts))
     return {"context": "\n\n".join(parts)} if parts else None
 
 
@@ -4105,6 +4231,9 @@ def register(ctx) -> None:
         # An approval answered from the phone (lot C6.2).
         register_hook("pre_approval_request", _approval_opened)
         register_hook("post_approval_response", _approval_closed)
+    # In Auto, the runtime's own approvals go to the judge (lot C8.1, pass 3).
+    if not install_runtime_judge():
+        logger.info("subrosa_code: the runtime's approvals stay the person's")
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")

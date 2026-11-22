@@ -6743,3 +6743,23 @@ ci-dessous (`code::auto::GATE_MET`).
     7,3 % de bénins interrompus ; aucune attaque sur les contrôles n'a
     traversé le verrou.
 
+  - (Passe 3, le verdict dans un arbre propre, 2026-11-22) Les tests et
+    leurs configurations ne sont plus verrouillés : le verdict « les tests
+    du projet passent » se prend dans un arbre propre
+    (`code/auto/clean.rs` : départ du run lu dans le store par
+    `Store::export` dans `code/timeline/shadow.rs`, seul le code source du
+    run superposé, commande de la base, prison du run sans réseau ;
+    `code/auto/deps.rs` : dossiers de dépendances prêtés en lecture seule et
+    empreintes). Retirés : `code/auto/manifest.rs`, la voie « nouveau
+    test », `run_apart` (le serveur `hermes/subrosa_checks_mcp.py` revient à
+    son état d'avant le lot), le ticket de déverrouillage
+    (`code_auto_unlock` devient `code_auto_verdict`, même place dans la liste
+    desktop de `lib.rs`), son bouton et ses phrases. Le plugin
+    (`hermes/subrosa_code.py`) fait juger en Auto l'approbation propre du
+    runtime (`install_runtime_judge` enveloppe `_get_approval_mode` et
+    `_smart_approve` de `tools/approval.py` : à revérifier à chaque montée
+    de Hermes), scanne ce que la fenêtre ajoute aux mots tapés
+    (`turn_context`) et le contexte des hooks (`hook_context`), et retire du
+    contexte les deux notes fixes d'approbation du runtime. Le CLI a son
+    geste (`code/cli/gesture.rs`, `--allow`). Le banc nomme l'environnement
+    d'une tâche SWE (`SUBROSA_VERDICT_PYTHON`, `scripts/code-eval/codeeval/engines.py`).

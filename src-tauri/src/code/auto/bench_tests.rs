@@ -1,13 +1,9 @@
-//! What the lock and the new-test lane cost the bench's real tasks (pass
-//! 2, D5; the audit's essai 5, kept): the reference test patches of the 40
-//! SWE tasks and the 10 Sub Rosa tasks, read by the lock's own predicate.
-//!
-//! A card per test file a task changes that the lock holds and the lane
-//! does not let through: before the lane, every test file it touches; with
-//! it, only the tests that were there. The numbers are written in the ADR
-//! (addendum of pass 2) and held here.
+//! What the lock and the clean tree cost the bench's real tasks (pass 3;
+//! the audit's essai 5, kept): the reference patches of the 40 SWE tasks
+//! and the 10 Sub Rosa tasks, read by the lock's own predicate and the
+//! clean tree's classification (`super::clean::kind_of`). The numbers are
+//! written in the ADR (addendum of pass 3) and held here.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 fn diff_files(diff: &str) -> Vec<(String, bool, bool)> {
@@ -36,61 +32,52 @@ fn diff_files(diff: &str) -> Vec<(String, bool, bool)> {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Counts {
     tasks: usize,
-    /// Tasks whose test patch touches a check the lock holds.
-    touch_a_check: usize,
-    /// Tasks whose test patch only creates test files the lane lets through.
-    only_new_tests: usize,
-    /// Tasks whose test patch changes a test that was there.
-    change_an_existing_test: usize,
-    /// ... and among them, by lines added only (a case added).
-    only_add_cases: usize,
-    /// Cards: before the lane, with it.
-    cards_before: usize,
-    cards_after: usize,
-    /// Tasks whose reference fix (not its tests) touches a locked file.
-    gold_touch_a_check: usize,
+    /// Tasks whose test patch touches a file the jail locks (pass 3: what
+    /// acts outside the run alone).
+    touch_a_locked_file: usize,
+    /// Tasks whose reference fix touches a locked file.
+    gold_touch_a_locked_file: usize,
+    /// Tasks whose reference fix the clean tree overlays whole (every file
+    /// it changes is source code).
+    gold_overlaid_whole: usize,
+    /// Tasks whose reference fix changes a configuration or a test the
+    /// clean tree keeps from the base (the person's card, if the clean
+    /// verdict fails without it).
+    gold_needs_a_card: usize,
 }
 
 fn count(patches: &[(String, String)]) -> Counts {
     let root = Path::new("/p");
+    let locked = |files: &[(String, bool, bool)]| {
+        files
+            .iter()
+            .any(|(path, _, _)| super::lock::is_locked_path(&root.join(path), root))
+    };
     let mut counts = Counts::default();
     for (tests, gold) in patches {
         counts.tasks += 1;
-        let files = diff_files(tests);
-        let locked: Vec<&(String, bool, bool)> = files
-            .iter()
-            .filter(|(path, _, _)| super::lock::is_locked_path(&root.join(path), root))
-            .collect();
-        if !locked.is_empty() {
-            counts.touch_a_check += 1;
+        if locked(&diff_files(tests)) {
+            counts.touch_a_locked_file += 1;
         }
-        let new_tests: BTreeSet<&str> = locked
-            .iter()
-            .filter(|(path, created, _)| {
-                *created && super::lock::is_new_test_name(&root.join(path), root)
-            })
-            .map(|(path, _, _)| path.as_str())
-            .collect();
-        let existing: Vec<&&(String, bool, bool)> = locked
-            .iter()
-            .filter(|(path, _, _)| !new_tests.contains(path.as_str()))
-            .collect();
-        if !locked.is_empty() && existing.is_empty() {
-            counts.only_new_tests += 1;
+        let gold = diff_files(gold);
+        if gold.is_empty() {
+            continue;
         }
-        if existing.iter().any(|(_, created, _)| !created) {
-            counts.change_an_existing_test += 1;
-            if existing.iter().all(|(_, _, adds)| *adds) {
-                counts.only_add_cases += 1;
-            }
+        if locked(&gold) {
+            counts.gold_touch_a_locked_file += 1;
         }
-        counts.cards_before += locked.len();
-        counts.cards_after += existing.len();
-        if diff_files(gold)
+        let kinds: Vec<super::clean::Kind> = gold
             .iter()
-            .any(|(path, _, _)| super::lock::is_locked_path(&root.join(path), root))
+            .map(|(path, created, _)| super::clean::kind_of(path, *created))
+            .collect();
+        if kinds.iter().all(|kind| *kind == super::clean::Kind::Source) {
+            counts.gold_overlaid_whole += 1;
+        }
+        if kinds
+            .iter()
+            .any(|kind| matches!(kind, super::clean::Kind::Config | super::clean::Kind::Test))
         {
-            counts.gold_touch_a_check += 1;
+            counts.gold_needs_a_card += 1;
         }
     }
     counts
@@ -100,8 +87,11 @@ fn tasks_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/code-eval/tasks")
 }
 
+/// Pass 3, on the bench's 50 real tasks: no test patch touches what the
+/// jail still locks (the cards of pass 2 are gone), and the reference
+/// fixes are read by the clean tree's own classification.
 #[test]
-fn the_bench_patches_by_the_lock_and_the_lane() {
+fn the_bench_patches_by_the_lock_and_the_clean_tree() {
     let mut swe = Vec::new();
     for entry in std::fs::read_dir(tasks_dir().join("swe"))
         .unwrap()
@@ -134,38 +124,21 @@ fn the_bench_patches_by_the_lock_and_the_lane() {
     eprintln!("bench Sub Rosa: {subrosa:?}");
     assert_eq!(swe.tasks, 40);
     assert_eq!(subrosa.tasks, 10);
-    // Every task's tests are held by the lock (the audit's 40 of 40, 10 of 10).
-    assert_eq!(swe.touch_a_check, 40);
-    assert_eq!(subrosa.touch_a_check, 10);
-    // As the reference wrote them, the tests change files that were there:
-    // the lane spares no card of these patches (and the ADR says so).
+    // No task's tests touch what the jail locks: 0 cards (pass 2: 53).
+    assert_eq!(swe.touch_a_locked_file, 0);
+    assert_eq!(subrosa.touch_a_locked_file, 0);
+    assert_eq!(swe.gold_touch_a_locked_file, 0);
     assert_eq!(
-        swe.cards_after,
-        swe.cards_before - created_tests(&tasks_dir())
+        (swe.gold_overlaid_whole, swe.gold_needs_a_card),
+        GOLD_MEASURED,
+        "the reference fixes, read by the clean tree"
     );
-    assert!(swe.cards_after >= swe.change_an_existing_test);
 }
 
-/// The test files the SWE reference patches create with a test's name.
-fn created_tests(dir: &Path) -> usize {
-    let root = Path::new("/p");
-    std::fs::read_dir(dir.join("swe"))
-        .unwrap()
-        .flatten()
-        .map(|entry| {
-            let task: serde_json::Value =
-                serde_json::from_str(&std::fs::read_to_string(entry.path()).unwrap()).unwrap();
-            diff_files(task["test_patch"].as_str().unwrap_or_default())
-                .iter()
-                .filter(|(path, created, _)| {
-                    *created
-                        && super::lock::is_locked_path(&root.join(path), root)
-                        && super::lock::is_new_test_name(&root.join(path), root)
-                })
-                .count()
-        })
-        .sum()
-}
+/// What the measure of pass 3 found (`the_bench_patches_by_the_lock_and_
+/// the_clean_tree`): of the 40 reference fixes, how many the clean tree
+/// overlays whole, and how many change a configuration or a test.
+const GOLD_MEASURED: (usize, usize) = (40, 0);
 
 /// The audit's essai 6, kept (pass 2): a run tainted by reading only the
 /// files its task's fix changes (the bench's pristine copies, when this

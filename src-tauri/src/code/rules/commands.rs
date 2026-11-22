@@ -81,49 +81,37 @@ pub fn code_secret_marks(app: tauri::AppHandle) -> SecretMarks {
     marks_of(&app)
 }
 
-/// The person lifts the lock of one of the project's checks for this run
-/// (lot C8.1, ADR-0141): the file a card offered, by its ticket. Its
-/// edits then go on without asking; the app still writes them, as the
-/// run's sandbox keeps the checks closed to every other way.
-/// The card sends what it showed: its ticket, its session and its file;
-/// Rust holds the offer to all three and to the session's run, and the card
-/// then shows the file Rust names.
+/// The clean verdict of the chat's run in Auto (lot C8.1, pass 3,
+/// `code::auto::clean`): the project's tests run by the app in a tree of
+/// its own. `use_run_files` is the person's answer to the card "this run
+/// changed these files; use them to judge?": their gesture, which this
+/// command alone makes (the window invokes it on a click), and the run's
+/// next verdicts are taken with those files too.
 #[tauri::command]
-pub async fn code_auto_unlock(
+pub async fn code_auto_verdict(
     app: tauri::AppHandle,
-    ticket: String,
     session_id: String,
-    file: String,
-) -> Result<String, AppError> {
+    use_run_files: bool,
+) -> Result<crate::code::auto::clean::Verdict, AppError> {
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    let run = crate::code::runs::latest_for_session(&pool, &session_id).await?;
-    unlock_by_card(
-        &ticket,
-        &session_id,
-        &file,
-        run.as_ref().map(|run| run.id.as_str()),
-    )
-}
-
-/// [`code_auto_unlock`] once the session's run is read.
-pub fn unlock_by_card(
-    ticket: &str,
-    session_id: &str,
-    file: &str,
-    run_of_session: Option<&str>,
-) -> Result<String, AppError> {
-    let offer = crate::code::auto::lock::redeem(ticket, session_id, file, run_of_session)
-        .map_err(|why| {
-            tracing::warn!(why, "an unlock of a check was refused");
-            AppError::new(
-                "code_auto_unlock_refused",
-                "This card can no longer unlock its file. Answer it, and Sub Rosa asks again next time.",
-            )
-        })?;
-    // The person's gesture on the card (`code::auto::authority`).
-    let gesture = crate::code::auto::authority::PersonGesture::desk_card();
-    crate::code::auto::authority::unlock(&offer.run_id, &offer.file, &gesture);
-    Ok(offer.shown)
+    let Some(run) = crate::code::runs::latest_for_session(&pool, &session_id).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    if use_run_files {
+        // The person's gesture on the verdict's card (`code::auto::authority`).
+        let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+        crate::code::auto::authority::judge_with_run_files(&run.id, &gesture);
+    }
+    let work = crate::app_paths::app_data_dir(&app)
+        .map_err(|error| AppError::new("code_auto_verdict_failed", error.to_string()))?
+        .join("code-verdicts");
+    let run_id = run.id.clone();
+    tokio::task::spawn_blocking(move || crate::code::service::clean_verdict(&run_id, &work, false))
+        .await
+        .map_err(|error| AppError::new("code_auto_verdict_failed", error.to_string()))
 }
 
 /// The person forgets those conversations and the values Sub Rosa served

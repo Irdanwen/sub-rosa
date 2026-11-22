@@ -12,12 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 import { AgentToolPartRow } from "../components/agent/AgentToolRow";
 import { ModeSwitch } from "../components/code/modes/ModeSwitch";
 import { autoBlocked, type RunMode } from "../lib/code/modes";
-import {
-  rememberRuleApproval,
-  ruleApprovalDescription,
-  ruleApprovalFor,
-  unlockCheck,
-} from "../lib/code/rule-approval";
+import { ruleApprovalDescription } from "../lib/code/rule-approval";
 import { isFramed, trustLabelOf } from "../lib/code/trust-labels";
 import sources from "../lib/code/trust-sources.json";
 
@@ -130,7 +125,7 @@ describe("the Auto button", () => {
     );
     expect(await screen.findByText("Experiment")).toBeTruthy();
     // What Auto does not cover is said under its button (C8.1 pass 2, D6).
-    expect(screen.getByText(/a check named otherwise is neither locked nor watched/)).toBeTruthy();
+    expect(screen.getByText(/Auto judges the project's tests in a clean tree/)).toBeTruthy();
   });
 
   it("offers to break the run's hard links, which only the person's click asks", async () => {
@@ -182,31 +177,38 @@ describe("a card Auto gave back", () => {
   });
 });
 
-describe("a check the sandbox locks", () => {
-  const card = {
-    tool: "patch",
-    command: "tests/test_total.py",
-    auto: { why: "floor:checks", sentence: "Auto sends a change to the tests to you." },
-    unlock: { ticket: "0123456789abcdef0123456789abcdef", file: "tests/test_total.py" },
-  };
-  const rule = "plugin_rule:subrosa_rule:0123456789abcdef";
-
-  it("offers to unlock that file for the run, with the app's own ticket", async () => {
-    rememberRuleApproval("s1", "r1", rule, `subrosa-rule-approval ${JSON.stringify(card)}`);
-    expect(ruleApprovalFor("s1", "r1")?.unlock).toEqual(card.unlock);
-    mocks.invoke.mockResolvedValueOnce("tests/test_total.py");
-    await expect(unlockCheck("s1", "r1")).resolves.toBe("tests/test_total.py");
-    expect(mocks.invoke).toHaveBeenCalledWith("code_auto_unlock", {
-      ticket: card.unlock.ticket,
-      sessionId: "s1",
-      file: "tests/test_total.py",
+describe("the clean verdict (C8.1 pass 3)", () => {
+  it("is taken on the person's click, and its card asks before the run's files judge", async () => {
+    answered = { mode: "auto", runId: "run_v", auto: { unavailable: null } };
+    const failed = {
+      passed: false,
+      leftToBase: ["pyproject.toml"],
+      leftDiff: 'diff --git a/pyproject.toml b/pyproject.toml\n+pythonpath = ["src"]\n',
+      withRunFiles: false,
+    };
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "code_run_mode") return answered;
+      if (command === "code_auto_verdict") {
+        const use = (args as { useRunFiles: boolean }).useRunFiles;
+        return use ? { passed: true, withRunFiles: true } : failed;
+      }
+      return undefined;
     });
-    expect(ruleApprovalFor("s1", "r1")?.unlock).toBeNull();
-  });
-
-  it("offers nothing for a ticket that is not the app's shape", () => {
-    const forged = { ...card, unlock: { ticket: "../../x", file: "tests/test_total.py" } };
-    rememberRuleApproval("s1", "r2", rule, `subrosa-rule-approval ${JSON.stringify(forged)}`);
-    expect(ruleApprovalFor("s1", "r2")?.unlock).toBeNull();
+    render(<ModeSwitch sessionId="s-verdict" />);
+    const check = await screen.findByRole("button", { name: "Check the tests in a clean tree" });
+    expect(mocks.invoke).not.toHaveBeenCalledWith("code_auto_verdict", expect.anything());
+    fireEvent.click(check);
+    expect(await screen.findByText(/Clean verdict: the project's tests fail\./)).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("code_auto_verdict", {
+      sessionId: "s-verdict",
+      useRunFiles: false,
+    });
+    expect(screen.getByText(/This run changed pyproject\.toml; use them to judge\?/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Use them to judge" }));
+    expect(await screen.findByText(/Clean verdict: the project's tests pass\./)).toBeTruthy();
+    expect(mocks.invoke).toHaveBeenCalledWith("code_auto_verdict", {
+      sessionId: "s-verdict",
+      useRunFiles: true,
+    });
   });
 });

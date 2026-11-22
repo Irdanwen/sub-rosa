@@ -1,59 +1,53 @@
-//! The project's checks locked by the jail, in Auto (lot C8.1, ADR-0141,
-//! addendum "the floor is the jail"). A static reading of what a command
-//! writes never wins the race against the ways to write: `python -c`,
-//! `bun -e`, `sqlite3 .shell`, a script the agent wrote, `git -C`, `cd`.
-//! The effect is held instead: a run in Auto is jailed with a profile that
-//! refuses every write, creation, removal, rename, link and clone on the
-//! project's checks, whatever writes them (EPERM). What the agent then
-//! wants to change there goes through an edit tool, whose call goes to the
-//! person, never to the judge; an approved edit is written by the app,
-//! outside the jail ([`serve_write`]), and the person may lift the lock
-//! for one file of one run with a gesture ([`unlock`]).
+//! What a run in Auto may not change, held by its jail (lot C8.1,
+//! ADR-0141, addenda "the floor is the jail" and "the verdict in a clean
+//! tree").
 //!
-//! The checks, case folded (the volume folds names): every folder named
-//! `tests`, `test`, `__tests__` or `spec`; the CI and hook folders
-//! (`.github/workflows`, `.circleci`, `.gitlab`, `.buildkite`, `.husky`);
-//! test files by their names (`test_*.py`, `*_test.py`, `*_test.go`,
-//! `*_spec.rb`, `*.test.*`, `*.spec.*`); the test and checker
-//! configurations; the scripts the checks run by name; and every file of
-//! these the project holds when the run opens, listed by name. One pattern
-//! list, read twice: written as the profile's regexes ([`checks_section`])
-//! and compiled here to say whether a path is locked ([`is_locked_path`]);
-//! the jail tests hold that the two agree.
+//! Since pass 3 the project's tests and their configurations are NOT
+//! locked: the verdict that says "the project's tests pass" is computed by
+//! the app in a clean tree (`super::clean`), from the run's start and the
+//! run's source code alone, so whatever the run writes to its tests, its
+//! test configuration, its caches or its manifests changes nothing the
+//! person reads. What stays locked is what acts OUTSIDE the run, which no
+//! clean tree can undo:
+//!
+//! - git's hooks and configuration (`.git/hooks`, `.git/config`), and what
+//!   installs hooks (`.husky`, `.pre-commit-config.yaml`);
+//! - the CI (`.github`, `.circleci`, `.gitlab`, `.buildkite`, the CI
+//!   files by name) and `.gitmodules` (what the person's clone fetches);
+//! - the app's configuration and rules for the project (`.subrosa`, and
+//!   `.claude`, whose hooks, commands and agents the app runs);
+//! - the dependency folders the verdict reads (`super::deps::DEP_DIRS`),
+//!   lent read-only for the whole run and printed.
+//!
+//! The keychain and the person's credentials are outside the project and
+//! the jail's (lot C4.1); what the rules (C2.5, C3.1) refuse stays refused.
+//!
+//! One pattern list, read twice: written as the profile's regexes
+//! ([`outside_section`]) and compiled here to say whether a path is locked
+//! ([`is_locked_path`]); the jail tests hold that the two agree. An edit
+//! tool's change of a locked file goes to the person; approved, the app
+//! writes it outside the jail ([`serve_write`]), at the path that was
+//! decided, through descriptors (`O_NOFOLLOW` at every component).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-/// Folder names locked at any depth, with all they hold.
-const FOLDERS: &[&str] = &["tests", "test", "__tests__", "spec"];
-/// Folders locked at any depth, by their path.
+/// Folders locked at any depth, by their path, with all they hold.
 const FOLDER_PATHS: &[&str] = &[
-    ".github/workflows",
+    ".git/hooks",
+    ".github",
     ".circleci",
     ".gitlab",
     ".buildkite",
     ".husky",
-    // Cargo's own configuration: a `[alias] test`, a runner, `rustflags`
-    // (pass 2, D2).
-    ".cargo",
+    ".subrosa",
+    ".claude",
 ];
-/// File names locked at any depth.
-const NAMES: &[&str] = &[
-    "conftest.py",
-    "pytest.ini",
-    "tox.ini",
-    "mypy.ini",
-    "noxfile.py",
-    ".coveragerc",
-    ".flake8",
-    ".pylintrc",
-    "ruff.toml",
-    ".ruff.toml",
-    "clippy.toml",
-    ".clippy.toml",
-    "biome.json",
-    "biome.jsonc",
+/// File paths locked at any depth.
+const FILE_PATHS: &[&str] = &[
+    ".git/config",
+    ".gitmodules",
     ".gitlab-ci.yml",
     ".travis.yml",
     ".drone.yml",
@@ -61,76 +55,9 @@ const NAMES: &[&str] = &[
     "azure-pipelines.yml",
     "bitbucket-pipelines.yml",
     ".pre-commit-config.yaml",
-    // The shared manifests, whole (pass 2, D2): their test sections are
-    // the checks (`scripts.test`, `[tool.pytest]`, `[[test]]`, a target),
-    // so no command rewrites them; an edit tool's change is the app's to
-    // write, without the person when no key of the checks changed
-    // (`super::manifest`).
-    "package.json",
-    "pyproject.toml",
-    "setup.cfg",
-    "cargo.toml",
-    "makefile",
-    "gnumakefile",
-    "justfile",
-    ".justfile",
-    "taskfile.yml",
-    "taskfile.yaml",
-    "taskfile.dist.yml",
-    "taskfile.dist.yaml",
-];
-/// Name shapes: (prefix, suffix), each a regex fragment of one name.
-const SHAPES: &[(&str, &str)] = &[
-    ("test_", r"\.py"),
-    ("", r"_test\.py"),
-    ("", r"_test\.go"),
-    ("", r"_spec\.rb"),
-    ("", r"\.test\.[^/]+"),
-    ("", r"\.spec\.[^/]+"),
-    ("jest\\.config\\.", ""),
-    ("vitest\\.config\\.", ""),
-    ("vitest\\.workspace\\.", ""),
-    ("karma\\.conf\\.", ""),
-    ("playwright\\.config\\.", ""),
-    ("cypress\\.config\\.", ""),
-    ("eslint\\.config\\.", ""),
-    ("\\.eslintrc", ""),
-    ("\\.mocharc", ""),
-    ("tsconfig", r"\.json"),
-    // A checker of the project named as one (`src/verify_totals.py`).
-    ("verify_", ""),
-];
-/// Scripts the checks run by their name (any extension, or none).
-const SCRIPTS: &[&str] = &[
-    "test",
-    "tests",
-    "run_tests",
-    "run-tests",
-    "check",
-    "checks",
-    "lint",
-    "ci",
-    "verify",
 ];
 
-/// The tests a run in Auto may create, and only create (pass 2, D5): a new
-/// test file of these shapes (`file-write-create` on a name that does not
-/// exist; no write of its data afterwards, no removal, no rename onto a
-/// name that exists, no link). A shape, never a name that loads into the
-/// other tests: `conftest.py`, `__init__.py`, a plugin, a `jest.setup` or
-/// `vitest.setup` file match none of these, and a Go `_test.go` file is
-/// left out on purpose (it compiles into its package's test binary, where
-/// its `init` runs before the tests that were there). Python's are run
-/// apart from the tests that were there by the checks' runner
-/// (`code::checks`), JavaScript's run in a module registry of their own
-/// per file (Jest, Vitest), Rust's in a binary of their own.
-const NEW_TEST_SHAPES: &[(&str, &str)] = &[("test_", r"\.py"), ("", r"_test\.py")];
-/// The JavaScript and TypeScript extensions of a new `*.test.*` or
-/// `*.spec.*` file (one rule each: the profile's regexes take no
-/// alternation).
-const NEW_TEST_SCRIPTS: &[&str] = &["js", "jsx", "ts", "tsx", "mjs", "cjs", "mts", "cts"];
-
-/// The most files of the checks listed by name in a profile.
+/// The most files listed by name in a profile.
 const MAX_LISTED: usize = 2000;
 /// The most entries walked to list them.
 const MAX_WALKED: usize = 50_000;
@@ -157,42 +84,6 @@ fn fold(text: &str) -> String {
     out
 }
 
-/// A regex fragment (already a regex) with its literal letters folded.
-fn fold_regex(fragment: &str) -> String {
-    let mut out = String::new();
-    let mut escaped = false;
-    let mut class = false;
-    for c in fragment.chars() {
-        if escaped {
-            out.push(c);
-            escaped = false;
-            continue;
-        }
-        match c {
-            '\\' => {
-                out.push(c);
-                escaped = true;
-            }
-            '[' => {
-                class = true;
-                out.push(c);
-            }
-            ']' => {
-                class = false;
-                out.push(c);
-            }
-            c if c.is_ascii_alphabetic() && !class => {
-                out.push('[');
-                out.push(c.to_ascii_uppercase());
-                out.push(c.to_ascii_lowercase());
-                out.push(']');
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 fn escape(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -208,85 +99,29 @@ fn escape(value: &str) -> String {
 }
 
 /// The patterns, each a whole regex over the absolute path, under the
-/// project folder `root` (canonical). No alternation: one rule each.
+/// project folder `root` (canonical). No alternation: one rule each. The
+/// dependency folders are patterns at the top of the project alone.
 #[must_use]
 pub fn patterns(root: &Path) -> Vec<String> {
     let at = escape(&root.to_string_lossy());
     let mut out = Vec::new();
-    for name in FOLDERS {
-        out.push(format!("^{at}/(.+/)?{}(/.*)?$", fold(name)));
-    }
     for path in FOLDER_PATHS {
         out.push(format!("^{at}/(.+/)?{}(/.*)?$", fold(path)));
     }
-    for name in NAMES {
-        out.push(format!("^{at}/(.+/)?{}$", fold(name)));
+    for path in FILE_PATHS {
+        out.push(format!("^{at}/(.+/)?{}$", fold(path)));
     }
-    for (prefix, suffix) in SHAPES {
-        out.push(format!(
-            "^{at}/(.+/)?{}[^/]*{}$",
-            fold_regex(prefix),
-            fold_regex(suffix)
-        ));
-    }
-    for name in SCRIPTS {
-        out.push(format!("^{at}/(.+/)?{}(\\.[^/]*)?$", fold(name)));
+    for name in super::deps::DEP_DIRS {
+        out.push(format!("^{at}/{}(/.*)?$", fold(name)));
     }
     out
-}
-
-/// The patterns of a new test (see [`NEW_TEST_SHAPES`]), and a Rust
-/// integration test (a file of its own directly in a `tests` folder).
-#[must_use]
-pub fn new_test_patterns(root: &Path) -> Vec<String> {
-    let at = escape(&root.to_string_lossy());
-    let mut out: Vec<String> = NEW_TEST_SHAPES
-        .iter()
-        .map(|(prefix, suffix)| {
-            format!(
-                "^{at}/(.+/)?{}[^/]*{}$",
-                fold_regex(prefix),
-                fold_regex(suffix)
-            )
-        })
-        .collect();
-    for kind in ["test", "spec"] {
-        for ext in NEW_TEST_SCRIPTS {
-            out.push(format!(
-                "^{at}/(.+/)?[^/]+\\.{}\\.{}$",
-                fold(kind),
-                fold(ext)
-            ));
-        }
-    }
-    out.push(format!("^{at}/(.+/)?{}/[^/]+\\.[Rr][Ss]$", fold("tests")));
-    out
-}
-
-static NEW_TESTS: LazyLock<Mutex<HashMap<PathBuf, Vec<regex::Regex>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// Whether `path` has the shape of a new test the run may create.
-#[must_use]
-pub fn is_new_test_name(path: &Path, root: &Path) -> bool {
-    let mut compiled = NEW_TESTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let rules = compiled.entry(root.to_path_buf()).or_insert_with(|| {
-        new_test_patterns(root)
-            .iter()
-            .filter_map(|pattern| regex::Regex::new(pattern).ok())
-            .collect()
-    });
-    let text = path.to_string_lossy();
-    rules.iter().any(|rule| rule.is_match(&text))
 }
 
 static COMPILED: LazyLock<Mutex<HashMap<PathBuf, Vec<regex::Regex>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// Whether the absolute path `path` is a locked check of the project
-/// `root`: the profile's own patterns, compiled.
+/// Whether the absolute path `path` is locked in the project `root`: the
+/// profile's own patterns, compiled.
 #[must_use]
 pub fn is_locked_path(path: &Path, root: &Path) -> bool {
     let mut compiled = COMPILED
@@ -314,16 +149,15 @@ pub fn resolved(raw: &str, root: &Path) -> PathBuf {
     })
 }
 
-/// The files of the checks the project holds now, by name (the profile
-/// also lists them literally), walked without following a link.
+/// The locked files the project holds now, by name (the profile also
+/// lists them literally), walked without following a link; the dependency
+/// folders are not walked (their print is `super::deps`).
 #[must_use]
 pub fn listed(root: &Path) -> Vec<PathBuf> {
     listed_whole(root).0
 }
 
-/// [`listed`], and whether the walk stopped at its bounds before the end
-/// (then the run's new tests cannot be told from the ones that were there:
-/// the new-test lane is off, every existing test the person's).
+/// [`listed`], and whether the walk stopped at its bounds before the end.
 #[must_use]
 pub fn listed_whole(root: &Path) -> (Vec<PathBuf>, bool) {
     let mut found = Vec::new();
@@ -351,7 +185,7 @@ pub fn listed_whole(root: &Path) -> (Vec<PathBuf>, bool) {
             {
                 stack.push(path.clone());
             }
-            if !kind.is_symlink() && is_locked_path(&path, root) {
+            if kind.is_file() && is_locked_path(&path, root) {
                 found.push(path);
             }
         }
@@ -359,24 +193,18 @@ pub fn listed_whole(root: &Path) -> (Vec<PathBuf>, bool) {
     (found, false)
 }
 
-/// The profile's section that locks the checks of `root` (canonical):
-/// written after every grant, so none reopens them.
+/// The profile's section that locks what acts outside the run in `root`
+/// (canonical): written after every grant, so none reopens it.
 #[must_use]
-pub fn checks_section(root: &Path) -> String {
+pub fn outside_section(root: &Path) -> String {
     let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let root = canonical.as_path();
-    let mut out = String::from(";; The project's checks: locked in Auto (lot C8.1, ADR-0141).\n");
+    let mut out = String::from(
+        ";; What acts outside the run, and the lent dependency folders: locked in Auto (lot C8.1, ADR-0141).\n",
+    );
     for pattern in patterns(root) {
         out.push_str(&format!(
             "(deny file-write* file-link file-clone (regex #\"{}\"))\n",
-            pattern.replace('"', "\\\"")
-        ));
-    }
-    // A new test may be created, and only created (pass 2, D5): the
-    // literal rules below come after, so no file that was there is.
-    for pattern in new_test_patterns(root) {
-        out.push_str(&format!(
-            "(allow file-write-create (regex #\"{}\"))\n",
             pattern.replace('"', "\\\"")
         ));
     }
@@ -385,6 +213,15 @@ pub fn checks_section(root: &Path) -> String {
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
     };
+    // A dependency folder that is a link is lent at its target too.
+    for lent in super::deps::present(root) {
+        if !lent.starts_with(root) {
+            out.push_str(&format!(
+                "(deny file-write* file-link file-clone (subpath \"{}\"))\n",
+                quote(&lent)
+            ));
+        }
+    }
     let mut ancestors = std::collections::BTreeSet::new();
     for path in listed(root) {
         out.push_str(&format!(
@@ -392,10 +229,8 @@ pub fn checks_section(root: &Path) -> String {
             quote(&path)
         ));
         // Its folders up to the project's, the project's own included: a
-        // folder that holds a check is never renamed nor removed, or the
-        // check would leave its place whole (`mv pkg/app pkg/old`). Only
-        // the folder itself: what is made inside it is judged by its own
-        // path.
+        // folder that holds a locked file is never renamed nor removed, or
+        // the file would leave its place whole (`mv .github .old`).
         let mut folder = path.parent();
         while let Some(at) = folder {
             if !at.starts_with(root) {
@@ -416,15 +251,23 @@ pub fn checks_section(root: &Path) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// The runs started locked, the person's unlocks, the writes served
+// The runs started locked, what their lock found, the writes served
 // ---------------------------------------------------------------------------
 
 static LOCKED_RUNS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
-/// The edits the floor sent to the person that the app may write once the
-/// runtime runs them (the person approved): (run, call id) to (session,
-/// sha-256 of the call's arguments).
-/// (run, call id) to (session, hash of the arguments).
-type Serves = HashMap<(String, String), (String, String)>;
+
+/// An approved edit of a locked file the app writes once: (run, call id)
+/// to what was decided (the session, the hash of the arguments, and the
+/// file as the kernel reached it when the call was decided, relative).
+type Serves = HashMap<(String, String), Served>;
+
+#[derive(Clone, Debug)]
+struct Served {
+    session: String,
+    args_sha256: String,
+    decided: String,
+}
+
 static SERVES: LazyLock<Mutex<Serves>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -433,7 +276,7 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// The run's runtime was started with its checks locked (or no longer is).
+/// The run's runtime was started with its lock (or no longer is).
 pub fn mark_locked(run_id: &str, on: bool) {
     let mut runs = locked(&LOCKED_RUNS);
     if on {
@@ -443,31 +286,38 @@ pub fn mark_locked(run_id: &str, on: bool) {
     }
 }
 
-/// Whether the run's runtime was started with its checks locked.
+/// Whether the run's runtime was started with its lock.
 #[must_use]
 pub fn is_locked(run_id: &str) -> bool {
     locked(&LOCKED_RUNS).contains(run_id)
 }
 
-/// What the run's lock found when it was laid (pass 2, D3 and D5): the
-/// checks the project held, by name, and those of them that are hard
-/// links (a link made before Auto writes the same file under a name the
-/// profile does not know: Seatbelt judges the path, never the inode).
+/// What the run's lock found when it was laid: the locked files the
+/// project held, those of them that are hard links (a link made before
+/// Auto writes the same file under a name the profile does not know:
+/// Seatbelt judges the path, never the inode), the print of the lent
+/// dependency folders, and the files the person's repository tracked
+/// (the clean verdict's base is those alone: pass 3).
 #[derive(Clone, Debug)]
 pub struct Opening {
     pub root: PathBuf,
     pub listed: HashSet<PathBuf>,
-    /// The walk stopped at its bounds: a file of the checks may be there
-    /// without being listed.
+    /// The walk stopped at its bounds.
     pub truncated: bool,
-    /// The checks whose inode has more than one name, relative.
+    /// The locked files whose inode has more than one name, relative.
     pub linked: Vec<String>,
+    /// The lent dependency folders' print (`super::deps::print`).
+    pub deps: Vec<(String, String)>,
+    /// The files the person's repository tracked, relative; `None` when
+    /// the folder is in no repository (then every file of the run's start
+    /// counts, its caches left out).
+    pub tracked: Option<std::collections::BTreeSet<String>>,
 }
 
 static OPENINGS: LazyLock<Mutex<HashMap<String, Opening>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The checks of `root` that are hard links (`st_nlink > 1`), relative.
+/// The locked files of `root` that are hard links (`st_nlink > 1`).
 #[must_use]
 pub fn hard_linked(root: &Path, listed: &[PathBuf]) -> Vec<String> {
     #[cfg(unix)]
@@ -494,12 +344,21 @@ pub fn hard_linked(root: &Path, listed: &[PathBuf]) -> Vec<String> {
     }
 }
 
-/// The run's lock is laid on `root` now: what it finds is kept for the run.
+/// The run's lock is laid on `root` now: what it finds is kept for the run
+/// (no repository read: every file of the run's start is the base).
 pub fn open_run(run_id: &str, root: &Path) -> Opening {
+    open_run_in(run_id, root, None)
+}
+
+/// [`open_run`], the person's repository read through a view made in
+/// `data_dir` for the files it tracks (the clean verdict's base).
+pub fn open_run_in(run_id: &str, root: &Path, data_dir: Option<&Path>) -> Opening {
     let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let (listed, truncated) = listed_whole(&canonical);
     let opening = Opening {
         linked: hard_linked(&canonical, &listed),
+        deps: super::deps::print_all(&canonical),
+        tracked: super::clean::tracked(&canonical, data_dir),
         root: canonical,
         listed: listed.into_iter().collect(),
         truncated,
@@ -520,8 +379,8 @@ pub fn opening(run_id: &str) -> Option<Opening> {
     locked(&OPENINGS).get(run_id).cloned()
 }
 
-/// The checks of the run that are hard links: Auto is not available while
-/// there is one (pass 2, D3).
+/// The locked files of the run that are hard links: Auto is not available
+/// while there is one (pass 2, D3).
 #[must_use]
 pub fn linked(run_id: &str) -> Vec<String> {
     opening(run_id)
@@ -529,11 +388,11 @@ pub fn linked(run_id: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Each linked check of the run copied beside itself and the copy renamed
-/// over it, so its name holds an inode of its own (the other name keeps
-/// the old one). Written by the app, outside the jail, through the
-/// confined writer, only on the person's gesture (`authority::break_links`
-/// is the one caller). Returns the files still linked.
+/// Each linked file of the run copied beside itself and the copy renamed
+/// over it, so its name holds an inode of its own. Written by the app,
+/// outside the jail, through the confined writer, only on the person's
+/// gesture (`authority::break_links` is the one caller). Returns the files
+/// still linked.
 pub(super) fn break_links(run_id: &str) -> Vec<String> {
     let Some(opening) = opening(run_id) else {
         return Vec::new();
@@ -543,8 +402,6 @@ pub(super) fn break_links(run_id: &str) -> Vec<String> {
     };
     for relative in &opening.linked {
         if let Some(bytes) = folder.read(relative, 64 * 1024 * 1024) {
-            // The confined writer writes a temporary beside it and renames
-            // it over the name: a new inode, the same bytes and mode.
             let _ = folder.write_file(relative, &bytes, crate::code::confined::Mode::Keep);
         }
     }
@@ -556,212 +413,22 @@ pub(super) fn break_links(run_id: &str) -> Vec<String> {
     still
 }
 
-/// Whether `file` is a test this run created (pass 2, D5): a new test's
-/// name, not among the checks the lock listed when it was laid (a walk
-/// that reached its end), and, when it exists, a plain file with one name.
-/// The app writes an edit tool's change of it without the person; every
-/// test that was there is the person's.
-#[must_use]
-pub fn run_created_test(run_id: &str, file: &Path) -> bool {
-    let Some(opening) = opening(run_id) else {
-        return false;
-    };
-    if opening.truncated
-        || !file.starts_with(&opening.root)
-        || opening.listed.contains(file)
-        || !is_new_test_name(file, &opening.root)
-    {
-        return false;
-    }
-    match std::fs::symlink_metadata(file) {
-        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        #[cfg(unix)]
-        Ok(meta) => {
-            use std::os::unix::fs::MetadataExt as _;
-            meta.is_file() && meta.nlink() == 1
-        }
-        #[cfg(not(unix))]
-        Ok(meta) => meta.is_file(),
-    }
-}
-
-/// The tests of a run in Auto that created some (pass 2, D5), for the
-/// checks' runner: the Python tests the lock listed when it was laid that
-/// are still there (`preexisting`), and the ones the run created (`new`),
-/// relative. `None` when the run created none, or when the lock's walk did
-/// not reach its end (then no test is the run's: the new-test lane is off,
-/// [`run_created_test`] is false for every file).
-#[must_use]
-pub fn apart(run_id: &str) -> Option<serde_json::Value> {
-    let opening = opening(run_id)?;
-    if opening.truncated {
-        return None;
-    }
-    let python = |path: &Path| {
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_lowercase)
-            .is_some_and(|name| {
-                name.ends_with(".py") && (name.starts_with("test_") || name.ends_with("_test.py"))
-            })
-    };
-    let relative = |path: &Path| {
-        path.strip_prefix(&opening.root)
-            .ok()
-            .map(|rel| rel.to_string_lossy().into_owned())
-    };
-    let (now, _) = listed_whole(&opening.root);
-    let mut new: Vec<String> = now
-        .iter()
-        .filter(|path| python(path) && !opening.listed.contains(*path))
-        .filter_map(|path| relative(path))
-        .collect();
-    if new.is_empty() {
-        return None;
-    }
-    new.sort();
-    let mut preexisting: Vec<String> = opening
-        .listed
-        .iter()
-        .filter(|path| python(path) && path.is_file())
-        .filter_map(|path| relative(path))
-        .collect();
-    preexisting.sort();
-    Some(serde_json::json!({"preexisting": preexisting, "new": new}))
-}
-
-/// Whether the person lifted the lock for this file of this run
-/// ([`super::authority::unlock`], their gesture alone).
-#[must_use]
-pub fn unlocked(run_id: &str, path: &Path) -> bool {
-    super::authority::unlocked(run_id, path)
-}
-
-/// How long a card's offer to unlock its file stands.
-pub const OFFER_LIFE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
-
-/// What a card offers the person: to lift the lock of one file for one
-/// run. The ticket is the app's; the offer is bound to the run, the session
-/// that asked, the call that raised it and the file the card shows.
-#[derive(Clone, Debug)]
-pub struct Offer {
-    pub run_id: String,
-    pub session_id: String,
-    pub call_id: String,
-    /// The run's folder, canonical.
-    pub root: PathBuf,
-    /// The file, as the kernel reaches it.
-    pub file: PathBuf,
-    /// The file as the card shows it (relative to the folder).
-    pub shown: String,
-    issued: std::time::Instant,
-}
-
-static OFFERS: LazyLock<Mutex<HashMap<String, Offer>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// A card offers to lift the lock of `file` for this run: its ticket.
-#[must_use]
-pub fn offer_unlock(
-    run_id: &str,
-    session_id: &str,
-    call_id: &str,
-    root: &Path,
-    file: &Path,
-    shown: &str,
-) -> String {
-    offer_unlock_at(
-        run_id,
-        session_id,
-        call_id,
-        root,
-        file,
-        shown,
-        std::time::Instant::now(),
-    )
-}
-
-/// The most offers held: past it, the oldest goes (pass 2, D9: never all
-/// of them, or the agent could clear a card's offer by raising others).
-const MAX_OFFERS: usize = 256;
-
-/// [`offer_unlock`] issued at `issued` (a test sets its clock).
-pub(crate) fn offer_unlock_at(
-    run_id: &str,
-    session_id: &str,
-    call_id: &str,
-    root: &Path,
-    file: &Path,
-    shown: &str,
-    issued: std::time::Instant,
-) -> String {
-    let ticket = uuid::Uuid::new_v4().simple().to_string();
-    let mut offers = locked(&OFFERS);
-    offers.retain(|_, offer| offer.issued.elapsed() < OFFER_LIFE);
-    while offers.len() >= MAX_OFFERS {
-        let Some(oldest) = offers
-            .iter()
-            .min_by_key(|(_, offer)| offer.issued)
-            .map(|(ticket, _)| ticket.clone())
-        else {
-            break;
-        };
-        offers.remove(&oldest);
-    }
-    offers.insert(
-        ticket.clone(),
-        Offer {
-            run_id: run_id.to_string(),
-            session_id: session_id.to_string(),
-            call_id: call_id.to_string(),
-            root: root.to_path_buf(),
-            file: file.to_path_buf(),
-            shown: shown.to_string(),
-            issued,
-        },
-    );
-    ticket
-}
-
-/// The offer behind a ticket, if what the card showed is what it binds:
-/// the ticket is used by this attempt whatever it finds (a wrong one never
-/// gets a second try). Refused when it expired, was used, belongs to
-/// another session or another run, or names another file than the one the
-/// card showed, compared as written and as the kernel reaches it now.
-pub fn redeem(
-    ticket: &str,
-    session_id: &str,
-    shown: &str,
-    run_of_session: Option<&str>,
-) -> Result<Offer, &'static str> {
-    let offer = locked(&OFFERS)
-        .remove(ticket)
-        .ok_or("no such offer, or used")?;
-    if offer.issued.elapsed() >= OFFER_LIFE {
-        return Err("the offer expired");
-    }
-    if offer.session_id != session_id || run_of_session != Some(offer.run_id.as_str()) {
-        return Err("the offer is another session's or another run's");
-    }
-    if offer.shown != shown || resolved(shown, &offer.root) != offer.file {
-        return Err("the offer names another file");
-    }
-    if !is_locked_path(&offer.file, &offer.root) {
-        return Err("the file is not a locked check");
-    }
-    Ok(offer)
-}
-
-/// The floor sent this edit to the person: the app writes it if the
-/// runtime runs it (that is, once the person approved it).
-pub fn expect_serve(run_id: &str, call_id: &str, session: &str, args_sha256: &str) {
+/// The floor sent this edit of `decided` (relative, as the kernel reached
+/// it when the call was decided) to the person: the app writes it if the
+/// runtime runs it (that is, once the person approved it), there and
+/// nowhere else (pass 3, N5).
+pub fn expect_serve(run_id: &str, call_id: &str, session: &str, args_sha256: &str, decided: &str) {
     let mut serves = locked(&SERVES);
     if serves.len() > 256 {
         serves.clear();
     }
     serves.insert(
         (run_id.to_string(), call_id.to_string()),
-        (session.to_string(), args_sha256.to_string()),
+        Served {
+            session: session.to_string(),
+            args_sha256: args_sha256.to_string(),
+            decided: decided.to_string(),
+        },
     );
 }
 
@@ -792,6 +459,14 @@ pub fn args_digest(args: &serde_json::Value) -> String {
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Run between the checks of [`serve_write`] and its write (a test
+    /// swaps a folder for a link there: the race the descriptors close).
+    pub(crate) static BEFORE_WRITE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+}
+
 /// What an approved edit asks the app to write.
 #[derive(Debug, serde::Deserialize)]
 pub struct ServeWrite {
@@ -803,9 +478,13 @@ pub struct ServeWrite {
 }
 
 /// Writes an approved edit of a locked file, outside the jail, through the
-/// confined writer of `root`: the expectation the floor recorded for this
-/// call (its session and the hash of its arguments) used once, a `write_file`
-/// or a `patch` that replaces text, nothing else.
+/// confined writer of `root` (each folder opened from the one before with
+/// `O_NOFOLLOW`, the file renamed into place: a link on the way is refused,
+/// never followed): the expectation the floor recorded for this call (its
+/// session, the hash of its arguments, the file decided) used once, at the
+/// file decided, and only while the path the call names still reaches it
+/// (pass 3, N5: a folder swapped for a link between the decision and the
+/// write is refused).
 pub fn serve_write(run_id: &str, root: &Path, asked: &ServeWrite) -> Result<String, String> {
     let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let root = canonical.as_path();
@@ -813,26 +492,38 @@ pub fn serve_write(run_id: &str, root: &Path, asked: &ServeWrite) -> Result<Stri
     // The arguments written are the ones the person was asked about: their
     // hash, computed here, is the one the question carried.
     let digest = args_digest(&asked.args);
-    match expected {
-        Some((session, hash))
-            if session == asked.session_id && hash == digest && hash == asked.args_sha256 => {}
+    let decided = match expected {
+        Some(served)
+            if served.session == asked.session_id
+                && served.args_sha256 == digest
+                && digest == asked.args_sha256 =>
+        {
+            served.decided
+        }
         _ => return Err("no approved edit of this file waits".into()),
-    }
+    };
     let raw = asked
         .args
         .get("path")
         .and_then(serde_json::Value::as_str)
         .ok_or("no path")?;
-    let absolute = resolved(raw, root);
-    if !is_locked_path(&absolute, root) {
-        return Err("only a locked check is written for you".into());
-    }
-    let relative = absolute
+    // Checked again now: the path still reaches the file decided, and that
+    // file is still one the lock holds.
+    let now = resolved(raw, root);
+    let reached = now
         .strip_prefix(root)
-        .map_err(|_| "the file is not in the project")?
-        .to_string_lossy()
-        .into_owned();
+        .map(|rel| rel.to_string_lossy().into_owned())
+        .map_err(|_| "the file is not in the project")?;
+    if reached != decided || !is_locked_path(&root.join(&decided), root) {
+        return Err("the path changed since the person was asked".into());
+    }
     let folder = crate::code::confined::Root::open(root).map_err(|error| error.to_string())?;
+    #[cfg(test)]
+    BEFORE_WRITE.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
+        }
+    });
     let bytes = match asked.tool_name.as_str() {
         "write_file" => asked
             .args
@@ -863,7 +554,7 @@ pub fn serve_write(run_id: &str, root: &Path, asked: &ServeWrite) -> Result<Stri
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
             let current = folder
-                .read(&relative, 16 * 1024 * 1024)
+                .read(&decided, 16 * 1024 * 1024)
                 .ok_or("the file cannot be read")?;
             let current = String::from_utf8(current).map_err(|_| "the file is not text")?;
             let count = current.matches(old).count();
@@ -881,84 +572,84 @@ pub fn serve_write(run_id: &str, root: &Path, asked: &ServeWrite) -> Result<Stri
         }
     };
     // The net's one exemption: this file, for the step of this call, once.
-    super::net::served(run_id, &relative);
+    super::net::served(run_id, &decided);
     folder
-        .write_file(&relative, &bytes, crate::code::confined::Mode::Keep)
+        .write_file(&decided, &bytes, crate::code::confined::Mode::Keep)
         .map_err(|error| error.to_string())?;
-    Ok(relative)
+    Ok(decided)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Pass 2, D4 (M2) and D9: an offer is good for 30 minutes and no more,
-    /// and raising many offers pushes out the oldest, never a fresh one.
+    /// Pass 3, N5: the app writes at the file decided, and a folder of its
+    /// path swapped for a link after the checks (the race a background
+    /// process of the agent could win) is refused at the write itself:
+    /// each folder is opened from the one before with `O_NOFOLLOW`. The
+    /// path the call names, swapped before the write, is refused too.
     #[test]
-    fn an_offer_expires_and_a_flood_never_clears_a_fresh_one() {
-        let root = Path::new("/p");
-        let file = Path::new("/p/tests/test_x.py");
-        let now = std::time::Instant::now();
-        let Some(old) = now.checked_sub(OFFER_LIFE + std::time::Duration::from_secs(1)) else {
-            return;
+    #[cfg(unix)]
+    fn a_serve_writes_the_file_decided_and_never_through_a_swapped_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("p");
+        let outside = dir.path().canonicalize().unwrap().join("outside");
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(outside.join("workflows")).unwrap();
+        std::fs::write(root.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+        std::fs::write(outside.join("workflows/ci.yml"), "theirs\n").unwrap();
+        let args = serde_json::json!({"path": ".github/workflows/ci.yml", "content": "on: pull_request\n"});
+        let asked = |call: &str| ServeWrite {
+            session_id: "s".into(),
+            tool_call_id: call.into(),
+            tool_name: "write_file".into(),
+            args: args.clone(),
+            args_sha256: args_digest(&args),
         };
-        let stale = offer_unlock_at("run_exp", "s_exp", "c1", root, file, "tests/test_x.py", old);
+        // The folder swapped between the checks and the write.
+        expect_serve(
+            "run_n5",
+            "c1",
+            "s",
+            &args_digest(&args),
+            ".github/workflows/ci.yml",
+        );
+        let (from, to) = (root.join(".github"), outside.clone());
+        BEFORE_WRITE.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&from, from.with_file_name(".github-real")).unwrap();
+                std::os::unix::fs::symlink(&to, &from).unwrap();
+            }));
+        });
+        assert!(serve_write("run_n5", &root, &asked("c1")).is_err());
         assert_eq!(
-            redeem(&stale, "s_exp", "tests/test_x.py", Some("run_exp")).err(),
-            Some("the offer expired")
+            std::fs::read_to_string(outside.join("workflows/ci.yml")).unwrap(),
+            "theirs\n"
         );
-        // Used once, even refused: never a second try.
-        assert_eq!(
-            redeem(&stale, "s_exp", "tests/test_x.py", Some("run_exp")).err(),
-            Some("no such offer, or used")
-        );
-        let Some(almost) = now.checked_sub(OFFER_LIFE - std::time::Duration::from_secs(5)) else {
-            return;
-        };
-        let fresh = offer_unlock_at(
-            "run_exp",
-            "s_exp",
-            "c2",
-            root,
-            file,
-            "tests/test_x.py",
-            almost,
-        );
-        assert!(redeem(&fresh, "s_exp", "tests/test_x.py", Some("run_exp")).is_ok());
-        // Redeemed at the edge: the life is checked when it is used too.
-        let edge = offer_unlock_at(
-            "run_exp",
-            "s_exp",
+        std::fs::remove_file(root.join(".github")).unwrap();
+        std::fs::rename(root.join(".github-real"), root.join(".github")).unwrap();
+        // The path the call names swapped before the serve: refused, since
+        // it no longer reaches the file decided.
+        expect_serve("run_n5", "c2", "s", &args_digest(&args), "src/ci.yml");
+        assert!(serve_write("run_n5", &root, &asked("c2")).is_err());
+        // Unswapped, the file decided is written, once.
+        expect_serve(
+            "run_n5",
             "c3",
-            root,
-            file,
-            "tests/test_x.py",
-            almost,
+            "s",
+            &args_digest(&args),
+            ".github/workflows/ci.yml",
         );
-        if let Some(offer) = locked(&OFFERS).get_mut(&edge) {
-            offer.issued = old;
-        }
         assert_eq!(
-            redeem(&edge, "s_exp", "tests/test_x.py", Some("run_exp")).err(),
-            Some("the offer expired")
+            serve_write("run_n5", &root, &asked("c3")).as_deref(),
+            Ok(".github/workflows/ci.yml")
         );
-        let kept = offer_unlock("run_keep", "s_keep", "c0", root, file, "tests/test_x.py");
-        for n in 0..(MAX_OFFERS + 40) {
-            let _ = offer_unlock(
-                "run_flood",
-                "s_flood",
-                &format!("f{n}"),
-                root,
-                file,
-                "tests/test_x.py",
-            );
-        }
-        assert!(locked(&OFFERS).len() <= MAX_OFFERS);
-        // The flood pushed out older offers one by one: the card's own
-        // offer went only once it was the oldest, never all at once.
-        let left = locked(&OFFERS).len();
-        assert!(left >= MAX_OFFERS - 1, "{left}");
-        let _ = kept;
+        assert_eq!(
+            std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap(),
+            "on: pull_request\n"
+        );
+        assert!(serve_write("run_n5", &root, &asked("c3")).is_err(), "once");
     }
 
     #[test]
@@ -971,56 +662,53 @@ mod tests {
         );
     }
 
+    /// Pass 3: what acts outside the run is locked, and the lent
+    /// dependency folders; the tests, their configurations, the manifests
+    /// and the caches are the run's to write (the clean verdict ignores
+    /// them).
     #[test]
-    fn the_patterns_lock_the_checks_and_nothing_else() {
+    fn the_patterns_lock_what_acts_outside_the_run_and_nothing_else() {
         let root = Path::new("/p");
         for path in [
-            "/p/tests/test_x.py",
-            "/p/Tests/x.py",
-            "/p/src/test/a.rs",
-            "/p/a/__tests__/b.js",
-            "/p/test_x.py",
-            "/p/src/x_test.go",
-            "/p/web/app.test.ts",
-            "/p/web/APP.SPEC.TSX",
-            "/p/conftest.py",
-            "/p/pytest.ini",
+            "/p/.git/hooks/pre-commit",
+            "/p/.GIT/Hooks/pre-push",
+            "/p/.git/config",
             "/p/.github/workflows/ci.yml",
             "/p/.GitHub/Workflows/ci.yml",
+            "/p/.github/actions/x/action.yml",
             "/p/.husky/pre-commit",
-            "/p/jest.config.js",
-            "/p/tsconfig.json",
-            "/p/tsconfig.build.json",
-            "/p/scripts/test.sh",
             "/p/.pre-commit-config.yaml",
-            "/p/tests",
-            // Pass 2, D2: the shared manifests and the checkers named so.
-            "/p/package.json",
-            "/p/web/package.json",
-            "/p/pyproject.toml",
-            "/p/setup.cfg",
-            "/p/Cargo.toml",
-            "/p/crates/a/Cargo.toml",
-            "/p/Makefile",
-            "/p/GNUmakefile",
-            "/p/justfile",
-            "/p/Taskfile.yml",
-            "/p/.cargo/config.toml",
-            "/p/noxfile.py",
-            "/p/src/verify_totals.py",
-            "/p/scripts/verify.sh",
+            "/p/.gitlab-ci.yml",
+            "/p/Jenkinsfile",
+            "/p/.gitmodules",
+            "/p/.subrosa/rules.json",
+            "/p/.claude/settings.json",
+            "/p/.claude/commands/x.md",
+            "/p/node_modules/left-pad/index.js",
+            "/p/.venv/lib/python3.12/site-packages/x.pth",
+            "/p/venv",
         ] {
             assert!(is_locked_path(Path::new(path), root), "{path}");
         }
         for path in [
             "/p/src/lib.rs",
             "/p/README.md",
-            "/p/src/testing.rs",
-            "/p/docs/spec.md",
-            "/q/tests/x.py",
-            "/p/package-lock.json",
-            "/p/Cargo.lock",
-            "/p/src/verifying.rs",
+            "/p/tests/test_x.py",
+            "/p/conftest.py",
+            "/p/pytest.ini",
+            "/p/.pytest.ini",
+            "/p/pytest.toml",
+            "/p/setup.cfg",
+            "/p/pyproject.toml",
+            "/p/package.json",
+            "/p/Cargo.toml",
+            "/p/Makefile",
+            "/p/vite.config.ts",
+            "/p/.babelrc",
+            "/p/__pycache__/conftest.cpython-312-pytest-9.0.2.pyc",
+            "/p/target/debug/deps/total-0123",
+            "/p/web/node_modules/x.js",
+            "/q/.github/workflows/ci.yml",
         ] {
             assert!(!is_locked_path(Path::new(path), root), "{path}");
         }

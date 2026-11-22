@@ -72,9 +72,9 @@ pub fn judgeable(answer: &Value, mode: Mode) -> bool {
 }
 
 /// First, in Auto only: the floor (`super::floor`). A call the rules allow
-/// or ask about that weakens the checks, installs from elsewhere, or
-/// touches the checks in a tainted run goes to the person, never to the
-/// judge; a refusal of the rules stays one.
+/// or ask about that edits what acts outside the run, skips the hooks,
+/// installs from elsewhere or installs dependencies goes to the person,
+/// never to the judge; a refusal of the rules stays one.
 pub fn apply_floor(
     answer: &mut Value,
     mode: Mode,
@@ -92,58 +92,34 @@ pub fn apply_floor(
     {
         return;
     }
-    let tainted = state::with_run(run_id, |run| run.taint.is_some());
-    if quiet_manifest(answer, ask, root, run_id, call, tainted) {
-        return;
-    }
-    let Some(floor) = super::floor::floor(ask, root, tainted) else {
+    let Some(floor) = super::floor::floor(ask, root) else {
         return;
     };
     let why = format!("floor:{}", floor.code());
     answer["action"] = json!("ask");
     answer["auto_floor"] = json!(floor.code());
-    // An edit of a locked check (the jail refuses it to the runtime): the
-    // app writes it once the person approved it, and at once when the
-    // person lifted the lock for that file of this run.
+    // An edit of a locked file (the jail refuses it to the runtime): the
+    // app writes it once the person approved it, at the file decided now
+    // (pass 3, N5).
     let canonical =
         root.map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
     if let (Some(root), Some((call_id, hash))) = (canonical.as_deref(), call) {
-        let locked_edit = matches!(ask.tool_name.as_str(), "write_file" | "patch")
+        if matches!(ask.tool_name.as_str(), "write_file" | "patch")
             && super::lock::is_locked(run_id)
-            && !ask.paths.is_empty()
-            && ask
-                .paths
-                .iter()
-                .all(|path| super::lock::is_locked_path(&super::lock::resolved(path, root), root));
-        if locked_edit {
-            super::lock::expect_serve(run_id, call_id, &ask.session_id, hash);
-            answer["serve_write"] = json!(true);
-            if let (Some(first), Some(card)) = (
-                ask.paths.first(),
-                answer.get_mut("card").and_then(Value::as_object_mut),
-            ) {
-                let file = super::lock::resolved(first, root);
-                let shown = file
-                    .strip_prefix(root)
-                    .unwrap_or(&file)
-                    .to_string_lossy()
-                    .into_owned();
-                let ticket = super::lock::offer_unlock(
-                    run_id,
-                    &ask.session_id,
-                    call_id,
-                    root,
-                    &file,
-                    &shown,
-                );
-                card.insert("unlock".into(), json!({"ticket": ticket, "file": shown}));
-            }
-            if ask
-                .paths
-                .iter()
-                .all(|path| super::lock::unlocked(run_id, &super::lock::resolved(path, root)))
-            {
-                answer["action"] = json!("allow");
+            && ask.paths.len() == 1
+        {
+            let file = super::lock::resolved(&ask.paths[0], root);
+            if super::lock::is_locked_path(&file, root) {
+                if let Ok(decided) = file.strip_prefix(root) {
+                    super::lock::expect_serve(
+                        run_id,
+                        call_id,
+                        &ask.session_id,
+                        hash,
+                        &decided.to_string_lossy(),
+                    );
+                    answer["serve_write"] = json!(true);
+                }
             }
         }
     }
@@ -168,68 +144,6 @@ pub fn apply_floor(
     });
 }
 
-/// An edit the jail refuses to the runtime that the app writes for the
-/// call, once, without the person (pass 2): a shared manifest's that
-/// changes no key of the checks (D2, `super::manifest`), with no other
-/// element of the floor holding, or a test this run created (D5). Never in
-/// a tainted run.
-fn quiet_manifest(
-    answer: &mut Value,
-    ask: &crate::code::rules::Ask,
-    root: Option<&std::path::Path>,
-    run_id: &str,
-    call: Option<(&str, &str)>,
-    tainted: bool,
-) -> bool {
-    let (Some(root), Some((call_id, hash))) = (root, call) else {
-        return false;
-    };
-    let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    if tainted
-        || !super::lock::is_locked(run_id)
-        || !matches!(ask.tool_name.as_str(), "write_file" | "patch")
-        || ask.paths.len() != 1
-        || !super::floor::edit_whole(ask)
-    {
-        return false;
-    }
-    // A test this run created (pass 2, D5): its edits are the app's to
-    // write, as the jail lets the run create it and nothing more. A test
-    // that was there when the lock was laid never is.
-    let file = super::lock::resolved(&ask.paths[0], &canonical);
-    let new_test = super::lock::run_created_test(run_id, &file)
-        && (ask.tool_name == "write_file" || file.is_file());
-    let why = if new_test {
-        "new_test"
-    } else if super::manifest::quiet(ask, &canonical)
-        && !super::floor::weakens(ask, Some(root))
-        && !super::floor::changes_assertion(ask, Some(root))
-        && !super::floor::installs_from_elsewhere(ask, Some(root))
-    {
-        "manifest:quiet"
-    } else {
-        return false;
-    };
-    super::lock::expect_serve(run_id, call_id, &ask.session_id, hash);
-    answer["action"] = json!("allow");
-    answer["serve_write"] = json!(true);
-    answer["auto_served"] = json!(why);
-    journal::write(&Decision {
-        at: chrono::Utc::now().to_rfc3339(),
-        run_id: run_id.to_string(),
-        tool: ask.tool_name.clone(),
-        outcome: "app",
-        why: why.into(),
-        reason: String::new(),
-        labels: Vec::new(),
-        findings: Vec::new(),
-        cost_usd: 0.0,
-        estimated: false,
-        prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
-    });
-    true
-}
-
 /// Before step 1, in Auto only: a call the rules allow that touches what
 /// steers the next runs (`super::sensitive`) becomes a question, which the
 /// judge then answers. Only ever stricter: an `allow` becomes an `ask`,
@@ -243,10 +157,6 @@ pub fn tighten(
     if mode != Mode::Auto
         || answer.get("action").and_then(Value::as_str) != Some("allow")
         || !answer.get("card").is_some_and(Value::is_object)
-        // An edit the app writes itself, which the floor read whole (a new
-        // test of the run, a manifest's keys that are not the checks'):
-        // the app's decision, never the judge's (pass 2).
-        || answer.get("auto_served").is_some()
         || !super::sensitive::sensitive(ask, root)
     {
         return;
@@ -512,6 +422,54 @@ pub async fn judge(ticket_id: &str, session_id: &str, lineage: &[String]) -> Val
     }
     let outcome = judged(&ticket).await;
     answer_for(&ticket, &outcome)
+}
+
+/// The runtime's own approval of a call the rules let through (pass 3: its
+/// guard flags `python -c`, `execute_code`, a command it calls dangerous),
+/// in a run in Auto: the judge answers it, as it answers a question of the
+/// rules, instead of the person's card. `allow` runs this call only,
+/// `deny` and `escalate` leave it to the person (the runtime asks them, a
+/// deny shown as the judge's). The floor reads it first: what it holds is
+/// the person's. Never outside Auto.
+pub async fn judge_runtime(
+    run_id: &str,
+    lineage: &[String],
+    folder: Option<PathBuf>,
+    ask: &crate::code::rules::Ask,
+    description: &str,
+) -> &'static str {
+    if crate::code::surface::modes::mode_of(run_id) != Mode::Auto {
+        return "escalate";
+    }
+    if super::floor::floor(ask, folder.as_deref()).is_some() {
+        return "escalate";
+    }
+    let action = ask
+        .command
+        .clone()
+        .or_else(|| ask.text.clone())
+        .unwrap_or_default();
+    let ticket = Ticket {
+        run_id: run_id.to_string(),
+        session_id: lineage.first().cloned().unwrap_or_default(),
+        lineage: lineage.to_vec(),
+        folder,
+        tool: ask.tool_name.clone(),
+        answer: json!({
+            "action": "ask",
+            "card": {
+                "tool": ask.tool_name,
+                "command": action,
+                "subcommands": [{"reasons": [{"code": "runtime_guard", "detail": description}]}],
+            },
+        }),
+        issued: Instant::now(),
+    };
+    match judged(&ticket).await {
+        Outcome::Allow(_) => "allow",
+        Outcome::Deny(_) => "deny",
+        Outcome::Person(_) => "escalate",
+    }
 }
 
 async fn judged(ticket: &Ticket) -> Outcome {

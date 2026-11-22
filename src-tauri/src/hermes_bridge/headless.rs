@@ -697,9 +697,10 @@ fn write_sandbox_profile_for_cli(
             &loopback,
         ));
     }
-    // Lot C8.1: a run in Auto has the project's checks locked, after all.
+    // Lot C8.1: a run in Auto has what acts outside it locked, and its
+    // dependency folders lent read-only, after all.
     if options.lock_checks {
-        profile.push_str(&crate::code::auto::lock::checks_section(
+        profile.push_str(&crate::code::auto::lock::outside_section(
             options.working_dir,
         ));
     }

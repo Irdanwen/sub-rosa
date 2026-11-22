@@ -53,9 +53,6 @@ type RuleCard = {
   model?: unknown;
   /** Auto handed this call to the person (lot C8.1): why, in a sentence. */
   auto?: unknown;
-  /** An edit of a check the run's sandbox locks (lot C8.1): the file, and
-   * the app's ticket to lift the lock for this run. */
-  unlock?: unknown;
 };
 
 function text(value: unknown): string {
@@ -471,9 +468,6 @@ type Pending = {
    * the app's own record of the chat's Code mode, never a path in the card
    * (the runtime relays it). */
   offerTrust: boolean;
-  /** The check this edit changes, which the person may unlock for the
-   * run (lot C8.1); the ticket is the app's own. */
-  unlock: { ticket: string; file: string } | null;
 };
 
 /** Rule approvals by session and request: what the card proposes, and the
@@ -483,33 +477,6 @@ const edits = new Map<string, string[]>();
 
 function pendingKey(sessionId: string | undefined, requestId: string): string {
   return `${sessionId ?? ""}\u0000${requestId}`;
-}
-
-function unlockOf(card: RuleCard): { ticket: string; file: string } | null {
-  const unlock = (card.unlock ?? {}) as { ticket?: unknown; file?: unknown };
-  const ticket = text(unlock.ticket);
-  const file = text(unlock.file);
-  return /^[0-9a-f]{32}$/.test(ticket) && file ? { ticket, file } : null;
-}
-
-/** The person lifts the lock of a card's check for this run (lot C8.1):
- * the agent's next edits of that file go on without asking, still written
- * by the app. A refusal is thrown, for the window to say. */
-export async function unlockCheck(
-  sessionId: string | undefined,
-  requestId: string,
-): Promise<string | null> {
-  const asked = pending.get(pendingKey(sessionId, requestId));
-  if (!asked?.unlock || !sessionId) return null;
-  // Rust holds the ticket to the session and the file the card showed, and
-  // names the file it unlocked: that is what the card says afterwards.
-  const confirmed = await invoke<string>("code_auto_unlock", {
-    ticket: asked.unlock.ticket,
-    sessionId,
-    file: asked.unlock.file,
-  });
-  asked.unlock = null;
-  return typeof confirmed === "string" ? confirmed : null;
 }
 
 /** Notes an approval the runtime asks for, when it is a code rule's. */
@@ -529,7 +496,6 @@ export function rememberRuleApproval(
     session: card.session === true,
     cardId: text(card.card_id),
     offerTrust: card.offer_trust === true,
-    unlock: unlockOf(card),
   });
   if (pending.size > 256) {
     const first = pending.keys().next().value;

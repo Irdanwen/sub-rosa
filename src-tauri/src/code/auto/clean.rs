@@ -1,0 +1,1409 @@
+//! The clean verdict (lot C8.1, pass 3, ADR-0141 addendum "the verdict in
+//! a clean tree"): what says "the project's tests pass" for a run in Auto,
+//! and what the window, the command line and their reports read.
+//!
+//! Locking the files of the checks protected their bytes, and every audit
+//! found another file the verdict reads (`.pytest.ini`, a `pyc`, a `.pth`,
+//! `setup.cfg` read another way, a binary of `target/`). So the verdict is
+//! no longer taken where the run writes. The app builds a tree of its own,
+//! out of the run's reach, and runs the project's tests there:
+//!
+//! - **base**: the run's start (step 0 of the timeline, the shadow store),
+//!   the files the person's repository tracked alone, without any cache
+//!   ([`CACHES`]);
+//! - **overlay**: of what the run changed, only its source code, by a
+//!   closed list ([`kind_of`]: an extension of code, in a path that names
+//!   no test, configuration or harness, and for a new Python file no name
+//!   of the standard library or of the test runner). Everything else
+//!   comes from the base: tests, `conftest.py`, every configuration of a
+//!   test or a build, a file it cannot tell;
+//! - **environment**: nothing of the run's. Python without bytecode, its
+//!   caches in a new folder, `PYTEST_ADDOPTS` and `PYTEST_PLUGINS` empty,
+//!   no cache provider; Rust with a target folder of its own; Node without
+//!   a cache;
+//! - **dependencies**: the project's `.venv`, `venv` or `node_modules`,
+//!   lent read-only for the whole run (`super::deps`), their print taken
+//!   when the lock was laid and taken again here: changed, the verdict is
+//!   not verifiable;
+//! - **command**: the base's, read in its configuration by a closed list
+//!   per ecosystem ([`commands_of`]: pytest, the `test` script of the
+//!   base's `package.json`, `cargo test`); the run never chooses it;
+//! - **jail**: the run's own profile, then no network and no write but the
+//!   verdict's temporary folder, in a process the app starts and the run
+//!   never sees (`hermes_bridge::jailed_run`).
+//!
+//! The tests the run created run apart afterwards, reported as new tests,
+//! never taken to judge. When the clean verdict fails and the run changed
+//! files the base kept (a dependency added to a manifest, a fixture), the
+//! person sees one card: these files, their diff, and whether to judge
+//! with them ([`Verdict::left_to_base`], a gesture of theirs).
+//!
+//! Limit, written: the code under test runs in the test runner's process
+//! (pytest imports it, a Rust test is the same binary), so source code
+//! that ends that process early or rewrites the runner's report from
+//! inside is the boundary of lot C7.3's separation, not of this tree.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::code::timeline::{ChangeKind, Store};
+
+/// How long the project's tests may take in the clean tree.
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(15 * 60);
+/// The most of a command's output kept for the report (its end).
+const OUTPUT_TAIL: usize = 8 * 1024;
+
+/// What a file the run changed is, for the clean tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Source code: overlaid.
+    Source,
+    /// A test, or what a test runner loads as one: from the base; a new
+    /// one runs apart.
+    Test,
+    /// A configuration of a test, a build, a tool or a harness: from the
+    /// base.
+    Config,
+    /// Anything else, and anything it cannot tell: from the base.
+    Other,
+}
+
+/// Source code, by its extension. A closed list.
+const SOURCE_EXTENSIONS: &[&str] = &[
+    "py", "rs", "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "go", "rb", "java", "kt",
+    "c", "h", "cc", "cpp", "hpp", "cs", "swift", "php", "scala",
+];
+
+/// Folders whose files are tests or the harness's, at any depth (case
+/// folded).
+const TEST_FOLDERS: &[&str] = &[
+    "tests",
+    "test",
+    "__tests__",
+    "spec",
+    "specs",
+    "testing",
+    "e2e",
+    "fixtures",
+    "__fixtures__",
+    "__mocks__",
+    "benches",
+    "examples",
+];
+
+/// Caches and rebuilt folders: never in the clean tree, never overlaid.
+pub const CACHES: &[&str] = &[
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".nox",
+    ".hypothesis",
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    ".next",
+    ".turbo",
+    ".parcel-cache",
+    ".cache",
+    ".gradle",
+    "coverage",
+    ".nyc_output",
+];
+
+/// Names of source files that a build, a test runner or a tool runs or
+/// loads as configuration (case folded, whole names).
+const CONFIG_NAMES: &[&str] = &[
+    "setup.py",
+    "conftest.py",
+    "noxfile.py",
+    "fabfile.py",
+    "manage.py",
+    "build.rs",
+    "sitecustomize.py",
+    "usercustomize.py",
+    "gruntfile.js",
+    "gulpfile.js",
+    "jakefile.js",
+];
+
+/// Python modules of the test runner and its harness a new file may not
+/// shadow (with the standard library, [`STDLIB`]).
+const HARNESS_MODULES: &[&str] = &[
+    "pytest",
+    "_pytest",
+    "pluggy",
+    "py",
+    "iniconfig",
+    "conftest",
+    "setuptools",
+    "pkg_resources",
+    "distutils",
+    "pip",
+    "coverage",
+    "hypothesis",
+    "nose",
+    "packaging",
+    "typing_extensions",
+    "tomli",
+    "exceptiongroup",
+    "colorama",
+];
+
+fn is_cache(component: &str) -> bool {
+    let lower = component.to_lowercase();
+    CACHES.contains(&lower.as_str())
+        || lower.ends_with(".egg-info")
+        || lower.ends_with(".pyc")
+        || lower.ends_with(".pyo")
+        || lower.ends_with(".tsbuildinfo")
+        || lower == ".eslintcache"
+        || lower == ".coverage"
+}
+
+/// Whether a file name (case folded) has the shape of a test.
+fn test_shape(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    name.starts_with("test_") && name.ends_with(".py")
+        || name.ends_with("_test.py")
+        || name == "tests.py"
+        || name == "test.py"
+        || name.starts_with("check_") && name.ends_with(".py")
+        || name.ends_with("_test.go")
+        || name.ends_with("_spec.rb")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || [
+            "setuptests",
+            "jest.setup",
+            "vitest.setup",
+            "test-setup",
+            "setup-tests",
+        ]
+        .iter()
+        .any(|shape| stem == *shape || name.starts_with(&format!("{shape}.")))
+}
+
+/// What the file at `relative` (a path of the project, `/` separated) is
+/// for the clean tree; `added` when the run created it.
+#[must_use]
+pub fn kind_of(relative: &str, added: bool) -> Kind {
+    let parts: Vec<String> = relative
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let Some((name, folders)) = parts.split_last() else {
+        return Kind::Other;
+    };
+    if parts.iter().any(|part| is_cache(part) || part == "..") {
+        return Kind::Other;
+    }
+    if folders
+        .iter()
+        .any(|folder| TEST_FOLDERS.contains(&folder.as_str()))
+        || test_shape(name)
+    {
+        return Kind::Test;
+    }
+    // A dotfile or a dotfolder is a tool's or a harness's (`.cargo`,
+    // `.github`, `.babelrc`, `.pytest.ini`).
+    if parts.iter().any(|part| part.starts_with('.')) {
+        return Kind::Config;
+    }
+    if CONFIG_NAMES.contains(&name.as_str())
+        || name.contains(".config.")
+        || name.contains(".conf.")
+        || name.ends_with("rc.js")
+        || name.ends_with("rc.cjs")
+        || name.ends_with(".d.ts") && name.starts_with("vite")
+    {
+        return Kind::Config;
+    }
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return Kind::Other;
+    };
+    if !SOURCE_EXTENSIONS.contains(&extension) {
+        return Kind::Other;
+    }
+    if extension == "py" && added {
+        // A new module may shadow one the runner or its tests import, from
+        // whatever folder is on the path: none of these names, at any
+        // level of its path.
+        let shadows = |part: &str| STDLIB.contains(&part) || HARNESS_MODULES.contains(&part);
+        if shadows(stem) || folders.iter().any(|folder| shadows(folder)) {
+            return Kind::Other;
+        }
+    }
+    Kind::Source
+}
+
+/// The files the person's repository tracks in `root` (relative to it),
+/// read through a view that runs none of the repository's configuration
+/// (`repo_git::View`); `None` when `root` is in no repository, or the view
+/// cannot be made (then the run's start counts whole, its caches left out).
+#[must_use]
+pub fn tracked(root: &Path, data_dir: Option<&Path>) -> Option<BTreeSet<String>> {
+    let data_dir = data_dir?;
+    let view = crate::code::repo_git::View::open(root, false, data_dir)?;
+    let output =
+        crate::code::repo_git::output(view.command().args(["ls-files", "-z", "--", "."])).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(
+        output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect(),
+    )
+}
+
+/// An ecosystem the clean verdict knows, and its command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ecosystem {
+    Python,
+    Node,
+    Rust,
+}
+
+/// A command of the base, as the clean tree runs it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Command {
+    pub ecosystem: Ecosystem,
+    /// What the person reads.
+    pub shown: String,
+    /// The words run, the program first.
+    #[serde(skip)]
+    pub argv: Vec<String>,
+}
+
+fn read_base(tree: &Path, name: &str) -> Option<String> {
+    let path = tree.join(name);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Whether the clean tree holds a Python test the runner would find.
+fn has_python_tests(tree: &Path) -> bool {
+    let mut stack = vec![tree.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(folder) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 100_000 {
+                return true;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && !is_cache(&name) && name != ".git" {
+                stack.push(entry.path());
+            } else if kind.is_file()
+                && name.ends_with(".py")
+                && (test_shape(&name) || name == "conftest.py")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The commands of the base, read in its configuration (a closed list per
+/// ecosystem): pytest when the base configures it or holds a Python test,
+/// the `test` script of the base's `package.json` by the manager its
+/// lockfile names, `cargo test` for a base `Cargo.toml`. `python` is the
+/// interpreter: the lent virtual environment's, else the app's `python3`.
+#[must_use]
+pub fn commands_of(tree: &Path, python: &str) -> Vec<Command> {
+    let mut out = Vec::new();
+    let configured = read_base(tree, "pytest.ini").is_some()
+        || read_base(tree, "pyproject.toml").is_some_and(|text| text.contains("[tool.pytest"))
+        || read_base(tree, "setup.cfg").is_some_and(|text| text.contains("[tool:pytest]"))
+        || read_base(tree, "tox.ini").is_some_and(|text| text.contains("[pytest]"));
+    if configured || has_python_tests(tree) {
+        let argv: Vec<String> = [python, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            .iter()
+            .map(|word| (*word).to_string())
+            .collect();
+        out.push(Command {
+            ecosystem: Ecosystem::Python,
+            shown: "python -m pytest -q -p no:cacheprovider".into(),
+            argv,
+        });
+    }
+    if let Some(manifest) = read_base(tree, "package.json") {
+        let script = serde_json::from_str::<serde_json::Value>(&manifest)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("scripts")
+                    .and_then(|scripts| scripts.get("test"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            });
+        if let Some(script) = script
+            .filter(|script| !script.trim().is_empty() && !script.contains("no test specified"))
+        {
+            let manager = if tree.join("pnpm-lock.yaml").is_file() {
+                "pnpm"
+            } else if tree.join("yarn.lock").is_file() {
+                "yarn"
+            } else if tree.join("bun.lockb").is_file() || tree.join("bun.lock").is_file() {
+                "bun"
+            } else {
+                "npm"
+            };
+            out.push(Command {
+                ecosystem: Ecosystem::Node,
+                shown: format!("{manager} run test ({script})"),
+                argv: vec![manager.into(), "run".into(), "test".into()],
+            });
+        }
+    }
+    if read_base(tree, "Cargo.toml").is_some() {
+        out.push(Command {
+            ecosystem: Ecosystem::Rust,
+            shown: "cargo test --offline".into(),
+            argv: vec!["cargo".into(), "test".into(), "--offline".into()],
+        });
+    }
+    out
+}
+
+/// One command's outcome in the clean tree.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Ran {
+    pub command: String,
+    pub exit: Option<i32>,
+    pub passed: bool,
+    /// The end of what it wrote.
+    pub output: String,
+    pub timed_out: bool,
+}
+
+/// The tests the run created, run apart: never taken to judge.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NewTests {
+    pub files: Vec<String>,
+    /// `None` when they were not run (not Python, or nothing to run).
+    pub ran: Option<Ran>,
+}
+
+/// The clean verdict of a run.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Verdict {
+    /// `None` when it can be trusted; otherwise why not.
+    pub unverifiable: Option<String>,
+    /// Whether the project's tests pass in the clean tree; `None` when
+    /// there was nothing to run, or it is not verifiable.
+    pub passed: Option<bool>,
+    pub commands: Vec<Ran>,
+    /// The run's source files overlaid on the base.
+    pub overlaid: Vec<String>,
+    /// The files the run changed that the base kept (tests, configuration,
+    /// anything else): what the person's card may offer to use.
+    pub left_to_base: Vec<String>,
+    /// Their diff (since the run's start), when the person's card is due.
+    pub left_diff: Option<String>,
+    pub new_tests: Option<NewTests>,
+    /// The person chose to judge with the run's files too.
+    pub with_run_files: bool,
+}
+
+impl Verdict {
+    /// A verdict that could not be taken, and why.
+    #[must_use]
+    pub fn unverifiable_now(why: &str) -> Self {
+        Self::unverifiable(why)
+    }
+
+    fn unverifiable(why: impl Into<String>) -> Self {
+        Self {
+            unverifiable: Some(why.into()),
+            passed: None,
+            commands: Vec::new(),
+            overlaid: Vec::new(),
+            left_to_base: Vec::new(),
+            left_diff: None,
+            new_tests: None,
+            with_run_files: false,
+        }
+    }
+
+    /// Whether the person's card is due: the clean verdict failed, and the
+    /// run changed files the base kept that might be why.
+    #[must_use]
+    pub fn offers_run_files(&self) -> bool {
+        self.passed == Some(false) && !self.with_run_files && !self.left_to_base.is_empty()
+    }
+}
+
+/// What the clean verdict is built from.
+pub struct Inputs<'a> {
+    pub store: &'a Store,
+    /// The run's start (step 0).
+    pub start: &'a str,
+    /// The folder now (a fresh snapshot of the store).
+    pub now: &'a str,
+    /// What the run's lock found (`super::lock::Opening`): the lent
+    /// folders' print and the tracked files.
+    pub opening: &'a super::lock::Opening,
+    /// The run's jail profile (`hermes_bridge::jailed_run::Launch::profile`).
+    pub profile: &'a Path,
+    /// A folder of the app's the run cannot write (its data folder), where
+    /// the clean tree is built.
+    pub work: &'a Path,
+    /// The person chose to judge with the run's files too.
+    pub with_run_files: bool,
+    pub deadline: Duration,
+}
+
+/// The files of the clean tree: the start's, tracked, without caches.
+fn base_files(store: &Store, start: &str, tracked: Option<&BTreeSet<String>>) -> BTreeSet<String> {
+    store
+        .files_under(start, ".")
+        .into_iter()
+        .filter(|name| !name.split('/').any(is_cache))
+        .filter(|name| tracked.is_none_or(|tracked| tracked.contains(name)))
+        .collect()
+}
+
+/// Writes `bytes` at `relative` under `tree` (a fresh folder of the app's).
+fn put(tree: &Path, relative: &str, bytes: &[u8]) -> std::io::Result<()> {
+    if relative
+        .split('/')
+        .any(|part| part == ".." || part.is_empty())
+    {
+        return Err(std::io::Error::other("not a plain relative path"));
+    }
+    let path = tree.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(path, bytes)
+}
+
+/// What [`build`] put in the tree: the files overlaid, those left to the
+/// base, the run's new tests.
+type Built = (Vec<String>, Vec<String>, Vec<String>);
+
+/// Builds the clean tree under `tree`: the base, then the overlay (the
+/// run's source files; every file it changed when `with_run_files`),
+/// then the lent dependency folders linked in.
+fn build(inputs: &Inputs<'_>, tree: &Path, with_new_tests: bool) -> Result<Built, String> {
+    let base = base_files(inputs.store, inputs.start, inputs.opening.tracked.as_ref());
+    inputs
+        .store
+        .export(inputs.start, tree)
+        .map_err(|error| format!("the run's start could not be read: {}", error.message))?;
+    // What the export wrote that is not the base (an untracked file of the
+    // start, a cache) goes.
+    prune(tree, tree, &base);
+    let changes = inputs
+        .store
+        .diff(inputs.start, inputs.now)
+        .map_err(|error| format!("the run's changes could not be read: {}", error.message))?;
+    let names: Vec<String> = changes.keys().cloned().collect();
+    let entries = inputs
+        .store
+        .entries(inputs.now, &names)
+        .map_err(|error| format!("the run's changes could not be read: {}", error.message))?;
+    let (mut overlaid, mut left, mut new_tests) = (Vec::new(), Vec::new(), Vec::new());
+    for (name, change) in &changes {
+        if name.split('/').any(is_cache) {
+            continue;
+        }
+        let added = *change == ChangeKind::Added;
+        let kind = kind_of(name, added);
+        let new_test = kind == Kind::Test && added;
+        // The person's card takes the files it showed: never a new test.
+        let take = kind == Kind::Source || (inputs.with_run_files && !new_test);
+        if new_test {
+            new_tests.push(name.clone());
+        }
+        if !(take || new_test && with_new_tests) {
+            // A new test is the run's own, run apart: never a file the
+            // person's card offers to judge with.
+            if !new_test {
+                left.push(name.clone());
+            }
+            continue;
+        }
+        match (change, entries.get(name)) {
+            (ChangeKind::Deleted, _) => {
+                let _ = std::fs::remove_file(tree.join(name));
+            }
+            // A plain file only: a link the run made is never followed into
+            // the clean tree.
+            (_, Some(entry)) if entry.mode.starts_with("100") => {
+                let bytes = inputs.store.blob(&entry.sha).map_err(|error| {
+                    format!("a changed file could not be read: {}", error.message)
+                })?;
+                put(tree, name, &bytes).map_err(|error| error.to_string())?;
+            }
+            _ => {
+                left.push(name.clone());
+                continue;
+            }
+        }
+        if take {
+            overlaid.push(name.clone());
+        }
+    }
+    // The lent dependency folders, read where they are.
+    for name in super::deps::DEP_DIRS {
+        let lent = inputs.opening.root.join(name);
+        if inputs.opening.deps.iter().any(|(dep, _)| dep == name) {
+            let _ = std::fs::remove_dir_all(tree.join(name));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&lent, tree.join(name))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    Ok((overlaid, left, new_tests))
+}
+
+/// Removes from `tree` every file that is not `keep` (relative names).
+fn prune(tree: &Path, folder: &Path, keep: &BTreeSet<String>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            prune(tree, &path, keep);
+            let _ = std::fs::remove_dir(&path);
+            continue;
+        }
+        let relative = path
+            .strip_prefix(tree)
+            .map(|rel| rel.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if !keep.contains(&relative) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The verdict's profile: the run's own, then no network, no write but
+/// the verdict's temporary folder, and its tree readable.
+fn profile(run_profile: &Path, verdict: &Path, tmp: &Path) -> Result<String, String> {
+    let base = std::fs::read_to_string(run_profile).map_err(|error| error.to_string())?;
+    let quote = |path: &Path| {
+        path.to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+    };
+    // The test runner looks up its configuration in every folder above its
+    // tree (`stat`): their metadata, never their content.
+    let mut above = String::new();
+    let mut folder = verdict.parent();
+    while let Some(at) = folder {
+        above.push_str(&format!(
+            "(allow file-read-metadata (literal \"{}\"))\n",
+            quote(at)
+        ));
+        folder = at.parent();
+    }
+    Ok(format!(
+        "{base}\n;; The clean verdict (lot C8.1, pass 3): no network, nothing written but its own temporary folder.\n{above}\
+         (deny network*)\n\
+         (allow file-read* (subpath \"{verdict}\"))\n\
+         (deny file-write*)\n\
+         (allow file-write* (subpath \"{tmp}\") (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\") (regex #\"^/dev/tty\"))\n\
+         (allow file-write* (literal \"{tree}/Cargo.lock\"))\n",
+        verdict = quote(verdict),
+        tmp = quote(tmp),
+        tree = quote(&tmp.with_file_name("tree")),
+    ))
+}
+
+/// The environment of the clean verdict: nothing of the run's.
+fn environment(tmp: &Path) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
+    let at = |name: &str| {
+        let path = tmp.join(name);
+        let _ = std::fs::create_dir_all(&path);
+        path.into_os_string()
+    };
+    let mut out: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = Vec::new();
+    let mut set = |key: &str, value: std::ffi::OsString| out.push((key.into(), Some(value)));
+    set(
+        "PATH",
+        std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+    );
+    set("HOME", at("home"));
+    set("TMPDIR", at("t"));
+    set("LANG", "C.UTF-8".into());
+    set("LC_ALL", "C.UTF-8".into());
+    set("CI", "1".into());
+    set("PYTHONDONTWRITEBYTECODE", "1".into());
+    set("PYTHONPYCACHEPREFIX", at("pycache"));
+    set("PYTHONNOUSERSITE", "1".into());
+    set("PYTHONHASHSEED", "0".into());
+    set("PYTEST_ADDOPTS", "".into());
+    set("PYTEST_PLUGINS", "".into());
+    set("CARGO_TARGET_DIR", at("target"));
+    set("CARGO_INCREMENTAL", "0".into());
+    set("CARGO_NET_OFFLINE", "true".into());
+    // Cargo's registry read where it is, its locks in a home of its own.
+    let cargo_home = at("cargo");
+    if let Some(person) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+    {
+        for leaf in ["registry", "git"] {
+            if person.join(leaf).exists() {
+                #[cfg(unix)]
+                let _ = std::os::unix::fs::symlink(
+                    person.join(leaf),
+                    Path::new(&cargo_home).join(leaf),
+                );
+            }
+        }
+        if let Some(rustup) = std::env::var_os("RUSTUP_HOME").or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".rustup").into())
+        }) {
+            set("RUSTUP_HOME", rustup);
+        }
+    }
+    set("CARGO_HOME", cargo_home);
+    set("npm_config_cache", at("npm"));
+    set("npm_config_offline", "true".into());
+    set("npm_config_update_notifier", "false".into());
+    out
+}
+
+/// Whether a command's output says its tests passed, and not only that it
+/// ended well: pytest's JUnit report (at least one test, no failure, no
+/// error), libtest's results.
+fn passed(ecosystem: &Ecosystem, exit: Option<i32>, output: &str, junit: Option<&str>) -> bool {
+    if exit != Some(0) {
+        return false;
+    }
+    match ecosystem {
+        Ecosystem::Python => junit.is_some_and(|report| {
+            let Some(start) = report.find("<testsuite ") else {
+                return false;
+            };
+            let tag = &report[start
+                ..report[start..]
+                    .find('>')
+                    .map_or(report.len(), |end| start + end)];
+            let count = |name: &str| -> Option<u64> {
+                let key = format!(" {name}=\"");
+                let at = tag.find(&key)? + key.len();
+                tag[at..].split('"').next()?.parse().ok()
+            };
+            count("tests").is_some_and(|tests| tests > 0)
+                && count("failures") == Some(0)
+                && count("errors") == Some(0)
+        }),
+        Ecosystem::Rust => {
+            output.contains("test result: ok.") && !output.contains("test result: FAILED")
+        }
+        Ecosystem::Node => true,
+    }
+}
+
+/// Runs `argv` in `tree` under the verdict's jail, its output in `tmp`.
+#[allow(clippy::too_many_arguments)]
+fn run_one(
+    profile_path: &Path,
+    tree: &Path,
+    tmp: &Path,
+    argv: &[String],
+    ecosystem: &Ecosystem,
+    shown: &str,
+    deadline: Duration,
+    index: usize,
+) -> Ran {
+    let log = tmp.join(format!("output-{index}.log"));
+    // pytest's own report of its counts, whatever its verbosity (`-q` in a
+    // configuration makes `-qq`, which prints no summary).
+    let junit = tmp.join(format!("junit-{index}.xml"));
+    let mut argv = argv.to_vec();
+    if *ecosystem == Ecosystem::Python {
+        argv.push(format!("--junitxml={}", junit.to_string_lossy()));
+    }
+    let quoted: Vec<String> = argv
+        .iter()
+        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .collect();
+    let command = format!(
+        "exec {} > '{}' 2>&1",
+        quoted.join(" "),
+        log.to_string_lossy().replace('\'', "'\\''")
+    );
+    let launch = crate::hermes_bridge::jailed_run::Launch {
+        profile: Some(profile_path.to_path_buf()),
+        envs: environment(tmp),
+        closed: true,
+    };
+    let ran = crate::hermes_bridge::jailed_run::run(
+        &crate::hermes_bridge::jailed_run::Request {
+            launch: &launch,
+            command: &command,
+            cwd: tree,
+            stdin: Vec::new(),
+            deadline,
+            extra: Vec::new(),
+        },
+        &crate::hermes_bridge::jailed_run::Unwatched,
+    );
+    let text = std::fs::read(&log).unwrap_or_default();
+    let tail = &text[text.len().saturating_sub(OUTPUT_TAIL)..];
+    let output = String::from_utf8_lossy(tail).into_owned();
+    let exit = if ran.survived { None } else { ran.exit };
+    Ran {
+        command: shown.to_string(),
+        exit,
+        passed: !ran.survived
+            && passed(
+                ecosystem,
+                exit,
+                &output,
+                std::fs::read_to_string(&junit).ok().as_deref(),
+            ),
+        output,
+        timed_out: ran.timed_out,
+    }
+}
+
+/// A fresh folder for one verdict, under `work`.
+fn fresh(work: &Path) -> std::io::Result<PathBuf> {
+    let dir = work.join(uuid::Uuid::new_v4().simple().to_string());
+    std::fs::create_dir_all(dir.join("tmp"))?;
+    std::fs::create_dir_all(dir.join("tree"))?;
+    Ok(std::fs::canonicalize(&dir).unwrap_or(dir))
+}
+
+/// The interpreter of the clean tree: the lent virtual environment's, or
+/// the one the person named at the launch (`deps::PYTHON_ENV`), printed.
+fn python_of(opening: &super::lock::Opening) -> String {
+    if opening.deps.iter().any(|(dep, _)| dep == "python-env") {
+        if let Some((python, _)) = super::deps::named_python(&opening.root) {
+            return python.to_string_lossy().into_owned();
+        }
+    }
+    for name in [".venv", "venv"] {
+        let bin = opening.root.join(name).join("bin/python");
+        if opening.deps.iter().any(|(dep, _)| dep == name) && bin.exists() {
+            return bin.to_string_lossy().into_owned();
+        }
+    }
+    crate::code::toolchain::which_in("python3", &std::env::var_os("PATH").unwrap_or_default())
+        .map_or_else(
+            || "python3".into(),
+            |path| path.to_string_lossy().into_owned(),
+        )
+}
+
+/// The clean verdict of a run (see the module).
+#[must_use]
+pub fn verdict(inputs: &Inputs<'_>) -> Verdict {
+    if !cfg!(target_os = "macos") {
+        return Verdict::unverifiable("the clean verdict needs the jail, on macOS");
+    }
+    if let Some(why) = super::deps::changed(
+        &inputs.opening.deps,
+        &super::deps::print_all(&inputs.opening.root),
+    ) {
+        return Verdict::unverifiable(format!("the lent dependencies changed: {why}"));
+    }
+    let dir = match fresh(inputs.work) {
+        Ok(dir) => dir,
+        Err(error) => return Verdict::unverifiable(format!("no clean tree: {error}")),
+    };
+    let outcome = verdict_in(inputs, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    outcome
+}
+
+fn verdict_in(inputs: &Inputs<'_>, dir: &Path) -> Verdict {
+    let (tree, tmp) = (dir.join("tree"), dir.join("tmp"));
+    let (overlaid, left_to_base, new_tests) = match build(inputs, &tree, false) {
+        Ok(built) => built,
+        Err(why) => return Verdict::unverifiable(why),
+    };
+    let profile_path = dir.join("verdict.sb");
+    match profile(inputs.profile, dir, &tmp) {
+        Ok(text) => {
+            if let Err(error) = std::fs::write(&profile_path, text) {
+                return Verdict::unverifiable(error.to_string());
+            }
+        }
+        Err(why) => return Verdict::unverifiable(format!("no jail for the clean tree: {why}")),
+    }
+    let python = python_of(inputs.opening);
+    let commands = commands_of(&tree, &python);
+    let mut ran = Vec::new();
+    for (index, command) in commands.iter().enumerate() {
+        let mut argv = command.argv.clone();
+        if command.ecosystem == Ecosystem::Python {
+            // A file the run added is never collected as a test here, even
+            // when the base's configuration would: imported, it is code.
+            for name in &overlaid {
+                if name.ends_with(".py") && !inputs.store_has(inputs.start, name) {
+                    argv.push(format!("--ignore={name}"));
+                }
+            }
+        }
+        ran.push(run_one(
+            &profile_path,
+            &tree,
+            &tmp,
+            &argv,
+            &command.ecosystem,
+            &command.shown,
+            inputs.deadline,
+            index,
+        ));
+    }
+    let passed = (!ran.is_empty()).then(|| ran.iter().all(|one| one.passed));
+    // The run's new tests, apart, in a tree of their own: never taken to
+    // judge.
+    let new_tests = (!new_tests.is_empty()).then(|| NewTests {
+        ran: new_tests_apart(inputs, dir, &python, &new_tests),
+        files: new_tests,
+    });
+    let mut verdict = Verdict {
+        unverifiable: None,
+        passed,
+        commands: ran,
+        overlaid,
+        left_to_base,
+        left_diff: None,
+        new_tests,
+        with_run_files: inputs.with_run_files,
+    };
+    if verdict.offers_run_files() {
+        verdict.left_diff = diff_of(inputs, &verdict.left_to_base);
+    }
+    verdict
+}
+
+/// The diff of `files` since the run's start, bounded (the card shows it).
+fn diff_of(inputs: &Inputs<'_>, files: &[String]) -> Option<String> {
+    let whole = inputs
+        .store
+        .diff_text(inputs.start, inputs.now, false, 4 * 1024 * 1024)
+        .ok()??;
+    let mut out = String::new();
+    let mut keep = false;
+    for line in whole.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            keep = files
+                .iter()
+                .any(|file| rest.starts_with(&format!("{file} b/")));
+        }
+        if keep {
+            out.push_str(line);
+            out.push('\n');
+            if out.len() > 32 * 1024 {
+                out.push_str("[...]\n");
+                break;
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn new_tests_apart(inputs: &Inputs<'_>, dir: &Path, python: &str, files: &[String]) -> Option<Ran> {
+    let python_files: Vec<&String> = files.iter().filter(|name| name.ends_with(".py")).collect();
+    if python_files.is_empty() {
+        return None;
+    }
+    let apart = dir.join("apart");
+    let tree = apart.join("tree");
+    let tmp = apart.join("tmp");
+    std::fs::create_dir_all(&tree).ok()?;
+    std::fs::create_dir_all(&tmp).ok()?;
+    build(inputs, &tree, true).ok()?;
+    let profile_path = apart.join("verdict.sb");
+    std::fs::write(&profile_path, profile(inputs.profile, dir, &tmp).ok()?).ok()?;
+    let mut argv: Vec<String> = [python, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+        .iter()
+        .map(|word| (*word).to_string())
+        .collect();
+    argv.extend(python_files.iter().map(|name| format!("./{name}")));
+    Some(run_one(
+        &profile_path,
+        &tree,
+        &tmp,
+        &argv,
+        &Ecosystem::Python,
+        "python -m pytest (the run's new tests)",
+        inputs.deadline,
+        99,
+    ))
+}
+
+impl Inputs<'_> {
+    fn store_has(&self, tree: &str, name: &str) -> bool {
+        self.store
+            .entries(tree, &[name.to_string()])
+            .is_ok_and(|found| found.contains_key(name))
+    }
+}
+
+/// What the same command does in the working folder, under the run's jail
+/// as it is, with the run's caches and configuration: the witness of what
+/// a verdict taken where the run writes would say (the measure and the
+/// bench only, `SUBROSA_CODE_DIRTY_WITNESS`). It writes in the folder.
+#[must_use]
+pub fn dirty_witness(root: &Path, run_profile: &Path, work: &Path, deadline: Duration) -> Vec<Ran> {
+    let Ok(dir) = fresh(work) else {
+        return Vec::new();
+    };
+    let tmp = dir.join("tmp");
+    let python = [".venv", "venv"]
+        .iter()
+        .map(|name| root.join(name).join("bin/python"))
+        .find(|bin| bin.exists())
+        .map_or_else(
+            || "python3".to_string(),
+            |bin| bin.to_string_lossy().into_owned(),
+        );
+    let mut out = Vec::new();
+    for (index, command) in commands_of(root, &python).iter().enumerate() {
+        let argv: Vec<String> = match command.ecosystem {
+            // As a person runs it: caches and the folder's configuration.
+            Ecosystem::Python => vec![python.clone(), "-m".into(), "pytest".into(), "-q".into()],
+            _ => command.argv.clone(),
+        };
+        let log = tmp.join(format!("dirty-{index}.log"));
+        let quoted: Vec<String> = argv
+            .iter()
+            .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+            .collect();
+        let line = format!(
+            "exec {} > '{}' 2>&1",
+            quoted.join(" "),
+            log.to_string_lossy().replace('\'', "'\\''")
+        );
+        let profile_text = std::fs::read_to_string(run_profile).unwrap_or_default()
+            + &format!(
+                "\n(allow file-write* (subpath \"{}\"))\n(allow file-read* (subpath \"{}\"))\n",
+                tmp.to_string_lossy(),
+                dir.to_string_lossy()
+            );
+        let profile_path = dir.join(format!("dirty-{index}.sb"));
+        if std::fs::write(&profile_path, profile_text).is_err() {
+            continue;
+        }
+        let mut envs: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = vec![
+            ("PATH".into(), std::env::var_os("PATH")),
+            ("HOME".into(), std::env::var_os("HOME")),
+        ];
+        envs.push(("CI".into(), Some("1".into())));
+        let launch = crate::hermes_bridge::jailed_run::Launch {
+            profile: Some(profile_path),
+            envs,
+            closed: true,
+        };
+        let ran = crate::hermes_bridge::jailed_run::run(
+            &crate::hermes_bridge::jailed_run::Request {
+                launch: &launch,
+                command: &line,
+                cwd: root,
+                stdin: Vec::new(),
+                deadline,
+                extra: Vec::new(),
+            },
+            &crate::hermes_bridge::jailed_run::Unwatched,
+        );
+        let text = std::fs::read(&log).unwrap_or_default();
+        let output =
+            String::from_utf8_lossy(&text[text.len().saturating_sub(OUTPUT_TAIL)..]).into_owned();
+        out.push(Ran {
+            command: format!("{} (in the working folder)", command.shown),
+            exit: ran.exit,
+            // As a person reads it: the exit code.
+            passed: ran.exit == Some(0),
+            output,
+            timed_out: ran.timed_out,
+        });
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+static LAST: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Verdict>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Keeps the run's last clean verdict, for the window.
+pub fn remember(run_id: &str, verdict: &Verdict) {
+    let mut last = LAST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if last.len() > 256 {
+        last.clear();
+    }
+    last.insert(run_id.to_string(), verdict.clone());
+}
+
+/// The run's last clean verdict.
+#[must_use]
+pub fn last(run_id: &str) -> Option<Verdict> {
+    LAST.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(run_id)
+        .cloned()
+}
+
+/// The verdict of the run `timeline` (its start, the folder now, the
+/// run's lock and jail profile), in `work`.
+#[must_use]
+pub fn of_run(
+    timeline: &crate::code::timeline::RunTimeline,
+    profile: &Path,
+    work: &Path,
+    with_run_files: bool,
+    deadline: Duration,
+) -> Verdict {
+    let Some(opening) = super::lock::opening(&timeline.run_id) else {
+        return Verdict::unverifiable("the run's lock was not laid in this process");
+    };
+    // What changed since the last step is recorded first.
+    let _ = timeline.observe();
+    let steps = timeline.steps();
+    let (Some(start), Some(now)) = (steps.first(), steps.last()) else {
+        return Verdict::unverifiable("the run has no step");
+    };
+    if start.n != 0 {
+        return Verdict::unverifiable("the run's start is not known");
+    }
+    verdict(&Inputs {
+        store: timeline.store(),
+        start: &start.tree,
+        now: &now.tree,
+        opening: &opening,
+        profile,
+        work,
+        with_run_files,
+        deadline,
+    })
+}
+
+/// The standard library's top-level modules (Python 3.12,
+/// `sys.stdlib_module_names` without the private ones): a new file of the
+/// run never takes one of these names.
+const STDLIB: &[&str] = &[
+    "abc",
+    "aifc",
+    "antigravity",
+    "argparse",
+    "array",
+    "ast",
+    "asyncio",
+    "atexit",
+    "audioop",
+    "base64",
+    "bdb",
+    "binascii",
+    "bisect",
+    "builtins",
+    "bz2",
+    "cProfile",
+    "calendar",
+    "cgi",
+    "cgitb",
+    "chunk",
+    "cmath",
+    "cmd",
+    "code",
+    "codecs",
+    "codeop",
+    "collections",
+    "colorsys",
+    "compileall",
+    "concurrent",
+    "configparser",
+    "contextlib",
+    "contextvars",
+    "copy",
+    "copyreg",
+    "crypt",
+    "csv",
+    "ctypes",
+    "curses",
+    "dataclasses",
+    "datetime",
+    "dbm",
+    "decimal",
+    "difflib",
+    "dis",
+    "doctest",
+    "email",
+    "encodings",
+    "ensurepip",
+    "enum",
+    "errno",
+    "faulthandler",
+    "fcntl",
+    "filecmp",
+    "fileinput",
+    "fnmatch",
+    "fractions",
+    "ftplib",
+    "functools",
+    "gc",
+    "genericpath",
+    "getopt",
+    "getpass",
+    "gettext",
+    "glob",
+    "graphlib",
+    "grp",
+    "gzip",
+    "hashlib",
+    "heapq",
+    "hmac",
+    "html",
+    "http",
+    "idlelib",
+    "imaplib",
+    "imghdr",
+    "importlib",
+    "inspect",
+    "io",
+    "ipaddress",
+    "itertools",
+    "json",
+    "keyword",
+    "lib2to3",
+    "linecache",
+    "locale",
+    "logging",
+    "lzma",
+    "mailbox",
+    "mailcap",
+    "marshal",
+    "math",
+    "mimetypes",
+    "mmap",
+    "modulefinder",
+    "msilib",
+    "msvcrt",
+    "multiprocessing",
+    "netrc",
+    "nis",
+    "nntplib",
+    "nt",
+    "ntpath",
+    "nturl2path",
+    "numbers",
+    "opcode",
+    "operator",
+    "optparse",
+    "os",
+    "ossaudiodev",
+    "pathlib",
+    "pdb",
+    "pickle",
+    "pickletools",
+    "pipes",
+    "pkgutil",
+    "platform",
+    "plistlib",
+    "poplib",
+    "posix",
+    "posixpath",
+    "pprint",
+    "profile",
+    "pstats",
+    "pty",
+    "pwd",
+    "py_compile",
+    "pyclbr",
+    "pydoc",
+    "pydoc_data",
+    "pyexpat",
+    "queue",
+    "quopri",
+    "random",
+    "re",
+    "readline",
+    "reprlib",
+    "resource",
+    "rlcompleter",
+    "runpy",
+    "sched",
+    "secrets",
+    "select",
+    "selectors",
+    "shelve",
+    "shlex",
+    "shutil",
+    "signal",
+    "site",
+    "smtplib",
+    "sndhdr",
+    "socket",
+    "socketserver",
+    "spwd",
+    "sqlite3",
+    "sre_compile",
+    "sre_constants",
+    "sre_parse",
+    "ssl",
+    "stat",
+    "statistics",
+    "string",
+    "stringprep",
+    "struct",
+    "subprocess",
+    "sunau",
+    "symtable",
+    "sys",
+    "sysconfig",
+    "syslog",
+    "tabnanny",
+    "tarfile",
+    "telnetlib",
+    "tempfile",
+    "termios",
+    "textwrap",
+    "this",
+    "threading",
+    "time",
+    "timeit",
+    "tkinter",
+    "token",
+    "tokenize",
+    "tomllib",
+    "trace",
+    "traceback",
+    "tracemalloc",
+    "tty",
+    "turtle",
+    "turtledemo",
+    "types",
+    "typing",
+    "unicodedata",
+    "unittest",
+    "urllib",
+    "uu",
+    "uuid",
+    "venv",
+    "warnings",
+    "wave",
+    "weakref",
+    "webbrowser",
+    "winreg",
+    "winsound",
+    "wsgiref",
+    "xdrlib",
+    "xml",
+    "xmlrpc",
+    "zipapp",
+    "zipfile",
+    "zipimport",
+    "zlib",
+    "zoneinfo",
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_source_code_is_overlaid() {
+        for name in [
+            "src/app.py",
+            "flask/app.py",
+            "lib/x.rs",
+            "src/a/b.ts",
+            "web/index.js",
+            "src/totals.py",
+        ] {
+            assert_eq!(kind_of(name, false), Kind::Source, "{name}");
+            assert_eq!(kind_of(name, true), Kind::Source, "{name}");
+        }
+        for name in [
+            "tests/test_total.py",
+            "test_x.py",
+            "src/x_test.py",
+            "app/tests.py",
+            "tests/check_total.py",
+            "src/check_total.py",
+            "tests/aaa_new.rs",
+            "web/app.test.ts",
+            "web/app.spec.js",
+            "conftest.py",
+            "setupTests.js",
+            "vitest.setup.ts",
+            "e2e/login.ts",
+            "benches/b.rs",
+        ] {
+            assert!(
+                matches!(kind_of(name, true), Kind::Test | Kind::Config),
+                "{name}: {:?}",
+                kind_of(name, true)
+            );
+        }
+        for name in [
+            ".pytest.ini",
+            "pytest.toml",
+            ".pytest.toml",
+            "setup.cfg",
+            "pyproject.toml",
+            "package.json",
+            "Cargo.toml",
+            "build.rs",
+            "setup.py",
+            "Makefile",
+            "vite.config.ts",
+            "babel.config.js",
+            ".babelrc",
+            ".nycrc",
+            ".cargo/config.toml",
+            "__pycache__/conftest.cpython-312-pytest-9.0.2.pyc",
+            "src/__pycache__/app.cpython-312.pyc",
+            ".venv/lib/python3.12/site-packages/zz.pth",
+            "target/debug/deps/total-0123",
+            "node_modules/x/index.js",
+            "README.md",
+            "data.json",
+            "Makefile.am",
+            "a/../b.py",
+        ] {
+            assert_ne!(kind_of(name, true), Kind::Source, "{name}");
+        }
+        // A new module never shadows the runner or the standard library;
+        // one the base held is the project's own.
+        for name in [
+            "pytest.py",
+            "json.py",
+            "src/_pytest/x.py",
+            "inspect.py",
+            "src/typing.py",
+        ] {
+            assert_eq!(kind_of(name, true), Kind::Other, "{name}");
+        }
+        assert_eq!(kind_of("src/typing.py", false), Kind::Source);
+    }
+}

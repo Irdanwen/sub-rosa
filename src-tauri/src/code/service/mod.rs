@@ -424,6 +424,43 @@ pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
     entry.started = started;
 }
 
+/// The jail profile of the runtime that serves `run_id` (its spawn's
+/// launch), if one serves it in this process.
+#[must_use]
+pub fn profile_of_run(run_id: &str) -> Option<PathBuf> {
+    let spawn = lock(&RUN_SPAWNS).get(run_id).cloned()?;
+    lock(&SPAWNS)
+        .get(&spawn)
+        .and_then(|known| known.launch.as_ref())
+        .and_then(|launch| launch.profile.clone())
+}
+
+/// The clean verdict of the run `run_id` (lot C8.1, pass 3,
+/// `code::auto::clean`), built in `work`, a folder of the app's the run
+/// cannot write; kept for the window. Blocking: it runs the project's
+/// tests.
+#[must_use]
+pub fn clean_verdict(
+    run_id: &str,
+    work: &std::path::Path,
+    with_run_files: bool,
+) -> crate::code::auto::clean::Verdict {
+    use crate::code::auto::clean;
+    let verdict = match (run_by_id(run_id), profile_of_run(run_id)) {
+        (Some(timeline), Some(profile)) => clean::of_run(
+            &timeline,
+            &profile,
+            work,
+            with_run_files || crate::code::auto::authority::judges_with_run_files(run_id),
+            clean::DEFAULT_DEADLINE,
+        ),
+        (None, _) => clean::Verdict::unverifiable_now("the run is not followed in this process"),
+        (_, None) => clean::Verdict::unverifiable_now("the run's jail is not known"),
+    };
+    clean::remember(run_id, &verdict);
+    verdict
+}
+
 /// A run's runtime is gone (its calls were closed as orphans): the next
 /// beginning, from whichever spawn now serves it, claims it again.
 pub fn forget_run_spawn(run_id: &str) {
@@ -1167,23 +1204,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 return (200, json!({"tracked": false, "reason": "another runtime"}));
             }
             let route = route.to_string();
-            let run_id = run.run_id.clone();
             match tokio::task::spawn_blocking(move || {
-                let mut answer = crate::code::checks::answer(&route, run.folder(), &body);
-                // A run in Auto that created tests (lot C8.1, pass 2, D5):
-                // the checks' runner runs the tests that were there apart
-                // from the new ones.
-                if route == "/checks/detect" {
-                    if let (Some(apart), Some(detection)) = (
-                        crate::code::auto::lock::apart(&run_id),
-                        answer
-                            .get_mut("detection")
-                            .and_then(serde_json::Value::as_object_mut),
-                    ) {
-                        detection.insert("apart".into(), apart);
-                    }
-                }
-                answer
+                crate::code::checks::answer(&route, run.folder(), &body)
             })
             .await
             {
@@ -1397,7 +1419,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
         // ticket the rules' answer carried, and the results the plugin
         // reports as the judge's context. Behind the same spawn-bound
         // tokens as a rule's question, for a run the asker may act on.
-        ("POST", path @ ("/auto/judge" | "/auto/observe" | "/auto/serve")) => {
+        ("POST", path @ ("/auto/judge" | "/auto/observe" | "/auto/serve" | "/auto/runtime")) => {
             #[derive(serde::Deserialize)]
             struct Judge {
                 session_id: String,
@@ -1409,6 +1431,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 match serde_json::from_slice::<crate::code::auto::lock::ServeWrite>(&request.body) {
                     Ok(asked) => (asked.session_id, Vec::new()),
                     Err(_) => return (400, json!({"error": "a write names its call"})),
+                }
+            } else if path == "/auto/runtime" {
+                match serde_json::from_slice::<RuntimeApproval>(&request.body) {
+                    Ok(asked) => (
+                        asked.question.session_id.clone(),
+                        asked.question.lineage.clone(),
+                    ),
+                    Err(_) => return (400, json!({"error": "an approval names its call"})),
                 }
             } else if path == "/auto/judge" {
                 match serde_json::from_slice::<Judge>(&request.body) {
@@ -1455,12 +1485,39 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 };
             }
             if path == "/auto/observe" {
+                let mut answer = json!({"tracked": true});
                 if let Ok(seen) =
                     serde_json::from_slice::<crate::code::auto::Observed>(&request.body)
                 {
-                    crate::code::auto::observe(&run_id, &seen);
+                    // The person's message coming back: what the app added
+                    // to what they typed (an inclusion, a skill, the
+                    // project's block) is the plugin's to scan and report as
+                    // a piece of its own (pass 3, N1).
+                    if let Some(rest) = crate::code::auto::observe(&run_id, &seen) {
+                        answer["person"] = json!(true);
+                        answer["rest"] = json!(rest
+                            .chars()
+                            .take(crate::code::auto::MAX_OBSERVED_CHARS)
+                            .collect::<String>());
+                    }
                 }
-                return (200, json!({"tracked": true}));
+                return (200, answer);
+            }
+            if path == "/auto/runtime" {
+                // The runtime's own approval of a call the rules let
+                // through, in Auto (pass 3): the judge answers it.
+                let Ok(asked) = serde_json::from_slice::<RuntimeApproval>(&request.body) else {
+                    return (400, json!({"error": "an approval names its call"}));
+                };
+                let verdict = crate::code::auto::arbiter::judge_runtime(
+                    &run_id,
+                    &lineage,
+                    folder,
+                    &asked.question,
+                    &asked.description.chars().take(400).collect::<String>(),
+                )
+                .await;
+                return (200, json!({"tracked": true, "verdict": verdict}));
             }
             let Ok(asked) = serde_json::from_slice::<Judge>(&request.body) else {
                 return (400, json!({"error": "a judge's question names a ticket"}));
@@ -1892,6 +1949,15 @@ pub(crate) fn coords_for_tests(
         .is_some_and(|launch| launch.profile.is_some());
     entry.launch = launch;
     coords
+}
+
+/// The runtime's own approval of a call, in Auto (lot C8.1, pass 3): the
+/// call's rules question as the plugin sent it, and the runtime's reason.
+#[derive(serde::Deserialize)]
+struct RuntimeApproval {
+    question: crate::code::rules::Ask,
+    #[serde(default)]
+    description: String,
 }
 
 #[cfg(test)]

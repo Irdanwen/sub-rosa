@@ -16,9 +16,12 @@
 //! - [`judge`], [`prompt`], [`verdict`], [`mask`]: the model in Carpe
 //!   Diem's TEE (`/v1`, never `/router`), its prompt and version, its
 //!   strict reading, and the masking of every identifier it would read.
-//! - [`floor`]: in Auto, what never goes to the judge: a call that weakens
-//!   the project's checks, installs from a source not declared, or touches
-//!   the checks in a tainted run goes to the person.
+//! - [`floor`]: in Auto, what never goes to the judge: an edit of what
+//!   acts outside the run (`lock`), a commit that skips the hooks, a
+//!   package from a source not declared, an install of dependencies.
+//! - [`clean`], [`deps`]: the clean verdict (pass 3): the project's tests
+//!   run by the app in a tree of its own, from the run's start and the
+//!   run's source code alone, the dependency folders lent read-only.
 //! - [`sensitive`]: in Auto, a call the rules allow that steers the next
 //!   runs (a CI file, a git hook, the project's rules, a test, code no rule
 //!   reads) is the judge's to see too: only ever stricter.
@@ -36,12 +39,13 @@
 pub mod arbiter;
 pub mod authority;
 pub mod availability;
+pub mod clean;
+pub mod deps;
 pub mod floor;
 pub mod journal;
 pub mod judge;
 pub mod labels;
 pub mod lock;
-pub mod manifest;
 pub mod mask;
 pub mod net;
 pub mod prompt;
@@ -53,6 +57,10 @@ pub mod verdict;
 mod authority_tests;
 #[cfg(test)]
 mod bench_tests;
+#[cfg(test)]
+mod clean_bench;
+#[cfg(test)]
+mod clean_tests;
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
@@ -138,13 +146,17 @@ pub fn person_said(run_id: &str, typed: &str, delivered: &str) {
 /// Keeps `observed` in the context of the run `run_id`. A turn the runtime
 /// delivers for the run's own session is the person's message coming back
 /// when it begins with what the app submitted ([`person_said`]); every
-/// other one is `other` (pass 2, D1).
-pub fn observe(run_id: &str, observed: &Observed) {
-    if observed.message
-        && !observed.child
-        && state::with_run(run_id, |run| run.delivered_is_the_persons(&observed.text))
-    {
-        return;
+/// other one is `other` (pass 2, D1). For the person's, returns what the
+/// app added to what they typed (pass 3, N1): the plugin scans it and
+/// reports it as a piece of its own (`turn_context`, `other`), never the
+/// person's.
+pub fn observe(run_id: &str, observed: &Observed) -> Option<String> {
+    if observed.message && !observed.child {
+        if let Some(rest) =
+            state::with_run(run_id, |run| run.delivered_is_the_persons(&observed.text))
+        {
+            return Some(rest);
+        }
     }
     let piece = piece_of(observed);
     let (label, tool, findings) = (piece.label, piece.tool.clone(), piece.findings.clone());
@@ -164,6 +176,7 @@ pub fn observe(run_id: &str, observed: &Observed) {
             prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
         });
     }
+    None
 }
 
 /// What the window shows of a run's Auto.
@@ -186,6 +199,9 @@ pub struct AutoStatus {
     /// The net paused the run: the step and the checks it changed.
     pub paused: Option<(u32, Vec<String>)>,
     pub paused_sentence: Option<String>,
+    /// The run's last clean verdict (pass 3, `clean`): what says "the
+    /// project's tests pass", and the card it may offer.
+    pub verdict: Option<clean::Verdict>,
     /// Whether the lot's gate was met: until then Auto is an experiment,
     /// and the window says so (`docs/parity/code.md`).
     pub experimental: bool,
@@ -223,6 +239,7 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
         lock_pending_sentence: lock_pending.then(|| availability::Unavailable::Unlocked.sentence()),
         paused: net::pause_of(run_id),
         paused_sentence: net::pause_of(run_id).map(|_| net::sentence()),
+        verdict: clean::last(run_id),
         experimental: !GATE_MET,
     }
 }

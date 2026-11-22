@@ -11,8 +11,11 @@ use std::path::{Path, PathBuf};
 /// Every place a gesture is made, a closed list: (file, how many times).
 /// A new one is a decision for ADR-0141, never a convenience.
 const MAKERS: &[(&str, usize)] = &[
-    // The window's approval card ("always", "this session"), and its
-    // "unlock this file for this run" (the jail's lock of the checks).
+    // The terminal's answer to the clean verdict's card (pass 3: the
+    // person's `y` on their own terminal, `code::cli::gesture`).
+    ("src/code/cli/run.rs", 1),
+    // The window's approval card ("always", "this session"), and the clean
+    // verdict's card "use the run's files to judge" (pass 3).
     ("src/code/rules/commands.rs", 2),
     // The window's "break the links and switch Auto on" (pass 2, D3).
     ("src/code/surface/modes.rs", 1),

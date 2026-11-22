@@ -266,9 +266,12 @@ function withBlock(text: string, block: string): string {
   return `${text}${separator}${block}`;
 }
 
-/** Records, for the chat's code run, what the person typed (C8.1 pass 2). */
-export function codeAutoPersonSaid(sessionId: string, text: string): Promise<void> {
-  return invoke<void>("code_auto_person_said", { request: { sessionId, text } });
+/** Records, for the chat's code run, what the person typed (`typed`, the
+ * only words Auto's judge reads as theirs) and what the window submits for
+ * it (`text`: a command's expansion, an included file, a skill), C8.1
+ * passes 2 and 3. */
+export function codeAutoPersonSaid(sessionId: string, text: string, typed: string): Promise<void> {
+  return invoke<void>("code_auto_person_said", { request: { sessionId, text, typed } });
 }
 
 /** Adds the Code mode block to a message when the chat is in Code mode on
@@ -277,6 +280,7 @@ export async function withCodeContext(
   text: string,
   sessionId?: string | null,
   workingDir?: string | null,
+  typed?: string,
 ): Promise<string> {
   if (!sessionId || !workingDir) return text;
   let status: CodeReviewStatus;
@@ -290,7 +294,7 @@ export async function withCodeContext(
   // What the person typed, recorded by the app before the turn is sent: the
   // auto mode reads the person's words from this record alone, never from
   // the turn the runtime delivers (C8.1 pass 2, D1). Never fails a send.
-  await codeAutoPersonSaid(sessionId, text).catch(() => undefined);
+  await codeAutoPersonSaid(sessionId, text, typed ?? text).catch(() => undefined);
   try {
     const prompt = await codeModeBlock(workingDir, sessionId);
     // Plan mode (lot C2.5): the assistant is told, and Rust enforces it.

@@ -165,9 +165,6 @@ fn inside(root: &Path, paths: &[String]) -> Vec<PathBuf> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod apart_tests;
-#[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod plugin_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

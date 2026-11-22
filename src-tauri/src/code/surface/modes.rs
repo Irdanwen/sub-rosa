@@ -421,7 +421,20 @@ pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMo
 #[serde(rename_all = "camelCase")]
 pub struct SaidRequest {
     pub session_id: String,
+    /// What the window submits for the turn (what the person typed, with a
+    /// command's expansion, an included file, a skill).
     pub text: String,
+    /// What the person typed, alone (pass 3, N1): the only words of the
+    /// person's the judge reads. Absent (an older window): nothing is.
+    #[serde(default)]
+    pub typed: Option<String>,
+}
+
+/// What the window's record is: (what the person typed, what the window
+/// submits for it). The typed words alone are the person's (pass 3, N1).
+#[must_use]
+pub fn words_of(request: &SaidRequest) -> (&str, &str) {
+    (request.typed.as_deref().unwrap_or_default(), &request.text)
 }
 
 /// Records what the person typed for the chat's run (nothing for a chat
@@ -429,7 +442,8 @@ pub struct SaidRequest {
 #[tauri::command]
 pub async fn code_auto_person_said(app: AppHandle, request: SaidRequest) -> Result<(), AppError> {
     if let Some(run) = run_of(&app, &request.session_id).await? {
-        crate::code::auto::person_said(&run.id, &request.text, &request.text);
+        let (typed, delivered) = words_of(&request);
+        crate::code::auto::person_said(&run.id, typed, delivered);
     }
     Ok(())
 }

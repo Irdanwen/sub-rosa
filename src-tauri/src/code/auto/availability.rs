@@ -41,10 +41,10 @@ impl Unavailable {
             Self::NoKey => crate::tr!("Auto needs your Carpe Diem key to judge actions."),
             Self::NoRun => crate::tr!("This chat has no code run."),
             Self::Unlocked => crate::tr!(
-                "Auto locks the project's tests in the run's sandbox: the run starts again with your next message."
+                "Auto locks git hooks, the CI and the app's rules for this project in the run's sandbox: the run starts again with your next message."
             ),
             Self::HardLinks => crate::tr!(
-                "Auto is off for this run: some of the project's tests are hard links to other files, which the sandbox cannot lock. Let Sub Rosa break the links to switch Auto on."
+                "Auto is off for this run: some of the files it locks are hard links to other files, which the sandbox cannot lock. Let Sub Rosa break the links to switch Auto on."
             ),
         }
     }
@@ -58,7 +58,7 @@ impl Unavailable {
             return self.sentence();
         }
         crate::tr!(
-            "Auto is off for this run: these tests are hard links to other files, which the sandbox cannot lock: {files}. Let Sub Rosa break the links to switch Auto on.",
+            "Auto is off for this run: these files it locks are hard links to other files, which the sandbox cannot lock: {files}. Let Sub Rosa break the links to switch Auto on.",
             files = linked.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
         )
     }

@@ -4,9 +4,13 @@ import { openDock } from "../../../lib/code/dock";
 import {
   autoBlocked,
   autoLimits,
+  type CleanVerdict,
+  codeAutoVerdict,
   MODES,
+  offersRunFiles,
   type RunModeName,
   useRunMode,
+  verdictSentence,
 } from "../../../lib/code/modes";
 import { t } from "../../../lib/i18n";
 
@@ -124,9 +128,66 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
           {t(auto.lockPendingSentence)}
         </span>
       ) : null}
+      {mode.mode === "auto" ? (
+        <VerdictNote sessionId={sessionId} last={auto?.verdict ?? null} />
+      ) : null}
       {error ? (
         <span className="code-modes-note" data-tone="danger" role="alert">
           {error}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** The run's clean verdict (C8.1 pass 3): the project's tests run by Sub
+ * Rosa in a tree of its own, and, when it failed because the run changed
+ * files the clean tree kept from its start, the person's one card. */
+function VerdictNote({ sessionId, last }: { sessionId: string; last: CleanVerdict | null }) {
+  const [verdict, setVerdict] = useState<CleanVerdict | null>(last);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const shown = verdict ?? last;
+  const take = (useRunFiles: boolean) => {
+    setBusy(true);
+    setFailed(false);
+    codeAutoVerdict(sessionId, useRunFiles).then(
+      (taken) => {
+        setVerdict(taken);
+        setBusy(false);
+      },
+      () => {
+        setFailed(true);
+        setBusy(false);
+      },
+    );
+  };
+  return (
+    <span className="code-modes-note" data-role="verdict" role="status">
+      {shown ? `${verdictSentence(shown)} ` : null}
+      <button type="button" className="code-modes-link" disabled={busy} onClick={() => take(false)}>
+        {busy ? t("Running the tests in a clean tree") : t("Check the tests in a clean tree")}
+      </button>
+      {failed ? <span role="alert"> {t("The clean verdict could not be taken.")}</span> : null}
+      {shown && offersRunFiles(shown) ? (
+        <span className="code-modes-card">
+          {t("This run changed {files}; use them to judge?", {
+            files: (shown.leftToBase ?? []).join(", "),
+          })}{" "}
+          {shown.leftDiff ? (
+            <details>
+              <summary>{t("Their diff")}</summary>
+              <pre className="code-modes-diff">{shown.leftDiff}</pre>
+            </details>
+          ) : null}
+          <button
+            type="button"
+            className="code-modes-link"
+            disabled={busy}
+            onClick={() => take(true)}
+          >
+            {t("Use them to judge")}
+          </button>
         </span>
       ) : null}
     </span>

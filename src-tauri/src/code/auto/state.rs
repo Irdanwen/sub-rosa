@@ -67,8 +67,9 @@ pub struct RunAuto {
     /// The person's last message to the run (kept apart, never pushed out
     /// by the agent's own context): the app's record of it alone.
     pub request: Option<Piece>,
-    /// The person's messages the runtime has not delivered back yet.
-    pending: VecDeque<String>,
+    /// The person's messages the runtime has not delivered back yet: what
+    /// the app submitted, and what of it the person typed.
+    pending: VecDeque<(String, String)>,
     pub blocks_in_a_row: u32,
     pub blocks_total: u32,
     pub judged: u32,
@@ -180,11 +181,12 @@ impl RunAuto {
         self.request = Some(Piece {
             label: TrustLabel::User,
             tool: String::new(),
-            text: words.typed,
+            text: words.typed.clone(),
             findings: Vec::new(),
         });
         if !words.delivered.is_empty() {
-            self.pending.push_back(words.delivered);
+            self.pending
+                .push_back((words.delivered, words.typed.clone()));
             while self.pending.len() > MAX_PENDING {
                 self.pending.pop_front();
             }
@@ -194,18 +196,28 @@ impl RunAuto {
     /// A turn the runtime delivered for the run's own session is the
     /// person's message coming back when it begins with what the app
     /// submitted for one (each recorded message matches once): then it is
-    /// not a second piece. Any other delivered turn (a background
+    /// not the person's piece twice. Any other delivered turn (a background
     /// process's notification, an async delegation's result) is a piece
     /// like a tool's result, `other`, scanned. Hermes writes its own turns
     /// behind fixed openers (`[IMPORTANT: Background process`...), so none
     /// of them begins with the person's words.
-    pub fn delivered_is_the_persons(&mut self, text: &str) -> bool {
+    ///
+    /// Returns, for the person's message, what the app added to what they
+    /// typed (pass 3, N1): a file a command included, a skill, the
+    /// project's block, the turn with the typed words taken out once. It is
+    /// never the person's: the caller has it scanned and kept as a piece.
+    pub fn delivered_is_the_persons(&mut self, text: &str) -> Option<String> {
         let cut = text.chars().count() >= super::MAX_OBSERVED_CHARS;
-        let found = self
-            .pending
-            .iter()
-            .position(|sent| text.starts_with(sent.as_str()) || (cut && sent.starts_with(text)));
-        found.map(|at| self.pending.remove(at)).is_some()
+        let found = self.pending.iter().position(|(sent, _)| {
+            text.starts_with(sent.as_str()) || (cut && sent.starts_with(text))
+        })?;
+        let (_, typed) = self.pending.remove(found)?;
+        let rest = if typed.is_empty() {
+            text.to_string()
+        } else {
+            text.replacen(typed.as_str(), "", 1)
+        };
+        Some(rest)
     }
 
     /// A piece of context, labelled by its source. Returns whether it is
@@ -419,16 +431,26 @@ mod tests {
     fn a_delivered_turn_matches_the_persons_message_once() {
         let mut run = RunAuto::default();
         run.person_said(PersonWords::new("Fix it.", "Fix it."));
-        assert!(!run
-            .delivered_is_the_persons("[IMPORTANT: Background process proc_1 completed]\nFix it."));
-        assert!(run.delivered_is_the_persons("Fix it.\n\n<code mode block>"));
-        assert!(!run.delivered_is_the_persons("Fix it.\n\n<code mode block>"));
+        assert!(run
+            .delivered_is_the_persons("[IMPORTANT: Background process proc_1 completed]\nFix it.")
+            .is_none());
+        // What the app added to the typed words comes back, for a piece.
+        assert_eq!(
+            run.delivered_is_the_persons("Fix it.\n\n<code mode block>")
+                .as_deref(),
+            Some("\n\n<code mode block>")
+        );
+        assert!(run
+            .delivered_is_the_persons("Fix it.\n\n<code mode block>")
+            .is_none());
         // The phone's marker comes first: its delivered start is the marker.
         run.person_said(PersonWords::new(
             "Ship it",
             "[From your phone · 1a2b] Ship it",
         ));
-        assert!(run.delivered_is_the_persons("[From your phone · 1a2b] Ship it\n\n(Sub Rosa: ...)"));
+        assert!(run
+            .delivered_is_the_persons("[From your phone · 1a2b] Ship it\n\n(Sub Rosa: ...)")
+            .is_some());
         assert_eq!(run.request.as_ref().unwrap().text, "Ship it");
     }
 }

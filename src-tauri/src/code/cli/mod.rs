@@ -10,6 +10,7 @@ pub mod args;
 pub mod budget;
 mod engine_run;
 pub mod gateway;
+pub mod gesture;
 mod run;
 pub mod sink;
 pub mod state;

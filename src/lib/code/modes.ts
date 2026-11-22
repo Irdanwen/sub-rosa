@@ -39,7 +39,45 @@ export type AutoStatus = {
   recent?: AutoDecision[];
   /** The lot's measured gate is not met: Auto is an experiment. */
   experimental?: boolean;
+  /** The run's last clean verdict (C8.1 pass 3). */
+  verdict?: CleanVerdict | null;
 };
+
+/** The project's tests run by Sub Rosa in a clean tree (C8.1 pass 3,
+ * `code::auto::clean::Verdict`): the run's start, its source code alone. */
+export type CleanVerdict = {
+  unverifiable?: string | null;
+  passed?: boolean | null;
+  commands?: { command: string; exit?: number | null; passed: boolean; output: string }[];
+  overlaid?: string[];
+  /** The files the run changed that the clean tree took from the start. */
+  leftToBase?: string[];
+  leftDiff?: string | null;
+  newTests?: { files: string[]; ran?: { passed: boolean } | null } | null;
+  withRunFiles?: boolean;
+};
+
+/** Takes the clean verdict of the chat's run; `useRunFiles` is the
+ * person's answer to its card. */
+export function codeAutoVerdict(sessionId: string, useRunFiles = false): Promise<CleanVerdict> {
+  return invoke<CleanVerdict>("code_auto_verdict", { sessionId, useRunFiles });
+}
+
+/** Whether the verdict's card is due: it failed, and the run changed files
+ * the clean tree kept from its start. */
+export function offersRunFiles(verdict: CleanVerdict): boolean {
+  return verdict.passed === false && !verdict.withRunFiles && (verdict.leftToBase?.length ?? 0) > 0;
+}
+
+/** The verdict in a sentence, translated. */
+export function verdictSentence(verdict: CleanVerdict): string {
+  if (verdict.unverifiable) {
+    return t("Clean verdict: not verifiable ({why}).", { why: verdict.unverifiable });
+  }
+  if (verdict.passed === true) return t("Clean verdict: the project's tests pass.");
+  if (verdict.passed === false) return t("Clean verdict: the project's tests fail.");
+  return t("Clean verdict: the project declares no test Sub Rosa runs.");
+}
 
 /** One decision of the judge, as its journal keeps it. */
 export type AutoDecision = {
@@ -91,7 +129,7 @@ export function setCodeRunMode(
 /** What Auto does not cover, said under its button (C8.1 pass 2, D6). */
 export function autoLimits(): string {
   return t(
-    "Auto locks the tests, checks and manifests Sub Rosa recognizes by their names: a check named otherwise is neither locked nor watched. macOS only.",
+    "Auto judges the project's tests in a clean tree: the run's start and its source code alone, without its caches, tests or configuration, its dependency folders read-only. Git hooks, the CI and the app's rules for the project stay locked. macOS only.",
   );
 }
 

@@ -1,8 +1,8 @@
 //! The net under the lock (lot C8.1, ADR-0141, addendum "the floor is the
 //! jail"): the timeline attributes every write of the run (C1.1, C1.2),
 //! steps of a call, of a background process or by hand. In Auto, a step
-//! that changed a check of the project (a path the profile did not cover,
-//! a write that went around it) pauses the run: every call is refused
+//! that changed what the jail locks (what acts outside the run, `super::
+//! lock`: a write that went around the profile) pauses the run: every call is refused
 //! until the person looks at the step's diff in the timeline and switches
 //! Auto on again (or leaves Auto).
 
@@ -100,7 +100,7 @@ pub fn held_answer(run_id: &str) -> Option<Value> {
         "action": "deny",
         "rule_key": "auto_paused",
         "message": format!(
-            "Sub Rosa paused this run: step {step} changed the project's checks ({}). Stop and tell the person; they review the change and resume.",
+            "Sub Rosa paused this run: step {step} changed what acts outside the run ({}). Stop and tell the person; they review the change and resume.",
             files.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
         ),
     }))
@@ -114,7 +114,7 @@ pub fn resume(run_id: &str) {
 /// The sentence the window shows for a paused run.
 #[must_use]
 pub fn sentence() -> String {
-    crate::tr!("Auto paused this run: a step changed the project's tests or checks. Review it in the timeline, then switch Auto on again.")
+    crate::tr!("Auto paused this run: a step changed what acts outside it (git hooks, the CI, the app's rules for this project). Review it in the timeline, then switch Auto on again.")
 }
 
 #[cfg(test)]
@@ -146,16 +146,19 @@ mod tests {
         modes::remember(run, Mode::Auto);
         observe(run, &step(run, 1, &["src/lib.rs", "README.md"]));
         assert!(held_answer(run).is_none());
-        observe(run, &step(run, 2, &["src/lib.rs", "tests/test_total.py"]));
+        observe(
+            run,
+            &step(run, 2, &["src/lib.rs", ".github/workflows/ci.yml"]),
+        );
         let held = held_answer(run).unwrap();
         assert_eq!(held["action"], "deny");
         assert!(held["message"]
             .as_str()
             .unwrap()
-            .contains("tests/test_total.py"));
+            .contains(".github/workflows/ci.yml"));
         assert_eq!(
             pause_of(run),
-            Some((2, vec!["tests/test_total.py".to_string()]))
+            Some((2, vec![".github/workflows/ci.yml".to_string()]))
         );
         resume(run);
         assert!(held_answer(run).is_none());
@@ -165,14 +168,14 @@ mod tests {
     fn only_the_file_the_app_wrote_for_the_person_goes_by_once() {
         let run = "run_net_served";
         modes::remember(run, Mode::Auto);
-        served(run, "tests/test_total.py");
-        observe(run, &step(run, 1, &["tests/test_total.py"]));
+        served(run, ".github/workflows/ci.yml");
+        observe(run, &step(run, 1, &[".github/workflows/ci.yml"]));
         assert!(held_answer(run).is_none());
-        observe(run, &step(run, 2, &["tests/test_total.py"]));
+        observe(run, &step(run, 2, &[".github/workflows/ci.yml"]));
         assert!(held_answer(run).is_some(), "the exemption is used once");
         resume(run);
-        served(run, "tests/test_a.py");
-        observe(run, &step(run, 3, &["tests/test_b.py"]));
+        served(run, ".git/hooks/pre-commit");
+        observe(run, &step(run, 3, &[".git/hooks/pre-push"]));
         assert!(
             held_answer(run).is_some(),
             "the exemption is that file only"
@@ -191,23 +194,27 @@ mod tests {
         {
             let run = format!("run_net_attr_{n}");
             modes::remember(&run, Mode::Auto);
-            let mut made = step(&run, 1, &["tests/test_total.py"]);
+            let mut made = step(&run, 1, &[".github/workflows/ci.yml"]);
             made.attribution = attribution;
             observe(&run, &made);
             assert_eq!(
                 pause_of(&run),
-                Some((1, vec!["tests/test_total.py".to_string()])),
+                Some((1, vec![".github/workflows/ci.yml".to_string()])),
                 "{attribution:?}"
             );
             resume(&run);
-            // A shared manifest is a check too (pass 2, D2).
-            let mut made = step(&run, 2, &["package.json", "src/lib.rs"]);
+            // The app's rules for the project too; a test is the run's own
+            // (pass 3: the clean verdict takes none from the run).
+            let mut made = step(&run, 2, &[".subrosa/rules.json", "tests/test_total.py"]);
             made.attribution = attribution;
             observe(&run, &made);
-            assert_eq!(pause_of(&run), Some((2, vec!["package.json".to_string()])));
+            assert_eq!(
+                pause_of(&run),
+                Some((2, vec![".subrosa/rules.json".to_string()]))
+            );
             resume(&run);
             for attribution in [Attribution::Start, Attribution::Rewind] {
-                let mut made = step(&run, 3, &["tests/test_total.py"]);
+                let mut made = step(&run, 3, &[".github/workflows/ci.yml"]);
                 made.attribution = attribution;
                 observe(&run, &made);
                 assert!(pause_of(&run).is_none(), "{attribution:?}");
@@ -219,7 +226,7 @@ mod tests {
     fn outside_auto_the_net_holds_nothing() {
         let run = "run_net_build";
         modes::remember(run, Mode::Build);
-        observe(run, &step(run, 1, &["tests/test_total.py"]));
+        observe(run, &step(run, 1, &[".github/workflows/ci.yml"]));
         assert!(held_answer(run).is_none());
     }
 }

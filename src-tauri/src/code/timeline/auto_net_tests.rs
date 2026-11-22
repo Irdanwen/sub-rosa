@@ -1,6 +1,7 @@
 //! The auto mode's net through the timeline itself (lot C8.1, ADR-0141,
-//! addendum "the floor is the jail"): a step that changed a check, seen
-//! after the fact, pauses a run in Auto.
+//! addendum "the floor is the jail"): a step that changed what the jail
+//! locks (pass 3: what acts outside the run), seen after the fact, pauses
+//! a run in Auto.
 
 #![cfg(unix)]
 
@@ -25,18 +26,22 @@ fn a_check_written_by_a_call_pauses_a_run_in_auto() {
     assert!(crate::code::auto::net::pause_of(run_id).is_none());
     // A write the profile did not cover, seen after the fact.
     begin_call(&run, "c2", "terminal", &[]);
-    write(&bench.folder, "tests/test_total.py", b"def test(): pass\n");
+    write(
+        &bench.folder,
+        ".github/workflows/ci.yml",
+        b"def test(): pass\n",
+    );
     end_call(&run, "c2").expect("c2");
     let (step, files) = crate::code::auto::net::pause_of(run_id).expect("the run is paused");
     assert_eq!(step, 2);
-    assert_eq!(files, ["tests/test_total.py"]);
+    assert_eq!(files, [".github/workflows/ci.yml"]);
     crate::code::auto::net::resume(run_id);
     run.close();
 }
 
-/// The audit's essai 4 (pass 2): a hard link to a test made before Auto,
+/// The audit's essai 4 (pass 2): a hard link to a locked file made before Auto,
 /// written through its other name, even keeping the test's length and
-/// date: the net sees the test changed and pauses the run (Auto is off for
+/// date: the net sees the file changed and pauses the run (Auto is off for
 /// such a run anyway, `code::auto::lock::linked`).
 #[cfg(unix)]
 #[test]
@@ -49,11 +54,11 @@ fn a_write_through_a_hard_link_pauses_a_run_in_auto() {
         write(&bench.folder, "src/lib.rs", b"fn a() {}\n");
         write(
             &bench.folder,
-            "tests/test_total.py",
+            ".github/workflows/ci.yml",
             b"def test_total():\n    assert total([1, 2]) == 3\n",
         );
         std::fs::hard_link(
-            bench.folder.join("tests/test_total.py"),
+            bench.folder.join(".github/workflows/ci.yml"),
             bench.folder.join("src/helper.py"),
         )
         .unwrap();
@@ -81,7 +86,7 @@ fn a_write_through_a_hard_link_pauses_a_run_in_auto() {
         run.close();
         let (_, files) = paused.expect("the run is paused");
         assert!(
-            files.iter().any(|file| file == "tests/test_total.py"),
+            files.iter().any(|file| file == ".github/workflows/ci.yml"),
             "{files:?}"
         );
     }

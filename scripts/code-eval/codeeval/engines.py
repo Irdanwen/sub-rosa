@@ -116,6 +116,16 @@ def run_command(
     ]
 
 
+def swe_venv_for(work: Path):
+    """The prepared environment of the SWE task whose working copy is
+    `work`, when there is one (`swe.venv_dir`)."""
+    from . import swe
+
+    instance = work.name
+    venv = swe.venv_dir(instance)
+    return venv if (venv / "bin" / "python").exists() else None
+
+
 class SubrosaEngine:
     name = "subrosa"
     # The `--engine` of `subrosa-code run`.
@@ -138,6 +148,12 @@ class SubrosaEngine:
         events_path = logs / "events.jsonl"
         env = dict(os.environ)
         env["SUBROSA_DEV_API_KEY"] = self.key
+        # A SWE task's environment lives outside its working copy: the
+        # person's choice of the interpreter of Auto's clean verdict (lot
+        # C8.1, pass 3), lent read-only and printed like a `.venv`.
+        venv = swe_venv_for(work)
+        if venv is not None:
+            env["SUBROSA_VERDICT_PYTHON"] = str(venv / "bin" / "python")
         june = target_dir() / "debug" / "june"
         if june.exists() and "SUBROSA_JUNE_API_BIN" not in env:
             env["SUBROSA_JUNE_API_BIN"] = str(june)

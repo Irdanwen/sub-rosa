@@ -118,7 +118,20 @@ describe("the agent's context", () => {
     // (C8.1 pass 2, D1): the auto mode never reads them from the runtime.
     expect(calls).toContainEqual([
       "code_auto_person_said",
-      { request: { sessionId: "s1", text: "Fix the bug" } },
+      { request: { sessionId: "s1", text: "Fix the bug", typed: "Fix the bug" } },
+    ]);
+    // What the person typed goes apart from what the window submits (C8.1
+    // pass 3, N1): a command's expansion is never their words.
+    await withCodeContext("Fix the issue below.\n\n@ISSUE.md text", "s1", FOLDER, "/fix-issue");
+    expect(calls).toContainEqual([
+      "code_auto_person_said",
+      {
+        request: {
+          sessionId: "s1",
+          text: "Fix the issue below.\n\n@ISSUE.md text",
+          typed: "/fix-issue",
+        },
+      },
     ]);
     // Asked for the chat's own model: Rust reads it from the session.
     expect(calls).toContainEqual([

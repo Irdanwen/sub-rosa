@@ -370,6 +370,12 @@ impl CliTimeline {
         }
     }
 
+    /// The run's timeline itself (the clean verdict reads its start and
+    /// its store, lot C8.1 pass 3).
+    pub(super) fn run_timeline(&self) -> Arc<RunTimeline> {
+        self.run.clone()
+    }
+
     /// The end of an invocation: what background processes wrote after the
     /// last call is recorded, the service lets go of the session, and the
     /// run's row says how it ended.

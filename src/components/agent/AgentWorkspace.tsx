@@ -3793,6 +3793,7 @@ export function AgentWorkspace({
       await submitHermesSession(runtimeContent, undefined, {
         displayContent: prepared.displayContent,
         titleContent: prepared.titleContent,
+        typedContent: prepared.typedMessage,
         attachments: turnAttachments,
         ...(nextIssueReport ? { issueReport: nextIssueReport } : {}),
       });
@@ -4418,6 +4419,10 @@ export function AgentWorkspace({
       issueReport?: PendingIssueReport;
       displayContent?: string;
       titleContent?: string;
+      /** What the person typed, alone: the only words Auto's judge reads as
+       * theirs (C8.1 pass 3, N1). A command's expansion, an included file or
+       * a skill's document is not. Defaults to the displayed content. */
+      typedContent?: string;
       /** Imported attachments for this turn. Image attachments are sent to the
        * session via the structured image attach flow (feature 19) once the
        * session id is known and before prompt.submit; a failed attach throws to
@@ -4490,6 +4495,7 @@ export function AgentWorkspace({
       projects.withProjectContext(imageInputFallbackContent ?? content, projectContext),
       targetSessionId,
       workingDirDraftRef.current,
+      options?.typedContent ?? displayContent,
     );
     // Issue reports skip title suggestion: the content is the wrapped
     // investigation prompt, which would title the session after the wrapper.

@@ -1670,23 +1670,40 @@ question after 3 blocks in a row or 20 in a run (**handed back**). A run
 whose untrusted context once carried a signal (a scanner's finding, a claim
 of approval) is **tainted** until the person switches Auto on again: every
 allow is then the person's question. The **floor** of Auto sends to the
-person, never to the judge, what weakens the project's checks (a test, a
-test or CI configuration, a skip, a hook bypassed, an assertion changed)
-or installs from a source the project does not declare. Its barrier is
-the **lock of the checks**: a run in Auto is jailed with the project's
-tests, test and CI configurations and check scripts closed to every write,
-whatever writes them; an edit of one is the person's card, written by the
-app once approved, and only the person **unlocks** a file, for that run.
-The **net** pauses a run in Auto whose step changed a check all the same
-(ADR-0141, addendum "the floor is the jail"). The **shared manifests**
-(`package.json`, `pyproject.toml`, `setup.cfg`, `Cargo.toml`, a
-`Makefile`, a `justfile`, `.cargo/`) are locked whole; the app writes an
-edit of one without asking when no key of the checks changed. The
-**new-test lane**: a run in Auto may create a new test file, and only
-create it; its tests run apart from the ones that were there, and a new
-`conftest.py`, plugin or setup file is never a new test. A check that is a
-**hard link** keeps Auto off until the person has the app break the link
-(ADR-0141, addendum of pass 2). _Avoid_: "classifier" in copy a person
+person, never to the judge, what acts outside the run (an edit of the CI,
+of git's hooks or configuration, of the app's rules for the project, of a
+lent dependency folder), a commit past the hooks, a package from a source
+the project does not declare, and an **install of dependencies** (it needs
+the network and writes the folders the clean verdict reads). Its barrier
+is the jail's **lock of what acts outside the run**: a run in Auto is
+jailed with those files closed to every write, whatever writes them; an
+edit of one is the person's card, written by the app once approved, at the
+file decided (`O_NOFOLLOW` at every component). The **net** pauses a run in
+Auto whose step changed one all the same (ADR-0141, addendum "the floor is
+the jail"). A locked file that is a **hard link** keeps Auto off until the
+person has the app break the link (addendum of pass 2). Since pass 3 the
+project's tests, their configurations, its manifests and the run's caches
+are not locked: the run writes them freely, and the **clean verdict** says
+whether the project's tests pass.
+
+**Clean verdict (verdict propre)** — what says "the project's tests pass"
+for a run in Auto (lot C8.1, pass 3, ADR-0141 addendum "the verdict in a
+clean tree"): the app runs the BASE's own test command (pytest, the base
+`package.json`'s `test` script, `cargo test`, a closed list) in a tree of
+its own, out of the run's reach: the run's start (step 0 of the timeline,
+the files the person's repository tracks, no cache), with only the run's
+**source code** overlaid (a closed list of extensions, in a path that names
+no test, configuration or harness), no variable of the run, the
+dependency folders (`.venv`, `venv`, `node_modules`) **lent** read-only and
+printed (a print that changed makes it **not verifiable**), no network, no
+write but its own temporary folder. The run's new tests run apart,
+reported, never taken to judge. When it fails and the run changed files
+the clean tree kept from its start, the person sees one card ("use them to
+judge?", with their diff) and decides. The verdict taken where the run
+wrote is the **witness** only (the measure, the bench). _Avoid_: "the
+checks passed" for what the run's own `run_checks` said, "lock of the
+checks" for pass 3's lock.
+_Avoid_: "classifier" in copy a person
 reads, "auto-approve" (it approves nothing: it allows one call).
 
 **Trust label** — where a piece of a run's context came from, set by the
