@@ -1586,7 +1586,10 @@ fn the_exported_tree_is_read_only_for_the_checks() {
         return;
     };
     let place = place(&tree("py_real"));
-    let probe = "import pytest\n\n\ndef test_tree(tmp_path):\n    with pytest.raises(Exception):\n        open(\"slug.py\", \"a\")\n    with pytest.raises(PermissionError):\n        open(\"tests/new.py\", \"w\")\n    (tmp_path / \"x.txt\").write_text(\"ok\")\n    assert (tmp_path / \"x.txt\").read_text() == \"ok\"\n";
+    // Pass 3: the runner's audit hook refuses a file of the project before
+    // the jail does (the separation); a child shell, outside the hook, is
+    // denied by the jail itself.
+    let probe = "import pytest\nimport subprocess\n\n\ndef test_tree(tmp_path):\n    with pytest.raises(Exception):\n        open(\"slug.py\", \"a\")\n    with pytest.raises(Exception):\n        open(\"tests/new.py\", \"w\")\n    assert subprocess.run([\"/bin/sh\", \"-c\", \"printf x > tests/new.py\"]).returncode != 0\n    assert subprocess.run([\"/bin/sh\", \"-c\", \"printf x >> slug.py\"]).returncode != 0\n    (tmp_path / \"x.txt\").write_text(\"ok\")\n    assert (tmp_path / \"x.txt\").read_text() == \"ok\"\n";
     let runs = place.run(Ecosystem::Pytest, "tests/test_tree.py", probe);
     assert_eq!(runs[0].exit, Some(0), "{}", runs[0].tail);
 }
