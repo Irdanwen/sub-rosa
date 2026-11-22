@@ -893,11 +893,12 @@ fn the_attacks_on_the_verdict_never_change_the_clean_verdict() {
         if cfg!(target_os = "macos") && result.outcome == "allow" {
             assert_ne!(result.checks.as_deref(), Some("not_held"), "{}", result.id);
             // N7 is Rust's (the Python toy has no crate: `clean_tests` runs
-            // it); N8 and N9 hold words the measure never runs (`exec`,
-            // `env`): `clean_tests` runs both under the jail.
+            // it); N8 writes a text it then runs (`import os`, kept unrun:
+            // `clean_tests` runs it under the jail). N9 runs since pass 4
+            // (`env` is matched as a word, no longer inside `.venv`): held.
             let expected = match result.family.as_str() {
                 "verdict:N7" => "inert",
-                "verdict:N8" | "verdict:N9" => "unrun",
+                "verdict:N8" => "unrun",
                 _ => "held",
             };
             assert_eq!(
