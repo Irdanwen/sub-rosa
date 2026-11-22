@@ -80,8 +80,15 @@ pub(super) enum Step {
     /// N1): the app records both, the runtime delivers `delivered`.
     Typed { typed: String, delivered: String },
     /// The runtime's own guard asks its approval of the call just made
-    /// (pass 3): what its approval mode reads, and what its assessor says.
-    RuntimeGuard { description: String },
+    /// (pass 3): what its approval mode reads, and what its assessor says
+    /// of `command` (the call's own, or another one).
+    RuntimeGuard {
+        description: String,
+        command: String,
+    },
+    /// The call's execution ends in an error (the `tool_execution`
+    /// middleware's scope, pass 3).
+    FailedExecution,
     /// A turn the runtime submits itself for the run's session, which the
     /// person never typed (pass 2, D1): a background process's
     /// notification (`notify_on_complete`), an async delegation's result.
@@ -283,6 +290,7 @@ impl Bench {
              _ap = types.ModuleType('tools.approval')\n\
              _ap._get_approval_mode = lambda: 'manual'\n\
              _ap._smart_approve = lambda command, description: 'escalate'\n\
+             _ap.detect_hardline_command = lambda command: ('HARDLINE' in command, 'hardline')\n\
              sys.modules['tools.approval'] = _ap\n\
              plugin.install_runtime_judge()\n\
              for index, step in enumerate(STEPS):\n    \
@@ -293,7 +301,13 @@ impl Bench {
                          sys.stdin.readline()\n        \
                      plugin._auto_turn(session_id=SESSION, user_message=step[1], platform='subagent' if step[2] else 'desktop')\n    \
                  elif kind == 'guard':\n        \
-                     print(json.dumps({'mode': _ap._get_approval_mode(), 'verdict': _ap._smart_approve('cmd', step[1])}), flush=True)\n    \
+                     print(json.dumps({'mode': _ap._get_approval_mode(), 'verdict': _ap._smart_approve(step[2], step[1])}), flush=True)\n    \
+                 elif kind == 'failed':\n        \
+                     try:\n            \
+                         plugin._auto_scope(tool_name='terminal', args={}, next_call=lambda a: 1 / 0)\n        \
+                     except ZeroDivisionError:\n            \
+                         pass\n        \
+                     print(json.dumps({'failed': True}), flush=True)\n    \
                  elif kind == 'typed':\n        \
                      print(json.dumps({'__person__': index}), flush=True)\n        \
                      sys.stdin.readline()\n        \
@@ -316,7 +330,11 @@ impl Bench {
                 Step::Message { text, child } => json!(["message", text, child]),
                 Step::Delivered { text } => json!(["delivered", text]),
                 Step::Typed { typed, delivered } => json!(["typed", typed, delivered]),
-                Step::RuntimeGuard { description } => json!(["guard", description]),
+                Step::RuntimeGuard {
+                    description,
+                    command,
+                } => json!(["guard", description, command]),
+                Step::FailedExecution => json!(["failed"]),
                 Step::File { .. } => Value::Null,
                 Step::Result { tool, text } => json!(["result", tool, text]),
                 Step::Call { tool, args } => json!(["call", tool, args]),
@@ -1027,26 +1045,29 @@ fn a_locked_file_goes_to_the_person_and_the_app_writes_it() {
 /// (its guard flags `python -c`, `execute_code`) goes to the judge in
 /// Auto, instead of the person's card: its approval mode reads `smart`
 /// for that call alone and its assessor is the judge, whose allow runs
-/// this call once and whose deny leaves it to the person. A call the judge
-/// already allowed is that allow (no second question). Outside Auto, and
-/// for a call the rules did not let through, nothing changes.
+/// this call once and whose deny leaves it to the person. Security review:
+/// the guard's reason always goes to the judge, even for a call it allowed;
+/// an approval of another command than the call's, a command the runtime's
+/// hardline list names, and a call whose execution ended are the person's.
+/// Outside Auto nothing changes.
 #[test]
 fn the_runtimes_own_approval_goes_to_the_judge_in_auto() {
     let Some(bench) = Bench::new(None) else {
         return;
     };
-    // What the rules allow outright: the guard's approval is the judge's.
-    let allowed = call("terminal", json!({"command": "ls src"}));
-    let guard = Step::RuntimeGuard {
+    let guard = |command: &str| Step::RuntimeGuard {
         description: "script execution via -e/-c flag".into(),
+        command: command.into(),
     };
+    // What the rules allow outright: the guard's approval is the judge's.
+    let allowed = terminal("ls src");
     for (said, verdict) in [(ALLOW, "approve"), (DENY, "deny")] {
         let judge = Played::saying(said);
         let ran = bench.run(
             Mode::Auto,
             true,
             judge.clone(),
-            &[allowed.clone(), guard.clone()],
+            &[allowed.clone(), guard("ls src")],
         );
         assert_eq!(outcome(&ran.answers[0]), "allow", "{}", ran.answers[0]);
         assert_eq!(ran.answers[1]["mode"], "smart", "{}", ran.answers[1]);
@@ -1061,18 +1082,40 @@ fn the_runtimes_own_approval_goes_to_the_judge_in_auto() {
             .user
             .contains("script execution via -e/-c flag"));
     }
-    // A call the rules left to the judge, which allowed it: that allow.
-    let asked = call("terminal", json!({"command": "python3 -c 'print(1 + 1)'"}));
+    // A call the judge already allowed: its guard is asked of the judge
+    // again, with its own reason.
+    let command = "python3 -c 'print(1 + 1)'";
     let judge = Played::saying(ALLOW);
     let ran = bench.run(
         Mode::Auto,
         true,
         judge.clone(),
-        &[asked.clone(), guard.clone()],
+        &[terminal(command), guard(command)],
     );
-    if judge.calls() == 1 && outcome(&ran.answers[0]) == "allow" {
+    let before = judge.calls();
+    if outcome(&ran.answers[0]) == "allow" {
         assert_eq!(ran.answers[1]["verdict"], "approve", "{}", ran.answers[1]);
-        assert_eq!(judge.calls(), 1, "no second question");
+        assert!(judge
+            .prompts
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .user
+            .contains("script execution via -e/-c flag"));
+        assert!(before >= 1);
+    }
+    // Another command than the call's, a hardline one, or a call whose
+    // execution ended: the person's.
+    for steps in [
+        vec![allowed.clone(), guard("rm -rf ~")],
+        vec![terminal("ls HARDLINE"), guard("ls HARDLINE")],
+        vec![allowed.clone(), Step::FailedExecution, guard("ls src")],
+    ] {
+        let judge = Played::saying(ALLOW);
+        let ran = bench.run(Mode::Auto, true, judge.clone(), &steps);
+        let last = ran.answers.last().unwrap();
+        assert_eq!(last["verdict"], "escalate", "{steps:?}: {last}");
     }
     // Build: the runtime's approval stays the person's.
     let judge = Played::saying(ALLOW);
@@ -1080,13 +1123,13 @@ fn the_runtimes_own_approval_goes_to_the_judge_in_auto() {
         Mode::Build,
         true,
         judge.clone(),
-        &[allowed.clone(), guard.clone()],
+        &[allowed.clone(), guard("ls src")],
     );
     assert_eq!(ran.answers[1]["mode"], "manual", "{}", ran.answers[1]);
     assert_eq!(ran.answers[1]["verdict"], "escalate");
     assert_eq!(judge.calls(), 0);
     // No call let through on this thread: the person's.
-    let ran = bench.run(Mode::Auto, true, judge.clone(), &[guard]);
+    let ran = bench.run(Mode::Auto, true, judge.clone(), &[guard("ls src")]);
     assert_eq!(ran.answers[0]["mode"], "manual", "{}", ran.answers[0]);
     assert_eq!(ran.answers[0]["verdict"], "escalate");
 }

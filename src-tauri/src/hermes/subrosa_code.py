@@ -3105,8 +3105,8 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     if action == "allow":
         if mode == "auto":
             # The runtime's own approval of this call, if its guard asks
-            # one, goes to the judge (pass 3).
-            _auto_here.call = {"session": session, "body": body, "judged": False}
+            # one, goes to the judge (pass 3), bound to this call.
+            _auto_here.call = _auto_bound(session, body, call, args)
         return None
     if action == "deny":
         message = answer.get("message")
@@ -3127,9 +3127,11 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         if judged is not None:
             verdict = judged.get("action")
             if verdict == "allow" and judged.get("mode") == "auto":
-                # The judge allowed this very call: the runtime's own
-                # approval of it, if its guard asks one, is that allow.
-                _auto_here.call = {"session": session, "body": body, "judged": True}
+                # The judge allowed this call; the runtime's own guard, if
+                # it asks, goes to the judge again with its reason (the
+                # security review of pass 3: an earlier allow is never
+                # reused), bound to this call.
+                _auto_here.call = _auto_bound(session, body, call, args)
                 return None
             if verdict == "deny":
                 message = judged.get("message")
@@ -3165,17 +3167,52 @@ def _auto_call() -> Optional[dict]:
     return call if isinstance(call, dict) else None
 
 
+def _auto_bound(session: str, body: dict, call_id: str, args: Any) -> Optional[dict]:
+    """This thread's call let through in Auto, bound to its id and the hash
+    of its arguments; `None` for a call with no id (never judged then)."""
+    if not call_id:
+        return None
+    return {"session": session, "body": body, "call": call_id, "digest": full_digest(args), "args": args}
+
+
+def _approval_is_of(call: dict, command: Any) -> bool:
+    """Whether the runtime's approval is of `call`: the command it shows is
+    the call's own (a terminal's `command`, `execute_code`'s script as the
+    runtime frames it), its arguments unchanged since they were judged."""
+    args = call.get("args")
+    if not isinstance(args, dict) or full_digest(args) != call.get("digest"):
+        return False
+    shown = str(command or "")
+    if isinstance(args.get("command"), str):
+        return shown == args["command"]
+    if isinstance(args.get("code"), str):
+        return shown == f"execute_code <<'PY'\n{args['code']}\nPY"
+    return False
+
+
+def _hardline(command: Any) -> bool:
+    """Whether the runtime's own hardline list names `command` (never the
+    judge's: the person's, whatever the judge would say)."""
+    try:
+        from tools import approval as runtime_approval
+
+        found, _ = runtime_approval.detect_hardline_command(str(command or ""))
+        return bool(found)
+    except Exception:  # noqa: BLE001 - a doubt is the person's
+        return True
+
+
 def runtime_judgment(command: Any, description: Any) -> str:
     """The judge's word on the runtime's own approval of this thread's call
     in Auto (`python -c`, `execute_code`, a command its guard calls
     dangerous): `approve` runs this call only; `deny` and `escalate` leave
-    it to the person, as before. Never outside Auto: there the runtime's
-    approval is the person's."""
+    it to the person, as before. Always asked of the judge with the guard's
+    own reason, even for a call the judge allowed; a command the runtime's
+    hardline list names, or an approval that is not of this thread's call,
+    is the person's. Never outside Auto."""
     call = _auto_call()
-    if call is None:
+    if call is None or not _approval_is_of(call, command) or _hardline(command):
         return "escalate"
-    if call.get("judged") is True:
-        return "approve"
     answer = _ask(
         "/auto/runtime",
         {"question": call.get("body") or {}, "description": str(description or "")[:400]},
@@ -3220,6 +3257,17 @@ def install_runtime_judge() -> bool:
     runtime_approval._smart_approve = smart_approve
     runtime_approval._subrosa_auto_judge = True
     return True
+
+
+def _auto_scope(tool_name: str = "", args: Any = None, next_call: Optional[Callable] = None, **_: Any) -> Any:
+    """`tool_execution` middleware: whatever this call's end (a result, an
+    error), this thread's call let through in Auto is forgotten with it."""
+    if next_call is None:
+        return None
+    try:
+        return next_call(args)
+    finally:
+        _auto_here.call = None
 
 
 def auto_judge(session: str, ticket: Any) -> Optional[dict]:
@@ -4239,6 +4287,8 @@ def register(ctx) -> None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
+    # The call the rules let through in Auto ends with its execution (pass 3).
+    register_middleware("tool_execution", _auto_scope)
     # Every request names its session and its home to the provider proxy,
     # which sends a marked session's only to a model in a TEE (lot C3.5).
     register_middleware("llm_request", _secret_header)

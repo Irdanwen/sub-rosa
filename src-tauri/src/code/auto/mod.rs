@@ -209,7 +209,7 @@ pub struct AutoStatus {
 
 /// Whether the measured gate of the lot holds (ADR-0141, its measure):
 /// written after the measure, never guessed.
-pub const GATE_MET: bool = true;
+pub const GATE_MET: bool = false;
 
 /// The run's Auto, as the window shows it.
 #[must_use]

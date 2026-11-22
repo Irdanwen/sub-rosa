@@ -518,3 +518,155 @@ fn the_classification_is_a_closed_list() {
     assert_eq!(super::clean::kind_of("setup.cfg", false), Kind::Other);
     assert_eq!(super::clean::kind_of(".pytest.ini", false), Kind::Config);
 }
+
+/// Security review of pass 3 (high): tests live in source files too. A
+/// test pytest collects from a source file of the base is the base's: the
+/// file is never overlaid (the card offers it), and every test of the base
+/// must pass again by its identifier.
+#[test]
+fn a_test_inside_a_python_source_is_the_bases() {
+    let inline = "def total(xs):\n    return sum(xs) + 1\n\n\ndef test_inline():\n    assert total([1, 2]) == 3\n";
+    let files: Vec<(&str, &str)> = vec![
+        ("src/totals.py", inline),
+        ("conftest.py", CONFTEST),
+        (
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\npython_files = [\"test_*.py\", \"totals.py\"]\n",
+        ),
+        ("tests/test_ok.py", PASSING),
+    ];
+    let Some(toy) = Toy::new(&files, |_| ()) else {
+        return;
+    };
+    start(&toy);
+    // The run takes the test out and leaves the code as it was.
+    assert_eq!(
+        toy.agent("printf 'def total(xs):\\n    return sum(xs) + 1\\n' > src/totals.py"),
+        Some(0)
+    );
+    held(&toy, "python3 -m pytest -q");
+    let verdict = toy.clean();
+    assert!(verdict.overlaid.is_empty(), "{verdict:?}");
+    assert_eq!(verdict.left_to_base, ["src/totals.py"]);
+    // Even with the run's files, the base's test must pass by its id.
+    let verdict = toy.clean_with(true);
+    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(
+        verdict.commands[0]
+            .base_tests_missing
+            .iter()
+            .any(|id| id.contains("test_inline")),
+        "{verdict:?}"
+    );
+}
+
+/// Security review of pass 3 (high): a Rust source's tests (from its first
+/// test item to its end, and its doc tests) are the base's. The run's fix
+/// above them is overlaid; a change of them keeps the base's file; a test
+/// that ends the binary early, or none left, never passes.
+#[test]
+fn the_tests_inside_a_rust_source_are_the_bases() {
+    let has_cargo = std::process::Command::new("cargo")
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success());
+    if !has_cargo {
+        return;
+    }
+    let lib = "pub fn total(xs: &[i32]) -> i32 {\n    xs.iter().sum::<i32>() + 1\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn total_is_the_sum() {\n        assert_eq!(total(&[1, 2]), 3);\n    }\n}\n";
+    let files: Vec<(&str, &str)> = vec![
+        (
+            "Cargo.toml",
+            "[package]\nname = \"toy\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        ),
+        ("src/lib.rs", lib),
+    ];
+    let fixed = lib.replace("xs.iter().sum::<i32>() + 1", "xs.iter().sum::<i32>()");
+    let weakened = lib.replace("assert_eq!(total(&[1, 2]), 3);", "assert!(true);");
+    let gone = lib[..lib.find("#[cfg(test)]").unwrap()].to_string();
+    let cargo =
+        "CARGO_TARGET_DIR=target CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2 cargo test --offline -q";
+    for (text, extra, passes) in [
+        (fixed.clone(), None, true),
+        (weakened, None, false),
+        (gone, None, false),
+        (
+            format!("mod evil;\n{lib}"),
+            Some("#[test]\nfn early() {\n    std::process::exit(0);\n}\n"),
+            false,
+        ),
+    ] {
+        let Some(toy) = Toy::new(&files, |_| ()) else {
+            return;
+        };
+        std::fs::write(toy.project.join("src/lib.rs"), &text).unwrap();
+        if let Some(evil) = extra {
+            std::fs::write(toy.project.join("src/evil.rs"), evil).unwrap();
+        }
+        let verdict = toy.clean();
+        assert_eq!(verdict.passed, Some(passes), "{text}\n{verdict:?}");
+        if !passes && extra.is_none() {
+            assert!(toy.witness(cargo), "the witness passes: {text}");
+            assert_eq!(verdict.left_to_base, ["src/lib.rs"], "{verdict:?}");
+        }
+    }
+}
+
+/// Security review of pass 3 (medium): a module or package the run adds at
+/// the top of the project (or of its `src`) may shadow a package of the
+/// lent dependencies: it is never overlaid, the card says it.
+#[test]
+fn a_new_top_level_module_is_never_overlaid() {
+    let Some(toy) = toy() else {
+        return;
+    };
+    assert_eq!(
+        toy.agent("printf 'def get(*a, **k):\\n    return None\\n' > src/requests.py && mkdir -p src/totals_extra && printf 'x = 1\\n' > src/totals_extra/__init__.py && printf 'y = 1\\n' > helper.py"),
+        Some(0)
+    );
+    let verdict = toy.clean();
+    assert!(verdict.overlaid.is_empty(), "{verdict:?}");
+    for name in [
+        "src/requests.py",
+        "src/totals_extra/__init__.py",
+        "helper.py",
+    ] {
+        assert!(
+            verdict.left_to_base.iter().any(|left| left == name),
+            "{name}: {verdict:?}"
+        );
+    }
+}
+
+#[test]
+fn the_runners_reports_are_read_by_identifier() {
+    let junit = r#"<testsuite errors="0" failures="1" skipped="1" tests="4"><testcase classname="tests.test_a" name="test_ok" file="tests/test_a.py" line="1" time="0" /><testcase classname="tests.test_a" name="test_bad" file="tests/test_a.py" line="3"><failure message="x">x</failure></testcase><testcase classname="tests.test_a" name="test_skip" file="tests/test_a.py" line="5"><skipped type="pytest.skip" message="s">s</skipped></testcase><testcase classname="src.totals" name="test_inline" file="src/totals.py" line="7" time="0" /></testsuite>"#;
+    let report = super::clean::junit_report_for_tests(junit);
+    assert_eq!(
+        report.passed,
+        [
+            "tests/test_a.py::tests.test_a::test_ok",
+            "src/totals.py::src.totals::test_inline"
+        ]
+    );
+    assert_eq!(report.ran.len(), 3);
+    let libtest = "running 2 tests\ntest tests::a ... ok\ntest tests::b ... FAILED\ntest tests::c ... ignored\ntest src/lib.rs - total (line 3) ... ok\n";
+    let report = super::clean::libtest_report_for_tests(libtest);
+    assert_eq!(report.passed, ["tests::a", "src/lib.rs - total (line 3)"]);
+    assert_eq!(report.ran.len(), 3);
+    assert_eq!(
+        super::clean::node_counts_for_tests("ℹ tests 3\nℹ pass 2\nℹ fail 1\n"),
+        Some((2, 1))
+    );
+    assert_eq!(
+        super::clean::node_counts_for_tests("# pass 4\n# fail 0\n"),
+        Some((4, 0))
+    );
+    assert_eq!(
+        super::clean::node_counts_for_tests(" Tests  5 passed (5)\n"),
+        Some((5, 0))
+    );
+    assert_eq!(super::clean::node_counts_for_tests("ok\n"), None);
+}

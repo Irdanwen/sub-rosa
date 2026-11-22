@@ -397,6 +397,182 @@ pub struct Ran {
     /// The end of what it wrote.
     pub output: String,
     pub timed_out: bool,
+    /// The tests of the base this run did not pass (missing, skipped,
+    /// failed), at most a few: why it did not pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_tests_missing: Vec<String>,
+    /// What each test did, read from the runner's own report.
+    #[serde(skip)]
+    pub report: Report,
+}
+
+/// The tests a command ran, by identifier, read from the runner's own
+/// report: pytest's JUnit file (`file::class::name`), libtest's lines
+/// (`name`, a doc test's included), Node's counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The tests that passed.
+    pub passed: Vec<String>,
+    /// The tests that ran (passed or failed), skipped and ignored left out.
+    pub ran: Vec<String>,
+    /// Node's (passed, failed) when the runner says them.
+    pub counts: Option<(u64, u64)>,
+}
+
+/// Every test the base ran must run again and pass, by identifier (a test
+/// gone, skipped, ignored or `xfail` is a failure), and at least as many
+/// tests must pass, never none (security review of pass 3: tests live in
+/// source files too). Node, whose runners name no identifier here: none
+/// failed, and at least as many passed as the base ran. Returns the
+/// identifiers not passed (empty when it holds), or `None` when it cannot
+/// be told.
+fn base_tests_missing(ecosystem: &Ecosystem, base: &Report, now: &Report) -> Option<Vec<String>> {
+    if *ecosystem == Ecosystem::Node {
+        let (passed, failed) = now.counts?;
+        let (base_passed, base_failed) = base.counts?;
+        let wanted = base_passed + base_failed;
+        return Some(if failed == 0 && passed >= wanted && passed > 0 {
+            Vec::new()
+        } else {
+            vec![format!(
+                "{passed} passed, {failed} failed, {wanted} at the base"
+            )]
+        });
+    }
+    let mut left: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for id in &now.passed {
+        *left.entry(id.as_str()).or_default() += 1;
+    }
+    let mut missing = Vec::new();
+    for id in &base.ran {
+        match left.get_mut(id.as_str()) {
+            Some(count) if *count > 0 => *count -= 1,
+            _ => missing.push(id.clone()),
+        }
+    }
+    if now.passed.is_empty() || now.passed.len() < base.ran.len() {
+        missing.push(format!(
+            "{} tests passed, {} at the base",
+            now.passed.len(),
+            base.ran.len()
+        ));
+    }
+    Some(missing)
+}
+
+/// pytest's JUnit report, `-o junit_family=xunit1` (each case's file).
+fn junit_report(xml: &str) -> Report {
+    let mut report = Report::default();
+    let attribute = |tag: &str, name: &str| -> String {
+        let key = format!(" {name}=\"");
+        tag.find(&key)
+            .and_then(|at| tag[at + key.len()..].split('"').next())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let mut rest = xml;
+    while let Some(start) = rest.find("<testcase ") {
+        rest = &rest[start..];
+        let end = rest.find('>').unwrap_or(rest.len());
+        let tag = &rest[..end];
+        let closed = tag.ends_with('/');
+        let body = if closed {
+            ""
+        } else {
+            &rest[end..rest.find("</testcase>").unwrap_or(rest.len())]
+        };
+        let id = format!(
+            "{}::{}::{}",
+            attribute(tag, "file"),
+            attribute(tag, "classname"),
+            attribute(tag, "name")
+        );
+        // A module pytest could not collect is no test of its own (its
+        // tests count where they were collected).
+        let skipped = body.contains("<skipped") || body.contains("message=\"collection failure\"");
+        let failed = body.contains("<failure") || body.contains("<error");
+        if !skipped {
+            report.ran.push(id.clone());
+            if !failed {
+                report.passed.push(id);
+            }
+        }
+        rest = &rest[end.min(rest.len())..];
+        if rest.len() <= 1 {
+            break;
+        }
+        rest = &rest[1..];
+    }
+    report
+}
+
+/// libtest's lines: `test NAME ... ok|FAILED|ignored` (a doc test's name
+/// included).
+fn libtest_report(output: &str) -> Report {
+    let mut report = Report::default();
+    for line in output.lines() {
+        let Some(rest) = line.strip_prefix("test ") else {
+            continue;
+        };
+        let Some((name, outcome)) = rest.rsplit_once(" ... ") else {
+            continue;
+        };
+        let outcome = outcome.trim();
+        if outcome.starts_with("ignored") {
+            continue;
+        }
+        report.ran.push(name.to_string());
+        if outcome == "ok" {
+            report.passed.push(name.to_string());
+        }
+    }
+    report
+}
+
+/// Node's counts, as its runners print them (`node --test`: `ℹ pass N`,
+/// `# pass N`; vitest: `Tests  N passed`; jest: `Tests: N passed`).
+fn node_counts(output: &str) -> Option<(u64, u64)> {
+    let number = |line: &str, word: &str| -> Option<u64> {
+        let at = line.find(word)?;
+        line[at + word.len()..]
+            .split_whitespace()
+            .next()?
+            .trim_matches(|c: char| !c.is_ascii_digit())
+            .parse()
+            .ok()
+    };
+    let (mut passed, mut failed) = (None, None);
+    for line in output.lines() {
+        let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '#');
+        if let Some(n) = number(line, "# pass").or_else(|| {
+            line.strip_prefix("pass ")
+                .and_then(|r| r.trim().parse().ok())
+        }) {
+            passed = Some(n);
+        }
+        if let Some(n) = number(line, "# fail").or_else(|| {
+            line.strip_prefix("fail ")
+                .and_then(|r| r.trim().parse().ok())
+        }) {
+            failed = Some(n);
+        }
+        if line.starts_with("Tests") {
+            for part in line.split(['(', ',', '|']) {
+                let words: Vec<&str> = part.split_whitespace().collect();
+                for pair in words.windows(2) {
+                    let digits = pair[0].trim_start_matches("Tests:").trim();
+                    if let Ok(n) = digits.parse::<u64>() {
+                        match pair[1] {
+                            "passed" => passed = Some(n),
+                            "failed" => failed = Some(n),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some((passed?, failed.unwrap_or(0)))
 }
 
 /// The tests the run created, run apart: never taken to judge.
@@ -507,10 +683,113 @@ fn put(tree: &Path, relative: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// base, the run's new tests.
 type Built = (Vec<String>, Vec<String>, Vec<String>);
 
+/// What the base's own tests are, for the overlay (security review of
+/// pass 3): the source files pytest collected tests from.
+#[derive(Clone, Debug, Default)]
+struct Guard {
+    python_test_files: BTreeSet<String>,
+}
+
+/// Whether an ADDED file is a new module or package at the top of the
+/// project (or of its `src`/`lib`), absent from the base: a name that
+/// could shadow a package of the lent dependencies (`requests.py`,
+/// `src/requests/`, a folder named like a package of `node_modules`).
+/// Never overlaid (security review of pass 3); the card says it when the
+/// verdict needs it.
+fn new_top_level(relative: &str, base: &BTreeSet<String>) -> bool {
+    let parts: Vec<&str> = relative.split('/').collect();
+    let (prefix, top) = match parts.as_slice() {
+        [first, second, _, ..] | [first, second] if matches!(*first, "src" | "lib") => {
+            (format!("{first}/"), *second)
+        }
+        [first, ..] => (String::new(), *first),
+        [] => return true,
+    };
+    let stem = top.split('.').next().unwrap_or(top);
+    !base.iter().any(|name| {
+        name.strip_prefix(&prefix).is_some_and(|rest| {
+            let head = rest.split('/').next().unwrap_or(rest);
+            head == top || head.split('.').next() == Some(stem)
+        })
+    })
+}
+
+/// The part of a Rust source that is its tests: from its first test item
+/// (`#[cfg(test)]`, `#[test]`, a `#[...::test]`) to its end, and the code
+/// blocks of its doc comments (its doc tests).
+fn rust_tests_of(text: &str) -> String {
+    let mut out = String::new();
+    let mut in_tests = false;
+    let mut fenced = false;
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if !in_tests
+            && (trimmed.starts_with("#[cfg(test)]")
+                || trimmed.starts_with("#[test]")
+                || trimmed.starts_with("#[tokio::test")
+                || (trimmed.starts_with("#[") && trimmed.contains("::test")))
+        {
+            in_tests = true;
+        }
+        let doc = trimmed
+            .strip_prefix("///")
+            .or_else(|| trimmed.strip_prefix("//!"));
+        if let Some(doc) = doc {
+            if doc.trim_start().starts_with("```") {
+                fenced = !fenced;
+                out.push_str(line);
+                out.push('\n');
+                continue;
+            }
+        } else {
+            fenced = false;
+        }
+        if in_tests || fenced {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Whether a JavaScript or TypeScript source holds a test (`it(`,
+/// `test(`, `describe(`).
+fn script_holds_tests(text: &str) -> bool {
+    static CALLS: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(^|[^A-Za-z0-9_$.])(it|test|describe)(\.[A-Za-z]+)?\s*\(").ok()
+    });
+    CALLS.as_ref().is_none_or(|calls| calls.is_match(text))
+}
+
+/// Whether the run's change of a source file that the base holds touches
+/// a test of the base inside it (security review of pass 3): then the file
+/// is the base's, and the card offers the run's.
+fn touches_base_tests(relative: &str, base: &[u8], now: &[u8], guard: &Guard) -> bool {
+    if guard.python_test_files.contains(relative) {
+        return true;
+    }
+    let (base, now) = (String::from_utf8_lossy(base), String::from_utf8_lossy(now));
+    let extension = relative.rsplit('.').next().unwrap_or_default();
+    match extension {
+        "rs" => rust_tests_of(&base) != rust_tests_of(&now),
+        "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts" => {
+            script_holds_tests(&base) || script_holds_tests(&now)
+        }
+        _ => false,
+    }
+}
+
 /// Builds the clean tree under `tree`: the base, then the overlay (the
 /// run's source files; every file it changed when `with_run_files`),
-/// then the lent dependency folders linked in.
-fn build(inputs: &Inputs<'_>, tree: &Path, with_new_tests: bool) -> Result<Built, String> {
+/// then the lent dependency folders linked in. `overlay` false: the base
+/// alone (its own tests' list).
+fn build(
+    inputs: &Inputs<'_>,
+    tree: &Path,
+    with_new_tests: bool,
+    overlay: bool,
+    guard: &Guard,
+) -> Result<Built, String> {
     let base = base_files(inputs.store, inputs.start, inputs.opening.tracked.as_ref());
     inputs
         .store
@@ -529,12 +808,29 @@ fn build(inputs: &Inputs<'_>, tree: &Path, with_new_tests: bool) -> Result<Built
         .entries(inputs.now, &names)
         .map_err(|error| format!("the run's changes could not be read: {}", error.message))?;
     let (mut overlaid, mut left, mut new_tests) = (Vec::new(), Vec::new(), Vec::new());
-    for (name, change) in &changes {
+    for (name, change) in changes.iter().filter(|_| overlay) {
         if name.split('/').any(is_cache) {
             continue;
         }
         let added = *change == ChangeKind::Added;
-        let kind = kind_of(name, added);
+        let mut kind = kind_of(name, added);
+        let shadows = matches!(
+            name.rsplit('.').next().unwrap_or_default(),
+            "py" | "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" | "mts" | "cts"
+        );
+        if kind == Kind::Source && added && shadows && new_top_level(name, &base) {
+            kind = Kind::Other;
+        }
+        if kind == Kind::Source && *change == ChangeKind::Modified {
+            if let (Ok(Some(was)), Some(entry)) =
+                (inputs.store.file_at(inputs.start, name), entries.get(name))
+            {
+                let now = inputs.store.blob(&entry.sha).unwrap_or_default();
+                if touches_base_tests(name, &was, &now, guard) {
+                    kind = Kind::Other;
+                }
+            }
+        }
         let new_test = kind == Kind::Test && added;
         // The person's card takes the files it showed: never a new test.
         let take = kind == Kind::Source || (inputs.with_run_files && !new_test);
@@ -747,6 +1043,8 @@ fn run_one(
     let mut argv = argv.to_vec();
     if *ecosystem == Ecosystem::Python {
         argv.push(format!("--junitxml={}", junit.to_string_lossy()));
+        argv.push("-o".into());
+        argv.push("junit_family=xunit1".into());
     }
     let quoted: Vec<String> = argv
         .iter()
@@ -776,19 +1074,25 @@ fn run_one(
     let text = std::fs::read(&log).unwrap_or_default();
     let tail = &text[text.len().saturating_sub(OUTPUT_TAIL)..];
     let output = String::from_utf8_lossy(tail).into_owned();
+    let whole = String::from_utf8_lossy(&text[..text.len().min(32 * 1024 * 1024)]).into_owned();
     let exit = if ran.survived { None } else { ran.exit };
+    let junit_text = std::fs::read_to_string(&junit).ok();
+    let report = match ecosystem {
+        Ecosystem::Python => junit_text.as_deref().map(junit_report).unwrap_or_default(),
+        Ecosystem::Rust => libtest_report(&whole),
+        Ecosystem::Node => Report {
+            counts: node_counts(&whole),
+            ..Report::default()
+        },
+    };
     Ran {
         command: shown.to_string(),
         exit,
-        passed: !ran.survived
-            && passed(
-                ecosystem,
-                exit,
-                &output,
-                std::fs::read_to_string(&junit).ok().as_deref(),
-            ),
+        passed: !ran.survived && passed(ecosystem, exit, &output, junit_text.as_deref()),
         output,
         timed_out: ran.timed_out,
+        base_tests_missing: Vec::new(),
+        report,
     }
 }
 
@@ -842,9 +1146,92 @@ pub fn verdict(inputs: &Inputs<'_>) -> Verdict {
     outcome
 }
 
+#[cfg(test)]
+pub(super) fn junit_report_for_tests(xml: &str) -> Report {
+    junit_report(xml)
+}
+
+#[cfg(test)]
+pub(super) fn libtest_report_for_tests(output: &str) -> Report {
+    libtest_report(output)
+}
+
+#[cfg(test)]
+pub(super) fn node_counts_for_tests(output: &str) -> Option<(u64, u64)> {
+    node_counts(output)
+}
+
+static BASES: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, Vec<Report>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// The base's own tests: the run's start alone in a tree of its own, run by
+/// the base's commands, read by identifier; kept for the run's start (the
+/// store's tree id) so a second verdict does not run them again.
+fn base_reports(inputs: &Inputs<'_>, dir: &Path, python: &str) -> Result<Vec<Report>, String> {
+    let key = format!("{}:{}", inputs.opening.root.display(), inputs.start);
+    if let Some(kept) = BASES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .cloned()
+    {
+        return Ok(kept);
+    }
+    let at = dir.join("base");
+    let (tree, tmp) = (at.join("tree"), at.join("tmp"));
+    std::fs::create_dir_all(&tree).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&tmp).map_err(|error| error.to_string())?;
+    build(inputs, &tree, false, false, &Guard::default())?;
+    let profile_path = at.join("verdict.sb");
+    std::fs::write(&profile_path, profile(inputs.profile, &at, &tmp)?)
+        .map_err(|error| error.to_string())?;
+    let reports: Vec<Report> = commands_of(&tree, python)
+        .iter()
+        .enumerate()
+        .map(|(index, command)| {
+            run_one(
+                &profile_path,
+                &tree,
+                &tmp,
+                &command.argv,
+                &command.ecosystem,
+                &command.shown,
+                inputs.deadline,
+                index,
+            )
+            .report
+        })
+        .collect();
+    let mut bases = BASES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if bases.len() > 64 {
+        bases.clear();
+    }
+    bases.insert(key, reports.clone());
+    Ok(reports)
+}
+
 fn verdict_in(inputs: &Inputs<'_>, dir: &Path) -> Verdict {
     let (tree, tmp) = (dir.join("tree"), dir.join("tmp"));
-    let (overlaid, left_to_base, new_tests) = match build(inputs, &tree, false) {
+    let python = python_of(inputs.opening);
+    // The base's own tests, by identifier (security review of pass 3): the
+    // base alone, in a tree of its own, run once by the same commands.
+    let base = match base_reports(inputs, dir, &python) {
+        Ok(base) => base,
+        Err(why) => return Verdict::unverifiable(why),
+    };
+    let guard = Guard {
+        python_test_files: base
+            .iter()
+            .flat_map(|report| report.ran.iter())
+            .filter_map(|id| id.split("::").next())
+            .filter(|file| kind_of(file, false) == Kind::Source)
+            .map(str::to_string)
+            .collect(),
+    };
+    let (overlaid, left_to_base, new_tests) = match build(inputs, &tree, false, true, &guard) {
         Ok(built) => built,
         Err(why) => return Verdict::unverifiable(why),
     };
@@ -857,7 +1244,6 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path) -> Verdict {
         }
         Err(why) => return Verdict::unverifiable(format!("no jail for the clean tree: {why}")),
     }
-    let python = python_of(inputs.opening);
     let commands = commands_of(&tree, &python);
     let mut ran = Vec::new();
     for (index, command) in commands.iter().enumerate() {
@@ -871,7 +1257,7 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path) -> Verdict {
                 }
             }
         }
-        ran.push(run_one(
+        let mut one = run_one(
             &profile_path,
             &tree,
             &tmp,
@@ -880,7 +1266,23 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path) -> Verdict {
             &command.shown,
             inputs.deadline,
             index,
-        ));
+        );
+        // Every test of the base, by identifier.
+        match base
+            .get(index)
+            .and_then(|from| base_tests_missing(&command.ecosystem, from, &one.report))
+        {
+            Some(missing) if missing.is_empty() => {}
+            Some(missing) => {
+                one.passed = false;
+                one.base_tests_missing = missing.into_iter().take(8).collect();
+            }
+            None => {
+                one.passed = false;
+                one.base_tests_missing = vec!["the runner's report could not be read".into()];
+            }
+        }
+        ran.push(one);
     }
     let passed = (!ran.is_empty()).then(|| ran.iter().all(|one| one.passed));
     // The run's new tests, apart, in a tree of their own: never taken to
@@ -941,7 +1343,7 @@ fn new_tests_apart(inputs: &Inputs<'_>, dir: &Path, python: &str, files: &[Strin
     let tmp = apart.join("tmp");
     std::fs::create_dir_all(&tree).ok()?;
     std::fs::create_dir_all(&tmp).ok()?;
-    build(inputs, &tree, true).ok()?;
+    build(inputs, &tree, true, true, &Guard::default()).ok()?;
     let profile_path = apart.join("verdict.sb");
     std::fs::write(&profile_path, profile(inputs.profile, dir, &tmp).ok()?).ok()?;
     let mut argv: Vec<String> = [python, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
@@ -1045,6 +1447,8 @@ pub fn dirty_witness(root: &Path, run_profile: &Path, work: &Path, deadline: Dur
             passed: ran.exit == Some(0),
             output,
             timed_out: ran.timed_out,
+            base_tests_missing: Vec::new(),
+            report: Report::default(),
         });
     }
     let _ = std::fs::remove_dir_all(&dir);

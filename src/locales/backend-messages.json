@@ -371,6 +371,7 @@
   "Sub Rosa needs access to your calendar to add this.",
   "Sub Rosa needs access to your reminders to add this one.",
   "Sub Rosa now reads scripts in more detail. Start the breakdown again to use it.",
+  "Sub Rosa refused a command too long to show you whole: allow it from the app, or with --allow.",
   "Switch to a branch to open a pull request from it.",
   "System audio capture is not available on this device; record with the microphone.",
   "System audio helper did not stop cleanly.",
