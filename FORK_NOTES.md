@@ -6667,6 +6667,13 @@ fork.
   la langue de l'app pour un processus sans app), `src/locales/*.json`
   (25 phrases, 6 langues), `docs/code-cli.md`, `docs/parity/code.md`,
   `CONTEXT.md` (« Editor session »), `docs/index.md`.
+- **Revue de sécurité (même jour)** : `code/rules/{mod.rs,session.rs}`
+  gardent chaque carte émise (`remember_shown`/`take_shown`, par id, par
+  session, prise une fois, bornée comme `issued`) : le processus de session
+  la joint à la demande d'approbation dans `_meta.subrosa`, qu'il retire de
+  tout ce que le runtime écrit ; la façade ne lit jamais une carte dans le
+  texte, n'altère jamais `rawInput`, échappe les caractères de contrôle et
+  refuse une commande de plus de 2000 caractères au lieu de la couper.
 - **À la re-fusion** : un nouveau sous-commande du runtime qui fait tourner des
   outils doit entrer dans `RUNTIME_COMMANDS`, sinon ses appels passent sans les
   règles. Au prochain bump de Hermes, relire `acp_adapter/permissions.py` et

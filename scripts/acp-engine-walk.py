@@ -168,7 +168,8 @@ answer_of(ruled, 300)
 cards = [m for m in SEEN[before:] if m.get("method") == "session/request_permission"]
 texts = json.dumps([c["params"]["toolCall"] for c in cards])
 check("the rules asked the editor", bool(cards), texts[:300])
-check("the rule card is readable, not a code", cards and "subrosa-rule-approval" not in texts, texts[:300])
+first = [((c["params"]["toolCall"].get("content") or [{}])[0].get("content") or {}).get("text", "") for c in cards]
+check("the rule card is the service's, shown first with its whole command", cards and all("$ touch ../outside-marker.txt" in t and "subrosa-rule-approval" not in t for t in first), texts[:300])
 check("a refused command changes nothing", not os.path.exists(outside))
 APPROVE["answer"] = "allow_once"
 

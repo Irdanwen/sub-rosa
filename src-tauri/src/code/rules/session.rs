@@ -71,6 +71,47 @@ struct Held {
 
 static HELD: LazyLock<Mutex<Held>> = LazyLock::new(|| Mutex::new(Held::default()));
 
+/// A card as the service issued it (lot C8.7): its session, its JSON and
+/// how long the command it judged is in full.
+struct ShownCard {
+    card: String,
+    session: String,
+    body: serde_json::Value,
+    full_chars: usize,
+}
+
+/// The cards issued, newest last, bounded as `issued`.
+static SHOWN: LazyLock<Mutex<VecDeque<ShownCard>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
+
+/// Keeps the card `card` the service just issued to `session`, as it is.
+pub fn remember_shown(card: &str, session: &str, body: &serde_json::Value, full_chars: usize) {
+    if session.is_empty() {
+        return;
+    }
+    let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    shown.push_back(ShownCard {
+        card: card.to_string(),
+        session: session.to_string(),
+        body: body.clone(),
+        full_chars,
+    });
+    while shown.len() > MAX_ISSUED {
+        shown.pop_front();
+    }
+}
+
+/// The card `card` the service issued to `session`, taken once: its JSON
+/// and its command's full length in characters. `None` for a card it did
+/// not issue to that session, or one already taken.
+#[must_use]
+pub fn take_shown(card: &str, session: &str) -> Option<(serde_json::Value, usize)> {
+    let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let at = shown
+        .iter()
+        .position(|kept| kept.card == card && kept.session == session)?;
+    shown.remove(at).map(|kept| (kept.body, kept.full_chars))
+}
+
 fn held() -> MutexGuard<'static, Held> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }

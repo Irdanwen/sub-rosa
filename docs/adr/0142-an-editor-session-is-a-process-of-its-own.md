@@ -77,8 +77,18 @@ Three ways were open:
    "always", ADR-0126); any other answer is a refusal, and so is a late one.
    The adapter's 60 s timeout is not configurable, so the facade answers
    first: with no answer within 45 s it refuses, out loud, and the editor
-   reads why. The plugin's approval cards reach the editor as sentences,
-   not as their code.
+   reads why. **A card is never read from the runtime's text**, which a
+   model or a file it read can fill with the plugin's code and a forged
+   card: the session's process asks the code service, which runs in it,
+   for the card it issued (by the id the plugin's description names, for
+   this session, taken once, and only from a description that starts with
+   the plugin's code and is the card's JSON to its end), and attaches it in
+   `_meta.subrosa`, which it removes from anything the runtime wrote. The
+   editor reads that card's sentence and its whole command first, every
+   control, bidirectional or zero-width character escaped, beside the
+   runtime's request left as it came (its `rawInput` untouched, its text
+   escaped). A command longer than 2000 characters, or one a card shows
+   only in part, is refused with its length, never cut.
 5. **Auto mode is off in ACP.** The only mode offered is "ask before
    edits"; `session/set_mode` to anything else, `session/set_config_option`
    and `session/set_model` are refused, a mode update from the runtime to

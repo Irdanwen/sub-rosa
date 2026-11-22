@@ -871,6 +871,9 @@ pub fn answer_trusting_with(
             ));
         }
     }
+    // How long the command is in full: a card that shows less says so to
+    // whoever relays it (an editor's session, lot C8.7).
+    let shown_chars = shown.chars().count();
     let shown: String = shown.chars().take(MAX_SHOWN).collect();
     let mut card = serde_json::json!({
         "tool": ask.tool_name,
@@ -922,6 +925,11 @@ pub fn answer_trusting_with(
     // a path the card carries (it is relayed by the runtime).
     if !trusted && root.is_some() {
         card["offer_trust"] = serde_json::json!(true);
+    }
+    // The card as the service issued it, by its id, for a relay that must
+    // never read a card from the runtime's text (lot C8.7).
+    if let Some(card_id) = card.get("card_id").and_then(serde_json::Value::as_str) {
+        session::remember_shown(card_id, &ask.session_id, &card, shown_chars);
     }
     if !set.set_aside.is_empty() {
         card["set_aside"] = serde_json::json!(set.set_aside.len());

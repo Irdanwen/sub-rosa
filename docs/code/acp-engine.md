@@ -31,7 +31,10 @@ the command line is [code-cli.md](../code-cli.md).
   asked again. Nothing the editor sends can approve a folder.
 - **Approvals come to the editor.** An edit, a command the rules ask about,
   a check: each reaches the editor's approval prompt with two choices, once
-  or no. "For this session" and "always" are kept by Sub Rosa, not offered
+  or no. A command the rules ask about is shown first as Sub Rosa's code
+  service judged it, whole, its control characters made visible, beside
+  the request as the runtime sent it; one too long to show in full is
+  refused, and the thread says how long it was. "For this session" and "always" are kept by Sub Rosa, not offered
   here. With no answer within 45 seconds, Sub Rosa refuses and the thread
   says why (the runtime itself would refuse at 60 seconds without a word).
 - **Auto mode is off.** The only mode is "ask before edits". The editor's

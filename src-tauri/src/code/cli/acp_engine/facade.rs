@@ -577,9 +577,23 @@ impl<S: Spawner> Facade<'_, S> {
         let Some(target) = self.route(session, params) else {
             return reply(self, wire::respond(id, &policy::child_refusal()));
         };
-        let Some((asked, allowed)) = policy::editor_permission(params, &target) else {
+        let Some((mut asked, allowed)) = policy::editor_permission(params, &target) else {
             return reply(self, wire::respond(id, &policy::child_refusal()));
         };
+        // The card the code service issued, which only the session's
+        // process attaches (never one read from the runtime's text), and
+        // nothing of it for the editor but what `show_card` shows.
+        let card = policy::issued_card(params);
+        if let Some(meta) = asked.get_mut("_meta").and_then(Value::as_object_mut) {
+            meta.remove("subrosa");
+        }
+        if let Some(card) = &card {
+            if let Some(refused) = policy::card_refusal(card) {
+                reply(self, wire::respond(id, &policy::child_refusal()));
+                return self.note(&target, &refused);
+            }
+            policy::show_card(&mut asked, card);
+        }
         let editor_id = self.next_editor_id;
         self.next_editor_id += 1;
         self.asked.insert(
