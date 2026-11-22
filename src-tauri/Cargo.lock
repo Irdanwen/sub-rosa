@@ -4857,6 +4857,7 @@ dependencies = [
  "tree-sitter",
  "tree-sitter-bash",
  "unicode-normalization",
+ "unicode-properties",
  "url",
  "urlencoding",
  "uuid",

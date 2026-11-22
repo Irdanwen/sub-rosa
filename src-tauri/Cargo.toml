@@ -160,6 +160,9 @@ urlencoding = "2"
 url = "2"
 uuid = { version = "1.11", features = ["serde", "v4", "v5", "v7"] }
 unicode-normalization = "0.1.25"
+# What a person cannot see in a command an approval shows (lot C8.7):
+# the general category, already in the tree through other crates.
+unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
 zeroize = { version = "1", features = ["derive"] }
 tauri-plugin-clipboard-manager = "2.3.2"
 tauri-plugin-haptics = "2.3.2"

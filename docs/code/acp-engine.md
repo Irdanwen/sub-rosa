@@ -14,13 +14,16 @@ the command line is [code-cli.md](../code-cli.md).
   has: the backend, the completion proxy, the egress proxy, the code rules,
   the jail, and the runtime's own ACP server (`hermes acp`) in a home of its
   own. Two threads never share a runtime, an environment, a home or a temp
-  folder. Opening a thread takes about 8 seconds.
+  folder. Like any run of Sub Rosa, the agent may READ the files of your
+  other folders (the jail closes writes, credentials and Sub Rosa's data,
+  not reads, ADR-0140); it writes only in its own folder. Opening a thread
+  takes about 8 seconds.
 - **The folder is the one the editor opens.** Sub Rosa checks it as any
   working folder (never a temp folder, never the app's data folder).
 - **Trust comes from Sub Rosa, never from the editor.** A folder you have
   not approved opens read-only: the agent reads and answers, every write is
-  refused, and the thread says so. Approve a folder in Sub Rosa, or in a
-  terminal:
+  refused, and the thread says so. Approve a folder in Sub Rosa (Code mode)
+  or in a terminal, whichever you like: the latest answer counts.
 
   ```sh
   subrosa-code trust ~/code/my-project            # shows what it brings, and its fingerprint
@@ -39,6 +42,14 @@ the command line is [code-cli.md](../code-cli.md).
   says why (the runtime itself would refuse at 60 seconds without a word).
 - **Auto mode is off.** The only mode is "ask before edits". The editor's
   mode switch and its other settings are refused.
+- **Stop.** Stopping a turn always ends it as stopped, during a tool or an
+  approval too. When the runtime cannot go on after a stop (Hermes 0.19),
+  the thread gets a new runtime on the same folder with the same approval,
+  and says so: the conversation starts again from there, and a prompt you
+  sent meanwhile runs on it.
+- **Commands.** The runtime's `/help`, `/tools`, `/context` and `/version`
+  are offered; `/model`, `/reset`, `/compact`, `/steer` and `/queue` are not,
+  and a prompt that is one of them is refused with a sentence.
 - **The model and the budget** are the ones `acp` was started with. Each
   thread has its own budget; a thread that reaches it stops its turn and
   refuses the next prompt, saying so.
@@ -63,16 +74,18 @@ Missing, as `initialize` says (`_meta.subrosa.lost`):
 | The agent asking you a question mid-turn (`clarify`) | not in the runtime's ACP toolset |
 | Commands that need your password (sudo), and asking you for a secret | the runtime's ACP server has no prompt for them |
 | Subagent steps | its ACP server reports a tool's start only |
-| Compress and branch, undo of a turn | not ACP methods there |
+| Compress and branch, undo of a turn | not ACP methods there, and `/compact` is not offered |
 | A background command waking the agent | no completion poller in its ACP server |
 | Loading, resuming, listing or forking a thread | a thread ends with its tab (`loadSession: false`) |
 | The editor's MCP servers | not started: Sub Rosa's own tools only |
 | The editor's file system and terminal | the agent does its own file work, under the jail |
 
-Without the sandbox (Windows, or Seatbelt missing), a thread on an approved
-folder opens with the label "No sandbox" and the rules ask about builds and
-tests too; a folder not approved does not open there, since nothing could
-keep it read-only.
+**Not on Windows yet**: `subrosa-code acp` refuses to start there. On a Mac
+without Seatbelt (or `JUNE_HERMES_DISABLE_SANDBOX=1`), a thread on an
+approved folder opens with the label "No sandbox": the agent's commands run
+with your rights, its network is NOT filtered (no egress proxy without the
+jail), and the rules ask about builds and tests too; a folder not approved
+does not open, since nothing could keep it read-only.
 
 ## Zed
 
@@ -97,9 +110,22 @@ Settings, External Agents, Add Agent, Add Custom Agent, then in
 `subrosa-code` is not bundled in the app (ADR-0123): build it from the
 repository with `cargo build --features code-cli --bin subrosa-code` and give
 its absolute path (`src-tauri/target/debug/subrosa-code`, or under
-`$CARGO_TARGET_DIR`). Zed starts it without a terminal, so the Sub Rosa app
-must have been opened once on this Mac (it installs the runtime and keeps
-the key).
+`$CARGO_TARGET_DIR`). What that build reads:
+
+- **A debug build is the development app's**: its data folder
+  `~/Library/Application Support/xyz.carpediem.subrosa-dev` (the runtime,
+  the answers about folders, the runs) and its keychain item
+  `xyz.carpediem.subrosa-dev.carpe-diem`. Run the development app
+  (`pnpm tauri:dev`) once so it installs the runtime this branch pins and
+  keeps the key.
+- **The installed app's data** is read with `OS_JUNE_USE_PROD_DATA_DIR=1`
+  in the agent's `env`, but only while its runtime is the one the branch
+  pins (`runtime.json`'s commit and patches): otherwise the session does not
+  open and its log says the runtime is not the version this build pins. The
+  keychain item stays the build's (`-dev` for a debug build).
+- **The first time**, macOS asks whether `subrosa-code` may read the
+  keychain item: allow it, or the session cannot reach Carpe Diem. That
+  dialog comes from the editor's first thread, so watch for it.
 Start a thread with the agent selector of the Agent Panel. Zed's ACP log is
 "dev: open acp logs" in the Command Palette; Sub Rosa's is
 `<data>/code-cli/hermes-acp-<id>.log`, one per thread.
@@ -110,7 +136,10 @@ Start a thread with the agent selector of the Agent Panel. Zed's ACP log is
 2. Add the agent above, restart Zed, open the toy repository.
 3. New thread with Sub Rosa: "The test in test_calc.py fails, fix it."
 4. Approve the edit once when Zed asks; the diff is in the prompt.
-5. Check the file changed, then send a long request and press stop.
+5. Check the file changed, then send a long request and press stop while a
+   command runs: the thread says stopped; send another prompt: it runs (if
+   the runtime broke on the stop, the thread says it got a new one first).
+   Type `/model x`: it is refused with a sentence.
 6. Open a second thread on a folder you have not approved: it says it is
    read-only; ask for a file to be written and approve: nothing is written.
 7. Close Zed; `ps -axo pid,command | grep __acp-session` lists nothing.
@@ -146,8 +175,10 @@ the editor's part with the schema the runtime's SDK freezes (ACP schema
 v0.11.2, protocol 1): it approves a toy repository with `subrosa-code
 trust`, then runs `initialize`, two sessions at once (one approved, one
 not), "fix this test", the approval, the change on disk with its updates, a
-command the rules ask about refused, `session/cancel`, a write refused in the
-read-only session, and the end, checking that no process is left. It spends
+command the rules ask about refused, `/model` refused, `session/cancel` during
+streaming, during a command and during an approval, a prompt after each
+stop, a write refused in the read-only session, and the end, checking that
+no process is left. It spends
 real credits (a few cents with `kimi-k2-7-code`). Without a model, the
 facade's own tests run it against a fake session
 (`src-tauri/src/code/cli/acp_engine/facade_tests.rs`).

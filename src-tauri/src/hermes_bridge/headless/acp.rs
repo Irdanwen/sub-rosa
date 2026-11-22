@@ -132,6 +132,46 @@ mod tests {
         assert!(!other.join("new").exists());
     }
 
+    /// D2: under the CLI's real jail, a run neither writes nor reads
+    /// either store of the person's answers (the CLI's, the app's): both
+    /// sit in the data folder the jail closes.
+    #[test]
+    fn a_run_reaches_neither_store_of_answers() {
+        let data = tempfile::tempdir().unwrap();
+        let data_dir = data.path().canonicalize().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let working = work.path().canonicalize().unwrap();
+        let cli = data_dir
+            .join(CODE_CLI_DIR)
+            .join(crate::code::trust::store::FILE_NAME);
+        let app = data_dir.join(crate::code::trust::store::FILE_NAME);
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        for store in [&cli, &app] {
+            std::fs::write(store, "{\"projects\": []}").unwrap();
+        }
+        let profile = super::super::cli_jail_profile_for_tests(&data_dir, &working, &[]).unwrap();
+        for store in [&cli, &app] {
+            assert!(
+                !jailed(&profile, "/usr/bin/touch", store),
+                "{} written",
+                store.display()
+            );
+            assert!(
+                !jailed(&profile, "/bin/cat", store),
+                "{} read",
+                store.display()
+            );
+        }
+        // The jail itself works: its folder is writable.
+        assert!(jailed(&profile, "/usr/bin/touch", &working.join("ok")));
+        for store in [&cli, &app] {
+            assert_eq!(
+                std::fs::read_to_string(store).unwrap(),
+                "{\"projects\": []}"
+            );
+        }
+    }
+
     #[test]
     fn a_launch_names_its_own_home_and_id() {
         let data = Path::new("/d");

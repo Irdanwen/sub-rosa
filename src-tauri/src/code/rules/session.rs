@@ -78,13 +78,29 @@ struct ShownCard {
     session: String,
     body: serde_json::Value,
     full_chars: usize,
+    at: std::time::Instant,
 }
+
+/// How long a card the service issued may be shown: the runtime asks right
+/// after the question, and refuses by itself at 60 s. Older, it is gone.
+pub const CARD_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The cards issued, newest last, bounded as `issued`.
 static SHOWN: LazyLock<Mutex<VecDeque<ShownCard>>> = LazyLock::new(|| Mutex::new(VecDeque::new()));
 
 /// Keeps the card `card` the service just issued to `session`, as it is.
 pub fn remember_shown(card: &str, session: &str, body: &serde_json::Value, full_chars: usize) {
+    remember_shown_at(card, session, body, full_chars, std::time::Instant::now());
+}
+
+/// [`remember_shown`], issued at `at` (tests: a card issued long ago).
+pub fn remember_shown_at(
+    card: &str,
+    session: &str,
+    body: &serde_json::Value,
+    full_chars: usize,
+    at: std::time::Instant,
+) {
     if session.is_empty() {
         return;
     }
@@ -94,6 +110,7 @@ pub fn remember_shown(card: &str, session: &str, body: &serde_json::Value, full_
         session: session.to_string(),
         body: body.clone(),
         full_chars,
+        at,
     });
     while shown.len() > MAX_ISSUED {
         shown.pop_front();
@@ -102,10 +119,12 @@ pub fn remember_shown(card: &str, session: &str, body: &serde_json::Value, full_
 
 /// The card `card` the service issued to `session`, taken once: its JSON
 /// and its command's full length in characters. `None` for a card it did
-/// not issue to that session, or one already taken.
+/// not issue to that session, one already taken, or one older than
+/// [`CARD_TTL`].
 #[must_use]
 pub fn take_shown(card: &str, session: &str) -> Option<(serde_json::Value, usize)> {
     let mut shown = SHOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    shown.retain(|kept| kept.at.elapsed() < CARD_TTL);
     let at = shown
         .iter()
         .position(|kept| kept.card == card && kept.session == session)?;

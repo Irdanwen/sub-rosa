@@ -259,6 +259,7 @@ pub(super) fn start_watch(
 }
 
 /// The watch of an editor session `id`'s runtime (lot C8.7).
+#[cfg(unix)]
 pub(super) fn start_watch_of_session(
     data_dir: &Path,
     mark: &str,
@@ -343,6 +344,11 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     let mut sink = Vec::new();
     let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink);
     headless::keep_failed_marks_in(&record_dir(Path::new(data_dir)));
+    // An editor session's watch knows no other session's run: its sweep
+    // takes its own run's orphans alone (lot C8.7, second pass).
+    if name == ACP_SESSION_WATCH {
+        headless::take_only_own_runs();
+    }
     headless::reap_an_earlier_run(mark);
     // The run's backend, which holds the key (the audit's M4): by its
     // record, the exact pid and executable it was started as, and only once

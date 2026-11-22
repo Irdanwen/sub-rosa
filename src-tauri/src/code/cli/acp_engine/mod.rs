@@ -57,6 +57,12 @@ fn runtime() -> Option<tokio::runtime::Runtime> {
 /// `subrosa-code acp`. Its stdout is the protocol's: everything else goes
 /// to stderr.
 pub(super) fn serve_main(args: &AcpArgs) -> i32 {
+    // Not yet on Windows (ADR-0142 addendum): no jail, no network filter,
+    // and the session's process is started and stopped the Unix way.
+    if cfg!(not(unix)) {
+        eprintln!("Sub Rosa as an editor's agent is not available on Windows yet.");
+        return EXIT_FAILED;
+    }
     let data_dir = match data_dir_of(args.data_dir.as_deref()) {
         Ok(data_dir) => data_dir,
         Err(message) => {
@@ -70,6 +76,10 @@ pub(super) fn serve_main(args: &AcpArgs) -> i32 {
     // Before the async runtime starts any thread (`take_env_key`): a dev
     // key, handed to each session's process alone.
     let key = super::run::take_env_key();
+    // What sessions that died left behind (B5): only what no process holds.
+    for id in session::sweep_leftovers(&data_dir) {
+        eprintln!("Removed what the ended editor session {id} left behind.");
+    }
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("This program's own path cannot be read.");
         return EXIT_FAILED;
@@ -86,6 +96,7 @@ pub(super) fn serve_main(args: &AcpArgs) -> i32 {
         sandboxed: headless::sandbox_available(),
         approval_deadline: policy::APPROVAL_DEADLINE,
         handshake: policy::HANDSHAKE,
+        cancel_grace: facade::CANCEL_GRACE,
     };
     let Some(runtime) = runtime() else {
         return EXIT_FAILED;
@@ -183,7 +194,6 @@ struct ProcessSpawner {
 
 impl facade::Spawner for ProcessSpawner {
     fn spawn(&self, spec: &facade::SessionSpec) -> Result<facade::Spawned, String> {
-        use std::os::unix::process::CommandExt as _;
         let mut command = Command::new(&self.exe);
         command
             .arg(args::SESSION_COMMAND)
@@ -216,8 +226,12 @@ impl facade::Spawner for ProcessSpawner {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(stderr)
-            .process_group(0);
+            .stderr(stderr);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
         let mut child = command
             .spawn()
             .map_err(|error| format!("The session's process could not start: {error}"))?;
@@ -254,6 +268,7 @@ impl facade::SessionProcess for ChildProcess {
             // Its own group, which it leads (`process_group(0)`): the
             // exact id it was started with, never a pattern, never the
             // reaper (its jail has its own watch).
+            #[cfg(unix)]
             if let Ok(group) = libc::pid_t::try_from(child.id()) {
                 if group > 1 {
                     // SAFETY: killpg(2) on the group this process created.

@@ -12,9 +12,15 @@
 //! - An approval the runtime asks goes to the editor, with its "once" and
 //!   "no" options only; with no answer by [`policy::APPROVAL_DEADLINE`],
 //!   it is refused here, and the editor is told.
-//! - A session whose process ended is said so; the others go on.
+//! - A session whose process ended is said so; the others go on. One whose
+//!   runtime broke on a stop (Hermes 0.19, docs/hermes-code-surface.md, 8)
+//!   gets a new process on the same folder with the same trust, said so.
+//! - The runtime's slash commands reach the editor from a closed list, and
+//!   a prompt that is one of the others is refused with a sentence.
+//! - A session's process is stopped off the loop: one that lingers never
+//!   holds the others.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -30,6 +36,14 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
+
+/// How long a stopped turn has to end before the session's process is
+/// taken for stuck and replaced.
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(10);
+
+/// How many times a session's process is replaced before the session is
+/// declared ended.
+const MAX_RESTARTS: u32 = 3;
 
 /// What starts a session's process.
 pub(crate) struct SessionSpec {
@@ -65,6 +79,8 @@ pub(crate) struct Config {
     pub sandboxed: bool,
     pub approval_deadline: Duration,
     pub handshake: Duration,
+    /// [`CANCEL_GRACE`] (shorter in tests).
+    pub cancel_grace: Duration,
 }
 
 /// Where the CLI keeps its answers about folders.
@@ -80,6 +96,8 @@ enum Line {
     Bytes(Vec<u8>),
     TooLong,
     End,
+    /// A session's process being replaced has stopped (never read).
+    Stopped,
 }
 
 fn read_lines(input: impl Read, sink: &mpsc::UnboundedSender<Line>) {
@@ -134,12 +152,38 @@ fn writer(output: impl Write + Send + 'static) -> std::sync::mpsc::Sender<Vec<u8
     tx
 }
 
-/// Where a session's opening stands.
+/// Where a session's opening stands: `editor_id` is the editor's
+/// `session/new`, or none when the session's process is replaced.
 enum Phase {
-    Initializing { editor_id: Value, request: u64 },
-    Opening { editor_id: Value, request: u64 },
+    Initializing {
+        editor_id: Option<Value>,
+        request: u64,
+    },
+    Opening {
+        editor_id: Option<Value>,
+        request: u64,
+    },
+    /// Its process is being replaced: the old one stops first (it holds
+    /// the folder's step timeline), then the new one starts.
+    Replacing,
     Live,
     Ended,
+}
+
+impl Phase {
+    fn opening(&self) -> bool {
+        matches!(
+            self,
+            Self::Initializing { .. } | Self::Opening { .. } | Self::Replacing
+        )
+    }
+}
+
+/// A prompt of the editor's in flight in the runtime.
+struct Turn {
+    editor_id: Value,
+    /// When the editor stopped it, if it did.
+    cancelled: Option<Instant>,
 }
 
 /// One session and its process.
@@ -147,13 +191,21 @@ struct Link {
     /// The process's input: dropped first when it ends, so it reads its
     /// end and stops what it started.
     out: Option<std::sync::mpsc::Sender<Vec<u8>>>,
-    process: Box<dyn SessionProcess>,
+    process: Option<Box<dyn SessionProcess>>,
+    /// Which process this is: lines of an earlier one are not this
+    /// session's any more.
+    generation: u64,
+    restarts: u32,
     child_session: Option<String>,
     phase: Phase,
     started: Instant,
     next_id: u64,
-    /// The editor's requests in flight there, by the id the child got.
-    pending: HashMap<u64, Value>,
+    /// The editor's prompts in flight there, by the id the child got.
+    pending: HashMap<u64, Turn>,
+    /// Prompts that arrived while its process was replaced.
+    queued: Vec<(Value, Value)>,
+    /// The runtime's slash commands it announced.
+    announced: HashSet<String>,
     read_only: bool,
     /// The folder the facade checked.
     dir: PathBuf,
@@ -172,12 +224,6 @@ impl Link {
         self.send(wire::request(id, method, params));
         id
     }
-
-    /// Closes its input, then waits for it, then stops it by its pid.
-    fn close(&mut self) {
-        self.out = None;
-        self.process.stop();
-    }
 }
 
 /// An approval the editor was asked.
@@ -192,11 +238,14 @@ struct Facade<'a, S: Spawner> {
     config: &'a Config,
     spawner: &'a S,
     editor: std::sync::mpsc::Sender<Vec<u8>>,
-    children: mpsc::UnboundedSender<(String, Line)>,
+    children: mpsc::UnboundedSender<(String, u64, Line)>,
     sessions: HashMap<String, Link>,
     asked: HashMap<u64, Asked>,
     next_editor_id: u64,
+    next_generation: u64,
     initialized: bool,
+    /// The processes being stopped, each on a thread of its own.
+    stopping: Vec<std::thread::JoinHandle<()>>,
 }
 
 /// Runs the facade until the editor closes its side, then ends every
@@ -212,7 +261,7 @@ pub(crate) async fn run<S: Spawner>(
         .name("subrosa-acp-engine-editor".into())
         .spawn(move || read_lines(input, &editor_tx))
         .ok();
-    let (children_tx, mut children_rx) = mpsc::unbounded_channel::<(String, Line)>();
+    let (children_tx, mut children_rx) = mpsc::unbounded_channel::<(String, u64, Line)>();
     let mut facade = Facade {
         config,
         spawner,
@@ -221,7 +270,9 @@ pub(crate) async fn run<S: Spawner>(
         sessions: HashMap::new(),
         asked: HashMap::new(),
         next_editor_id: 1,
+        next_generation: 1,
         initialized: false,
+        stopping: Vec::new(),
     };
     let mut tick = tokio::time::interval(Duration::from_millis(200));
     loop {
@@ -229,21 +280,32 @@ pub(crate) async fn run<S: Spawner>(
             line = editor_rx.recv() => match line {
                 Some(Line::Bytes(bytes)) => facade.on_editor_line(&bytes),
                 Some(Line::TooLong) => facade.say(&wire::respond_error(&Value::Null, INVALID_REQUEST, "This line is longer than Sub Rosa reads.")),
-                Some(Line::End) | None => break,
+                Some(Line::End | Line::Stopped) | None => break,
             },
-            Some((session, line)) = children_rx.recv() => facade.on_child_line(&session, line),
+            Some((session, generation, line)) = children_rx.recv() => facade.on_child_line(&session, generation, line),
             _ = tick.tick() => facade.on_tick(),
         }
     }
-    // Every session's input closes first, so they stop together; then
-    // each is waited for.
-    for link in facade.sessions.values_mut() {
-        link.out = None;
+    // Every session's input closes at once, so they stop together; each
+    // is waited for on its own thread.
+    let sessions: Vec<String> = facade.sessions.keys().cloned().collect();
+    for session in sessions {
+        facade.close(&session);
     }
-    for link in facade.sessions.values_mut() {
-        link.close();
-    }
+    let stopping = std::mem::take(&mut facade.stopping);
+    tokio::task::spawn_blocking(move || {
+        for handle in stopping {
+            let _ = handle.join();
+        }
+    })
+    .await
+    .ok();
     super::super::run::EXIT_COMPLETED
+}
+
+/// Whether a JSON-RPC id is one an editor may use: a string or an integer.
+fn admissible_id(id: &Value) -> bool {
+    id.is_string() || id.is_i64() || id.is_u64()
 }
 
 impl<S: Spawner> Facade<'_, S> {
@@ -266,10 +328,35 @@ impl<S: Spawner> Facade<'_, S> {
         ));
     }
 
+    /// Stops a session's process off the loop: its input closes now, and
+    /// a thread of its own waits for it.
+    fn close(&mut self, session: &str) {
+        let Some(link) = self.sessions.get_mut(session) else {
+            return;
+        };
+        link.out = None;
+        if let Some(mut process) = link.process.take() {
+            if let Ok(handle) = std::thread::Builder::new()
+                .name("subrosa-acp-engine-stop".into())
+                .spawn(move || process.stop())
+            {
+                self.stopping.push(handle);
+            }
+        }
+        self.stopping.retain(|handle| !handle.is_finished());
+    }
+
     fn on_editor_line(&mut self, bytes: &[u8]) {
         match wire::parse_line(bytes) {
             Ok(Incoming::Request { id, method, params }) => {
-                self.editor_request(&id, &method, &params)
+                if !admissible_id(&id) {
+                    return self.refuse(
+                        &Value::Null,
+                        INVALID_REQUEST,
+                        "A request's id is a string or an integer.",
+                    );
+                }
+                self.editor_request(&id, &method, &params);
             }
             Ok(Incoming::Notification { method, params }) => {
                 if method == "session/cancel" {
@@ -281,11 +368,18 @@ impl<S: Spawner> Facade<'_, S> {
                 self.refuse(&Value::Null, PARSE_ERROR, "This line is not JSON.");
             }
             Err(_) => {
-                // An object's id is answered when it has one.
-                let id = serde_json::from_slice::<Value>(bytes)
-                    .ok()
+                let value = serde_json::from_slice::<Value>(bytes).ok();
+                // A response is never answered, whatever its id.
+                let response = value.as_ref().is_some_and(|value| {
+                    value.get("method").is_none()
+                        && (value.get("result").is_some() || value.get("error").is_some())
+                });
+                if response {
+                    return;
+                }
+                let id = value
                     .and_then(|value| value.get("id").cloned())
-                    .filter(|id| id.is_string() || id.is_number())
+                    .filter(admissible_id)
                     .unwrap_or(Value::Null);
                 self.refuse(
                     &id,
@@ -338,6 +432,10 @@ impl<S: Spawner> Facade<'_, S> {
             );
             return;
         }
+        if policy::is_home(Path::new(cwd)) {
+            self.refuse(id, INVALID_PARAMS, &policy::home_refusal());
+            return;
+        }
         let dir = match crate::hermes_working_dir::validate_working_dir_at(
             cwd,
             Some(&self.config.data_dir),
@@ -348,8 +446,12 @@ impl<S: Spawner> Facade<'_, S> {
                 return;
             }
         };
-        // The folder's trust, from the CLI's answers alone: nothing in the
-        // request is read for it (ADR-0142).
+        if policy::is_home(&dir) {
+            self.refuse(id, INVALID_PARAMS, &policy::home_refusal());
+            return;
+        }
+        // The folder's trust, from the person's answers alone (the CLI's
+        // and the app's): nothing in the request is read for it (ADR-0142).
         let read_only = policy::read_only(policy::folder_state(
             &dir,
             &cli_trust_store(&self.config.data_dir),
@@ -358,20 +460,53 @@ impl<S: Spawner> Facade<'_, S> {
             self.refuse(id, INVALID_PARAMS, &refused);
             return;
         }
-        let spec = SessionSpec {
-            id: new_session_id(),
-            dir: dir.clone(),
+        let session = new_session_id();
+        let link = Link {
+            out: None,
+            process: None,
+            generation: 0,
+            restarts: 0,
+            child_session: None,
+            phase: Phase::Ended,
+            started: Instant::now(),
+            next_id: 1,
+            pending: HashMap::new(),
+            queued: Vec::new(),
+            announced: HashSet::new(),
             read_only,
+            dir,
         };
-        let spawned = match self.spawner.spawn(&spec) {
-            Ok(spawned) => spawned,
-            Err(message) => {
-                self.refuse(id, INTERNAL_ERROR, &message);
-                return;
-            }
+        self.sessions.insert(session.clone(), link);
+        if let Err(message) = self.start_process(&session, Some(id.clone())) {
+            self.sessions.remove(&session);
+            self.refuse(id, INTERNAL_ERROR, &message);
+        }
+    }
+
+    /// Starts a process for `session` on its folder, with its trust, and
+    /// opens it (`editor_id`: the editor's `session/new`, or none when the
+    /// session's process is replaced).
+    fn start_process(&mut self, session: &str, editor_id: Option<Value>) -> Result<(), String> {
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        let Some(link) = self.sessions.get_mut(session) else {
+            return Err("No such session.".into());
         };
+        // The first process carries the session's id (its home, its log);
+        // a replacement, a new one (the old one's folders may still go).
+        let id = if link.restarts == 0 {
+            session.to_string()
+        } else {
+            new_session_id()
+        };
+        let spec = SessionSpec {
+            id,
+            dir: link.dir.clone(),
+            read_only: link.read_only,
+        };
+        let spawned = self.spawner.spawn(&spec)?;
         let sink = self.children.clone();
-        let session = spec.id.clone();
+        let owner = session.to_string();
         let stdout = spawned.stdout;
         std::thread::Builder::new()
             .name("subrosa-acp-engine-session".into())
@@ -380,24 +515,20 @@ impl<S: Spawner> Facade<'_, S> {
                 let reader = std::thread::spawn(move || read_lines(stdout, &tx));
                 while let Some(line) = rx.blocking_recv() {
                     let end = matches!(line, Line::End);
-                    if sink.send((session.clone(), line)).is_err() || end {
+                    if sink.send((owner.clone(), generation, line)).is_err() || end {
                         break;
                     }
                 }
                 let _ = reader.join();
             })
             .ok();
-        let mut link = Link {
-            out: Some(writer(spawned.stdin)),
-            process: spawned.process,
-            child_session: None,
-            phase: Phase::Ended,
-            started: Instant::now(),
-            next_id: 1,
-            pending: HashMap::new(),
-            read_only,
-            dir,
-        };
+        link.out = Some(writer(spawned.stdin));
+        link.process = Some(spawned.process);
+        link.generation = generation;
+        link.child_session = None;
+        link.started = Instant::now();
+        link.next_id = 1;
+        link.announced.clear();
         let request = link.send_request(
             "initialize",
             &json!({
@@ -406,11 +537,8 @@ impl<S: Spawner> Facade<'_, S> {
                 "clientInfo": {"name": "subrosa-code", "version": env!("CARGO_PKG_VERSION")},
             }),
         );
-        link.phase = Phase::Initializing {
-            editor_id: id.clone(),
-            request,
-        };
-        self.sessions.insert(spec.id, link);
+        link.phase = Phase::Initializing { editor_id, request };
+        Ok(())
     }
 
     fn prompt(&mut self, id: &Value, params: &Value) {
@@ -422,6 +550,15 @@ impl<S: Spawner> Facade<'_, S> {
             self.refuse(id, INVALID_PARAMS, "No such session.");
             return;
         };
+        if let Some(refused) = policy::slash_refusal(params, &link.announced) {
+            self.refuse(id, INVALID_PARAMS, &refused);
+            return;
+        }
+        if link.phase.opening() {
+            // Its process is being replaced: the prompt waits for it.
+            link.queued.push((id.clone(), params.clone()));
+            return;
+        }
         let (Phase::Live, Some(child)) = (&link.phase, link.child_session.clone()) else {
             let ended = policy::ended_note();
             self.refuse(id, INTERNAL_ERROR, &ended);
@@ -436,19 +573,54 @@ impl<S: Spawner> Facade<'_, S> {
             return;
         };
         let request = link.send_request("session/prompt", &forwarded);
-        link.pending.insert(request, id.clone());
+        link.pending.insert(
+            request,
+            Turn {
+                editor_id: id.clone(),
+                cancelled: None,
+            },
+        );
     }
 
     fn cancel(&mut self, params: &Value) {
         let Some(session) = params.get("sessionId").and_then(Value::as_str) else {
             return;
         };
-        if let Some(link) = self.sessions.get(session) {
-            if let (Phase::Live, Some(child)) = (&link.phase, &link.child_session) {
-                link.send(wire::notification(
-                    "session/cancel",
-                    &json!({"sessionId": child}),
-                ));
+        let Some(link) = self.sessions.get_mut(session) else {
+            return;
+        };
+        // A prompt that waited for a new process is stopped before it ran.
+        for (editor_id, _) in std::mem::take(&mut link.queued) {
+            self.say(&wire::respond(
+                &editor_id,
+                &json!({"stopReason": "cancelled"}),
+            ));
+        }
+        let Some(link) = self.sessions.get_mut(session) else {
+            return;
+        };
+        if let (Phase::Live, Some(child)) = (&link.phase, &link.child_session) {
+            link.send(wire::notification(
+                "session/cancel",
+                &json!({"sessionId": child}),
+            ));
+            let now = Instant::now();
+            for turn in link.pending.values_mut() {
+                turn.cancelled.get_or_insert(now);
+            }
+        }
+        // An approval the stopped turn waits on is refused now.
+        let waiting: Vec<u64> = self
+            .asked
+            .iter()
+            .filter(|(_, asked)| asked.session == session)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            if let Some(asked) = self.asked.remove(&id) {
+                if let Some(link) = self.sessions.get(&asked.session) {
+                    link.send(wire::respond(&asked.child_id, &policy::child_refusal()));
+                }
             }
         }
     }
@@ -464,13 +636,32 @@ impl<S: Spawner> Facade<'_, S> {
         }
     }
 
-    fn on_child_line(&mut self, session: &str, line: Line) {
+    fn on_child_line(&mut self, session: &str, generation: u64, line: Line) {
+        // A line of a process the session no longer has is no one's.
+        let Some(link) = self.sessions.get(session) else {
+            return;
+        };
+        if link.generation != generation {
+            return;
+        }
+        // Being replaced: the old process's lines are no one's, and its
+        // stop starts the new one.
+        if matches!(link.phase, Phase::Replacing) {
+            if matches!(line, Line::Stopped) {
+                if let Err(message) = self.start_process(session, None) {
+                    eprintln!("The session {session} could not get a new process: {message}");
+                    self.end(session);
+                }
+            }
+            return;
+        }
         let bytes = match line {
             Line::Bytes(bytes) => bytes,
             // A process that sends what is not a line of the protocol is
             // not to be guessed at: its session ends.
             Line::TooLong => return self.end(session),
             Line::End => return self.end(session),
+            Line::Stopped => return,
         };
         match wire::parse_line(&bytes) {
             Ok(Incoming::Response { id, outcome }) => self.child_response(session, id, outcome),
@@ -491,7 +682,7 @@ impl<S: Spawner> Facade<'_, S> {
         match std::mem::replace(&mut link.phase, Phase::Ended) {
             Phase::Initializing { editor_id, request } if request == id => {
                 if outcome.is_err() {
-                    return self.fail_opening(session, &editor_id);
+                    return self.fail_opening(session, editor_id);
                 }
                 let dir = link.dir.clone();
                 let request = link.send_request("session/new", &policy::child_new_session(&dir));
@@ -503,50 +694,116 @@ impl<S: Spawner> Facade<'_, S> {
                     .and_then(|result| result.get("sessionId")?.as_str().map(str::to_string))
                     .filter(|child| !child.is_empty());
                 let Some(child) = child else {
-                    return self.fail_opening(session, &editor_id);
+                    return self.fail_opening(session, editor_id);
                 };
                 link.child_session = Some(child);
                 link.phase = Phase::Live;
                 let read_only = link.read_only;
                 let sandboxed = self.config.sandboxed;
-                self.respond(
-                    &editor_id,
-                    &policy::new_session_result(session, read_only, sandboxed),
-                );
-                for note in policy::opening_notes(read_only, sandboxed) {
-                    self.note(session, &note);
+                let queued = std::mem::take(&mut link.queued);
+                match editor_id {
+                    Some(editor_id) => {
+                        self.respond(
+                            &editor_id,
+                            &policy::new_session_result(session, read_only, sandboxed),
+                        );
+                        for note in policy::opening_notes(read_only, sandboxed) {
+                            self.note(session, &note);
+                        }
+                    }
+                    None => self.note(session, &policy::restarted_note()),
+                }
+                for (editor_id, params) in queued {
+                    self.prompt(&editor_id, &params);
                 }
             }
             phase => {
                 link.phase = phase;
-                let Some(editor_id) = link.pending.remove(&id) else {
+                let Some(turn) = link.pending.remove(&id) else {
                     return;
                 };
+                if turn.cancelled.is_some() {
+                    // A stopped turn is said stopped, whatever the runtime
+                    // answered; one it answered with an error left the
+                    // runtime unable to go on (Hermes 0.19): replaced.
+                    self.respond(&turn.editor_id, &json!({"stopReason": "cancelled"}));
+                    if outcome.is_err() {
+                        self.restart(session);
+                    }
+                    return;
+                }
                 match outcome {
                     Ok(result) => {
                         let stop = result
                             .get("stopReason")
                             .cloned()
                             .unwrap_or(json!("end_turn"));
-                        self.respond(&editor_id, &json!({"stopReason": stop}));
+                        self.respond(&turn.editor_id, &json!({"stopReason": stop}));
                     }
-                    Err(error) => self.refuse(&editor_id, error.code, &error.message),
+                    Err(error) => self.refuse(&turn.editor_id, error.code, &error.message),
                 }
             }
         }
     }
 
-    fn child_notification(&self, session: &str, method: &str, params: &Value) {
+    /// Gives `session` a new process on its folder, with its trust, once
+    /// its runtime cannot go on; past [`MAX_RESTARTS`], the session ends.
+    fn restart(&mut self, session: &str) {
+        let restarts = self
+            .sessions
+            .get(session)
+            .map_or(u32::MAX, |link| link.restarts);
+        if restarts >= MAX_RESTARTS {
+            return self.end(session);
+        }
+        let sink = self.children.clone();
+        let Some(link) = self.sessions.get_mut(session) else {
+            return;
+        };
+        link.restarts += 1;
+        link.phase = Phase::Replacing;
+        link.out = None;
+        let unanswered: Vec<Value> = link
+            .pending
+            .drain()
+            .map(|(_, turn)| turn.editor_id)
+            .collect();
+        let generation = link.generation;
+        let owner = session.to_string();
+        let process = link.process.take();
+        // The old process stops on a thread of its own, then says so: the
+        // new one starts once the folder is free (its step timeline).
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("subrosa-acp-engine-replace".into())
+            .spawn(move || {
+                if let Some(mut process) = process {
+                    process.stop();
+                }
+                let _ = sink.send((owner, generation, Line::Stopped));
+            })
+        {
+            self.stopping.push(handle);
+        }
+        for editor_id in unanswered {
+            self.respond(&editor_id, &json!({"stopReason": "cancelled"}));
+        }
+        self.asked.retain(|_, asked| asked.session != session);
+    }
+
+    fn child_notification(&mut self, session: &str, method: &str, params: &Value) {
         if method != "session/update" {
             return;
         }
         let Some(target) = self.route(session, params) else {
             return;
         };
-        if policy::update_relayed(params) {
+        if let Some(link) = self.sessions.get_mut(&target) {
+            link.announced.extend(policy::announced_commands(params));
+        }
+        if let Some(relayed) = policy::relayed_update(params) {
             self.say(&wire::notification(
                 "session/update",
-                &policy::as_editor_session(params, &target),
+                &policy::as_editor_session(&relayed, &target),
             ));
         }
     }
@@ -612,15 +869,20 @@ impl<S: Spawner> Facade<'_, S> {
         ));
     }
 
-    fn fail_opening(&mut self, session: &str, editor_id: &Value) {
-        if let Some(mut link) = self.sessions.remove(session) {
-            link.close();
+    fn fail_opening(&mut self, session: &str, editor_id: Option<Value>) {
+        match editor_id {
+            Some(editor_id) => {
+                self.close(session);
+                self.sessions.remove(session);
+                self.refuse(
+                    &editor_id,
+                    INTERNAL_ERROR,
+                    "The session's Sub Rosa process could not open it; its log is in the CLI's folder.",
+                );
+            }
+            // A replacement that could not open: the session ends.
+            None => self.end(session),
         }
-        self.refuse(
-            editor_id,
-            INTERNAL_ERROR,
-            "The session's Sub Rosa process could not open it; its log is in the CLI's folder.",
-        );
     }
 
     /// A session's process ended, or spoke out of the protocol.
@@ -629,14 +891,26 @@ impl<S: Spawner> Facade<'_, S> {
             return;
         };
         let was = std::mem::replace(&mut link.phase, Phase::Ended);
-        if let Some(pid) = link.process.pid() {
+        if let Some(pid) = link.process.as_ref().and_then(|process| process.pid()) {
             eprintln!("The process {pid} of session {session} ended.");
         }
-        link.close();
-        let pending: Vec<Value> = link.pending.drain().map(|(_, id)| id).collect();
+        let pending: Vec<Value> = link
+            .pending
+            .drain()
+            .map(|(_, turn)| turn.editor_id)
+            .chain(link.queued.drain(..).map(|(id, _)| id))
+            .collect();
+        self.close(session);
         self.asked.retain(|_, asked| asked.session != session);
         match was {
-            Phase::Initializing { editor_id, .. } | Phase::Opening { editor_id, .. } => {
+            Phase::Initializing {
+                editor_id: Some(editor_id),
+                ..
+            }
+            | Phase::Opening {
+                editor_id: Some(editor_id),
+                ..
+            } => {
                 self.sessions.remove(session);
                 self.refuse(
                     &editor_id,
@@ -644,14 +918,14 @@ impl<S: Spawner> Facade<'_, S> {
                     "The session's Sub Rosa process ended before the session opened.",
                 );
             }
-            Phase::Live => {
+            Phase::Ended => {}
+            _ => {
                 let ended = policy::ended_note();
                 self.note(session, &ended);
                 for id in pending {
                     self.refuse(&id, INTERNAL_ERROR, &ended);
                 }
             }
-            Phase::Ended => {}
         }
     }
 
@@ -672,8 +946,23 @@ impl<S: Spawner> Facade<'_, S> {
             }
             self.note(&asked.session, &policy::deadline_note(deadline));
         }
+        // A stopped turn the runtime never ended: its process is replaced.
+        let stuck: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, link)| {
+                link.pending.values().any(|turn| {
+                    turn.cancelled
+                        .is_some_and(|at| at.elapsed() >= self.config.cancel_grace)
+                })
+            })
+            .map(|(session, _)| session.clone())
+            .collect();
+        for session in stuck {
+            self.restart(&session);
+        }
         let handshake = self.config.handshake;
-        let stuck: Vec<(String, Value)> = self
+        let stuck: Vec<(String, Option<Value>)> = self
             .sessions
             .iter()
             .filter(|(_, link)| link.started.elapsed() >= handshake)
@@ -685,7 +974,7 @@ impl<S: Spawner> Facade<'_, S> {
             })
             .collect();
         for (session, editor_id) in stuck {
-            self.fail_opening(&session, &editor_id);
+            self.fail_opening(&session, editor_id);
         }
     }
 }

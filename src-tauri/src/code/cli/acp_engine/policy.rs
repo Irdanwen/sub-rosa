@@ -99,14 +99,16 @@ pub fn initialize_result(sandboxed: bool) -> Value {
                 "approvalDeadlineSeconds": APPROVAL_DEADLINE.as_secs(),
                 "projectTrust": crate::tr!("Approve a folder in Sub Rosa or with `subrosa-code trust`. An approval is never given from the editor."),
                 "lost": lost,
+                "commands": RELAYED_COMMANDS,
             }
         }
     })
 }
 
-/// Where the folder stands, from the CLI's own answers alone: the file
-/// the person writes with `subrosa-code trust` (or `run --trust-folder`),
-/// outside any jail. Nothing an editor sends is read.
+/// Where the folder stands, from the person's answers alone: the CLI's
+/// file (`subrosa-code trust`, `run --trust-folder`) and the app's, the
+/// latest answer winning (`trust::status_with` reads both), both outside
+/// any jail. Nothing an editor sends is read.
 #[must_use]
 pub fn folder_state(dir: &Path, cli_store: &Path) -> trust::State {
     trust::status_with(dir, Some(cli_store)).state
@@ -136,7 +138,7 @@ pub fn opening_notes(read_only: bool, sandboxed: bool) -> Vec<String> {
         notes.push(crate::tr!("This folder is not approved in Sub Rosa, so this session is read-only: the agent can read and answer, and every write is refused. Approve the folder in Sub Rosa or with `subrosa-code trust <folder>`. An approval is never given from the editor."));
     }
     if !sandboxed {
-        notes.push(crate::tr!("No sandbox: the agent's commands run with your rights. Each command the rules ask about waits for your answer here."));
+        notes.push(crate::tr!("No sandbox: the agent's commands run with your rights, and its network is not filtered. Each command the rules ask about waits for your answer here."));
     }
     notes
 }
@@ -220,15 +222,130 @@ pub fn as_editor_session(params: &Value, id: &str) -> Value {
     params
 }
 
-/// Whether a `session/update` may reach the editor: a mode change to
-/// anything but the default never does.
+/// The runtime's slash commands that reach the editor, and that a prompt
+/// may run (lot C8.7, second pass): what reads, never what changes the
+/// session (`/model`, `/reset`, `/compact`, `/steer`, `/queue`). A closed
+/// list.
+pub const RELAYED_COMMANDS: &[&str] = &["help", "tools", "context", "version"];
+
+/// The runtime's slash commands as Hermes 0.19's ACP server handles them
+/// (`HermesACPAgent._handle_slash_command`): refused unless relayed, with
+/// those the runtime announces.
+pub const RUNTIME_COMMANDS: &[&str] = &[
+    "help", "model", "tools", "context", "reset", "compact", "steer", "queue", "version",
+];
+
+/// The slash command a prompt is, as the runtime reads one: the text of
+/// its text blocks joined by newlines, trimmed, starting with `/`, its
+/// first word without the slashes, in lower case.
 #[must_use]
-pub fn update_relayed(params: &Value) -> bool {
-    let update = params.get("update").unwrap_or(&Value::Null);
-    if update.get("sessionUpdate").and_then(Value::as_str) == Some("current_mode_update") {
-        return update.get("currentModeId").and_then(Value::as_str) == Some(DEFAULT_MODE);
+pub fn slash_command(params: &Value) -> Option<String> {
+    let text: Vec<&str> = params
+        .get("prompt")?
+        .as_array()?
+        .iter()
+        .filter_map(|block| block.get("text").and_then(Value::as_str))
+        .collect();
+    let joined = text.join("\n");
+    let trimmed = joined.trim();
+    if !trimmed.starts_with('/') {
+        return None;
     }
-    true
+    let word = trimmed.split_whitespace().next()?;
+    Some(word.trim_start_matches('/').to_lowercase())
+}
+
+/// Why a prompt is refused, if it is: a runtime command off
+/// [`RELAYED_COMMANDS`], one of [`RUNTIME_COMMANDS`] or one the runtime
+/// announced (`announced`).
+#[must_use]
+pub fn slash_refusal(
+    params: &Value,
+    announced: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let command = slash_command(params)?;
+    let known = RUNTIME_COMMANDS.contains(&command.as_str()) || announced.contains(&command);
+    (known && !RELAYED_COMMANDS.contains(&command.as_str())).then(|| {
+        crate::tr!(
+            "The command /{command} is not offered in an editor: the model, the conversation and its settings are chosen when the engine starts.",
+            command = command
+        )
+    })
+}
+
+/// The slash commands a `session/update` announces, by name.
+#[must_use]
+pub fn announced_commands(params: &Value) -> Vec<String> {
+    let update = params.get("update").unwrap_or(&Value::Null);
+    if update.get("sessionUpdate").and_then(Value::as_str) != Some("available_commands_update") {
+        return Vec::new();
+    }
+    update
+        .get("availableCommands")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|command| command.get("name")?.as_str())
+        .map(|name| name.trim_start_matches('/').to_lowercase())
+        .collect()
+}
+
+/// A `session/update` as it may reach the editor, if it may: a mode change
+/// to anything but the default never does, and an announcement of the
+/// runtime's commands keeps [`RELAYED_COMMANDS`] alone.
+#[must_use]
+pub fn relayed_update(params: &Value) -> Option<Value> {
+    let update = params.get("update").unwrap_or(&Value::Null);
+    match update.get("sessionUpdate").and_then(Value::as_str) {
+        Some("current_mode_update") => (update.get("currentModeId").and_then(Value::as_str)
+            == Some(DEFAULT_MODE))
+        .then(|| params.clone()),
+        Some("available_commands_update") => {
+            let kept: Vec<Value> = update
+                .get("availableCommands")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|command| {
+                    command
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| {
+                            RELAYED_COMMANDS.contains(&name.trim_start_matches('/'))
+                        })
+                })
+                .cloned()
+                .collect();
+            let mut relayed = params.clone();
+            relayed["update"]["availableCommands"] = Value::Array(kept);
+            Some(relayed)
+        }
+        _ => Some(params.clone()),
+    }
+}
+
+/// Whether `dir` is the person's home folder (never a session's folder).
+#[must_use]
+pub fn is_home(dir: &Path) -> bool {
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return false;
+    };
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical(dir) == canonical(&home)
+}
+
+/// Why the home folder is refused.
+#[must_use]
+pub fn home_refusal() -> String {
+    crate::tr!("Your home folder cannot be a session's folder: open a project folder.")
+}
+
+/// What the editor reads when its session got a new process after a stop
+/// the runtime could not end.
+#[must_use]
+pub fn restarted_note() -> String {
+    crate::tr!("The stop left Sub Rosa's runtime unable to go on, so this session got a new one, on the same folder with the same approval. The conversation starts again from here.")
 }
 
 /// The approval the editor is asked, for its session `id`, and the option
@@ -368,19 +485,57 @@ pub fn show_card(asked: &mut Value, card: &IssuedCard) {
 pub fn escaped(text: &str, keep_newlines: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let hides = matches!(
-            c,
-            '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{061C}' | '\u{FEFF}'
-        );
         match c {
             '\n' if keep_newlines => out.push('\n'),
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
-            c if c.is_control() || hides => out.push_str(&format!("\\u{{{:04x}}}", u32::from(c))),
+            c if hidden(c) => out.push_str(&format!("\\u{{{:04x}}}", u32::from(c))),
             c => out.push(c),
         }
     }
     out
+}
+
+/// Whether `c` is one a person cannot see as written: a control (Cc), a
+/// format character (Cf: bidirectional and zero-width controls, tags), a
+/// line or paragraph separator (Zl, Zp, which an editor may draw as a new
+/// line), or a default-ignorable code point (Unicode's
+/// DerivedCoreProperties, filler and variation selectors included).
+#[must_use]
+pub fn hidden(c: char) -> bool {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    matches!(
+        c.general_category(),
+        GeneralCategory::Control
+            | GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    ) || default_ignorable(c)
+}
+
+/// Unicode's Default_Ignorable_Code_Point (DerivedCoreProperties.txt,
+/// Unicode 15.1), as ranges.
+fn default_ignorable(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x00AD
+            | 0x034F
+            | 0x061C
+            | 0x115F..=0x1160
+            | 0x17B4..=0x17B5
+            | 0x180B..=0x180F
+            | 0x200B..=0x200F
+            | 0x202A..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF0..=0xFFF8
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0000..=0xE0FFF
+    )
 }
 
 /// The plugin's rule approval code (`RULE_APPROVAL_CODE` in
@@ -603,12 +758,11 @@ mod tests {
         assert!(setting_refusal("session/set_mode", &json!({"modeId": "default"})).is_none());
         assert!(setting_refusal("session/set_config_option", &json!({})).is_some());
         assert!(setting_refusal("session/set_model", &json!({})).is_some());
-        assert!(!update_relayed(
+        assert!(relayed_update(
             &json!({"update": {"sessionUpdate": "current_mode_update", "currentModeId": "dont_ask"}})
-        ));
-        assert!(update_relayed(
-            &json!({"update": {"sessionUpdate": "plan"}})
-        ));
+        )
+        .is_none());
+        assert!(relayed_update(&json!({"update": {"sessionUpdate": "plan"}})).is_some());
         let result = new_session_result("s", true, false);
         assert_eq!(
             result["modes"]["availableModes"].as_array().unwrap().len(),
@@ -618,6 +772,43 @@ mod tests {
             initialize_result(true)["_meta"]["subrosa"]["autoMode"],
             "off"
         );
+    }
+
+    /// D2: an approval given in the app opens the folder to the CLI and to
+    /// an editor's session; the latest answer, wherever given, wins.
+    #[test]
+    fn an_approval_given_in_the_app_counts_and_the_latest_wins() {
+        use crate::code::trust::{self, Choice, State};
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().canonicalize().unwrap();
+        let cli_store = super::super::facade::cli_trust_store(data.path());
+        let app_store = data.path().join(trust::store::FILE_NAME);
+        assert_eq!(trust::app_store_beside(&cli_store), Some(app_store.clone()));
+        assert_eq!(
+            trust::app_store_beside(&app_store),
+            None,
+            "the app reads its own"
+        );
+        assert_eq!(folder_state(&dir, &cli_store), State::Unknown);
+        let print = trust::status_with(&dir, Some(&app_store))
+            .inventory
+            .fingerprint;
+        trust::decide_with(&dir, &app_store, &print, Choice::Trusted).unwrap();
+        assert_eq!(folder_state(&dir, &cli_store), State::Trusted);
+        assert!(!read_only(folder_state(&dir, &cli_store)));
+        // Kept read only from the terminal afterwards: read only.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        std::fs::create_dir_all(cli_store.parent().unwrap()).unwrap();
+        trust::decide_with(&dir, &cli_store, &print, Choice::ReadOnly).unwrap();
+        assert_eq!(folder_state(&dir, &cli_store), State::ReadOnly);
+        // Trusted again in the app: trusted.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        trust::decide_with(&dir, &app_store, &print, Choice::Trusted).unwrap();
+        assert_eq!(folder_state(&dir, &cli_store), State::Trusted);
+        // Changed since: asked again, wherever it was approved.
+        std::fs::write(dir.join("AGENTS.md"), "do things").unwrap();
+        assert_eq!(folder_state(&dir, &cli_store), State::Changed);
     }
 
     #[test]

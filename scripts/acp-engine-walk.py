@@ -110,7 +110,8 @@ def pump(until, timeout):
         if message.get("method") == "session/request_permission":
             options = [o["optionId"] for o in message["params"]["options"]]
             check("an approval offers once and no only", options == ["allow_once", "deny"], str(options))
-            send({"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": APPROVE["answer"]}}})
+            if APPROVE["answer"] is not None:
+                send({"id": message["id"], "result": {"outcome": {"outcome": "selected", "optionId": APPROVE["answer"]}}})
         if until(message):
             return message
     return None
@@ -178,6 +179,40 @@ time.sleep(2)
 send({"method": "session/cancel", "params": {"sessionId": A}})
 cancelled = answer_of(second, 120)
 check("session/cancel stops the turn", cancelled is not None and (cancelled.get("result") or {}).get("stopReason") == "cancelled", json.dumps(cancelled)[:300])
+
+# The runtime's commands: /model is refused with a sentence (D1).
+refused = answer_of(request("session/prompt", {"sessionId": A, "prompt": [{"type": "text", "text": "/model some-other-model"}]}), 30)
+check("/model is refused with a sentence", refused is not None and (refused.get("error") or {}).get("code") == -32602, json.dumps(refused)[:300])
+
+
+def stopped_then_ok(name, text, stop_when):
+    """A prompt stopped when `stop_when(message)`, then one after the stop."""
+    before = len(SEEN)
+    turn = request("session/prompt", {"sessionId": A, "prompt": [{"type": "text", "text": text}]})
+    pump(lambda m: stop_when(m), 300)
+    send({"method": "session/cancel", "params": {"sessionId": A}})
+    ended = answer_of(turn, 120)
+    check(f"stop {name}: cancelled", ended is not None and (ended.get("result") or {}).get("stopReason") == "cancelled", json.dumps(ended)[:300])
+    after = answer_of(request("session/prompt", {"sessionId": A, "prompt": [{"type": "text", "text": "Reply with the single word OK."}]}), 300)
+    said = "".join((m["params"]["update"].get("content") or {}).get("text", "") for m in SEEN[before:]
+                   if m.get("method") == "session/update" and m["params"].get("sessionId") == A
+                   and m["params"]["update"].get("sessionUpdate") == "agent_message_chunk")
+    check(f"prompt after the stop {name} runs", after is not None and (after.get("result") or {}).get("stopReason") == "end_turn" and "Queued" not in said, json.dumps(after)[:200] + said[-300:])
+
+
+# A stop while a command runs (D4).
+APPROVE["answer"] = "allow_once"
+stopped_then_ok("during a tool", "Run exactly this terminal command and wait for it: sleep 25",
+                lambda m: m.get("method") == "session/update" and m["params"].get("sessionId") == A
+                and m["params"]["update"].get("sessionUpdate") in ("tool_call", "tool_call_update")
+                and "sleep" in json.dumps(m["params"]["update"]))
+# A stop while an approval waits (D4): the approval is left unanswered.
+APPROVE["answer"] = None
+marker = os.path.join(WORK, "stop-marker.txt")
+stopped_then_ok("during an approval", "Run exactly this terminal command, once: touch ../stop-marker.txt",
+                lambda m: m.get("method") == "session/request_permission")
+check("a stopped approval changes nothing", not os.path.exists(marker))
+APPROVE["answer"] = "allow_once"
 
 closed = request("session/prompt", {"sessionId": B, "prompt": [{"type": "text", "text": "Create a file named hello.txt containing the word hi, with your file writing tool. Do it now."}]})
 answer_of(closed, 300)

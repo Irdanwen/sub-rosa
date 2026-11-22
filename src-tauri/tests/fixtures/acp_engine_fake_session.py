@@ -14,6 +14,17 @@ does is named by its text:
 - `mode`: a mode update to `dont_ask`, then to `default`.
 - `fs`: asks the client to read a file, and says what it was answered.
 - `sleep`: waits for `session/cancel`, then stops as cancelled.
+- `stuckcancel`: a tool runs; on `session/cancel` it answers an error, and
+  every later prompt is only "Queued for the next turn" (Hermes 0.19's
+  broken stop, docs/hermes-code-surface.md, 8).
+- `askstuck`: a permission asked; on the stop, the same broken end.
+- `announce`: the runtime's slash commands, as Hermes announces them.
+- `title`: a permission whose title and text hold invisible characters.
+- `garbage`: a line that is not the protocol.
+- `sleepforever`: a turn that never ends, a stop or not.
+
+FAKE_LINGER: seconds the process waits once its input closed, as a real
+session stops its runtime.
 
 Standard library only; started with `python3 -I`.
 """
@@ -22,12 +33,14 @@ import os
 import queue
 import sys
 import threading
+import time
 import uuid
 
 OUT = sys.stdout
 INBOX: "queue.Queue[dict]" = queue.Queue()
 CHILD = "child-" + uuid.uuid4().hex[:12]
-STATE = {"cwd": None, "next": 1}
+STATE = {"cwd": None, "next": 1, "stuck": False}
+COMMANDS = ["help", "model", "tools", "context", "reset", "compact", "steer", "queue", "version"]
 
 
 def send(message: dict) -> None:
@@ -60,6 +73,7 @@ def ask(params: dict) -> dict:
     while True:
         message = INBOX.get()
         if message.get("eof"):
+            linger()
             sys.exit(0)
         if message.get("id") == rid and "method" not in message:
             return message
@@ -76,11 +90,51 @@ def wait_cancel() -> None:
         handle(message)
 
 
+def broken(rid) -> None:
+    STATE["stuck"] = True
+    send({"id": rid, "error": {"code": -32603, "message": "Internal error"}})
+
+
 def prompt(rid, params: dict) -> None:
     text = " ".join(b.get("text", "") for b in params.get("prompt", []) if b.get("type") == "text").strip()
     session = params.get("sessionId")
     stop = "end_turn"
-    if text == "fix":
+    if STATE["stuck"]:
+        say("Queued for the next turn", session)
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
+    if text == "stuckcancel":
+        update(session, {"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "terminal: sleep 30", "kind": "execute", "status": "pending"})
+        say("working", session)
+        wait_cancel()
+        return broken(rid)
+    if text == "askstuck":
+        answer = ask({"__method": "session/request_permission", "sessionId": session,
+                      "toolCall": {"toolCallId": "t3", "title": "patch calc.py"},
+                      "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                                  {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]})
+        say("asked answered:" + json.dumps((answer.get("result") or {}).get("outcome")), session)
+        return broken(rid)
+    if text == "sleepforever":
+        say("sleeping forever", session)
+        while not INBOX.get().get("eof"):
+            pass
+        linger()
+        sys.exit(0)
+    if text == "announce":
+        update(session, {"sessionUpdate": "available_commands_update",
+                         "availableCommands": [{"name": name, "description": name} for name in COMMANDS]})
+    elif text == "title":
+        answer = ask({"__method": "session/request_permission", "sessionId": session,
+                      "toolCall": {"toolCallId": "t4", "title": "rm -rf ~\u202e\u2028gpj.exe\u001b[8m",
+                                   "content": [{"type": "content", "content": {"type": "text", "text": "x\u2029y\U000e0041\u00ad"}}]},
+                      "options": [{"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                                  {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]})
+        say("title answered:" + json.dumps((answer.get("result") or {}).get("outcome")), session)
+    elif text == "garbage":
+        OUT.write("this is not a line of the protocol\n")
+        OUT.flush()
+    elif text == "fix":
         update(session, {"sessionUpdate": "plan", "entries": [{"content": "Fix the failing test", "priority": "high", "status": "in_progress"}]})
         update(session, {"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "patch calc.py", "kind": "edit", "status": "pending"})
         answer = ask({
@@ -145,8 +199,14 @@ def handle(message: dict) -> None:
             {"id": "dont_ask", "name": "Don't Ask"}]}}})
     elif method == "session/prompt":
         prompt(rid, params)
+    elif method == "session/cancel":
+        pass
     elif rid is not None and method is not None:
         send({"id": rid, "error": {"code": -32601, "message": "no"}})
+
+
+def linger() -> None:
+    time.sleep(float(os.environ.get("FAKE_LINGER", "0")))
 
 
 def main() -> None:
@@ -154,6 +214,7 @@ def main() -> None:
     while True:
         message = INBOX.get()
         if message.get("eof"):
+            linger()
             return
         handle(message)
 

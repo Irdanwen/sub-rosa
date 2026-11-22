@@ -6685,3 +6685,35 @@ fork.
   `SUBROSA_ACP_KEEP_SESSION=1`) ; le catalogue de l'opérateur indisponible au
   démarrage du backend donne un `422 model_not_priced` au premier prompt, comme
   pour `run`.
+
+### Passe 2 de C8.7 (2026-11-22, après l'audit indépendant, 7,0/10)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **Façade** (`acp_engine/facade.rs`) : un « Stop » répond toujours
+  `cancelled` ; un runtime cassé par l'arrêt (Hermes 0.19) ou qui ne finit
+  pas le tour en 10 s reçoit un nouveau processus de session (même dossier,
+  même confiance, trois fois au plus) ; les prompts envoyés pendant ce temps
+  attendent ; les processus s'arrêtent sur un thread à eux ; ids JSON-RPC
+  conformes, aucune réponse à une réponse, `~` refusé avec sa phrase.
+- **Commandes slash** (`policy.rs`) : `RELAYED_COMMANDS` (`help`, `tools`,
+  `context`, `version`) seule relayée et seule permise ; les autres
+  commandes de Hermes (`RUNTIME_COMMANDS` et celles qu'il annonce) sont
+  refusées. À la re-fusion d'un bump de Hermes, relire
+  `_handle_slash_command`.
+- **Confiance** (`code/trust/mod.rs`) : `status_with` lit le magasin de
+  l'app à côté de celui du CLI (`app_store_beside`), la réponse la plus
+  récente gagnant.
+- **Échappement** : catégories Cc, Cf, Zl, Zp et `Default_Ignorable_Code_Point`
+  (`policy::hidden`), avec la dépendance directe `unicode-properties`
+  (déjà dans l'arbre, `Cargo.toml`).
+- **Reaper** (`hermes_bridge/jail_reaper.rs`, `headless.rs`) :
+  `take_only_own_runs` et la décision pure `owns_orphan` ; un processus de
+  session et sa veille ne prennent que les orphelins de leur run. La
+  barrière `jail_reaper_gate.rs` n'est pas touchée.
+- **Cartes** (`code/rules/session.rs`) : expiration à 120 s ; une demande
+  étiquetée règle sans carte est refusée par le processus de session.
+- **Ménage** : un verrou par session (`hermes-acp-<id>.lock`) ; la façade
+  supprime au démarrage ce que laisse une session dont personne ne tient le
+  verrou.
+- **Windows** : `subrosa-code acp` refuse de démarrer hors Unix.

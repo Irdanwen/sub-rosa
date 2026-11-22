@@ -334,6 +334,19 @@ pub(crate) fn keep_failed_marks_in(dir: &std::path::Path) {
     let _ = dir;
 }
 
+/// From now on, the jail's sweeps of this process take only their own
+/// run's orphans (an editor session's process and its watch, lot C8.7).
+pub(crate) fn take_only_own_runs() {
+    super::jail_reaper::take_only_own_runs();
+}
+
+/// The reaper's decision for an orphan of the jail (pure, for the tests
+/// of an editor session's sweep).
+#[cfg(test)]
+pub(crate) fn owns_orphan_for_tests(own: bool, own_only: bool, other_live: bool) -> bool {
+    super::jail_reaper::owns_orphan(own, own_only, || other_live)
+}
+
 /// SIGKILL to the process group `pid` leads (a child spawned with
 /// `process_group(0)`). Nothing where there are no process groups.
 pub(crate) fn kill_group(pid: u32) {

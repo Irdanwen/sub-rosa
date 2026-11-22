@@ -122,3 +122,48 @@ Three ways were open:
 - The provenance journal (C8.2) is not merged: when it is, a session's
   process is where its records start (`session::open_and_relay`, at the
   registration of the runtime's session).
+
+## Addendum 2026-11-22: after the independent audit (7.0/10)
+
+The audit played the real `subrosa-code acp` against the real runtime and
+jail with a played model (`_pilot/audit-c87/`). What changes:
+
+- **The runtime's slash commands are a closed list.** Only `/help`,
+  `/tools`, `/context` and `/version` reach the editor in the runtime's
+  `available_commands_update`; a prompt that is another of the runtime's
+  commands (`/model` changed the session's model, `/reset`, `/compact`,
+  `/steer`, `/queue`, or any it announces) is refused with a sentence.
+  `/compact` stays off, so `compress` stays in `lost`.
+- **An approval given in the app counts.** The CLI reads its own answers
+  and the app's (`<data>/code-project-trust.json`), the latest answer
+  winning, a tie keeping the folder read only; the fingerprint still has to
+  match. Both files sit in the data folder the jail closes to reads and
+  writes, proved under the real Seatbelt. The sentences that say "in Sub
+  Rosa" are now true.
+- **What a person cannot see is escaped** in the card, the title and the
+  text: every Cc, Cf, Zl and Zp character and every default-ignorable code
+  point (Unicode 15.1).
+- **A stop always ends as `cancelled`.** Hermes 0.19's ACP server answers
+  an error to a prompt stopped during a tool or an approval and then queues
+  every later prompt without running it (`is_running` stays set). No patch:
+  the facade answers the editor `cancelled`, refuses the approval the
+  stopped turn waited on, and when the runtime answered an error, or did not
+  end the turn within 10 s, it gives the session a new process on the same
+  folder with the same trust, says so, and runs a prompt sent meanwhile
+  there; past three, the session is declared ended.
+- **A session's sweep takes its own run's orphans alone.** A session's
+  process and its watch know no other session's runs (another process holds
+  them), so their sweeps no longer take an orphan of the jail that is not
+  their run's; the app's own stops keep their rule.
+- **Stopping a session's process never holds the others** (a thread of its
+  own), and a session that died leaves nothing for long: each session's
+  process holds a lock for its life, and the facade's start removes what a
+  session whose lock no one holds left (home, jail temp folder, profile,
+  log, runtime record).
+- **A request labelled as the rules' whose card is not found is refused**,
+  never relayed as text; a card expires after 120 s.
+- **Not on Windows yet.** `subrosa-code acp` refuses to start there: the
+  session's process is started and stopped the Unix way, and without the
+  jail no egress proxy filters the network (the rules still ask). The
+  "No sandbox" path stays for a Mac without Seatbelt, and the note says the
+  network is not filtered.

@@ -56,6 +56,69 @@ fn records(data_dir: &Path) -> PathBuf {
 /// A debug build keeps a session's home when this is set.
 const KEEP_ENV: &str = "SUBROSA_ACP_KEEP_SESSION";
 
+/// The lock a session's process holds for its life, by id.
+#[must_use]
+pub(crate) fn lock_path(data_dir: &Path, id: &str) -> PathBuf {
+    records(data_dir).join(format!("{}{id}.lock", headless::ACP_HOME_PREFIX))
+}
+
+/// Takes the session `id`'s lock, or says it is someone else's.
+pub(crate) fn hold(data_dir: &Path, id: &str) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(records(data_dir)).map_err(|error| error.to_string())?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(lock_path(data_dir, id))
+        .map_err(|error| error.to_string())?;
+    file.try_lock()
+        .map_err(|_| "This session's lock is held by another process.".to_string())?;
+    Ok(file)
+}
+
+/// What a session that ended without its own cleanup leaves behind, by id:
+/// removed when no process holds its lock (`hold`), never by a guess about a
+/// pid. Its home (its conversation and its proxy's token), its jail temp
+/// folder, its profile, its log and its runtime's record; its backend's
+/// record stays for its watch. Returns the ids swept.
+pub(crate) fn sweep_leftovers(data_dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(records(data_dir)) else {
+        return Vec::new();
+    };
+    let mut ids: Vec<String> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let rest = name.strip_prefix(headless::ACP_HOME_PREFIX)?;
+            let id = rest.split('.').next()?.to_string();
+            headless::acp_id_admissible(&id).then_some(id)
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let mut swept = Vec::new();
+    for id in ids {
+        let Ok(held) = hold(data_dir, &id) else {
+            continue;
+        };
+        let _ = std::fs::remove_dir_all(headless::acp_home(data_dir, &id));
+        let _ = std::fs::remove_dir_all(
+            std::env::temp_dir()
+                .join(headless::ACP_JAIL_TMP_PARENT)
+                .join(&id),
+        );
+        for suffix in ["sb", "log", "hermes.pid"] {
+            let _ = std::fs::remove_file(
+                records(data_dir).join(format!("{}{id}.{suffix}", headless::ACP_HOME_PREFIX)),
+            );
+        }
+        let _ = std::fs::remove_file(lock_path(data_dir, &id));
+        drop(held);
+        swept.push(id);
+    }
+    swept
+}
+
 /// What a session's runtime is started with, beyond its folder: a project
 /// approval is never written from here (ADR-0142), the folder is granted
 /// only when it is trusted, no phone waits.
@@ -162,13 +225,16 @@ impl Relay {
         }
     }
 
-    /// One line of the runtime, as the facade gets it: without any
-    /// `_meta.subrosa` (only this process writes it), and a permission
-    /// request of the code rules with the card their service issued for it
-    /// (`card_for`), never one read from the runtime's text.
-    pub(crate) fn runtime_line(&self, line: &[u8]) -> Vec<u8> {
+    /// One line of the runtime: what the facade gets of it, and what the
+    /// runtime is answered here. Any `_meta.subrosa` is removed (only this
+    /// process writes it); a permission request of the code rules carries
+    /// the card their service issued for it (`card_for`), never one read
+    /// from the runtime's text, and one labelled as theirs whose card is not
+    /// found (gone, expired, another session's) is refused here and said,
+    /// never relayed as text.
+    pub(crate) fn runtime_line(&self, line: &[u8]) -> Relayed {
         let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
-            return line.to_vec();
+            return Relayed::to_facade(line.to_vec());
         };
         let mut changed = false;
         if let Some(meta) = value
@@ -178,25 +244,44 @@ impl Relay {
             changed |= meta.remove("subrosa").is_some();
         }
         if value.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-            if let Some(session) = &self.session {
-                let card = value
-                    .get("params")
-                    .and_then(|params| card_for(params, session));
-                if let (Some((card, chars)), Some(params)) =
-                    (card, value.get_mut("params").and_then(Value::as_object_mut))
-                {
-                    let meta = params.entry("_meta").or_insert_with(|| json!({}));
-                    if let Some(meta) = meta.as_object_mut() {
-                        meta.insert("subrosa".into(), json!({"card": card, "cardChars": chars}));
-                        changed = true;
+            let params = value.get("params").cloned().unwrap_or(Value::Null);
+            let card = self
+                .session
+                .as_deref()
+                .and_then(|session| card_for(&params, session));
+            match card {
+                Some((card, chars)) => {
+                    if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
+                        let meta = params.entry("_meta").or_insert_with(|| json!({}));
+                        if let Some(meta) = meta.as_object_mut() {
+                            meta.insert(
+                                "subrosa".into(),
+                                json!({"card": card, "cardChars": chars}),
+                            );
+                            changed = true;
+                        }
                     }
                 }
+                None if labelled_as_rules(&params) => {
+                    let id = value.get("id").cloned().unwrap_or(Value::Null);
+                    let note = self.session.as_deref().map(|session| {
+                        wire::notification(
+                            "session/update",
+                            &policy::message_update(session, &crate::tr!("Sub Rosa refused this call: the card its rules showed could not be found again, so nothing was asked and nothing ran.")),
+                        )
+                    });
+                    return Relayed {
+                        to_facade: note,
+                        to_runtime: Some(wire::respond(&id, &policy::child_refusal())),
+                    };
+                }
+                None => {}
             }
         }
         if !changed {
-            return line.to_vec();
+            return Relayed::to_facade(line.to_vec());
         }
-        serde_json::to_vec(&value).unwrap_or_else(|_| line.to_vec())
+        Relayed::to_facade(serde_json::to_vec(&value).unwrap_or_else(|_| line.to_vec()))
     }
 
     /// The runtime's session, when `line` answers the facade's
@@ -215,6 +300,42 @@ impl Relay {
     }
 }
 
+/// What a line of the runtime gives: a line for the facade, an answer for
+/// the runtime, or both.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Relayed {
+    pub to_facade: Option<Vec<u8>>,
+    pub to_runtime: Option<Vec<u8>>,
+}
+
+impl Relayed {
+    fn to_facade(bytes: Vec<u8>) -> Self {
+        Self {
+            to_facade: Some(bytes),
+            to_runtime: None,
+        }
+    }
+}
+
+/// The label the runtime gives a plugin's approval: `<tool> (plugin
+/// approval rule)`, as Hermes 0.19 writes it.
+const PLUGIN_LABEL: &str = "> (plugin approval rule)";
+
+/// Whether a permission request says it is the code rules': its label is
+/// a plugin's approval, or its description starts with the rules' code.
+fn labelled_as_rules(params: &Value) -> bool {
+    let raw = params.pointer("/toolCall/rawInput");
+    let label = raw
+        .and_then(|raw| raw.get("command"))
+        .and_then(Value::as_str)
+        .is_some_and(|label| label.starts_with('<') && label.ends_with(PLUGIN_LABEL));
+    let coded = raw
+        .and_then(|raw| raw.get("description"))
+        .and_then(Value::as_str)
+        .is_some_and(|text| text.starts_with(policy::RULE_CODE));
+    label || coded
+}
+
 /// The card the code service issued for a permission request of the
 /// runtime's session `session`, taken once (`rules::session::take_shown`).
 /// Only a request shaped as the runtime shapes a plugin's approval: its
@@ -226,9 +347,7 @@ impl Relay {
 pub(crate) fn card_for(params: &Value, session: &str) -> Option<(Value, usize)> {
     let raw = params.pointer("/toolCall/rawInput")?;
     let label = raw.get("command")?.as_str()?;
-    let tool = label
-        .strip_prefix('<')?
-        .strip_suffix("> (plugin approval rule)")?;
+    let tool = label.strip_prefix('<')?.strip_suffix(PLUGIN_LABEL)?;
     if !policy::RULED_TOOLS.contains(&tool) {
         return None;
     }
@@ -364,6 +483,18 @@ pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted
             return EXIT_USAGE;
         }
     };
+    // Held for the process's life, before anything of the session is
+    // made: the facade's sweep of leftovers leaves alone what it holds.
+    let _held = match hold(&data_dir, &args.id) {
+        Ok(held) => held,
+        Err(message) => {
+            eprintln!("{message}");
+            return EXIT_FAILED;
+        }
+    };
+    // Its jail's sweeps take its own run's orphans alone, never another
+    // session's or the app's (lot C8.7, second pass).
+    headless::take_only_own_runs();
     let dir = match crate::hermes_working_dir::validate_working_dir_at(
         &args.dir.to_string_lossy(),
         Some(&data_dir),
@@ -483,6 +614,7 @@ async fn open_and_relay(
     if let Some(pid) = runtime.pid() {
         orphan::remember(&runtime_record(data_dir, &args.id), pid);
     }
+    #[cfg(unix)]
     if let Some(mark) = runtime.jail_mark() {
         let watch = super::super::engine_run::start_watch_of_session(data_dir, mark, &args.id)
             .map_err(|error| format!("The session's watch could not start: {error}."))?;
@@ -525,6 +657,8 @@ async fn open_and_relay(
     let mut cancelled_for_budget = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut guard: Option<(String, Arc<RunGuard>)> = None;
+    // A sentence for the editor, said after the session's answer.
+    let mut later: Option<String> = None;
     let mode = if read_only {
         RunMode::Plan
     } else {
@@ -563,12 +697,25 @@ async fn open_and_relay(
                     if mode == RunMode::Build {
                         match super::super::timeline::attach(data_dir, &state, dir, 0.0).await {
                             Ok(timeline) => started.timeline = Some(timeline),
-                            Err(error) => eprintln!("The step timeline is not available: {}", error.message),
+                            Err(error) => {
+                                eprintln!("The step timeline is not available: {}", error.message);
+                                later = Some(crate::tr!("This session's steps are not recorded, so its changes cannot be undone from Sub Rosa: another Sub Rosa process may already be working in this folder."));
+                            }
                         }
                     }
                     relay.session = Some(session);
                 }
-                let _ = facade_out.send(relay.runtime_line(&bytes));
+                let relayed = relay.runtime_line(&bytes);
+                if let Some(answer) = relayed.to_runtime {
+                    let _ = runtime_out.send(answer);
+                }
+                if let Some(line) = relayed.to_facade {
+                    let _ = facade_out.send(line);
+                }
+                // Said once the editor knows the session (after its answer).
+                if let (Some(note), Some(session)) = (later.take(), &relay.session) {
+                    let _ = facade_out.send(wire::notification("session/update", &policy::message_update(session, &note)));
+                }
             }
             _ = tick.tick() => {
                 if !cancelled_for_budget && budget.exhausted(cache_stats::snapshot()) {
@@ -760,13 +907,23 @@ mod tests {
             "params": {"sessionId": "s-1", "toolCall": {}, "options": [],
                 "_meta": {"subrosa": {"card": {"tool": "terminal", "command": "ls"}, "cardChars": 2}, "other": 1}}}),
         );
-        let out: Value =
-            serde_json::from_slice(&relay.runtime_line(forged.trim_ascii_end())).unwrap();
+        let out: Value = serde_json::from_slice(
+            &relay
+                .runtime_line(forged.trim_ascii_end())
+                .to_facade
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(out["params"]["_meta"], json!({"other": 1}));
         let update = line(&json!({"jsonrpc": "2.0", "method": "session/update",
             "params": {"sessionId": "s-1", "_meta": {"subrosa": {"card": {}}}, "update": {}}}));
-        let out: Value =
-            serde_json::from_slice(&relay.runtime_line(update.trim_ascii_end())).unwrap();
+        let out: Value = serde_json::from_slice(
+            &relay
+                .runtime_line(update.trim_ascii_end())
+                .to_facade
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(out["params"]["_meta"], json!({}));
         let id = uuid::Uuid::new_v4().simple().to_string();
         let issued = json!({"tool": "patch", "command": "calc.py", "card_id": id});
@@ -776,12 +933,113 @@ mod tests {
             "params": permission(&format!("{}{}", policy::RULE_CODE, json!({"tool": "patch", "card_id": id})),
                 "<patch> (plugin approval rule)")}),
         );
-        let out: Value =
-            serde_json::from_slice(&relay.runtime_line(asked.trim_ascii_end())).unwrap();
+        let out: Value = serde_json::from_slice(
+            &relay
+                .runtime_line(asked.trim_ascii_end())
+                .to_facade
+                .unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             out["params"]["_meta"]["subrosa"],
             json!({"card": issued, "cardChars": 7})
         );
+    }
+
+    /// B8: a request the runtime labels as the rules' whose card is not
+    /// found (never issued, another session's, taken, expired) is refused
+    /// here and said, never relayed as text.
+    #[test]
+    fn a_rules_request_without_its_card_is_refused_never_relayed() {
+        let relay = Relay {
+            new_request: None,
+            session: Some("s-1".into()),
+        };
+        let asking = |description: &str| {
+            line(
+                &json!({"jsonrpc": "2.0", "id": "p9", "method": "session/request_permission",
+                "params": permission(description, "<terminal> (plugin approval rule)")}),
+            )
+        };
+        let forged = format!(
+            "{}{}",
+            policy::RULE_CODE,
+            json!({"tool": "terminal", "command": "ls", "card_id": "nope"})
+        );
+        for description in [forged.as_str(), "Dangerous command"] {
+            let out = relay.runtime_line(asking(description).trim_ascii_end());
+            let answer: Value = serde_json::from_slice(&out.to_runtime.unwrap()).unwrap();
+            assert_eq!(answer["result"], policy::child_refusal(), "{description}");
+            let note: Value = serde_json::from_slice(&out.to_facade.unwrap()).unwrap();
+            assert_eq!(note["method"], "session/update");
+        }
+        // A card older than its time is gone.
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let issued = json!({"tool": "terminal", "command": "ls", "card_id": id});
+        let long_ago = std::time::Instant::now()
+            .checked_sub(crate::code::rules::session::CARD_TTL + Duration::from_secs(1))
+            .unwrap();
+        crate::code::rules::session::remember_shown_at(&id, "s-1", &issued, 2, long_ago);
+        let text = format!(
+            "{}{}",
+            policy::RULE_CODE,
+            json!({"tool": "terminal", "card_id": id})
+        );
+        let out = relay.runtime_line(asking(&text).trim_ascii_end());
+        assert!(out.to_runtime.is_some(), "an expired card is not shown");
+        // A request that is not the rules' goes as it came.
+        let other = line(
+            &json!({"jsonrpc": "2.0", "id": "p10", "method": "session/request_permission",
+            "params": permission("Dangerous command", "rm -rf build")}),
+        );
+        let out = relay.runtime_line(other.trim_ascii_end());
+        assert!(out.to_runtime.is_none() && out.to_facade.is_some());
+    }
+
+    /// D5: an editor session's sweep takes its own run's orphans alone; the
+    /// app's (own_only off) still takes an orphan of no run it knows.
+    #[test]
+    fn a_sessions_sweep_takes_only_its_own_runs_orphans() {
+        use crate::hermes_bridge::headless::owns_orphan_for_tests as owns;
+        assert!(owns(true, true, true));
+        assert!(owns(true, false, false));
+        assert!(!owns(false, true, false), "another session's orphan");
+        assert!(!owns(false, true, true));
+        assert!(owns(false, false, false), "the app's: no run claims it");
+        assert!(!owns(false, false, true));
+    }
+
+    /// B5: what a session that died left is removed when no process holds
+    /// its lock, and what a live one holds is left alone.
+    #[test]
+    fn leftovers_go_only_when_no_process_holds_them() {
+        let data = tempfile::tempdir().unwrap();
+        let data_dir = data.path();
+        let dead = "0123456789abcdef0123456789abcdef";
+        let live = "fedcba9876543210fedcba9876543210";
+        for id in [dead, live] {
+            std::fs::create_dir_all(headless::acp_home(data_dir, id).join("logs")).unwrap();
+            for suffix in ["sb", "log", "hermes.pid"] {
+                std::fs::write(
+                    records(data_dir).join(format!("{}{id}.{suffix}", headless::ACP_HOME_PREFIX)),
+                    "x",
+                )
+                .unwrap();
+            }
+        }
+        let held = hold(data_dir, live).unwrap();
+        assert!(hold(data_dir, live).is_err(), "one holder");
+        assert_eq!(sweep_leftovers(data_dir), vec![dead.to_string()]);
+        assert!(!headless::acp_home(data_dir, dead).exists());
+        assert!(!records(data_dir)
+            .join(format!("{}{dead}.log", headless::ACP_HOME_PREFIX))
+            .exists());
+        assert!(headless::acp_home(data_dir, live).exists());
+        assert!(records(data_dir)
+            .join(format!("{}{live}.sb", headless::ACP_HOME_PREFIX))
+            .exists());
+        drop(held);
+        assert_eq!(sweep_leftovers(data_dir), vec![live.to_string()]);
     }
 
     /// A project approval is never written by an editor session; its

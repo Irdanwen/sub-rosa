@@ -115,7 +115,7 @@ pub struct Status {
 #[must_use]
 pub fn status_with(root: &Path, store: Option<&Path>) -> Status {
     let inventory = inventory::read(root, &home_dir());
-    let answer = store.and_then(|store| store::find(store, root));
+    let answer = store.and_then(|store| answer_for(root, store));
     let state = if inventory.incomplete.is_some() {
         State::Incomplete
     } else {
@@ -133,6 +133,48 @@ pub fn status_with(root: &Path, store: Option<&Path>) -> Status {
         state,
         answered_at: answer.map(|record| record.at),
         inventory,
+    }
+}
+
+/// The app's answers beside the CLI's (lot C8.7, second pass): the CLI's
+/// file is `<data>/code-cli/code-project-trust.json`, the app's
+/// `<data>/code-project-trust.json`. Both are outside every jail (the data
+/// folder is closed to it, reads and writes, ADR-0140): the CLI reads the
+/// person's answer wherever they gave it. `None` for any other file (the
+/// app's own, a test's): it is read alone.
+#[must_use]
+pub fn app_store_beside(store: &Path) -> Option<PathBuf> {
+    let dir = store.parent()?;
+    if store.file_name()? != std::ffi::OsStr::new(store::FILE_NAME)
+        || dir.file_name()? != std::ffi::OsStr::new(crate::hermes_bridge::headless::CODE_CLI_DIR)
+    {
+        return None;
+    }
+    Some(dir.parent()?.join(store::FILE_NAME))
+}
+
+/// The person's answer for `root` in `store` and, for the CLI's, in the
+/// app's beside it: the latest given wins (a tie keeps the one that does
+/// not trust). The answer still holds only for the fingerprint it was
+/// given for.
+fn answer_for(root: &Path, store: &Path) -> Option<store::Record> {
+    let own = store::find(store, root);
+    let app = app_store_beside(store).and_then(|app| store::find(&app, root));
+    match (own, app) {
+        (Some(own), Some(app)) => Some(latest(own, app)),
+        (own, app) => own.or(app),
+    }
+}
+
+fn latest(a: store::Record, b: store::Record) -> store::Record {
+    let at = |record: &store::Record| chrono::DateTime::parse_from_rfc3339(&record.at).ok();
+    match (at(&a), at(&b)) {
+        (Some(x), Some(y)) if x > y => a,
+        (Some(x), Some(y)) if y > x => b,
+        // A tie, or a date that cannot be read: the one that keeps the
+        // folder read only.
+        _ if a.choice == Choice::ReadOnly => a,
+        _ => b,
     }
 }
 

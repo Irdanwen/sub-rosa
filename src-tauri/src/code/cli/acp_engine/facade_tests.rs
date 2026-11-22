@@ -32,6 +32,8 @@ struct Started {
 #[derive(Default)]
 struct FakeSpawner {
     started: Arc<Mutex<Vec<Started>>>,
+    /// Seconds each next process waits once its input closed.
+    lingers: Arc<Mutex<std::collections::VecDeque<String>>>,
 }
 
 impl Spawner for FakeSpawner {
@@ -42,6 +44,14 @@ impl Spawner for FakeSpawner {
             .arg(FAKE)
             .env("FAKE_ID", &spec.id)
             .env("FAKE_TOKEN", uuid::Uuid::new_v4().simple().to_string())
+            .env(
+                "FAKE_LINGER",
+                self.lingers
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| "0".into()),
+            )
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -83,17 +93,29 @@ fn alive(pid: u32) -> bool {
 
 impl Editor {
     fn start(sandboxed: bool, deadline: Duration) -> Self {
+        Self::start_lingering(sandboxed, deadline, &[])
+    }
+
+    /// The same, the first processes lingering `lingers` seconds at their
+    /// end.
+    fn start_lingering(sandboxed: bool, deadline: Duration, lingers: &[&str]) -> Self {
         let data = tempfile::tempdir().unwrap();
         let data_dir = data.path().canonicalize().unwrap();
         let (engine_in, to_engine) = std::io::pipe().unwrap();
         let (from_engine, engine_out) = std::io::pipe().unwrap();
         let spawner = FakeSpawner::default();
+        spawner
+            .lingers
+            .lock()
+            .unwrap()
+            .extend(lingers.iter().map(|linger| (*linger).to_string()));
         let started = spawner.started.clone();
         let config = Config {
             data_dir: data_dir.clone(),
             sandboxed,
             approval_deadline: deadline,
             handshake: Duration::from_secs(20),
+            cancel_grace: Duration::from_secs(2),
         };
         let engine = std::thread::spawn(move || {
             tokio::runtime::Builder::new_current_thread()
@@ -524,6 +546,10 @@ fn an_unanswered_approval_is_refused_out_loud_at_its_deadline() {
     let at = Instant::now();
     let note = policy::deadline_note(Duration::from_millis(800));
     editor.until("deadline note", says(&session, &note));
+    // At the configured deadline, not later (B2): the tick is 200 ms.
+    let said = at.elapsed();
+    assert!(said >= Duration::from_millis(600), "said after {said:?}");
+    assert!(said < Duration::from_millis(1800), "said after {said:?}");
     editor.until("denied", says(&session, "outcome:deny"));
     assert!(at.elapsed() < policy::ADAPTER_APPROVAL_TIMEOUT);
     editor.answer(turn);
@@ -618,4 +644,337 @@ fn a_malformed_line_is_refused_and_the_engine_goes_on() {
     editor.answer(turn);
     let (code, _) = editor.close();
     assert_eq!(code, 0);
+}
+
+// ---------------------------------------------------------------------
+// The independent audit's tests (_pilot/audit-c87, second pass) and the
+// second pass's own.
+// ---------------------------------------------------------------------
+
+fn open_trusted(editor: &mut Editor) -> (tempfile::TempDir, PathBuf, String) {
+    let (keep, dir) = repo();
+    editor.trust(&dir);
+    let session = editor.open(&dir)["result"]["sessionId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (keep, dir, session)
+}
+
+fn permission_of<'a>(session: &'a str) -> impl Fn(&Value) -> bool + 'a {
+    move |m: &Value| {
+        m.get("method") == Some(&json!("session/request_permission"))
+            && m.pointer("/params/sessionId") == Some(&json!(session))
+    }
+}
+
+/// D3 (the audit's list): nothing a person cannot see is shown as it is,
+/// in the title or in the text of what the runtime sent.
+#[test]
+fn audit_every_invisible_or_line_breaking_character_is_escaped() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    let turn = editor.request("session/prompt", prompt("title", &session));
+    let asked = editor.until("permission", permission_of(&session));
+    let title = asked
+        .pointer("/params/toolCall/title")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let text = asked
+        .pointer("/params/toolCall/content/0/content/text")
+        .unwrap()
+        .as_str()
+        .unwrap();
+    for c in ['\u{202e}', '\u{2028}', '\u{1b}'] {
+        assert!(
+            !title.contains(c),
+            "U+{:04X} shown as it is in the title",
+            u32::from(c)
+        );
+    }
+    for c in ['\u{2029}', '\u{e0041}', '\u{ad}'] {
+        assert!(!text.contains(c), "U+{:04X} shown as it is", u32::from(c));
+    }
+    assert!(
+        title.contains("\\u{202e}") && title.contains("\\u{2028}"),
+        "{title}"
+    );
+    assert!(
+        text.contains("\\u{2029}") && text.contains("\\u{e0041}"),
+        "{text}"
+    );
+    for c in [
+        '\u{2028}',
+        '\u{2029}',
+        '\u{e0000}',
+        '\u{e0041}',
+        '\u{e007f}',
+        '\u{ad}',
+        '\u{180e}',
+        '\u{3164}',
+        '\u{115f}',
+        '\u{ffa0}',
+        '\u{34f}',
+        '\u{fe00}',
+        '\u{fe0f}',
+        '\u{e0100}',
+        '\u{1d173}',
+        '\u{200b}',
+        '\u{feff}',
+        '\u{61c}',
+    ] {
+        assert!(policy::hidden(c), "U+{:04X} is not escaped", u32::from(c));
+        assert!(!policy::escaped(&format!("a{c}b"), true).contains(c));
+    }
+    for c in ['a', 'é', '→', '\u{3000}', ' '] {
+        assert!(!policy::hidden(c), "U+{:04X} is escaped", u32::from(c));
+    }
+    editor.send(&json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"outcome": {"outcome": "selected", "optionId": "deny"}}}));
+    editor.answer(turn);
+    editor.close();
+}
+
+/// B1 (the audit's test): a session whose process lingers at its end
+/// never holds the others: B's 1 s deadline is said on time while A's
+/// process takes 12 s to stop.
+#[test]
+fn audit_a_session_ending_never_freezes_the_others() {
+    let mut editor = Editor::start_lingering(true, Duration::from_secs(1), &["12"]);
+    editor.initialize();
+    let (_a, _da, a) = open_trusted(&mut editor);
+    let (_b, _db, b) = open_trusted(&mut editor);
+    let turn = editor.request("session/prompt", prompt("fix", &b));
+    editor.until("b's permission", permission_of(&b));
+    // A's process speaks out of the protocol: its session ends, and its
+    // process lingers 12 s.
+    let at = Instant::now();
+    editor.request("session/prompt", prompt("garbage", &a));
+    editor.until("a ended", says(&a, &policy::ended_note()));
+    editor.until(
+        "b's deadline",
+        says(&b, &policy::deadline_note(Duration::from_secs(1))),
+    );
+    let said = at.elapsed();
+    assert!(
+        said < Duration::from_secs(4),
+        "B's 1 s deadline was said after {said:?}: the facade froze while A's process stopped"
+    );
+    editor.answer(turn);
+    editor.close();
+}
+
+/// B2 (the audit's test): an answer of the editor reaches only the
+/// session it was asked for, while both wait.
+#[test]
+fn audit_an_answer_reaches_only_its_session() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_a, dir_a, a) = open_trusted(&mut editor);
+    let (_b, dir_b, b) = open_trusted(&mut editor);
+    let turn_a = editor.request("session/prompt", prompt("fix", &a));
+    let turn_b = editor.request("session/prompt", prompt("fix", &b));
+    let asked_a = editor.until("a's permission", permission_of(&a));
+    let asked_b = editor.until("b's permission", permission_of(&b));
+    editor.send(&json!({"jsonrpc": "2.0", "id": asked_a["id"], "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}));
+    editor.until("a fixed", says(&a, "outcome:allow_once"));
+    editor.answer(turn_a);
+    // B still waits: nothing reached it.
+    let seen = editor.drain(Duration::from_millis(500));
+    assert!(
+        !seen.iter().any(|m| text_of(m).contains("outcome:")),
+        "{seen:#?}"
+    );
+    assert!(std::fs::read_to_string(dir_a.join("calc.py"))
+        .unwrap()
+        .contains("a + b"));
+    assert!(std::fs::read_to_string(dir_b.join("calc.py"))
+        .unwrap()
+        .contains("a - b"));
+    editor.send(&json!({"jsonrpc": "2.0", "id": asked_b["id"], "result": {"outcome": {"outcome": "selected", "optionId": "deny"}}}));
+    editor.until("b denied", says(&b, "outcome:deny"));
+    editor.answer(turn_b);
+    assert!(std::fs::read_to_string(dir_b.join("calc.py"))
+        .unwrap()
+        .contains("a - b"));
+    editor.close();
+}
+
+/// B2 (the audit's test): the refusal comes at the deadline, not later.
+#[test]
+fn audit_the_refusal_comes_at_the_deadline_not_later() {
+    let mut editor = Editor::start(true, Duration::from_secs(2));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    let turn = editor.request("session/prompt", prompt("fix", &session));
+    editor.until("permission", permission_of(&session));
+    let at = Instant::now();
+    editor.until("denied", says(&session, "outcome:deny"));
+    let refused = at.elapsed();
+    assert!(refused >= Duration::from_millis(1700), "{refused:?}");
+    assert!(refused < Duration::from_millis(3200), "{refused:?}");
+    editor.answer(turn);
+    editor.close();
+}
+
+/// D4: a stop during a tool is answered `cancelled`; the runtime that
+/// broke on it (Hermes 0.19) is replaced, said, and the next prompt runs.
+#[test]
+fn a_stop_during_a_tool_is_cancelled_and_the_next_prompt_runs() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, dir, session) = open_trusted(&mut editor);
+    let first = editor.started()[0].pid;
+    let turn = editor.request("session/prompt", prompt("stuckcancel", &session));
+    editor.until("working", says(&session, "working"));
+    editor.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    let stopped = editor.answer(turn);
+    assert_eq!(stopped["result"]["stopReason"], "cancelled", "{stopped}");
+    editor.until("restarted", says(&session, &policy::restarted_note()));
+    // A prompt after the stop runs on the new process, same folder.
+    let after = editor.request("session/prompt", prompt("env", &session));
+    let env: Value =
+        serde_json::from_str(&text_of(&editor.until("env", says(&session, "token")))).unwrap();
+    assert_eq!(editor.answer(after)["result"]["stopReason"], "end_turn");
+    assert_eq!(env["cwd"], json!(dir.to_string_lossy()));
+    let started = editor.started();
+    assert_eq!(started.len(), 2);
+    assert_ne!(started[1].pid, first);
+    assert_eq!(started[1].dir, started[0].dir);
+    assert_eq!(started[1].read_only, started[0].read_only);
+    let seen = editor.drain(Duration::from_millis(300));
+    assert!(
+        !seen.iter().any(|m| text_of(m).contains("Queued")),
+        "{seen:#?}"
+    );
+    editor.close();
+}
+
+/// D4: a stop during an approval refuses the approval, is answered
+/// `cancelled`, and a prompt sent at once waits for the new process.
+#[test]
+fn a_stop_during_an_approval_is_cancelled_and_a_prompt_at_once_waits() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, dir, session) = open_trusted(&mut editor);
+    let turn = editor.request("session/prompt", prompt("askstuck", &session));
+    editor.until("permission", permission_of(&session));
+    editor.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    let stopped = editor.answer(turn);
+    assert_eq!(stopped["result"]["stopReason"], "cancelled", "{stopped}");
+    // Sent while the process is replaced: it waits, then runs.
+    let after = editor.request("session/prompt", prompt("fix", &session));
+    let asked = editor.until("permission again", permission_of(&session));
+    editor.send(&json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}));
+    editor.until("fixed", says(&session, "outcome:allow_once"));
+    assert_eq!(editor.answer(after)["result"]["stopReason"], "end_turn");
+    assert!(std::fs::read_to_string(dir.join("calc.py"))
+        .unwrap()
+        .contains("a + b"));
+    editor.close();
+}
+
+/// D4: a stop the runtime never ends is answered `cancelled` after the
+/// grace, and the session gets a new process.
+#[test]
+fn a_stop_the_runtime_never_ends_replaces_its_process() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    // `askstuck` answered by no one but the stop: the fake waits on its
+    // permission; the facade refuses it at the stop, the fake breaks.
+    // Here the fake is held instead by a prompt that ignores the stop.
+    let turn = editor.request("session/prompt", prompt("sleepforever", &session));
+    editor.drain(Duration::from_millis(200));
+    editor.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    let at = Instant::now();
+    let stopped = editor.answer(turn);
+    assert_eq!(stopped["result"]["stopReason"], "cancelled");
+    assert!(
+        at.elapsed() >= Duration::from_millis(1500),
+        "{:?}",
+        at.elapsed()
+    );
+    editor.until("restarted", says(&session, &policy::restarted_note()));
+    assert_eq!(editor.started().len(), 2);
+    editor.close();
+}
+
+/// D1: the runtime's commands reach the editor from the closed list, and
+/// a prompt that is another one is refused with a sentence.
+#[test]
+fn the_runtimes_slash_commands_are_a_closed_list() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    let turn = editor.request("session/prompt", prompt("announce", &session));
+    let announced = editor.until("commands", |m| {
+        m.pointer("/params/update/sessionUpdate") == Some(&json!("available_commands_update"))
+    });
+    editor.answer(turn);
+    let names: Vec<&str> = announced["params"]["update"]["availableCommands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["name"].as_str())
+        .collect();
+    assert_eq!(names, policy::RELAYED_COMMANDS);
+    for text in [
+        "/model other-model",
+        "  /MODEL x",
+        "/reset",
+        "/compact",
+        "//steer go",
+        "/queue x",
+    ] {
+        let id = editor.request("session/prompt", prompt(text, &session));
+        let refused = editor.answer(id);
+        assert_eq!(refused["error"]["code"], -32602, "{text}: {refused}");
+    }
+    let started = editor.started().len();
+    let help = editor.request("session/prompt", prompt("/help", &session));
+    assert!(editor.answer(help).get("result").is_some());
+    assert_eq!(editor.started().len(), started);
+    editor.close();
+}
+
+/// B7: an id that is neither a string nor an integer is refused with a
+/// null id, and a response of the editor's is never answered.
+#[test]
+fn ids_are_json_rpc_ids_and_a_response_is_never_answered() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    editor.raw(r#"{"jsonrpc":"2.0","id":{"a":1},"method":"authenticate","params":{}}"#);
+    let refused = editor.until("object id", |m| {
+        m.pointer("/error/code") == Some(&json!(-32600))
+    });
+    assert_eq!(refused["id"], Value::Null);
+    editor.raw(r#"{"jsonrpc":"2.0","id":1.5,"method":"authenticate","params":{}}"#);
+    editor.until("float id", |m| {
+        m.pointer("/error/code") == Some(&json!(-32600)) && m["id"].is_null()
+    });
+    editor.raw(r#"{"jsonrpc":"2.0","id":"answer","result":{}}"#);
+    editor.raw(r#"{"jsonrpc":"2.0","id":"answer","error":{"code":1,"message":"x"}}"#);
+    let seen = editor.drain(Duration::from_millis(400));
+    assert!(
+        !seen.iter().any(|m| m.get("id") == Some(&json!("answer"))),
+        "{seen:#?}"
+    );
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let id = editor.request(
+        "session/new",
+        json!({"cwd": home.to_string_lossy(), "mcpServers": []}),
+    );
+    assert_eq!(
+        editor.answer(id)["error"]["message"],
+        json!(policy::home_refusal())
+    );
+    editor.close();
 }
