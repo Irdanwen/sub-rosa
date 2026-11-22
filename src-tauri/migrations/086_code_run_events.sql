@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS code_run_event_keys (
 -- over lines no one can account for.
 CREATE TABLE IF NOT EXISTS code_run_event_losses (
     run_id TEXT PRIMARY KEY NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
-    lost INTEGER NOT NULL DEFAULT 0 CHECK (lost >= 0)
+    lost INTEGER NOT NULL DEFAULT 0 CHECK (lost >= 0) CHECK (typeof(lost) = 'integer')
 );
 
 CREATE TABLE IF NOT EXISTS code_run_event_follows (
@@ -123,6 +123,40 @@ END;
 -- connection that removes it: that is in the threat model, not here.
 CREATE TRIGGER IF NOT EXISTS code_run_event_follows_never_rewritten
 BEFORE UPDATE ON code_run_event_follows
+BEGIN
+    SELECT RAISE(ABORT, 'a provenance follow mark is never rewritten');
+END;
+
+-- A count of losses is a whole number (lot C8.2, finishing, D5): SQLite
+-- orders a TEXT above every INTEGER, so a text written there would pass
+-- the checks above and read as a number no one wrote. The CHECK on the
+-- column says it for a table made by this form. These two triggers say it
+-- for a table an earlier form of 086 made, which a CHECK cannot be added
+-- to (086 never shipped, but a library replays its earlier forms).
+CREATE TRIGGER IF NOT EXISTS code_run_event_losses_inserted_whole
+BEFORE INSERT ON code_run_event_losses
+WHEN typeof(NEW.lost) IS NOT 'integer' OR NEW.lost < 0
+BEGIN
+    SELECT RAISE(ABORT, 'the losses of a provenance journal are a whole number');
+END;
+
+CREATE TRIGGER IF NOT EXISTS code_run_event_losses_updated_whole
+BEFORE UPDATE ON code_run_event_losses
+WHEN typeof(NEW.lost) IS NOT 'integer'
+BEGIN
+    SELECT RAISE(ABORT, 'the losses of a provenance journal are a whole number');
+END;
+
+-- A follow mark is never written over either (finishing, D5): an INSERT
+-- OR REPLACE of a mark that stands would rewrite its since, its conflict
+-- removing the row without any trigger. The app inserts a mark once, when
+-- it starts following, and a mark that stands is a loss of its own.
+CREATE TRIGGER IF NOT EXISTS code_run_event_follows_never_replaced
+BEFORE INSERT ON code_run_event_follows
+WHEN EXISTS (
+    SELECT 1 FROM code_run_event_follows
+    WHERE run_id = NEW.run_id AND follower = NEW.follower
+)
 BEGIN
     SELECT RAISE(ABORT, 'a provenance follow mark is never rewritten');
 END;

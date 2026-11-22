@@ -162,6 +162,10 @@ pub(crate) async fn start_app_run(
     folder: &Path,
     mode: crate::code::surface::modes::Mode,
 ) -> Result<(Arc<RunTimeline>, String), AppError> {
+    // A data folder that takes no file lock cannot follow a run's journal:
+    // the run is refused before anything starts (lot C8.2, finishing, D3).
+    let pool = crate::commands::repositories(app).await?.pool.clone();
+    crate::code::provenance::journal::require_locks(&pool).await?;
     maintain_in_background(app);
     let store = open_store(app, folder).await?;
     // The folder's lock is taken before step 0 is snapshotted and kept by
@@ -177,7 +181,6 @@ pub(crate) async fn start_app_run(
         Ok(())
     })
     .await?;
-    let pool = crate::commands::repositories(app).await?.pool.clone();
     let run_id = crate::code::cli::state::new_run_id();
     let model = crate::providers::generation_model();
     runs::create(
@@ -243,6 +246,7 @@ pub(crate) async fn ensure_live(
         return Ok(run);
     }
     let pool = crate::commands::repositories(app).await?.pool.clone();
+    crate::code::provenance::journal::require_locks(&pool).await?;
     match runs::get(&pool, run_id).await? {
         Some(row) if row.status == "running" => {
             // The service learns the run's mode from its row (lot C2.5).

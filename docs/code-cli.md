@@ -335,6 +335,13 @@ no step declared is refused). Carpe Diem returns no attestation receipt per
 completion, so every receipt reads absent: its TEE attests the inference,
 not what ran on the Mac, which only the device's signature covers.
 
+A `--data-dir` is made absolute and canonical before anything uses it, so
+the app and every run of the CLI find one another's follow locks however
+the folder was named. A data folder that does not take file locks (a
+network share mounted without locks, for one) is refused at the run's
+launch and by `provenance attach`: the journal could not tell a process
+that follows a run from one that died (ADR-0131, addendum 2026-11-21).
+
 ## What it does not do yet
 
 - Claude Code runs a new run only (no `--resume`), in build mode, in a

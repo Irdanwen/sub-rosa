@@ -5,8 +5,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+}));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: unknown }) => void) => {
+    mocks.listeners.set(name, handler);
+    return () => mocks.listeners.delete(name);
+  }),
+}));
 
 import { RunProvenance } from "../components/code/RunProvenance";
 import type { RunProvenance as Provenance } from "../lib/code/provenance";
@@ -24,6 +33,7 @@ const VERIFIED: Provenance = {
 
 beforeEach(() => {
   mocks.invoke.mockReset();
+  mocks.listeners.clear();
 });
 
 describe("the run's provenance line", () => {
@@ -91,10 +101,60 @@ describe("the run's provenance line", () => {
     expect(title).toContain("Partial journal");
   });
 
-  it("says why a journal that lost lines is not verified", async () => {
+  it("says why a journal that lost lines is not verified, without claiming they were lost", async () => {
     mocks.invoke.mockResolvedValueOnce({ ...VERIFIED, state: "unverified", code: "incomplete" });
     render(<RunProvenance sessionId="s1" />);
     const line = await screen.findByText("Provenance: not verified");
-    expect(line.closest("button")?.getAttribute("title")).toContain("it is incomplete");
+    const title = line.closest("button")?.getAttribute("title") ?? "";
+    expect(title).toContain("it is incomplete");
+    expect(title).toContain("stopped without settling");
+    expect(title).not.toContain("This device lost lines");
+  });
+
+  it("says a data folder that takes no lock, never a journal not signed yet", async () => {
+    mocks.invoke.mockResolvedValueOnce({ ...VERIFIED, state: "unverified", code: "no_locks" });
+    render(<RunProvenance sessionId="s1" />);
+    const line = await screen.findByText("Provenance: not verified");
+    const title = line.closest("button")?.getAttribute("title") ?? "";
+    expect(title).toContain("does not take file locks");
+    expect(title).not.toContain("Not signed yet");
+  });
+
+  it("says a commit's note while it is written and why a commit has none, read again on Rust's word", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      ...VERIFIED,
+      note: { commit: "c0ffee", state: "writing", code: null },
+    });
+    render(<RunProvenance sessionId="s1" />);
+    expect(await screen.findByText("· writing the commit's note")).toBeTruthy();
+    await waitFor(() => expect(mocks.listeners.has("subrosa://code-provenance")).toBe(true));
+    mocks.invoke.mockResolvedValueOnce({
+      ...VERIFIED,
+      state: "unverified",
+      code: "unsigned",
+      note: { commit: "c0ffee", state: "refused", code: "code_provenance_followed" },
+    });
+    // Another chat's word reads nothing; this chat's reads again.
+    mocks.listeners.get("subrosa://code-provenance")?.({ payload: { sessionId: "s2" } });
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    mocks.listeners.get("subrosa://code-provenance")?.({ payload: { sessionId: "s1" } });
+    const refused = await screen.findByText("· commit without a note");
+    const title = refused.closest("button")?.getAttribute("title") ?? "";
+    expect(title).toContain("Commit c0ffee has no provenance note");
+    expect(title).toContain("a run of the code CLI still follows this run");
+    expect(title).toContain("subrosa-code provenance attach run_1 c0ffee");
+    expect(screen.queryByText("· writing the commit's note")).toBeNull();
+  });
+
+  it("says a commit's note that could not be written for another reason", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      ...VERIFIED,
+      note: { commit: "beef", state: "refused", code: "code_provenance_key_unavailable" },
+    });
+    render(<RunProvenance sessionId="s1" />);
+    const refused = await screen.findByText("· commit without a note");
+    expect(refused.closest("button")?.getAttribute("title")).toContain(
+      "Commit beef has no provenance note: it could not be written.",
+    );
   });
 });

@@ -740,25 +740,28 @@ pub async fn follow(pool: SqlitePool, run_id: String) {
     // pass, N1), then said in the database, where that process reads it
     // (second pass, M3). A lock or a mark that cannot be made is a loss of
     // its own.
-    let dir = follow_dir(&pool);
-    let lock = {
-        let run = run_id.clone();
-        tokio::task::spawn_blocking(move || FollowLock::take(&dir, process_mark(), &run))
-            .await
-            .ok()
-            .and_then(Result::ok)
+    let lock = match follow_dir(&pool) {
+        Some(dir) => {
+            let run = run_id.clone();
+            tokio::task::spawn_blocking(move || FollowLock::take(&dir, process_mark(), &run))
+                .await
+                .ok()
+                .and_then(Result::ok)
+        }
+        None => None,
     };
     if lock.is_none() {
         lost(&run_id, 1);
     }
-    let marked = query(
-        "INSERT OR IGNORE INTO code_run_event_follows (run_id, follower, since) VALUES (?1, ?2, ?3)",
-    )
-    .bind(&run_id)
-    .bind(process_mark())
-    .bind(now())
-    .execute(&pool)
-    .await;
+    // A mark this process left standing (a settle whose losses were not
+    // written) is never written over: 086 refuses it, and that is a loss.
+    let marked =
+        query("INSERT INTO code_run_event_follows (run_id, follower, since) VALUES (?1, ?2, ?3)")
+            .bind(&run_id)
+            .bind(process_mark())
+            .bind(now())
+            .execute(&pool)
+            .await;
     if marked.is_err() {
         lost(&run_id, 1);
     }
@@ -1017,14 +1020,138 @@ fn follow_turn(run_id: &str) -> Arc<tokio::sync::Mutex<()>> {
 // ---------------------------------------------------------------------------
 
 /// The folder of the follow locks of the database `pool` opens: beside
-/// the database, where the run (in its jail) cannot write. An in-memory
-/// database is this process's alone: its locks go to a folder of its own.
-fn follow_dir(pool: &SqlitePool) -> std::path::PathBuf {
+/// the database, where the run (in its jail) cannot write, named by the
+/// database file's canonical path (finishing pass, D1), so every process
+/// that opens that file finds the same folder however it named it (a
+/// relative `--data-dir`, a link). An in-memory database is this
+/// process's alone: its locks go to a folder of its own. `None` when the
+/// database file cannot be found: no lock is taken there, nothing is
+/// counted alive or dead by it (fail closed: a loss, a wait).
+pub(super) fn follow_dir(pool: &SqlitePool) -> Option<std::path::PathBuf> {
     let options = pool.connect_options();
     let file = options.get_filename();
-    match file.parent() {
-        Some(parent) if file.is_absolute() => parent.join("code-provenance-follows"),
-        _ => std::env::temp_dir().join(format!("subrosa-provenance-follows-{}", process_mark())),
+    if in_memory(file) {
+        return Some(
+            std::env::temp_dir().join(format!("subrosa-provenance-follows-{}", process_mark())),
+        );
+    }
+    let database = std::fs::canonicalize(file).ok()?;
+    Some(database.parent()?.join("code-provenance-follows"))
+}
+
+/// Whether `file` is the name sqlx gives an in-memory database: exactly
+/// `:memory:`, or `file:sqlx-in-memory-` and its number (finishing pass,
+/// D1). A closed list: any other name is a file on a disk.
+pub(super) fn in_memory(file: &std::path::Path) -> bool {
+    let Some(name) = file.to_str() else {
+        return false;
+    };
+    name == ":memory:"
+        || name
+            .strip_prefix("file:sqlx-in-memory-")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+// ---------------------------------------------------------------------------
+// Whether the data folder takes file locks (finishing pass, D3)
+// ---------------------------------------------------------------------------
+
+/// The refusal of a run, or of a seal, in a data folder that does not
+/// take file locks.
+pub const NO_LOCKS_CODE: &str = "code_provenance_no_locks";
+
+/// The refusal a volume that takes no lock (a network share mounted
+/// without locks, some synced folders) is given: a follower's lock could
+/// not say it is alive, so every run would read incomplete, or a dead
+/// follower alive for ever. Nothing is followed or sealed there.
+#[must_use]
+pub fn no_locks() -> AppError {
+    AppError::new(
+        "code_provenance_no_locks",
+        "This data folder does not take file locks (a network or synced volume, for one), so a process that follows a run cannot be told from one that died: nothing was followed or sealed. Use a data folder on this computer's own disk.",
+    )
+}
+
+/// What each folder answered, once per process (the launch's look).
+static LOCK_VERDICTS: std::sync::LazyLock<Mutex<HashMap<std::path::PathBuf, bool>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+/// Whether two locks taken on one file exclude each other: the first held,
+/// the second refused as held. Anything else (the first refused, the
+/// second taken, an error) is a folder whose locks say nothing.
+pub(super) fn exclusive(
+    first: Result<(), std::fs::TryLockError>,
+    second: Result<(), std::fs::TryLockError>,
+) -> bool {
+    first.is_ok() && matches!(second, Err(std::fs::TryLockError::WouldBlock))
+}
+
+/// Takes a lock on a probe file of `dir` and a second one on the same
+/// file from another descriptor: on a folder that takes locks, the second
+/// is refused while the first stands.
+fn locks_exclude(dir: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let path = dir.join(format!("probe-{}.lock", process_mark()));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+    };
+    let answer = match (open(), open()) {
+        (Ok(first), Ok(second)) => exclusive(first.try_lock(), second.try_lock()),
+        _ => false,
+    };
+    let _ = std::fs::remove_file(&path);
+    answer
+}
+
+/// Refuses, with [`no_locks`], when the folder of `pool`'s follow locks
+/// does not take them (looked at once per process and folder): what a run
+/// is checked against at its launch, and a seal before it counts anyone.
+pub async fn require_locks(pool: &SqlitePool) -> Result<(), AppError> {
+    let Some(dir) = follow_dir(pool) else {
+        return Err(no_locks());
+    };
+    let known = LOCK_VERDICTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&dir)
+        .copied();
+    let hold = match known {
+        Some(hold) => hold,
+        None => {
+            let probe = dir.clone();
+            let hold = tokio::task::spawn_blocking(move || locks_exclude(&probe))
+                .await
+                .unwrap_or(false);
+            LOCK_VERDICTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(dir, hold);
+            hold
+        }
+    };
+    if hold {
+        Ok(())
+    } else {
+        Err(no_locks())
+    }
+}
+
+/// Says that `pool`'s folder takes no lock, as a volume without locks
+/// would answer, for a test.
+#[cfg(test)]
+pub fn pretend_lockless_for_tests(pool: &SqlitePool) {
+    if let Some(dir) = follow_dir(pool) {
+        LOCK_VERDICTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(dir, false);
     }
 }
 
@@ -1098,7 +1225,11 @@ pub enum Follower {
 
 /// Whether `follower`, whose mark of `run_id` was read, is alive.
 pub async fn probe(pool: &SqlitePool, run_id: &str, follower: &str) -> Follower {
-    let path = follow_lock_path(&follow_dir(pool), follower, run_id);
+    // No folder to look in: a doubt, alive.
+    let Some(dir) = follow_dir(pool) else {
+        return Follower::Alive;
+    };
+    let path = follow_lock_path(&dir, follower, run_id);
     let held = {
         let path = path.clone();
         tokio::task::spawn_blocking(move || -> Result<Option<std::fs::File>, ()> {
@@ -1271,6 +1402,14 @@ pub fn die_for_tests(run_id: &str) {
         .remove(run_id);
 }
 
+/// Holds `run_id`'s appends (what its writer waits for before each line)
+/// until the guard is dropped: a writer with lines in its queue, for a
+/// test of the app's exit.
+#[cfg(test)]
+pub async fn hold_appends_for_tests(run_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    run_lock(run_id).lock_owned().await
+}
+
 /// Stops `run_id`'s writer where it stands, for a test of a fallen task.
 #[cfg(test)]
 pub fn abort_writer_for_tests(run_id: &str) {
@@ -1359,6 +1498,9 @@ pub async fn seal_as_within(
     me: &str,
     patience: std::time::Duration,
 ) -> Result<Line, AppError> {
+    // A folder that takes no lock cannot say who is alive: nothing is
+    // sealed there (finishing pass, D3).
+    require_locks(pool).await?;
     let public = key.public()?;
     let since = std::time::Instant::now();
     let dead = loop {

@@ -175,7 +175,7 @@ fn parse_provenance<I: Iterator<Item = String>>(mut args: I) -> Result<Provenanc
         let mut value = |name: &str| args.next().ok_or(format!("`{name}` takes a value."));
         match arg.as_str() {
             "--data-dir" if out.data_dir.is_none() => {
-                out.data_dir = Some(PathBuf::from(value("--data-dir")?));
+                out.data_dir = Some(data_folder(value("--data-dir")?)?);
             }
             "--repo" if command == "verify" && out.repo.is_none() => {
                 out.repo = Some(PathBuf::from(value("--repo")?));
@@ -288,7 +288,7 @@ fn parse_timeline<I: Iterator<Item = String>>(
                     .map_err(|_| format!("`--step` is a step number, not `{raw}`."))?;
                 set_once(&mut step, n, &name)?;
             }
-            "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--data-dir" => set_once(&mut data_dir, data_folder(value()?)?, &name)?,
             "--kept" if command == "restore-kept" => set_once(&mut kept, value()?, &name)?,
             other => {
                 return Err(format!(
@@ -411,9 +411,9 @@ where
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--data-dir" if data_dir.is_none() => {
-                        data_dir = Some(PathBuf::from(
+                        data_dir = Some(data_folder(
                             args.next().ok_or("`--data-dir` takes a folder.")?,
-                        ));
+                        )?);
                     }
                     other => return Err(format!("`engines` takes --data-dir only, not `{other}`.")),
                 }
@@ -536,7 +536,7 @@ where
                 };
                 set_once(&mut prompt, source, "--prompt or --prompt-file")?;
             }
-            "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--data-dir" => set_once(&mut data_dir, data_folder(value()?)?, &name)?,
             "--allow-host" => {
                 let host = value()?.trim().to_string();
                 if host.is_empty() || host.contains('*') || host.chars().any(char::is_whitespace) {
@@ -632,6 +632,24 @@ where
         mask_env,
         engine: engine.unwrap_or(Engine::Hermes),
     }))
+}
+
+/// A `--data-dir` folder, made absolute against the folder the command
+/// runs in, before anything uses it (lot C8.2, finishing, D1): a relative
+/// folder kept as typed would be read against whatever folder a later
+/// step runs in. Its canonical form is taken where it is opened
+/// (`runs::open_pool`), once it exists.
+pub fn data_folder(raw: impl Into<PathBuf>) -> Result<PathBuf, String> {
+    let raw = raw.into();
+    if raw.as_os_str().is_empty() {
+        return Err("`--data-dir` takes a folder, not an empty name.".into());
+    }
+    std::path::absolute(&raw).map_err(|error| {
+        format!(
+            "`--data-dir {}` cannot be made absolute: {error}.",
+            raw.display()
+        )
+    })
 }
 
 fn set_once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<(), String> {
@@ -995,5 +1013,46 @@ mod tests {
         assert!(parse(["provenance", "attach", "../x", "abc"]).is_err());
         assert!(parse(["provenance", "export", "run_1", "--key", "k"]).is_err());
         assert!(parse(["provenance", "verify", "HEAD", "--force"]).is_err());
+    }
+
+    /// Lot C8.2, finishing, D1: every `--data-dir` is absolute once
+    /// parsed, a relative one read against the folder the command runs in,
+    /// an absolute one kept; an empty one refused.
+    #[test]
+    fn every_data_dir_is_absolute_once_parsed() {
+        let here = std::env::current_dir().unwrap();
+        let rel = here.join("rel-data");
+        let Invocation::Provenance(provenance) =
+            parse(["provenance", "export", "run_1", "--data-dir", "rel-data"]).unwrap()
+        else {
+            panic!("provenance");
+        };
+        assert_eq!(provenance.data_dir, Some(rel.clone()));
+        let Invocation::Steps(steps) = parse(["steps", "run_1", "--data-dir", "rel-data"]).unwrap()
+        else {
+            panic!("steps");
+        };
+        assert_eq!(steps.data_dir, Some(rel.clone()));
+        assert_eq!(
+            parse(["engines", "--data-dir", "rel-data"]).unwrap(),
+            Invocation::Engines(Some(rel.clone()))
+        );
+        let run_args = run(&[
+            "--dir",
+            "/w",
+            "--model",
+            "m",
+            "--budget",
+            "1",
+            "--prompt",
+            "x",
+            "--data-dir",
+            "rel-data",
+        ])
+        .unwrap();
+        assert_eq!(run_args.data_dir, Some(rel));
+        assert_eq!(data_folder("/d").unwrap(), PathBuf::from("/d"));
+        assert!(data_folder("").is_err());
+        assert!(parse(["steps", "run_1", "--data-dir", ""]).is_err());
     }
 }

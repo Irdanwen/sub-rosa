@@ -1655,3 +1655,7 @@ async fn a_run_sealed_by_another_process_after_its_follower_died_is_incomplete()
 /// The third pass's tests (counter-audit of 2026-11-20), beside these.
 #[path = "third_pass_tests.rs"]
 mod third_pass;
+
+/// The finishing pass's tests (counter-audit of the third pass, D1 to D6).
+#[path = "finish_tests.rs"]
+mod finish;

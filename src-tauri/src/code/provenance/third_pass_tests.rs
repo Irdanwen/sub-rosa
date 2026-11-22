@@ -271,7 +271,7 @@ fn a_follower_in_another_process() {
 
 /// The child process of [`a_follower_in_another_process`], killed by its
 /// exact pid if the test ends before it.
-struct Child(std::process::Child);
+pub(super) struct Child(pub(super) std::process::Child);
 
 impl Drop for Child {
     fn drop(&mut self) {
@@ -282,7 +282,7 @@ impl Drop for Child {
     }
 }
 
-fn follower_child(dir: &Path, run: &str) -> Child {
+pub(super) fn follower_child(dir: &Path, run: &str) -> Child {
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -503,7 +503,12 @@ async fn a_run_s_losses_never_decrease() {
         "INSERT INTO code_run_event_losses VALUES ('run_grow', 0) ON CONFLICT(run_id) DO UPDATE SET lost = 0",
         "UPDATE code_run_event_follows SET follower = 'x'",
     ] {
-        sqlx::query::query("INSERT OR IGNORE INTO code_run_event_follows VALUES ('run_grow', 'm', 't')")
+        // A mark once (086 refuses an insert over a mark that stands,
+        // finishing, D5).
+        sqlx::query::query(
+            "INSERT INTO code_run_event_follows SELECT 'run_grow', 'm', 't' \
+             WHERE NOT EXISTS (SELECT 1 FROM code_run_event_follows WHERE run_id = 'run_grow')",
+        )
             .execute(&pool)
             .await
             .unwrap();

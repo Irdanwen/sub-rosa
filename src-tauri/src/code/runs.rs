@@ -372,7 +372,14 @@ pub async fn steps(pool: &SqlitePool, run_id: &str) -> Result<Vec<Step>, AppErro
 /// without an app handle: the code CLI.
 pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppError> {
     use std::str::FromStr as _;
-    let paths = crate::app_paths::AppPaths::from_data_dir(data_dir.to_path_buf())
+    // The folder is made canonical before anything uses it (lot C8.2,
+    // finishing, D1): two processes that name one folder differently (a
+    // relative `--data-dir`, a link) open the same file and find the same
+    // follow locks beside it.
+    let data_dir = std::fs::create_dir_all(data_dir)
+        .and_then(|()| std::fs::canonicalize(data_dir))
+        .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?;
+    let paths = crate::app_paths::AppPaths::from_data_dir(data_dir)
         .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?;
     let options = sqlx_sqlite::SqliteConnectOptions::from_str(&format!(
         "sqlite://{}",

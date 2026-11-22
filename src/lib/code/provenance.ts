@@ -31,7 +31,22 @@ export type RunProvenance = {
   permissions?: number;
   /** What the journal does not record by design (`app_run`). */
   partial?: string[];
+  /** The chat's last commit's note while it is written (`writing`) or
+   * when it was not (`refused`, with the reason's code). */
+  note?: CommitNote | null;
 };
+
+/** A commit made from the app gets its note on a task of its own: the run
+ * bar says while it is written, and why a commit has none. */
+export type CommitNote = {
+  commit: string;
+  state: "writing" | "refused";
+  code?: string | null;
+};
+
+/** Rust's word that a chat's provenance changed (a commit's note written
+ * or refused): the run bar reads it again. */
+export const PROVENANCE_EVENT = "subrosa://code-provenance";
 
 export function codeRunProvenance(sessionId: string): Promise<RunProvenance> {
   return invoke<RunProvenance>("code_run_provenance", { request: { sessionId } });

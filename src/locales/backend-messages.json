@@ -628,6 +628,7 @@
   "This could not be published. Check your connection and try again.",
   "This council has no seats, so there is nobody to deliberate.",
   "This cycle has had both of its corrections. What is still unsatisfied is listed in the verdict, and the next move is yours.",
+  "This data folder does not take file locks (a network or synced volume, for one), so a process that follows a run cannot be told from one that died: nothing was followed or sealed. Use a data folder on this computer's own disk.",
   "This date is not valid.",
   "This description is too long.",
   "This device cannot sign an approval.",

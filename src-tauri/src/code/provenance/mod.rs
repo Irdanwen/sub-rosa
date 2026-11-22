@@ -23,8 +23,10 @@
 //! - [`journal`]: appending, from the run's seams.
 //! - [`verify`]: the offline verifier.
 //! - [`export`]: the git note.
+//! - [`commit_note`]: the note of a commit made from the app, beside it.
 
 pub mod canonical;
+pub mod commit_note;
 pub mod export;
 pub mod format;
 pub mod journal;
@@ -197,6 +199,9 @@ pub struct RunProvenance {
     pub permissions: usize,
     /// What this journal does not record by design (`app_run`).
     pub partial: Vec<&'static str>,
+    /// The chat's last commit's note, while it is written or when it was
+    /// not (finishing pass, D2): a commit without a note is said.
+    pub note: Option<commit_note::CommitNote>,
 }
 
 /// The run bar's account of `verdict`.
@@ -260,6 +265,19 @@ pub async fn status_of(
         };
     }
     let count = lines.len();
+    // A data folder that takes no lock follows and seals nothing: said as
+    // such, never as a journal not signed yet (finishing pass, D3).
+    if let Err(refused) = journal::require_locks(pool).await {
+        return RunProvenance {
+            run_id: Some(run_id.to_string()),
+            state: "unverified",
+            code: Some("no_locks".into()),
+            reason: Some(format::shown(&refused.message)),
+            lines: count,
+            receipts_absent: true,
+            ..RunProvenance::default()
+        };
+    }
     let note = format::render_note(&lines);
     let trust = verify::Trust {
         keys: key::trusted_in(data_dir)
@@ -399,7 +417,9 @@ pub async fn code_run_provenance(
     };
     let data_dir = crate::app_paths::app_data_dir(&app)
         .map_err(|error| AppError::new("code_provenance_failed", error.to_string()))?;
-    Ok(status_of(&pool, &data_dir, &run.id, Path::new(&run.folder)).await)
+    let mut status = status_of(&pool, &data_dir, &run.id, Path::new(&run.folder)).await;
+    status.note = commit_note::note_of(&request.session_id);
+    Ok(status)
 }
 
 /// The app's seal of a run it lets go of: its queued lines written, then
@@ -420,18 +440,41 @@ pub async fn seal_app_run(pool: &SqlitePool, data_dir: &Path, run_id: &str) {
     .await;
 }
 
+/// The app's export at a commit made from the git panel, on a task of its
+/// own (finishing pass, D2): the commit's path never waits for it, and the
+/// run bar is told what came of it ([`commit_note`]).
+pub fn export_app_commit_in_background(app: &AppHandle, session_id: &str, commit: &str) {
+    let (work_app, told_app) = (app.clone(), app.clone());
+    let (session, commit_id) = (session_id.to_string(), commit.to_string());
+    let told = serde_json::json!({ "sessionId": session_id });
+    commit_note::write_in_background(
+        session_id,
+        commit,
+        async move { export_app_commit(&work_app, &session, &commit_id).await },
+        move || {
+            use tauri::Emitter as _;
+            let _ = told_app.emit(commit_note::PROVENANCE_EVENT, told);
+        },
+    );
+}
+
 /// The app's export at a commit made from the git panel: the run's last
 /// steps recorded first, then the `commit` checkpoint and the note. Best
-/// effort: the commit stands whatever happens here, and the run bar's
-/// provenance says what came of it.
-pub async fn export_app_commit(app: &AppHandle, session_id: &str, commit: &str) {
-    let Ok(repos) = crate::commands::repositories(app).await else {
-        return;
-    };
-    let pool = repos.pool.clone();
-    let Ok(data_dir) = crate::app_paths::app_data_dir(app) else {
-        return;
-    };
+/// effort: the commit stands whatever happens here; what came of the note
+/// is its outcome (`Ok`, or the code of why there is none), which the run
+/// bar says.
+pub async fn export_app_commit(
+    app: &AppHandle,
+    session_id: &str,
+    commit: &str,
+) -> Result<(), String> {
+    let pool = crate::commands::repositories(app)
+        .await
+        .map_err(|error| error.code)?
+        .pool
+        .clone();
+    let data_dir =
+        crate::app_paths::app_data_dir(app).map_err(|_| "code_provenance_failed".to_string())?;
     let live = crate::code::service::run_for(session_id);
     let run = match &live {
         Some(live) => crate::code::runs::get(&pool, &live.run_id)
@@ -443,7 +486,8 @@ pub async fn export_app_commit(app: &AppHandle, session_id: &str, commit: &str) 
             .ok()
             .flatten(),
     };
-    let Some(run) = run else { return };
+    // A chat without a run has no journal: nothing to say of its note.
+    let Some(run) = run else { return Ok(()) };
     if let Some(live) = live {
         // What the person changed since the last step is a `hand` step:
         // declared, before the checkpoint.
@@ -470,11 +514,13 @@ pub async fn export_app_commit(app: &AppHandle, session_id: &str, commit: &str) 
     .await;
     if !matches!(ready, Ok(Ok(Ok(_)))) {
         tracing::warn!("provenance: the device key is unavailable, the commit has no note");
-        return;
+        return Err("code_provenance_key_unavailable".into());
     }
-    if let Err(error) =
-        export::export_commit(&pool, &data_dir, &run.id, &folder, commit, &key::APP, start).await
-    {
-        tracing::warn!(code = %error.code, "provenance: the commit's note was not written");
-    }
+    export::export_commit(&pool, &data_dir, &run.id, &folder, commit, &key::APP, start)
+        .await
+        .map(|_| ())
+        .map_err(|error| {
+            tracing::warn!(code = %error.code, "provenance: the commit's note was not written");
+            error.code
+        })
 }

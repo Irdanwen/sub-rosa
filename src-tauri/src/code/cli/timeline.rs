@@ -109,6 +109,9 @@ pub(super) async fn register(
     sandboxed: bool,
 ) -> Result<(), AppError> {
     let pool = runs::open_pool(data_dir).await?;
+    // A data folder that takes no file lock cannot follow the run's
+    // journal: refused at its launch (lot C8.2, finishing, D3).
+    crate::code::provenance::journal::require_locks(&pool).await?;
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
@@ -151,6 +154,7 @@ pub(super) async fn attach_engine(
     let probe = store.dir().to_path_buf();
     let held = blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?;
     let pool = runs::open_pool(data_dir).await?;
+    crate::code::provenance::journal::require_locks(&pool).await?;
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
@@ -1035,5 +1039,45 @@ mod tests {
         assert_eq!(again[0]["step_id"], format!("step-{partial}"));
         assert_eq!(again[0]["repeats"], 2, "{again:?}");
         attached.finish("completed", 0.0).await;
+    }
+
+    /// Lot C8.2, finishing, D3: a data folder that takes no file lock is
+    /// refused at the run's launch, the timeline's start and the run's row
+    /// alike, with the sentence that says why, and no row is left behind.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_data_folder_without_locks_refuses_the_run_at_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let pool = runs::open_pool(&data).await.unwrap();
+        crate::code::provenance::journal::pretend_lockless_for_tests(&pool);
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let Err(refused) = attach(&data, &state, &folder, 0.0).await else {
+            panic!("a run started in a folder without locks");
+        };
+        assert_eq!(
+            refused.code,
+            crate::code::provenance::journal::NO_LOCKS_CODE
+        );
+        assert!(refused.message.contains("does not take file locks"));
+        let refused = register(&data, &state, &folder, "hermes", true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code,
+            crate::code::provenance::journal::NO_LOCKS_CODE
+        );
+        assert!(
+            runs::get(&pool, &state.run_id).await.unwrap().is_none(),
+            "no row"
+        );
     }
 }

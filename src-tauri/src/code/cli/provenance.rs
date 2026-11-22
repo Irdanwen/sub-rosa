@@ -132,6 +132,8 @@ async fn attach_command(args: &ProvenanceArgs, data_dir: &Path) -> Result<(), St
     let pool = crate::code::runs::open_pool(data_dir)
         .await
         .map_err(|e| e.message)?;
+    // A data folder that takes no file lock seals nothing (finishing, D3).
+    journal::require_locks(&pool).await.map_err(|e| e.message)?;
     let run = crate::code::runs::get(&pool, &args.target)
         .await
         .map_err(|e| e.message)?

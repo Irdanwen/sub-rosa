@@ -705,3 +705,116 @@ complete. A signature is worth what the database was worth.
   (`ATTACH_KEY_PATIENCE`, a prompt the person may have to answer), then
   says "The keychain did not answer within 60 s: nothing was attached",
   exit 1 (`attach_gives_up_on_a_keychain_that_does_not_answer`).
+
+## Addendum 2026-11-21: one folder for every process, a commit never waits for its note, a volume without locks is refused (finishing pass)
+
+The counter-audit of the third pass (9.5/10, no medium or high fault)
+left six low points (D1 to D6). This addendum records what changed; the
+2026-11-20 decisions stand.
+
+### The data folder is canonical before anything uses it (D1)
+
+A relative `--data-dir` put each process's follow locks in a folder of its
+own, so a live follower in another process was counted dead and its run
+read `incomplete` for good. Three layers now name one folder:
+
+- the CLI makes every `--data-dir` absolute when it parses it
+  (`cli::args::data_folder`), against the folder the command runs in;
+- `runs::open_pool` creates the folder and opens its **canonical** path
+  (links resolved), so two processes that name one folder differently open
+  one file;
+- the follow folder is named by the **canonical path of the database
+  file** (`journal::follow_dir`), whatever name the pool was opened by: the
+  app's pool and the CLI's meet there. An in-memory database keeps a
+  folder of its own process; the in-memory names are a closed list,
+  exactly `:memory:` and sqlx's `file:sqlx-in-memory-<number>`
+  (`journal::in_memory`). A database file that cannot be found has no
+  folder: no lock is taken (one loss) and another process's mark reads
+  alive (a wait, then a refusal).
+
+Tests: the counter-audit's case across real processes
+(`audit3_a_relative_data_dir_keeps_a_live_follower_alive`), a relative and
+a linked folder opening one file
+(`a_data_folder_opens_its_canonical_file_however_it_is_named`,
+`the_follow_folder_is_named_by_the_canonical_database`), the closed list
+(`only_sqlx_s_own_names_are_in_memory`), every `--data-dir` absolute
+(`every_data_dir_is_absolute_once_parsed`).
+
+### A commit made from the app never waits for its note (D2)
+
+The git panel's commit waited for its export, which waited up to 10 s for
+a run of the CLI that followed the same run, then left the commit without
+a note and said nothing. Now the commit returns at once, and its note is
+written by a task of its own (`provenance::commit_note`). While the task
+runs, the run bar says "writing the commit's note"; when the note is not
+written, it says "commit without a note" and why (a run of the code CLI
+still follows this run, and `subrosa-code provenance attach <run>
+<commit>` writes the note once it ends; the data folder takes no lock; or
+it could not be written), in the six languages. Rust tells the bar
+(`subrosa://code-provenance`) when the task ends; the bar never reads on a
+timer. What came of a note is kept in this process only, for the chat's
+last commit: it is a status, not work (nothing is re-driven from it), and
+a relaunch reads the journal as it stands
+(`a_commit_s_note_is_written_beside_it_and_a_refusal_is_said`,
+`an_earlier_commit_s_note_never_writes_over_a_later_one`,
+`the_app_s_commit_never_waits_for_its_note`).
+
+### A data folder that takes no file lock is refused (D3)
+
+On a volume that takes no lock (a network share mounted without locks,
+some synced folders), a follower's lock cannot say it is alive: every run
+would read `incomplete`, and a dead follower's mark alive for ever (every
+seal refused). **Decision: such a folder follows and seals nothing, and
+says why.** Once per process and folder, the app and the CLI take a lock
+on a probe file of the follow folder and a second one on the same file
+from another descriptor: the folder takes locks only when the first is
+held and the second refused as held (`journal::exclusive`). Otherwise:
+
+- a run is refused at its launch, before its row is written: the CLI's
+  timeline start and its run's row (`register`, `attach_engine`), the
+  app's start and its following again (`start_app_run`, `ensure_live`),
+  and `provenance attach`;
+- every seal is refused, code `code_provenance_no_locks`: "This data
+  folder does not take file locks (a network or synced volume, for one),
+  so a process that follows a run cannot be told from one that died:
+  nothing was followed or sealed. Use a data folder on this computer's own
+  disk." (translated, as the run bar's reason `no_locks`).
+
+A run that went on without a journal was rejected: it would read "no
+journal", indistinguishable from a run of before the journal, and its
+lines written outside the queue (its start, its steps) would make a
+journal that misses the rest. The probe could not be tried on a real
+volume without locks here (mounting one touches the system); the decision
+is tested by its parts: the verdict's table
+(`locks_hold_only_when_the_second_is_refused`), a local folder taking
+locks, and a folder said lockless refusing the run at its launch and every
+seal (`a_data_folder_without_locks_refuses_the_run_at_its_launch`,
+`a_folder_without_locks_seals_nothing_and_says_why`,
+`every_launch_asks_the_folder_before_the_run_s_row`). The default data
+folder is local (`~/Library/Application Support/...`, which iCloud does
+not synchronise); a folder in iCloud Drive is local APFS and takes locks,
+though a database has nothing to do in a synchronised folder.
+
+### The rest
+
+- **The run bar after a crash** (D4): "This device lost lines of the
+  journal" became "Some lines of this journal are not accounted for (lost,
+  or followed by a process that stopped without settling): it is
+  incomplete." After a SIGKILL nothing need be lost: the lines are not
+  accounted for.
+- **086** (D5), not shipped yet, extended: `CHECK (typeof(lost) =
+  'integer')` on `code_run_event_losses` (SQLite orders a TEXT above every
+  INTEGER, so `lost = 'zéro'` passed the other checks), and the same rule
+  as two triggers for a table an earlier form made, which a CHECK cannot
+  be added to; a follow mark that stands is never written over (`INSERT
+  OR REPLACE` rewrote its `since`), so the app inserts a mark once and a
+  mark it left standing is a loss. The earlier forms v0, v1 and v2 are
+  kept in `src-tauri/src/code/provenance/fixtures/` and replayed in the
+  suite (`a_library_with_an_earlier_086_replays_this_one_and_keeps_its_losses`).
+- **The mechanism's bounds** (D6), each held by a test: a tool the
+  follower starts never inherits its lock (`FD_CLOEXEC`, set by the
+  standard library at open: `a_tool_the_follower_starts_does_not_keep_the_run_alive`);
+  a seal waits for a live follower, and one that settles during the wait
+  lets it pass, complete (`a_follower_that_settles_during_the_wait_lets_the_seal_pass`);
+  the app's exit waits, within `EXIT_PATIENCE`, for a writer that still
+  has lines in its queue (`the_app_s_exit_waits_for_a_writer_with_lines_in_its_queue`).
