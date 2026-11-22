@@ -227,11 +227,11 @@ pub(crate) async fn run<S: Spawner>(
     loop {
         tokio::select! {
             line = editor_rx.recv() => match line {
-                Some(Line::Bytes(bytes)) => facade.from_editor(&bytes),
+                Some(Line::Bytes(bytes)) => facade.on_editor_line(&bytes),
                 Some(Line::TooLong) => facade.say(&wire::respond_error(&Value::Null, INVALID_REQUEST, "This line is longer than Sub Rosa reads.")),
                 Some(Line::End) | None => break,
             },
-            Some((session, line)) = children_rx.recv() => facade.from_child(&session, line),
+            Some((session, line)) = children_rx.recv() => facade.on_child_line(&session, line),
             _ = tick.tick() => facade.on_tick(),
         }
     }
@@ -266,7 +266,7 @@ impl<S: Spawner> Facade<'_, S> {
         ));
     }
 
-    fn from_editor(&mut self, bytes: &[u8]) {
+    fn on_editor_line(&mut self, bytes: &[u8]) {
         match wire::parse_line(bytes) {
             Ok(Incoming::Request { id, method, params }) => {
                 self.editor_request(&id, &method, &params)
@@ -464,7 +464,7 @@ impl<S: Spawner> Facade<'_, S> {
         }
     }
 
-    fn from_child(&mut self, session: &str, line: Line) {
+    fn on_child_line(&mut self, session: &str, line: Line) {
         let bytes = match line {
             Line::Bytes(bytes) => bytes,
             // A process that sends what is not a line of the protocol is

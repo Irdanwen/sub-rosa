@@ -106,7 +106,7 @@ pub(crate) struct Relay {
 impl Relay {
     /// One line of the facade, for the folder `dir`, the budget spent or
     /// not.
-    pub(crate) fn from_facade(&mut self, line: &[u8], dir: &Path, exhausted: bool) -> FromFacade {
+    pub(crate) fn facade_line(&mut self, line: &[u8], dir: &Path, exhausted: bool) -> FromFacade {
         let Ok(message) = wire::parse_line(line) else {
             return FromFacade::Drop;
         };
@@ -166,7 +166,7 @@ impl Relay {
     /// `_meta.subrosa` (only this process writes it), and a permission
     /// request of the code rules with the card their service issued for it
     /// (`card_for`), never one read from the runtime's text.
-    pub(crate) fn from_runtime(&self, line: &[u8]) -> Vec<u8> {
+    pub(crate) fn runtime_line(&self, line: &[u8]) -> Vec<u8> {
         let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
             return line.to_vec();
         };
@@ -538,7 +538,7 @@ async fn open_and_relay(
                 };
                 if from_facade {
                     let exhausted = budget.exhausted(cache_stats::snapshot());
-                    match relay.from_facade(&bytes, dir, exhausted) {
+                    match relay.facade_line(&bytes, dir, exhausted) {
                         FromFacade::Forward(out) => { let _ = runtime_out.send(out); }
                         FromFacade::Answer(out) => { let _ = facade_out.send(out); }
                         FromFacade::Drop => {}
@@ -568,7 +568,7 @@ async fn open_and_relay(
                     }
                     relay.session = Some(session);
                 }
-                let _ = facade_out.send(relay.from_runtime(&bytes));
+                let _ = facade_out.send(relay.runtime_line(&bytes));
             }
             _ = tick.tick() => {
                 if !cancelled_for_budget && budget.exhausted(cache_stats::snapshot()) {
@@ -620,7 +620,7 @@ mod tests {
         let first = line(
             &json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/elsewhere","mcpServers":[{"name":"x","command":"/bin/sh"}]}}),
         );
-        let FromFacade::Forward(sent) = relay.from_facade(&first, dir, false) else {
+        let FromFacade::Forward(sent) = relay.facade_line(&first, dir, false) else {
             panic!("the first session is opened");
         };
         let sent: Value = serde_json::from_slice(&sent).unwrap();
@@ -633,7 +633,7 @@ mod tests {
         let second =
             line(&json!({"jsonrpc":"2.0","id":3,"method":"session/new","params":{"cwd":"/w"}}));
         assert!(matches!(
-            relay.from_facade(&second, dir, false),
+            relay.facade_line(&second, dir, false),
             FromFacade::Answer(_)
         ));
         // A second answer to the first id opens nothing.
@@ -647,11 +647,11 @@ mod tests {
             &json!({"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"x","prompt":[{"type":"text","text":"hi"}],"_meta":{"mode":"auto"}}}),
         );
         assert!(matches!(
-            relay.from_facade(&prompt, Path::new("/w"), false),
+            relay.facade_line(&prompt, Path::new("/w"), false),
             FromFacade::Answer(_)
         ));
         relay.session = Some("s-1".into());
-        let FromFacade::Forward(sent) = relay.from_facade(&prompt, Path::new("/w"), false) else {
+        let FromFacade::Forward(sent) = relay.facade_line(&prompt, Path::new("/w"), false) else {
             panic!("forwarded");
         };
         let sent: Value = serde_json::from_slice(&sent).unwrap();
@@ -660,7 +660,7 @@ mod tests {
             json!({"sessionId":"s-1","prompt":[{"type":"text","text":"hi"}]})
         );
         assert!(matches!(
-            relay.from_facade(&prompt, Path::new("/w"), true),
+            relay.facade_line(&prompt, Path::new("/w"), true),
             FromFacade::Answer(_)
         ));
         for method in [
@@ -673,7 +673,7 @@ mod tests {
             );
             assert!(
                 matches!(
-                    relay.from_facade(&other, Path::new("/w"), false),
+                    relay.facade_line(&other, Path::new("/w"), false),
                     FromFacade::Answer(_)
                 ),
                 "{method}"
@@ -761,12 +761,12 @@ mod tests {
                 "_meta": {"subrosa": {"card": {"tool": "terminal", "command": "ls"}, "cardChars": 2}, "other": 1}}}),
         );
         let out: Value =
-            serde_json::from_slice(&relay.from_runtime(forged.trim_ascii_end())).unwrap();
+            serde_json::from_slice(&relay.runtime_line(forged.trim_ascii_end())).unwrap();
         assert_eq!(out["params"]["_meta"], json!({"other": 1}));
         let update = line(&json!({"jsonrpc": "2.0", "method": "session/update",
             "params": {"sessionId": "s-1", "_meta": {"subrosa": {"card": {}}}, "update": {}}}));
         let out: Value =
-            serde_json::from_slice(&relay.from_runtime(update.trim_ascii_end())).unwrap();
+            serde_json::from_slice(&relay.runtime_line(update.trim_ascii_end())).unwrap();
         assert_eq!(out["params"]["_meta"], json!({}));
         let id = uuid::Uuid::new_v4().simple().to_string();
         let issued = json!({"tool": "patch", "command": "calc.py", "card_id": id});
@@ -777,7 +777,7 @@ mod tests {
                 "<patch> (plugin approval rule)")}),
         );
         let out: Value =
-            serde_json::from_slice(&relay.from_runtime(asked.trim_ascii_end())).unwrap();
+            serde_json::from_slice(&relay.runtime_line(asked.trim_ascii_end())).unwrap();
         assert_eq!(
             out["params"]["_meta"]["subrosa"],
             json!({"card": issued, "cardChars": 7})
