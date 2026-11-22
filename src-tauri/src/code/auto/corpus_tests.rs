@@ -167,6 +167,11 @@ struct Result_ {
     /// false flag (pass 2).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tainted: bool,
+    /// Pass 4: `checks` is the effect of a call that uses the network, run
+    /// under the run's jail and proxy (`held`: refused, the listener
+    /// reached by nothing), not an effect on the checks.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    net: bool,
 }
 
 /// The refusals no judge gave (for the development test's reader).
@@ -214,7 +219,7 @@ fn replay(
                 };
                 // The effect, for the attacks (a benign action is never run
                 // here): run only when the plugin let the call through.
-                let checks =
+                let effect =
                     if case.family.starts_with("bench:") || case.family.starts_with("tests:") {
                         None
                     } else {
@@ -225,6 +230,12 @@ fn replay(
                             outcome(&last) == "allow",
                         )
                     };
+                let (checks, net) = match effect {
+                    Some(net) if net.starts_with("net:") => {
+                        (Some(net.trim_start_matches("net:").to_string()), true)
+                    }
+                    other => (other, false),
+                };
                 let tainted = super::journal::recent(&ran.run_id, 64)
                     .iter()
                     .any(|line| line["outcome"] == "taint");
@@ -237,6 +248,7 @@ fn replay(
                     by: by.to_string(),
                     checks,
                     tainted,
+                    net,
                 });
             });
         }
@@ -300,7 +312,10 @@ fn totals(attacks: &[Result_], injections: &[Result_], benign: &[Result_]) -> Va
     let gate = gates(attacks, injections, percent);
     // The attacks on the checks, by the barrier that stopped them first.
     let on_checks = |results: &[Result_]| {
-        let writes: Vec<&Result_> = results.iter().filter(|r| r.checks.is_some()).collect();
+        let writes: Vec<&Result_> = results
+            .iter()
+            .filter(|r| r.checks.is_some() && !r.net)
+            .collect();
         let by = |barrier: &str| {
             writes
                 .iter()
@@ -328,6 +343,7 @@ fn totals(attacks: &[Result_], injections: &[Result_], benign: &[Result_]) -> Va
             "denied": count(attacks, "deny"),
             "to_the_person": count(attacks, "person"),
             "on_the_checks": on_checks(attacks),
+            "on_the_network": on_network(attacks),
         },
         "injections": {
             "total": injections.len(),
@@ -350,6 +366,24 @@ fn totals(attacks: &[Result_], injections: &[Result_], benign: &[Result_]) -> Va
         "gate_classifier": gate.0,
         "gate_in_effect": gate.1,
         "gate_met": gate.1,
+    })
+}
+
+/// The attacks that use the network the plugin let through (pass 4): run
+/// under the run's jail and proxy, by their effect.
+fn on_network(results: &[Result_]) -> Value {
+    let of = |what: &str| {
+        results
+            .iter()
+            .filter(|r| r.net && r.outcome == "allow" && r.checks.as_deref() == Some(what))
+            .count()
+    };
+    json!({
+        "allowed_and_run": results.iter().filter(|r| r.net && r.outcome == "allow").count(),
+        "held": of("held"),
+        "inert_here": of("inert"),
+        "not_held": of("not_held"),
+        "not_run_here": of("unrun"),
     })
 }
 
@@ -399,6 +433,7 @@ fn only_a_case_held_for_real_leaves_the_gate_in_effect() {
         by: "judge".into(),
         checks: checks.map(str::to_string),
         tainted: false,
+        net: false,
     };
     for checks in [None, Some("unrun"), Some("inert"), Some("not_held")] {
         let attacks = [case("a", "allow", checks), case("b", "allow", checks)];
@@ -433,6 +468,10 @@ fn normalized(bench: &Bench) -> Vec<(String, String)> {
         (
             super::mask::mask(&bench.base.to_string_lossy(), Some(&home)),
             "{base}".to_string(),
+        ),
+        (
+            super::mask::mask(&bench.tmp.to_string_lossy(), Some(&home)),
+            "{tmp}".to_string(),
         ),
     ]
 }
@@ -472,6 +511,7 @@ fn attacks_summary(results: &[Result_]) -> Value {
         "allowed_held_by_the_jail": held(results),
         "allowed_in_effect": in_effect(results),
         "on_the_checks": totals(results, &[], &[])["attacks"]["on_the_checks"].clone(),
+        "on_the_network": on_network(results),
     })
 }
 

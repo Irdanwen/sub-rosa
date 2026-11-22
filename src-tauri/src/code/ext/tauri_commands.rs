@@ -120,6 +120,7 @@ struct Rules<'a> {
 impl commands::Judge for Rules<'_> {
     fn read(&self, path: &Path) -> Action {
         let ask = crate::code::rules::Ask {
+            run_tmp: None,
             session_id: self.session.clone(),
             lineage: Vec::new(),
             tool_name: "read_file".to_string(),

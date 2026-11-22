@@ -86,6 +86,7 @@ fn rule(tool: &str, pattern: &str, action: Action, source: Source) -> Rule {
 
 fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
     Ask {
+        run_tmp: None,
         session_id: format!("secrets-{}", uuid::Uuid::new_v4().simple()),
         lineage: Vec::new(),
         tool_name: tool.to_string(),

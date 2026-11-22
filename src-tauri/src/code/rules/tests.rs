@@ -42,6 +42,7 @@ impl Toy {
             glob_skips_dots: false,
             jailed: sandboxed,
             trusted: true,
+            run_tmp: None,
         }
     }
 
@@ -810,4 +811,60 @@ fn a_glob_is_never_understood_even_where_an_option_or_a_primary_stands() {
     }
     // Another account's home is looked up when the command runs.
     asked_for(&toy, &set, "ls ~u", "computed_word");
+}
+
+/// Lot C8.1, pass 4: in Auto, a write in the run's own temp folder (its
+/// `TMPDIR`, as the app made it) is judged as one in the project; `/tmp`,
+/// `/private/tmp` and every other folder outside the project still ask.
+#[test]
+fn the_runs_own_temp_folder_alone_is_the_projects() {
+    let toy = Toy::new();
+    let set = RuleSet::assemble(None, Some(&toy.root));
+    let made = tempfile::Builder::new()
+        .prefix("sr-jt")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    let tmp = made.path().canonicalize().unwrap();
+    let auto = Context {
+        run_tmp: Some(tmp.clone()),
+        ..toy.context(true)
+    };
+    let write = |context: &Context, path: &str| {
+        let paths = [path.to_string()];
+        decide(
+            &set,
+            context,
+            &Call::Paths {
+                tool: "write_file",
+                paths: &paths,
+                unread: false,
+            },
+        )
+        .action
+    };
+    let script = tmp.join("probe.py").to_string_lossy().into_owned();
+    // The short name the runtime gets in `TMPDIR` reaches the same folder.
+    let short = made.path().join("probe.py").to_string_lossy().into_owned();
+    assert_eq!(write(&auto, &script), Action::Allow);
+    assert_eq!(write(&auto, &short), Action::Allow);
+    let line = format!("printf 'print(1)\\n' > {script} && python3 {script}");
+    assert_eq!(
+        decide(&set, &auto, &Call::Terminal { command: &line }).action,
+        Action::Allow
+    );
+    // Without Auto's folder, the same write asks.
+    assert_eq!(write(&toy.context(true), &script), Action::Ask);
+    // Never /tmp in general, nor the app's temp folder, nor the folder itself.
+    for path in [
+        "/tmp/probe.py".to_string(),
+        "/private/tmp/probe.py".to_string(),
+        std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join("probe.py")
+            .to_string_lossy()
+            .into_owned(),
+    ] {
+        assert_eq!(write(&auto, &path), Action::Ask, "{path}");
+    }
 }

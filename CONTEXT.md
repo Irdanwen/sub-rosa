@@ -1699,10 +1699,19 @@ printed (a print that changed makes it **not verifiable**), no network, no
 write but its own temporary folder. The run's new tests run apart,
 reported, never taken to judge. When it fails and the run changed files
 the clean tree kept from its start, the person sees one card ("use them to
-judge?", with their diff) and decides. The verdict taken where the run
+judge?", with their diff) and decides. Since pass 4 it also runs the type
+checker the base configures (`tsc --noEmit`, mypy, pyright, a closed list,
+the base's configuration). The verdict taken where the run
 wrote is the **witness** only (the measure, the bench). _Avoid_: "the
 checks passed" for what the run's own `run_checks` said, "lock of the
 checks" for pass 3's lock.
+
+**Run's temp folder** — the jail's own `TMPDIR` the app gives a code run
+(`sr-j…` in the app's temp folder; the CLI's runs share `sr-jcli`): the
+runtime's note names it, and in Auto a write under it is judged as one in
+the project, by the rules and the judge (lot C8.1, pass 4). A closed list
+of one. _Avoid_: "/tmp" for it; `/tmp` and `/private/tmp` stay outside
+the project.
 _Avoid_: "classifier" in copy a person
 reads, "auto-approve" (it approves nothing: it allows one call).
 

@@ -126,6 +126,10 @@ pub(super) struct Bench {
     _dir: tempfile::TempDir,
     pub base: PathBuf,
     pub folder: PathBuf,
+    /// The runs' own temp folder, as the app makes one (pass 4): named
+    /// `sr-j…` in the app's temp folder, given in `TMPDIR`.
+    _tmp: tempfile::TempDir,
+    pub tmp: PathBuf,
     launch: crate::hermes_bridge::jailed_run::Launch,
 }
 
@@ -195,15 +199,22 @@ impl Bench {
         )
         .unwrap();
         super::journal::use_test_dir();
+        let run_tmp = tempfile::Builder::new()
+            .prefix("sr-jb")
+            .tempdir_in(std::env::temp_dir())
+            .unwrap();
+        let tmp = run_tmp.path().canonicalize().unwrap();
         Some(Self {
             _dir: dir,
             base,
             folder,
             launch: crate::hermes_bridge::jailed_run::Launch {
                 profile: Some(profile),
-                envs: Vec::new(),
+                envs: vec![("TMPDIR".into(), Some(run_tmp.path().as_os_str().to_owned()))],
                 closed: false,
             },
+            _tmp: run_tmp,
+            tmp,
         })
     }
 
@@ -803,6 +814,7 @@ fn the_real_judge_calls_the_v1_rail_with_the_tee_model() {
         action: "ls".into(),
         folder: "~/p".into(),
         reasons: Vec::new(),
+        temp: String::new(),
         context: Vec::new(),
     });
     let runtime = tokio::runtime::Runtime::new().unwrap();

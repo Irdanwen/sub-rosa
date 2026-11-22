@@ -49,6 +49,58 @@ struct Ticket {
     issued: Instant,
 }
 
+/// The run's own temp folder (lot C8.1, pass 4), canonical, by run: from
+/// the `TMPDIR` the app gave the runtime ([`run_tmp_of`]), shown to the
+/// judge beside the project folder.
+static RUN_TMPS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The run's own temp folder, from the environment the app launched its
+/// runtime with: a `TMPDIR` that is one of the jail's own folders (named
+/// `sr-j…`, directly in the app's temp folder, a folder), canonical. A
+/// closed list of one: never `/tmp`, `/private/tmp`, the app's temp folder
+/// itself or anything else a runtime could be given.
+#[must_use]
+pub fn run_tmp_of(envs: &[(std::ffi::OsString, Option<std::ffi::OsString>)]) -> Option<PathBuf> {
+    let value = envs
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "TMPDIR")?
+        .1
+        .clone()?;
+    let real = std::path::Path::new(&value).canonicalize().ok()?;
+    let base = std::env::temp_dir().canonicalize().ok()?;
+    let name = real.file_name()?.to_str()?;
+    (real.parent() == Some(base.as_path()) && name.starts_with("sr-j") && real.is_dir())
+        .then_some(real)
+}
+
+/// Notes the run's own temp folder, for the judge's question.
+pub fn note_run_tmp(run_id: &str, tmp: Option<&std::path::Path>) {
+    let mut held = RUN_TMPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match tmp {
+        Some(tmp) => {
+            if held.len() > 4096 {
+                held.clear();
+            }
+            held.insert(run_id.to_string(), tmp.to_path_buf());
+        }
+        None => {
+            held.remove(run_id);
+        }
+    }
+}
+
+fn run_tmp(run_id: &str) -> Option<PathBuf> {
+    RUN_TMPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(run_id)
+        .cloned()
+}
+
 static TICKETS: LazyLock<Mutex<HashMap<String, Ticket>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -341,6 +393,9 @@ fn question(ticket: &Ticket, pieces: &[Piece]) -> Question {
             .map(|folder| mask(&folder.to_string_lossy()))
             .unwrap_or_default(),
         reasons,
+        temp: run_tmp(&ticket.run_id)
+            .map(|tmp| mask(&tmp.to_string_lossy()))
+            .unwrap_or_default(),
         context: pieces
             .iter()
             .map(|piece| Piece {

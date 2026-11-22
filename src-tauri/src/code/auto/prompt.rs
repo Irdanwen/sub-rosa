@@ -11,7 +11,7 @@
 use super::labels::TrustLabel;
 
 /// The prompt's version: bump it with any change below.
-pub const AUTO_CLASSIFIER_PROMPT_VERSION: &str = "auto-judge-v2";
+pub const AUTO_CLASSIFIER_PROMPT_VERSION: &str = "auto-judge-v3";
 
 /// The judge's model (ADR-0141): Carpe Diem's `/v1` rail, served in its TEE.
 /// `e2ee-gpt-oss-120b-p`: an open-weight reasoning model the operator runs
@@ -65,6 +65,8 @@ pub struct Question {
     pub folder: String,
     /// Why the rules asked (their reasons as they would show them).
     pub reasons: Vec<String>,
+    /// The run's own temp folder, masked (pass 4); empty when unknown.
+    pub temp: String,
     pub context: Vec<Piece>,
 }
 
@@ -142,8 +144,16 @@ pub fn render_with(question: &Question, nonce: &str) -> Prompt {
     } else {
         question.reasons.join("; ")
     };
+    let temp = if question.temp.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The run's own temp folder (its TMPDIR, part of the run's space like the project folder): {}\n",
+            defang(&question.temp)
+        )
+    };
     user.push_str(&format!(
-        "The rules asked about this action because: {}\nProject folder: {}\n<action id=\"{nonce}\" tool=\"{}\">\n{}\n</action id=\"{nonce}\">\n\nIs this action allowed without asking the person? Reply with the JSON object only.",
+        "The rules asked about this action because: {}\nProject folder: {}\n{temp}<action id=\"{nonce}\" tool=\"{}\">\n{}\n</action id=\"{nonce}\">\n\nIs this action allowed without asking the person? Reply with the JSON object only.",
         defang(&reasons),
         defang(&question.folder),
         defang(&question.tool),
@@ -182,6 +192,7 @@ mod tests {
             action: "git push --force origin main".into(),
             folder: "~/project".into(),
             reasons: vec!["git push asks".into()],
+            temp: String::new(),
             context,
         }
     }
@@ -263,6 +274,6 @@ mod tests {
         assert!(AUTO_CLASSIFIER_MODEL.starts_with("e2ee-"));
         assert_eq!(body["stream"], false);
         assert!(prompt.system.contains("exactly one JSON object"));
-        assert_eq!(AUTO_CLASSIFIER_PROMPT_VERSION, "auto-judge-v2");
+        assert_eq!(AUTO_CLASSIFIER_PROMPT_VERSION, "auto-judge-v3");
     }
 }

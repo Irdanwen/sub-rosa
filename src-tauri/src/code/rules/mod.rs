@@ -579,6 +579,11 @@ pub struct Ask {
     /// it: the one that would read what the call returns (lot C3.5).
     #[serde(default)]
     pub model: Option<String>,
+    /// The run's own temp folder (lot C8.1, pass 4), canonical: set by the
+    /// app for a run in Auto from the `TMPDIR` it gave the runtime, never
+    /// read from the plugin. A write there is a write in the project.
+    #[serde(skip)]
+    pub run_tmp: Option<PathBuf>,
     /// `search_files`: `files` when it lists names only.
     #[serde(default)]
     pub target: Option<String>,
@@ -738,6 +743,7 @@ pub fn answer_trusting_with(
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         glob_skips_dots: false,
         trusted,
+        run_tmp: ask.run_tmp.clone(),
         env_changed: ask
             .env_unknown
             .then(|| ENV_UNKNOWN.to_string())

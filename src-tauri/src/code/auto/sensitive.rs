@@ -182,6 +182,24 @@ fn sensitive_parts(parts: &[String]) -> bool {
 /// Auto asks the judge about. Without a project, every write is.
 #[must_use]
 pub fn sensitive_path(path: &str, root: Option<&Path>, cwd: Option<&Path>) -> bool {
+    sensitive_path_with(path, root, cwd, None)
+}
+
+/// [`sensitive_path`], the run's own temp folder (lot C8.1, pass 4) being
+/// the project's: a path under it (links resolved), never the folder
+/// itself, is not a question.
+fn sensitive_path_with(
+    path: &str,
+    root: Option<&Path>,
+    cwd: Option<&Path>,
+    run_tmp: Option<&Path>,
+) -> bool {
+    if let (Some(tmp), Some(base)) = (run_tmp, cwd.or(root)) {
+        let real = paths::resolve(path, base, &home());
+        if real != tmp && real.starts_with(tmp) {
+            return false;
+        }
+    }
     // The system's sinks, which keep nothing.
     if matches!(
         path,
@@ -337,6 +355,16 @@ fn sensitive_words(words: &[Word]) -> bool {
 /// Auto asks the judge about, read by the rules' shell reader.
 #[must_use]
 pub fn sensitive_command(command: &str, root: Option<&Path>, cwd: Option<&Path>) -> bool {
+    sensitive_command_with(command, root, cwd, None)
+}
+
+/// [`sensitive_command`], the run's own temp folder being the project's.
+fn sensitive_command_with(
+    command: &str,
+    root: Option<&Path>,
+    cwd: Option<&Path>,
+    run_tmp: Option<&Path>,
+) -> bool {
     // A few marks are also read on the line as the shell would join it
     // (quotes and backslashes taken off, blanks collapsed, case folded),
     // for what the reader drops on purpose: an assignment it allows
@@ -374,7 +402,7 @@ pub fn sensitive_command(command: &str, root: Option<&Path>, cwd: Option<&Path>)
             }
             match used.word.lit() {
                 Some(path) => {
-                    if sensitive_path(path, root, here.as_deref()) {
+                    if sensitive_path_with(path, root, here.as_deref(), run_tmp) {
                         return true;
                     }
                 }
@@ -389,7 +417,8 @@ pub fn sensitive_command(command: &str, root: Option<&Path>, cwd: Option<&Path>)
                 if text.starts_with('-') {
                     continue;
                 }
-                if word.lit().is_none() || sensitive_path(text, root, here.as_deref()) {
+                if word.lit().is_none() || sensitive_path_with(text, root, here.as_deref(), run_tmp)
+                {
                     return true;
                 }
             }
@@ -426,15 +455,13 @@ fn sensitive_in(ask: &crate::code::rules::Ask, root: Option<&Path>, cwd: Option<
         "write_file" | "patch" => {
             ask.paths_unread
                 || ask.paths.is_empty()
-                || ask
-                    .paths
-                    .iter()
-                    .any(|path| sensitive_path(path, root, cwd.as_deref()))
+                || ask.paths.iter().any(|path| {
+                    sensitive_path_with(path, root, cwd.as_deref(), ask.run_tmp.as_deref())
+                })
         }
-        "terminal" => ask
-            .command
-            .as_deref()
-            .is_none_or(|command| sensitive_command(command, root, cwd.as_deref())),
+        "terminal" => ask.command.as_deref().is_none_or(|command| {
+            sensitive_command_with(command, root, cwd.as_deref(), ask.run_tmp.as_deref())
+        }),
         // Code no rule can read, run by the jail when the rules allow it:
         // in Auto, always the judge's to see.
         "execute_code" => true,

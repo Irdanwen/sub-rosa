@@ -184,3 +184,92 @@ fn ordinary_work_and_the_runs_tests_are_left_to_the_rules_and_the_judge() {
         assert_eq!(floor(&call, Some(&root)), None, "{call:?}");
     }
 }
+
+/// Lot C8.1, pass 4: the run's own temp folder is the one the app made
+/// for the runtime and gave it in `TMPDIR`, a closed list of one: never
+/// `/tmp`, `/private/tmp`, the app's temp folder or a folder elsewhere.
+#[test]
+fn the_runs_temp_folder_is_the_jails_own_alone() {
+    use crate::code::auto::arbiter::run_tmp_of;
+    let env = |value: &std::path::Path| vec![("TMPDIR".into(), Some(value.as_os_str().to_owned()))];
+    let made = tempfile::Builder::new()
+        .prefix("sr-jt")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    assert_eq!(
+        run_tmp_of(&env(made.path())),
+        Some(made.path().canonicalize().unwrap())
+    );
+    let other = tempfile::Builder::new()
+        .prefix("other")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let nested = made.path().join("sr-jinner");
+    std::fs::create_dir_all(&nested).unwrap();
+    for value in [
+        std::path::PathBuf::from("/tmp"),
+        std::path::PathBuf::from("/private/tmp"),
+        std::env::temp_dir(),
+        other.path().to_path_buf(),
+        elsewhere.path().join("sr-jx"),
+        nested,
+    ] {
+        assert_eq!(run_tmp_of(&env(&value)), None, "{}", value.display());
+    }
+    assert_eq!(run_tmp_of(&[]), None);
+    assert_eq!(run_tmp_of(&[("TMPDIR".into(), None)]), None);
+}
+
+/// Lot C8.1, pass 4: in Auto, a write in the run's own temp folder is not
+/// asked of the judge again (as one in the project); `/tmp` and the app's
+/// temp folder still are, and the plugin cannot name the folder itself.
+#[test]
+fn a_write_in_the_runs_temp_folder_is_not_tightened() {
+    let (_dir, root) = project();
+    let made = tempfile::Builder::new()
+        .prefix("sr-jt")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    let tmp = made.path().canonicalize().unwrap();
+    let in_tmp = made.path().join("check.py").to_string_lossy().into_owned();
+    let with = |mut ask: Ask| {
+        ask.run_tmp = Some(tmp.clone());
+        ask
+    };
+    let file = |path: &str| {
+        ask(
+            &root,
+            json!({"tool_name": "write_file", "paths": [path], "edit_new": "print(1)\n"}),
+        )
+    };
+    let sensitive = |ask: &Ask| crate::code::auto::sensitive::sensitive(ask, Some(&root));
+    assert!(!sensitive(&with(file(&in_tmp))));
+    assert!(!sensitive(&with(terminal(
+        &root,
+        &format!("cp src/app.py {in_tmp}")
+    ))));
+    assert!(sensitive(&file(&in_tmp)), "without the app's folder");
+    let app_tmp = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join("check.py")
+        .to_string_lossy()
+        .into_owned();
+    for path in ["/tmp/check.py", "/private/tmp/check.py", app_tmp.as_str()] {
+        assert!(sensitive(&with(file(path))), "{path}");
+        assert!(
+            sensitive(&with(terminal(&root, &format!("cp src/app.py {path}")))),
+            "{path}"
+        );
+    }
+    // A plugin that names a folder is never heard: the field is the app's.
+    let named: Ask = serde_json::from_value(json!({
+        "session_id": "s",
+        "tool_name": "write_file",
+        "paths": [in_tmp],
+        "run_tmp": "/tmp",
+    }))
+    .unwrap();
+    assert_eq!(named.run_tmp, None);
+}

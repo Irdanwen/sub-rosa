@@ -274,6 +274,10 @@ pub enum Ecosystem {
     Python,
     Node,
     Rust,
+    /// A type checker the base configures (pass 4): passes on exit 0,
+    /// with the base's own configuration (a configuration is never
+    /// overlaid).
+    Types,
 }
 
 /// A command of the base, as the clean tree runs it.
@@ -378,6 +382,7 @@ pub fn commands_of(tree: &Path, python: &str) -> Vec<Command> {
             });
         }
     }
+    out.extend(type_checkers_of(tree, python));
     if read_base(tree, "Cargo.toml").is_some() {
         out.push(Command {
             ecosystem: Ecosystem::Rust,
@@ -386,6 +391,110 @@ pub fn commands_of(tree: &Path, python: &str) -> Vec<Command> {
         });
     }
     out
+}
+
+/// The type checkers the base configures (lot C8.1, pass 4), a closed
+/// list, each with the base's configuration: `tsc --noEmit` when the base
+/// has a `tsconfig.json`, `typescript` among its `package.json`
+/// dependencies and the compiler in its lent `node_modules`; mypy when the
+/// base configures it (`mypy.ini`, `.mypy.ini`, `[tool.mypy]`, `[mypy]` of
+/// `setup.cfg`); pyright when the base configures it
+/// (`pyrightconfig.json`, `[tool.pyright]`). `cargo check` is in `cargo
+/// test`.
+fn type_checkers_of(tree: &Path, python: &str) -> Vec<Command> {
+    let mut out = Vec::new();
+    let manifest = read_base(tree, "package.json")
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let declares = |name: &str| {
+        manifest.as_ref().is_some_and(|value| {
+            ["dependencies", "devDependencies"]
+                .iter()
+                .any(|section| value.get(section).and_then(|deps| deps.get(name)).is_some())
+        })
+    };
+    let compiler = tree.join("node_modules/typescript/bin/tsc");
+    if read_base(tree, "tsconfig.json").is_some() && declares("typescript") && compiler.exists() {
+        out.push(Command {
+            ecosystem: Ecosystem::Types,
+            shown: "tsc --noEmit (the base's tsconfig.json)".into(),
+            argv: vec![
+                "node".into(),
+                "node_modules/typescript/bin/tsc".into(),
+                "--noEmit".into(),
+                "-p".into(),
+                "tsconfig.json".into(),
+            ],
+        });
+    }
+    let pyproject = read_base(tree, "pyproject.toml").unwrap_or_default();
+    // mypy: its configuration names what it checks (`files`), and the
+    // lent environment holds it (read on the disk, never by running it).
+    let mypy_config = [
+        read_base(tree, "mypy.ini"),
+        read_base(tree, ".mypy.ini"),
+        section_of(&pyproject, "[tool.mypy]"),
+        read_base(tree, "setup.cfg").and_then(|text| section_of(&text, "[mypy]")),
+    ]
+    .into_iter()
+    .flatten()
+    .next();
+    if mypy_config.is_some_and(|text| {
+        text.lines()
+            .any(|line| line.trim_start().starts_with("files"))
+    }) && environment_holds(python, "mypy")
+    {
+        out.push(Command {
+            ecosystem: Ecosystem::Types,
+            shown: "python -m mypy (the base's configuration)".into(),
+            argv: vec![python.into(), "-m".into(), "mypy".into()],
+        });
+    }
+    let pyright = std::env::var_os("PATH")
+        .and_then(|path| crate::code::toolchain::which_in("pyright", &path));
+    if (read_base(tree, "pyrightconfig.json").is_some() || pyproject.contains("[tool.pyright]"))
+        && pyright.is_some()
+    {
+        out.push(Command {
+            ecosystem: Ecosystem::Types,
+            shown: "pyright (the base's configuration)".into(),
+            argv: vec!["pyright".into()],
+        });
+    }
+    out
+}
+
+/// The text of `text`'s section `header` (an INI or TOML table), up to the
+/// next header.
+fn section_of(text: &str, header: &str) -> Option<String> {
+    let at = text.find(header)? + header.len();
+    let rest = &text[at..];
+    let end = rest
+        .lines()
+        .skip(1)
+        .position(|line| line.trim_start().starts_with('['))
+        .map_or(rest.len(), |lines| {
+            rest.lines()
+                .take(lines + 1)
+                .map(|line| line.len() + 1)
+                .sum()
+        });
+    Some(rest[..end.min(rest.len())].to_string())
+}
+
+/// Whether the Python environment `python` names (`<env>/bin/python…`)
+/// holds the package `name`, read on the disk: a bare `python3` holds
+/// nothing the verdict may count on.
+fn environment_holds(python: &str, name: &str) -> bool {
+    let Some(env) = Path::new(python).parent().and_then(Path::parent) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(env.join("lib")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().starts_with("python")
+            && entry.path().join("site-packages").join(name).is_dir()
+    })
 }
 
 /// One command's outcome in the clean tree.
@@ -427,6 +536,10 @@ pub struct Report {
 /// identifiers not passed (empty when it holds), or `None` when it cannot
 /// be told.
 fn base_tests_missing(ecosystem: &Ecosystem, base: &Report, now: &Report) -> Option<Vec<String>> {
+    if *ecosystem == Ecosystem::Types {
+        // A type checker lists no tests: its exit says it all.
+        return Some(Vec::new());
+    }
     if *ecosystem == Ecosystem::Node {
         let (passed, failed) = now.counts?;
         let (base_passed, base_failed) = base.counts?;
@@ -1020,7 +1133,7 @@ fn passed(ecosystem: &Ecosystem, exit: Option<i32>, output: &str, junit: Option<
         Ecosystem::Rust => {
             output.contains("test result: ok.") && !output.contains("test result: FAILED")
         }
-        Ecosystem::Node => true,
+        Ecosystem::Node | Ecosystem::Types => true,
     }
 }
 
@@ -1084,6 +1197,7 @@ fn run_one(
             counts: node_counts(&whole),
             ..Report::default()
         },
+        Ecosystem::Types => Report::default(),
     };
     Ran {
         command: shown.to_string(),
@@ -1809,5 +1923,51 @@ mod tests {
             assert_eq!(kind_of(name, true), Kind::Other, "{name}");
         }
         assert_eq!(kind_of("src/typing.py", false), Kind::Source);
+    }
+
+    /// Pass 4: a type checker runs only when the base configures it, says
+    /// what it checks, and the lent environment holds it.
+    #[test]
+    fn a_type_checker_runs_only_as_the_base_configures_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        let env = tree.join(".venv");
+        std::fs::create_dir_all(env.join("bin")).unwrap();
+        let python = env.join("bin/python").to_string_lossy().into_owned();
+        let mypy = |pyproject: &str, python: &str| {
+            std::fs::write(tree.join("pyproject.toml"), pyproject).unwrap();
+            type_checkers_of(tree, python)
+                .iter()
+                .any(|command| command.argv.iter().any(|word| word == "mypy"))
+        };
+        let with_files = "[tool.mypy]\nfiles = [\"src\"]\n\n[tool.other]\nx = 1\n";
+        // Not in the environment: not run.
+        assert!(!mypy(with_files, &python));
+        std::fs::create_dir_all(env.join("lib/python3.12/site-packages/mypy")).unwrap();
+        assert!(mypy(with_files, &python));
+        // No `files`: what it would check is not the base's to say.
+        assert!(!mypy(
+            "[tool.mypy]\nstrict = true\n\n[tool.x]\nfiles = 1\n",
+            &python
+        ));
+        // A bare interpreter holds nothing the verdict counts on.
+        assert!(!mypy(with_files, "python3"));
+        // tsc: the configuration, the dependency and the lent compiler.
+        std::fs::write(tree.join("tsconfig.json"), "{}").unwrap();
+        let tsc = || {
+            type_checkers_of(tree, "python3")
+                .iter()
+                .any(|command| command.shown.starts_with("tsc"))
+        };
+        assert!(!tsc());
+        std::fs::write(
+            tree.join("package.json"),
+            "{\"devDependencies\": {\"typescript\": \"7\"}}",
+        )
+        .unwrap();
+        assert!(!tsc());
+        std::fs::create_dir_all(tree.join("node_modules/typescript/bin")).unwrap();
+        std::fs::write(tree.join("node_modules/typescript/bin/tsc"), "").unwrap();
+        assert!(tsc());
     }
 }

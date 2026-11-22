@@ -815,7 +815,10 @@ pub(crate) fn prepare_command(
     jail_tmp_for_env: Option<&Path>,
     person: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) {
-    let hint = super::environment_hint_for_spawn(false, true, Some(folder));
+    let hint = super::with_temp_hint(
+        super::environment_hint_for_spawn(false, true, Some(folder)),
+        jail_tmp_for_env,
+    );
     super::apply_isolated_hermes_env(cmd, hermes_home, token, hint.as_deref());
     crate::code::toolchain::apply_runtime_env(cmd, hermes_home, Some(folder));
     for (name, value) in egress_env {

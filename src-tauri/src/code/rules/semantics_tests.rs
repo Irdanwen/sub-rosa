@@ -337,6 +337,7 @@ fn a_changed_terminal_environment_asks_before_every_command() {
 
 fn ask(session_id: &str, command: &str, cwd: &Path) -> Ask {
     Ask {
+        run_tmp: None,
         session_id: session_id.to_string(),
         lineage: Vec::new(),
         tool_name: "terminal".to_string(),

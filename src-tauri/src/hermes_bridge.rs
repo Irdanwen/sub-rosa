@@ -317,6 +317,25 @@ fn environment_hint_for_spawn(
     }
 }
 
+/// The run's own temp folder, told to a code run (lot C8.1, pass 4): its
+/// `TMPDIR`, the one place outside the working folder its writes count as
+/// its own.
+pub(crate) fn temp_hint(tmp: &Path) -> String {
+    format!(
+        "Your own temp folder for this session: {}, also in $TMPDIR. Put scratch files and helper scripts there or in the working folder, never in /tmp or another folder: a write anywhere else outside the working folder is asked or refused.",
+        tmp.display()
+    )
+}
+
+/// Joins `hint` and the run's temp folder line.
+pub(crate) fn with_temp_hint(hint: Option<String>, tmp: Option<&Path>) -> Option<String> {
+    match (hint, tmp) {
+        (Some(hint), Some(tmp)) => Some(format!("{hint} {}", temp_hint(tmp))),
+        (None, Some(tmp)) => Some(temp_hint(tmp)),
+        (hint, None) => hint,
+    }
+}
+
 /// Flag file in the app data dir that records the "Agent CLI access"
 /// opt-in. A file rather than a DB row so the synchronous spawn path can
 /// read it without async storage plumbing.

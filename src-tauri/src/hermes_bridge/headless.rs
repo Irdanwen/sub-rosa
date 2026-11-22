@@ -580,6 +580,19 @@ pub(crate) async fn start_runtime(
         }
     }
     let hint = environment_hint(sandboxed, options.write_grant, options.working_dir);
+    // The run's own temp folder (lot C8.1, pass 4), when it is jailed and
+    // may write.
+    let hint = if sandboxed && options.write_grant {
+        super::with_temp_hint(
+            hint,
+            super::sandbox_profile::jail_tmp_named_for_env(
+                super::sandbox_profile::CLI_JAIL_TMP_NAME,
+            )
+            .as_deref(),
+        )
+    } else {
+        hint
+    };
     super::apply_isolated_hermes_env(&mut cmd, &hermes_home, &token, hint.as_deref());
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));

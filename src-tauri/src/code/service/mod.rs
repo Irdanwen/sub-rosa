@@ -254,6 +254,14 @@ fn spawn_facts(request: &http::Request, own: &str) -> (bool, Option<PathBuf>) {
     }
 }
 
+/// The run's own temp folder, from the environment the app launched the
+/// asking runtime with (lot C8.1, pass 4).
+fn spawn_tmp(request: &http::Request, own: &str) -> Option<PathBuf> {
+    let spawn = spawn_of(request, own).flatten()?;
+    let launch = lock(&SPAWNS).get(&spawn)?.launch.clone()?;
+    crate::code::auto::arbiter::run_tmp_of(&launch.envs)
+}
+
 /// The variable that names a spawn (not a secret: a token is needed too).
 pub const SPAWN_ENV: &str = "SUBROSA_CODE_SPAWN";
 /// The variable that names the inherited descriptor the token comes on.
@@ -1338,6 +1346,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
             let run_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
+            // In Auto, the run's own temp folder is the project's for the
+            // rules and the judge (lot C8.1, pass 4): the one the app gave
+            // this runtime, never one the plugin names.
+            let mut ask = ask;
+            if mode == crate::code::surface::modes::Mode::Auto {
+                ask.run_tmp = spawn_tmp(request, own_token);
+                crate::code::auto::arbiter::note_run_tmp(&run_id, ask.run_tmp.as_deref());
+            }
             // Auto's judge reads the run's folder for its availability (lot
             // C8.1): the same folder the rules judged in.
             let judged_folder = root.clone();
@@ -1716,6 +1732,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 let granted = canonical.as_deref().and_then(crate::code::trust::granted);
                 let rules = |line: &str| {
                     let question = crate::code::rules::Ask {
+                        run_tmp: None,
                         session_id: session.clone(),
                         lineage: Vec::new(),
                         tool_name: "terminal".to_string(),

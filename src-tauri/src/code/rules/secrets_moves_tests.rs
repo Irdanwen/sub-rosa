@@ -487,6 +487,7 @@ fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
     std::fs::write(toy.root.join(".env"), format!("API_KEY={value}\n")).unwrap();
     let session = format!("ran-{}", uuid::Uuid::new_v4().simple());
     let ask = super::Ask {
+        run_tmp: None,
         session_id: session.clone(),
         lineage: Vec::new(),
         tool_name: "terminal".into(),
