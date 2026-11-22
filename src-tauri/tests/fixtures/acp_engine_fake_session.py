@@ -22,6 +22,8 @@ does is named by its text:
 - `title`: a permission whose title and text hold invisible characters.
 - `garbage`: a line that is not the protocol.
 - `sleepforever`: a turn that never ends, a stop or not.
+- `spend`: says it spent $0.42, as a session's process does, and a cent
+  more once its input closes (its last word, while it is replaced).
 
 FAKE_LINGER: seconds the process waits once its input closed, as a real
 session stops its runtime.
@@ -41,6 +43,11 @@ INBOX: "queue.Queue[dict]" = queue.Queue()
 CHILD = "child-" + uuid.uuid4().hex[:12]
 STATE = {"cwd": None, "next": 1, "stuck": False}
 COMMANDS = ["help", "model", "tools", "context", "reset", "compact", "steer", "queue", "version"]
+
+
+# What a `spend` turn said it spent; once its input closes, the process
+# says a cent more, last (a completion after its last tick).
+SPENT = [0.0]
 
 
 def send(message: dict) -> None:
@@ -84,6 +91,7 @@ def wait_cancel() -> None:
     while True:
         message = INBOX.get()
         if message.get("eof"):
+            linger()
             sys.exit(0)
         if message.get("method") == "session/cancel":
             return
@@ -115,6 +123,12 @@ def prompt(rid, params: dict) -> None:
                                   {"optionId": "deny", "kind": "reject_once", "name": "Deny"}]})
         say("asked answered:" + json.dumps((answer.get("result") or {}).get("outcome")), session)
         return broken(rid)
+    if text == "spend":
+        SPENT[0] = 0.42
+        send({"method": "_subrosa/spent", "params": {"usd": 0.42}})
+        say("spent", session)
+        send({"id": rid, "result": {"stopReason": "end_turn"}})
+        return
     if text == "sleepforever":
         say("sleeping forever", session)
         while not INBOX.get().get("eof"):
@@ -206,6 +220,8 @@ def handle(message: dict) -> None:
 
 
 def linger() -> None:
+    if SPENT[0]:
+        send({"method": "_subrosa/spent", "params": {"usd": SPENT[0] + 0.01}})
     time.sleep(float(os.environ.get("FAKE_LINGER", "0")))
 
 

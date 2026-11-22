@@ -35,7 +35,8 @@ the command line is [code-cli.md](../code-cli.md).
 - **Approvals come to the editor.** An edit, a command the rules ask about,
   a check: each reaches the editor's approval prompt with two choices, once
   or no. A command the rules ask about is shown first as Sub Rosa's code
-  service judged it, whole, its control characters made visible, beside
+  service judged it, whole, in a code block the editor shows as it is
+  (never read as Markdown), its control characters made visible, beside
   the request as the runtime sent it; one too long to show in full is
   refused, and the thread says how long it was. "For this session" and "always" are kept by Sub Rosa, not offered
   here. With no answer within 45 seconds, Sub Rosa refuses and the thread
@@ -46,13 +47,14 @@ the command line is [code-cli.md](../code-cli.md).
   approval too. When the runtime cannot go on after a stop (Hermes 0.19),
   the thread gets a new runtime on the same folder with the same approval,
   and says so: the conversation starts again from there, and a prompt you
-  sent meanwhile runs on it.
-- **Commands.** The runtime's `/help`, `/tools`, `/context` and `/version`
-  are offered; `/model`, `/reset`, `/compact`, `/steer` and `/queue` are not,
+  sent meanwhile, even in the same instant as the stop, runs on it.
+- **Commands.** The runtime's `/help` (answered with what is offered
+  here), `/tools`, `/context` and `/version` are offered; `/model`, `/reset`, `/compact`, `/steer` and `/queue` are not,
   and a prompt that is one of them is refused with a sentence.
 - **The model and the budget** are the ones `acp` was started with. Each
-  thread has its own budget; a thread that reaches it stops its turn and
-  refuses the next prompt, saying so.
+  thread has its own budget, which covers every runtime it gets (a new one
+  after a broken stop starts with what the thread already spent); a thread
+  that reaches it stops its turn and refuses the next prompt, saying so.
 - **The key** is Sub Rosa's own (the keychain item the app keeps; in a debug
   build, `SUBROSA_DEV_API_KEY` given to `acp`). The editor never sees it, and
   no `env` entry should hold it.
@@ -182,3 +184,17 @@ no process is left. It spends
 real credits (a few cents with `kimi-k2-7-code`). Without a model, the
 facade's own tests run it against a fake session
 (`src-tauri/src/code/cli/acp_engine/facade_tests.rs`).
+
+## The essays
+
+`python3 -I scripts/acp-engine-essays/run.py [essay ...]` plays the
+independent audit's essays (23, `e01` to `e16`) against a build of
+`subrosa-code`: an editor's side of the real `acp`, the real runtime under
+its real jail, and a played model
+(`src-tauri/tests/fixtures/code_guard_backend.py`, scenario `cmds`). Free: no
+call leaves the machine and no keychain is read; it needs the dev runtime
+(`pnpm tauri:dev` once). Among them: escaping and slash commands, the two
+answer stores, a restart and a prompt sent with the stop, leftovers, and a
+terminal `subrosa-code run` that must not take an editor session's
+processes (`e15`, with `e09c` as its control). Two checks the bench itself
+cannot meet are listed in `run.py` with why; any other failure fails it.

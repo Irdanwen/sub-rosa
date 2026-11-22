@@ -1525,6 +1525,7 @@
   "Coming apart": "Coming apart",
   "Command": "Command",
   "Commands": "Commands",
+  "Commands offered here: {commands}. The model, the conversation and its settings are chosen when the engine starts.": "Commands offered here: {commands}. The model, the conversation and its settings are chosen when the engine starts.",
   "Comment": "Comment",
   "Comment on this part": "Comment on this part",
   "comment text explain": "comment text explain",

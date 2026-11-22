@@ -206,7 +206,9 @@ impl facade::Spawner for ProcessSpawner {
             .arg("--budget")
             .arg(self.budget_usd.to_string())
             .arg("--data-dir")
-            .arg(&self.data_dir);
+            .arg(&self.data_dir)
+            .arg("--spent")
+            .arg(spec.spent_usd.to_string());
         if spec.read_only {
             command.arg("--read-only");
         }
@@ -216,17 +218,12 @@ impl facade::Spawner for ProcessSpawner {
         if let Some(key) = &self.key {
             command.env(super::run::KEY_ENV, key.expose_str());
         }
-        let log = self.data_dir.join(headless::CODE_CLI_DIR).join(format!(
-            "{}{}.log",
-            headless::ACP_HOME_PREFIX,
-            spec.id
-        ));
-        let stderr = crate::app_paths::open_capped_log(&log, 4 * 1024 * 1024)
-            .map_or_else(|_| Stdio::null(), Stdio::from);
+        // Its log is opened by the session's process itself, once it holds
+        // its lock (N8): a sweep of another facade never meets it before.
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(stderr);
+            .stderr(Stdio::null());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt as _;

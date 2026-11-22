@@ -153,27 +153,58 @@ pub fn app_store_beside(store: &Path) -> Option<PathBuf> {
     Some(dir.parent()?.join(store::FILE_NAME))
 }
 
+/// How far ahead of this machine's clock an answer's date may be (a clock
+/// a little off). Further, the date is not read (lot C8.7, third pass).
+pub const FUTURE_TOLERANCE: chrono::Duration = chrono::Duration::minutes(5);
+
 /// The person's answer for `root` in `store` and, for the CLI's, in the
-/// app's beside it: the latest given wins (a tie keeps the one that does
-/// not trust). The answer still holds only for the fingerprint it was
-/// given for.
+/// app's beside it: the latest given wins; a tie, or a date that cannot be
+/// read (or lies further ahead than [`FUTURE_TOLERANCE`]), keeps the one that
+/// does not trust. A lone answer whose date cannot be read keeps the folder
+/// read only. The answer still holds only for the fingerprint it was given
+/// for.
 fn answer_for(root: &Path, store: &Path) -> Option<store::Record> {
     let own = store::find(store, root);
     let app = app_store_beside(store).and_then(|app| store::find(&app, root));
+    let now = chrono::Utc::now();
     match (own, app) {
-        (Some(own), Some(app)) => Some(latest(own, app)),
-        (own, app) => own.or(app),
+        (Some(own), Some(app)) => Some(latest(own, app, now)),
+        (Some(lone), None) | (None, Some(lone)) => Some(lone_answer(lone, now)),
+        (None, None) => None,
     }
 }
 
-fn latest(a: store::Record, b: store::Record) -> store::Record {
-    let at = |record: &store::Record| chrono::DateTime::parse_from_rfc3339(&record.at).ok();
-    match (at(&a), at(&b)) {
+/// When an answer was given, when that can be read and is not ahead of
+/// `now` by more than [`FUTURE_TOLERANCE`].
+fn given_at(
+    record: &store::Record,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    chrono::DateTime::parse_from_rfc3339(&record.at)
+        .ok()
+        .filter(|at| *at <= now + FUTURE_TOLERANCE)
+}
+
+fn lone_answer(record: store::Record, now: chrono::DateTime<chrono::Utc>) -> store::Record {
+    if given_at(&record, now).is_some() {
+        return record;
+    }
+    store::Record {
+        choice: Choice::ReadOnly,
+        ..record
+    }
+}
+
+fn latest(a: store::Record, b: store::Record, now: chrono::DateTime<chrono::Utc>) -> store::Record {
+    match (given_at(&a, now), given_at(&b, now)) {
         (Some(x), Some(y)) if x > y => a,
         (Some(x), Some(y)) if y > x => b,
         // A tie, or a date that cannot be read: the one that keeps the
         // folder read only.
         _ if a.choice == Choice::ReadOnly => a,
+        _ if b.choice == Choice::ReadOnly => b,
+        // Both trust: the one whose date reads, else either.
+        (Some(_), None) => a,
         _ => b,
     }
 }

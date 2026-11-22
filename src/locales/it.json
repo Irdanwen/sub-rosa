@@ -1525,6 +1525,7 @@
   "Coming apart": "Scomposizione",
   "Command": "Comando",
   "Commands": "Comandi",
+  "Commands offered here: {commands}. The model, the conversation and its settings are chosen when the engine starts.": "Comandi offerti qui: {commands}. Il modello, la conversazione e le sue impostazioni si scelgono all'avvio del motore.",
   "Comment": "Commenta",
   "Comment on this part": "Commenta questa parte",
   "comment text explain": "commento testo spiegare",

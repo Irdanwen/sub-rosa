@@ -167,3 +167,31 @@ jail with a played model (`_pilot/audit-c87/`). What changes:
   jail no egress proxy filters the network (the rules still ask). The
   "No sandbox" path stays for a Mac without Seatbelt, and the note says the
   network is not filtered.
+
+## Addendum 2026-11-22: after the second look (8.5/10)
+
+- **A card is never read as Markdown.** Zed draws a tool call's content as
+  Markdown, where an HTML comment or a link could hide part of a command:
+  the command the rules ask about, and the runtime's own text, sit in a
+  fenced block whose fence is longer than any run of backticks or tildes
+  they hold; the title has Markdown's punctuation escaped.
+- **Every process of `subrosa-code` takes its own run's orphans alone**
+  (`main_with_args`), a `run`, its watch and an editor's session alike: the
+  jail's marker is the binary's, so a run's end otherwise took a live
+  editor session's daemon (the CLI's sweep, ADR-0140, now scoped as the
+  session's).
+- **The budget is the editor session's.** Each session's process says what
+  it spent (`_subrosa/spent`, every half second and once more as it stops,
+  heard by the facade even while it replaces it; the runtime cannot write
+  it); a replacement starts with it (`--spent`), so the budget covers every
+  process a session gets, give or take a completion in flight.
+- **The audit's free essays are kept** (`scripts/acp-engine-essays/`), played
+  against the real binary with the played model.
+- **A prompt sent while a stopped turn has not ended waits** in the facade
+  and runs after it (or on the new process), never only queued by the
+  runtime. `/help` is answered by the facade with the commands offered.
+- **An answer about a folder dated more than five minutes ahead** is read
+  as undated: it never wins, and alone it keeps the folder read only.
+- **A session's lock is the one at its path**, checked after it is taken,
+  and its log is opened once the lock is held: a facade's sweep never takes
+  a starting session.

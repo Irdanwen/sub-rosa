@@ -27,6 +27,7 @@ struct Started {
     dir: PathBuf,
     read_only: bool,
     pid: u32,
+    spent: f64,
 }
 
 #[derive(Default)]
@@ -63,6 +64,7 @@ impl Spawner for FakeSpawner {
             dir: spec.dir.clone(),
             read_only: spec.read_only,
             pid: child.id(),
+            spent: spec.spent_usd,
         });
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -698,7 +700,9 @@ fn audit_every_invisible_or_line_breaking_character_is_escaped() {
         assert!(!text.contains(c), "U+{:04X} shown as it is", u32::from(c));
     }
     assert!(
-        title.contains("\\u{202e}") && title.contains("\\u{2028}"),
+        // As Markdown that reads back as the escape (the title is literal).
+        title.contains(&policy::markdown_literal("\\u{202e}"))
+            && title.contains(&policy::markdown_literal("\\u{2028}")),
         "{title}"
     );
     assert!(
@@ -724,6 +728,8 @@ fn audit_every_invisible_or_line_breaking_character_is_escaped() {
         '\u{600}',
         '\u{fff9}',
         '\u{110bd}',
+        '\u{16fe4}',
+        '\u{1bc9d}',
         '\u{200b}',
         '\u{feff}',
         '\u{61c}',
@@ -979,5 +985,116 @@ fn ids_are_json_rpc_ids_and_a_response_is_never_answered() {
         editor.answer(id)["error"]["message"],
         json!(policy::home_refusal())
     );
+    editor.close();
+}
+
+// ---------------------------------------------------------------------
+// Third pass (the audit's second look, _pilot/audit-c87/rapport-pass2.md).
+// ---------------------------------------------------------------------
+
+/// N3: a session's budget covers its processes: what the first spent is
+/// carried to the one that replaces it.
+#[test]
+fn what_a_session_spent_goes_to_its_next_process() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    let spend = editor.request("session/prompt", prompt("spend", &session));
+    editor.answer(spend);
+    let turn = editor.request("session/prompt", prompt("stuckcancel", &session));
+    editor.until("working", says(&session, "working"));
+    editor.send(
+        &json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    editor.answer(turn);
+    editor.until("restarted", says(&session, &policy::restarted_note()));
+    let started = editor.started();
+    assert_eq!(started.len(), 2);
+    assert!(started[0].spent.abs() < f64::EPSILON);
+    assert!(
+        // Its last word, said while it was being replaced, counts too.
+        (started[1].spent - 0.43).abs() < 1e-9,
+        "{}",
+        started[1].spent
+    );
+    editor.close();
+}
+
+/// N4: a prompt sent in the very instant of the stop waits for the stop to
+/// end, and runs: never only "queued" by the runtime.
+#[test]
+fn a_prompt_sent_with_the_stop_runs_after_it() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, dir, session) = open_trusted(&mut editor);
+    let turn = editor.request("session/prompt", prompt("stuckcancel", &session));
+    editor.until("working", says(&session, "working"));
+    // The stop and the next prompt in one write.
+    let after_id = 9_999;
+    editor.raw(&format!(
+        "{}\n{}",
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+        json!({"jsonrpc": "2.0", "id": after_id, "method": "session/prompt", "params": prompt("env", &session)})
+    ));
+    assert_eq!(editor.answer(turn)["result"]["stopReason"], "cancelled");
+    let env: Value =
+        serde_json::from_str(&text_of(&editor.until("env", says(&session, "token")))).unwrap();
+    assert_eq!(env["cwd"], json!(dir.to_string_lossy()));
+    assert_eq!(editor.answer(after_id)["result"]["stopReason"], "end_turn");
+    let seen = editor.drain(Duration::from_millis(300));
+    assert!(
+        !seen.iter().any(|m| text_of(m).contains("Queued")),
+        "{seen:#?}"
+    );
+    editor.close();
+}
+
+/// N5: after three replacements, the next stop that breaks the runtime
+/// ends the session, said.
+#[test]
+fn a_session_is_replaced_three_times_at_most() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    for round in 0..4 {
+        let turn = editor.request("session/prompt", prompt("stuckcancel", &session));
+        editor.until("working", says(&session, "working"));
+        editor.send(&json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}));
+        assert_eq!(
+            editor.answer(turn)["result"]["stopReason"],
+            "cancelled",
+            "round {round}"
+        );
+        if round < 3 {
+            editor.until("restarted", says(&session, &policy::restarted_note()));
+        }
+    }
+    editor.until("ended", says(&session, &policy::ended_note()));
+    assert_eq!(
+        editor.started().len(),
+        4,
+        "the first process and three replacements"
+    );
+    let id = editor.request("session/prompt", prompt("env", &session));
+    assert!(editor.answer(id).get("error").is_some());
+    editor.close();
+}
+
+/// N7: `/help` says what is offered here, and never runs the runtime's.
+#[test]
+fn help_lists_only_the_commands_offered_here() {
+    let mut editor = Editor::start(true, Duration::from_secs(45));
+    editor.initialize();
+    let (_keep, _dir, session) = open_trusted(&mut editor);
+    let id = editor.request("session/prompt", prompt("  /HELP", &session));
+    let help = editor.until("help", says(&session, &policy::help_text()));
+    assert_eq!(editor.answer(id)["result"]["stopReason"], "end_turn");
+    let text = text_of(&help);
+    for offered in policy::RELAYED_COMMANDS {
+        assert!(text.contains(&format!("/{offered}")), "{text}");
+    }
+    for refused in ["/model", "/reset", "/compact", "/steer", "/queue"] {
+        assert!(!text.contains(refused), "{text}");
+    }
     editor.close();
 }

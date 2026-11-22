@@ -6717,3 +6717,24 @@ Toujours aucun fichier upstream de June modifié.
   supprime au démarrage ce que laisse une session dont personne ne tient le
   verrou.
 - **Windows** : `subrosa-code acp` refuse de démarrer hors Unix.
+
+### Passe 3 de C8.7 (2026-11-22, après la contre-vérification, 8,5/10)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **`code/cli/mod.rs`** (`main_with_args`, code de C0.2) : tout processus de
+  `subrosa-code` ne prend que les orphelins de son propre run
+  (`take_only_own_runs`). Le marqueur de la prison est celui du binaire : la
+  fin d'un `subrosa-code run` prenait le démon d'une session d'éditeur
+  vivante (essai e15 de l'audit). À la re-fusion d'un changement du balayage
+  du CLI, garder cet appel avant toute commande.
+- **Carte** (`acp_engine/policy.rs`) : commande et texte du runtime dans un
+  bloc clôturé plus long que toute suite d'accents graves ou de tildes
+  (`fenced`), titre en Markdown littéral (`markdown_literal`).
+- **Confiance** (`code/trust/mod.rs`) : une date à plus de cinq minutes dans
+  le futur est lue comme illisible (`FUTURE_TOLERANCE`).
+- **Budget** : `__acp-session --spent`, et la notification
+  `_subrosa/spent` du processus de session (jetée si le runtime l'écrit).
+- **Verrou** (`acp_engine/session.rs::hold`) : vérifié contre le chemin après
+  l'avoir pris ; le journal ouvert par le processus de session après son
+  verrou (`dup2` sur stderr).

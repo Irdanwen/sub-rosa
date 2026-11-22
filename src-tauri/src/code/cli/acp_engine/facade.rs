@@ -52,6 +52,9 @@ pub(crate) struct SessionSpec {
     /// The folder, validated and canonical.
     pub dir: PathBuf,
     pub read_only: bool,
+    /// What the editor's session already spent in its earlier processes:
+    /// its budget covers every process it has (lot C8.7, third pass).
+    pub spent_usd: f64,
 }
 
 /// A session's process, as the facade holds it.
@@ -207,6 +210,9 @@ struct Link {
     /// The runtime's slash commands it announced.
     announced: HashSet<String>,
     read_only: bool,
+    /// What the session's processes spent, as the last one said
+    /// (`_subrosa/spent`), carried to a replacement.
+    spent_usd: f64,
     /// The folder the facade checked.
     dir: PathBuf,
 }
@@ -474,6 +480,7 @@ impl<S: Spawner> Facade<'_, S> {
             queued: Vec::new(),
             announced: HashSet::new(),
             read_only,
+            spent_usd: 0.0,
             dir,
         };
         self.sessions.insert(session.clone(), link);
@@ -503,6 +510,7 @@ impl<S: Spawner> Facade<'_, S> {
             id,
             dir: link.dir.clone(),
             read_only: link.read_only,
+            spent_usd: link.spent_usd,
         };
         let spawned = self.spawner.spawn(&spec)?;
         let sink = self.children.clone();
@@ -554,8 +562,16 @@ impl<S: Spawner> Facade<'_, S> {
             self.refuse(id, INVALID_PARAMS, &refused);
             return;
         }
-        if link.phase.opening() {
-            // Its process is being replaced: the prompt waits for it.
+        // `/help` says what is offered here, never the runtime's full list.
+        if policy::slash_command(params).as_deref() == Some("help") {
+            let help = policy::help_text();
+            self.note(session, &help);
+            return self.respond(id, &json!({"stopReason": "end_turn"}));
+        }
+        // Its process is being replaced, or a stopped turn has not ended
+        // yet (the runtime would only queue it): the prompt waits here.
+        let stopping = link.pending.values().any(|turn| turn.cancelled.is_some());
+        if link.phase.opening() || stopping {
             link.queued.push((id.clone(), params.clone()));
             return;
         }
@@ -644,9 +660,17 @@ impl<S: Spawner> Facade<'_, S> {
         if link.generation != generation {
             return;
         }
-        // Being replaced: the old process's lines are no one's, and its
-        // stop starts the new one.
+        // Being replaced: the old process's lines are no one's but what it
+        // spent (its last word, for the next one's budget), and its stop
+        // starts the new one.
         if matches!(link.phase, Phase::Replacing) {
+            if let Line::Bytes(bytes) = &line {
+                if let Ok(Incoming::Notification { method, params }) = wire::parse_line(bytes) {
+                    if method == policy::SPENT_METHOD {
+                        self.child_notification(session, &method, &params);
+                    }
+                }
+            }
             if matches!(line, Line::Stopped) {
                 if let Err(message) = self.start_process(session, None) {
                     eprintln!("The session {session} could not get a new process: {message}");
@@ -729,6 +753,17 @@ impl<S: Spawner> Facade<'_, S> {
                     self.respond(&turn.editor_id, &json!({"stopReason": "cancelled"}));
                     if outcome.is_err() {
                         self.restart(session);
+                        return;
+                    }
+                    // The stop ended in order: what waited for it runs.
+                    let queued = self
+                        .sessions
+                        .get_mut(session)
+                        .filter(|link| !link.pending.values().any(|turn| turn.cancelled.is_some()))
+                        .map(|link| std::mem::take(&mut link.queued))
+                        .unwrap_or_default();
+                    for (editor_id, params) in queued {
+                        self.prompt(&editor_id, &params);
                     }
                     return;
                 }
@@ -791,6 +826,19 @@ impl<S: Spawner> Facade<'_, S> {
     }
 
     fn child_notification(&mut self, session: &str, method: &str, params: &Value) {
+        // What the session's process spent so far (only it writes this:
+        // it drops any such line of the runtime's).
+        if method == policy::SPENT_METHOD {
+            if let (Some(link), Some(usd)) = (
+                self.sessions.get_mut(session),
+                params.get("usd").and_then(Value::as_f64),
+            ) {
+                if usd.is_finite() && usd > link.spent_usd {
+                    link.spent_usd = usd;
+                }
+            }
+            return;
+        }
         if method != "session/update" {
             return;
         }

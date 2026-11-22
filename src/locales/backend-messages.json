@@ -132,6 +132,7 @@
   "Code mode needs a chat.",
   "Code mode's record of this chat cannot be read, so this message was not sent. Turn Code mode off and on again.",
   "Code mode's run of this chat could not be followed, so this message was not sent. Turn Code mode off and on again.",
+  "Commands offered here: {commands}. The model, the conversation and its settings are chosen when the engine starts.",
   "Confirm that you keep this repository.",
   "Confirm the sample is your own voice, or one you have permission to use.",
   "Confirmed.",

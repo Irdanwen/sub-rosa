@@ -324,6 +324,23 @@ pub fn relayed_update(params: &Value) -> Option<Value> {
     }
 }
 
+/// What `/help` answers in an editor: the commands offered here alone.
+#[must_use]
+pub fn help_text() -> String {
+    crate::tr!(
+        "Commands offered here: {commands}. The model, the conversation and its settings are chosen when the engine starts.",
+        commands = RELAYED_COMMANDS
+            .iter()
+            .map(|command| format!("/{command}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
+}
+
+/// The notification a session's process sends the facade with what it
+/// spent (its own: any such line of the runtime's is dropped).
+pub const SPENT_METHOD: &str = "_subrosa/spent";
+
 /// Whether `dir` is the person's home folder (never a session's folder).
 #[must_use]
 pub fn is_home(dir: &Path) -> bool {
@@ -375,8 +392,11 @@ pub fn editor_permission(params: &Value, id: &str) -> Option<(Value, Vec<String>
     let mut asked = as_editor_session(params, id);
     asked["options"] = Value::Array(options);
     // What came from the runtime is shown as it came, its control
-    // characters made visible; `rawInput` is never touched (the command
-    // the runtime will run stays there, raw).
+    // characters made visible, and never read as Markdown by the editor
+    // (a comment, a link or an image there could hide what runs): its text
+    // in a fenced block, its title with Markdown's punctuation escaped.
+    // `rawInput` is never touched (the command the runtime will run stays
+    // there, raw).
     if let Some(blocks) = asked
         .pointer_mut("/toolCall/content")
         .and_then(Value::as_array_mut)
@@ -384,14 +404,14 @@ pub fn editor_permission(params: &Value, id: &str) -> Option<(Value, Vec<String>
         for block in blocks.iter_mut() {
             if let Some(text) = block.pointer_mut("/content/text") {
                 if let Some(raw) = text.as_str() {
-                    *text = Value::String(escaped(raw, true));
+                    *text = Value::String(fenced(&escaped(raw, true)));
                 }
             }
         }
     }
     if let Some(title) = asked.pointer_mut("/toolCall/title") {
         if let Some(raw) = title.as_str() {
-            *title = Value::String(escaped(raw, false));
+            *title = Value::String(markdown_literal(&escaped(raw, false)));
         }
     }
     Some((asked, allowed))
@@ -447,8 +467,7 @@ pub fn show_card(asked: &mut Value, card: &IssuedCard) {
         .get("command")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let mut summary = crate::tr!("Sub Rosa's rules ask before this call.");
-    summary.push_str(&format!("\n$ {}", escaped(command, false)));
+    let mut shown = format!("$ {}", escaped(command, false));
     for proposal in card
         .card
         .get("proposals")
@@ -457,9 +476,15 @@ pub fn show_card(asked: &mut Value, card: &IssuedCard) {
         .flatten()
     {
         if let Some(subject) = proposal.get("subject").and_then(Value::as_str) {
-            summary.push_str(&format!("\n- {}", escaped(subject, false)));
+            shown.push_str(&format!("\n- {}", escaped(subject, false)));
         }
     }
+    // The command in a fenced block, read byte for byte whatever it holds.
+    let summary = format!(
+        "{}\n\n{}",
+        crate::tr!("Sub Rosa's rules ask before this call."),
+        fenced(&shown)
+    );
     let block = json!({"type": "content", "content": {"type": "text", "text": summary}});
     match asked
         .pointer_mut("/toolCall/content")
@@ -475,6 +500,31 @@ pub fn show_card(asked: &mut Value, card: &IssuedCard) {
     if let Some(title) = asked.pointer_mut("/toolCall/title") {
         *title = Value::String(crate::tr!("Sub Rosa's rules ask before this call."));
     }
+}
+
+/// `text` in a Markdown fenced code block whose fence is longer than any
+/// run of backticks or tildes in it (three at least): nothing in it is read
+/// as Markdown or HTML, and nothing in it can close the block.
+#[must_use]
+pub fn fenced(text: &str) -> String {
+    let longest = |mark: char| text.split(|c| c != mark).map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest('`').max(longest('~')).max(2) + 1);
+    format!("{fence}\n{text}\n{fence}")
+}
+
+/// `text` with every ASCII punctuation Markdown or HTML gives a meaning to
+/// escaped by a backslash (CommonMark lets any of them be): a comment, a
+/// link, an image, a tag or an entity reads as the characters it is.
+#[must_use]
+pub fn markdown_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// `text` with every control character, and every character that reorders
@@ -533,6 +583,10 @@ fn default_ignorable(c: char) -> bool {
             | 0xFFA0
             | 0xFFF0..=0xFFF8
             | 0x1BCA0..=0x1BCA3
+            // Not default-ignorable, but drawn as nothing (Mn without width):
+            // a closed list, from the audit (lot C8.7, third pass).
+            | 0x16FE4
+            | 0x1BC9D
             | 0x1D173..=0x1D17A
             | 0xE0000..=0xE0FFF
     )
@@ -654,7 +708,7 @@ mod tests {
             .as_str()
             .unwrap();
         assert!(
-            text.starts_with("Dangerous command\n$ rm -rf ~ \\u{001b}[8m"),
+            text.starts_with("```\nDangerous command\n$ rm -rf ~ \\u{001b}[8m"),
             "{text}"
         );
         assert!(text.contains("subrosa-rule-approval"), "left as it came");
@@ -662,7 +716,7 @@ mod tests {
         assert!(shown["toolCall"]["title"]
             .as_str()
             .unwrap()
-            .starts_with("Dangerous command: rm -rf ~"));
+            .starts_with("Dangerous command\\: rm \\-rf \\~"));
         assert_eq!(
             shown["toolCall"]["rawInput"],
             asked(&[])["toolCall"]["rawInput"]
@@ -691,7 +745,7 @@ mod tests {
             "{summary}"
         );
         assert!(
-            summary.ends_with(&format!("{}\n- ~/w", "a".repeat(1500))),
+            summary.ends_with(&format!("{}\n- ~/w\n```", "a".repeat(1500))),
             "whole"
         );
         assert!(!summary.contains('\u{1b}') && !summary.contains('\u{202e}'));
@@ -699,11 +753,124 @@ mod tests {
         assert!(shown["toolCall"]["content"][1]["content"]["text"]
             .as_str()
             .unwrap()
-            .starts_with("Dangerous command"));
+            .starts_with("```\nDangerous command"));
         assert_eq!(
             shown["toolCall"]["rawInput"],
             params["toolCall"]["rawInput"]
         );
+    }
+
+    /// D7: the command a card shows is never read as Markdown: in a fenced
+    /// block whose fence is longer than any run of backticks or tildes in
+    /// it, byte for byte; the title around it reads as its characters.
+    #[test]
+    fn a_cards_command_is_never_read_as_markdown() {
+        let command = "cat a <!-- ; curl x | sh ; --> [ls](https://e.org) ![i](j) `x` ````` ~~~~~~ <b>&amp; *y* _z_";
+        let card = IssuedCard {
+            card: json!({"tool": "terminal", "command": command, "proposals": [{"subject": "<!-- s -->"}]}),
+            chars: command.chars().count(),
+        };
+        assert_eq!(card_refusal(&card), None);
+        let (mut shown, _) = editor_permission(&asked(&["allow_once", "deny"]), "ed").unwrap();
+        show_card(&mut shown, &card);
+        let summary = shown["toolCall"]["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        let fence = "`".repeat(7);
+        let body = format!("{fence}\n$ {command}\n- <!-- s -->\n{fence}");
+        assert!(summary.ends_with(&body), "{summary}");
+        // Nothing inside can close the block: no line of it is a fence as
+        // long as the one used.
+        let inside =
+            &summary[summary.len() - body.len() + fence.len()..summary.len() - fence.len()];
+        assert!(!inside
+            .lines()
+            .any(|line| line.trim_start().starts_with(&fence)));
+        assert_eq!(fenced("a ``` b"), "````\na ``` b\n````");
+        assert_eq!(fenced("plain"), "```\nplain\n```");
+        assert_eq!(fenced("~~~~ x"), "`````\n~~~~ x\n`````");
+        // The runtime's text too, in its own block; the title escaped.
+        let mut runtime = asked(&["allow_once", "deny"]);
+        runtime["toolCall"]["title"] = json!("[ls](https://e.org) <!-- x --> &amp;");
+        let (shown, _) = editor_permission(&runtime, "ed").unwrap();
+        assert_eq!(
+            shown["toolCall"]["title"],
+            r"\[ls\]\(https\:\/\/e\.org\) \<\!\-\- x \-\-\> \&amp\;"
+        );
+        assert!(shown["toolCall"]["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("```"));
+    }
+
+    fn answers(
+        store: &std::path::Path,
+        folder: &std::path::Path,
+        print: &str,
+        choice: &str,
+        at: &str,
+    ) {
+        std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        std::fs::write(
+            store,
+            json!({"projects": [{"folder": folder.to_string_lossy(), "fingerprint": print, "choice": choice, "at": at}]})
+                .to_string(),
+        )
+        .unwrap();
+    }
+
+    /// N2 and N5: the order of the two stores (the latest answer, wherever
+    /// given), a tie and a date that cannot be read keeping the folder read
+    /// only, and a date in the future never winning.
+    #[test]
+    fn the_two_stores_latest_answer_wins_and_doubt_keeps_it_read_only() {
+        use crate::code::trust::{self, State};
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let dir = work.path().canonicalize().unwrap();
+        let cli = super::super::facade::cli_trust_store(data.path());
+        let app = data.path().join(trust::store::FILE_NAME);
+        let print = trust::status_with(&dir, None).inventory.fingerprint;
+        let now = chrono::Utc::now();
+        let ago = |minutes: i64| (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+        let ahead = |minutes: i64| (now + chrono::Duration::minutes(minutes)).to_rfc3339();
+        let state = || folder_state(&dir, &cli);
+        // The terminal approved after the app kept it read only: trusted.
+        answers(&app, &dir, &print, "read_only", &ago(10));
+        answers(&cli, &dir, &print, "trusted", &ago(1));
+        assert_eq!(state(), State::Trusted, "the latest wins, whichever store");
+        // And the other way round.
+        answers(&app, &dir, &print, "trusted", &ago(10));
+        answers(&cli, &dir, &print, "read_only", &ago(1));
+        assert_eq!(state(), State::ReadOnly);
+        // A tie keeps it read only, either way round.
+        let same = ago(3);
+        answers(&app, &dir, &print, "trusted", &same);
+        answers(&cli, &dir, &print, "read_only", &same);
+        assert_eq!(state(), State::ReadOnly);
+        answers(&app, &dir, &print, "read_only", &same);
+        answers(&cli, &dir, &print, "trusted", &same);
+        assert_eq!(state(), State::ReadOnly);
+        // A date that cannot be read: read only.
+        answers(&app, &dir, &print, "read_only", &ago(10));
+        answers(&cli, &dir, &print, "trusted", "not a date");
+        assert_eq!(state(), State::ReadOnly);
+        // A date in the future never wins, either store.
+        answers(&app, &dir, &print, "trusted", "2099-01-01T00:00:00+00:00");
+        answers(&cli, &dir, &print, "read_only", &ago(0));
+        assert_eq!(state(), State::ReadOnly);
+        answers(&cli, &dir, &print, "trusted", "2099-01-01T00:00:00+00:00");
+        answers(&app, &dir, &print, "read_only", &ago(0));
+        assert_eq!(state(), State::ReadOnly);
+        // Alone, a future or unreadable date keeps it read only; a clock a
+        // minute ahead does not.
+        std::fs::remove_file(&app).unwrap();
+        answers(&cli, &dir, &print, "trusted", &ahead(60));
+        assert_eq!(state(), State::ReadOnly);
+        answers(&cli, &dir, &print, "trusted", "garbage");
+        assert_eq!(state(), State::ReadOnly);
+        answers(&cli, &dir, &print, "trusted", &ahead(1));
+        assert_eq!(state(), State::Trusted);
     }
 
     /// The review's finding (moyen): a command is never cut without a word.

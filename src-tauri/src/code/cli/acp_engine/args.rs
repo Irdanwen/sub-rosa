@@ -20,6 +20,8 @@ pub struct SessionArgs {
     pub budget_usd: f64,
     pub data_dir: PathBuf,
     pub read_only: bool,
+    /// What the editor's session spent in its earlier processes.
+    pub spent_usd: f64,
 }
 
 /// `subrosa-code trust <folder> [--fingerprint <fp> [--read-only]]`.
@@ -69,6 +71,7 @@ pub fn parse_acp(mut args: impl Iterator<Item = String>) -> Result<AcpArgs, Stri
 pub fn parse_session(mut args: impl Iterator<Item = String>) -> Result<SessionArgs, String> {
     let (mut id, mut dir, mut model, mut budget, mut data_dir) = (None, None, None, None, None);
     let mut read_only = false;
+    let mut spent_usd = 0.0;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--id" if id.is_none() => id = Some(value(&mut args, "--id")?),
@@ -83,6 +86,13 @@ pub fn parse_session(mut args: impl Iterator<Item = String>) -> Result<SessionAr
                 data_dir = Some(PathBuf::from(value(&mut args, "--data-dir")?));
             }
             "--read-only" => read_only = true,
+            "--spent" => {
+                spent_usd = value(&mut args, "--spent")?
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|spent| spent.is_finite() && *spent >= 0.0)
+                    .ok_or("`--spent` takes what was spent, in dollars.")?;
+            }
             other => return Err(format!("`{SESSION_COMMAND}` does not take `{other}`.")),
         }
     }
@@ -94,6 +104,7 @@ pub fn parse_session(mut args: impl Iterator<Item = String>) -> Result<SessionAr
             budget_usd,
             data_dir,
             read_only,
+            spent_usd,
         }),
         _ => Err(format!("`{SESSION_COMMAND}` is started by `acp` only.")),
     }

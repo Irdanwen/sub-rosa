@@ -63,18 +63,51 @@ pub(crate) fn lock_path(data_dir: &Path, id: &str) -> PathBuf {
 }
 
 /// Takes the session `id`'s lock, or says it is someone else's.
+///
+/// The lock held is the one at the path (N8): a sweep unlinks a lock file
+/// only while it holds it, so a file opened before that unlink and locked
+/// after is no longer the path's; it is let go and the path opened again.
+/// A lock held for a moment (a sweep's look) is waited for, a little.
 pub(crate) fn hold(data_dir: &Path, id: &str) -> Result<std::fs::File, String> {
     std::fs::create_dir_all(records(data_dir)).map_err(|error| error.to_string())?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(lock_path(data_dir, id))
-        .map_err(|error| error.to_string())?;
-    file.try_lock()
-        .map_err(|_| "This session's lock is held by another process.".to_string())?;
-    Ok(file)
+    let path = lock_path(data_dir, id);
+    for _ in 0..HOLD_TRIES {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|error| error.to_string())?;
+        if file.try_lock().is_err() {
+            std::thread::sleep(HOLD_PAUSE);
+            continue;
+        }
+        if is_the_paths(&file, &path)? {
+            return Ok(file);
+        }
+    }
+    Err("This session's lock is held by another process.".to_string())
 }
+
+/// Whether `file` is still the file at `path` (a sweep has not unlinked it).
+#[cfg(unix)]
+fn is_the_paths(file: &std::fs::File, path: &Path) -> Result<bool, String> {
+    use std::os::unix::fs::MetadataExt as _;
+    let held = file.metadata().map_err(|error| error.to_string())?;
+    Ok(std::fs::metadata(path)
+        .ok()
+        .is_some_and(|named| named.ino() == held.ino() && named.dev() == held.dev()))
+}
+
+/// Elsewhere an open file cannot be unlinked: it is the path's.
+#[cfg(not(unix))]
+fn is_the_paths(_file: &std::fs::File, path: &Path) -> Result<bool, String> {
+    Ok(path.exists())
+}
+
+/// How often, and how long apart, a lock held for a moment is tried.
+const HOLD_TRIES: usize = 20;
+const HOLD_PAUSE: Duration = Duration::from_millis(50);
 
 /// What a session that ended without its own cleanup leaves behind, by id:
 /// removed when no process holds its lock (`hold`), never by a guess about a
@@ -118,6 +151,23 @@ pub(crate) fn sweep_leftovers(data_dir: &Path) -> Vec<String> {
     }
     swept
 }
+
+/// Sends this process's stderr to `path` (owner only, capped).
+#[cfg(unix)]
+fn log_to(path: &Path) {
+    use std::os::fd::AsRawFd as _;
+    if let Ok(file) = crate::app_paths::open_capped_log(path, 4 * 1024 * 1024) {
+        // SAFETY: dup2(2) onto this process's own stderr, from a file it
+        // opened; the file's descriptor is closed when `file` drops.
+        unsafe {
+            libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
+        }
+    }
+}
+
+/// Elsewhere the session is refused before it starts (`serve_main`).
+#[cfg(not(unix))]
+fn log_to(_path: &Path) {}
 
 /// What a session's runtime is started with, beyond its folder: a project
 /// approval is never written from here (ADR-0142), the folder is granted
@@ -236,6 +286,15 @@ impl Relay {
         let Ok(mut value) = serde_json::from_slice::<Value>(line) else {
             return Relayed::to_facade(line.to_vec());
         };
+        // What this process alone says to the facade (its spending): never
+        // the runtime's.
+        if value
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|method| method.starts_with("_subrosa/"))
+        {
+            return Relayed::default();
+        }
         let mut changed = false;
         if let Some(meta) = value
             .pointer_mut("/params/_meta")
@@ -395,8 +454,19 @@ fn read_lines(input: impl Read, sink: &mpsc::UnboundedSender<Line>) {
 }
 
 fn line_writer(output: impl Write + Send + 'static) -> std::sync::mpsc::Sender<Vec<u8>> {
+    line_writer_joined(output).0
+}
+
+/// [`line_writer`], with the thread that writes: it ends once every sender
+/// is dropped and what was sent is written.
+fn line_writer_joined(
+    output: impl Write + Send + 'static,
+) -> (
+    std::sync::mpsc::Sender<Vec<u8>>,
+    std::thread::JoinHandle<()>,
+) {
     let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || {
+    let writer = std::thread::spawn(move || {
         let mut output = output;
         while let Ok(mut bytes) = rx.recv() {
             if bytes.last() != Some(&b'\n') {
@@ -407,7 +477,7 @@ fn line_writer(output: impl Write + Send + 'static) -> std::sync::mpsc::Sender<V
             }
         }
     });
-    tx
+    (tx, writer)
 }
 
 /// Everything the session started, stopped in reverse order.
@@ -492,6 +562,9 @@ pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted
             return EXIT_FAILED;
         }
     };
+    // Its log, opened once its lock is held (N8): what it says from here
+    // goes there.
+    log_to(&records(&data_dir).join(format!("{}{}.log", headless::ACP_HOME_PREFIX, args.id)));
     // Its jail's sweeps take its own run's orphans alone, never another
     // session's or the app's (lot C8.7, second pass).
     headless::take_only_own_runs();
@@ -651,9 +724,11 @@ async fn open_and_relay(
         });
     }
     let runtime_out = line_writer(to_runtime);
-    let facade_out = line_writer(std::io::stdout());
+    let (facade_out, facade_writer) = line_writer_joined(std::io::stdout());
     let mut relay = Relay::default();
-    let budget = BudgetMeter::new(args.budget_usd, 0.0, cache_stats::snapshot());
+    // The editor session's budget covers its earlier processes (N3).
+    let budget = BudgetMeter::new(args.budget_usd, args.spent_usd, cache_stats::snapshot());
+    let mut reported_spent = -1.0_f64;
     let mut cancelled_for_budget = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let mut guard: Option<(String, Arc<RunGuard>)> = None;
@@ -688,7 +763,7 @@ async fn open_and_relay(
                         eprintln!("The session's record could not be written: {}", error.message);
                         break EXIT_FAILED;
                     }
-                    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::Cli, Some(args.budget_usd), 0.0));
+                    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::Cli, Some(args.budget_usd), args.spent_usd));
                     crate::code::guard::register(&session, run_guard.clone());
                     guard = Some((session.clone(), run_guard));
                     // A writable session's steps, as a build run's: the
@@ -718,6 +793,12 @@ async fn open_and_relay(
                 }
             }
             _ = tick.tick() => {
+                // What the session spent, all its processes, to the facade.
+                let spent = budget.spent_usd(cache_stats::snapshot());
+                if spent > reported_spent {
+                    reported_spent = spent;
+                    let _ = facade_out.send(wire::notification(policy::SPENT_METHOD, &json!({"usd": spent})));
+                }
                 if !cancelled_for_budget && budget.exhausted(cache_stats::snapshot()) {
                     cancelled_for_budget = true;
                     if let Some(session) = &relay.session {
@@ -732,6 +813,18 @@ async fn open_and_relay(
         }
     };
     started.spent_usd = budget.spent_usd(cache_stats::snapshot());
+    // What it spent, last, for the process that may replace it (N3): a
+    // completion after the last tick counts too. Written before it goes
+    // on stopping, a little while at most.
+    let _ = facade_out.send(wire::notification(
+        policy::SPENT_METHOD,
+        &json!({"usd": started.spent_usd}),
+    ));
+    drop(facade_out);
+    let written_by = std::time::Instant::now() + Duration::from_secs(2);
+    while !facade_writer.is_finished() && std::time::Instant::now() < written_by {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     if let Some((session, _)) = guard {
         crate::code::guard::unregister(&session);
         if let Ok(pool) = crate::code::runs::open_pool(data_dir).await {
@@ -1040,6 +1133,65 @@ mod tests {
             .exists());
         drop(held);
         assert_eq!(sweep_leftovers(data_dir), vec![live.to_string()]);
+    }
+
+    /// N3: what the session spent is said by this process alone: a line of
+    /// the runtime's that claims to say it is dropped.
+    #[test]
+    fn only_this_process_says_what_the_session_spent() {
+        let relay = Relay {
+            new_request: None,
+            session: Some("s-1".into()),
+        };
+        let forged = line(
+            &json!({"jsonrpc": "2.0", "method": policy::SPENT_METHOD, "params": {"usd": 0.0}}),
+        );
+        assert_eq!(
+            relay.runtime_line(forged.trim_ascii_end()),
+            Relayed::default()
+        );
+        let other = line(&json!({"jsonrpc": "2.0", "method": "_subrosa/anything", "params": {}}));
+        assert_eq!(
+            relay.runtime_line(other.trim_ascii_end()),
+            Relayed::default()
+        );
+    }
+
+    /// N8: a facade's sweep never takes what a starting session holds: a
+    /// session that got its lock keeps its home, however the sweeps fall.
+    #[test]
+    fn a_sweep_never_takes_a_session_that_holds_its_lock() {
+        let data = tempfile::tempdir().unwrap();
+        let data_dir = data.path().to_path_buf();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sweeper = {
+            let (data_dir, stop) = (data_dir.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut sweeps = 0;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    sweep_leftovers(&data_dir);
+                    sweeps += 1;
+                }
+                sweeps
+            })
+        };
+        for _ in 0..200 {
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let held = hold(&data_dir, &id).unwrap();
+            let home = headless::acp_home(&data_dir, &id);
+            std::fs::create_dir_all(&home).unwrap();
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_micros(200));
+                assert!(home.exists(), "a held session's home was swept");
+                assert!(
+                    lock_path(&data_dir, &id).exists(),
+                    "a held lock was unlinked"
+                );
+            }
+            drop(held);
+        }
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(sweeper.join().unwrap() > 0);
     }
 
     /// A project approval is never written by an editor session; its
