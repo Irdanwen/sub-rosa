@@ -40,12 +40,18 @@
 //!   data, a callback, a patch of the project's module, a file of the
 //!   project read from the check.
 //!
-//! vitest and jest run the project's code in their own workers: not
-//! separated in this pass. Their control asks the person, never a silent
-//! green (`exec::decide`), and the follow-up is written in `_pilot/suivis.md`.
-//! Cargo has no separation either; Rust has neither reflection nor dynamic
-//! import, so a closed list of tokens on the builder's diff holds there
-//! (`framework::rust_tokens`).
+//! vitest and jest run the project's code in their own workers, and Cargo
+//! the code and the checks in one binary: not separated. Their green is
+//! "green, not verifiable" (`exec::Status::GreenUnverifiable`, pass 4): the
+//! red is reliable, the green is no proof.
+//!
+//! Pass 4 (D5, D6): the project's exceptions always come back as classes
+//! made by the runner's side (a closed list of data errors for a base),
+//! never the runner's own (`AssertionError`, an interrupt, an exit); each
+//! pipe sits in a folder of its own that neither side may create a file
+//! in, written by one side alone; the runner reads the checks from a
+//! folder of its own and nothing of the project's tree, not even a name
+//! or a size.
 
 use std::collections::BTreeSet;
 use std::path::Path;

@@ -1,13 +1,17 @@
-//! The discrimination probe (lot C7.3, pass 2): the semantic barrier of
-//! adoption, after step 0.
+//! The discrimination probe (lot C7.3, passes 2 to 4): what the checks do
+//! against wrong implementations the app writes, after step 0.
 //!
-//! The static gate cannot win a race against aliases, respellings and checks
-//! that accept anything: it stays a cheap first filter. What decides is
-//! this. The app writes WRONG implementations of what the card asks for
-//! itself, lays each over a disposable export of step 0, and runs the
-//! candidate checks against it, in the checks' jail, with its own command
-//! line. A check that passes on a wrong implementation would pass on a
-//! builder who did not do the task: it is refused, the stub named.
+//! The app writes WRONG implementations of what the card asks for itself,
+//! lays each over a disposable export of step 0, and runs the candidate
+//! checks against it, in the checks' jail, with its own command line. A
+//! check that passes on a wrong implementation would pass on a builder who
+//! did not do the task.
+//!
+//! Pass 4 (the pilot's decision): that is INFORMATION, never a decision.
+//! Whether a check is enough cannot be decided by a machine, and each
+//! heuristic here could be got round by a new weak case. What the stubs
+//! show ([`Shown`]) goes to the objection seat, which contests the checks
+//! or accepts them; the person is never asked about a stub.
 //!
 //! - The targets are the functions the card's interface names, in the
 //!   modules the card names or the checks import from the project, and only
@@ -15,8 +19,7 @@
 //!   module the card names, where an appended `def` wins), a JavaScript
 //!   `export function` / `export const` (renamed, a new export appended), a
 //!   Rust `fn` whose body is found. Nothing else is guessed: with no target
-//!   the probe is inconclusive and the person is asked, never adopted in
-//!   silence.
+//!   the probe says it could run nothing.
 //! - The wrong answers (pass 3: written at the original's own signature,
 //!   ordinary code, no catch-all parameter, no mark), per ecosystem and per
 //!   what the signature returns: nothing (`None`, `undefined`, the return
@@ -29,18 +32,15 @@
 //!   short or more; in Rust typed values (`0`, `1`, `T::MAX`, a `String`).
 //!   What is altered is drawn from the probe's seed, written in the
 //!   manifest. A look-alike never equals an answer the checks write (the
-//!   guard folds case and punctuation). Any of them green: refused. Each
-//!   costs one run in the jail, so the list is bounded.
+//!   guard folds case and punctuation). Each costs one run in the jail, so
+//!   the list is bounded; the runs go in parallel, bounded.
 //! - The answers written in the checks themselves (each literal an assertion
 //!   compares with) are stubs too: a check one of them satisfies passes on a
-//!   builder who hardcodes the answer. That is asked about, not refused:
-//!   a single honest example is common, and the person decides.
-//! - A Rust stub that does not compile proves nothing; when none of them
-//!   compiles the probe is inconclusive: asked.
+//!   builder who hardcodes the answer.
+//! - A Rust stub that does not compile proves nothing.
 //!
 //! "Green" is the runner's success exit, or a report whose every test of a
-//! file passed or was skipped: fail closed, a run that said success on a
-//! wrong implementation refuses whatever its report says.
+//! file passed or was skipped.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -49,7 +49,7 @@ use regex::Regex;
 
 use super::outcome::{Run, TestStatus};
 use super::vet::{self, Lang};
-use super::{CheckFile, Decision, Ecosystem, Proposal, Reason};
+use super::{CheckFile, Ecosystem, Proposal};
 
 /// One wrong implementation: the files the app writes over the project's.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1552,106 +1552,90 @@ pub(crate) fn green(runs: &[Run], file: &str) -> Option<bool> {
     )
 }
 
-/// What the runs of every stub decide. `ran` holds, for each stub of
-/// `stubs`, its runs, or `None` when it could not run at all.
+/// What the stubs showed (pass 4): INFORMATION for the objection seat,
+/// never a decision of the app's. A check that passes on a wrong
+/// implementation of the app's is not refused for it: whether a check is
+/// enough is not something a machine decides.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shown {
+    /// Each wrong implementation a check passed on, named, with the check.
+    pub passed: Vec<String>,
+    /// Why no wrong implementation could be run against a check.
+    pub unrun: Option<String>,
+}
+
+/// What `ran` (for each of `stubs`, its runs, or `None` when it could not
+/// run at all) shows.
 #[must_use]
-pub fn judge(proposal: &Proposal, stubs: &[Stub], ran: &[Option<Vec<Run>>]) -> Decision {
-    let mut refused = Vec::new();
-    let mut asked = Vec::new();
+pub fn shown(proposal: &Proposal, stubs: &[Stub], ran: &[Option<Vec<Run>>]) -> Shown {
+    let mut out = Shown::default();
+    let mut unrun = Vec::new();
     for file in &proposal.files {
         let mut conclusive = false;
         for (stub, runs) in stubs.iter().zip(ran) {
             let Some(verdict) = runs.as_deref().and_then(|runs| green(runs, &file.path)) else {
                 continue;
             };
-            if !stub.literal {
-                conclusive = true;
-            }
+            conclusive = true;
             if verdict {
-                let reason = Reason::new(
-                    if stub.literal {
-                        "accepts_written_answer"
-                    } else {
-                        "accepts_wrong"
-                    },
-                    &file.path,
-                    0,
-                    format!(
-                        "Passes on a wrong implementation the app wrote: {}.",
-                        stub.name
-                    ),
-                )
-                .about(stub.name.clone());
-                if stub.literal {
-                    asked.push(reason);
-                } else {
-                    refused.push(reason);
-                }
+                out.passed.push(format!("{} ({})", stub.name, file.path));
             }
         }
         if !conclusive {
-            asked.push(Reason::new(
-                "probe_inconclusive",
-                &file.path,
-                0,
-                "No wrong implementation the app wrote could be run against this check.",
-            ));
+            unrun.push(file.path.clone());
         }
     }
-    Decision::of(refused, asked)
+    if !unrun.is_empty() {
+        out.unrun = Some(format!(
+            "no wrong implementation of the app's could run against {}",
+            unrun.join(", ")
+        ));
+    }
+    out
 }
 
-/// Runs a batch over a stub: what the probe needs from step 0.
-pub trait Runner {
+/// Runs a batch over a stub: what the probe needs from step 0. Shared by
+/// the probe's parallel runs.
+pub trait Runner: Sync {
     fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Option<Vec<Run>>;
 }
 
-/// The probe, whole: the stubs written, each run over step 0 (with the new
-/// modules' stubs of step 0 under them), the decision. Refusals stop at the
-/// first stub that passes, so a falsified check costs one run more than
-/// step 0, not ten.
-pub fn probe(
-    proposal: &Proposal,
-    interface: &str,
-    read: &dyn Fn(&str) -> Option<String>,
-    step_zero: &[CheckFile],
-    runner: &dyn Runner,
-) -> Decision {
-    probe_seeded(proposal, interface, read, step_zero, runner, seed())
-}
-
-/// [`probe`], its stubs drawn from `seed` (written in the manifest).
-pub fn probe_seeded(
+/// The stubs, whole: written from `seed` (kept in the manifest), each run
+/// over step 0 (with the new modules' stubs of step 0 under them), in
+/// parallel and bounded, every one of them: what they show.
+pub fn show_seeded(
     proposal: &Proposal,
     interface: &str,
     read: &dyn Fn(&str) -> Option<String>,
     step_zero: &[CheckFile],
     runner: &dyn Runner,
     seed: u64,
-) -> Decision {
+) -> Shown {
     let stubs = match stubs_seeded(proposal, interface, read, step_zero, seed) {
         Ok(stubs) => stubs,
         Err(why) => {
-            return Decision::Ask(vec![Reason::new("probe_inconclusive", "", 0, why)]);
-        }
-    };
-    let mut ran = Vec::new();
-    for (index, stub) in stubs.iter().enumerate() {
-        let mut overlay: Vec<CheckFile> = step_zero
-            .iter()
-            .filter(|file| stub.files.iter().all(|own| own.path != file.path))
-            .cloned()
-            .collect();
-        overlay.extend(stub.files.iter().cloned());
-        ran.push(runner.run_over(proposal, &overlay));
-        // The generic stubs come first: one green among them refuses.
-        if !stub.literal {
-            if let Decision::Refuse(reasons) = judge(proposal, &stubs[..=index], &ran) {
-                return Decision::Refuse(reasons);
+            return Shown {
+                passed: Vec::new(),
+                unrun: Some(why),
             }
         }
-    }
-    judge(proposal, &stubs, &ran)
+    };
+    let overlays: Vec<Vec<CheckFile>> = stubs
+        .iter()
+        .map(|stub| {
+            let mut overlay: Vec<CheckFile> = step_zero
+                .iter()
+                .filter(|file| stub.files.iter().all(|own| own.path != file.path))
+                .cloned()
+                .collect();
+            overlay.extend(stub.files.iter().cloned());
+            overlay
+        })
+        .collect();
+    let ran = super::exec::in_parallel(overlays, &|overlay: Vec<CheckFile>| {
+        runner.run_over(proposal, &overlay)
+    });
+    shown(proposal, &stubs, &ran)
 }
 
 #[cfg(test)]
@@ -2021,7 +2005,7 @@ mod tests {
     }
 
     #[test]
-    fn green_on_a_wrong_answer_refuses_on_a_written_one_asks() {
+    fn what_the_stubs_show_is_information_never_a_decision() {
         let proposal = one(Ecosystem::Pytest, "tests/test_a.py", "x");
         let stub = |name: &str, literal| Stub {
             name: name.into(),
@@ -2030,58 +2014,55 @@ mod tests {
         };
         let red = Some(vec![run("tests/test_a.py", 1, &[TestStatus::Assertion])]);
         let green = Some(vec![run("tests/test_a.py", 0, &[TestStatus::Passed])]);
-        // Red on every stub: adopted.
+        // Red on every stub: nothing to show.
         assert_eq!(
-            judge(
+            shown(
                 &proposal,
                 &[stub("none", false), stub("lit", true)],
                 &[red.clone(), red.clone()]
             ),
-            Decision::Adopt
+            Shown::default()
         );
-        // Green on a generic stub: refused, the stub named.
-        match judge(
+        // Green on a stub, generic or written: named, with its check.
+        let both = shown(
             &proposal,
-            &[stub("returns None", false)],
-            std::slice::from_ref(&green),
-        ) {
-            Decision::Refuse(reasons) => assert!(reasons[0].detail.contains("returns None")),
-            other => panic!("{other:?}"),
-        }
-        // Green on a literal only: asked.
-        assert!(matches!(
-            judge(
-                &proposal,
-                &[stub("none", false), stub("lit", true)],
-                &[red.clone(), green.clone()]
-            ),
-            Decision::Ask(_)
-        ));
-        // Exit 0 with no report: green all the same (fail closed).
+            &[stub("returns None", false), stub("lit", true)],
+            &[green.clone(), green.clone()],
+        );
+        assert_eq!(
+            both.passed,
+            vec![
+                "returns None (tests/test_a.py)".to_string(),
+                "lit (tests/test_a.py)".to_string()
+            ]
+        );
+        assert_eq!(both.unrun, None);
+        // Exit 0 with no report, or skipped only: green all the same.
         let silent = Some(vec![Run {
             files: vec!["tests/test_a.py".into()],
             exit: Some(0),
             ..Run::default()
         }]);
-        assert!(matches!(
-            judge(&proposal, &[stub("none", false)], &[silent]),
-            Decision::Refuse(_)
-        ));
-        // Skipped only: green.
+        assert_eq!(
+            shown(&proposal, &[stub("none", false)], &[silent])
+                .passed
+                .len(),
+            1
+        );
         let skipped = Some(vec![run("tests/test_a.py", 1, &[TestStatus::Skipped])]);
-        assert!(matches!(
-            judge(&proposal, &[stub("none", false)], &[skipped]),
-            Decision::Refuse(_)
-        ));
-        // Nothing readable (the stub broke the import): inconclusive, asked.
+        assert_eq!(
+            shown(&proposal, &[stub("none", false)], &[skipped])
+                .passed
+                .len(),
+            1
+        );
+        // Nothing readable (the stub broke the import): said, not decided.
         let broken = Some(vec![run("tests/test_a.py", 2, &[TestStatus::Errored])]);
-        match judge(&proposal, &[stub("none", false)], &[broken]) {
-            Decision::Ask(reasons) => assert_eq!(reasons[0].rule, "probe_inconclusive"),
-            other => panic!("{other:?}"),
-        }
-        assert!(matches!(
-            judge(&proposal, &[stub("none", false)], &[None]),
-            Decision::Ask(_)
-        ));
+        assert!(shown(&proposal, &[stub("none", false)], &[broken])
+            .unrun
+            .is_some());
+        assert!(shown(&proposal, &[stub("none", false)], &[None])
+            .unrun
+            .is_some());
     }
 }

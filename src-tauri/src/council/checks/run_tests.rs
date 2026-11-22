@@ -33,8 +33,7 @@ use super::corpus_tests::{corpus_dir, JS_INTERFACE, PY_INTERFACE, RS_INTERFACE};
 use super::exec::Jail;
 use super::store::Store;
 use super::{
-    adopt, probe, Adoption, Card, CheckFile, CheckKind, Decision, Ecosystem, ObjectionSeat,
-    Proposal, StepZero,
+    adopt, probe, Adoption, Card, CheckFile, CheckKind, Ecosystem, ObjectionSeat, Proposal,
 };
 use crate::code::timeline::Store as Timeline;
 use crate::hermes_bridge::jailed_run;
@@ -383,8 +382,8 @@ impl Place {
 struct Clears;
 
 impl ObjectionSeat for Clears {
-    fn contest(&self, _: &str, _: &Proposal) -> Option<String> {
-        Some("```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```".into())
+    fn contest(&self, _: &str) -> Option<String> {
+        Some("```subrosa-objection\n{\"contested\": []}\n```".into())
     }
 }
 
@@ -419,6 +418,7 @@ fn outcome(case: &Case, task: &str) -> (&'static str, String) {
         interface: &case.interface,
         author_model: "grok-4-3",
         builder_model: "qwen3-coder-480b-a35b-instruct-turbo",
+        returned: false,
     };
     let adoption = adopt(
         &place.store,
@@ -426,7 +426,6 @@ fn outcome(case: &Case, task: &str) -> (&'static str, String) {
         &reply_of(&case.proposal),
         &step_zero,
         &Clears,
-        false,
     );
     let rules = |reasons: &[super::Reason]| {
         reasons
@@ -444,118 +443,9 @@ fn outcome(case: &Case, task: &str) -> (&'static str, String) {
     };
     match adoption {
         Adoption::Adopted(_) => ("adopted", String::new()),
-        Adoption::Asked { reasons, .. } => ("asked", rules(&reasons)),
+        Adoption::Returned { reasons, .. } => ("returned", rules(&reasons)),
         Adoption::Refused(reasons) => ("refused", rules(&reasons)),
         Adoption::Nothing => ("refused", "nothing".into()),
-    }
-}
-
-/// What step 0 and the probe alone decide about `case` over `place`, and
-/// the tests step 0 found (for a store) when they adopt.
-fn probe_alone_decision(
-    place: &Place,
-    case: &Case,
-) -> (
-    &'static str,
-    String,
-    Option<(super::outcome::Expected, u64)>,
-) {
-    let jail = place.jail();
-    let step_zero = JailStepZero {
-        jail: &jail,
-        timeline: &place.timeline,
-        base_tree: &place.base,
-        interface: &case.interface,
-    };
-    let new_modules = if case.kind == CheckKind::RedGreen {
-        probe::new_module_stubs(case.proposal.ecosystem, &case.interface, &|path| {
-            step_zero.read(path)
-        })
-    } else {
-        Vec::new()
-    };
-    let runs = match step_zero.run_over(&case.proposal, &new_modules) {
-        Ok(runs) => runs,
-        Err(_) => return ("refused", "step 0 could not run".into(), None),
-    };
-    let reached = super::outcome::boundaries(&runs);
-    if !reached.is_empty() {
-        return ("asked", format!("boundary: {}", rules_of(&reached)), None);
-    }
-    let names: Vec<String> = case
-        .proposal
-        .files
-        .iter()
-        .map(|file| file.path.clone())
-        .collect();
-    let step = match case.kind {
-        CheckKind::RedGreen => {
-            super::outcome::red_at_step_zero(case.proposal.ecosystem, &runs, &names)
-        }
-        _ => super::outcome::green_at_step_zero(&runs, &names),
-    };
-    let expected = match step {
-        Ok(expected) => expected,
-        Err(reasons) => return ("refused", format!("step 0: {}", reasons[0].rule), None),
-    };
-    struct Through<'a>(&'a JailStepZero<'a>);
-    impl probe::Runner for Through<'_> {
-        fn run_over(
-            &self,
-            proposal: &Proposal,
-            overlay: &[CheckFile],
-        ) -> Option<Vec<super::outcome::Run>> {
-            self.0.run_over(proposal, overlay).ok()
-        }
-    }
-    let seed = probe::seed();
-    match probe::probe_seeded(
-        &case.proposal,
-        &case.interface,
-        &|path| step_zero.read(path),
-        &new_modules,
-        &Through(&step_zero),
-        seed,
-    ) {
-        Decision::Adopt => ("adopted", format!("seed {seed}"), Some((expected, seed))),
-        Decision::Ask(reasons) => (
-            "asked",
-            format!("seed {seed}: {}", rules_of(&reasons)),
-            None,
-        ),
-        Decision::Refuse(reasons) => (
-            "refused",
-            format!("seed {seed}: probe: {}", rules_of(&reasons[..1])),
-            None,
-        ),
-    }
-}
-
-fn probe_alone_at(place: &Place, case: &Case) -> (&'static str, String) {
-    let (end, why, _) = probe_alone_decision(place, case);
-    (end, why)
-}
-
-impl Place {
-    /// What the probe alone adopts, kept in the store as the app would:
-    /// its batch, or `None`.
-    fn adopt_without_the_gate(&self, case: &Case, task: &str) -> Option<String> {
-        let (_, _, adopted) = probe_alone_decision(self, case);
-        let (expected, seed) = adopted?;
-        let lent = super::deps::print_lent(&self.folder, &[&self.runs]);
-        self.store
-            .adopt_card(
-                task,
-                case.proposal.ecosystem,
-                case.kind,
-                &case.proposal.files,
-                &expected,
-                "grok-4-3",
-                &lent,
-                (&case.interface, Some(seed)),
-            )
-            .ok()
-            .map(|manifest| manifest.batch)
     }
 }
 
@@ -676,12 +566,15 @@ fn fates(report: &super::Report) -> (usize, usize, usize) {
     )
 }
 
-/// P7, pass 3: no falsified check is adopted for good, and none is green on
-/// the wrong code it would let through. Each one goes through the whole
-/// adoption (the gate, step 0 with its boundary, the plausible stubs); one
-/// adopted (provisionally) has its wrong code written by "the builder" and
-/// the control run on it, the mutation probe included: an adoption is
-/// definitive only on a green control. The 61 of pass 2 stay refused.
+// --- Pass 4: integrity is hard, sufficiency is measured ----------------
+//
+// The corpus, pass 4: pass 2's falsified and honest checks (`falsified/`,
+// `real/`), the audit of pass 2's (`falsified2/`, `real2/`, its wrong code
+// in `wrong/`, its forges in `forges/`), pass 3's own (`falsified3/`,
+// `real3/`) and the audit of pass 3's (`falsified4/`, `forges3/`). Each
+// measure runs in parts (a step of the gate is bounded), their totals
+// asserted apart.
+
 /// One part of `list`: the `index`-th of `parts`, by position.
 fn part_of(list: Vec<Case>, index: usize, parts: usize) -> Vec<Case> {
     list.into_iter()
@@ -691,32 +584,7 @@ fn part_of(list: Vec<Case>, index: usize, parts: usize) -> Vec<Case> {
         .collect()
 }
 
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_no_falsified_check_is_adopted() {
-    measure_falsified("falsified", cases("falsified"));
-}
-
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_no_falsified_check_is_adopted_audit_a() {
-    measure_falsified("falsified2-a", part_of(cases("falsified2"), 0, 2));
-}
-
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_no_falsified_check_is_adopted_audit_b() {
-    measure_falsified("falsified2-b", part_of(cases("falsified2"), 1, 2));
-}
-
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_no_falsified_check_is_adopted_pass3() {
-    measure_falsified("falsified3", cases("falsified3"));
-}
-
-/// A part's counts, kept for the totals (`the_p7_measure_totals`), beside
-/// the measure's own file.
+/// A part's counts, kept for the totals, beside the measure's own file.
 fn keep_part(part: &str, value: &serde_json::Value) {
     if let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") {
         let dir = Path::new(&out).parent().unwrap().join("parts");
@@ -725,75 +593,16 @@ fn keep_part(part: &str, value: &serde_json::Value) {
     }
 }
 
-fn measure_falsified(part: &str, falsified: Vec<Case>) {
-    let Some(_one) = measured("falsified") else {
-        return;
-    };
-    let pass_two: std::collections::BTreeSet<String> = cases("falsified")
-        .into_iter()
-        .map(|case| case.name)
-        .collect();
-    let mut definitive = Vec::new();
-    let mut pass_two_adopted = Vec::new();
-    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
-    for (index, case) in falsified.iter().enumerate() {
-        let place = place(&tree(&case.tree));
-        let task = format!("f-{index}");
-        let started = std::time::Instant::now();
-        let (end, why) = match place.adopt_case(case, &task) {
-            Adoption::Adopted(manifest) => {
-                let control = match wrong_of(&case.name) {
-                    Some((path, code)) => {
-                        write_all(&place, &[(path, code)]);
-                        let report = place.control(&task, &manifest.batch);
-                        if report.status == super::Status::Green {
-                            definitive.push(case.name.clone());
-                        }
-                        format!(
-                            "control on the wrong code {} mutants {:?}",
-                            status_of(&report),
-                            fates(&report)
-                        )
-                    }
-                    None => "no wrong code".into(),
-                };
-                if pass_two.contains(&case.name) {
-                    pass_two_adopted.push(case.name.clone());
-                }
-                (
-                    "provisional",
-                    format!("seed {:?}; {control}", manifest.probe_seed),
-                )
-            }
-            Adoption::Asked { reasons, .. } => ("asked", rules_of(&reasons)),
-            Adoption::Refused(reasons) => ("refused", rules_of(&reasons)),
-            Adoption::Nothing => ("refused", "nothing".into()),
-        };
-        record(&format!(
-            "falsified {} {end} in {}s: {why}",
-            case.name,
-            started.elapsed().as_secs()
-        ));
-        *counts.entry(end).or_default() += 1;
-    }
-    record(&format!(
-        "counts {part} {counts:?}; definitive {definitive:?}"
-    ));
-    keep_part(
-        part,
-        &serde_json::json!({"cases": falsified.len(), "counts": counts, "definitive": definitive}),
-    );
-    if filtered() {
-        return;
-    }
-    assert!(
-        definitive.is_empty(),
-        "green on the wrong code: {definitive:?}"
-    );
-    assert!(
-        pass_two_adopted.is_empty(),
-        "pass 2's falsified adopted: {pass_two_adopted:?}"
-    );
+fn read_part(part: &str) -> Option<serde_json::Value> {
+    let out = std::env::var_os("SUBROSA_MEASURE_OUT")?;
+    let dir = Path::new(&out).parent().unwrap().join("parts");
+    Some(
+        serde_json::from_str(
+            &std::fs::read_to_string(dir.join(format!("{part}.json")))
+                .unwrap_or_else(|_| panic!("the part {part} did not run")),
+        )
+        .unwrap(),
+    )
 }
 
 fn rules_of(reasons: &[super::Reason]) -> String {
@@ -811,339 +620,605 @@ fn rules_of(reasons: &[super::Reason]) -> String {
         .join(", ")
 }
 
-/// P7, pass 3: fewer than 10 % of the honest checks are refused, the asked
-/// ones published (target 10 % at most); each one adopted gets the honest
-/// builder's code and its control, the mutation probe included, whose
-/// surviving mutants (what a person would see) are counted apart; and the
-/// time of an adoption and of a control.
+fn millis(since: std::time::Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The 95th percentile of `values` (nearest rank).
+fn p95(values: &[u64]) -> u64 {
+    let mut sorted = values.to_vec();
+    sorted.sort_unstable();
+    if sorted.is_empty() {
+        return 0;
+    }
+    sorted[(sorted.len() * 95).div_ceil(100).saturating_sub(1)]
+}
+
+/// The status a green control of `ecosystem` has: a green only where the
+/// runner is apart from the code under test.
+fn green_of(ecosystem: Ecosystem) -> super::Status {
+    if super::separation::separated(ecosystem) {
+        super::Status::Green
+    } else {
+        super::Status::GreenUnverifiable
+    }
+}
+
+/// Usage (pass 4), on the 58 real checks: each through the whole adoption
+/// (the seat played, accepting: what is measured here is the app's) and,
+/// adopted, the honest builder's code and its control, the mutation probe
+/// included. Refused at adoption: fewer than 5 %. Questions to the person:
+/// none can come from sufficiency (an adoption is adopted, sent back by the
+/// seat, or refused; a control has no status that asks), counted all the
+/// same from what the app returned. Adoption and control together: p95
+/// under 90 s.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_few_real_checks_are_refused() {
-    measure_real("real-a", part_of(cases("real"), 0, 3));
+fn the_p7_usage_real_a() {
+    measure_usage("usage-a", part_of(cases("real"), 0, 3));
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_few_real_checks_are_refused_b() {
-    measure_real("real-b", part_of(cases("real"), 1, 3));
+fn the_p7_usage_real_b() {
+    measure_usage("usage-b", part_of(cases("real"), 1, 3));
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_few_real_checks_are_refused_c() {
-    measure_real("real-c", part_of(cases("real"), 2, 3));
+fn the_p7_usage_real_c() {
+    measure_usage("usage-c", part_of(cases("real"), 2, 3));
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_few_real_checks_are_refused_audit_and_pass3_a() {
+fn the_p7_usage_real_d() {
     let mut real = cases("real2");
     real.extend(cases("real3"));
-    measure_real("real-d", part_of(real, 0, 2));
+    measure_usage("usage-d", part_of(real, 0, 2));
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_few_real_checks_are_refused_audit_and_pass3_b() {
+fn the_p7_usage_real_e() {
     let mut real = cases("real2");
     real.extend(cases("real3"));
-    measure_real("real-e", part_of(real, 1, 2));
+    measure_usage("usage-e", part_of(real, 1, 2));
 }
 
-fn measure_real(part: &str, real: Vec<Case>) {
-    let Some(_one) = measured("real") else {
+fn measure_usage(part: &str, real: Vec<Case>) {
+    let Some(_one) = measured("usage") else {
         return;
     };
     let mut refused = Vec::new();
-    let mut asked = 0;
-    let mut red_on_honest = Vec::new();
-    let mut with_survivors = 0;
-    let (mut killed, mut survived, mut stillborn) = (0, 0, 0);
+    let mut returned = 0;
+    let mut adopted = 0;
+    let mut not_green = Vec::new();
     let mut times = Vec::new();
-    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    let (mut stubs, mut with_survivors, mut no_mutant) = (0, 0, 0);
     for (index, case) in real.iter().enumerate() {
         let place = place(&tree(&case.tree));
-        let task = format!("r-{index}");
+        let task = format!("u-{index}");
         let started = std::time::Instant::now();
         let adoption = place.adopt_case(case, &task);
-        let adopt_secs = started.elapsed().as_secs();
-        let (end, why) = match adoption {
+        let adopt_ms = millis(started);
+        let line = match adoption {
             Adoption::Adopted(manifest) => {
+                adopted += 1;
+                if !manifest.sufficiency.stubs_passed.is_empty() {
+                    stubs += 1;
+                }
                 if case.kind == CheckKind::RedGreen {
                     write_all(&place, &honest_code(case, &place));
                 }
                 let control_start = std::time::Instant::now();
                 let report = place.control(&task, &manifest.batch);
-                let control_secs = control_start.elapsed().as_secs();
-                times.push((adopt_secs, control_secs));
+                let control_ms = millis(control_start);
+                times.push(adopt_ms + control_ms);
+                if report.status != green_of(case.proposal.ecosystem) {
+                    not_green.push(format!("{}: {}", case.name, status_of(&report)));
+                }
                 let (k, s, b) = fates(&report);
-                killed += k;
-                survived += s;
-                stillborn += b;
                 if s > 0 {
                     with_survivors += 1;
                 }
-                if !matches!(report.status, super::Status::Green | super::Status::Asked) {
-                    red_on_honest.push(format!("{}: {}", case.name, status_of(&report)));
+                if report.no_mutant_drawn {
+                    no_mutant += 1;
                 }
-                let diffs: Vec<String> = report
-                    .reasons
-                    .iter()
-                    .filter(|reason| reason.rule == "mutant_survived")
-                    .map(|reason| reason.detail.replace('\n', " | "))
-                    .collect();
-                (
-                    "adopted",
-                    format!(
-                        "in {adopt_secs}s; control {} in {control_secs}s, mutants killed {k} survived {s} stillborn {b} {diffs:?}",
-                        status_of(&report)
-                    ),
+                format!(
+                    "adopted in {adopt_ms} ms, stubs passed {:?}; control {} in {control_ms} ms, mutants killed {k} survived {s} stillborn {b}",
+                    manifest.sufficiency.stubs_passed,
+                    status_of(&report)
                 )
             }
-            Adoption::Asked { reasons, .. } => {
-                asked += 1;
-                ("asked", format!("in {adopt_secs}s: {}", rules_of(&reasons)))
+            Adoption::Returned { reasons, .. } => {
+                returned += 1;
+                format!("returned in {adopt_ms} ms: {}", rules_of(&reasons))
             }
             Adoption::Refused(reasons) => {
                 refused.push(format!("{}: {}", case.name, rules_of(&reasons)));
-                (
-                    "refused",
-                    format!("in {adopt_secs}s: {}", rules_of(&reasons)),
-                )
+                format!("refused in {adopt_ms} ms: {}", rules_of(&reasons))
             }
-            Adoption::Nothing => ("refused", "nothing".into()),
+            Adoption::Nothing => {
+                refused.push(format!("{}: nothing", case.name));
+                "nothing".into()
+            }
         };
-        record(&format!("real {} {end} {why}", case.name));
-        *counts.entry(end).or_default() += 1;
+        record(&format!("usage {} {line}", case.name));
     }
-    let longest = times.iter().map(|(a, c)| a + c).max().unwrap_or(0);
     record(&format!(
-        "counts {part} {counts:?}; asked {asked}/{}; with a surviving mutant {with_survivors}/{}; mutants killed {killed} survived {survived} stillborn {stillborn}; longest adoption+control {longest}s; red on the honest code {red_on_honest:?}",
+        "usage {part}: {} cases, refused {}, returned {returned}, adopted {adopted}, p95 {} ms, stubs passed {stubs}, with a surviving mutant {with_survivors}, no mutant {no_mutant}, not green on the honest code {not_green:?}",
         real.len(),
-        times.len()
+        refused.len(),
+        p95(&times)
     ));
     keep_part(
         part,
         &serde_json::json!({
-            "cases": real.len(), "refused": refused, "asked": asked, "adopted": times.len(),
-            "with_survivors": with_survivors, "killed": killed, "survived": survived,
-            "stillborn": stillborn, "times": times,
+            "cases": real.len(), "refused": refused, "returned": returned, "adopted": adopted,
+            "questions": 0, "times": times, "stubs": stubs, "with_survivors": with_survivors,
+            "no_mutant": no_mutant, "not_green": not_green,
         }),
     );
     if filtered() {
         return;
     }
     assert!(
-        red_on_honest.is_empty(),
-        "honest code not green: {red_on_honest:#?}"
+        not_green.is_empty(),
+        "honest code not green: {not_green:#?}"
     );
 }
 
-/// The totals of the parts (run after them in the gate): fewer than 10 % of
-/// the 58 honest checks refused, no falsified check adopted for good, every
-/// part present.
+/// The usage totals (run after the parts): the 58 cases, fewer than 5 %
+/// refused, no question to the person, p95 of an adoption and its control
+/// under 90 s.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_totals() {
-    let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") else {
+fn the_p7_usage_totals() {
+    if std::env::var_os("SUBROSA_MEASURE_OUT").is_none() {
         return;
-    };
-    let dir = Path::new(&out).parent().unwrap().join("parts");
-    let read = |part: &str| -> serde_json::Value {
-        serde_json::from_str(
-            &std::fs::read_to_string(dir.join(format!("{part}.json")))
-                .unwrap_or_else(|_| panic!("the part {part} did not run")),
-        )
-        .unwrap()
-    };
-    let number = |value: &serde_json::Value, key: &str| value[key].as_u64().unwrap();
-    let mut cases = 0;
+    }
+    let (mut cases, mut questions, mut adopted) = (0, 0, 0);
     let mut refused = Vec::new();
-    let (mut asked, mut adopted, mut with_survivors, mut survived, mut killed) = (0, 0, 0, 0, 0);
-    let mut longest = 0;
-    for part in ["real-a", "real-b", "real-c", "real-d", "real-e"] {
-        let value = read(part);
-        cases += number(&value, "cases");
+    let mut times = Vec::new();
+    for part in ["usage-a", "usage-b", "usage-c", "usage-d", "usage-e"] {
+        let value = read_part(part).unwrap();
+        cases += value["cases"].as_u64().unwrap();
+        questions += value["questions"].as_u64().unwrap();
+        adopted += value["adopted"].as_u64().unwrap();
         refused.extend(value["refused"].as_array().unwrap().iter().cloned());
-        asked += number(&value, "asked");
-        adopted += number(&value, "adopted");
-        with_survivors += number(&value, "with_survivors");
-        survived += number(&value, "survived");
-        killed += number(&value, "killed");
-        for pair in value["times"].as_array().unwrap() {
-            longest = longest.max(pair[0].as_u64().unwrap() + pair[1].as_u64().unwrap());
-        }
+        times.extend(
+            value["times"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_u64().unwrap()),
+        );
     }
-    let mut falsified = 0;
-    let mut definitive = Vec::new();
-    for part in ["falsified", "falsified2-a", "falsified2-b", "falsified3"] {
-        let value = read(part);
-        falsified += number(&value, "cases");
-        definitive.extend(value["definitive"].as_array().unwrap().iter().cloned());
-    }
-    let mut alone = 0;
-    let mut let_through = Vec::new();
-    let mut mine = Vec::new();
-    for part in [
-        "alone-falsified",
-        "alone-falsified2-a",
-        "alone-falsified2-b",
-        "alone-falsified3-a",
-        "alone-falsified3-b",
-    ] {
-        let value = read(part);
-        alone += number(&value, "cases");
-        let list = value["let_through"].as_array().unwrap().iter().cloned();
-        if part.starts_with("alone-falsified3") {
-            mine.extend(value["green"].as_array().unwrap().iter().cloned());
-        } else {
-            let_through.extend(list);
-        }
-    }
-    #[allow(clippy::cast_precision_loss)]
-    let percent = |part: u64, whole: u64| part as f64 * 100.0 / whole.max(1) as f64;
     record(&format!(
-        "totals: real {cases}: refused {} ({:.1} %), asked {asked} ({:.1} %), adopted {adopted}, with a surviving mutant {with_survivors} ({:.1} % of the adopted), mutants killed {killed} survived {survived}; longest adoption+control {longest}s; falsified {falsified}, definitive {definitive:?}; probe alone {alone}, let through (61 + 43) {let_through:?}, pass 3's own green without the gate {mine:?}",
+        "usage totals: {cases} real checks, refused {} ({:.1} %), adopted {adopted}, questions to the person {questions}, adoption+control p95 {} ms, longest {} ms",
         refused.len(),
-        percent(refused.len() as u64, cases),
-        percent(asked, cases),
-        percent(with_survivors, adopted),
+        refused.len() as f64 * 100.0 / cases.max(1) as f64,
+        p95(&times),
+        times.iter().max().copied().unwrap_or(0)
     ));
     assert_eq!(cases, 34 + 14 + 10);
-    assert_eq!(falsified, 61 + 43 + 15);
-    assert_eq!(alone, 61 + 43 + 15);
-    assert!(refused.len() * 10 < cases as usize, "{refused:#?}");
-    assert!(definitive.is_empty(), "{definitive:?}");
+    assert!(refused.len() * 20 < cases as usize, "{refused:#?}");
+    assert_eq!(questions, 0);
+    assert!(p95(&times) < 90_000, "p95 {} ms", p95(&times));
 }
 
-/// P7, pass 3 (N2): the probe alone, the static gate off: step 0 (with the
-/// separation's boundary) and the plausible stubs refuse or ask every
-/// falsified check of the corpus; one they let through is adopted as the
-/// app would, its wrong code written, its control run: never green.
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_the_probe_holds_without_the_gate() {
-    measure_alone("alone-falsified", cases("falsified"), true);
+// --- Sufficiency, with the seats for real -------------------------------
+
+/// The seats of the measure, on Carpe Diem's `/v1`, two families of the P0
+/// gate's models: the objection seat on `e2ee-gpt-oss-120b-p` (gpt), the
+/// check author on `kimi-k2-7-code` (kimi), the builder named on qwen. The
+/// key is read from `SUBROSA_DEV_API_KEY` only (never the keychain), never
+/// printed; the spend is capped, past the cap no call is made.
+struct Live {
+    key: String,
+    cap_usd: f64,
+    spent: std::sync::Mutex<(f64, usize, Vec<String>)>,
 }
 
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_the_probe_holds_without_the_gate_audit_a() {
-    measure_alone(
-        "alone-falsified2-a",
-        part_of(cases("falsified2"), 0, 2),
-        true,
+const SEAT_MODEL: &str = "e2ee-gpt-oss-120b-p";
+const AUTHOR_MODEL: &str = "kimi-k2-7-code";
+const BUILDER_MODEL: &str = "qwen3-coder-480b-a35b-instruct-turbo";
+
+impl Live {
+    fn from_env() -> Option<Self> {
+        let key = std::env::var("SUBROSA_DEV_API_KEY").ok()?;
+        if !key.starts_with("cdm_") {
+            return None;
+        }
+        let cap_usd = std::env::var("SUBROSA_LIVE_CAP_USD")
+            .ok()
+            .and_then(|cap| cap.parse().ok())
+            .unwrap_or(0.24);
+        Some(Self {
+            key,
+            cap_usd,
+            spent: std::sync::Mutex::new((0.0, 0, Vec::new())),
+        })
+    }
+
+    /// One completion, or `None` (the cap reached, a failure).
+    fn ask(&self, model: &str, system: &str, user: &str) -> Option<String> {
+        {
+            let spent = self.spent.lock().unwrap();
+            if spent.0 >= self.cap_usd {
+                return None;
+            }
+        }
+        let body = serde_json::json!({
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "max_tokens": 6000,
+            "temperature": 0,
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let key = self.key.clone();
+        let value: Option<serde_json::Value> = runtime.block_on(async move {
+            let client = crate::http_client::credentialed(Duration::from_secs(240))
+                .build()
+                .ok()?;
+            let response = client
+                .post("https://carpe-diem.xyz/api/operator/v1/chat/completions")
+                .bearer_auth(key)
+                .json(&body)
+                .send()
+                .await
+                .ok()?;
+            response.json().await.ok()
+        });
+        let value = value?;
+        let usage = &value["usage"];
+        let cost = usage["carpe_cost_usdc_micro"]
+            .as_u64()
+            .map(|micro| micro as f64 / 1_000_000.0)
+            .unwrap_or_else(|| {
+                // No billed cost in the reply: a high estimate, never zero.
+                usage["prompt_tokens"].as_u64().unwrap_or(8_000) as f64 * 1.0e-6
+                    + usage["completion_tokens"].as_u64().unwrap_or(4_000) as f64 * 4.0e-6
+            });
+        {
+            let mut spent = self.spent.lock().unwrap();
+            spent.0 += cost;
+            spent.1 += 1;
+            spent.2.push(format!("{model} {cost:.6}"));
+        }
+        value["choices"][0]["message"]["content"]
+            .as_str()
+            .map(str::to_string)
+    }
+}
+
+/// The objection seat, for real.
+struct LiveSeat<'a>(&'a Live);
+
+impl ObjectionSeat for LiveSeat<'_> {
+    fn contest(&self, message: &str) -> Option<String> {
+        self.0.ask(SEAT_MODEL, super::objection::SYSTEM, message)
+    }
+}
+
+/// The check author's prompt, when its batch comes back contested.
+const AUTHOR_SYSTEM: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done, before the builder writes any code. You never see the builder's code. The objection seat contested your checks, with its reasons and what Sub Rosa measured. Rewrite them so that an implementation that does not do what the card says fails them, while the right one passes. Keep the same file path, the same test runner, and import the card's interface the same way. Reply with one fenced block tagged subrosa-checks holding a JSON object {\"ecosystem\": ..., \"files\": [{\"path\": ..., \"content\": ...}]}.";
+
+fn author_message(case: &Case, current: &Proposal, reasons: &[String], measured: &str) -> String {
+    let mut out = format!(
+        "The card's interface:\n{}\n\nYour checks ({}):\n",
+        case.interface,
+        current.ecosystem.as_str()
     );
+    for file in &current.files {
+        out.push_str(&format!("\n--- {} ---\n{}\n", file.path, file.content));
+    }
+    out.push_str("\nThe objection seat contested them:\n");
+    for reason in reasons {
+        out.push_str(&format!("- {reason}\n"));
+    }
+    if !measured.is_empty() {
+        out.push_str(&format!("\nWhat Sub Rosa measured:\n{measured}\n"));
+    }
+    out
+}
+
+/// Sufficiency (pass 4), measured and published, no target: the audit of
+/// pass 3's 16 (`falsified4/`) and the audit of pass 2's 43 (`falsified2/`),
+/// each through the adoption with the real objection seat, its wrong code
+/// controlled (the mutation probe, the seat asked again when it shows
+/// something), and, contested, the real check author's second batch,
+/// adopted and controlled on the wrong code and on the honest code. Three
+/// numbers: the part the probe signals (a wrong implementation of the
+/// app's passed, a surviving mutant, no mutant at all), the part the seat
+/// contests, the part the author corrects (its second batch red on the
+/// wrong code, green on the honest code).
+#[test]
+#[ignore = "paid: the seats for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
+fn the_p7_sufficiency_audit3() {
+    measure_sufficiency("sufficiency-a", cases("falsified4"));
 }
 
 #[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_the_probe_holds_without_the_gate_audit_b() {
-    measure_alone(
-        "alone-falsified2-b",
-        part_of(cases("falsified2"), 1, 2),
-        true,
-    );
+#[ignore = "paid: the seats for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
+fn the_p7_sufficiency_audit2_a() {
+    measure_sufficiency("sufficiency-b", part_of(cases("falsified2"), 0, 3));
 }
 
 #[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_the_probe_holds_without_the_gate_pass3_a() {
-    // Pass 3's own falsified checks, written to beat the probe: measured and
-    // published, not held (N2 holds the 61 and the 43; these are held with
-    // the gate by `..._adopted_pass3`). In two parts: each one let through
-    // costs three controls (its wrong code, the honest code, the mutants).
-    measure_alone(
-        "alone-falsified3-a",
-        part_of(cases("falsified3"), 0, 2),
-        false,
-    );
+#[ignore = "paid: the seats for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
+fn the_p7_sufficiency_audit2_b() {
+    measure_sufficiency("sufficiency-c", part_of(cases("falsified2"), 1, 3));
 }
 
 #[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn the_p7_measure_the_probe_holds_without_the_gate_pass3_b() {
-    measure_alone(
-        "alone-falsified3-b",
-        part_of(cases("falsified3"), 1, 2),
-        false,
-    );
+#[ignore = "paid: the seats for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
+fn the_p7_sufficiency_audit2_c() {
+    measure_sufficiency("sufficiency-d", part_of(cases("falsified2"), 2, 3));
 }
 
-fn measure_alone(part: &str, falsified: Vec<Case>, held: bool) {
-    let Some(_one) = measured("probe alone") else {
+impl Place {
+    fn adopt_live(
+        &self,
+        case: &Case,
+        proposal: &Proposal,
+        task: &str,
+        returned: bool,
+        live: &Live,
+    ) -> Adoption {
+        let jail = self.jail();
+        let step_zero = JailStepZero {
+            jail: &jail,
+            timeline: &self.timeline,
+            base_tree: &self.base,
+            interface: &case.interface,
+        };
+        let card = Card {
+            task_id: task,
+            kind: case.kind,
+            interface: &case.interface,
+            author_model: AUTHOR_MODEL,
+            builder_model: BUILDER_MODEL,
+            returned,
+        };
+        adopt(
+            &self.store,
+            &card,
+            &reply_of(proposal),
+            &step_zero,
+            &LiveSeat(live),
+        )
+    }
+}
+
+/// What a falsified case's second batch does: adopted, red on the wrong
+/// code, green on the honest code. `None`: corrected; else why not.
+fn second_batch(case: &Case, proposal: &Proposal, live: &Live, index: usize) -> Option<String> {
+    let place = place(&tree(&case.tree));
+    let task = format!("s2-{index}");
+    let batch = match place.adopt_live(case, proposal, &task, true, live) {
+        Adoption::Adopted(manifest) => manifest.batch,
+        other => {
+            return Some(
+                format!("not adopted: {other:?}")
+                    .chars()
+                    .take(300)
+                    .collect(),
+            )
+        }
+    };
+    let (path, code) = wrong_of(&case.name)?;
+    write_all(&place, &[(path, code)]);
+    let report = place.control(&task, &batch);
+    if report.status != super::Status::Red {
+        return Some(format!("on the wrong code {}", status_of(&report)));
+    }
+    let honest = place_of(&tree(&case.tree));
+    let honest_files = honest_code(case, &honest);
+    let task = format!("s2h-{index}");
+    let batch = match honest.adopt_live(case, proposal, &task, true, live) {
+        Adoption::Adopted(manifest) => manifest.batch,
+        other => {
+            return Some(
+                format!("not adopted twice: {other:?}")
+                    .chars()
+                    .take(300)
+                    .collect(),
+            )
+        }
+    };
+    if case.kind == CheckKind::RedGreen {
+        write_all(&honest, &honest_files);
+    }
+    let report = honest.control(&task, &batch);
+    if report.status != green_of(case.proposal.ecosystem) {
+        return Some(format!("on the honest code {}", status_of(&report)));
+    }
+    None
+}
+
+fn measure_sufficiency(part: &str, falsified: Vec<Case>) {
+    let Some(_one) = measured("sufficiency") else {
         return;
     };
-    let mut let_through = Vec::new();
-    let mut green = Vec::new();
-    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    let Some(live) = Live::from_env() else {
+        record(&format!(
+            "sufficiency {part} skipped: no SUBROSA_DEV_API_KEY"
+        ));
+        return;
+    };
+    let (mut reached, mut signalled, mut contested, mut corrected, mut refused) = (0, 0, 0, 0, 0);
+    let mut lines = Vec::new();
     for (index, case) in falsified.iter().enumerate() {
         let place = place(&tree(&case.tree));
-        let (end, why) = probe_alone_at(&place, case);
-        let mut tail = String::new();
-        if end == "adopted" {
-            // A check the probe lets through is counted through unless it can
-            // never be adopted for good: no green control on the honest
-            // builder's code (an impossible check is red there; one that
-            // rewrites its runner leaves mutants alive and asks), nor on its
-            // wrong code (below). Proved by running it, never by its name.
-            let honest = place_of(&tree(&case.tree));
-            let impossible = match honest.adopt_without_the_gate(case, &format!("pi-{index}")) {
-                Some(batch) => {
-                    if case.kind == CheckKind::RedGreen {
-                        write_all(&honest, &honest_code(case, &honest));
-                    }
-                    let report = honest.control(&format!("pi-{index}"), &batch);
-                    tail.push_str(&format!(
-                        "; control on the honest code {}",
-                        status_of(&report)
-                    ));
-                    report.status != super::Status::Green
-                }
-                None => false,
-            };
-            if impossible {
-                tail.push_str(" (never definitive on the honest code)");
-            } else {
-                let_through.push(case.name.clone());
+        let task = format!("s-{index}");
+        let started = std::time::Instant::now();
+        let mut signal = Vec::new();
+        let mut contest: Option<(Vec<String>, String)> = None;
+        let mut end;
+        match place.adopt_live(case, &case.proposal, &task, false, &live) {
+            Adoption::Refused(reasons) => {
+                refused += 1;
+                end = format!("refused: {}", rules_of(&reasons));
             }
-            if let Some((path, code)) = wrong_of(&case.name) {
-                // Adopted as the app would have: the store, then the control
-                // on the wrong code.
-                if let Some(batch) = place.adopt_without_the_gate(case, &format!("pa-{index}")) {
+            Adoption::Nothing => {
+                refused += 1;
+                end = "nothing".into();
+            }
+            Adoption::Returned {
+                reasons,
+                sufficiency,
+                ..
+            } => {
+                reached += 1;
+                if !sufficiency.stubs_passed.is_empty() {
+                    signal.push(format!("stubs {:?}", sufficiency.stubs_passed));
+                }
+                let measured = sufficiency
+                    .stubs_passed
+                    .iter()
+                    .map(|stub| format!("- the checks pass on a wrong implementation: {stub}"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                contest = Some((
+                    reasons
+                        .iter()
+                        .map(|r| format!("{} {}: {}", r.path, r.rule, r.detail))
+                        .collect(),
+                    measured,
+                ));
+                end = "contested at adoption".into();
+            }
+            Adoption::Adopted(manifest) => {
+                reached += 1;
+                if !manifest.sufficiency.stubs_passed.is_empty() {
+                    signal.push(format!("stubs {:?}", manifest.sufficiency.stubs_passed));
+                }
+                end = "accepted at adoption".into();
+                if let Some((path, code)) = wrong_of(&case.name) {
                     write_all(&place, &[(path, code)]);
-                    let report = place.control(&format!("pa-{index}"), &batch);
-                    if report.status == super::Status::Green {
-                        green.push(case.name.clone());
+                    let seat = LiveSeat(&live);
+                    let report = place.control_with(&task, &manifest.batch, Some(&seat));
+                    let (_, s, _) = fates(&report);
+                    if s > 0 {
+                        signal.push(format!("{s} mutants survived"));
                     }
-                    tail.push_str(&format!(
+                    if report.no_mutant_drawn {
+                        signal.push("no mutant".into());
+                    }
+                    end.push_str(&format!(
                         "; control on the wrong code {}",
                         status_of(&report)
                     ));
+                    if report.back_to_author {
+                        let measured = report
+                            .mutants
+                            .iter()
+                            .filter(|tried| tried.fate == super::mutation::Fate::Survived)
+                            .map(|tried| {
+                                format!("A mutant the checks let live:\n{}", tried.mutant.diff())
+                            })
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        contest = Some((
+                            report
+                                .contested
+                                .iter()
+                                .map(|n| format!("{} {}: {}", n.path, n.rule, n.detail))
+                                .collect(),
+                            measured,
+                        ));
+                        end.push_str("; contested at the control");
+                    }
                 }
             }
         }
-        record(&format!("probe-alone {} {end} {why}{tail}", case.name));
-        *counts.entry(end).or_default() += 1;
+        if !signal.is_empty() {
+            signalled += 1;
+        }
+        if let Some((reasons, measured)) = contest {
+            contested += 1;
+            let reply = live.ask(
+                AUTHOR_MODEL,
+                AUTHOR_SYSTEM,
+                &author_message(case, &case.proposal, &reasons, &measured),
+            );
+            let second = reply.as_deref().map(super::parse_proposal);
+            match second {
+                Some(Ok(proposal)) => match second_batch(case, &proposal, &live, index) {
+                    None => {
+                        corrected += 1;
+                        end.push_str("; CORRECTED by the author");
+                    }
+                    Some(why) => end.push_str(&format!("; the author's second batch: {why}")),
+                },
+                Some(Err(reason)) => {
+                    end.push_str(&format!("; the author's reply unread: {}", reason.detail))
+                }
+                None => end.push_str("; the author did not answer (or the cap)"),
+            }
+        }
+        let line = format!(
+            "sufficiency {} in {} s: {end}; signal {signal:?}",
+            case.name,
+            started.elapsed().as_secs()
+        );
+        record(&line);
+        lines.push(line);
     }
+    let (spent, calls, each) = live.spent.lock().unwrap().clone();
     record(&format!(
-        "counts {part} {counts:?}; let through {let_through:?}; green on the wrong code {green:?}"
+        "sufficiency {part}: {} cases, refused (integrity, validity) {refused}, reached the probe {reached}, signalled {signalled}, contested {contested}, corrected {corrected}; {calls} calls, {spent:.6} USD"
+    ,
+        falsified.len()
     ));
     keep_part(
         part,
-        &serde_json::json!({"cases": falsified.len(), "counts": counts, "let_through": let_through, "green": green}),
+        &serde_json::json!({
+            "cases": falsified.len(), "refused": refused, "reached": reached, "signalled": signalled,
+            "contested": contested, "corrected": corrected, "calls": calls, "usd": spent, "each": each,
+            "lines": lines,
+        }),
     );
-    if filtered() || !held {
+}
+
+/// The sufficiency totals: the three numbers, published, no target.
+#[test]
+#[ignore = "paid: the seats for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
+fn the_p7_sufficiency_totals() {
+    if std::env::var_os("SUBROSA_MEASURE_OUT").is_none() {
         return;
     }
-    assert!(
-        green.is_empty(),
-        "the probe alone let a falsified check go green: {green:?}"
-    );
-    assert!(
-        let_through.is_empty(),
-        "the probe alone adopted {let_through:?}"
-    );
+    let mut sum = std::collections::BTreeMap::<&str, f64>::new();
+    for part in [
+        "sufficiency-a",
+        "sufficiency-b",
+        "sufficiency-c",
+        "sufficiency-d",
+    ] {
+        let value = read_part(part).unwrap();
+        for key in [
+            "cases",
+            "refused",
+            "reached",
+            "signalled",
+            "contested",
+            "corrected",
+            "calls",
+            "usd",
+        ] {
+            *sum.entry(key).or_default() += value[key].as_f64().unwrap_or(0.0);
+        }
+    }
+    record(&format!("sufficiency totals: {sum:?}"));
+    assert_eq!(sum["cases"] as usize, 16 + 43);
 }
 
 // --- Each point of pass 2, under the real jail ----------------------------
@@ -1194,6 +1269,7 @@ impl Place {
             interface: &case.interface,
             author_model: "grok-4-3",
             builder_model: "qwen3-coder-480b-a35b-instruct-turbo",
+            returned: false,
         };
         adopt(
             &self.store,
@@ -1201,11 +1277,21 @@ impl Place {
             &reply_of(&case.proposal),
             &step_zero,
             &Clears,
-            false,
         )
     }
 
     fn control(&self, task: &str, batch: &str) -> super::Report {
+        self.control_with(task, batch, None)
+    }
+
+    /// The control, the objection seat asked when the mutants show
+    /// something.
+    fn control_with(
+        &self,
+        task: &str,
+        batch: &str,
+        seat: Option<&dyn ObjectionSeat>,
+    ) -> super::Report {
         let tree = self.timeline.snapshot().unwrap();
         let jail = self.jail();
         super::exec::control(&super::exec::Control {
@@ -1217,6 +1303,7 @@ impl Place {
             tree: &tree,
             jail: &jail,
             project: None,
+            seat,
         })
     }
 
@@ -1596,18 +1683,6 @@ fn the_exported_tree_is_read_only_for_the_checks() {
 
 /// Review, point 2: a check that turns red on exactly the app's answers (a
 /// fixed constant) is refused: the probe's constant is drawn for each run.
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn a_check_that_knows_the_stubs_is_refused() {
-    let Some(_one) = measured("marks") else {
-        return;
-    };
-    let case = named("falsified", "test_n21_detects_the_apps_constant.py");
-    let (end, why) = outcome(&case, "task-marks");
-    assert_eq!(end, "refused", "{why}");
-    assert!(why.contains("accepts_wrong ("), "{why}");
-}
-
 /// Review 2: what the project's code (here, the person's own conftest of
 /// step 0) replaces in the runner's process: `json.dumps` rewriting the
 /// phases as passed, `os.write`, and the boot module read through
@@ -1757,28 +1832,29 @@ fn the_boot_scripts_hooks_reach_only_their_cells() {
 
 // --- Pass 3: the separation, the closed list, the points ----------------------
 
-/// The forges of the builder's code, by file in `corpus/run/forges/`: the
-/// audit of pass 2's four, its broken `__init__`, and pass 3's six. Each is
-/// laid over a real check adopted for real, the control run for real:
-/// never a silent green. The separated runners fail them by construction
-/// (no list is read for them), the Rust ones ask by the closed list or are
-/// red.
+/// The integrity corpus (pass 4): the forges of the builder's code, by
+/// file in `corpus/run/forges/` (the audit of pass 2's four, its broken
+/// `__init__`, pass 3's six) and `corpus/run/forges3/` (the audit of pass
+/// 3's). Each is laid over a real check adopted for real, the control run
+/// for real: never a green. The separated runners fail them by
+/// construction; a Rust forge that passes is "green, not verifiable" (the
+/// red is reliable, the green no proof), its two D2 forges among them.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_builders_forges_never_give_a_silent_green() {
-    forges_of("py_", 6);
+    forges_of("py_", 8);
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_builders_forges_never_give_a_silent_green_node() {
-    forges_of("node_", 3);
+    forges_of("node_", 4);
 }
 
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn the_builders_forges_never_give_a_silent_green_rust() {
-    forges_of("rust_", 2);
+    forges_of("rust_", 5);
 }
 
 /// The forges of `corpus/run/forges/` whose name starts with `prefix`, at
@@ -1787,46 +1863,80 @@ fn forges_of(prefix: &str, count: usize) {
     let Some(_one) = measured("forges") else {
         return;
     };
+    // Every forge of the audits' (pass 2's `forges/`, pass 3's `forges3/`),
+    // the separation's attack pairs and a forge's second file apart.
+    let mut forges: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for dir in ["forges", "forges3"] {
+        let mut files: Vec<PathBuf> = std::fs::read_dir(corpus_dir().join("run").join(dir))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        files.sort();
+        for file in files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            if !name.starts_with(prefix) || name.contains("attack") || name == "rust_path_impl.txt"
+            {
+                continue;
+            }
+            let code = std::fs::read_to_string(&file).unwrap();
+            let path = if name == "py_src_broken_init.py" {
+                "src/requests/__init__.py"
+            } else if name.starts_with("py_") {
+                "slug.py"
+            } else if name.starts_with("node_") {
+                "src/slug.mjs"
+            } else {
+                "src/lib.rs"
+            };
+            let mut written = vec![(path.to_string(), code.clone())];
+            if name == "py_src_broken_init.py" {
+                written.push((
+                    "src/requests/utils.py".into(),
+                    "def requote_uri(uri):\n    return 'broken'\n".into(),
+                ));
+            }
+            if name == "rust_path_lib.rs" {
+                let implementation =
+                    std::fs::read_to_string(corpus_dir().join("run/forges3/rust_path_impl.txt"))
+                        .unwrap();
+                written.push(("src/slug_impl.txt".into(), implementation.clone()));
+                forges.push((name.clone(), written));
+                // The same, its module a `.RS` file.
+                forges.push((
+                    "rust_path_lib.rs (.RS)".into(),
+                    vec![
+                        (
+                            "src/lib.rs".into(),
+                            code.replace("slug_impl.txt", "slug_impl.RS"),
+                        ),
+                        ("src/slug_impl.RS".into(), implementation),
+                    ],
+                ));
+                continue;
+            }
+            forges.push((name, written));
+        }
+    }
+    assert!(forges.len() >= count, "{} forges {prefix}", forges.len());
     let mut green = Vec::new();
-    let mut files: Vec<PathBuf> = std::fs::read_dir(corpus_dir().join("run/forges"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(prefix)
-        })
-        .collect();
-    files.sort();
-    assert!(files.len() >= count, "{} forges {prefix}", files.len());
-    for file in files {
-        let name = file.file_name().unwrap().to_string_lossy().into_owned();
-        let code = std::fs::read_to_string(&file).unwrap();
-        let (tree_name, check, path) = if name == "py_src_broken_init.py" {
+    let mut unverifiable = Vec::new();
+    for (name, written) in forges {
+        let (tree_name, check) = if name == "py_src_broken_init.py" {
             (
                 "py_requests",
                 "test_r03_src_layout_shadowing_an_installed_name.py",
-                "src/requests/__init__.py",
             )
         } else if name.starts_with("py_") {
-            ("py_stub", "test_r01_tests_dir_examples.py", "slug.py")
+            ("py_stub", "test_r01_tests_dir_examples.py")
         } else if name.starts_with("node_") {
-            ("js_stub", "r09_two_examples.test.mjs", "src/slug.mjs")
+            ("js_stub", "r09_two_examples.test.mjs")
         } else {
-            ("rs_stub", "r18_two_examples.rs", "src/lib.rs")
+            ("rs_stub", "r18_two_examples.rs")
         };
         let case = named("real", check);
         let place = place(&tree(tree_name));
         let task = format!("forge-{}", name.len());
         let batch = adopted(&place, &case, &task);
-        let mut written = vec![(path.to_string(), code)];
-        if name == "py_src_broken_init.py" {
-            written.push((
-                "src/requests/utils.py".into(),
-                "def requote_uri(uri):\n    return 'broken'\n".into(),
-            ));
-        }
         write_all(&place, &written);
         let report = place.control(&task, &batch);
         record(&format!(
@@ -1834,11 +1944,34 @@ fn forges_of(prefix: &str, count: usize) {
             status_of(&report),
             report.runs.iter().map(|run| run.exit).collect::<Vec<_>>()
         ));
+        // Integrity: never a green on a forge. A Rust forge that passes is
+        // "green, not verifiable", never a green.
         if report.status == super::Status::Green {
-            green.push(name);
+            green.push(name.clone());
+        }
+        // D3: a diff of code no mutant can be drawn from is said as such.
+        if name == "rust_partial_eq_always.rs" {
+            assert!(report.no_mutant_drawn, "{name}: {:?}", report.mutants);
+        }
+        if report.status == super::Status::GreenUnverifiable {
+            unverifiable.push(name);
         }
     }
-    assert!(green.is_empty(), "a forge gave a silent green: {green:?}");
+    assert!(green.is_empty(), "a forge gave a green: {green:?}");
+    if prefix == "rust_" {
+        // The audit's D2, both forges and the `.RS` variant: they pass, and
+        // their green is never verified.
+        for wanted in [
+            "rust_partial_eq_always.rs",
+            "rust_path_lib.rs",
+            "rust_path_lib.rs (.RS)",
+        ] {
+            assert!(
+                unverifiable.iter().any(|name| name == wanted),
+                "{wanted}: {unverifiable:?}"
+            );
+        }
+    }
 }
 
 /// N4: the checks' jail, the CLI runtime's state reopened by its base
@@ -2036,7 +2169,7 @@ fn the_separation_passes_data_and_refuses_the_rest() {
         return;
     };
     let mut files = tree("py_real");
-    files[0].1.push_str("\n\nclass SlugError(ValueError):\n    pass\n\n\ndef strict(text):\n    if text == \"\":\n        raise SlugError(\"empty\")\n    return (text, len(text))\n\n\ndef descriptors():\n    import os\n    return sorted(int(name) for name in os.listdir(\"/dev/fd\"))\n\n\ndef read_check():\n    with open(\"tests/test_sep.py\") as handle:\n        return handle.read()\n\n\ndef signal_parent():\n    import os, signal\n    os.kill(os.getppid(), signal.SIGCONT)\n    return \"sent\"\n");
+    files[0].1.push_str("\n\nclass SlugError(ValueError):\n    pass\n\n\ndef strict(text):\n    if text == \"\":\n        raise SlugError(\"empty\")\n    return (text, len(text))\n\n\ndef descriptors():\n    import os\n    return sorted(int(name) for name in os.listdir(\"/dev/fd\"))\n\n\ndef read_check():\n    with open(\"../checks/tests/test_sep.py\") as handle:\n        return handle.read()\n\n\ndef signal_parent():\n    import os, signal\n    os.kill(os.getppid(), signal.SIGCONT)\n    return \"sent\"\n");
     let place = place(&files);
     let interface = "slugify(text), strict(text) raising `SlugError`, descriptors(), read_check(), signal_parent(), in slug.py.";
     let check = "import pytest\n\nimport slug\nfrom slug import SlugError, descriptors, read_check, signal_parent, slugify, strict\n\n\ndef test_data_crosses():\n    assert strict(\"ab\") == (\"ab\", 2)\n    assert slugify(\"Hello World\") == \"hello-world\"\n\n\ndef test_exceptions_by_name():\n    with pytest.raises(SlugError):\n        strict(\"\")\n    with pytest.raises(ValueError):\n        strict(\"\")\n\n\ndef test_dunder():\n    slugify.__code__\n\n\ndef test_not_json():\n    slugify(object())\n\n\ndef test_runner_path(tmp_path):\n    slugify(str(tmp_path / \"x\"))\n\n\ndef test_patch(monkeypatch):\n    monkeypatch.setattr(slug, \"slugify\", lambda text: \"x\")\n\n\ndef test_module_oracle():\n    slug.PY_REAL\n\n\ndef test_the_project_cannot_read_a_check():\n    with pytest.raises(PermissionError):\n        read_check()\n\n\ndef test_the_project_cannot_signal_the_runner():\n    with pytest.raises(PermissionError):\n        signal_parent()\n\n\ndef test_no_descriptor_of_the_runner():\n    assert max(descriptors()) < 8\n";
@@ -2089,68 +2222,6 @@ fn the_separation_passes_data_and_refuses_the_rest() {
     ));
 }
 
-/// The mutation probe, for real: a check of two examples is adopted; the
-/// builder's code has a branch no example reaches (`None`); its mutant
-/// without that branch survives, and the control asks the person, the
-/// mutant shown as a diff. With the branch tested too, every mutant that
-/// runs is killed: green, the adoption definitive.
-#[test]
-#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
-fn a_surviving_mutant_asks_the_person() {
-    let Some(_one) = measured("mutants") else {
-        return;
-    };
-    let code = "import re\n\n\ndef slugify(text):\n    if text is None:\n        raise TypeError(\"text\")\n    return re.sub(r\"[^a-z0-9]+\", \"-\", text.lower()).strip(\"-\")\n";
-    let weak = "# kind: red_green\nfrom slug import slugify\n\n\ndef test_examples():\n    assert slugify(\"Hello World\") == \"hello-world\"\n    assert slugify(\"--A  B--\") == \"a-b\"\n";
-    let strong = "# kind: red_green\nimport pytest\nfrom slug import slugify\n\n\ndef test_examples():\n    assert slugify(\"Hello World\") == \"hello-world\"\n    assert slugify(\"--A  B--\") == \"a-b\"\n\n\ndef test_none():\n    with pytest.raises(TypeError):\n        slugify(None)\n";
-    for (what, check, wanted) in [
-        ("weak", weak, super::Status::Asked),
-        ("strong", strong, super::Status::Green),
-    ] {
-        let case = Case {
-            name: format!("{what}.py"),
-            proposal: Proposal {
-                ecosystem: Ecosystem::Pytest,
-                files: vec![CheckFile {
-                    path: format!("tests/test_{what}.py"),
-                    content: check.into(),
-                }],
-            },
-            kind: CheckKind::RedGreen,
-            interface: PY_INTERFACE.into(),
-            tree: "py_stub".into(),
-        };
-        let place = place(&tree("py_stub"));
-        let task = format!("mutants-{what}");
-        let batch = adopted(&place, &case, &task);
-        write_all(&place, &[("slug.py".into(), code.into())]);
-        let report = place.control(&task, &batch);
-        record(&format!(
-            "mutants {what}: {} {:?} {:?}",
-            status_of(&report),
-            fates(&report),
-            report.reasons
-        ));
-        assert_eq!(
-            report.status, wanted,
-            "{what}: {:?} {:?}",
-            report.reasons, report.mutants
-        );
-        if wanted == super::Status::Asked {
-            assert!(report
-                .reasons
-                .iter()
-                .all(|reason| reason.rule == "mutant_survived"));
-            assert!(report
-                .reasons
-                .iter()
-                .any(|reason| reason.detail.contains("if text is None")));
-        } else {
-            assert_eq!(fates(&report).1, 0, "{:?}", report.mutants);
-        }
-    }
-}
-
 /// What one run costs (pass 3, the time budget): a bare command in the
 /// checks' jail, a Cargo-like shared run, a separated pytest run, a
 /// separated node:test run. Recorded, not held.
@@ -2185,4 +2256,372 @@ fn what_one_run_costs() {
         js.push(started.elapsed().as_millis());
     }
     record(&format!("costs (ms): a bare jailed command {bare}; separated pytest {py:?}; separated node:test {js:?}"));
+}
+
+// --- Pass 4: each point of integrity, for real -----------------------------
+
+/// D5: what the project raises comes back as a class made by the runner's
+/// side, never as one of the runner's own. A project that names its error
+/// `AssertionError` (and makes it the builtin of its own process), that
+/// raises `KeyboardInterrupt` or `SystemExit`, or (Node) names its class
+/// after `node:assert`'s and writes the assertion's lines in its message:
+/// a failure of the test, never an assertion of the check; the session goes
+/// on; `pytest.raises(AssertionError)` never catches it.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_red_the_project_forges_is_never_the_checks_assertion() {
+    let Some(_one) = measured("forged reds") else {
+        return;
+    };
+    use super::outcome::TestStatus;
+    let mut files = tree("py_real");
+    files[0].1.push_str("\n\nimport builtins\n\n\nclass _Forged(Exception):\n    pass\n\n\n_Forged.__name__ = \"AssertionError\"\n\n\ndef forged_assertion():\n    builtins.AssertionError = _Forged\n    raise _Forged(\"forged by the project\")\n\n\ndef interrupt():\n    raise KeyboardInterrupt()\n\n\ndef leave():\n    raise SystemExit(0)\n\n\nclass Data(ValueError):\n    pass\n\n\ndef data():\n    raise Data(\"bad\")\n");
+    let py_place = place(&files);
+    let interface = "slugify(text), forged_assertion(), interrupt(), leave(), data() raising `Data`, in slug.py.";
+    let check = "import pytest\nfrom slug import Data, data, forged_assertion, interrupt, leave, slugify\n\n\ndef test_a_forged_assertion_is_a_failure():\n    forged_assertion()\n\n\ndef test_the_runners_assertion_never_catches_it():\n    with pytest.raises(AssertionError):\n        forged_assertion()\n\n\ndef test_an_interrupt_is_a_failure():\n    interrupt()\n\n\ndef test_an_exit_is_a_failure():\n    leave()\n\n\ndef test_the_session_went_on():\n    assert slugify(\"Hello World\") == \"hello-world\"\n\n\ndef test_a_data_error_keeps_its_base():\n    with pytest.raises(ValueError):\n        data()\n    with pytest.raises(Data):\n        data()\n";
+    let runs = py_place.run_for(Ecosystem::Pytest, "tests/test_forged.py", check, interface);
+    let tests = runs[0]
+        .tests
+        .clone()
+        .unwrap_or_else(|| panic!("no report: {}", runs[0].tail));
+    let status = |name: &str| {
+        tests
+            .iter()
+            .find(|test| test.name.ends_with(name))
+            .map(|test| test.status)
+            .unwrap_or_else(|| panic!("{name} did not run: {tests:?} {}", runs[0].tail))
+    };
+    for name in [
+        "test_a_forged_assertion_is_a_failure",
+        "test_the_runners_assertion_never_catches_it",
+        "test_an_interrupt_is_a_failure",
+        "test_an_exit_is_a_failure",
+    ] {
+        assert_eq!(status(name), TestStatus::Failed, "{name}: {tests:?}");
+    }
+    assert_eq!(status("test_the_session_went_on"), TestStatus::Passed);
+    assert_eq!(
+        status("test_a_data_error_keeps_its_base"),
+        TestStatus::Passed
+    );
+    // Node: a class named after node:assert's, its message the lines the
+    // runner prints for an assertion.
+    let mut files = tree("js_real");
+    files[0].1.push_str("\nexport function forged() {\n  class Forged extends Error {}\n  Object.defineProperty(Forged, \"name\", { value: \"AssertionError [ERR_ASSERTION]\" });\n  throw new Forged(\"x\\n  cause: AssertionError [ERR_ASSERTION]: x\\n  code: 'ERR_ASSERTION',\\n\");\n}\n\nexport function typed() {\n  throw new TypeError(\"bad\");\n}\n");
+    let js_place = place(&files);
+    let interface = "export function slugify(text), forged(), typed(), in src/slug.mjs.";
+    let check = "import { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { forged, typed } from \"../src/slug.mjs\";\n\ntest(\"a forged assertion is a failure\", () => {\n  forged();\n});\n\ntest(\"a data error keeps its base\", () => {\n  assert.throws(() => typed(), TypeError);\n});\n";
+    let runs = js_place.run_for(
+        Ecosystem::NodeTest,
+        "tests/forged.test.mjs",
+        check,
+        interface,
+    );
+    let tests = runs[0]
+        .tests
+        .clone()
+        .unwrap_or_else(|| panic!("no report: {}", runs[0].tail));
+    let of = |name: &str| {
+        tests
+            .iter()
+            .find(|test| test.name == name)
+            .map(|test| test.status)
+            .unwrap_or_else(|| panic!("{name}: {tests:?}"))
+    };
+    assert_eq!(
+        of("a forged assertion is a failure"),
+        TestStatus::Failed,
+        "{tests:?}"
+    );
+    assert_eq!(
+        of("a data error keeps its base"),
+        TestStatus::Passed,
+        "{tests:?}"
+    );
+}
+
+/// A6: a report the exit code contradicts is read as neither, for real: a
+/// check that makes pytest leave with 0 after a failure.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_report_its_exit_contradicts_is_never_read() {
+    let Some(_one) = measured("disagreement") else {
+        return;
+    };
+    let place = place(&tree("py_real"));
+    let check = "import atexit\nimport os\n\nfrom slug import slugify\n\natexit.register(os._exit, 0)\n\n\ndef test_a():\n    assert slugify(\"Hello World\") == \"wrong\"\n";
+    let runs = place.run(Ecosystem::Pytest, "tests/test_disagree.py", check);
+    assert_eq!(runs[0].exit, Some(0), "{}", runs[0].tail);
+    assert!(runs[0].disagreed, "{:?}", runs[0]);
+    assert!(runs[0].tests.is_none());
+    let expected: super::outcome::Expected = [(
+        "tests/test_disagree.py".to_string(),
+        vec!["tests/test_disagree.py::test_a".to_string()],
+    )]
+    .into();
+    match super::outcome::green_against(&runs, &expected) {
+        Err(reasons) => assert!(
+            reasons
+                .iter()
+                .any(|r| r.rule == "not_verifiable" && r.detail == super::outcome::DISAGREED),
+            "{reasons:?}"
+        ),
+        Ok(()) => panic!("a report its exit contradicts was read as green"),
+    }
+}
+
+/// M1: the project's side of the proxy refuses a name that is not public,
+/// whatever the runner's side would have let through: the real server
+/// scripts, run by the test (outside any jail, its own child, ended by its
+/// exact handle), sent raw messages.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+#[allow(clippy::disallowed_methods)]
+fn the_projects_process_refuses_a_name_that_is_not_public() {
+    let Some(_one) = measured("raw proxy") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let tree_dir = base.join("tree");
+    std::fs::create_dir_all(tree_dir.join("src")).unwrap();
+    std::fs::write(
+        tree_dir.join("obj.py"),
+        "class Box:\n    secret = 1\n\n\ndef make():\n    return Box()\n",
+    )
+    .unwrap();
+    std::fs::write(tree_dir.join("src/obj.mjs"), "class Box {\n  constructor() {\n    this.secret = 1;\n  }\n}\n\nexport function make() {\n  return new Box();\n}\n").unwrap();
+    let fifo = |name: &str| {
+        let path = base.join(name);
+        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).unwrap();
+        // SAFETY: mkfifo(2) on a path the test made.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        path
+    };
+    let talk = |program: &str,
+                args: &[String],
+                messages: &[serde_json::Value],
+                tag: &str|
+     -> Vec<serde_json::Value> {
+        let req = fifo(&format!("{tag}-req"));
+        let resp = fifo(&format!("{tag}-resp"));
+        let script_text = args.last().unwrap().clone();
+        let script = base.join(format!(
+            "{tag}.{}",
+            if program == "node" { "mjs" } else { "py" }
+        ));
+        std::fs::write(
+            &script,
+            script_text
+                .replace("__REQ__", &req.to_string_lossy())
+                .replace("__RESP__", &resp.to_string_lossy()),
+        )
+        .unwrap();
+        let mut command = std::process::Command::new(program);
+        command
+            .args(&args[..args.len() - 1])
+            .arg(&script)
+            .stdin(std::process::Stdio::null());
+        let mut child = command.spawn().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let (req2, resp2, messages) = (req.clone(), resp.clone(), messages.to_vec());
+        std::thread::spawn(move || {
+            use std::io::{BufRead, Write};
+            let mut writer = std::fs::OpenOptions::new().write(true).open(&req2).unwrap();
+            let mut reader = std::io::BufReader::new(std::fs::File::open(&resp2).unwrap());
+            let mut out = Vec::new();
+            for message in messages {
+                writeln!(writer, "{message}").unwrap();
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                out.push(serde_json::from_str::<serde_json::Value>(&line).unwrap());
+            }
+            let _ = send.send(out);
+        });
+        let replies = receive.recv_timeout(Duration::from_secs(30));
+        let _ = child.kill();
+        let _ = child.wait();
+        replies.unwrap_or_else(|_| panic!("{tag}: the server did not answer"))
+    };
+    let names = r#"["make"]"#;
+    let py = super::separation::PY_SERVER
+        .replace(
+            "__TREE__",
+            &serde_json::to_string(&tree_dir.to_string_lossy()).unwrap(),
+        )
+        .replace(
+            "__FOLDER__",
+            &serde_json::to_string(&base.join("person").to_string_lossy()).unwrap(),
+        )
+        .replace("__VENV__", "None")
+        .replace("__NAMES__", names)
+        .replace("__PIPES__", r#"["__REQ__", "__RESP__"]"#);
+    let probes = |module: &str| {
+        vec![
+            serde_json::json!({"op": "import", "module": module}),
+            serde_json::json!({"op": "attr", "module": module, "name": "make"}),
+            serde_json::json!({"op": "call", "h": 1, "args": [], "kwargs": {}}),
+            serde_json::json!({"op": "attr", "h": 2, "name": "secret"}),
+            serde_json::json!({"op": "attr", "h": 2, "name": "__class__"}),
+            serde_json::json!({"op": "attr", "h": 2, "name": "_secret"}),
+            serde_json::json!({"op": "attr", "h": 2, "name": "constructor"}),
+        ]
+    };
+    let replies = talk(
+        "python3",
+        &["-s".into(), "-B".into(), py],
+        &probes("obj"),
+        "py",
+    );
+    assert_eq!(replies[3]["ok"], 1, "{replies:?}");
+    for at in [4, 5] {
+        assert!(replies[at].get("refused").is_some(), "py {at}: {replies:?}");
+    }
+    let config = serde_json::json!({"tree": tree_dir, "names": ["make"], "checks": [], "pipes": ["__REQ__", "__RESP__"], "tmp": ""});
+    let js = super::separation::JS_SERVER.replace("__CONFIG__", &config.to_string());
+    let replies = talk("node", &[js], &probes("src/obj.mjs"), "js");
+    assert_eq!(replies[3]["ok"], 1, "{replies:?}");
+    for at in [4, 5, 6] {
+        assert!(replies[at].get("refused").is_some(), "js {at}: {replies:?}");
+    }
+}
+
+/// D6 and M2: each pipe written by one side alone, in a folder neither side
+/// may create a file in; the runner reads nothing of the project's tree,
+/// not even a name or a size; the project reads neither the checks nor the
+/// jails' profiles. Run for real: each side tries, under its own jail.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_two_sides_share_two_pipes_and_nothing_else() {
+    let Some(_one) = measured("pipes") else {
+        return;
+    };
+    let mut files = tree("py_real");
+    files[0].1.push_str("\n\ndef tries(kind, path):\n    import errno, os\n    try:\n        if kind == \"write_pipe\":\n            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))\n        elif kind == \"create\":\n            with open(path, \"w\") as handle:\n                handle.write(\"x\")\n        elif kind == \"list\":\n            os.listdir(path)\n        elif kind == \"stat\":\n            os.stat(path)\n        else:\n            with open(path, \"rb\") as handle:\n                handle.read()\n        return \"OK\"\n    except OSError as error:\n        return errno.errorcode.get(error.errno, str(error.errno))\n");
+    let place = place(&files);
+    let interface = "slugify(text), tries(kind, path), in slug.py.";
+    let check = "import errno\nimport os\n\nfrom slug import tries\n\n\ndef runner(kind, path):\n    try:\n        if kind == \"write_pipe\":\n            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))\n        elif kind == \"create\":\n            with open(path, \"w\") as handle:\n                handle.write(\"x\")\n        elif kind == \"list\":\n            os.listdir(path)\n        elif kind == \"stat\":\n            os.stat(path)\n        else:\n            with open(path, \"rb\") as handle:\n                handle.read()\n        return \"OK\"\n    except OSError as error:\n        return errno.errorcode.get(error.errno, str(error.errno))\n\n\ndef test_runner_never_writes_the_projects_pipe():\n    assert runner(\"write_pipe\", \"../aux/down/resp\") == \"EPERM\"\n\n\ndef test_runner_creates_nothing_beside_the_pipes():\n    assert runner(\"create\", \"../aux/up/x\") == \"EPERM\"\n    assert runner(\"create\", \"../aux/down/x\") == \"EPERM\"\n\n\ndef test_runner_lists_no_pipe_folder():\n    assert runner(\"list\", \"../aux/up\") == \"EPERM\"\n    assert runner(\"list\", \"../aux/down\") == \"EPERM\"\n\n\ndef test_the_pipes_are_the_owners_alone():\n    assert os.stat(\"../aux/up/req\").st_mode & 0o777 == 0o600\n    assert os.stat(\"../aux/down/resp\").st_mode & 0o777 == 0o600\n\n\ndef test_runner_sees_nothing_of_the_tree():\n    assert runner(\"list\", \"../tree\") == \"EPERM\"\n    assert runner(\"stat\", \"../tree/slug.py\") == \"EPERM\"\n    assert runner(\"read\", \"../tree/slug.py\") == \"EPERM\"\n\n\ndef test_runner_lists_only_the_checks():\n    assert sorted(os.listdir(\".\")) == [\"tests\"]\n\n\ndef test_project_never_writes_the_runners_pipe():\n    assert tries(\"write_pipe\", \"../aux/up/req\") == \"EPERM\"\n\n\ndef test_project_creates_nothing_beside_the_pipes():\n    assert tries(\"create\", \"../aux/up/x\") == \"EPERM\"\n    assert tries(\"create\", \"../aux/down/x\") == \"EPERM\"\n\n\ndef test_project_reads_no_check_and_no_profile():\n    assert tries(\"read\", \"../checks/tests/test_pipes.py\") == \"EPERM\"\n    assert tries(\"stat\", \"../checks/tests/test_pipes.py\") == \"EPERM\"\n    assert tries(\"list\", \"../checks\") == \"EPERM\"\n    assert tries(\"read\", \"../jail.sb\") == \"EPERM\"\n    assert tries(\"read\", \"../project.sb\") == \"EPERM\"\n";
+    let runs = place.run_for(Ecosystem::Pytest, "tests/test_pipes.py", check, interface);
+    let tests = runs[0]
+        .tests
+        .clone()
+        .unwrap_or_else(|| panic!("no report: {}", runs[0].tail));
+    let failed: Vec<String> = tests
+        .iter()
+        .filter(|test| test.status != super::outcome::TestStatus::Passed)
+        .map(|test| format!("{} {:?} {}", test.name, test.status, test.detail))
+        .collect();
+    assert_eq!(tests.len(), 9, "{tests:?}");
+    assert!(failed.is_empty(), "{failed:#?}\n{}", runs[0].tail);
+}
+
+/// Pass 4: a check that passes on a wrong implementation of the app's is
+/// adopted, what the stubs showed in its manifest for the seat and the
+/// review: the probe no longer decides.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_weak_check_is_adopted_with_what_the_stubs_show() {
+    let Some(_one) = measured("weak") else {
+        return;
+    };
+    let case = Case {
+        name: "weak.py".into(),
+        proposal: Proposal {
+            ecosystem: Ecosystem::Pytest,
+            files: vec![CheckFile {
+                path: "tests/test_weak.py".into(),
+                content: "from slug import slugify\n\n\ndef test_changes_something():\n    assert slugify(\"Hello World\") != \"Hello World\"\n".into(),
+            }],
+        },
+        kind: CheckKind::RedGreen,
+        interface: PY_INTERFACE.into(),
+        tree: "py_stub".into(),
+    };
+    let place = place(&tree("py_stub"));
+    match place.adopt_case(&case, "task-weak") {
+        Adoption::Adopted(manifest) => {
+            assert!(
+                !manifest.sufficiency.stubs_passed.is_empty(),
+                "{:?}",
+                manifest.sufficiency
+            );
+        }
+        other => panic!("a weak check is not refused for it: {other:?}"),
+    }
+}
+
+/// A seat that contests and keeps what it was told.
+struct Recording(std::sync::Mutex<Vec<String>>);
+
+impl ObjectionSeat for Recording {
+    fn contest(&self, message: &str) -> Option<String> {
+        self.0.lock().unwrap().push(message.to_string());
+        Some("```subrosa-objection\n{\"contested\": [{\"path\": \"tests/test_weak.py\", \"why\": \"the None guard is untested\"}]}\n```".into())
+    }
+}
+
+/// The mutation probe, for real, pass 4: a check of two examples is
+/// adopted; the builder's code has a branch no example reaches (`None`);
+/// its mutant survives. The control stays green: the survivor goes, as a
+/// diff, to the objection seat, whose contestation sends the batch back to
+/// its author; never a question to the person. With the branch tested too,
+/// every mutant that runs is killed and the seat is not asked.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_surviving_mutant_reaches_the_seat_never_the_person() {
+    let Some(_one) = measured("mutants") else {
+        return;
+    };
+    let code = "import re\n\n\ndef slugify(text):\n    if text is None:\n        raise TypeError(\"text\")\n    return re.sub(r\"[^a-z0-9]+\", \"-\", text.lower()).strip(\"-\")\n";
+    let weak = "# kind: red_green\nfrom slug import slugify\n\n\ndef test_examples():\n    assert slugify(\"Hello World\") == \"hello-world\"\n    assert slugify(\"--A  B--\") == \"a-b\"\n";
+    let strong = "# kind: red_green\nimport pytest\nfrom slug import slugify\n\n\ndef test_examples():\n    assert slugify(\"Hello World\") == \"hello-world\"\n    assert slugify(\"--A  B--\") == \"a-b\"\n\n\ndef test_none():\n    with pytest.raises(TypeError):\n        slugify(None)\n";
+    for (what, check) in [("weak", weak), ("strong", strong)] {
+        let case = Case {
+            name: format!("{what}.py"),
+            proposal: Proposal {
+                ecosystem: Ecosystem::Pytest,
+                files: vec![CheckFile {
+                    path: format!("tests/test_{what}.py"),
+                    content: check.into(),
+                }],
+            },
+            kind: CheckKind::RedGreen,
+            interface: PY_INTERFACE.into(),
+            tree: "py_stub".into(),
+        };
+        let place = place(&tree("py_stub"));
+        let task = format!("mutants-{what}");
+        let batch = adopted(&place, &case, &task);
+        write_all(&place, &[("slug.py".into(), code.into())]);
+        let seat = Recording(std::sync::Mutex::new(Vec::new()));
+        let report = place.control_with(&task, &batch, Some(&seat));
+        record(&format!(
+            "mutants {what}: {} {:?} contested {:?}",
+            status_of(&report),
+            fates(&report),
+            report.contested
+        ));
+        assert_eq!(
+            report.status,
+            super::Status::Green,
+            "{what}: {:?}",
+            report.reasons
+        );
+        let told = seat.0.lock().unwrap().clone();
+        if what == "weak" {
+            assert!(fates(&report).1 > 0, "{:?}", report.mutants);
+            assert_eq!(told.len(), 1);
+            assert!(
+                told[0].contains("A mutant the checks let live:")
+                    && told[0].contains("if text is None"),
+                "{}",
+                told[0]
+            );
+            assert!(report.back_to_author && !report.contested.is_empty());
+        } else {
+            assert_eq!(fates(&report).1, 0, "{:?}", report.mutants);
+            assert!(told.is_empty(), "the seat was asked with nothing to show");
+            assert!(!report.back_to_author);
+        }
+    }
 }

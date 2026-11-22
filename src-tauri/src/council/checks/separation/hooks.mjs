@@ -75,25 +75,30 @@ function receive() {
 const initialEnv = { ...process.env };
 const initialCwd = process.cwd();
 const classes = new Map();
-const NATIVE = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError, AggregateError };
+// The bases a class of the project's errors may have: data errors, a
+// closed list (pass 4, D5). The class itself is always made here, never one
+// of the runner's own; its name is an identifier, its message one line, and
+// it carries no `code`: nothing the project writes can read, in the
+// runner's report, as an assertion of `node:assert`.
+const DATA_ERRORS = { Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError };
+const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 function errorClass(description) {
-  const native = NATIVE[description.name];
-  if (native && (description.bases ?? []).includes(description.name)) return native;
-  const key = description.id ?? description.name;
+  const name = typeof description.name === "string" && IDENTIFIER.test(description.name) ? description.name : "ProjectError";
+  const key = `${String(description.id ?? name)}\u0000${name}`;
   let made = classes.get(key);
   if (!made) {
-    const base = (description.bases ?? []).map((name) => NATIVE[name]).find(Boolean) ?? Error;
-    made = { [description.name]: class extends base {} }[description.name];
-    Object.defineProperty(made.prototype, "name", { value: description.name });
+    const base = (Array.isArray(description.bases) ? description.bases : []).map((candidate) => (Object.hasOwn(DATA_ERRORS, candidate) ? DATA_ERRORS[candidate] : undefined)).find(Boolean) ?? Error;
+    made = { [name]: class extends base {} }[name];
+    Object.defineProperty(made.prototype, "name", { value: name });
     classes.set(key, made);
   }
   return made;
 }
 
 function errorOf(description) {
-  const made = new (errorClass(description))(description.message ?? "");
-  return made;
+  const message = String(description.message ?? "").replace(/[\r\n\u2028\u2029]/g, " \u23ce ");
+  return new (errorClass(description))(message);
 }
 
 function ask(message) {
@@ -227,17 +232,28 @@ Object.defineProperty(globalThis, Symbol.for("subrosa.boundary"), { value: proje
 
 const names = CONFIG.names.filter((name) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name) && !RESERVED.has(name));
 
+// A file under the checks' folder that is not a check is the project's: a
+// proxy, never a file read (pass 4, D6: the runner's folder holds the
+// checks alone, the project's tree is not even listed from here).
+function projectUrl(url) {
+  if (!url.startsWith("file:")) return null;
+  const path = fileURLToPath(url);
+  const inside = path.startsWith(root) ? path.slice(root.length) : null;
+  if (inside !== null && !own.has(path) && !inside.split("/").includes("node_modules")) {
+    return { url: `subrosa-project:${inside}`, format: "module", shortCircuit: true };
+  }
+  return null;
+}
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    const result = nextResolve(specifier, context);
-    if (result.url.startsWith("file:")) {
-      const path = fileURLToPath(result.url);
-      const inside = path.startsWith(root) ? path.slice(root.length) : null;
-      if (inside !== null && !own.has(path) && !inside.split("/").includes("node_modules")) {
-        return { url: `subrosa-project:${inside}`, format: "module", shortCircuit: true };
-      }
+    const relative = specifier.startsWith("./") || specifier.startsWith("../") || specifier.startsWith("/") || specifier.startsWith("file:");
+    if (relative && typeof context.parentURL === "string" && context.parentURL.startsWith("file:")) {
+      const found = projectUrl(new URL(specifier, context.parentURL).href);
+      if (found) return found;
     }
-    return result;
+    const result = nextResolve(specifier, context);
+    return projectUrl(result.url) ?? result;
   },
   load(url, context, nextLoad) {
     if (url.startsWith("subrosa-project:")) {

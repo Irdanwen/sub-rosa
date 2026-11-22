@@ -752,17 +752,19 @@ pub(crate) enum ChecksRole<'a> {
     /// A runner the project's code shares (Cargo, vitest, jest), or a
     /// test of the jail itself.
     Shared,
-    /// The runner of separated checks: it reads the checks, never the
-    /// project's files (its code is the project's process's alone), and
-    /// never the project's own folder.
-    Runner { checks: &'a [String] },
-    /// The project's own process: it writes only its own folder (`aux/p`)
-    /// and the reply pipe, reads neither the checks nor the runner's folder,
-    /// and signals no other process.
-    Project {
+    /// The runner of separated checks: it reads its own folder (`mirror`:
+    /// the checks and the `package.json` files on their way up), never
+    /// anything of the project's tree, not even a name or a size (pass 4,
+    /// D6), and never the project's own folder. It writes its pipe, never
+    /// the project's.
+    Runner {
         checks: &'a [String],
-        server: &'a Path,
+        mirror: &'a Path,
     },
+    /// The project's own process: it writes only its own folder (`aux/p`)
+    /// and its pipe, reads neither the checks nor the runner's folder, and
+    /// signals no other process.
+    Project { server: &'a Path, mirror: &'a Path },
 }
 
 /// The jail a team's adopted checks run in (lot C7.4): the CLI's profile
@@ -834,29 +836,50 @@ pub(crate) fn checks_jail_profile_for(
         ));
     }
     let project_dir = aux.join("p");
-    let pipes = aux.join("pipe");
+    // Each pipe in a folder of its own, which neither side may create a
+    // file in; only its writer writes the pipe, only its reader reads it
+    // (pass 4, D6).
+    let [(up_dir, up), (down_dir, down)] = crate::council::checks::exec::PIPES;
+    let (up_dir, down_dir) = (aux.join(up_dir), aux.join(down_dir));
+    let (up, down) = (up_dir.join(up), down_dir.join(down));
+    let profiles = [run_dir.join("jail.sb"), run_dir.join("project.sb")];
+    let pipes_rules = |writes: &Path, reads: &Path| {
+        format!(
+            "(deny file-read* file-write* (subpath {}) (subpath {}))\n(allow file-read-metadata (literal {}) (literal {}))\n(allow file-write-data (literal {}))\n(allow file-read-data (literal {}))\n",
+            quoted(&up_dir),
+            quoted(&down_dir),
+            quoted(writes),
+            quoted(reads),
+            quoted(writes),
+            quoted(reads)
+        )
+    };
     match role {
         ChecksRole::Shared => {}
-        ChecksRole::Runner { checks } => {
+        ChecksRole::Runner { checks, mirror } => {
+            let mirror = std::fs::canonicalize(mirror).unwrap_or_else(|_| mirror.to_path_buf());
             profile.push_str(
-                "\n;; The checks' runner reads the checks, never the project's files (pass 3).\n",
+                "\n;; The checks' runner reads its own folder: the checks, never the project (passes 3 and 4).\n",
             );
+            // Nothing of the tree: neither its files, nor their names, nor
+            // their sizes.
+            profile.push_str(&format!("(deny file-read* (subpath {}))\n", quoted(&tree)));
             profile.push_str(&format!(
-                "(deny file-read-data (subpath {}))\n",
-                quoted(&tree)
+                "(deny file-read* (subpath {}))\n",
+                quoted(&mirror)
             ));
             profile.push_str(&format!(
-                "(allow file-read-data (literal {}) (regex #\"^{}/(.+/)?package\\.json$\") (subpath {})",
-                quoted(&tree),
-                sbpl_regex_escape(&tree.to_string_lossy()),
-                quoted(&tree.join("node_modules"))
+                "(allow file-read* (literal {}) (regex #\"^{}/(.+/)?package\\.json$\") (subpath {})",
+                quoted(&mirror),
+                sbpl_regex_escape(&mirror.to_string_lossy()),
+                quoted(&mirror.join("node_modules"))
             ));
             for check in checks {
-                let file = tree.join(check);
+                let file = mirror.join(check);
                 profile.push_str(&format!(" (literal {})", quoted(&file)));
                 let mut parent = file.parent();
                 while let Some(dir) = parent {
-                    if !dir.starts_with(&tree) || dir == tree {
+                    if !dir.starts_with(&mirror) || dir == mirror {
                         break;
                     }
                     profile.push_str(&format!(" (literal {})", quoted(dir)));
@@ -868,36 +891,34 @@ pub(crate) fn checks_jail_profile_for(
                 "(deny file-read* file-write* (subpath {}))\n",
                 quoted(&project_dir)
             ));
+            profile.push_str(&pipes_rules(&up, &down));
         }
-        ChecksRole::Project { checks, server } => {
+        ChecksRole::Project { server, mirror } => {
+            let mirror = std::fs::canonicalize(mirror).unwrap_or_else(|_| mirror.to_path_buf());
             profile.push_str(
-                "\n;; The project's own process (pass 3): its folder, its pipes, nothing else.\n",
+                "\n;; The project's own process (passes 3 and 4): its folder, its pipe, nothing else.\n",
             );
             profile.push_str(&format!(
                 "(deny file-write* (require-not (subpath {})))\n",
                 quoted(&project_dir)
             ));
+            profile.push_str(
+                "(allow file-write* (literal \"/dev/null\") (literal \"/dev/dtracehelper\"))\n",
+            );
             profile.push_str(&format!(
-                "(allow file-write* (subpath {}) (literal \"/dev/null\") (literal \"/dev/dtracehelper\"))\n",
-                quoted(&pipes)
+                "(deny file-read* (subpath {}) (subpath {}) (literal {}) (literal {}))\n",
+                quoted(&aux),
+                quoted(&mirror),
+                quoted(&profiles[0]),
+                quoted(&profiles[1])
             ));
             profile.push_str(&format!(
-                "(deny file-read-data (subpath {}))\n",
-                quoted(&aux)
-            ));
-            profile.push_str(&format!(
-                "(allow file-read-data (subpath {}) (subpath {}) (literal {}))\n",
+                "(allow file-read-metadata (literal {}))\n(allow file-read* (subpath {}) (literal {}))\n",
+                quoted(&aux),
                 quoted(&project_dir),
-                quoted(&pipes),
                 sbpl_quote(&server.to_string_lossy())
             ));
-            if !checks.is_empty() {
-                profile.push_str("(deny file-read-data");
-                for check in checks {
-                    profile.push_str(&format!(" (literal {})", quoted(&tree.join(check))));
-                }
-                profile.push_str(")\n");
-            }
+            profile.push_str(&pipes_rules(&down, &up));
             profile.push_str("(deny signal)\n(allow signal (target self))\n");
         }
     }

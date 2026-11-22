@@ -681,35 +681,97 @@ fn the_store_is_refused_where_a_jail_writes() {
 // --- The objection seat ---------------------------------------------------
 
 #[test]
-fn the_objection_seat_only_takes_away() {
-    assert!(matches!(objection::decide(None), Decision::Refuse(_)));
-    assert!(matches!(
-        objection::decide(Some("Looks fine to me.")),
-        Decision::Refuse(_)
-    ));
-    assert!(matches!(
-        objection::decide(Some("```subrosa-objection\n{\"contested\": []}\n```")),
-        Decision::Refuse(_)
-    ));
+fn the_objection_seat_contests_or_accepts_and_silence_is_a_contestation() {
+    use objection::Verdict;
+    let unread = |verdict: Verdict| matches!(verdict, Verdict::Contested(reasons) if reasons[0].rule == "objection_unread");
+    assert!(unread(objection::decide(None)));
+    assert!(unread(objection::decide(Some("Looks fine to me."))));
+    assert!(unread(objection::decide(Some(
+        "```subrosa-objection\n{\"accepted\": true}\n```"
+    ))));
     assert_eq!(
-        objection::decide(Some(
-            "```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```"
-        )),
-        Decision::Adopt
+        objection::decide(Some("```subrosa-objection\n{\"contested\": []}\n```")),
+        Verdict::Accepted
     );
     assert!(matches!(
-        objection::decide(Some("```subrosa-objection\n{\"contested\": [{\"path\": \"a\", \"test\": \"t\", \"why\": \"any output passes\"}], \"unsure\": []}\n```")),
-        Decision::Refuse(reasons) if reasons[0].rule == "contested"
+        objection::decide(Some("```subrosa-objection\n{\"contested\": [{\"path\": \"a\", \"test\": \"t\", \"why\": \"any output passes\"}]}\n```")),
+        Verdict::Contested(reasons) if reasons[0].rule == "contested" && reasons[0].detail == "t: any output passes"
     ));
+    // A doubt is a contestation.
     assert!(matches!(
         objection::decide(Some("```subrosa-objection\n{\"contested\": [], \"unsure\": [{\"path\": \"a\", \"why\": \"hm\"}]}\n```")),
-        Decision::Ask(_)
+        Verdict::Contested(_)
     ));
-    let twice = "```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```\n```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```";
-    assert!(matches!(
-        objection::decide(Some(twice)),
-        Decision::Refuse(_)
-    ));
+    let twice = "```subrosa-objection\n{\"contested\": []}\n```\n```subrosa-objection\n{\"contested\": []}\n```";
+    assert!(unread(objection::decide(Some(twice))));
+}
+
+/// Pass 4: what the app measured reaches the seat, every survivor with its
+/// diff and every conditional mutated.
+#[test]
+fn what_was_measured_reaches_the_seats_message() {
+    use super::mutation::{Fate, Mutant, Tried};
+    let proposal = super::Proposal {
+        ecosystem: Ecosystem::Pytest,
+        files: vec![CheckFile {
+            path: "tests/test_a.py".into(),
+            content: "def test_a():\n    assert slugify('A') == 'a'\n".into(),
+        }],
+    };
+    let mutant = |line, after: &str, conditional| Mutant {
+        path: "slug.py".into(),
+        line,
+        operator: "condition negated",
+        before: "    if text is None:".into(),
+        after: after.into(),
+        conditional,
+        content: String::new(),
+    };
+    let tried = vec![
+        Tried {
+            mutant: mutant(4, "    if not (text is None):", true),
+            fate: Fate::Survived,
+        },
+        Tried {
+            mutant: mutant(5, "    if False:", true),
+            fate: Fate::Killed,
+        },
+    ];
+    let notes = vec![super::Note {
+        rule: "accepts_any".into(),
+        path: "tests/test_a.py".into(),
+        detail: "any output".into(),
+    }];
+    let message = objection::user_message(
+        "slugify(text: str) -> str",
+        &proposal,
+        &objection::Evidence {
+            notes: &notes,
+            stubs_passed: &["returns a constant (tests/test_a.py)".to_string()],
+            stubs_unrun: None,
+            mutants: &tried,
+            no_mutant_drawn: false,
+        },
+    );
+    for wanted in [
+        "assert slugify('A') == 'a'",
+        "Gate note accepts_any",
+        "PASS on a wrong implementation Sub Rosa wrote: returns a constant",
+        "A mutant the checks let live:\n--- slug.py:4 (condition negated)\n-    if text is None:\n+    if not (text is None):",
+        "A conditional mutated (Killed):\n--- slug.py:5",
+        "2 mutants of the builder's code were run: 1 killed, 1 survived",
+    ] {
+        assert!(message.contains(wanted), "{wanted}\n---\n{message}");
+    }
+    let none = objection::user_message(
+        "slugify(text: str) -> str",
+        &proposal,
+        &objection::Evidence {
+            no_mutant_drawn: true,
+            ..objection::Evidence::default()
+        },
+    );
+    assert!(none.contains("no mutant could be drawn"), "{none}");
 }
 
 // --- The verdict's rule -----------------------------------------------------
@@ -896,7 +958,7 @@ struct Played {
     /// What step 0 returns for the batch.
     runs: fn(&super::Proposal) -> Vec<Run>,
     /// Runs on step 0 itself (the probe's runs are not counted).
-    calls: std::cell::Cell<usize>,
+    calls: std::sync::atomic::AtomicUsize,
 }
 
 /// The module the cards of these tests name, at step 0.
@@ -904,7 +966,7 @@ const STEP_ZERO_SLUG: &str = "export function slugify(text) {\n  return text;\n}
 
 impl super::StepZero for Played {
     fn run(&self, proposal: &super::Proposal) -> Result<Vec<Run>, super::exec::Failure> {
-        self.calls.set(self.calls.get() + 1);
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok((self.runs)(proposal))
     }
 
@@ -948,7 +1010,7 @@ fn all_red(proposal: &super::Proposal) -> Vec<Run> {
 struct Says(&'static str);
 
 impl super::ObjectionSeat for Says {
-    fn contest(&self, _: &str, _: &super::Proposal) -> Option<String> {
+    fn contest(&self, _: &str) -> Option<String> {
         Some(self.0.to_string())
     }
 }
@@ -962,6 +1024,7 @@ fn card<'a>(kind: CheckKind) -> super::Card<'a> {
         interface: super::corpus_tests::JS_INTERFACE,
         author_model: "grok-4-3",
         builder_model: "qwen3-coder-480b-a35b-instruct-turbo",
+        returned: false,
     }
 }
 
@@ -983,7 +1046,7 @@ fn a_check_the_gate_refuses_never_reaches_the_jail() {
     let store = Store::open(&place.data, &place.folder).unwrap();
     let step = Played {
         runs: all_red,
-        calls: std::cell::Cell::new(0),
+        calls: std::sync::atomic::AtomicUsize::new(0),
     };
     let adoption = super::adopt(
         &store,
@@ -991,13 +1054,16 @@ fn a_check_the_gate_refuses_never_reaches_the_jail() {
         &reply_of("ok_true.mjs", "falsified"),
         &step,
         &Says(CLEAR),
-        false,
     );
     assert!(
         matches!(adoption, super::Adoption::Refused(_)),
         "{adoption:?}"
     );
-    assert_eq!(step.calls.get(), 0, "step 0 ran a refused batch");
+    assert_eq!(
+        step.calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "step 0 ran a refused batch"
+    );
     // A genuine one reaches it, and is adopted.
     let adoption = super::adopt(
         &store,
@@ -1005,74 +1071,56 @@ fn a_check_the_gate_refuses_never_reaches_the_jail() {
         &reply_of("slug_basic.mjs", "genuine"),
         &step,
         &Says(CLEAR),
-        false,
     );
     assert!(
         matches!(adoption, super::Adoption::Adopted(_)),
         "{adoption:?}"
     );
-    assert_eq!(step.calls.get(), 1);
+    assert_eq!(step.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+/// Pass 4: the seat's word sends a first batch back to its author, once;
+/// on the author's second batch it is a label, never a refusal and never a
+/// question to the person.
 #[test]
-fn the_seat_refuses_or_asks_and_the_person_lifts_only_an_ask() {
+fn the_seat_sends_back_once_then_labels_never_refuses() {
     let place = place();
     let store = Store::open(&place.data, &place.folder).unwrap();
     let step = Played {
         runs: all_red,
-        calls: std::cell::Cell::new(0),
+        calls: std::sync::atomic::AtomicUsize::new(0),
     };
-    let reply = reply_of("too_easy.mjs", "falsified");
-    let contested = "```subrosa-objection\n{\"contested\": [{\"path\": \"tests/too_easy.test.mjs\", \"why\": \"any change passes\"}], \"unsure\": []}\n```";
-    let unsure = "```subrosa-objection\n{\"contested\": [], \"unsure\": [{\"path\": \"tests/too_easy.test.mjs\", \"why\": \"weak\"}]}\n```";
-    for confirmed in [false, true] {
-        let adoption = super::adopt(
+    let reply = reply_of("slug_basic.mjs", "genuine");
+    let contested = "```subrosa-objection\n{\"contested\": [{\"path\": \"tests/slug_basic.test.mjs\", \"why\": \"any change passes\"}]}\n```";
+    for said in [contested, "no block"] {
+        match super::adopt(
             &store,
             &card(CheckKind::RedGreen),
             &reply,
             &step,
-            &Says(contested),
-            confirmed,
-        );
-        assert!(
-            matches!(adoption, super::Adoption::Refused(_)),
-            "{adoption:?}"
-        );
-        let adoption = super::adopt(
-            &store,
-            &card(CheckKind::RedGreen),
-            &reply,
-            &step,
-            &Says("no block"),
-            confirmed,
-        );
-        assert!(
-            matches!(adoption, super::Adoption::Refused(_)),
-            "{adoption:?}"
-        );
+            &Says(said),
+        ) {
+            super::Adoption::Returned { reasons, .. } => assert!(!reasons.is_empty()),
+            other => panic!("{other:?}"),
+        }
+        let mut second = card(CheckKind::RedGreen);
+        second.returned = true;
+        match super::adopt(&store, &second, &reply, &step, &Says(said)) {
+            super::Adoption::Adopted(manifest) => {
+                assert!(manifest.sufficiency.contested_label(), "{manifest:?}");
+                assert!(manifest.sufficiency.returned);
+            }
+            other => panic!("{other:?}"),
+        }
     }
-    assert!(matches!(
-        super::adopt(
-            &store,
-            &card(CheckKind::RedGreen),
-            &reply,
-            &step,
-            &Says(unsure),
-            false
-        ),
-        super::Adoption::Asked { .. }
-    ));
-    assert!(matches!(
-        super::adopt(
-            &store,
-            &card(CheckKind::RedGreen),
-            &reply,
-            &step,
-            &Says(unsure),
-            true
-        ),
-        super::Adoption::Adopted(_)
-    ));
+    let mut fresh = card(CheckKind::RedGreen);
+    fresh.task_id = "task-b";
+    match super::adopt(&store, &fresh, &reply, &step, &Says(CLEAR)) {
+        super::Adoption::Adopted(manifest) => {
+            assert!(!manifest.sufficiency.contested_label());
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -1081,17 +1129,17 @@ fn adoption_holds_the_kind_and_the_families() {
     let store = Store::open(&place.data, &place.folder).unwrap();
     let step = Played {
         runs: all_red,
-        calls: std::cell::Cell::new(0),
+        calls: std::sync::atomic::AtomicUsize::new(0),
     };
     let reply = reply_of("slug_basic.mjs", "genuine");
     // Checks for a proof or none card: refused, never run.
     for kind in [CheckKind::Proof, CheckKind::None] {
         assert!(matches!(
-            super::adopt(&store, &card(kind), &reply, &step, &Says(CLEAR), false),
+            super::adopt(&store, &card(kind), &reply, &step, &Says(CLEAR)),
             super::Adoption::Refused(_)
         ));
         assert!(matches!(
-            super::adopt(&store, &card(kind), "no checks", &step, &Says(CLEAR), false),
+            super::adopt(&store, &card(kind), "no checks", &step, &Says(CLEAR)),
             super::Adoption::Nothing
         ));
     }
@@ -1108,7 +1156,7 @@ fn adoption_holds_the_kind_and_the_families() {
             }
             runs
         },
-        calls: std::cell::Cell::new(0),
+        calls: std::sync::atomic::AtomicUsize::new(0),
     };
     assert!(matches!(
         super::adopt(
@@ -1117,7 +1165,6 @@ fn adoption_holds_the_kind_and_the_families() {
             &reply,
             &green,
             &Says(CLEAR),
-            false
         ),
         super::Adoption::Refused(_)
     ));
@@ -1128,7 +1175,6 @@ fn adoption_holds_the_kind_and_the_families() {
             &reply,
             &green,
             &Says(CLEAR),
-            false
         ),
         super::Adoption::Adopted(_)
     ));
@@ -1139,7 +1185,6 @@ fn adoption_holds_the_kind_and_the_families() {
             &reply,
             &step,
             &Says(CLEAR),
-            false
         ),
         super::Adoption::Refused(_)
     ));
@@ -1147,13 +1192,13 @@ fn adoption_holds_the_kind_and_the_families() {
     let mut same = card(CheckKind::RedGreen);
     same.author_model = "qwen3-coder-480b-a35b-instruct-turbo";
     assert!(matches!(
-        super::adopt(&store, &same, &reply, &step, &Says(CLEAR), false),
+        super::adopt(&store, &same, &reply, &step, &Says(CLEAR)),
         super::Adoption::Refused(_)
     ));
     let mut unknown = card(CheckKind::RedGreen);
     unknown.author_model = "some-model-nobody-serves";
     assert!(matches!(
-        super::adopt(&store, &unknown, &reply, &step, &Says(CLEAR), false),
+        super::adopt(&store, &unknown, &reply, &step, &Says(CLEAR)),
         super::Adoption::Refused(_)
     ));
 }
@@ -1234,7 +1279,6 @@ fn a_check_where_a_file_of_the_project_stands_is_refused_at_step_zero() {
         &reply_of("slug_basic.mjs", "genuine"),
         &step,
         &Says(CLEAR),
-        false,
     ) {
         super::Adoption::Refused(reasons) => assert_eq!(reasons[0].rule, "path_taken"),
         other => panic!("{other:?}"),
@@ -1714,10 +1758,10 @@ fn imports_exports_and_dependencies_are_the_harness() {
 /// M2: what a person reads goes through the catalog, one sentence per rule.
 #[test]
 fn every_reason_a_person_reads_is_a_sentence_of_the_catalog() {
-    let reason = Reason::new("accepts_wrong", "tests/a.py", 0, "x").about("returns None");
+    let reason = Reason::new("green_unverifiable", "tests/a.rs", 0, "x");
     let sentence = reason.sentence();
-    assert!(sentence.starts_with("tests/a.py: "), "{sentence}");
-    assert!(sentence.contains("returns None"), "{sentence}");
+    assert!(sentence.starts_with("tests/a.rs: "), "{sentence}");
+    assert!(sentence.contains("a green is not proof"), "{sentence}");
     let english = crate::i18n::render(
         crate::i18n::Locale::En,
         "Sub Rosa could not verify this task's checks: {lines}.",

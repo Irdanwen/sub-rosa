@@ -110,7 +110,20 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
             ("green", true, false) => "other_tree",
             (other, ..) => other,
         };
-        let line = format!("{}: {}", card.title, status_phrase(standing_of));
+        let mut line = format!("{}: {}", card.title, status_phrase(standing_of));
+        // The label "checks contested" (pass 4): in sight of the review,
+        // never a green taken away.
+        let contested = report
+            .as_ref()
+            .and_then(|report| report.get("contested"))
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        if contested {
+            line.push_str(&format!(
+                " ({})",
+                crate::tr!("checks contested by the objection seat")
+            ));
+        }
         match standing_of {
             "green" => {}
             "red" | "tampered" | "print_changed" => red.push(line.clone()),
@@ -167,7 +180,7 @@ pub fn status_phrase(status: &str) -> String {
         "tampered" => crate::tr!("the builder touched a check or what runs them"),
         "print_changed" => crate::tr!("the adopted checks changed in the store"),
         "not_verifiable" => crate::tr!("could not be verified"),
-        "asked" => crate::tr!("passed, but the code reaches into the test framework: you decide"),
+        "green_unverifiable" => crate::tr!("passed, but their runner shares the process of the code under test: the green is not proof"),
         "older_batch" => crate::tr!("passed for checks that are no longer the latest adopted"),
         "other_tree" => crate::tr!("passed on another state of the folder than the one judged"),
         "missing" => crate::tr!("not run yet"),

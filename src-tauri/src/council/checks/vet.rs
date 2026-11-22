@@ -1882,7 +1882,7 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                         || symbols.iter().any(|symbol| text.contains(symbol.as_str())))
                         && flagged.insert(line)
                     {
-                        refused.push(Reason::new(
+                        asked.push(Reason::new(
                             "mock_interface",
                             path,
                             line,
@@ -1893,7 +1893,7 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
             }
         }
         for (symbol, at) in shadowed(lang, &code, &symbols, &bound) {
-            refused.push(Reason::new(
+            asked.push(Reason::new(
                 "mock_interface",
                 path,
                 line_of(&code, at),
@@ -1904,7 +1904,7 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
             for captures in JS_MODULE_MOCK.captures_iter(raw) {
                 let target = captures.get(4).map_or("", |m| m.as_str());
                 if target.starts_with('.') || target.starts_with('/') {
-                    refused.push(Reason::new(
+                    asked.push(Reason::new(
                         "mock_interface",
                         path,
                         line_of(raw, captures.get(0).map_or(0, |m| m.start())),
@@ -2054,7 +2054,7 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                 }
             }
             if !symbols.is_empty() && identifiers(&reached_body).is_disjoint(&symbols) {
-                refused.push(Reason::new(
+                asked.push(Reason::new(
                     "no_interface",
                     path,
                     test.line,

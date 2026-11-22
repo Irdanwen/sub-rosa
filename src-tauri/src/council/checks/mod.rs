@@ -19,9 +19,10 @@
 //!   runner's structured report; a check red because it does not even
 //!   import is no red), a green→green check must pass;
 //! - the objection seat contests a check too easy to satisfy
-//!   ([`objection`]): it only ever refuses or asks;
-//! - [`Decision`] combines all of it: refusing wins over asking, which wins
-//!   over adopting.
+//!   ([`objection`]): a contestation sends the batch back to its author
+//!   once, then labels the card "checks contested" (pass 4);
+//! - [`Decision`] combines the gate's rules: refusing wins over noting,
+//!   which wins over adopting.
 //!
 //! After the builder's commit ([`control`], C7.4) the app re-reads and
 //! compares every print, refuses a diff that touches a check or the harness
@@ -37,10 +38,9 @@
 //! ([`deps`]). Without it they are "not verifiable", and a task is never
 //! green on them.
 //!
-//! The static gate is a cheap first filter, never the barrier: after step 0
-//! the discrimination probe ([`probe`]) runs the checks against wrong
-//! implementations the app writes itself, and a check green on one of them
-//! is refused.
+//! The static gate is a cheap first filter: after step 0 the
+//! discrimination probe ([`probe`]) runs the checks against wrong
+//! implementations the app writes itself.
 //!
 //! Pass 3 makes the barrier structural:
 //!
@@ -53,15 +53,29 @@
 //!   construction rather than by a list of names.
 //! - The stubs are plausible ([`probe`]): at the signature of the card's
 //!   interface, ordinary code, wrong answers that look right, drawn from a
-//!   seed the manifest keeps. Step 0 makes an adoption provisional.
-//! - [`mutation`]: at the control, once green, the checks must kill mutants
-//!   of the builder's own diff; a survivor asks the person, as a diff. The
-//!   adoption is definitive only then: a task is never green on a
-//!   provisional one.
-//! - Rust has neither reflection nor dynamic import: a closed list of
-//!   tokens on the builder's diff ([`framework::rust_tokens`]) asks, and a
-//!   Cargo check may not read the build (`include_str!`, `env!`, `std::fs`).
-//!   vitest and jest are not separated yet: their control always asks.
+//!   seed the manifest keeps.
+//! - [`mutation`]: at the control, once green, the checks run against
+//!   mutants of the builder's own diff.
+//!
+//! Pass 4 (the pilot's decision) separates two properties:
+//!
+//! - INTEGRITY, hard: the verdict of an adopted check cannot be changed by
+//!   what the builder writes (a green forged, the checks or the harness
+//!   touched, the runner fooled, an assertion impersonated). It is held by
+//!   structure: the store outside the jail and its prints, the separated
+//!   processes (each pipe written by one side, the runner blind to the
+//!   project's tree, the project's errors always classes made by the
+//!   runner's side), the exit code, a report its exit contradicts read as
+//!   neither. A green proves something only where the runner is apart
+//!   from the code under test (pytest, `node --test`); elsewhere (Cargo,
+//!   vitest, jest) the red is reliable and the green is "green, not
+//!   verifiable" ([`Status::GreenUnverifiable`]), given to the review.
+//! - SUFFICIENCY, measured and shown, never decided: whether a check is
+//!   enough is not decidable by a machine. The gate's notes, the stubs
+//!   that pass and the mutants that live ([`Sufficiency`]) go to the
+//!   objection seat, which contests or accepts; a contestation sends the
+//!   batch back to its author once, then the card goes on labelled "checks
+//!   contested". The person is never asked about a stub or a mutant.
 
 pub mod adopt;
 pub mod deps;
@@ -261,15 +275,6 @@ impl Reason {
     #[must_use]
     pub fn sentence(&self) -> String {
         let what = match self.rule {
-            "accepts_wrong" => crate::tr!(
-                "This check passes on a wrong implementation Sub Rosa wrote ({stub}): it would pass without the task done.",
-                stub = stub_label(self.subject.as_deref().unwrap_or_default())
-            ),
-            "accepts_written_answer" => crate::tr!(
-                "This check passes on an implementation that returns the expected answer written in advance ({stub}): you decide whether it is enough.",
-                stub = stub_label(self.subject.as_deref().unwrap_or_default())
-            ),
-            "probe_inconclusive" => crate::tr!("Sub Rosa could not run this check against a wrong implementation: you decide."),
             "accepts_any" => crate::tr!("This check never compares a result with a fixed expected value: it may accept any output."),
             "not_verifiable" => crate::tr!("Sub Rosa cannot run this check from outside what the builder writes: it is not verifiable."),
             "not_red_by_assertion" => crate::tr!("Before the code exists, this check must fail on an assertion: it does not."),
@@ -290,7 +295,6 @@ impl Reason {
             "no_interface_named" => crate::tr!("The card names no interface: the checks cannot be held to one."),
             "duplicate_test" => crate::tr!("Two tests of this check share a name: one hides the other."),
             "contested" => crate::tr!("The objection seat found this check too easy to satisfy."),
-            "objection_unsure" => crate::tr!("The objection seat is unsure this check is enough: you decide."),
             "objection_unread" => crate::tr!("The objection seat gave no answer Sub Rosa can read."),
             "path" | "path_taken" | "bounds" => crate::tr!("This check is not a new test file where its runner looks for one."),
             "unreadable" | "ecosystem_unknown" => crate::tr!("The check author's reply cannot be read."),
@@ -299,11 +303,8 @@ impl Reason {
             "store" | "print_changed" => crate::tr!("The adopted checks are not what was adopted."),
             "tampered" => crate::tr!("The builder's changes touch a check or what decides how the checks run."),
             "deps_changed" => crate::tr!("A dependency folder of the project changed since the checks were adopted."),
-            "framework" => crate::tr!("The builder's code reaches into the test framework: you decide."),
-            "not_separated" => crate::tr!("These checks run in the same process as the builder's code: Sub Rosa cannot tell their green from a forged one, so you decide."),
-            "boundary" => crate::tr!("This check reaches past what Sub Rosa passes between the checks and the project's code: you decide."),
-            "mutants_stillborn" => crate::tr!("No small change to the builder's code could run, so these checks were not shown to tell it from a wrong one: you decide."),
-            "mutant_survived" => crate::tr!("A small change to the builder's code still passes these checks: you decide whether they are enough."),
+            "green_unverifiable" => crate::tr!("These checks passed, but their runner shares the process of the code under test: a red there is reliable, a green is not proof."),
+            "boundary" => crate::tr!("This check reaches past what Sub Rosa passes between the checks and the project's code: it cannot run across it."),
             "red" | "tests_changed" => crate::tr!("The adopted checks did not pass."),
             "project_red" => crate::tr!("A check of the project did not pass."),
             _ => crate::tr!("Sub Rosa refused these checks."),
@@ -313,28 +314,6 @@ impl Reason {
         } else {
             format!("{}: {what}", self.path)
         }
-    }
-}
-
-/// A stub's name, as a person reads it.
-fn stub_label(name: &str) -> String {
-    match name {
-        "returns None" => crate::tr!("returns None"),
-        "returns undefined" => crate::tr!("returns undefined"),
-        "returns null" => crate::tr!("returns null"),
-        "returns its input" => crate::tr!("returns its input"),
-        "returns an empty value" => crate::tr!("returns an empty value"),
-        "returns a constant" => crate::tr!("returns a constant"),
-        "returns its type's default" => crate::tr!("returns its type's default"),
-        "panics" => crate::tr!("panics"),
-        other => match (
-            other.strip_prefix("raises "),
-            other.strip_prefix("returns "),
-        ) {
-            (Some(class), _) => crate::tr!("raises {class}", class = class),
-            (_, Some(value)) => crate::tr!("returns {value}", value = value),
-            _ => other.to_string(),
-        },
     }
 }
 
@@ -398,6 +377,64 @@ impl Decision {
             Self::Adopt => &[],
             Self::Ask(reasons) | Self::Refuse(reasons) => reasons,
         }
+    }
+}
+
+/// One line of what the app learned about how much a batch holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub rule: String,
+    pub path: String,
+    pub detail: String,
+}
+
+impl From<&Reason> for Note {
+    fn from(reason: &Reason) -> Self {
+        Self {
+            rule: reason.rule.to_string(),
+            path: reason.path.clone(),
+            detail: match &reason.subject {
+                Some(subject) => format!("{} ({subject})", reason.detail),
+                None => reason.detail.clone(),
+            },
+        }
+    }
+}
+
+/// The sufficiency of a batch (pass 4): MEASURED and shown, never decided
+/// by the app. Whether a check is enough cannot be decided by a machine;
+/// what the gate's notes, the stubs and the mutants show goes to the
+/// objection seat, which contests or accepts. A contestation sends the
+/// batch back to its author once; after that the card goes on labelled
+/// "checks contested", in sight of the review. The person is never asked
+/// about a stub or a mutant.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sufficiency {
+    /// The gate's notes: no interface touched, any output accepted...
+    #[serde(default)]
+    pub notes: Vec<Note>,
+    /// The wrong implementations of the app's the checks passed at step 0.
+    #[serde(default)]
+    pub stubs_passed: Vec<String>,
+    /// Why the stubs could not be run, when they could not.
+    #[serde(default)]
+    pub stubs_unrun: Option<String>,
+    /// The objection seat's contestations; empty when it accepted.
+    #[serde(default)]
+    pub contested: Vec<Note>,
+    /// The batch is its author's second, written after a contestation:
+    /// a new contestation labels the card, it never sends it back again.
+    #[serde(default)]
+    pub returned: bool,
+}
+
+impl Sufficiency {
+    /// The card goes on with the label "checks contested".
+    #[must_use]
+    pub fn contested_label(&self) -> bool {
+        !self.contested.is_empty()
     }
 }
 

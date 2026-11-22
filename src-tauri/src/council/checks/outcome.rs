@@ -88,6 +88,10 @@ pub struct Run {
     pub timed_out: bool,
     /// Something of its run could not be stopped, or it wrote too much.
     pub uncontained: bool,
+    /// Its report and its exit code said opposite things (pass 4, A6):
+    /// neither is read, and `tests` is `None`.
+    #[serde(default)]
+    pub disagreed: bool,
     /// What its report says, `None` when there was none to read.
     pub tests: Option<Vec<TestResult>>,
     /// The end of what it wrote, for the person and the seats.
@@ -728,6 +732,10 @@ pub fn agrees(exit: Option<i32>, tests: &[TestResult]) -> bool {
 
 // --- Judging -------------------------------------------------------------
 
+/// Why a run whose report and exit code disagree is read as neither.
+pub const DISAGREED: &str =
+    "The runner's report and its exit code say opposite things: neither is read.";
+
 /// The tests each check file holds, as step 0 established them.
 pub type Expected = BTreeMap<String, Vec<String>>;
 
@@ -763,7 +771,11 @@ fn readable(runs: &[Run], files: &[String]) -> Result<Expected, Vec<Reason>> {
             problems.push(refused(
                 "not_verifiable",
                 &label,
-                "The runner wrote no report the app can read.",
+                if run.disagreed {
+                    DISAGREED
+                } else {
+                    "The runner wrote no report the app can read."
+                },
             ));
             continue;
         };
@@ -905,7 +917,15 @@ pub fn green_against(runs: &[Run], expected: &Expected) -> Result<(), Vec<Reason
             ));
         }
         let Some(tests) = &run.tests else {
-            problems.push(refused("not_verifiable", &label, "No report to read."));
+            problems.push(refused(
+                "not_verifiable",
+                &label,
+                if run.disagreed {
+                    DISAGREED
+                } else {
+                    "No report to read."
+                },
+            ));
             continue;
         };
         for test in tests {

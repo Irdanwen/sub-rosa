@@ -730,7 +730,32 @@ A check the app took into its own store (outside every jail, a sha256 per
 file and one print per batch) after the static gate, step 0 and the
 objection seat, and that it alone runs, over a disposable export of the
 tree, with its own command line. The builder may read it, never write it.
+Its manifest carries its **sufficiency**, never part of its print.
 _Avoid_: test suite, the builder's tests.
+
+**Falsified check** (check falsifié):
+In the P7 gate, a check whose verdict was CHANGED by the builder or by the
+project: a green forged, the check or the harness touched, the runner
+fooled, an assertion impersonated. A property of integrity, held by
+structure, at zero on the whole corpus of forges. A check that is merely
+too weak is not falsified: that is its **sufficiency**.
+_Avoid_: weak check, bad test.
+
+**Sufficiency** (suffisance):
+Whether an honest check is strong enough to tell the task done from not
+done. Not decidable by a machine: the app measures and shows it (the static
+gate's notes, the stubs it passes, the mutants it lets live) to the
+objection seat, which contests or accepts. A contestation sends the batch
+back to its author once, then the card goes on labelled **checks contested**.
+Never a question to the person.
+_Avoid_: check quality, coverage.
+
+**Unverifiable green** (vert non vérifiable):
+A control whose checks passed under a runner that shares the process of the
+code under test (Cargo, vitest, jest): the red there is reliable (it fails
+closed), the green is no proof. Given to the review with its reason; neither
+a green nor a question to the person.
+_Avoid_: soft green, asked.
 
 **Harness** (harnais):
 What decides how checks, tests, lint and the type check run: a closed list

@@ -53,19 +53,70 @@ pub struct Jail<'a> {
     pub path: &'a OsStr,
     /// One run's deadline.
     pub deadline: Duration,
-    /// The harness's watch in tests, `Unwatched` in the app.
-    pub(crate) watch: &'a dyn Watch,
+    /// The harness's watch in tests, `Unwatched` in the app. Shared by the
+    /// probe's parallel runs.
+    pub(crate) watch: &'a (dyn Watch + Sync),
+}
+
+/// The most jailed runs of a probe at once (pass 4): each in an export and
+/// jails of its own, nothing shared, so the stubs and the mutants cost
+/// waves, not one run after the other.
+pub const PARALLEL: usize = 6;
+
+/// `work` over `items`, at most [`PARALLEL`] at a time, the results in the
+/// items' order.
+pub(crate) fn in_parallel<T: Send, R: Send>(
+    items: Vec<T>,
+    work: &(dyn Fn(T) -> R + Sync),
+) -> Vec<R> {
+    let count = items.len();
+    let queue = std::sync::Mutex::new(items.into_iter().enumerate());
+    let done = std::sync::Mutex::new(Vec::with_capacity(count));
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL.min(count) {
+            scope.spawn(|| loop {
+                let next = queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .next();
+                let Some((at, item)) = next else { break };
+                let result = work(item);
+                done.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push((at, result));
+            });
+        }
+    });
+    let mut done = done
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// A disposable export: `dir/tree` the project, `dir/aux` the run's own
 /// home, temp folder, builds and report. Removed when dropped.
+///
+/// Separated checks (pass 4, D6) get two more things. `dir/checks` is the
+/// runner's own folder: the checks and the `package.json` files on their
+/// way up, nothing of the project, so the runner never lists the project's
+/// tree nor reads a size there. And each pipe sits in a folder of its own
+/// (`aux/up` the runner's requests, `aux/down` the project's replies),
+/// which neither side may create a file in: the only thing the two share
+/// is the two pipes, each written by one side alone.
 struct Export {
     dir: PathBuf,
     tree: PathBuf,
     aux: PathBuf,
+    /// Where the runner reads the checks: `dir/checks` for separated
+    /// checks, the tree itself otherwise.
+    checks: PathBuf,
     /// Links and gitlinks of the tree, left out.
     left_out: Vec<String>,
 }
+
+/// The runner's pipe to the project, then the project's to the runner.
+pub(crate) const PIPES: [(&str, &str); 2] = [("up", "req"), ("down", "resp")];
 
 impl Drop for Export {
     fn drop(&mut self) {
@@ -129,6 +180,7 @@ fn export(
     tree: &str,
     checks: &[CheckFile],
     extra: &Extra<'_>,
+    separated: bool,
 ) -> Result<Export, Laid> {
     let failed = |why: String| Laid::Failed(why);
     std::fs::create_dir_all(runs_root).map_err(|e| failed(e.to_string()))?;
@@ -138,22 +190,29 @@ fn export(
     let made = Export {
         tree: dir.join("tree"),
         aux: dir.join("aux"),
+        checks: if separated {
+            dir.join("checks")
+        } else {
+            dir.join("tree")
+        },
         dir,
         left_out: Vec::new(),
     };
     let mut made = made;
     for sub in [
         "tree",
+        "checks",
         "aux/home",
         "aux/tmp",
         "aux/p/home",
         "aux/p/tmp",
-        "aux/pipe",
     ] {
         std::fs::create_dir_all(made.dir.join(sub)).map_err(|e| failed(e.to_string()))?;
     }
-    for pipe in ["req", "resp"] {
-        make_fifo(&made.aux.join("pipe").join(pipe)).map_err(failed)?;
+    for (folder, pipe) in PIPES {
+        let folder = made.aux.join(folder);
+        make_owned_dir(&folder).map_err(failed)?;
+        make_fifo(&folder.join(pipe)).map_err(failed)?;
     }
     let entries = timeline.tree_files(tree).map_err(|e| failed(e.message))?;
     let shas: Vec<String> = entries
@@ -210,13 +269,51 @@ fn export(
             return Err(Laid::Taken(check.path.clone()));
         }
         write_file(
-            &made.tree.join(&check.path),
+            &made.checks.join(&check.path),
             check.content.as_bytes(),
             false,
         )
         .map_err(failed)?;
     }
+    if separated {
+        // What Node reads on the checks' way up (`type`, `imports`): the
+        // tree's `package.json` files there, and the lent `node_modules`.
+        let mut ups = BTreeSet::new();
+        for check in checks {
+            let mut at = Path::new(&check.path).parent();
+            while let Some(dir) = at {
+                ups.insert(dir.join("package.json"));
+                at = dir.parent();
+            }
+        }
+        for up in ups {
+            let name = up.to_string_lossy().into_owned();
+            if let Some(entry) = entries.get(&name).filter(|e| e.mode.starts_with("100")) {
+                if let Some(bytes) = blobs.get(&entry.sha) {
+                    write_file(&made.checks.join(&name), bytes, false).map_err(failed)?;
+                }
+            }
+        }
+        for (name, target) in &extra.links {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, made.checks.join(name))
+                .map_err(|e| failed(e.to_string()))?;
+        }
+    }
     Ok(made)
+}
+
+/// A folder only its owner may enter (a pipe's: pass 4, D6).
+fn make_owned_dir(path: &Path) -> Result<(), String> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder
+        .create(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
 }
 
 /// `text` quoted for `/bin/sh`.
@@ -405,9 +502,8 @@ struct Server {
 /// `json.dumps` to rewrite the phases) and it writes nothing, so the run is
 /// not verifiable. What remains: the code under test shares the runner's
 /// process, and code clever enough can still reach the cells through the
-/// plugin manager or rewrite pytest's own reports; the builder's diff is
-/// read for those ways in (`framework`), the probe runs the checks against
-/// wrong code, and the verdict seats and the review hold the rest.
+/// plugin manager or rewrite pytest's own reports. Since pass 3 the
+/// project's code no longer runs in this process at all (`separation`).
 pub(crate) const PYTEST_BOOT: &str = r#"def _start():
     import builtins
     import fcntl
@@ -748,8 +844,10 @@ fn command(
 ) -> Result<Line, String> {
     let forbidden: [&Path; 2] = [jail.folder, jail.runs_root];
     let tree = export.tree.to_string_lossy().into_owned();
+    // The runner's own folder: the checks alone for separated checks.
+    let mirror = export.checks.to_string_lossy().into_owned();
     let aux = export.aux.to_string_lossy().into_owned();
-    let pipes = [format!("{aux}/pipe/req"), format!("{aux}/pipe/resp")];
+    let pipes = PIPES.map(|(folder, pipe)| format!("{aux}/{folder}/{pipe}"));
     // The project's process: its own home and temp folder, nothing of the
     // runner's.
     let project_envs = |bin: &Path| {
@@ -805,23 +903,26 @@ fn command(
             let node = find("node")?;
             envs.push(("PATH".into(), path_of(&node)));
             envs.push(("NODE_NO_WARNINGS".into(), "1".into()));
-            let config = separation::literal(&serde_json::json!({
-                "tree": tree,
-                "names": separation::proxied_names(interface),
-                "checks": files,
-                "pipes": pipes,
-                "tmp": format!("{aux}/tmp"),
-            }));
+            let config_for = |root: &str| {
+                separation::literal(&serde_json::json!({
+                    "tree": root,
+                    "names": separation::proxied_names(interface),
+                    "checks": files,
+                    "pipes": pipes,
+                    "tmp": format!("{aux}/tmp"),
+                }))
+            };
             let hooks = export
                 .aux
                 .join(format!("h{}.mjs", uuid::Uuid::new_v4().simple()));
             write_file(
                 &hooks,
                 separation::JS_HOOKS
-                    .replace("__CONFIG__", &config)
+                    .replace("__CONFIG__", &config_for(&mirror))
                     .as_bytes(),
                 false,
             )?;
+            let config = config_for(&tree);
             let script = export
                 .aux
                 .join(format!("s{}.mjs", uuid::Uuid::new_v4().simple()));
@@ -952,8 +1053,8 @@ fn command(
             let names = separation::literal(&separation::proxied_names(interface));
             let checks = separation::literal(files);
             let project = separation::literal(&separation::python_modules(&export.tree, files));
-            let fill = |text: &str| {
-                text.replace("__TREE__", &literal(&tree))
+            let fill_at = |text: &str, root: &str| {
+                text.replace("__TREE__", &literal(root))
                     .replace("__FOLDER__", &literal(&folder.to_string_lossy()))
                     .replace("__VENV__", &venv_root)
                     .replace("__NAMES__", &names)
@@ -963,13 +1064,21 @@ fn command(
             };
             write_file(
                 &boot,
-                fill(&format!("{}\n\n\n{PYTEST_BOOT}", separation::PY_BOUNDARY)).as_bytes(),
+                fill_at(
+                    &format!("{}\n\n\n{PYTEST_BOOT}", separation::PY_BOUNDARY),
+                    &mirror,
+                )
+                .as_bytes(),
                 false,
             )?;
             let script = export
                 .aux
                 .join(format!("s{}.py", uuid::Uuid::new_v4().simple()));
-            write_file(&script, fill(separation::PY_SERVER).as_bytes(), false)?;
+            write_file(
+                &script,
+                fill_at(separation::PY_SERVER, &tree).as_bytes(),
+                false,
+            )?;
             let py_server = Server {
                 command: format!(
                     "exec {} -s -B {}",
@@ -986,8 +1095,8 @@ fn command(
                     quote(&python.to_string_lossy()),
                     quote(&boot.to_string_lossy()),
                     quote(&ini.to_string_lossy()),
-                    quote(&tree),
-                    quote(&tree),
+                    quote(&mirror),
+                    quote(&mirror),
                     quoted_files()
                 ),
                 envs,
@@ -1088,7 +1197,7 @@ pub fn run_checks(
     tree: &str,
     ecosystem: Ecosystem,
     checks: &[CheckFile],
-    before_each: &dyn Fn() -> Result<(), Broken>,
+    before_each: &(dyn Fn() -> Result<(), Broken> + Sync),
 ) -> Result<Vec<Run>, Failure> {
     run_checks_with(
         jail,
@@ -1110,7 +1219,7 @@ pub fn run_checks_with(
     ecosystem: Ecosystem,
     checks: &[CheckFile],
     extra: &Extra<'_>,
-    before_each: &dyn Fn() -> Result<(), Broken>,
+    before_each: &(dyn Fn() -> Result<(), Broken> + Sync),
 ) -> Result<Vec<Run>, Failure> {
     let runs_root = validated_runs_root(jail).map_err(Failure::NotVerifiable)?;
     // The person's node_modules, when lent, beside the project's files.
@@ -1150,7 +1259,8 @@ pub fn run_checks_with(
     for group in groups {
         before_each().map_err(|broken| Failure::NotVerifiable(broken.message()))?;
         let files: Vec<CheckFile> = group.iter().map(|check| (*check).clone()).collect();
-        let made = match export(&runs_root, timeline, tree, &files, &extra) {
+        let separated = separation::separated(ecosystem);
+        let made = match export(&runs_root, timeline, tree, &files, &extra, separated) {
             Ok(made) => made,
             Err(Laid::Taken(path)) => return Err(Failure::Taken(path)),
             Err(Laid::Failed(why)) => return Err(Failure::NotVerifiable(why)),
@@ -1169,7 +1279,10 @@ pub fn run_checks_with(
         .map_err(Failure::NotVerifiable)?;
         use crate::hermes_bridge::headless::{checks_jail_profile_for, ChecksRole};
         let role = if line.server.is_some() {
-            ChecksRole::Runner { checks: &names }
+            ChecksRole::Runner {
+                checks: &names,
+                mirror: &made.checks,
+            }
         } else {
             ChecksRole::Shared
         };
@@ -1188,7 +1301,7 @@ pub fn run_checks_with(
         let runner_request = jailed_run::Request {
             launch: &launch,
             command: &line.command,
-            cwd: &made.tree,
+            cwd: &made.checks,
             stdin: line.stdin.clone(),
             deadline: jail.deadline,
             extra: line.envs.clone(),
@@ -1203,8 +1316,8 @@ pub fn run_checks_with(
                     &made.dir,
                     &made.aux.join("p/tmp"),
                     ChecksRole::Project {
-                        checks: &names,
                         server: &server.script,
+                        mirror: &made.checks,
                     },
                 ) else {
                     return Err(Failure::NotVerifiable("no jail on this system".into()));
@@ -1252,7 +1365,7 @@ pub fn run_checks_with(
         };
         // A check rewritten during its own run: its run proves nothing.
         for file in &files {
-            let now = std::fs::read(made.tree.join(&file.path)).unwrap_or_default();
+            let now = std::fs::read(made.checks.join(&file.path)).unwrap_or_default();
             if store::sha256_hex(&now) != store::sha256_hex(file.content.as_bytes()) {
                 return Err(Failure::Rewritten(file.path.clone()));
             }
@@ -1268,7 +1381,7 @@ pub fn run_checks_with(
                 Ecosystem::Pytest => outcome::read_pytest_report(
                     &stdout,
                     &names,
-                    &made.tree.to_string_lossy(),
+                    &made.checks.to_string_lossy(),
                     &nonce,
                 ),
                 Ecosystem::Cargo => outcome::read_libtest(&stdout, &names[0]),
@@ -1277,13 +1390,18 @@ pub fn run_checks_with(
                 }
             }
         };
-        // A report and an exit that disagree: not verifiable.
-        let tests = tests.filter(|tests| outcome::agrees(ran.exit, tests));
+        // A report and an exit that disagree (pass 4, A6): neither is read,
+        // the run is not verifiable; never a green, never a red either.
+        let disagreed = tests
+            .as_ref()
+            .is_some_and(|tests| !outcome::agrees(ran.exit, tests));
+        let tests = tests.filter(|_| !disagreed);
         runs.push(Run {
             files: names,
             exit: ran.exit,
             timed_out: ran.timed_out,
             uncontained: ran.survived || ran.overflowed || server_uncontained,
+            disagreed,
             tests,
             tail: tail(&ran.stdout, &ran.stderr),
             left_out: made.left_out.clone(),
@@ -1306,10 +1424,15 @@ pub enum Status {
     /// The store no longer holds what was adopted.
     PrintChanged,
     NotVerifiable,
-    /// The checks passed, but the builder's code reaches into the test
-    /// framework (`framework`): the person decides, never a silent green.
-    Asked,
+    /// The checks passed, but their runner shares the builder's code's
+    /// process (Cargo, vitest, jest: pass 4). A red there is reliable, it
+    /// fails closed; a green is no proof. Given to the review with the
+    /// reason: neither a green nor a question to the person.
+    GreenUnverifiable,
 }
+
+/// Why a green of a runner that is not separated proves nothing.
+pub const UNVERIFIABLE: &str = "The checks passed, but their runner shares the process of the code under test: a red there is reliable, a green is not proof.";
 
 /// A project check run after the adopted ones.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -1333,10 +1456,19 @@ pub struct Report {
     pub touched: Vec<Touched>,
     pub runs: Vec<Run>,
     pub project: Vec<ProjectRun>,
-    /// The mutation probe (pass 3): each mutant of the builder's diff the
-    /// checks ran against, and its fate; the seed it was drawn with.
+    /// The mutation probe (passes 3 and 4): each mutant of the builder's
+    /// diff the checks ran against, and its fate; the seed it was drawn
+    /// with. Information for the objection seat, never a decision.
     pub mutants: Vec<super::mutation::Tried>,
     pub mutation_seed: Option<u64>,
+    /// The builder's diff holds code, but no mutant of it was drawn, or
+    /// none could run: said as such, never read as a probe passed.
+    pub no_mutant_drawn: bool,
+    /// The objection seat's contestations (the adoption's, and this
+    /// control's when it was asked): the label "checks contested".
+    pub contested: Vec<super::Note>,
+    /// Contested here on a batch never sent back: back to its author, once.
+    pub back_to_author: bool,
     pub at: String,
 }
 
@@ -1361,6 +1493,9 @@ pub struct Control<'a> {
     pub tree: &'a str,
     pub jail: &'a Jail<'a>,
     pub project: Option<Project<'a>>,
+    /// The objection seat, asked when the mutants show something (a
+    /// survivor, or no mutant at all on a diff of code). `None`: not asked.
+    pub seat: Option<&'a dyn super::ObjectionSeat>,
 }
 
 fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report {
@@ -1375,6 +1510,9 @@ fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report
         project: Vec::new(),
         mutants: Vec::new(),
         mutation_seed: None,
+        no_mutant_drawn: false,
+        contested: Vec::new(),
+        back_to_author: false,
         at: chrono::Utc::now().to_rfc3339(),
     }
 }
@@ -1493,10 +1631,6 @@ fn decide(control: &Control<'_>) -> Report {
             .collect();
         return done;
     }
-    // The builder's code reaching into the test framework: asked about.
-    let reached = super::framework::manipulations(loaded.manifest.ecosystem, &names, &|name| {
-        read(control.tree, name)
-    });
     // Before each launch, and after the last: the store as adopted.
     let same = || unchanged(control.store, control.task, control.batch, &loaded.files);
     let runs = match run_checks_with(
@@ -1545,63 +1679,56 @@ fn decide(control: &Control<'_>) -> Report {
     };
     let mut done = report(control, status, reasons);
     done.runs = runs;
-    // Green on the builder's code: the adoption is definitive only once
-    // the checks kill the mutants of its diff (pass 3). A survivor asks.
-    if done.status == Status::Green && reached.is_empty() {
+    // Integrity says what a green proves: only a runner apart from the
+    // code under test gives a green that is one (pass 4).
+    let ecosystem = loaded.manifest.ecosystem;
+    if done.status == Status::Green && !separation::separated(ecosystem) {
+        done.status = Status::GreenUnverifiable;
+        done.reasons = vec![Reason::new("green_unverifiable", "", 0, UNVERIFIABLE)];
+    }
+    done.contested
+        .clone_from(&loaded.manifest.sufficiency.contested);
+    // Sufficiency, measured and shown: the mutants of the builder's diff,
+    // their fates to the objection seat. Never a status changed.
+    if matches!(done.status, Status::Green | Status::GreenUnverifiable) {
         let seed = super::probe::seed();
-        let tried = mutation_probe(control, &loaded, &names, seed, &same);
+        let (tried, code_diff) = mutation_probe(control, &loaded, &names, seed, &same);
         done.mutation_seed = Some(seed);
-        let survivors: Vec<Reason> = tried
-            .iter()
-            .filter(|tried| tried.fate == super::mutation::Fate::Survived)
-            .map(|tried| {
-                Reason::new(
-                    "mutant_survived",
-                    &tried.mutant.path,
-                    tried.mutant.line,
-                    tried.mutant.diff(),
-                )
-            })
-            .collect();
-        // Mutants drawn and none of them ran: the probe proved nothing
-        // (code that refuses to load once changed makes every mutant
-        // stillborn): asked too, never a silent green.
-        let unproved = !tried.is_empty()
+        done.no_mutant_drawn = code_diff
             && tried
                 .iter()
                 .all(|tried| tried.fate == super::mutation::Fate::Stillborn);
-        done.mutants = tried;
-        if !survivors.is_empty() {
-            done.status = Status::Asked;
-            done.reasons = survivors;
-        } else if unproved {
-            done.status = Status::Asked;
-            done.reasons = vec![Reason::new(
-                "mutants_stillborn",
-                "",
-                0,
-                "No mutant of the builder's code could run: the checks were not shown to tell it from a changed one.",
-            )];
-        }
-    }
-    if done.status == Status::Green && !reached.is_empty() {
-        done.status = Status::Asked;
-        done.reasons = reached
+        let survived = tried
             .iter()
-            .map(|t| {
-                let rule = if t.why == super::framework::NOT_SEPARATED {
-                    "not_separated"
-                } else {
-                    "framework"
-                };
-                Reason::new(rule, &t.path, 0, t.why.clone())
-            })
-            .collect();
-        done.touched = reached;
+            .any(|tried| tried.fate == super::mutation::Fate::Survived);
+        if let (Some(seat), true) = (control.seat, survived || done.no_mutant_drawn) {
+            let proposal = super::Proposal {
+                ecosystem,
+                files: loaded.files.clone(),
+            };
+            let message = super::objection::user_message(
+                &loaded.manifest.interface,
+                &proposal,
+                &super::objection::Evidence {
+                    notes: &loaded.manifest.sufficiency.notes,
+                    stubs_passed: &loaded.manifest.sufficiency.stubs_passed,
+                    stubs_unrun: loaded.manifest.sufficiency.stubs_unrun.as_deref(),
+                    mutants: &tried,
+                    no_mutant_drawn: done.no_mutant_drawn,
+                },
+            );
+            if let super::objection::Verdict::Contested(reasons) =
+                super::objection::decide(seat.contest(&message).as_deref())
+            {
+                done.back_to_author = !loaded.manifest.sufficiency.returned;
+                done.contested.extend(reasons.iter().map(super::Note::from));
+            }
+        }
+        done.mutants = tried;
     }
     if let Some(project) = &control.project {
         done.project = project_checks(project);
-        if matches!(done.status, Status::Green | Status::Asked)
+        if matches!(done.status, Status::Green | Status::GreenUnverifiable)
             && done.project.iter().any(|run| run.exit != Some(0))
         {
             done.status = Status::Red;
@@ -1617,15 +1744,17 @@ fn decide(control: &Control<'_>) -> Report {
 }
 
 /// The mutation probe of a control: the mutants of the builder's diff
-/// (`mutation`), at most its budget, each run like the control itself (the
-/// same proxies, the same jails), and each one's fate.
+/// (`mutation`), every one when affordable, else a draw without bias, each
+/// run like the control itself (the same proxies, the same jails), in
+/// parallel and bounded, and each one's fate; and whether the diff held
+/// code at all.
 fn mutation_probe(
     control: &Control<'_>,
     loaded: &store::Loaded,
     changed: &[String],
     seed: u64,
-    same: &dyn Fn() -> Result<(), Broken>,
-) -> Vec<super::mutation::Tried> {
+    same: &(dyn Fn() -> Result<(), Broken> + Sync),
+) -> (Vec<super::mutation::Tried>, bool) {
     use super::mutation::{self, Fate, Tried};
     let ecosystem = loaded.manifest.ecosystem;
     let lang = super::vet::lang(ecosystem);
@@ -1637,14 +1766,27 @@ fn mutation_probe(
             .flatten()
             .and_then(|bytes| String::from_utf8(bytes).ok())
     };
+    // What a Rust crate loads by `#[path]` is its code, whatever its name.
+    let mut loaded_by_path = BTreeSet::new();
+    if ecosystem == Ecosystem::Cargo {
+        for name in changed {
+            if name.to_ascii_lowercase().ends_with(".rs") {
+                if let Some(now) = read(control.tree, name) {
+                    loaded_by_path.extend(mutation::rust_path_targets(name, &now));
+                }
+            }
+        }
+    }
     let mut all = Vec::new();
+    let mut code_diff = false;
     for name in changed {
-        if !mutation::is_code_of(lang, name) {
+        if !mutation::is_code_of(lang, name) && !loaded_by_path.contains(name) {
             continue;
         }
         let Some(now) = read(control.tree, name) else {
             continue;
         };
+        code_diff = true;
         all.extend(mutation::of_file(
             lang,
             name,
@@ -1652,10 +1794,13 @@ fn mutation_probe(
             &now,
         ));
     }
-    let picked = mutation::drawn(all, &mut super::probe::Draw::new(seed));
+    let picked = mutation::drawn(
+        all,
+        mutation::affordable(ecosystem),
+        &mut super::probe::Draw::new(seed),
+    );
     let files: Vec<String> = loaded.files.iter().map(|file| file.path.clone()).collect();
-    let mut out = Vec::new();
-    for mutant in picked {
+    let fates = in_parallel(picked.clone(), &|mutant: mutation::Mutant| {
         let overlay = [CheckFile {
             path: mutant.path.clone(),
             content: mutant.content.clone(),
@@ -1669,7 +1814,7 @@ fn mutation_probe(
             &Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface),
             same,
         );
-        let fate = match ran {
+        match ran {
             Err(_) => Fate::Stillborn,
             Ok(runs) => {
                 let verdicts: Vec<Option<bool>> = files
@@ -1684,10 +1829,14 @@ fn mutation_probe(
                     Fate::Stillborn
                 }
             }
-        };
-        out.push(Tried { mutant, fate });
-    }
-    out
+        }
+    });
+    let tried = picked
+        .into_iter()
+        .zip(fates)
+        .map(|(mutant, fate)| Tried { mutant, fate })
+        .collect();
+    (tried, code_diff)
 }
 
 /// Whether the store still holds `batch` of `task` as `files`: read again

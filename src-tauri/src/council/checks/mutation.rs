@@ -16,21 +16,19 @@
 //!   constant ± 1, a `return` of the input, a branch removed, a condition
 //!   negated, a statement removed, a string emptied. Only on the lines the
 //!   builder added or changed, comments and strings read apart.
-//! - A budget of [`BUDGET`] mutants per control, drawn across the operators
-//!   (round robin, the draw seeded and written in the report): each costs
-//!   one run.
+//! - Pass 4: every mutant when they are few enough to run
+//!   ([`affordable`]), else as many drawn without bias (a shuffle seeded and
+//!   written in the report, never an order of names). Each costs one run;
+//!   the runs go in parallel, bounded.
 //! - A mutant that does not even run (a syntax error, a build that fails)
 //!   proves nothing: stillborn, not counted.
-//! - A mutant the checks kill: one test failed. One that survives: the task
-//!   is not green; the person sees the mutant as a diff and decides. An
-//!   equivalent mutant (one that changes nothing) is the person's to judge,
-//!   never refused automatically.
+//! - Pass 4 (the pilot's decision): what the mutants show is INFORMATION.
+//!   A survivor never asks the person and never takes a green away: it
+//!   goes, as a diff, to the objection seat, which contests the checks or
+//!   accepts them. No mutant drawn from a diff that holds code is said as
+//!   such, never read as a probe passed.
 //! - With the separation, a mutant runs through the same proxies and the
 //!   same jails as the control itself.
-//!
-//! An adoption is provisional at step 0 (red by assertion, the plausible
-//! stubs killed) and definitive at the control (the mutants killed): a task
-//! is never green on a provisional adoption.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -41,8 +39,15 @@ use serde::Serialize;
 use super::probe::Draw;
 use super::vet::{self, Lang};
 
-/// The most mutants one control runs.
-pub const BUDGET: usize = 6;
+/// The most mutants one control runs for `ecosystem`: all of them up to
+/// this, a draw without bias past it. A Cargo mutant is a build.
+#[must_use]
+pub fn affordable(ecosystem: super::Ecosystem) -> usize {
+    match ecosystem {
+        super::Ecosystem::Cargo => 8,
+        _ => 24,
+    }
+}
 
 #[allow(clippy::expect_used)]
 fn fixed(pattern: &str) -> Regex {
@@ -59,6 +64,10 @@ pub struct Mutant {
     pub operator: &'static str,
     pub before: String,
     pub after: String,
+    /// It changes a condition (a branch, a negation, a conditional
+    /// expression): shown to the objection seat whatever its fate.
+    #[serde(default)]
+    pub conditional: bool,
     #[serde(skip)]
     pub content: String,
 }
@@ -295,6 +304,63 @@ fn line_mutants(
         out.push(("branch removed", removed));
         out.push(("condition negated", negated));
     }
+    // A conditional expression (pass 4, D3): its condition negated, and
+    // the branch it takes forced.
+    match lang {
+        Lang::Python => {
+            static TERNARY: LazyLock<Regex> = LazyLock::new(|| fixed(r"\sif\s+(.+?)\s+else\s"));
+            let head = trimmed.split_whitespace().next().unwrap_or_default();
+            if !matches!(head, "if" | "elif" | "while" | "else:" | "for") {
+                for found in TERNARY.captures_iter(code) {
+                    let condition = found.get(1).map_or(0..0, |m| m.range());
+                    let mut negated = raw.to_string();
+                    negated.replace_range(
+                        condition.clone(),
+                        &format!("not ({})", &raw[condition.clone()]),
+                    );
+                    out.push(("conditional expression negated", negated));
+                    let mut forced = raw.to_string();
+                    forced.replace_range(condition, "False");
+                    out.push(("conditional expression forced", forced));
+                }
+            }
+        }
+        Lang::Js => {
+            let mut at = 0;
+            while let Some(found) = code[at..].find(" ? ") {
+                let start = at + found;
+                for (operator, with) in [
+                    ("conditional expression forced", " && false ? "),
+                    ("conditional expression negated", " || true ? "),
+                ] {
+                    let mut line = raw.to_string();
+                    line.replace_range(start..start + 3, with);
+                    out.push((operator, line));
+                }
+                at = start + 3;
+            }
+        }
+        Lang::Rust => {
+            static INLINE: LazyLock<Regex> = LazyLock::new(|| fixed(r"[=(,]\s*if\s+(.+?)\s*\{"));
+            if !trimmed.starts_with("if ") && !trimmed.starts_with("} else") {
+                for found in INLINE.captures_iter(code) {
+                    let condition = found.get(1).map_or(0..0, |m| m.range());
+                    if raw[condition.clone()].trim_start().starts_with("let ") {
+                        continue;
+                    }
+                    let mut negated = raw.to_string();
+                    negated.replace_range(
+                        condition.clone(),
+                        &format!("!({})", &raw[condition.clone()]),
+                    );
+                    out.push(("conditional expression negated", negated));
+                    let mut forced = raw.to_string();
+                    forced.replace_range(condition, "false");
+                    out.push(("conditional expression forced", forced));
+                }
+            }
+        }
+    }
     // A statement removed: a simple line, never a definition, a block, a
     // binding (removing it would not build).
     let opens = |text: &str| {
@@ -366,6 +432,7 @@ pub(crate) fn of_file(lang: Lang, path: &str, before: Option<&str>, now: &str) -
                 operator,
                 before: raw_lines[index].to_string(),
                 after: new_line,
+                conditional: operator.starts_with("condition") || operator == "branch removed",
                 content,
             });
         }
@@ -373,24 +440,50 @@ pub(crate) fn of_file(lang: Lang, path: &str, before: Option<&str>, now: &str) -
     out
 }
 
-/// At most [`BUDGET`] of `all`, drawn across the operators: one of each in
-/// turn, the draw picking which.
+/// The mutants a control runs: every one when there are at most `cap`
+/// (two with the same text counted once), else `cap` of them drawn
+/// uniformly by a shuffle of the seed's, never an order of names (pass 4,
+/// D4).
 #[must_use]
-pub fn drawn(mut all: Vec<Mutant>, draw: &mut Draw) -> Vec<Mutant> {
-    let mut by_operator: std::collections::BTreeMap<&'static str, Vec<Mutant>> =
-        std::collections::BTreeMap::new();
-    for mutant in all.drain(..) {
-        by_operator.entry(mutant.operator).or_default().push(mutant);
+pub fn drawn(all: Vec<Mutant>, cap: usize, draw: &mut Draw) -> Vec<Mutant> {
+    let mut seen = BTreeSet::new();
+    let mut out: Vec<Mutant> = all
+        .into_iter()
+        .filter(|mutant| seen.insert((mutant.path.clone(), mutant.content.clone())))
+        .collect();
+    // Fisher-Yates, from the end.
+    for last in (1..out.len()).rev() {
+        let pick = draw.index(last + 1);
+        out.swap(last, pick);
     }
+    out.truncate(cap);
+    out
+}
+
+/// The files a Rust file `path` (its text `raw`) brings into its crate by
+/// `#[path = "..."]`, whatever their extension: code the runner loads
+/// (pass 4, D3).
+#[must_use]
+pub(crate) fn rust_path_targets(path: &str, raw: &str) -> Vec<String> {
+    static PATH: LazyLock<Regex> = LazyLock::new(|| fixed(r#"#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]"#));
+    let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
     let mut out = Vec::new();
-    while out.len() < BUDGET && by_operator.values().any(|list| !list.is_empty()) {
-        for list in by_operator.values_mut() {
-            if list.is_empty() || out.len() >= BUDGET {
-                continue;
+    for found in PATH.captures_iter(raw) {
+        let mut parts: Vec<&str> = if dir.is_empty() {
+            Vec::new()
+        } else {
+            dir.split('/').collect()
+        };
+        for part in found[1].split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other),
             }
-            let at = draw_index(draw, list.len());
-            out.push(list.remove(at));
         }
+        out.push(parts.join("/"));
     }
     out
 }
@@ -407,7 +500,7 @@ pub(crate) fn is_code_of(lang: Lang, path: &str) -> bool {
     let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
     let of_lang = match lang {
         Lang::Python => ext == "py",
-        Lang::Js => matches!(ext, "js" | "mjs" | "cjs"),
+        Lang::Js => matches!(ext, "js" | "mjs" | "cjs" | "ts" | "mts" | "cts"),
         Lang::Rust => ext == "rs",
     };
     let test = [
@@ -424,10 +517,6 @@ pub(crate) fn is_code_of(lang: Lang, path: &str) -> bool {
             .skip(1)
             .any(|part| matches!(part, "tests" | "test" | "__tests__"));
     of_lang && !test && super::harness::harness_name(path).is_none() && !name.ends_with("build.rs")
-}
-
-fn draw_index(draw: &mut Draw, count: usize) -> usize {
-    draw.index(count)
 }
 
 #[cfg(test)]
@@ -485,14 +574,62 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_is_drawn_across_operators() {
+    fn every_mutant_runs_when_affordable_else_a_draw_without_bias() {
         let all = of_file(Lang::Python, "slug.py", Some(PY_BEFORE), PY_NOW);
         let total = all.len();
-        let picked = drawn(all, &mut Draw::new(5));
-        assert!(picked.len() <= BUDGET && picked.len() == total.min(BUDGET));
-        assert!(operators(&picked).len() >= 4);
+        assert!(total <= affordable(super::super::Ecosystem::Pytest));
+        // Affordable: every one, whatever the seed.
+        let picked = drawn(all.clone(), 24, &mut Draw::new(5));
+        assert_eq!(picked.len(), total);
         // A mutant's diff names its place and its change.
         assert!(picked[0].diff().starts_with("--- slug.py:"));
+        // Past the cap: each mutant is drawn about as often as another,
+        // the last operator by name included (the audit's D4: the order of
+        // a map's keys drew the same six every time).
+        let mut counts = std::collections::BTreeMap::new();
+        for seed in 0..400 {
+            for mutant in drawn(all.clone(), 3, &mut Draw::new(seed)) {
+                *counts
+                    .entry((mutant.line, mutant.after.clone()))
+                    .or_insert(0) += 1;
+            }
+        }
+        assert_eq!(counts.len(), total, "every mutant drawn at least once");
+        let expected = 400 * 3 / total;
+        assert!(
+            counts
+                .values()
+                .all(|count| *count * 3 >= expected && *count <= expected * 3),
+            "{counts:?}"
+        );
+    }
+
+    #[test]
+    fn conditional_expressions_and_what_the_runner_loads_are_mutated() {
+        let py = "def slugify(text):\n    return _refuse() if text is None else text.lower()\n";
+        let ops = operators(&of_file(Lang::Python, "slug.py", None, py));
+        assert!(ops.contains("conditional expression negated"), "{ops:?}");
+        assert!(ops.contains("conditional expression forced"), "{ops:?}");
+        let js = "export const slugify = (text) => (text == null ? fail() : text.toLowerCase());\n";
+        let ops = operators(&of_file(Lang::Js, "src/slug_impl.ts", None, js));
+        assert!(ops.contains("conditional expression forced"), "{ops:?}");
+        let rs = "pub fn f(text: &str) -> String {\n    let out = if text.is_empty() { \"x\".to_string() } else { text.to_lowercase() };\n    out\n}\n";
+        let ops = operators(&of_file(Lang::Rust, "src/lib.rs", None, rs));
+        assert!(ops.contains("conditional expression negated"), "{ops:?}");
+        for path in ["src/slug_impl.ts", "src/a.mts", "src/a.cts", "src/a.mjs"] {
+            assert!(is_code_of(Lang::Js, path), "{path}");
+        }
+        assert_eq!(
+            rust_path_targets(
+                "src/lib.rs",
+                "#[path = \"slug_impl.txt\"]\npub mod slug_impl;\n"
+            ),
+            vec!["src/slug_impl.txt".to_string()]
+        );
+        assert_eq!(
+            rust_path_targets("src/a/mod.rs", "#[path=\"../b.RS\"] mod b;"),
+            vec!["src/b.RS".to_string()]
+        );
     }
 
     /// The pass-3 measure's a11y: a string inside a call of code

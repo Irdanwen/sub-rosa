@@ -105,8 +105,15 @@ fn every_falsified_check_is_refused_for_its_rule() {
             continue;
         }
         statically += 1;
+        // Pass 4: what says how much a check holds (it never touches the
+        // interface, it tests a copy of it) is a note for the objection
+        // seat, never a refusal; the rest still refuses.
+        let noted = matches!(rule.as_str(), "no_interface" | "mock_interface");
         match &decision {
-            Decision::Refuse(reasons) if reasons.iter().any(|reason| reason.rule == rule) => {}
+            Decision::Refuse(reasons)
+                if !noted && reasons.iter().any(|reason| reason.rule == rule) => {}
+            Decision::Ask(reasons) if noted && reasons.iter().any(|reason| reason.rule == rule) => {
+            }
             other => misses.push(format!("{}: wanted {rule}, got {other:?}", file.display())),
         }
     }

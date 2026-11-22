@@ -64,6 +64,17 @@ def _boundary(project, names, pipes, tree, checks, runner_tmp, hits, current):
     initial_env = dict(os.environ)
     initial_cwd = os.getcwd()
     exceptions = {}
+    # The bases a class of the project's errors may have: data errors, a
+    # closed list. Never `AssertionError`, `KeyboardInterrupt`,
+    # `SystemExit`, `GeneratorExit`, `StopIteration` or pytest's outcomes.
+    data_errors = {name: getattr(builtins, name) for name in (
+        "ArithmeticError", "AttributeError", "BufferError", "EOFError", "FileExistsError",
+        "FileNotFoundError", "FloatingPointError", "ImportError", "IndexError", "IsADirectoryError",
+        "KeyError", "LookupError", "ModuleNotFoundError", "NameError", "NotADirectoryError",
+        "NotImplementedError", "OSError", "OverflowError", "PermissionError", "RecursionError",
+        "RuntimeError", "TimeoutError", "TypeError", "UnboundLocalError", "UnicodeDecodeError",
+        "UnicodeEncodeError", "UnicodeError", "ValueError", "ZeroDivisionError",
+    )}
 
     def ask(message):
         if os.getcwd() != initial_cwd:
@@ -90,18 +101,23 @@ def _boundary(project, names, pipes, tree, checks, runner_tmp, hits, current):
         return decode(reply["ok"])
 
     def exception_class(description):
-        name = description.get("name", "Exception")
-        found = getattr(builtins, name, None)
-        if isinstance(found, type) and issubclass(found, BaseException) and name in description.get("bases", []):
-            return found
-        key = description.get("id", name)
+        # Always a class made here (pass 4, D5), never one of the runner's
+        # own: the project names it, and the project is not trusted with
+        # what the runner's own classes mean (an assertion, an interrupt,
+        # an exit, a skip). Its base is the first of its bases in a closed
+        # list of data errors, so `pytest.raises(ValueError)` holds; else
+        # `Exception`.
+        name = str(description.get("name", "Exception"))
+        if not name.isidentifier():
+            name = "ProjectError"
+        key = (str(description.get("id", name)), name)
         made = exceptions.get(key)
         if made is None:
             base = Exception
             for candidate in description.get("bases", []):
-                value = getattr(builtins, candidate, None)
-                if isinstance(value, type) and issubclass(value, Exception):
-                    base = value
+                found = data_errors.get(candidate) if isinstance(candidate, str) else None
+                if found is not None:
+                    base = found
                     break
             made = type(name, (base,), {"__module__": "subrosa.project"})
             exceptions[key] = made
@@ -113,7 +129,13 @@ def _boundary(project, names, pipes, tree, checks, runner_tmp, hits, current):
         try:
             return cls(*args)
         except Exception:
-            return cls(description.get("text", ""))
+            pass
+        try:
+            return cls(str(description.get("text", "")))
+        except Exception:
+            made = cls.__new__(cls)
+            made.args = (str(description.get("text", "")),)
+            return made
 
     def plain(value):
         # A value the check may pass: JSON, tuples, sets, bytes, a handle.

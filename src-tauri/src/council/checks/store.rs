@@ -89,6 +89,11 @@ pub struct Manifest {
     #[serde(default)]
     pub probe_seed: Option<u64>,
     pub batch: String,
+    /// What was measured of how much the checks hold, and the objection
+    /// seat's word (pass 4): information for the review, never part of the
+    /// print, never a decision.
+    #[serde(default)]
+    pub sufficiency: super::Sufficiency,
 }
 
 /// An adopted batch, verified: its manifest and the bytes of its files.
@@ -351,6 +356,7 @@ impl Store {
             author_model,
             deps,
             ("", None),
+            &super::Sufficiency::default(),
         )
     }
 
@@ -367,6 +373,7 @@ impl Store {
         author_model: &str,
         deps: &[(String, String)],
         card: (&str, Option<u64>),
+        sufficiency: &super::Sufficiency,
     ) -> Result<Manifest, Broken> {
         let manifest = self.write_batch(
             task,
@@ -377,6 +384,7 @@ impl Store {
             author_model,
             deps,
             card,
+            sufficiency,
         )?;
         self.set_latest(task, &manifest.batch)?;
         Ok(manifest)
@@ -393,6 +401,7 @@ impl Store {
         author_model: &str,
         deps: &[(String, String)],
         card: (&str, Option<u64>),
+        sufficiency: &super::Sufficiency,
     ) -> Result<Manifest, Broken> {
         let (interface, probe_seed) = card;
         let mut prints: Vec<(String, String)> = files
@@ -423,6 +432,7 @@ impl Store {
             interface: interface.to_string(),
             probe_seed,
             batch,
+            sufficiency: sufficiency.clone(),
         };
         write_owned(
             &dir.join(MANIFEST),
