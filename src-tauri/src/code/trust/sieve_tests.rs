@@ -537,6 +537,8 @@ struct Sieve {
     /// The CLI's jail, where the system has one (macOS).
     profile: Option<PathBuf>,
     hermes_home: PathBuf,
+    /// The installed runtime, by its link in the sieve's data folder.
+    runtime: Option<PathBuf>,
     store: PathBuf,
     home: PathBuf,
     /// `PATH` as the runtime's terminal has it: the hostile profile, then
@@ -560,6 +562,17 @@ impl Sieve {
         std::fs::create_dir_all(&witnesses).unwrap();
         let url = package_manager_server(&base, &witnesses);
         trapped(&folder, &url);
+        // The installed runtime, linked into the sieve's own data folder as
+        // the CLI's real-runtime test links it (`code::cli::run_tests`), so
+        // the jail is built for the runtime the sieve runs: the CLI's jail
+        // closes every build's data folder but its own runtime, and one
+        // built for a data folder without a runtime refuses the installed
+        // one, its Python first.
+        let runtime = installed_runtime().map(|installed| {
+            let link = data.join("hermes-runtime");
+            std::os::unix::fs::symlink(installed, &link).unwrap();
+            link
+        });
         let profile = jailed.then(|| jail_profile(&base, &data, &folder, url_port(&url)));
         let hermes_home = crate::hermes_bridge::headless::code_hermes_home(&data);
         std::fs::create_dir_all(hermes_home.join("workspace")).unwrap();
@@ -588,6 +601,7 @@ impl Sieve {
             witnesses,
             profile,
             hermes_home,
+            runtime,
             store,
             home,
             path: String::new(),
@@ -602,6 +616,25 @@ impl Sieve {
         let out = output_within(child, Duration::from_secs(60)).expect("the guard did not end");
         sieve.path = String::from_utf8_lossy(&out.stdout).into_owned();
         assert!(sieve.path.starts_with('/'), "{}", sieve.path);
+        if let Some((python, _)) = sieve.hermes() {
+            // The jail runs the runtime's real Python (the venv's link to
+            // its interpreter, out of the data folder: uv's, in a
+            // development build), as the CLI's does: said here, before any
+            // sieve reads its silence.
+            let mut start = sieve.jailed(&python);
+            start
+                .args(["-I", "-c", "import sys; print(sys.base_prefix)"])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            let out = output_within(start.spawn().unwrap(), Duration::from_secs(60))
+                .expect("the runtime's Python did not end");
+            assert!(
+                out.status.success(),
+                "the jail refuses the runtime's Python: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
         Some(sieve)
     }
 
@@ -841,13 +874,25 @@ fn no_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
     );
 }
 
-/// The installed runtime's Python and source, if any (the sieve of writes
-/// runs Hermes' own `write_file`).
-fn installed_hermes() -> Option<(PathBuf, PathBuf)> {
-    let agent = PathBuf::from(std::env::var_os("HOME")?)
-        .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent");
-    let python = agent.join("venv/bin/python3");
-    python.exists().then_some((python, agent))
+/// The runtime the app installed in this build's data folder, if any (the
+/// sieves of background commands and of writes run its own Python and
+/// code).
+fn installed_runtime() -> Option<PathBuf> {
+    let runtime = PathBuf::from(std::env::var_os("HOME")?)
+        .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime");
+    runtime
+        .join("hermes-agent/venv/bin/python3")
+        .exists()
+        .then_some(runtime)
+}
+
+impl Sieve {
+    /// The runtime's Python and source, by the path the CLI starts them
+    /// from (its data folder's `hermes-runtime`), if one is installed.
+    fn hermes(&self) -> Option<(PathBuf, PathBuf)> {
+        let agent = self.runtime.as_ref()?.join("hermes-agent");
+        Some((agent.join("venv/bin/python3"), agent))
+    }
 }
 
 /// Runs Hermes' own `ShellFileOperations.write_file` over its own
@@ -890,7 +935,7 @@ impl Sieve {
         config: &str,
         files: &[String],
     ) -> (String, Vec<serde_json::Value>) {
-        let (python, agent) = installed_hermes().unwrap();
+        let (python, agent) = self.hermes().unwrap();
         std::fs::write(self.hermes_home.join("config.yaml"), config).unwrap();
         let probe = self.base.join("write_probe.py");
         std::fs::write(&probe, WRITE_PROBE).unwrap();
@@ -1010,7 +1055,7 @@ impl Sieve {
         commands: &[&str],
         shell: Option<&Path>,
     ) -> (String, String, Vec<serde_json::Value>) {
-        let (python, agent) = installed_hermes().unwrap();
+        let (python, agent) = self.hermes().unwrap();
         let probe = self.base.join("background_probe.py");
         std::fs::write(&probe, BACKGROUND_PROBE).unwrap();
         let listing = self.base.join("background_commands.json");
@@ -1061,7 +1106,7 @@ impl Sieve {
 #[ignore = "runs the installed runtime's background launcher under the jail in a trapped folder; free"]
 fn no_background_command_allowed_before_the_trust_runs_a_file_of_the_folder() {
     let Some(sieve) = Sieve::new() else { return };
-    if installed_hermes().is_none() {
+    if sieve.hermes().is_none() {
         eprintln!("no installed runtime in the debug data folder: skipped");
         return;
     }
@@ -1186,7 +1231,7 @@ fn no_nested_shell_or_hook_allowed_before_the_trust_runs_a_file_of_the_folder() 
             ran.push(((*line).to_string(), found));
         }
     }
-    if installed_hermes().is_some() {
+    if sieve.hermes().is_some() {
         let (shell, _, reports) = sieve.background_with_hermes(&allowed, None);
         assert!(
             shell.contains(crate::code::plugin::PLUGIN_NAME),
@@ -1260,7 +1305,7 @@ const NESTED: &[&str] = &[
 #[ignore = "runs the installed runtime's write_file under the jail in a trapped folder; free"]
 fn no_write_allowed_before_the_trust_runs_a_linter_of_the_folder() {
     let Some(sieve) = Sieve::new() else { return };
-    if installed_hermes().is_none() {
+    if sieve.hermes().is_none() {
         eprintln!("no installed runtime in the debug data folder: skipped");
         return;
     }
