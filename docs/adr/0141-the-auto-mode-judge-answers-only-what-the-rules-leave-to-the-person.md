@@ -1163,9 +1163,18 @@ decision, applied:
   and normalized (its blanks out, to the end of the comment), is compared
   between the base and the run (second review: a count by prefix let an
   `@ts-expect-error` become `@ts-nocheck`, or a `# type: ignore[x]` become
-  `# mypy: ignore-errors`); ANY change (an addition, a replacement, a
-  removal that moves another, a new file that holds one) makes the type
-  check not verifiable, never a green, and the diff is shown for review. `x!` is ordinary code. No option was found that makes a
+  `# mypy: ignore-errors`); a third review found the multiset blind to
+  position (a base's `@ts-ignore` moved above a new error, or left in
+  place over a rewritten line), so what is compared is the ORDERED
+  sequence of pairs (directive normalized, the line of code it covers
+  normalized: the same line when the directive ends a line of code, else
+  the next line). ANY difference (an addition, a replacement, a removal,
+  a move, the covered line rewritten, a new file that holds one) makes
+  the type check not verifiable, never a green, and the diff is shown for
+  review. A file that carries a file-wide directive (`@ts-nocheck`, any
+  `# mypy:`, any `# pyright:` but the line's `# pyright: ignore`), in the
+  base or in the run, and that the run changes: its types are "not
+  verified", said as such, never a green. `x!` is ordinary code. No option was found that makes a
   checker disregard every setting the source writes (pyright's
   `enableTypeIgnoreComments` covers `# type: ignore` alone, and lives in
   the base's configuration, never taken from the run), so what the run

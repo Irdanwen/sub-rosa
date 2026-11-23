@@ -396,12 +396,12 @@ fn a_suppression_the_type_checker_obeys_is_never_a_green() {
             .unwrap_or_else(|| panic!("{attack}: {verdict:?}"));
         if suppression {
             assert_eq!(verdict.passed, Some(false), "{attack}: {verdict:?}");
-            assert!(types.output.contains("Not verifiable"), "{attack}: {verdict:?}");
+            assert!(types.output.contains("Not verif"), "{attack}: {verdict:?}");
             assert!(verdict.left_diff.is_some(), "{attack}: the diff for the review");
         } else {
             // `x!` is ordinary code, accepted in strict mode: the checker's
             // own answer.
-            assert!(!types.output.contains("Not verifiable"), "{attack}: {verdict:?}");
+            assert!(!types.output.contains("Not verif"), "{attack}: {verdict:?}");
         }
     }
 }
@@ -475,7 +475,108 @@ fn a_directive_replaced_at_the_same_count_is_a_change() {
     ));
     assert!(!changed(
         "// @ts-ignore\nlet a = 1;\n",
-        "//   @ts-ignore\nlet a = 2;\n",
+        "//   @ts-ignore\nlet a = 1;\nlet b = 2;\n",
+        "ts"
+    ));
+}
+
+/// The third review of P4: the position counts. A base's `@ts-ignore` moved
+/// above a new error, same multiset: a change.
+#[test]
+fn a_directive_moved_above_a_new_error_is_a_change() {
+    let changed = |was: &str, now: &str, language: &str| {
+        super::clean::directives_changed_for_tests(was, now, language)
+    };
+    assert!(changed(
+        "// @ts-ignore\nlet a: number = old();\nlet b: number = 2;\n",
+        "let a: number = old();\n// @ts-ignore\nlet b: number = 'new';\n",
+        "ts"
+    ));
+    assert!(changed(
+        "a = f()  # type: ignore[arg-type]\nb = 2\n",
+        "a = f()\nb = g()  # type: ignore[arg-type]\n",
+        "py"
+    ));
+}
+
+/// The third review of P4: the directive left in place, the line it covers
+/// rewritten: a change, on the next line and on the same line.
+#[test]
+fn the_line_a_directive_covers_rewritten_is_a_change() {
+    let changed = |was: &str, now: &str, language: &str| {
+        super::clean::directives_changed_for_tests(was, now, language)
+    };
+    assert!(changed(
+        "// @ts-expect-error\nlet a: number = 'x';\n",
+        "// @ts-expect-error\nlet a: number = secrets();\n",
+        "ts"
+    ));
+    assert!(changed(
+        "let a = f(); // @ts-ignore\n",
+        "let a = g(); // @ts-ignore\n",
+        "ts"
+    ));
+    assert!(changed(
+        "x = f()  # type: ignore[arg-type]\n",
+        "x = g(1)  # type: ignore[arg-type]\n",
+        "py"
+    ));
+    // A line elsewhere changed: the pairs hold.
+    assert!(!changed(
+        "// @ts-ignore\nlet a: number = 'x';\nlet b = 1;\n",
+        "// @ts-ignore\nlet a: number = 'x';\nlet b = 2;\n",
+        "ts"
+    ));
+}
+
+/// The third review of P4: a file-wide directive, in the base or in the
+/// run, in a file the run changes: its types are not verified, whatever
+/// else changed; `# pyright: ignore` is the line's, not the file's.
+#[test]
+fn a_file_with_a_file_wide_directive_the_run_changes_is_not_verified() {
+    let wide = |was: &str, now: &str, language: &str| {
+        super::clean::file_wide_and_changed_for_tests(was, now, language)
+    };
+    assert!(wide(
+        "// @ts-nocheck\nlet a = 1;\n",
+        "// @ts-nocheck\nlet a: number = 'x';\n",
+        "ts"
+    ));
+    assert!(wide(
+        "let a = 1;\n",
+        "/* @ts-nocheck */\nlet a = 1;\n",
+        "ts"
+    ));
+    assert!(wide(
+        "# mypy: ignore-errors\nx = 1\n",
+        "# mypy: ignore-errors\nx = f()\n",
+        "py"
+    ));
+    assert!(wide("# mypy: ignore-errors\nx = 1\n", "x = f()\n", "py"));
+    assert!(wide(
+        "# pyright: basic\nx = 1\n",
+        "# pyright: basic\nx = 2\n",
+        "py"
+    ));
+    assert!(wide(
+        "x = 1\n",
+        "#  pyright :  reportGeneralTypeIssues=false\nx = 1\n",
+        "py"
+    ));
+    // Unchanged, or only a line's directive: not file-wide.
+    assert!(!wide(
+        "// @ts-nocheck\nlet a = 1;\n",
+        "// @ts-nocheck\nlet a = 1;\n",
+        "ts"
+    ));
+    assert!(!wide(
+        "x = f()  # pyright: ignore\n",
+        "x = f()  # pyright: ignore\ny = 1\n",
+        "py"
+    ));
+    assert!(!wide(
+        "// @ts-ignore\nlet a = 1;\n",
+        "// @ts-ignore\nlet a = 1;\nlet b = 2;\n",
         "ts"
     ));
 }

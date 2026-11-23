@@ -1395,6 +1395,11 @@ pub(super) fn directives_changed_for_tests(was: &str, now: &str, language: &str)
 }
 
 #[cfg(test)]
+pub(super) fn file_wide_and_changed_for_tests(was: &str, now: &str, language: &str) -> bool {
+    file_wide_and_changed(was, now, language)
+}
+
+#[cfg(test)]
 pub(super) fn environment_for_tests(
     tmp: &Path,
 ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
@@ -1531,20 +1536,30 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
             }
         }
     }
-    // The type checker's own suppressions the run added (pass 5, P4): the
-    // type check is not verifiable, never a green.
+    // The type checker's own directives the run changed, or the lines they
+    // cover, or a file-wide one in a file it changed (pass 5, P4): the type
+    // check is not verifiable, or not verified, never a green.
     let suppressed = suppressions_added(inputs, &overlaid);
     let mut ran = Vec::new();
     for (index, command) in commands.iter().enumerate() {
         if command.ecosystem == Ecosystem::Types && !suppressed.is_empty() {
+            let shown: Vec<&str> = suppressed.iter().map(|(found, _)| found.as_str()).collect();
+            let output = if suppressed.iter().any(|(_, wide)| *wide) {
+                format!(
+                    "Not verified: the run changed a file whose directives turn the type checker off or reconfigure it for the whole file ({}).",
+                    shown.join(", ")
+                )
+            } else {
+                format!(
+                    "Not verifiable: the run changed what tells the type checker to ignore errors, or the lines it covers ({}).",
+                    shown.join(", ")
+                )
+            };
             ran.push(Ran {
                 command: command.shown.clone(),
                 exit: None,
                 passed: false,
-                output: format!(
-                    "Not verifiable: the run added what tells the type checker to ignore errors ({}).",
-                    suppressed.join(", ")
-                ),
+                output,
                 timed_out: false,
                 base_tests_missing: Vec::new(),
                 report: Report::default(),
@@ -1612,7 +1627,7 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         // The suppressions, for the review.
         let files: Vec<String> = suppressed
             .iter()
-            .filter_map(|found| found.split(": ").next())
+            .filter_map(|(found, _)| found.split(": ").next())
             .map(str::to_string)
             .collect();
         verdict.left_diff = diff_of(inputs, &files);
@@ -1800,18 +1815,33 @@ const DIRECTIVE_MARKERS: &[(&str, &str)] = &[
     ("py", "type:ignore"),
 ];
 
-/// The comments of `text` that carry a type checker's directive, each whole
-/// and normalized (its blanks taken out, to the end of the comment), sorted:
-/// a multiset. Python: a line's comment from its first `#`; TypeScript: from
-/// the `@ts-` to the end of its line, a block comment's `*/` left out.
-fn directive_comments(text: &str, language: &str) -> Vec<String> {
-    let flat = |part: &str| {
-        part.chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
+/// Blanks taken out: what a directive or a line of code is to the checker.
+fn flat(part: &str) -> String {
+    part.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The directives of `text`, in order, each paired with the line of code it
+/// covers (pass 5, P4, third review): the directive whole and normalized,
+/// to the end of its comment; the covered line normalized, the same line's
+/// code when the directive ends a line of code, else the next line. Python:
+/// a line's comment from its first `#`; TypeScript: from each `@ts-` to the
+/// end of its line, a block comment's `*/` left out.
+fn directive_pairs(text: &str, language: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let covered = |index: usize, before: &str| {
+        let code = flat(before);
+        let code = code.trim_end_matches("/*").trim_end_matches("//");
+        if code.is_empty() {
+            lines
+                .get(index + 1)
+                .map(|next| flat(next))
+                .unwrap_or_default()
+        } else {
+            code.to_string()
+        }
     };
     let mut out = Vec::new();
-    for line in text.lines() {
+    for (index, line) in lines.iter().enumerate() {
         if language == "py" {
             let Some(at) = line.find('#') else {
                 continue;
@@ -1821,31 +1851,57 @@ fn directive_comments(text: &str, language: &str) -> Vec<String> {
                 .iter()
                 .any(|(lang, marker)| *lang == "py" && comment.contains(marker))
             {
-                out.push(comment);
+                out.push((comment, covered(index, &line[..at])));
             }
         } else {
-            let mut rest = line;
-            while let Some(at) = rest.find("@ts-") {
-                let comment = flat(&rest[at..]);
-                out.push(comment.trim_end_matches("*/").to_string());
-                rest = &rest[at + 4..];
+            let mut from = 0;
+            while let Some(at) = line[from..].find("@ts-").map(|at| at + from) {
+                let comment = flat(&line[at..]).trim_end_matches("*/").to_string();
+                out.push((comment, covered(index, &line[..at])));
+                from = at + 4;
             }
         }
     }
-    out.sort();
     out
 }
 
-/// Whether the multiset of directive comments changed between the base's
-/// text and the run's (pass 5, P4): an addition, a replacement, even a
-/// removal that moves another one; a new file holding one counts too.
-fn directives_changed(was: &str, now: &str, language: &str) -> bool {
-    directive_comments(was, language) != directive_comments(now, language)
+/// The directive comments of `text`, in order (the card shows them).
+fn directive_comments(text: &str, language: &str) -> Vec<String> {
+    directive_pairs(text, language)
+        .into_iter()
+        .map(|(directive, _)| directive)
+        .collect()
 }
 
-/// The files the run overlaid whose directive comments changed: `file:
-/// the comments now`, for the card.
-fn suppressions_added(inputs: &Inputs<'_>, overlaid: &[String]) -> Vec<String> {
+/// Whether a directive turns the checker off or reconfigures it for the
+/// whole file: `@ts-nocheck`, any `# mypy:` (mypy's inline configuration is
+/// the file's), any `# pyright:` but the line's `# pyright: ignore`.
+fn file_wide(directive: &str) -> bool {
+    directive.contains("@ts-nocheck")
+        || directive.contains("#mypy:")
+        || (directive.contains("#pyright:") && !directive.contains("#pyright:ignore"))
+}
+
+/// Whether the ordered pairs (directive, covered line) changed between the
+/// base's text and the run's: a directive added, replaced, removed or moved,
+/// or the line it covers rewritten.
+fn directives_changed(was: &str, now: &str, language: &str) -> bool {
+    directive_pairs(was, language) != directive_pairs(now, language)
+}
+
+/// Whether the file carries a file-wide directive, in the base or in the
+/// run, and the run changed it: its types are not verified.
+fn file_wide_and_changed(was: &str, now: &str, language: &str) -> bool {
+    was != now
+        && directive_comments(was, language)
+            .iter()
+            .chain(&directive_comments(now, language))
+            .any(|directive| file_wide(directive))
+}
+
+/// The files the run overlaid whose types the clean verdict cannot vouch
+/// for: `(file: the directives now, file-wide)`, for the card.
+fn suppressions_added(inputs: &Inputs<'_>, overlaid: &[String]) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for name in overlaid {
         let language = match name.rsplit('.').next().unwrap_or_default() {
@@ -1863,9 +1919,10 @@ fn suppressions_added(inputs: &Inputs<'_>, overlaid: &[String]) -> Vec<String> {
                 .unwrap_or_default()
         };
         let (was, now) = (text_at(inputs.start), text_at(inputs.now));
-        if directives_changed(&was, &now, language) {
+        let wide = file_wide_and_changed(&was, &now, language);
+        if wide || directives_changed(&was, &now, language) {
             let shown = directive_comments(&now, language).join(" ");
-            out.push(format!("{name}: {shown}"));
+            out.push((format!("{name}: {shown}"), wide));
         }
     }
     out
