@@ -727,9 +727,84 @@ pub struct Verdict {
     pub new_tests: Option<NewTests>,
     /// The person chose to judge with the run's files too.
     pub with_run_files: bool,
+    /// The files whose types this verdict does not vouch for (pass 5 and
+    /// 6, P4), and their diff: shown on every surface, whatever `passed`.
+    pub types_not_verified: Option<TypesNotVerified>,
+}
+
+/// The type check a verdict does not vouch for (lot C8.1, passes 5 and 6):
+/// the files, each with its reason, and their diff since the run's start.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypesNotVerified {
+    pub files: Vec<NotVerifiedFile>,
+    pub diff: Option<String>,
+}
+
+/// One file of [`TypesNotVerified`]: its path, and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct NotVerifiedFile {
+    pub file: String,
+    pub reason: NotVerifiedReason,
+}
+
+/// Why a file's types are not verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotVerifiedReason {
+    /// Its text, in the base or in the run, is not in an admitted encoding.
+    Encoding,
+    /// The run's text holds a mark of a type checker's directive.
+    Directive,
+}
+
+impl NotVerifiedReason {
+    /// The reason in English, as the interface shows it (translated there).
+    #[must_use]
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Self::Encoding => "encoding not admitted",
+            Self::Directive => "a type checker's directive",
+        }
+    }
 }
 
 impl Verdict {
+    /// The verdict in a sentence, translated (pass 6, P4): types not
+    /// verified are said whatever `passed` is, and "the project's tests
+    /// pass" never stands alone beside them; a type check that ran is never
+    /// "no test".
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        if let Some(why) = &self.unverifiable {
+            return crate::tr!("Clean verdict: not verifiable ({why}).", why = why);
+        }
+        let Some(types) = &self.types_not_verified else {
+            return match self.passed {
+                Some(true) => crate::tr!("Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here."),
+                Some(false) => crate::tr!("Clean verdict: the project's tests fail."),
+                None => crate::tr!("Clean verdict: the project declares no test Sub Rosa runs."),
+            };
+        };
+        let files = types
+            .files
+            .iter()
+            .map(|one| {
+                let reason = match one.reason {
+                    NotVerifiedReason::Encoding => crate::tr!("encoding not admitted"),
+                    NotVerifiedReason::Directive => crate::tr!("a type checker's directive"),
+                };
+                format!("{} ({reason})", one.file)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        match self.passed {
+            Some(true) => crate::tr!("Clean verdict: the project's tests pass, and its types are not verified: {files}. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.", files = files),
+            Some(false) => crate::tr!("Clean verdict: the project's tests fail, and its types are not verified: {files}.", files = files),
+            None => crate::tr!("Clean verdict: the project's types are not verified: {files}.", files = files),
+        }
+    }
+
     /// A verdict that could not be taken, and why.
     #[must_use]
     pub fn unverifiable_now(why: &str) -> Self {
@@ -746,6 +821,7 @@ impl Verdict {
             left_diff: None,
             new_tests: None,
             with_run_files: false,
+            types_not_verified: None,
         }
     }
 
@@ -1306,8 +1382,9 @@ fn python_of(opening: &super::lock::Opening) -> String {
 /// in every place the run may write (the project, each folder its jail's
 /// write grants name: its temp and scratch folders, its home), read under
 /// the verdict's own jail. Ok when every read was refused.
-pub fn canary_of(inputs: &Inputs<'_>) -> Result<(), Vec<PathBuf>> {
-    let fail = |why: String| vec![PathBuf::from(why)];
+pub fn canary_of(inputs: &Inputs<'_>) -> Result<(), super::barrier::CanaryFailure> {
+    use super::barrier::CanaryFailure;
+    let fail = |why: String| CanaryFailure::NotProven(why);
     let run_profile = std::fs::read_to_string(inputs.profile).map_err(|e| fail(e.to_string()))?;
     let lent: Vec<String> = inputs
         .opening
@@ -1315,20 +1392,18 @@ pub fn canary_of(inputs: &Inputs<'_>) -> Result<(), Vec<PathBuf>> {
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
-    let barrier = super::barrier::Barrier::of(
-        &inputs.opening.root,
-        &run_profile,
-        &lent,
-        &python_of(inputs.opening),
-    )
-    .map_err(fail)?;
+    let python = python_of(inputs.opening);
+    let barrier = super::barrier::Barrier::of(&inputs.opening.root, &run_profile, &lent, &python)
+        .map_err(fail)?;
     let dir = fresh(inputs.work).map_err(|e| fail(e.to_string()))?;
     let tmp = dir.join("tmp");
     let profile_path = dir.join("verdict.sb");
     let text = profile(inputs.profile, &dir, &tmp, &barrier).map_err(fail)?;
     std::fs::write(&profile_path, text).map_err(|e| fail(e.to_string()))?;
     let places = super::barrier::canary_places(&barrier.root, &run_profile);
-    let outcome = super::barrier::canary(&profile_path, &places, &tmp);
+    // The reader runs on the verdict's own interpreter, as its tests do.
+    let reader = PathBuf::from(barrier.resolve(&python));
+    let outcome = super::barrier::canary(&profile_path, &places, &tmp, &reader);
     let _ = std::fs::remove_dir_all(&dir);
     outcome
 }
@@ -1396,6 +1471,20 @@ pub(super) fn carries_a_type_directive_for_tests(text: &str) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn admitted_text_for_tests(bytes: &[u8], name: &str) -> Option<String> {
+    admitted_text(bytes, name)
+}
+
+#[cfg(test)]
+pub(super) fn not_verified_reason_for_tests(
+    was: Option<&[u8]>,
+    now: Option<&[u8]>,
+    name: &str,
+) -> Option<NotVerifiedReason> {
+    not_verified_reason(was, now, name)
+}
+
+#[cfg(test)]
 pub(super) fn environment_for_tests(
     tmp: &Path,
 ) -> Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> {
@@ -1409,6 +1498,68 @@ pub(super) fn base_tests_missing_for_tests(
     now: &Report,
 ) -> Option<Vec<String>> {
     base_tests_missing(ecosystem, base, now)
+}
+
+/// Why the base's pytest collects nothing in the clean tree while the
+/// working folder's would (pass 6): no test ran, pytest did not end as a run
+/// (0) or as "no test collected" (5), and the module its error misses is a
+/// file the working folder holds and the clean tree does not. The error's
+/// line and that file.
+fn base_collects_nothing(ran: &Ran, tree: &Path, working: &Path) -> Option<String> {
+    if !ran.report.ran.is_empty() || matches!(ran.exit, Some(0 | 5)) {
+        return None;
+    }
+    let error = ran
+        .output
+        .lines()
+        .map(str::trim)
+        .map(|line| line.trim_start_matches("E ").trim())
+        .find(|line| line.contains("Error:") || line.starts_with("ERROR"))
+        .unwrap_or("no test collected")
+        .to_string();
+    let module = error
+        .split("No module named '")
+        .nth(1)
+        .and_then(|rest| rest.split('\'').next())
+        .map(|name| name.replace('.', "/"));
+    let missing = module.and_then(|path| {
+        [
+            format!("{path}.py"),
+            format!("src/{path}.py"),
+            format!("{path}/__init__.py"),
+            format!("src/{path}/__init__.py"),
+        ]
+        .into_iter()
+        .find(|candidate| working.join(candidate).is_file() && !tree.join(candidate).exists())
+    });
+    // Only when the working folder's base would collect (the pilot's
+    // decision): the file it misses is there, not in the clean tree. A base
+    // that cannot collect in either (a configuration the run must change)
+    // stays the verdict it was, the person's card among it.
+    let file = missing?;
+    Some(format!(
+        "the base's tests cannot be collected in the clean tree ({error}): {file} is in the working folder, not in the base (a file generated at install time that git ignores)"
+    ))
+}
+
+#[cfg(test)]
+pub(super) fn base_collects_nothing_for_tests(
+    exit: Option<i32>,
+    output: &str,
+    tree: &Path,
+    working: &Path,
+) -> Option<String> {
+    let ran = Ran {
+        command: "python -m pytest".into(),
+        exit,
+        passed: false,
+        output: output.into(),
+        timed_out: false,
+        base_tests_missing: Vec::new(),
+        report: Report::default(),
+        not_verified: false,
+    };
+    base_collects_nothing(&ran, tree, working)
 }
 
 static BASES: std::sync::LazyLock<
@@ -1441,24 +1592,30 @@ fn base_reports(
     let profile_path = at.join("verdict.sb");
     std::fs::write(&profile_path, profile(inputs.profile, &at, &tmp, barrier)?)
         .map_err(|error| error.to_string())?;
-    let reports: Vec<Report> = commands_of(&tree, python)
-        .iter()
-        .enumerate()
-        .map(|(index, command)| {
-            run_one(
-                &profile_path,
-                &tree,
-                &tmp,
-                &command.argv,
-                &command.ecosystem,
-                &command.shown,
-                inputs.deadline,
-                index,
-                barrier,
-            )
-            .report
-        })
-        .collect();
+    let commands = commands_of(&tree, python);
+    let mut reports = Vec::new();
+    for (index, command) in commands.iter().enumerate() {
+        let ran = run_one(
+            &profile_path,
+            &tree,
+            &tmp,
+            &command.argv,
+            &command.ecosystem,
+            &command.shown,
+            inputs.deadline,
+            index,
+            barrier,
+        );
+        // Pass 6: a base whose tests cannot be collected in the clean tree
+        // (a file generated at install time that git ignores) judges
+        // nothing: not verifiable, with the reason, never "tests fail".
+        if command.ecosystem == Ecosystem::Python {
+            if let Some(why) = base_collects_nothing(&ran, &tree, &inputs.opening.root) {
+                return Err(why);
+            }
+        }
+        reports.push(ran.report);
+    }
     let mut bases = BASES
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1542,7 +1699,12 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         .cloned()
         .collect();
     let not_verified = types_not_verified(inputs, &changed);
+    let shown_files: Vec<String> = not_verified
+        .iter()
+        .map(|one| format!("{} ({})", one.file, one.reason.sentence()))
+        .collect();
     let mut ran = Vec::new();
+    let mut counts_only: Vec<String> = Vec::new();
     for (index, command) in commands.iter().enumerate() {
         if command.ecosystem == Ecosystem::Types && !not_verified.is_empty() {
             ran.push(Ran {
@@ -1551,7 +1713,7 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
                 passed: false,
                 output: format!(
                     "Types not verified: the run changed or created files where a type checker's directive is written, in the base or in the run ({}). Shown for review.",
-                    not_verified.join(", ")
+                    shown_files.join(", ")
                 ),
                 timed_out: false,
                 base_tests_missing: Vec::new(),
@@ -1581,6 +1743,15 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
             index,
             barrier,
         );
+        // Pass 6 (the audit's P3-JEST essai, ported): a Node runner that
+        // reports counts alone cannot say which tests ran. A run that empties
+        // the base's cases makes the test file count as one passing test:
+        // counts alone are never a green, the verdict is not verifiable.
+        if command.ecosystem == Ecosystem::Node
+            && base.get(index).is_some_and(|from| from.ran.is_empty())
+        {
+            counts_only.push(command.shown.clone());
+        }
         // Every test of the base, by identifier.
         match base
             .get(index)
@@ -1602,6 +1773,17 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     // `passed`, so never a green and never the person's card.
     let counted: Vec<&Ran> = ran.iter().filter(|one| !one.not_verified).collect();
     let passed = (!counted.is_empty()).then(|| counted.iter().all(|one| one.passed));
+    let (passed, unverifiable) = if counts_only.is_empty() {
+        (passed, None)
+    } else {
+        (
+            None,
+            Some(format!(
+                "the runner reports counts alone, not which tests ran ({})",
+                counts_only.join(", ")
+            )),
+        )
+    };
     // The run's new tests, apart, in a tree of their own: never taken to
     // judge.
     let new_tests = (!new_tests.is_empty()).then(|| NewTests {
@@ -1609,7 +1791,7 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         files: new_tests,
     });
     let mut verdict = Verdict {
-        unverifiable: None,
+        unverifiable,
         passed,
         commands: ran,
         overlaid,
@@ -1617,12 +1799,22 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         left_diff: None,
         new_tests,
         with_run_files: inputs.with_run_files,
+        types_not_verified: None,
     };
     if verdict.offers_run_files() {
         verdict.left_diff = diff_of(inputs, &verdict.left_to_base);
-    } else if !not_verified.is_empty() {
-        // The files whose types are not verified, for the review.
-        verdict.left_diff = diff_of(inputs, &not_verified);
+    }
+    let checks_types = commands
+        .iter()
+        .any(|command| command.ecosystem == Ecosystem::Types);
+    if checks_types && !not_verified.is_empty() {
+        // The files whose types are not verified, and their diff: shown on
+        // every surface, whatever `passed` says (pass 6, P4).
+        let files: Vec<String> = not_verified.iter().map(|one| one.file.clone()).collect();
+        verdict.types_not_verified = Some(TypesNotVerified {
+            diff: diff_of(inputs, &files),
+            files: not_verified,
+        });
     }
     verdict
 }
@@ -1682,8 +1874,10 @@ fn node_collected(
         envs.push((
             "NODE_OPTIONS".into(),
             Some(
+                // Every test skipped (pass 6, P3): the runner lists its
+                // files and exits 0, whatever the base's tests say.
                 format!(
-                    "--test-reporter={} --test-reporter-destination={}",
+                    "--test-reporter={} --test-reporter-destination={} --test-skip-pattern=.",
                     reporter.to_string_lossy(),
                     out.to_string_lossy()
                 )
@@ -1722,7 +1916,10 @@ fn node_collected(
         },
         &crate::hermes_bridge::jailed_run::Unwatched,
     );
-    if !ran.ran || ran.survived {
+    // An answer only from a runner that exited 0 with a readable list
+    // (pass 6, P3): the shell makes the list's file before the runner
+    // starts, so a runner that failed would leave an empty answer.
+    if !ran.ran || ran.survived || ran.exit != Some(0) {
         return None;
     }
     let text = std::fs::read_to_string(&out).ok()?;
@@ -1793,7 +1990,9 @@ const NODE_FILES_REPORTER: &str = "export default async function* files(source) 
 /// neither their place, nor what they cover, nor their reach. A file's raw
 /// text, folded to lower case with every blank taken out, that holds one of
 /// these anywhere, comment or not, is a file whose types are not verified.
-/// An over-approximation that fails closed: a `pyright:` in a string counts.
+/// An over-approximation that fails closed: a `pyright:` in a string counts,
+/// and so does Sphinx's `:copyright:` (a false positive, accepted: it only
+/// takes a green of the types away, never asks anything).
 const TYPE_DIRECTIVE_MARKS: &[&str] = &["@ts-", "type:ignore", "mypy:", "pyright:"];
 
 /// A text folded as the marks are written: lower case, no blank.
@@ -1810,28 +2009,78 @@ fn carries_a_type_directive(text: &str) -> bool {
     TYPE_DIRECTIVE_MARKS.iter().any(|mark| text.contains(mark))
 }
 
-/// The files the run changed or created whose text, in the base or in the
-/// run, carries a type directive: their types are not verified.
-fn types_not_verified(inputs: &Inputs<'_>, changed: &[String]) -> Vec<String> {
-    let text_at = |tree: &str, name: &str| {
-        inputs
-            .store
-            .file_at(tree, name)
-            .ok()
-            .flatten()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default()
-    };
-    let mut out: Vec<String> = changed
+/// The UTF-8 byte order mark, the only one admitted.
+const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
+
+/// PEP 263's encoding declaration, as the PEP writes it, applied as is: no
+/// folding of case or blanks.
+static CODING_COOKIE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)").expect("PEP 263")
+});
+
+/// A file's text when its bytes are in a form the rule admits (pass 6, P4,
+/// the pilot's decision: a closed list, never a race of decoders): strict
+/// UTF-8, no NUL byte, no byte order mark or the UTF-8 one alone; for
+/// Python, no PEP 263 cookie in its first two lines, or one that says
+/// exactly `utf-8` or `utf8`. Anything else (UTF-16 or UTF-32 with or
+/// without a mark, `utf-7`, `latin-1`, an invalid byte) is `None`.
+fn admitted_text(bytes: &[u8], name: &str) -> Option<String> {
+    let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+    if body.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(body).ok()?;
+    if name.ends_with(".py") || name.ends_with(".pyi") {
+        for line in text.split('\n').take(2) {
+            if let Some(found) = CODING_COOKIE.captures(line) {
+                if !matches!(&found[1], "utf-8" | "utf8") {
+                    return None;
+                }
+            }
+        }
+    }
+    Some(text.to_string())
+}
+
+/// Why a file the run changed or created is not verified by the type
+/// check, if it is not: its base or its run text in an encoding not
+/// admitted, or the run's text holding a directive's mark. The base's text
+/// is read for its encoding alone: a directive of the base the run keeps is
+/// in the run's text, and one it removes leaves a file the checker judges
+/// without it (the audit's mutant B5, equivalent: the clause only brought
+/// false positives).
+fn not_verified_reason(
+    was: Option<&[u8]>,
+    now: Option<&[u8]>,
+    name: &str,
+) -> Option<NotVerifiedReason> {
+    let read = |bytes: Option<&[u8]>| bytes.map(|bytes| admitted_text(bytes, name));
+    let (was, now) = (read(was), read(now));
+    if matches!(was, Some(None)) || matches!(now, Some(None)) {
+        return Some(NotVerifiedReason::Encoding);
+    }
+    now.flatten()
+        .is_some_and(|text| carries_a_type_directive(&text))
+        .then_some(NotVerifiedReason::Directive)
+}
+
+/// The files the run changed or created whose types are not verified.
+fn types_not_verified(inputs: &Inputs<'_>, changed: &[String]) -> Vec<NotVerifiedFile> {
+    let bytes_at = |tree: &str, name: &str| inputs.store.file_at(tree, name).ok().flatten();
+    let mut out: Vec<NotVerifiedFile> = changed
         .iter()
-        .filter(|name| {
-            carries_a_type_directive(&text_at(inputs.start, name))
-                || carries_a_type_directive(&text_at(inputs.now, name))
+        .filter_map(|name| {
+            let (was, now) = (bytes_at(inputs.start, name), bytes_at(inputs.now, name));
+            not_verified_reason(was.as_deref(), now.as_deref(), name).map(|reason| {
+                NotVerifiedFile {
+                    file: name.clone(),
+                    reason,
+                }
+            })
         })
-        .cloned()
         .collect();
-    out.sort();
-    out.dedup();
+    out.sort_by(|a, b| a.file.cmp(&b.file));
+    out.dedup_by(|a, b| a.file == b.file);
     out
 }
 

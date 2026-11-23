@@ -40,7 +40,18 @@ fn read_grants(profile: &str) -> Vec<String> {
 fn read_and_metadata(profile: &str) -> (Vec<String>, Vec<String>) {
     let (mut grants, mut metadata) = (Vec::new(), Vec::new());
     let mut block = None;
+    let mut own_temp = false;
     for line in profile.lines().map(str::trim) {
+        // The jail's own temp and scratch folders, read and written (lot
+        // C8.1, passes 5 and 6): not a grant of the data folder.
+        if own_temp {
+            own_temp = line != ")";
+            continue;
+        }
+        if line == "(allow file-read* file-write*" {
+            own_temp = true;
+            continue;
+        }
         match (block, line) {
             (None, "(allow file-read*") => block = Some(false),
             (None, "(allow file-read-metadata") => block = Some(true),

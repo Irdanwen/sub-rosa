@@ -11,7 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 
 import { AgentToolPartRow } from "../components/agent/AgentToolRow";
 import { ModeSwitch } from "../components/code/modes/ModeSwitch";
-import { autoBlocked, type RunMode } from "../lib/code/modes";
+import { autoBlocked, type CleanVerdict, type RunMode, verdictSentence } from "../lib/code/modes";
 import { ruleApprovalDescription } from "../lib/code/rule-approval";
 import { isFramed, trustLabelOf } from "../lib/code/trust-labels";
 import sources from "../lib/code/trust-sources.json";
@@ -210,5 +210,42 @@ describe("the clean verdict (C8.1 pass 3)", () => {
       sessionId: "s-verdict",
       useRunFiles: true,
     });
+  });
+});
+
+describe("types not verified (C8.1 pass 6)", () => {
+  const types = {
+    files: [
+      { file: "src/size.ts", reason: "encoding" as const },
+      { file: "src/a.py", reason: "directive" as const },
+    ],
+    diff: "diff --git a/src/size.ts b/src/size.ts\n+// @ts-nocheck\n",
+  };
+
+  it("is said whatever the tests say, the files and their reasons named", () => {
+    for (const passed of [true, false, null]) {
+      const said = verdictSentence({ passed, typesNotVerified: types } as CleanVerdict);
+      expect(said).toContain("types are not verified");
+      expect(said).toContain("src/size.ts (encoding not admitted)");
+      expect(said).toContain("src/a.py (a type checker's directive)");
+      expect(said).not.toContain("declares no test");
+      expect(said).not.toBe(
+        "Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.",
+      );
+    }
+  });
+
+  it("shows the diff in the window, on a green verdict too", async () => {
+    answered = { mode: "auto", runId: "run_t", auto: { unavailable: null } };
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "code_run_mode") return answered;
+      if (command === "code_auto_verdict")
+        return { passed: true, typesNotVerified: types, withRunFiles: false };
+      return undefined;
+    });
+    render(<ModeSwitch sessionId="s-types" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check the tests in a clean tree" }));
+    expect(await screen.findByText(/its types are not verified: src\/size\.ts/)).toBeTruthy();
+    expect(screen.getByText(/\+\/\/ @ts-nocheck/)).toBeTruthy();
   });
 });

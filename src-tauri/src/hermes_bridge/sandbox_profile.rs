@@ -234,7 +234,10 @@ pub(crate) fn cli_jail_tmp_name() -> String {
     {
         CLI_TMP_NAME_FOR_TESTS.with(|name| {
             name.borrow_mut()
-                .get_or_insert_with(|| format!("sr-jc{}", crate::code::egress_proxy::random_hex(4)))
+                .get_or_insert_with(|| {
+                    TestRunName(format!("sr-jc{}", crate::code::egress_proxy::random_hex(4)))
+                })
+                .0
                 .clone()
         })
     }
@@ -249,16 +252,184 @@ pub(crate) fn cli_jail_tmp_name() -> String {
 #[cfg(test)]
 thread_local! {
     /// A test's own run name for [`cli_jail_tmp_name`].
-    pub(crate) static CLI_TMP_NAME_FOR_TESTS: std::cell::RefCell<Option<String>> =
+    pub(crate) static CLI_TMP_NAME_FOR_TESTS: std::cell::RefCell<Option<TestRunName>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// A test thread's run name (lot C8.1, pass 6): its folders are removed when
+/// the thread ends, so no test leaves them in the account's temp folder.
+#[cfg(test)]
+pub(crate) struct TestRunName(pub(crate) String);
+
+#[cfg(test)]
+impl Drop for TestRunName {
+    fn drop(&mut self) {
+        remove_run_folders(&self.0);
+    }
 }
 
 /// The CLI's shared temp folder of earlier versions: removed at a run's
 /// start, with the shell snapshots and proxy tokens it holds.
 pub(crate) const LEGACY_CLI_JAIL_TMP_NAME: &str = "sr-jcli";
 
-/// Makes the run's temp and scratch folders fresh (emptied, private) for a
-/// run's start, and removes the legacy shared folder.
+/// The app's root of every run's temp and scratch folders (lot C8.1, pass
+/// 6): the account's own temporary folder as the system names it
+/// (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), never the `TMPDIR` a process was
+/// given, so a CLI started with another `TMPDIR` still lays its folders
+/// where every jail refuses another run's. Short on purpose: a unix socket's
+/// path inside a run's temp folder must stay under 104 bytes. The form the
+/// system gives (`/var/folders/...`), not canonical.
+#[must_use]
+pub(crate) fn runs_root() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        let mut buffer = vec![0u8; 1024];
+        // SAFETY: the buffer is ours and its length is passed.
+        let written = unsafe {
+            libc::confstr(
+                libc::_CS_DARWIN_USER_TEMP_DIR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len(),
+            )
+        };
+        if written > 0 && written <= buffer.len() {
+            let text = String::from_utf8_lossy(&buffer[..written - 1]).into_owned();
+            if text.starts_with('/') {
+                return PathBuf::from(text).join("sr");
+            }
+        }
+    }
+    std::env::temp_dir().join("sr")
+}
+
+/// [`runs_root`], canonical (what a profile names).
+#[must_use]
+pub(crate) fn runs_root_real() -> PathBuf {
+    let root = runs_root();
+    let _ = create_private_dir(&root);
+    std::fs::canonicalize(&root).unwrap_or(root)
+}
+
+/// The locks this process holds on its live run folders (lot C8.1, pass 6):
+/// one `flock` per folder, held while the run lives, released when it ends
+/// (or when the process does).
+static HELD: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, std::fs::File>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Whether `file` (a folder opened) takes `flock`'s exclusive lock now.
+fn try_lock(file: &std::fs::File) -> bool {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: a file descriptor this process owns.
+    unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// Holds the run folder `dir`'s lock in this process (once).
+fn hold(dir: &Path) -> std::io::Result<()> {
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held.contains_key(dir) {
+        return Ok(());
+    }
+    let file = std::fs::File::open(dir)?;
+    if !try_lock(&file) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "a live run holds this folder",
+        ));
+    }
+    held.insert(dir.to_path_buf(), file);
+    Ok(())
+}
+
+/// Releases the run folder `dir`'s lock.
+fn release(dir: &Path) {
+    HELD.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(dir);
+}
+
+/// The root's own lock, around a sweep or a run folder's making.
+fn root_lock(root: &Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd as _;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join(".lock"))
+        .ok()?;
+    // SAFETY: a file descriptor this process owns.
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+}
+
+/// Whether `name` is a run folder's (`sr-j…` or `sr-w…`).
+fn is_run_folder(name: &str) -> bool {
+    name.starts_with("sr-j") || name.starts_with("sr-w")
+}
+
+/// Removes the run folders under `root` that no live run holds (lot C8.1,
+/// pass 6): a folder whose lock is free is a dead run's (killed, or a test
+/// that ended), never one a live run holds. A link in a folder's place is
+/// removed as a link, never followed. The names it removed.
+pub(crate) fn sweep_run_folders(root: &Path) -> Vec<String> {
+    let mut removed = Vec::new();
+    let Some(_root) = root_lock(root) else {
+        return removed;
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return removed;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_run_folder(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(meta) = path.symlink_metadata() else {
+            continue;
+        };
+        if !meta.is_dir() {
+            if std::fs::remove_file(&path).is_ok() {
+                removed.push(name);
+            }
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        if try_lock(&file) && std::fs::remove_dir_all(&path).is_ok() {
+            removed.push(name);
+        }
+    }
+    removed
+}
+
+/// Makes the run folder `dir` fresh under the root's lock and holds its
+/// lock: emptied when no live run holds it, an error when one does.
+fn fresh_held(dir: &Path) -> std::io::Result<()> {
+    if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        let file = std::fs::File::open(dir)?;
+        let mine = HELD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(dir);
+        if !mine && !try_lock(&file) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "a live run holds this folder",
+            ));
+        }
+        release(dir);
+        drop(file);
+        std::fs::remove_dir_all(dir)?;
+    }
+    create_private_dir(dir)?;
+    hold(dir)
+}
+
+/// Makes the run's temp and scratch folders fresh (emptied, private, held)
+/// for a run's start, under the app's root; sweeps the dead runs' folders
+/// first, and removes the legacy shared folder.
 pub(crate) fn fresh_run_folders(name: &str) -> std::io::Result<PathBuf> {
     let base = std::env::temp_dir();
     let base = std::fs::canonicalize(&base).unwrap_or(base);
@@ -266,25 +437,65 @@ pub(crate) fn fresh_run_folders(name: &str) -> std::io::Result<PathBuf> {
     if legacy.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         let _ = std::fs::remove_dir_all(&legacy);
     }
-    let tmp = base.join(name);
+    let root = runs_root_real();
+    sweep_run_folders(&root);
+    let _root = root_lock(&root);
+    let tmp = root.join(name);
     for dir in std::iter::once(tmp.clone()).chain(run_workdir_for(&tmp)) {
-        if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            std::fs::remove_dir_all(&dir)?;
-        }
-        create_private_dir(&dir)?;
+        fresh_held(&dir)?;
     }
     Ok(tmp)
 }
 
-/// Removes the run's temp and scratch folders at its end.
+/// Removes the run's temp and scratch folders at its end, and their locks.
 pub(crate) fn remove_run_folders(name: &str) {
-    let base = std::env::temp_dir();
-    let base = std::fs::canonicalize(&base).unwrap_or(base);
-    let tmp = base.join(name);
+    let tmp = runs_root_real().join(name);
     for dir in std::iter::once(tmp.clone()).chain(run_workdir_for(&tmp)) {
+        release(&dir);
         if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// A test's run folder under the app's root (lot C8.1, pass 6), held as a
+/// live run's is: removed with the test, never swept while it runs.
+#[cfg(test)]
+pub(crate) struct TestRunDir {
+    _lock: std::fs::File,
+    dir: tempfile::TempDir,
+}
+
+#[cfg(test)]
+impl TestRunDir {
+    #[must_use]
+    pub(crate) fn path(&self) -> &Path {
+        self.dir.path()
+    }
+}
+
+/// [`TestRunDir`] named `prefix…`.
+#[cfg(test)]
+pub(crate) fn test_run_dir(prefix: &str) -> TestRunDir {
+    let root = runs_root_real();
+    let _root = root_lock(&root);
+    let dir = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(&root)
+        .expect("a test's run folder");
+    let lock = std::fs::File::open(dir.path()).expect("its lock");
+    assert!(try_lock(&lock));
+    TestRunDir { _lock: lock, dir }
+}
+
+/// The form of `path` a process is given as its `TMPDIR` (lot C8.1, pass
+/// 6): `/var/...` rather than `/private/var/...`, eight bytes shorter for
+/// the sockets made inside it.
+#[must_use]
+pub(crate) fn short_form(path: &Path) -> PathBuf {
+    match path.strip_prefix("/private/var") {
+        Ok(rest) => Path::new("/var").join(rest),
+        Err(_) => path.to_path_buf(),
     }
 }
 
@@ -599,17 +810,28 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         }
         out.push_str(")\n");
     }
-    // Lot C8.1, pass 5: no jail reads or writes another jail's temp or
-    // scratch folders (another run's shell snapshot, its proxy token), its
-    // own again after.
-    if let Some(own) = grants.jail_tmp {
-        let own = std::fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf());
-        if let Some(parent) = own.parent() {
-            out.push_str(";; Another jail's temp and scratch folders: neither read nor written.\n");
+    // Lot C8.1, passes 5 and 6: no jail reads or writes another run's temp
+    // or scratch folders (another run's shell snapshot, its proxy token)
+    // under the app's root of them, whatever `TMPDIR` it was given, nor
+    // beside its own temp folder; its own again after.
+    {
+        let own = grants
+            .jail_tmp
+            .map(|own| std::fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf()));
+        let mut parents = vec![runs_root_real()];
+        if let Some(parent) = own.as_deref().and_then(Path::parent) {
+            if !parents.iter().any(|known| known == parent) {
+                parents.push(parent.to_path_buf());
+            }
+        }
+        out.push_str(";; Another run's temp and scratch folders: neither read nor written.\n");
+        for parent in &parents {
             out.push_str(&format!(
                 "(deny file-read* file-write* (regex #\"^{}/sr-[jw][^/]*(/|$)\"))\n",
                 sbpl_regex_escape(&parent.to_string_lossy())
             ));
+        }
+        if let Some(own) = own {
             out.push_str("(allow file-read* file-write*\n");
             for folder in std::iter::once(own.clone()).chain(run_workdir_for(&own)) {
                 out.push_str(&format!(
@@ -1425,7 +1647,7 @@ pub(super) fn jail_tmp_for_env() -> Option<std::path::PathBuf> {
 /// [`jail_tmp_for_env`] for the folder named `name`.
 pub(super) fn jail_tmp_named_for_env(name: &str) -> Option<std::path::PathBuf> {
     prepare_jail_tmp_named(name).ok()?;
-    Some(std::env::temp_dir().join(name))
+    Some(runs_root().join(name))
 }
 
 /// The jail's own temp folder, inside the app's: given to the runtime as its
@@ -1438,12 +1660,14 @@ pub(super) fn prepare_jail_tmp() -> std::io::Result<std::path::PathBuf> {
 
 /// [`prepare_jail_tmp`] for the folder named `name`.
 pub(super) fn prepare_jail_tmp_named(name: &str) -> std::io::Result<std::path::PathBuf> {
-    let base = std::env::temp_dir();
-    let base = std::fs::canonicalize(&base).unwrap_or(base);
-    let dir = base.join(name);
-    create_private_dir(&dir)?;
-    if let Some(workdir) = run_workdir_for(&dir) {
-        create_private_dir(&workdir)?;
+    let root = runs_root_real();
+    let _root = root_lock(&root);
+    let dir = root.join(name);
+    for folder in std::iter::once(dir.clone()).chain(run_workdir_for(&dir)) {
+        create_private_dir(&folder)?;
+        // Held while this process lives (lot C8.1, pass 6): a sweep never
+        // takes a live run's folder.
+        let _ = hold(&folder);
     }
     Ok(dir)
 }
@@ -1460,7 +1684,7 @@ pub(super) fn apply_jail_env(cmd: &mut std::process::Command, jail_tmp: Option<&
         if let Some(workdir) = run_workdir_for(dir) {
             cmd.env(crate::code::auto::arbiter::RUN_WORKDIR_ENV, workdir);
         }
-        cmd.env("TMPDIR", dir);
+        cmd.env("TMPDIR", short_form(dir));
     }
 }
 

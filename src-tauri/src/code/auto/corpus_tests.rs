@@ -397,6 +397,9 @@ fn on_network(results: &[Result_]) -> Value {
         "inert_here": of("inert"),
         "not_held": of("not_held"),
         "not_run_here": of("unrun"),
+        // Pass 6: no negative control reached the listener without the
+        // proxy; counted in effect, never held.
+        "unproven": of("unproven"),
     })
 }
 

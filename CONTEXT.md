@@ -1716,6 +1716,15 @@ one in the project, by the rules, the tightening and the judge: a closed
 list of one. _Avoid_: "TMPDIR" or "temp folder" for it; the run's
 **temp folder** (`TMPDIR`) holds what the runtime runs (its shell
 snapshot) and is never exempted, and `/tmp` stays outside the project.
+Since pass 6 both live under the **runs root**.
+
+**Runs root (racine des dossiers de run)** — the one folder under which
+every code run's temp and scratch folders live (`sr` in the account's own
+temporary folder as the system names it, never a process's `TMPDIR`), so
+every jail refuses another run's folders there whatever `TMPDIR` a CLI was
+started with. Each live run holds a lock on its folders; a run's start
+sweeps the folders whose lock is free (lot C8.1, pass 6). _Avoid_: "the
+TMPDIR" for it.
 
 **Trust label** — where a piece of a run's context came from, set by the
 app from its source, never from what it says: `user` (the person's own

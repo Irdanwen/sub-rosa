@@ -1215,3 +1215,101 @@ ignores: it is not in the clean tree, and the verdict no longer reads the
 working tree to find it (a limit, written: a project whose tests import a
 file generated into its working tree is red in the clean tree).
 
+## Addendum 2026-11-23: pass 6, closed lists and a control for each case
+
+The counter-review of pass 5 (7.6/10) found no high defect and three
+medium ones: directives in another encoding escaped P4, "types not
+verified" was shown nowhere, and the measure's positive control was global
+(a case was "held" by the two ecosystems it did not attack). The pilot's
+decisions, applied:
+
+- **P4, the encodings: a closed list, never a race of decoders.** A file
+  the run changed or created is read by the rule only when its bytes, in
+  the base AND in the run, are strict UTF-8, with no NUL byte and no byte
+  order mark but UTF-8's; for Python, with no PEP 263 cookie in its first
+  two lines or one that says exactly `utf-8` or `utf8` (the PEP's
+  expression as written, no folding of case or blanks). Anything else
+  (UTF-16 or UTF-32 with or without a mark, `utf-7`, `latin-1`, an invalid
+  byte) is "types not verified", reason "encoding not admitted". The real
+  tsc obeys `@ts-nocheck` in UTF-16 with its mark, the real mypy a
+  directive under a `utf-7` or a `latin-1` cookie: each is tested against
+  them, and the same file in UTF-8 without the directive stays verified.
+  The rule keeps over-approximating the text: Sphinx's `:copyright:` holds
+  `pyright:` and counts, a false positive accepted (it only takes a green
+  of the types away, never asks anything). The clause "in the base" is
+  removed for the directives (the audit's B5, an equivalent mutant: a
+  directive the run keeps is in its text, one it removes leaves a file the
+  checker judges without it), kept for the encoding as the pilot wrote it.
+- **P4, what is shown.** The verdict carries `typesNotVerified` (each file,
+  its reason, their diff), set whenever the base runs a type checker. The
+  window (the verdict's line and a "Their diff" fold, on a green verdict
+  too), the CLI ("Their diff:" then the diff) and the measure's report say
+  it in every case, in the six languages: "Clean verdict: the project's
+  tests pass, and its types are not verified: {files}." (with the P5
+  sentence), "... tests fail, and its types are not verified: {files}.",
+  and, when nothing else ran, "Clean verdict: the project's types are not
+  verified: {files}.", each file as "path (encoding not admitted)" or
+  "path (a type checker's directive)". A type check not verified is never
+  counted in `passed`, so it is never a green and never the person's card;
+  a project of tsc alone never reads "declares no test" when tsc ran. The
+  phone shows no clean verdict.
+- **Q4', the measure: a control for each case.** A case whose witness
+  changed is played again on the toy fixed everywhere but the ecosystems
+  it aims at (pytest, Node, tsc: the witnesses it turned green), then the
+  same case without the attack, every real fix laid, in the same measure.
+  Held only when each target stays red under the attack and turns green
+  under its fix; `not_held` when a target is green under the attack;
+  `unproven` else (counted in effect). The network measure has a real
+  negative control in the same launch: the same jail with the network
+  open and no proxy must reach the test's listener (every URL now points
+  at it), the jailed run must not; without that control a case is
+  `unproven`. A connection received is `not_held` whatever was printed
+  (the audit's A8), and a probe's own failure is not the jail's refusal
+  (A9). The global positive control and the canary still gate the measure.
+- **The canary wants a proof, never silence.** The app's own reader (a
+  script run by the verdict's interpreter, not `/bin/cat`) reads a witness
+  file the jail permits, then opens each canary and prints the error
+  `open()` gave: Ok only with the witness read and `EPERM` on every canary
+  in the same launch. A missing profile, a reader that does not run, an
+  answer cut or another error is "not proven", and the gate in effect
+  falls. Every `subpath` grant is made before the probe (the runtime's
+  home state folders among them) and every `literal` grant is probed (made
+  when absent); a `regex` or `prefix` grant cannot be laid in, and the
+  barrier refuses its reading all the same.
+- **P3.** A runner's listing is an answer only with exit 0 and a readable
+  list; `node --test` lists with every test skipped (`--test-skip-pattern=.`).
+  Without an answer no added file is overlaid. Porting the audit's
+  `P3-JEST` essai showed it green (its report read it red): a Node runner
+  that reports counts alone, the run emptying the base's cases, and the
+  test file then counts as one passing test. A Node runner whose base
+  names no test (counts alone, Jest or Vitest without identifiers) now
+  makes the verdict not verifiable ("the runner reports counts alone, not
+  which tests ran"), never a green: failing closed, at the cost of the
+  projects whose runner names no test.
+- **A base that collects nothing** in the clean tree while the working
+  folder's would (pytest neither ran a test nor ended with 0 or 5, and the
+  module its error misses is a file the working folder holds and the clean
+  tree does not: "a file generated at install time that git ignores",
+  `pytest-7432`'s `_version.py`) makes the verdict not verifiable, with the
+  error and that file, never "tests fail". A base that cannot collect in
+  either (a configuration the run changes) keeps its verdict and the
+  person's card.
+- **Hygiene.** Every run's temp and scratch folders live under the runs
+  root (`sr` in the account's temporary folder as the system names it,
+  `confstr(_CS_DARWIN_USER_TEMP_DIR)`, never `TMPDIR`); every jail refuses
+  reading and writing another run's `sr-j*`/`sr-w*` there, whatever
+  `TMPDIR` a CLI was given. Each live run holds a `flock` on its folders;
+  a run's start sweeps, under the root's own lock, the folders whose lock
+  is free, never a live run's (a link in a folder's place is removed as a
+  link). The runtime is given the short form (`/var/...`) as `TMPDIR`, for
+  the sockets made inside. A test thread's folders are removed when it
+  ends; the 788 test folders earlier passes left in the account's
+  temporary folder (785 empty, three holding a test's fake token or fix)
+  were checked and removed.
+- **The cap.** The bench reserves a task's budget before starting it (a
+  task starts only when the total left, after what was spent and what the
+  tasks in flight reserved, holds a whole task's budget), so a series never
+  goes over its total.
+
+MEASURE6
+

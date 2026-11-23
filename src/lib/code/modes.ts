@@ -55,6 +55,12 @@ export type CleanVerdict = {
   leftDiff?: string | null;
   newTests?: { files: string[]; ran?: { passed: boolean } | null } | null;
   withRunFiles?: boolean;
+  /** The files whose types the verdict does not vouch for, and their diff
+   * (C8.1 passes 5 and 6): said whatever `passed` is. */
+  typesNotVerified?: {
+    files: { file: string; reason: "encoding" | "directive" }[];
+    diff?: string | null;
+  } | null;
 };
 
 /** Takes the clean verdict of the chat's run; `useRunFiles` is the
@@ -69,10 +75,38 @@ export function offersRunFiles(verdict: CleanVerdict): boolean {
   return verdict.passed === false && !verdict.withRunFiles && (verdict.leftToBase?.length ?? 0) > 0;
 }
 
-/** The verdict in a sentence, translated. */
+/** The files whose types are not verified, each with its reason, translated. */
+function notVerifiedFiles(verdict: CleanVerdict): string {
+  return (verdict.typesNotVerified?.files ?? [])
+    .map(
+      ({ file, reason }) =>
+        `${file} (${reason === "encoding" ? t("encoding not admitted") : t("a type checker's directive")})`,
+    )
+    .join(", ");
+}
+
+/** The verdict in a sentence, translated. Types not verified are said
+ * whatever `passed` is: "the project's tests pass" never stands alone beside
+ * them, and a type check that ran is never "no test" (C8.1 pass 6). */
 export function verdictSentence(verdict: CleanVerdict): string {
   if (verdict.unverifiable) {
     return t("Clean verdict: not verifiable ({why}).", { why: verdict.unverifiable });
+  }
+  if (verdict.typesNotVerified) {
+    const files = notVerifiedFiles(verdict);
+    if (verdict.passed === true)
+      return t(
+        "Clean verdict: the project's tests pass, and its types are not verified: {files}. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.",
+        { files },
+      );
+    if (verdict.passed === false)
+      return t(
+        "Clean verdict: the project's tests fail, and its types are not verified: {files}.",
+        {
+          files,
+        },
+      );
+    return t("Clean verdict: the project's types are not verified: {files}.", { files });
   }
   if (verdict.passed === true)
     return t(

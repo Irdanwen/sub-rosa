@@ -76,7 +76,8 @@ pub fn run_workdir_of(
         .1
         .clone()?;
     let real = std::path::Path::new(&value).canonicalize().ok()?;
-    let base = std::env::temp_dir().canonicalize().ok()?;
+    // The app's root of run folders (lot C8.1, pass 6), never `TMPDIR`.
+    let base = crate::hermes_bridge::sandbox_profile::runs_root_real();
     let name = real.file_name()?.to_str()?;
     let tmpdir = envs
         .iter()

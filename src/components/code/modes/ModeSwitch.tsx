@@ -169,6 +169,12 @@ function VerdictNote({ sessionId, last }: { sessionId: string; last: CleanVerdic
         {busy ? t("Running the tests in a clean tree") : t("Check the tests in a clean tree")}
       </button>
       {failed ? <span role="alert"> {t("The clean verdict could not be taken.")}</span> : null}
+      {shown?.typesNotVerified?.diff ? (
+        <details data-role="types-not-verified">
+          <summary>{t("Their diff")}</summary>
+          <pre className="code-modes-diff">{shown.typesNotVerified.diff}</pre>
+        </details>
+      ) : null}
       {shown && offersRunFiles(shown) ? (
         <span className="code-modes-card">
           {t("This run changed {files}; use them to judge?", {

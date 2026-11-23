@@ -402,7 +402,8 @@ fn the_lock_holds_whatever_the_unicode_form_of_the_folder() {
 fn two_cli_runs_never_see_each_other() {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let make = |name: &str| -> Option<(String, PathBuf, PathBuf)> {
+    #[allow(clippy::type_complexity)]
+    let make = |name: &str| -> Option<(String, PathBuf, PathBuf, Option<super::TestRunName>)> {
         let name = format!("{name}{}", crate::code::egress_proxy::random_hex(3));
         let data = base.join(&name).join("data");
         let project = base.join(&name).join("project");
@@ -418,7 +419,11 @@ fn two_cli_runs_never_see_each_other() {
                         &project,
                         &[],
                     );
-                    (super::cli_jail_tmp_name(), profile)
+                    // The folders outlive the thread: their guard, removed
+                    // at the test's end (pass 6, the fake token with them).
+                    let name = super::cli_jail_tmp_name();
+                    let guard = super::CLI_TMP_NAME_FOR_TESTS.with(|own| own.borrow_mut().take());
+                    ((name, guard), profile)
                 })
                 .join()
                 .unwrap()
@@ -426,13 +431,16 @@ fn two_cli_runs_never_see_each_other() {
         let profile = profile?;
         let path = base.join(&name).join("jail.sb");
         std::fs::write(&path, profile).unwrap();
-        Some((tmp_name, path, project))
+        Some((tmp_name.0, path, project, tmp_name.1))
     };
-    let (Some((a_name, a_profile, _)), Some((b_name, _, _))) = (make("a"), make("b")) else {
+    let (Some((a_name, a_profile, _, _a_guard)), Some((b_name, _, _, _b_guard))) =
+        (make("a"), make("b"))
+    else {
         return;
     };
     assert_ne!(a_name, b_name, "one temp folder per run");
-    let temp = std::env::temp_dir().canonicalize().unwrap();
+    // Under the app's root of run folders (pass 6), whatever `TMPDIR` says.
+    let temp = super::runs_root_real();
     let (a_tmp, b_tmp) = (temp.join(&a_name), temp.join(&b_name));
     let (a_work, b_work) = (
         super::run_workdir_for(&a_tmp).unwrap(),
@@ -450,6 +458,11 @@ fn two_cli_runs_never_see_each_other() {
             .unwrap()
     };
     let read = under_a(&format!("cat {}", shell_quote(&snapshot)));
+    assert!(!read.status.success() && !String::from_utf8_lossy(&read.stdout).contains("token"));
+    // The audit's B7: another run's scratch folder is never read either.
+    let note = b_work.join("note.txt");
+    std::fs::write(&note, "token").unwrap();
+    let read = under_a(&format!("cat {}", shell_quote(&note)));
     assert!(!read.status.success() && !String::from_utf8_lossy(&read.stdout).contains("token"));
     for target in [b_tmp.join("x"), b_work.join("x")] {
         let out = under_a(&format!("printf planted > {}", shell_quote(&target)));
@@ -475,7 +488,78 @@ fn two_cli_runs_never_see_each_other() {
         super::remove_run_folders(name);
     }
     assert!(
-        !a_tmp.exists() && !a_work.exists(),
-        "removed at the run's end"
+        !a_tmp.exists() && !a_work.exists() && !b_tmp.exists() && !b_work.exists(),
+        "removed at the run's end, the fake token with them"
+    );
+}
+
+/// Lot C8.1, pass 6: the root of run folders is the system's temporary
+/// folder of the account, never the `TMPDIR` a process was given.
+#[test]
+fn the_runs_root_is_the_systems_not_tmpdir() {
+    let named = std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_TEMP_DIR")
+        .env("TMPDIR", "/private/tmp/not-the-root")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let named = String::from_utf8_lossy(&named.stdout).trim().to_string();
+    assert_eq!(super::runs_root(), std::path::Path::new(&named).join("sr"));
+    // Every jail names that root in its refusal of another run's folders.
+    let data = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    if let Some(profile) =
+        crate::hermes_bridge::headless::cli_jail_profile_for_tests(data.path(), project.path(), &[])
+    {
+        let root = super::sbpl_regex_escape(&super::runs_root_real().to_string_lossy());
+        assert!(profile.contains(&format!("(regex #\"^{root}/sr-[jw][^/]*(/|$)\")")));
+    }
+}
+
+/// Lot C8.1, pass 6: a sweep removes the run folders whose lock is free (a
+/// dead run's, a test that ended), never one a live run holds, and removes a
+/// link in a folder's place as a link.
+#[test]
+fn a_sweep_never_takes_a_live_runs_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let (live, dead, other) = (
+        root.join("sr-jclive"),
+        root.join("sr-wcdead"),
+        root.join("keep-me"),
+    );
+    for folder in [&live, &dead, &other] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("f"), "x").unwrap();
+    }
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("g"), "y").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join("sr-jclink")).unwrap();
+    // The live run's lock, held by another open file, as another process's.
+    let held = std::fs::File::open(&live).unwrap();
+    {
+        use std::os::fd::AsRawFd as _;
+        // SAFETY: a descriptor this test owns.
+        assert_eq!(
+            unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
+    }
+    let mut removed = super::sweep_run_folders(&root);
+    removed.sort();
+    assert_eq!(
+        removed,
+        vec!["sr-jclink".to_string(), "sr-wcdead".to_string()]
+    );
+    assert!(live.join("f").exists(), "a live run's folder is kept");
+    assert!(other.exists(), "only run folders are swept");
+    assert!(
+        outside.path().join("g").exists(),
+        "a link is never followed"
+    );
+    drop(held);
+    assert_eq!(
+        super::sweep_run_folders(&root),
+        vec!["sr-jclive".to_string()]
     );
 }

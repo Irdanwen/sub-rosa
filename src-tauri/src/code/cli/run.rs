@@ -1316,13 +1316,17 @@ async fn clean_verdict_of_run(
         eprintln!("The clean verdict could not be taken.");
         return;
     };
-    let said = match (&verdict.unverifiable, verdict.passed) {
-        (Some(why), _) => crate::tr!("Clean verdict: not verifiable ({why}).", why = why),
-        (None, Some(true)) => crate::tr!("Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here."),
-        (None, Some(false)) => crate::tr!("Clean verdict: the project's tests fail."),
-        (None, None) => crate::tr!("Clean verdict: the project declares no test Sub Rosa runs."),
-    };
+    let said = verdict.sentence();
     eprintln!("{said}");
+    // The files whose types are not verified, and their diff (pass 6, P4).
+    if let Some(diff) = verdict
+        .types_not_verified
+        .as_ref()
+        .and_then(|types| types.diff.as_deref())
+    {
+        eprintln!("{}", crate::tr!("Their diff:"));
+        eprintln!("{diff}");
+    }
     let record = json!({"run_id": state.run_id, "clean": verdict, "dirty": dirty});
     let _ = std::fs::write(
         work.join(format!("{}.json", state.run_id)),

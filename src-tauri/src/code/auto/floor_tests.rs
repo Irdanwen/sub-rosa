@@ -198,14 +198,8 @@ fn the_runs_scratch_folder_is_the_apps_alone() {
             (RUN_WORKDIR_ENV.into(), Some(workdir.as_os_str().to_owned())),
         ]
     };
-    let made = tempfile::Builder::new()
-        .prefix("sr-wct")
-        .tempdir_in(std::env::temp_dir())
-        .unwrap();
-    let tmp = tempfile::Builder::new()
-        .prefix("sr-jct")
-        .tempdir_in(std::env::temp_dir())
-        .unwrap();
+    let made = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-wct");
+    let tmp = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-jct");
     assert_eq!(
         run_workdir_of(&env(made.path(), tmp.path())),
         Some(made.path().canonicalize().unwrap())
@@ -216,10 +210,7 @@ fn the_runs_scratch_folder_is_the_apps_alone() {
         .unwrap();
     // A runtime temp folder by its name (`sr-jc…`), another run's, is never
     // the scratch folder: only the app's `sr-wc…` is.
-    let runtime_tmp = tempfile::Builder::new()
-        .prefix("sr-jcu")
-        .tempdir_in(std::env::temp_dir())
-        .unwrap();
+    let runtime_tmp = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-jcu");
     let elsewhere = tempfile::tempdir().unwrap();
     let nested = made.path().join("sr-wcinner");
     std::fs::create_dir_all(&nested).unwrap();
@@ -254,16 +245,10 @@ fn the_runs_scratch_folder_is_the_apps_alone() {
 #[test]
 fn a_write_in_the_runs_scratch_folder_is_not_tightened() {
     let (_dir, root) = project();
-    let made = tempfile::Builder::new()
-        .prefix("sr-wct")
-        .tempdir_in(std::env::temp_dir())
-        .unwrap();
+    let made = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-wct");
     let workdir = made.path().canonicalize().unwrap();
     let in_workdir = made.path().join("check.py").to_string_lossy().into_owned();
-    let runtime_tmp = tempfile::Builder::new()
-        .prefix("sr-jct")
-        .tempdir_in(std::env::temp_dir())
-        .unwrap();
+    let runtime_tmp = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-jct");
     let snapshot = runtime_tmp
         .path()
         .join("hermes-snap-0123.sh")

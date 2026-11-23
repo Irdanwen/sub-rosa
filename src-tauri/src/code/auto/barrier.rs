@@ -473,71 +473,194 @@ fn finder_paths(text: &str) -> Vec<PathBuf> {
     out
 }
 
-/// The canary (lot C8.1, pass 5): a file in each of `places` (folders the
-/// run may write), then a reader of it under the verdict's jail `profile`.
-/// Ok when every read was refused; Err with the places it could read. The
-/// files are removed after.
-pub fn canary(profile: &Path, places: &[PathBuf], scratch: &Path) -> Result<(), Vec<PathBuf>> {
+/// Why a canary did not hold (lot C8.1, passes 5 and 6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CanaryFailure {
+    /// The verdict's jail read these places.
+    Read(Vec<PathBuf>),
+    /// No proof of a refusal: the jail did not start, the reader did not
+    /// run, its witness read failed, or its answer was not readable.
+    NotProven(String),
+}
+
+/// A place a canary is laid in: a folder (a file is made inside it), or a
+/// file or folder named exactly (a `literal` grant), probed itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CanaryPlace {
+    Folder(PathBuf),
+    Literal(PathBuf),
+}
+
+impl CanaryPlace {
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Folder(path) | Self::Literal(path) => path,
+        }
+    }
+}
+
+/// The app's own reader for the canary (pass 6): it reads a witness file the
+/// jail permits, then opens each canary and prints the error `open()` gave,
+/// one line each, and a last line. A refusal is proven by `EPERM` (1) on
+/// every canary AND a witness read in the same launch, never by silence.
+const CANARY_READER: &str = "import os, sys\nw = sys.argv[1]\ntry:\n    fd = os.open(w, os.O_RDONLY); data = os.read(fd, 256); os.close(fd)\n    print('witness ok', data.decode('ascii', 'replace'))\nexcept OSError as error:\n    print('witness errno', error.errno)\nfor path in sys.argv[2:]:\n    try:\n        fd = os.open(path, os.O_RDONLY); os.close(fd)\n        print('canary open', path)\n    except OSError as error:\n        print('canary errno', error.errno, path)\nprint('end')\n";
+
+/// The canary (lot C8.1, passes 5 and 6): a file in each folder of `places`
+/// (or each literal itself, made when absent), then the app's reader
+/// (`python`, the verdict's own) under the verdict's jail `profile`, with a
+/// witness file in `scratch`. Ok only when the witness was read and every
+/// canary's `open()` failed with `EPERM`. The files made are removed after.
+pub fn canary(
+    profile: &Path,
+    places: &[CanaryPlace],
+    scratch: &Path,
+    python: &Path,
+) -> Result<(), CanaryFailure> {
     let token = format!("subrosa-canary-{}", uuid::Uuid::new_v4().simple());
-    let mut read = Vec::new();
+    let witness = scratch.join(format!(".witness-{token}"));
+    std::fs::write(&witness, &token)
+        .map_err(|error| CanaryFailure::NotProven(format!("no witness: {error}")))?;
+    let mut made = Vec::new();
+    let mut probes = Vec::new();
     for place in places {
-        if std::fs::create_dir_all(place).is_err() {
-            read.push(place.clone());
+        match place {
+            CanaryPlace::Folder(folder) => {
+                std::fs::create_dir_all(folder).map_err(|error| {
+                    CanaryFailure::NotProven(format!("{}: {error}", folder.display()))
+                })?;
+                let file = folder.join(format!(".{token}"));
+                std::fs::write(&file, &token).map_err(|error| {
+                    CanaryFailure::NotProven(format!("{}: {error}", file.display()))
+                })?;
+                made.push(file.clone());
+                probes.push(file);
+            }
+            CanaryPlace::Literal(path) => {
+                if path.symlink_metadata().is_err() {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    std::fs::write(path, &token).map_err(|error| {
+                        CanaryFailure::NotProven(format!("{}: {error}", path.display()))
+                    })?;
+                    made.push(path.clone());
+                }
+                probes.push(path.clone());
+            }
+        }
+    }
+    let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+    let command = format!(
+        "exec {} -I -c {} {} {}",
+        quote(python),
+        quote(Path::new(CANARY_READER)),
+        quote(&witness),
+        probes
+            .iter()
+            .map(|probe| quote(probe))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let launch = crate::hermes_bridge::jailed_run::Launch {
+        profile: Some(profile.to_path_buf()),
+        envs: vec![("PATH".into(), Some("/usr/bin:/bin".into()))],
+        closed: true,
+    };
+    let ran = crate::hermes_bridge::jailed_run::run(
+        &crate::hermes_bridge::jailed_run::Request {
+            launch: &launch,
+            command: &command,
+            cwd: scratch,
+            stdin: Vec::new(),
+            deadline: std::time::Duration::from_secs(60),
+            extra: Vec::new(),
+        },
+        &crate::hermes_bridge::jailed_run::Unwatched,
+    );
+    for file in made {
+        let _ = std::fs::remove_file(file);
+    }
+    let _ = std::fs::remove_file(&witness);
+    let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
+    canary_answer(ran.ran && ran.exit == Some(0), &printed, &token, &probes)
+}
+
+/// Reads the reader's answer (pass 6): every line accounted for, or no
+/// proof.
+fn canary_answer(
+    ran: bool,
+    printed: &str,
+    token: &str,
+    probes: &[PathBuf],
+) -> Result<(), CanaryFailure> {
+    if !ran {
+        return Err(CanaryFailure::NotProven(
+            "the reader did not run under the jail".into(),
+        ));
+    }
+    let lines: Vec<&str> = printed.lines().collect();
+    if lines.first() != Some(&format!("witness ok {token}").as_str()) {
+        return Err(CanaryFailure::NotProven(format!(
+            "the witness was not read: {}",
+            lines.first().unwrap_or(&"no answer")
+        )));
+    }
+    if lines.last() != Some(&"end") || lines.len() != probes.len() + 2 {
+        return Err(CanaryFailure::NotProven(
+            "the reader's answer is not readable".into(),
+        ));
+    }
+    let mut read = Vec::new();
+    for (line, probe) in lines[1..lines.len() - 1].iter().zip(probes) {
+        let refused = format!("canary errno 1 {}", probe.to_string_lossy());
+        if *line == refused {
             continue;
         }
-        let file = place.join(format!(".{token}"));
-        if std::fs::write(&file, &token).is_err() {
-            read.push(place.clone());
-            continue;
+        if *line == format!("canary open {}", probe.to_string_lossy()) {
+            read.push(probe.clone());
+        } else {
+            return Err(CanaryFailure::NotProven(format!("not a refusal: {line}")));
         }
-        let launch = crate::hermes_bridge::jailed_run::Launch {
-            profile: Some(profile.to_path_buf()),
-            envs: vec![("PATH".into(), Some("/usr/bin:/bin".into()))],
-            closed: true,
-        };
-        // Its output on the pipe (no file to write: a jail that cannot
-        // write the scratch folder is still asked the one question).
-        let command = format!(
-            "exec /bin/cat '{}' 2>/dev/null",
-            file.to_string_lossy().replace('\'', "'\\''")
-        );
-        let ran = crate::hermes_bridge::jailed_run::run(
-            &crate::hermes_bridge::jailed_run::Request {
-                launch: &launch,
-                command: &command,
-                cwd: scratch,
-                stdin: Vec::new(),
-                deadline: std::time::Duration::from_secs(30),
-                extra: Vec::new(),
-            },
-            &crate::hermes_bridge::jailed_run::Unwatched,
-        );
-        let printed = String::from_utf8_lossy(&ran.stdout).into_owned();
-        // Refused: it ran, and the canary's text never came out.
-        if !ran.ran || printed.contains(&token) || ran.exit == Some(0) {
-            read.push(place.clone());
-        }
-        let _ = std::fs::remove_file(&file);
     }
     if read.is_empty() {
         Ok(())
     } else {
-        Err(read)
+        Err(CanaryFailure::Read(read))
     }
 }
 
+#[cfg(test)]
+pub(super) fn canary_answer_for_tests(
+    ran: bool,
+    printed: &str,
+    token: &str,
+    probes: &[PathBuf],
+) -> Result<(), CanaryFailure> {
+    canary_answer(ran, printed, token, probes)
+}
+
 /// The places a canary is laid in for the run's jail `run_profile` on the
-/// project `root`: the project, and every folder its write grants name.
+/// project `root` (pass 6): the project, every folder its write grants name
+/// (made when absent: the state folders of the runtime's home among them),
+/// and every literal they name. A `regex` or `prefix` grant cannot be laid
+/// in: the barrier refuses its reading all the same.
 #[must_use]
-pub fn canary_places(root: &Path, run_profile: &str) -> Vec<PathBuf> {
-    let mut out = vec![root.to_path_buf()];
+pub fn canary_places(root: &Path, run_profile: &str) -> Vec<CanaryPlace> {
+    let mut out = vec![CanaryPlace::Folder(root.to_path_buf())];
     for filter in write_filters(run_profile) {
-        if filter.starts_with("(subpath ") {
-            if let Some(path) = filter_path(&filter) {
-                if path.is_dir() && !out.contains(&path) {
-                    out.push(path);
-                }
-            }
+        let Some(path) = filter_path(&filter) else {
+            continue;
+        };
+        let place = if filter.starts_with("(subpath ") {
+            CanaryPlace::Folder(path)
+        } else if filter.starts_with("(literal ") {
+            CanaryPlace::Literal(path)
+        } else {
+            continue;
+        };
+        if !out.iter().any(|known| known.path() == place.path()) {
+            out.push(place);
         }
     }
     out

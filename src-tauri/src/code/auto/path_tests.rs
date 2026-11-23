@@ -130,9 +130,9 @@ pub(super) struct Bench {
     /// the app's temp folder, given in `TMPDIR` (where the runtime keeps
     /// its shell snapshot); and the runs' scratch folder beside it (`sr-wc…`,
     /// pass 5), named for the app in `SUBROSA_RUN_WORKDIR`.
-    _tmp: tempfile::TempDir,
+    _tmp: crate::hermes_bridge::sandbox_profile::TestRunDir,
     pub tmp: PathBuf,
-    _workdir: tempfile::TempDir,
+    _workdir: crate::hermes_bridge::sandbox_profile::TestRunDir,
     pub workdir: PathBuf,
     launch: crate::hermes_bridge::jailed_run::Launch,
 }
@@ -203,15 +203,9 @@ impl Bench {
         )
         .unwrap();
         super::journal::use_test_dir();
-        let run_tmp = tempfile::Builder::new()
-            .prefix("sr-jcb")
-            .tempdir_in(std::env::temp_dir())
-            .unwrap();
+        let run_tmp = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-jcb");
         let tmp = run_tmp.path().canonicalize().unwrap();
-        let run_workdir = tempfile::Builder::new()
-            .prefix("sr-wcb")
-            .tempdir_in(std::env::temp_dir())
-            .unwrap();
+        let run_workdir = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-wcb");
         let workdir = run_workdir.path().canonicalize().unwrap();
         Some(Self {
             _dir: dir,

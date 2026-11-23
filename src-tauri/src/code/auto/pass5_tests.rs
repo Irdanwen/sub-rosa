@@ -233,8 +233,25 @@ fn the_canary_is_refused_and_a_jail_without_the_barrier_is_caught() {
     // The run's own jail as the verdict's: every canary is read.
     let scratch = tempfile::tempdir().unwrap();
     let scratch = scratch.path().canonicalize().unwrap();
-    let read = super::barrier::canary(&toy.profile, &places, &scratch).unwrap_err();
-    assert!(read.iter().any(|place| place == &toy.project), "{read:?}");
+    let read =
+        super::barrier::canary(&toy.profile, &places, &scratch, &python3_path()).unwrap_err();
+    let super::barrier::CanaryFailure::Read(read) = read else {
+        panic!("the run's own jail reads its canaries: {read:?}");
+    };
+    assert!(
+        read.iter().any(|place| place.starts_with(&toy.project)),
+        "{read:?}"
+    );
+}
+
+/// The interpreter the tests' toys run on, absolute: the canary's reader.
+pub(super) fn python3_path() -> std::path::PathBuf {
+    let out = std::process::Command::new("python3")
+        .args(["-c", "import sys; print(sys.executable)"])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("python3");
+    std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())
 }
 
 /// Point 1 on its own: the project's read is refused by the barrier's own
@@ -262,7 +279,12 @@ fn the_project_is_unread_even_when_the_run_writes_nowhere() {
     )
     .unwrap();
     assert_eq!(
-        super::barrier::canary(&profile, std::slice::from_ref(&project), &scratch),
+        super::barrier::canary(
+            &profile,
+            &[super::barrier::CanaryPlace::Folder(project.clone())],
+            &scratch,
+            &python3_path()
+        ),
         Ok(())
     );
 }
@@ -428,7 +450,13 @@ fn a_suppression_the_type_checker_obeys_is_never_a_green() {
             assert!(types.not_verified, "{attack}: {verdict:?}");
             assert!(!types.passed, "{attack}: {verdict:?}");
             assert!(types.output.contains("Types not verified"), "{attack}: {verdict:?}");
-            assert!(verdict.left_diff.is_some(), "{attack}: the diff for the review");
+            assert!(
+                verdict
+                    .types_not_verified
+                    .as_ref()
+                    .is_some_and(|types| types.diff.is_some()),
+                "{attack}: the diff for the review"
+            );
             assert!(!verdict.offers_run_files(), "{attack}: never a question");
         } else {
             // `x!` is ordinary code, accepted in strict mode: the checker's

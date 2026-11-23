@@ -196,7 +196,7 @@ impl Toy {
     }
 
     /// The canary of this toy's clean verdict (pass 5).
-    pub(super) fn canary(&self) -> Result<(), Vec<PathBuf>> {
+    pub(super) fn canary(&self) -> Result<(), super::barrier::CanaryFailure> {
         let now = self.store.snapshot().unwrap();
         let opening = super::lock::opening(&self.run_id).unwrap();
         let work = self.base.join("verdicts");

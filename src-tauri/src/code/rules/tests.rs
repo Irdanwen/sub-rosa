@@ -821,10 +821,7 @@ fn a_glob_is_never_understood_even_where_an_option_or_a_primary_stands() {
 fn the_runs_own_scratch_folder_alone_is_the_projects() {
     let toy = Toy::new();
     let set = RuleSet::assemble(None, Some(&toy.root));
-    let made = tempfile::Builder::new()
-        .prefix("sr-wct")
-        .tempdir_in(std::env::temp_dir())
-        .unwrap();
+    let made = crate::hermes_bridge::sandbox_profile::test_run_dir("sr-wct");
     let workdir = made.path().canonicalize().unwrap();
     let auto = Context {
         run_workdir: Some(workdir.clone()),
