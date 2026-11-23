@@ -214,6 +214,12 @@ fn the_runs_scratch_folder_is_the_apps_alone() {
         .prefix("other")
         .tempdir_in(std::env::temp_dir())
         .unwrap();
+    // A runtime temp folder by its name (`sr-jc…`), another run's, is never
+    // the scratch folder: only the app's `sr-wc…` is.
+    let runtime_tmp = tempfile::Builder::new()
+        .prefix("sr-jcu")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let nested = made.path().join("sr-wcinner");
     std::fs::create_dir_all(&nested).unwrap();
@@ -226,6 +232,7 @@ fn the_runs_scratch_folder_is_the_apps_alone() {
         nested,
         // The runtime's own temp folder is never the scratch folder.
         tmp.path().to_path_buf(),
+        runtime_tmp.path().to_path_buf(),
     ] {
         assert_eq!(
             run_workdir_of(&env(&value, tmp.path())),
