@@ -855,6 +855,23 @@ fn the_runs_own_scratch_folder_alone_is_the_projects() {
     // The folder itself is not the project's (pass 5, the audit's A7): a
     // write to it, by its name, asks.
     assert_eq!(write(&auto, &workdir.to_string_lossy()), Action::Ask);
+    // A read of what lies in it is the project's; a read of the folder
+    // itself (its listing) is not, whatever else is checked on writes.
+    let read = |context: &Context, path: &str| {
+        let paths = [path.to_string()];
+        decide(
+            &set,
+            context,
+            &Call::Paths {
+                tool: "read_file",
+                paths: &paths,
+                unread: false,
+            },
+        )
+        .action
+    };
+    assert_eq!(read(&auto, &script), Action::Allow);
+    assert_ne!(read(&auto, &workdir.to_string_lossy()), Action::Allow);
     let gone = format!("rm -rf {}", workdir.display());
     assert_eq!(
         decide(&set, &auto, &Call::Terminal { command: &gone }).action,
