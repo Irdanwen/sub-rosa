@@ -6873,3 +6873,53 @@ Toujours aucun fichier upstream de June modifié.
 - **À la re-fusion** : toute nouvelle réponse de la façade à une approbation
   passe par `policy::answered`, sinon le journal la lit comme un refus de Sub
   Rosa (`classifier`).
+
+## Le bundle rejouable et chiffré (lot C8.8, 2026-11-23, ADR-0143)
+
+Un run terminé devient un seul fichier chiffré (enveloppe du compte, clé
+aléatoire de 256 bits passée hors bande) que le destinataire rejoue
+(`subrosa-code bundle replay`) ou reprend (`bundle resume`) ; le bouton
+« Partager le run » de la barre du run l'écrit depuis l'app.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/bundle/` (`mod.rs`,
+  `envelope.rs`, `contents.rs`, `scrub.rs`, `record.rs`, `environment.rs`,
+  `git.rs`, `export.rs`, `open.rs`, `replay.rs`, `cli.rs`, `commands.rs`),
+  `src-tauri/tests/code_bundle_cli.rs`, `src/lib/code/bundle.ts`,
+  `src/components/code/ShareRun.tsx`, `docs/adr/0143-…`,
+  `docs/code/bundle.md`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::bundle::commands::code_bundle_share`
+    dans la liste desktop seulement (déclarée dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, le commentaire de deux lignes au-dessus de `pub mod bible`
+    (« Writing a timeline bundle to disk… ») tient en une ligne.
+  - `CONTEXT.md`, `docs/index.md` : bundle, rejeu, reprise ; ADR-0143 ;
+    migration 090 non utilisée.
+- **Fichiers fork modifiés** : `account/crypto.rs` (`purpose_check`, la
+  dérivation HKDF du vérificateur d'admission, pour dire « mauvaise clé »),
+  `code/provenance/export.rs` (`seal_commit` extrait d'`export_commit`,
+  partagé avec le bundle), `code/provenance/verify.rs` (`canonical_point`
+  visible dans le crate), `code/provenance/journal.rs` (`decided` prévient
+  le joueur d'un rejeu d'un refus des règles), `code/runs.rs` (la `source`
+  d'un run piloté par un bundle le nomme), `code/timeline/shadow.rs`
+  (`Store::list`), `code/cli/{args.rs, mod.rs, run.rs, run_tests.rs}` (la
+  sous-commande, `RunArgs::bundle`, le rejeu sans clé ni backend, le
+  « tap » du proxy, les faits du run), `hermes_bridge/headless.rs` et le nouveau
+  `hermes_bridge/headless/tap.rs` (`Tap` : enregistrer chaque complétion
+  par une paire en boucle locale, ou répondre depuis le bundle sans jamais
+  transmettre ; `runtime_pin`),
+  `hermes_bridge/code_runtime.rs` (les runs de l'app enregistrés aussi, et
+  leurs faits), `code/mod.rs`, `src/components/code/RunProvenance.tsx`,
+  `docs/parity/code.md` (+ `OPEN_CEILING` à 38 : une ligne nouvelle),
+  `src/locales/*.json`.
+- **Pièges** :
+  - Un dépôt de travail initialisé sur la branche `base` refuse qu'on y
+    `fetch` `refs/heads/base` (branche « extraite ») : les dépôts du bundle
+    naissent sur `scratch`.
+  - Les commits de base et attendu sont écrits octet par octet
+    (`git::commit_text`) : changer l'auteur, la date ou le message change
+    leurs noms des deux côtés et invalide tous les bundles existants.
+  - Le chemin du run est écrit `${SUBROSA_RUN_ROOT}` dans les réponses ; un
+    fichier que le run a changé et qui contiendrait ce chemin, un jeton ou
+    la valeur d'un secret est refusé à l'export (son objet ne serait plus
+    celui que le journal engage).

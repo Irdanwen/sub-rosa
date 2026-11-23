@@ -34,6 +34,7 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code provenance attach <run_id> <commit> [--data-dir <folder>]
        subrosa-code provenance export <run_id> [--data-dir <folder>]
        subrosa-code provenance keys [--data-dir <folder>]
+       subrosa-code bundle export|inspect|replay|resume ... (bundle --help)
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `acp` makes Sub Rosa an agent an
@@ -153,6 +154,8 @@ pub enum Invocation {
     ServerHelp,
     /// `provenance verify|attach|export` (lot C8.2, ADR-0131).
     Provenance(ProvenanceArgs),
+    /// `bundle export|inspect|replay|resume` (lot C8.8, ADR-0143).
+    Bundle(crate::code::bundle::cli::BundleArgs),
     Help,
     Version,
 }
@@ -366,6 +369,9 @@ pub struct RunArgs {
     /// `--engine hermes|claude-code|opencode` (lots C4.3, C4.4): who does
     /// the work, chosen per run.
     pub engine: Engine,
+    /// A bundle driving the run (lot C8.8): its replay's player, or the
+    /// run's id chosen in advance. Never from the command line.
+    pub bundle: Option<crate::code::bundle::replay::Hook>,
 }
 
 /// What a run without anyone to answer does with what the runtime asks.
@@ -392,6 +398,16 @@ impl ApprovalPolicy {
     #[must_use]
     pub fn offers_checks(self) -> bool {
         self != Self::Deny
+    }
+
+    /// The policy as `--approvals` names it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Once => "once",
+            Self::Checks => "checks",
+        }
     }
 
     /// The decision for a command request whose rule is `rule`.
@@ -453,6 +469,7 @@ where
         }
         Some("run") => {}
         Some("provenance") => return parse_provenance(args).map(Invocation::Provenance),
+        Some("bundle") => return crate::code::bundle::cli::parse(args).map(Invocation::Bundle),
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
         Some("timeline") => {
@@ -654,6 +671,7 @@ where
         pass_env,
         mask_env,
         engine: engine.unwrap_or(Engine::Hermes),
+        bundle: None,
     }))
 }
 

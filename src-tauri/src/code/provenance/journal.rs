@@ -670,6 +670,9 @@ const PENDING_MAX: usize = 256;
 /// most [`PENDING_MAX`]; what waits counts as lost until the run is
 /// followed, so a decision is never dropped in silence.
 pub fn decided(run_id: &str, decision: Decision) {
+    // A refusal in a bundle's replay is a divergence its player names
+    // (lot C8.8).
+    crate::code::bundle::replay::note_decision(run_id, decision.action);
     if let Queued::NotFollowed = try_enqueue(run_id, Entry::Decision(decision.clone())) {
         let mut pending = PENDING
             .lock()

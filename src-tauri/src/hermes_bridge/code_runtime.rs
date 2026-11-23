@@ -961,6 +961,12 @@ async fn start(
         .iter()
         .find(|(id, _)| *id == generation)
         .and_then(|(_, window)| *window);
+    // Each completion recorded, so the run can be shared as a bundle (lot
+    // C8.8, ADR-0143); the webview's end of a turn opens the next one.
+    let recorder = Arc::new(crate::code::bundle::record::Recorder::new(
+        &data_dir, run_id, folder,
+    ));
+    crate::code::bundle::record::register(run_id, &recorder);
     let completion = super::headless::start_provider_proxy_for_app(
         app.clone(),
         generation.clone(),
@@ -969,6 +975,7 @@ async fn start(
             home: home.to_string_lossy().into_owned(),
             sessions: vec![session_id.to_string()],
         },
+        recorder,
     )
     .await?;
     let status = crate::code::trust::status_with(
@@ -976,6 +983,26 @@ async fn start(
         crate::code::trust::runtime::app_store(app).as_deref(),
     );
     let trusted = status.state == crate::code::trust::State::Trusted;
+    // What a bundle of this run says of its environment (lot C8.8): a
+    // person answers its questions in the app.
+    crate::code::bundle::environment::save_facts(
+        &data_dir,
+        run_id,
+        &crate::code::bundle::environment::RunFacts {
+            approvals: "person".into(),
+            trusted,
+            rules: crate::code::bundle::environment::rules_print_at(
+                crate::code::rules::person_path().as_deref(),
+            ),
+            sandbox: if super::headless::sandbox_available() {
+                "seatbelt"
+            } else {
+                "none"
+            }
+            .into(),
+            context_length: window,
+        },
+    );
     let config = render_config(
         &home,
         &generation,

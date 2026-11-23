@@ -127,8 +127,7 @@ pub mod theme_icon;
 pub mod updates;
 pub mod voice;
 pub mod watch_relay;
-// Writing a timeline bundle to disk: plain file work, so it builds everywhere
-// even though only the desktop offers a folder picker to reach it.
+// A timeline bundle's writer: plain file work, built everywhere (desktop picks).
 pub mod bible;
 pub mod score;
 #[cfg(desktop)]
@@ -754,6 +753,7 @@ pub fn run() {
             code::guard::commands::code_run_set_budget,
             code::egress_proxy::commands::code_run_network,
             code::provenance::code_run_provenance,
+            code::bundle::commands::code_bundle_share,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,

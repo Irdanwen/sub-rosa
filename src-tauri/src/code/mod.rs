@@ -59,6 +59,8 @@
 //! - `provenance` (desktop): the run's journal appended to only, chained
 //!   by hash and signed by this device's key, exported as a git note and
 //!   verified offline (lot C8.2, ADR-0131).
+//! - `bundle` (desktop): a finished run as one encrypted file, replayed or
+//!   resumed on another machine (lot C8.8, ADR-0143).
 
 pub mod approvals;
 pub mod event;
@@ -70,6 +72,8 @@ pub mod phone;
 pub mod acp;
 #[cfg(desktop)]
 pub mod anthropic_passthrough;
+#[cfg(desktop)]
+pub mod bundle;
 #[cfg(desktop)]
 pub mod checks;
 #[cfg(desktop)]

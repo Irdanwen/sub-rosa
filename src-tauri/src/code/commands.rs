@@ -742,6 +742,8 @@ pub async fn code_timeline_turn_ended(
     };
     let run_id = run.run_id.clone();
     blocking(move || run.end_turn(&session_id, true)).await?;
+    // Its recording's next request opens the next turn (lot C8.8).
+    crate::code::bundle::record::turn_ended(&run_id);
     // The run's mirror leaves now with what the interval held back (lot
     // C6.1): the phone sees the turn's last steps without waiting for a
     // change that may never come.

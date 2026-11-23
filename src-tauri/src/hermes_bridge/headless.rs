@@ -40,10 +40,14 @@ pub(crate) mod engine;
 
 /// An editor's session as the runtime's own ACP server (lot C8.7).
 pub(crate) mod acp;
+// A code run's recording or replay of its completions (lot C8.8).
+mod tap;
 pub(crate) use acp::{
     acp_home, acp_id_admissible, AcpLaunch, ACP_HOME_PREFIX, ACP_JAIL_TMP_PARENT,
 };
 use acp::{acp_jail_tmp_name, acp_tmp_section, check_acp_launch};
+use tap::forward_recorded;
+pub(crate) use tap::Tap;
 
 /// Toolsets a code run has no use for. Hermes' `coding_context: focus` already
 /// narrows the schema in a code workspace; this list covers a folder that is
@@ -130,6 +134,16 @@ pub(crate) fn runtime_command(data_dir: &Path) -> Result<PathBuf, AppError> {
             data_dir.display()
         ),
     ))
+}
+
+/// The agent runtime this build pins: its commit and its patches (a code
+/// bundle's print of the environment, lot C8.8).
+pub(crate) fn runtime_pin() -> String {
+    format!(
+        "hermes {} patches {}",
+        super::HERMES_AGENT_INSTALL_COMMIT,
+        super::HERMES_MANAGED_PATCHES
+    )
 }
 
 /// A read-only run (no write grant) must be jailed: the jail is what keeps
@@ -1212,8 +1226,16 @@ pub(crate) async fn start_provider_proxy_for_app(
     model: String,
     context_length: Option<i64>,
     run: super::provider_proxy::RunScope,
+    recorder: Arc<crate::code::bundle::record::Recorder>,
 ) -> Result<HeadlessProxy, AppError> {
-    start_completion_proxy(Some(app), model, context_length, Some(run)).await
+    start_tapped_completion_proxy(
+        Some(app),
+        model,
+        context_length,
+        Some(run),
+        Some(Tap::Record(recorder)),
+    )
+    .await
 }
 
 /// What a run's completion proxy lets an external engine ask (lot C4.4,
@@ -1325,6 +1347,28 @@ pub(crate) async fn start_gated_completion_proxy(
     run: Option<super::provider_proxy::RunScope>,
     gate: Option<Arc<EngineGate>>,
 ) -> Result<HeadlessProxy, AppError> {
+    start_proxy(app, model, context_length, run, gate, None).await
+}
+
+/// [`start_completion_proxy`] with a [`Tap`].
+pub(crate) async fn start_tapped_completion_proxy(
+    app: Option<tauri::AppHandle>,
+    model: String,
+    context_length: Option<i64>,
+    run: Option<super::provider_proxy::RunScope>,
+    tap: Option<Tap>,
+) -> Result<HeadlessProxy, AppError> {
+    start_proxy(app, model, context_length, run, None, tap).await
+}
+
+async fn start_proxy(
+    app: Option<tauri::AppHandle>,
+    model: String,
+    context_length: Option<i64>,
+    run: Option<super::provider_proxy::RunScope>,
+    gate: Option<Arc<EngineGate>>,
+    tap: Option<Tap>,
+) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .map_err(|error| AppError::new("june_provider_proxy_failed", error.to_string()))?;
@@ -1334,7 +1378,7 @@ pub(crate) async fn start_gated_completion_proxy(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model, context_length, app, run, gate));
+    let shared = Arc::new((token.clone(), model, context_length, app, run, gate, tap));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1351,6 +1395,7 @@ pub(crate) async fn start_gated_completion_proxy(
                                 shared.3.as_ref(),
                                 shared.4.as_ref(),
                                 shared.5.as_deref(),
+                                shared.6.as_ref(),
                             )
                             .await;
                         });
@@ -1375,6 +1420,7 @@ async fn handle_connection(
     app: Option<&tauri::AppHandle>,
     run: Option<&super::provider_proxy::RunScope>,
     gate: Option<&EngineGate>,
+    tap: Option<&Tap>,
 ) -> io::Result<()> {
     let mut request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
@@ -1437,7 +1483,20 @@ async fn handle_connection(
                     .await;
                 }
             }
-            super::provider_proxy::forward_chat_completions(&mut stream, &request, app, run).await
+            match tap {
+                // A replay answers from the bundle: nothing leaves.
+                Some(Tap::Play(player)) => {
+                    let (status, content_type, body) = player.answer(&request.body);
+                    super::write_raw_response(&mut stream, status, &content_type, &body).await
+                }
+                Some(Tap::Record(recorder)) => {
+                    forward_recorded(&mut stream, &request, app, run, recorder).await
+                }
+                None => {
+                    super::provider_proxy::forward_chat_completions(&mut stream, &request, app, run)
+                        .await
+                }
+            }
         }
         _ => {
             super::write_json_response(

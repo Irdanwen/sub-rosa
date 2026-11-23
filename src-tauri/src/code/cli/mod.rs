@@ -22,6 +22,7 @@ use std::io::Write as _;
 use crate::redacted::Redacted;
 
 pub use run::default_data_dir;
+pub(crate) use run::{EXIT_COMPLETED, EXIT_FAILED, EXIT_USAGE, PLAN_PREFIX};
 
 /// Runs the command line `args` (without the program name) and returns the
 /// process exit code: 0 completed, 1 failed, 2 usage, 3 budget reached,
@@ -69,6 +70,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             run::EXIT_COMPLETED
         }
         Ok(args::Invocation::Provenance(provenance_args)) => provenance::main(&provenance_args),
+        Ok(args::Invocation::Bundle(bundle_args)) => crate::code::bundle::cli::main(bundle_args),
         Ok(args::Invocation::Acp(acp_args)) => acp_engine::serve_main(&acp_args),
         Ok(args::Invocation::AcpSession(session_args)) => acp_engine::session_main(session_args),
         Ok(args::Invocation::Trust(trust_args)) => acp_engine::trust_main(&trust_args),
@@ -200,6 +202,12 @@ fn run_timeline(
 /// lines wherever [`sink`] sends them.
 pub(crate) async fn run_job(args: args::RunArgs, key: Option<Redacted<String>>) -> i32 {
     run::run(args, key).await
+}
+
+/// The key from the environment, taken out of it (`run`'s own reading),
+/// for a bundle's resumption (lot C8.8).
+pub(crate) fn take_env_key() -> Option<Redacted<String>> {
+    run::take_env_key()
 }
 
 /// What to do, read as `run` reads it (a file, stdin or the text).

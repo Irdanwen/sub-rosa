@@ -9,6 +9,7 @@ import {
   type RunProvenance as Provenance,
 } from "../../lib/code/provenance";
 import { t } from "../../lib/i18n";
+import { ShareRun } from "./ShareRun";
 
 /**
  * The run's provenance in the run bar (lot C8.2, ADR-0131): verified or
@@ -45,6 +46,22 @@ export function RunProvenance({ sessionId }: { sessionId: string }) {
   }, [load, sessionId]);
 
   if (!provenance || provenance.state === "none") return null;
+  return (
+    <>
+      <ProvenanceButton provenance={provenance} onClick={load} />
+      {/* Lot C8.8: the run as one encrypted file the recipient replays. */}
+      {provenance.runId ? <ShareRun runId={provenance.runId} /> : null}
+    </>
+  );
+}
+
+function ProvenanceButton({
+  provenance,
+  onClick,
+}: {
+  provenance: Provenance;
+  onClick: () => void;
+}) {
   const verified = provenance.state === "verified";
   const outside = provenance.state === "verified_outside_jail";
   const partial = provenance.partial?.includes("app_run") ?? false;
@@ -54,7 +71,7 @@ export function RunProvenance({ sessionId }: { sessionId: string }) {
       className="code-mode-toggle"
       data-provenance={provenance.state}
       title={titleOf(provenance)}
-      onClick={load}
+      onClick={onClick}
     >
       {verified ? (
         <IconShieldCheck size={13} aria-hidden />

@@ -1,0 +1,210 @@
+# ADR-0143: A run is shared as a signed bundle, replayed under the recipient's rules
+
+Date: 2026-11-23. Status: accepted. Lot C8.8 of the Code plan (idea 11, "a
+replayable, encrypted session"). Builds on
+[ADR-0131](0131-a-run-s-provenance-is-a-signed-hash-chain-exported-as-a-git-note.md)
+(the provenance journal), [ADR-0124](0124-the-code-timeline-observes-and-attributes-every-write-it-never-intercepts.md)
+(the steps and their shadow trees), [ADR-0126](0126-code-rules-judge-each-command-and-ask-what-they-cannot-read.md)
+(the rules, project trust, secret files), [ADR-0127](0127-a-run-reaches-the-network-only-through-its-own-proxy.md)
+(the run's proxies), [ADR-0049](0049-accounts-synchronise-ciphertext-without-hosting-inference.md)
+and [ADR-0050](0050-vault-admission-uses-an-out-of-band-secret.md) (the
+account's envelopes and its out-of-band secret). No migration (090 unused).
+
+## Context
+
+A person wants to hand a run to someone else: a colleague who reviews it, a
+maintainer who must see the bug happen, themselves on another Mac. A link to
+a transcript kept by a server is what other tools offered (one withdrew it on
+2026-10-15: the transcript sat in clear on its server). Sub Rosa has no
+server for this, and a transcript proves nothing: the recipient wants the
+run to happen again, on their machine, and to see whether it gives the same
+result.
+
+A run is a loop: the model answers, the runtime runs tools, the tool results
+go back to the model. To run it again without a model, the answers must be
+kept; to check it ran the same, the result must be compared with what the
+sender's device recorded and signed (ADR-0131). And what the recipient
+receives is someone else's data: it must not be able to run anything,
+approve anything or learn anything private of the sender.
+
+## Decision
+
+1. **A bundle is one file, sealed with the account's own envelope.**
+   `subrosa-bundle/1`, a header line (`bundle` id, chunk count, a key
+   check), then the clear contents in 4 MiB chunks, each sealed with
+   `account::crypto::seal_binary` (AES-256-GCM, a fresh 96-bit nonce) under
+   the additional data `subrosa:code-bundle:v1:<bundle>:<index>:<count>:<check>`:
+   a chunk moved, dropped, added, taken from another bundle or repeated
+   does not open, and a repeated one is named (`replayed_chunk`). The check
+   is `purpose_check`, the account's HKDF-SHA256 derivation of the admission
+   verifier (ADR-0096), so a wrong key is told from altered ciphertext
+   without opening anything. **No new cryptography**: the envelope is the
+   account's, the signature C8.2's.
+2. **The key is a random 256-bit secret handed out of band**, written as 43
+   base64url characters, exactly as the account's recovery and pairing
+   secrets (ADR-0050), and fresh per bundle with one context per chunk, as
+   a share's key is ([ADR-0053](0053-a-share-is-a-dated-envelope-the-server-cannot-open.md)),
+   without the service that holds a share's ciphertext nor the link that
+   carries its key. The CLI writes it to `--key-file` (owner only) or
+   shows it once; the app shows it once beside the saved file. It never
+   reaches a command line (`--key-file -` reads stdin). No server and no
+   link exist.
+3. **What a bundle holds** (its *manifest* names every part by its SHA-256,
+   canonical JSON as ADR-0131's lines, signed with Ed25519 over
+   `subrosa-bundle/1 manifest\n` and its bytes, by the device's provenance
+   key, the one that signs the journal):
+   - the run's **journal**, as its provenance note, closed by a `commit`
+     checkpoint on the **expected commit** (below) through C8.2's own
+     `seal_commit`: C8.2's verifier compares that commit's diff with the
+     journal's writes, file by file;
+   - the **base**: the run's step 0, from its shadow store, as the base
+     commit of a `git bundle`. The base and expected commits are written
+     byte for byte by Sub Rosa (fixed author, date and message, no
+     signature), so the recipient computes the same object names;
+   - the **expected diff**: `git diff-tree -p --binary --full-index` from
+     the base to the last step's tree;
+   - the **completions**, one by one: the request's order and turn, the
+     person's message that opened the turn, the print of the tool results
+     the request carried, the answer (content, reasoning, tool calls, model,
+     id, usage) and the receipt, written `absent` (Carpe Diem gives none,
+     ADR-0128);
+   - the **print of the environment**: the system and its version, the
+     pinned runtime, the jail, the versions of the tools the run launched
+     (asked only of a closed list of programs, found on the `PATH` the
+     agent's runtime gets (`toolchain::runtime_path`: the login shell's,
+     the usual install places, the inherited one), never in the run's
+     folder, with `--version` and five seconds), the base's
+     lockfiles, the mode, how unattended questions were answered, whether
+     the folder was trusted, and the print of the person's rules.
+4. **Recording.** The run's completion proxy (ADR-0127) records each
+   completion it answers (a loopback pair relays the bytes and keeps a
+   copy) in `<data>/code-bundle/recordings/<run>.jsonl`, outside the jail,
+   with the facts of the run beside it. The CLI's runs and the app's Code
+   mode runs are recorded; an external engine's are not (it is not replayed
+   by Sub Rosa's runtime), and its bundle is refused.
+5. **Nothing secret leaves.** The secret files of C3.5's
+   list are left out of the base and of the expected diff, and named in the
+   manifest. Every text (files, answers, the person's messages) is
+   scrubbed: the run's folder becomes `${SUBROSA_RUN_ROOT}` (the replay puts
+   its own back), the sender's home `~`, every value C3.5's extraction finds
+   in the secret files `[redacted]`, and the diagnostics' token prefixes
+   (`cdm_`, `ghp_`, `sk-`, `Bearer `…) `[redacted]` where a token starts a
+   word. A file the run **changed** that the scrub would alter is refused at
+   export: its object would no longer be the one the journal committed to,
+   and the bundle would not verify (fail closed). The journal is checked as
+   a note is (ADR-0131, "Export").
+6. **A received bundle is untrusted input.** In order, before anything
+   runs, the first failure being the refusal: the key, every chunk, the
+   manifest's shape and signature by a key the recipient trusts (`--signer`,
+   `--trusted`, or this device's own: the sender's key travels out of band
+   too), the journal the manifest names and of its run, the base the
+   manifest names, the expected diff that rebuilds from the base the very
+   commit the checkpoint signs, C8.2's verification of the journal against
+   that commit's diff, and every completion. Then:
+   - the replay's folder is a new clone of the base, **not trusted** unless
+     the person passes `--trust-folder` (project trust, C3.2);
+   - **no recorded approval approves anything**: every call is judged
+     again by the recipient's rules and jail, and the replay answers every
+     question `deny` (no one is there), which the verdict says;
+   - the recorded answers are model text: when the injection firewall
+     (C8.1) merges, they enter it as untrusted text (`_pilot/suivis.md`).
+7. **The replay costs nothing and never asks a model.** The CLI's loop runs
+   with no key and no backend: the run's completion proxy answers from the
+   bundle (`Player`), the recorded answer of the next step, the run's folder
+   put back in its texts. A request with no recorded answer gets a refusal
+   and stops the run: "different: missing response at step N".
+8. **The verdict.** The replay's last step, scrubbed the same way, is
+   compared with the expected commit's tree: `identical`, or `different`
+   with the first step that diverged and why: the tool results a request
+   carried differ from the recorded ones (`environment`, with what differs
+   in the print: a tool missing, another version, other rules), a call of
+   that step was refused here (`refused`), an answer is missing
+   (`missing_response`), or the agent ended its turn early (`stopped_early`).
+   A step is a completion of the agent's loop, numbered from 1.
+9. **Resuming** replays, then starts a **new run** on the replayed folder
+   with a real model and the recipient's `--budget`: its own journal, whose
+   `run.started` `source` names the bundle (`bundle-xxxxxxxx-…`, the id in
+   four groups so no part reads as a secret); the replay's run says
+   `replay-…`. It is refused when the replay differed, unless
+   `--accept-divergence`.
+10. **Windows.** Export and replay run without a jail, said on stderr and in
+    the verdict (`sandboxed: false`); the rules ask by default there, so a
+    replay refuses every such question, and says so.
+
+## Gate
+
+The plan's gate is "a bundle replayed on another Mac gives the same final
+diff". There is no other Mac here, so it is simulated (decision 6 holds it):
+another HOME, another data folder, a clone in another path, the sender's
+home, data and folders under the recipient's `Application Support` where
+its jail refuses every read (`the_jail_refuses_the_replay_any_read_of_the_sender_s_files`).
+The trial on a real second Mac is in docs/code/bundle.md.
+
+Measured on 2026-11-23 (`tests/code_bundle_cli.rs`, the real runs through
+Carpe Diem's `/v1` with `kimi-k2-7-code`, 0.056 $ in all):
+
+- **6 of 6 real runs replayed identically on the other Mac**: a Python fix,
+  a TypeScript edit, a shell run, files created, deleted and renamed (a
+  bundle of two chunks), a run of two turns, and a run of a tool of the
+  person's. Auto mode is not on this branch: build mode.
+- **11 of 11 altered bundles refused before anything ran**, each with its
+  code, on a real bundle and on a played one: the journal (`journal`), the
+  base (`base`), the expected diff (`expected_diff`), an answer changed
+  (`response_altered`) or removed (`response_missing`), the environment
+  lied about (`signature`), a wrong key (`wrong_key`), a file cut short
+  (`truncated`), another run's bundle in this one's envelope
+  (`other_bundle`), a chunk replayed twice (`replayed_chunk`), and a diff
+  the journal never recorded with the manifest re-signed by the sender's
+  own key (`diff_vs_journal`). No replay folder was made, no run started.
+- **3 of 3 honest divergences**, each "different" with the step and the
+  reason: the tool missing here (`environment`, "deno is missing here"),
+  another version of it here (`environment`, "deno: deno 1.46.3 there,
+  deno 2.0.1 here", the step found from the timeline's writes since the
+  tool's output went to a file), a stricter rule here (`refused`); and a
+  question approved there refused here, the folder untrusted.
+- The jail refuses the replay a read of the sender's files (the kernel's
+  "Operation not permitted" in the replay's own result), and a resumed
+  run's row and journal name its bundle.
+
+## Consequences
+
+- A person can share a run without any server: one file and one key, each
+  by its own channel.
+- A replay proves what the recipient's machine does with the same answers,
+  not what the sender's did: the journal (C8.2) is what the sender's device
+  signed, and the TEE attests the inference only (ADR-0131).
+- A run whose changed files hold a token or the folder's path cannot be
+  shared until they no longer do. A secret file the run needed is missing
+  from the replay: its divergence is honest, said as the environment.
+- The app's runs record their completions from this version on; an earlier
+  run, an external engine's, or a plan run (no timeline) is refused, with
+  the reason.
+- Recordings stay on the device, outside the jail, with the run's other
+  records; they are not synchronised.
+
+## Alternatives rejected
+
+- **A passphrase.** The account derives nothing from a human secret
+  (ADR-0050: recovery material is uniform entropy): a passphrase would need
+  a new password derivation and its parameters, new cryptography by
+  another name, and an offline attacker holding the file could try
+  passphrases at leisure. The PIN's scrypt (ADR-0084) is sized for a local,
+  rate-limited six-digit PIN, not for this.
+- **The recipient's public key** (HPKE, which the pairing uses). The
+  recipient would need a published key, which only an account gives, and
+  the key would still travel out of band to be trusted: the same channel,
+  one more step, and a second envelope.
+- **A shared link, or the account's storage.** Exactly what was withdrawn
+  elsewhere; and the account stores ciphertext for the person's own
+  devices, not for other people.
+- **Record the requests, and replay them against the model.** Costs money,
+  and a model does not answer twice the same: the replay would prove
+  nothing. Recording answers, and comparing the tool results the requests
+  carry, finds the first step where the two machines differ.
+- **Ship the final tree, or the commit, in the git bundle.** The recipient
+  would hold the answer before replaying; the diff in the manifest, rebuilt
+  into the commit the journal signs, proves the same without it.
+- **Carry the sender's approvals and trust.** A bundle would then approve
+  calls on the recipient's machine: refused by decision 6.
+- **Fall back to the model on a missing answer.** Silent spending, and a
+  replay that is no longer one: refused by decision 7.

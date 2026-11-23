@@ -557,7 +557,7 @@ struct Records {
 /// (third pass, N4: a weak key is refused as a key, `bad_key`, before any
 /// signature is looked at). With `verify_strict` (an `R` of small order
 /// refused, `S` under the group's order), what ADR-0131 calls strict.
-fn canonical_point(public: &[u8; 32]) -> Option<VerifyingKey> {
+pub(crate) fn canonical_point(public: &[u8; 32]) -> Option<VerifyingKey> {
     let key = VerifyingKey::from_bytes(public).ok()?;
     (key.to_edwards().compress().to_bytes() == *public && !key.is_weak()).then_some(key)
 }

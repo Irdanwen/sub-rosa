@@ -48,7 +48,7 @@ const SETTLE_WAIT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The answer a question gets when no one is there to answer it.
 const UNATTENDED_ANSWER: &str = "No one can answer during this run. Proceed with your best judgment and say in your final answer what you assumed.";
-const PLAN_PREFIX: &str =
+pub(crate) const PLAN_PREFIX: &str =
     "Plan mode: read what you need, change nothing, and answer with a numbered plan.\n\n";
 /// The variable naming the key for a headless run (any build), ahead of the
 /// keychain: a CI runner or a server has no keychain to read.
@@ -569,36 +569,63 @@ async fn drive<W: Write>(
     let config_dir = default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
     settings::load_from_config_dir(&config_dir);
     crate::protected_mode::load_from_config_dir(&config_dir);
-    let Some((base_url, key)) = resolve_key(env_key) else {
-        return Finish::failed(format!(
-            "No Carpe Diem key: set {KEY_ENV}, or store a key in Sub Rosa."
-        ));
-    };
+    // A bundle's replay (lot C8.8, ADR-0143) asks no model: no key, no
+    // backend, the recorded answers served by its player.
+    let player = ctx
+        .args
+        .bundle
+        .as_ref()
+        .and_then(|hook| hook.player.clone());
+    let context_length = if let Some(hook) = ctx.args.bundle.as_ref().filter(|_| player.is_some()) {
+        drop(env_key);
+        hook.context_length
+    } else {
+        let Some((base_url, key)) = resolve_key(env_key) else {
+            return Finish::failed(format!(
+                "No Carpe Diem key: set {KEY_ENV}, or store a key in Sub Rosa."
+            ));
+        };
 
-    // The `/v1` rail: the default `/router` rail streams no usage, and the
-    // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
-    // router's choice of the cheapest market is lost for this run.
-    let rail = settings::catalog_base_url_of(&base_url);
-    if rail != base_url {
-        eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
-    }
-    match start_backend(data_dir, &rail, key.expose_str()).await {
-        Ok(child) => {
-            orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
-            ctx.session.backend = Some(child);
+        // The `/v1` rail: the default `/router` rail streams no usage, and the
+        // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
+        // router's choice of the cheapest market is lost for this run.
+        let rail = settings::catalog_base_url_of(&base_url);
+        if rail != base_url {
+            eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
         }
-        Err(message) => return Finish::failed(message),
-    }
-    drop(key);
-    // The model's context window, from the operator's catalog through the
-    // backend, so the runtime never asks a third party (ADR-0127 addendum).
-    let context_length = model_context_length(&ctx.state.model).await;
+        match start_backend(data_dir, &rail, key.expose_str()).await {
+            Ok(child) => {
+                orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
+                ctx.session.backend = Some(child);
+            }
+            Err(message) => return Finish::failed(message),
+        }
+        drop(key);
+        // The model's context window, from the operator's catalog through the
+        // backend, so the runtime never asks a third party (ADR-0127 addendum).
+        model_context_length(&ctx.state.model).await
+    };
+    // Each completion recorded (a bundle can then replay the run), or, in a
+    // replay, served from the bundle.
+    let recorder = player.is_none().then(|| {
+        Arc::new(crate::code::bundle::record::Recorder::new(
+            data_dir,
+            &ctx.state.run_id,
+            &dir,
+        ))
+    });
+    let tap = match (&player, &recorder) {
+        (Some(player), _) => headless::Tap::Play(player.clone()),
+        (None, Some(recorder)) => headless::Tap::Record(recorder.clone()),
+        (None, None) => return Finish::failed("The run's recording could not start."),
+    };
     let proxy = match cli_completion_proxy(
         data_dir,
         &ctx.state.run_id,
         ctx.state.hermes_session_id.clone(),
         ctx.state.model.clone(),
         context_length,
+        Some(tap),
     )
     .await
     {
@@ -685,6 +712,20 @@ async fn drive<W: Write>(
     }
     ctx.session.proxy = Some(proxy);
     let sandboxed = runtime.sandboxed;
+    // What a bundle of this run says of its environment (lot C8.8).
+    crate::code::bundle::environment::save_facts(
+        data_dir,
+        &ctx.state.run_id,
+        &crate::code::bundle::environment::RunFacts {
+            approvals: ctx.args.approvals.word().to_string(),
+            trusted: crate::code::trust::granted(&dir).is_some(),
+            rules: crate::code::bundle::environment::rules_print_at(
+                crate::code::rules::person_path().as_deref(),
+            ),
+            sandbox: if sandboxed { "seatbelt" } else { "none" }.to_string(),
+            context_length,
+        },
+    );
     let gateway_path = runtime.gateway_path();
     let runtime_port = runtime.port;
     ctx.session.runtime = Some(runtime);
@@ -769,6 +810,11 @@ async fn drive<W: Write>(
         RunMode::Plan => format!("{PLAN_PREFIX}{prompt}"),
         RunMode::Build => prompt.to_string(),
     };
+    // The turn opens with the person's message (the runtime's own
+    // follow-ups within it are not turns).
+    if let Some(recorder) = &recorder {
+        recorder.open_turn(Some(text.clone()));
+    }
     if let Err(error) = gateway
         .request(
             "prompt.submit",
@@ -893,6 +939,11 @@ async fn drive<W: Write>(
                             ctx.args.approvals.decide(rule.as_deref()),
                         )
                         .await;
+                        if decision == ApprovalDecision::Deny {
+                            if let Some(player) = &player {
+                                player.note_refusal();
+                            }
+                        }
                         ctx.out.emit(CodeEvent::ApprovalResolved {
                             request_id,
                             decision,
@@ -1017,6 +1068,14 @@ async fn drive<W: Write>(
                     last_turn_status = TurnStatus::Interrupted;
                 }
             }
+            () = replay_halted(player.as_deref()), if stop_requested.is_none() => {
+                // A request the bundle has no answer for: the replay stops
+                // there, never asking a model (lot C8.8).
+                stop_requested = Some(RunStatus::Failed);
+                last_error = Some("The replay has no recorded answer for the next step.".into());
+                interrupt(gateway, &runtime_session).await;
+                stop_deadline = Some(Instant::now() + INTERRUPT_GRACE);
+            }
             changed = stops.changed(), if stop_requested.is_none() => {
                 if changed.is_ok() {
                     stop_requested = Some(RunStatus::Interrupted);
@@ -1050,6 +1109,10 @@ async fn drive<W: Write>(
         Some(status) if loop_stopped => Finish::new(
             status,
             Some("The agent kept repeating the same action after it was refused; the turn was stopped.".into()),
+        ),
+        Some(status) if player.as_ref().is_some_and(|p| p.is_halted()) => Finish::new(
+            status,
+            Some("The replay stopped: the bundle has no recorded answer for the next step, and no model was asked.".into()),
         ),
         Some(status) => Finish::new(
             status,
@@ -1341,7 +1404,10 @@ pub(super) fn prepare_state(args: &RunArgs, data_dir: &Path) -> Result<(RunState
     };
     Ok((
         RunState::new(
-            state::new_run_id(),
+            args.bundle
+                .as_ref()
+                .and_then(|hook| hook.run_id.clone())
+                .unwrap_or_else(state::new_run_id),
             canonical_dir(dir, data_dir)?,
             model.clone(),
             args.mode.unwrap_or(RunMode::Build),
@@ -1585,6 +1651,7 @@ pub(crate) async fn cli_completion_proxy(
     session: Option<String>,
     model: String,
     context_length: Option<i64>,
+    tap: Option<headless::Tap>,
 ) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
     let home = headless::code_hermes_home(data_dir);
     crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
@@ -1592,7 +1659,16 @@ pub(crate) async fn cli_completion_proxy(
         home: home.to_string_lossy().into_owned(),
         sessions: session.into_iter().collect(),
     };
-    headless::start_completion_proxy(None, model, context_length, Some(scope)).await
+    headless::start_tapped_completion_proxy(None, model, context_length, Some(scope), tap).await
+}
+
+/// Resolves once `player`'s replay stopped on a missing answer; never
+/// without a player.
+async fn replay_halted(player: Option<&crate::code::bundle::replay::Player>) {
+    match player {
+        Some(player) => player.halted().await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]
