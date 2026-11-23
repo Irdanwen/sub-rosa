@@ -217,11 +217,49 @@ pub(super) fn jail_write_temp_roots(jail_tmp: Option<&Path>) -> Vec<PathBuf> {
 /// `jail_tmp` (`sr-jc…`): `sr-wc…` beside it, made by the app, apart from
 /// the `TMPDIR` where the runtime keeps what it runs itself (its shell
 /// snapshot, sourced before each command). None for another jail.
+///
+/// Since pass 7 it lives under the app's cache folder ([`workdirs_root`]),
+/// out of `/private/var/`: it carries no socket, and the runtime's own
+/// `write_file` refuses every path under `/private/var/`.
 #[must_use]
 pub(crate) fn run_workdir_for(jail_tmp: &Path) -> Option<PathBuf> {
     let name = jail_tmp.file_name()?.to_str()?;
     let suffix = name.strip_prefix("sr-jc")?;
-    Some(jail_tmp.with_file_name(format!("sr-wc{suffix}")))
+    Some(workdirs_root_real().join(format!("sr-wc{suffix}")))
+}
+
+/// The account's own home as the system names it (`getpwuid`), never the
+/// `HOME` a process was given.
+fn account_home() -> Option<PathBuf> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; it is
+    // read at once and not kept.
+    unsafe {
+        let entry = libc::getpwuid(libc::getuid());
+        if entry.is_null() || (*entry).pw_dir.is_null() {
+            return None;
+        }
+        Some(PathBuf::from(
+            std::ffi::CStr::from_ptr((*entry).pw_dir)
+                .to_string_lossy()
+                .into_owned(),
+        ))
+    }
+}
+
+/// The root of every run's scratch folder (lot C8.1, pass 7): `sr` in the
+/// app's cache folder of the account (`~/Library/Caches/<the app>/sr`), its
+/// one canonical form, no link on the way. Out of `/private/var/`.
+#[must_use]
+pub(crate) fn workdirs_root_real() -> PathBuf {
+    let root = account_home()
+        .map(|home| {
+            home.join("Library/Caches")
+                .join(crate::carpe_diem::branding::BUNDLE_IDENTIFIER)
+                .join("sr")
+        })
+        .unwrap_or_else(|| std::env::temp_dir().join("sr-workdirs"));
+    let _ = create_private_dir(&root);
+    std::fs::canonicalize(&root).unwrap_or(root)
 }
 
 /// The name of this CLI process's temp folder (lot C8.1, pass 5): one per
@@ -343,6 +381,12 @@ fn hold(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// [`hold`], for a test's other process (pass 7).
+#[cfg(test)]
+pub(crate) fn hold_for_tests(dir: &Path) -> std::io::Result<()> {
+    hold(dir)
+}
+
 /// Releases the run folder `dir`'s lock.
 fn release(dir: &Path) {
     HELD.lock()
@@ -362,9 +406,10 @@ fn root_lock(root: &Path) -> Option<std::fs::File> {
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
 }
 
-/// Whether `name` is a run folder's (`sr-j…` or `sr-w…`).
+/// Whether `name` is a run's own folder (`sr-jc…`, `sr-wc…`, pass 7): never
+/// a folder several processes share (`sr-jail`), which no sweep touches.
 fn is_run_folder(name: &str) -> bool {
-    name.starts_with("sr-j") || name.starts_with("sr-w")
+    name.starts_with("sr-jc") || name.starts_with("sr-wc")
 }
 
 /// Removes the run folders under `root` that no live run holds (lot C8.1,
@@ -439,6 +484,7 @@ pub(crate) fn fresh_run_folders(name: &str) -> std::io::Result<PathBuf> {
     }
     let root = runs_root_real();
     sweep_run_folders(&root);
+    sweep_run_folders(&workdirs_root_real());
     let _root = root_lock(&root);
     let tmp = root.join(name);
     for dir in std::iter::once(tmp.clone()).chain(run_workdir_for(&tmp)) {
@@ -477,7 +523,13 @@ impl TestRunDir {
 /// [`TestRunDir`] named `prefix…`.
 #[cfg(test)]
 pub(crate) fn test_run_dir(prefix: &str) -> TestRunDir {
-    let root = runs_root_real();
+    // A scratch folder under its own root (pass 7), a temp folder under the
+    // runs root.
+    let root = if prefix.starts_with("sr-wc") {
+        workdirs_root_real()
+    } else {
+        runs_root_real()
+    };
     let _root = root_lock(&root);
     let dir = tempfile::Builder::new()
         .prefix(prefix)
@@ -818,7 +870,7 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
         let own = grants
             .jail_tmp
             .map(|own| std::fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf()));
-        let mut parents = vec![runs_root_real()];
+        let mut parents = vec![runs_root_real(), workdirs_root_real()];
         if let Some(parent) = own.as_deref().and_then(Path::parent) {
             if !parents.iter().any(|known| known == parent) {
                 parents.push(parent.to_path_buf());
@@ -1665,9 +1717,17 @@ pub(super) fn prepare_jail_tmp_named(name: &str) -> std::io::Result<std::path::P
     let dir = root.join(name);
     for folder in std::iter::once(dir.clone()).chain(run_workdir_for(&dir)) {
         create_private_dir(&folder)?;
-        // Held while this process lives (lot C8.1, pass 6): a sweep never
-        // takes a live run's folder.
-        let _ = hold(&folder);
+        // A run's own folder is held while this process lives (lot C8.1,
+        // passes 6 and 7): a sweep never takes a live run's folder, and a
+        // lock that cannot be taken is an error, never ignored. A shared
+        // folder (`sr-jail`) is never swept, so never held.
+        let shared = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_none_or(|name| !is_run_folder(name));
+        if !shared {
+            hold(&folder)?;
+        }
     }
     Ok(dir)
 }

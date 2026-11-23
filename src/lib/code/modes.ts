@@ -80,7 +80,7 @@ function notVerifiedFiles(verdict: CleanVerdict): string {
   return (verdict.typesNotVerified?.files ?? [])
     .map(
       ({ file, reason }) =>
-        `${file} (${reason === "encoding" ? t("encoding not admitted") : t("a type checker's directive")})`,
+        `${file} (${reason === "encoding" ? t("encoding not admitted") : t("a type checker's directive present in this file (before or by the run)")})`,
     )
     .join(", ");
 }
@@ -90,7 +90,13 @@ function notVerifiedFiles(verdict: CleanVerdict): string {
  * them, and a type check that ran is never "no test" (C8.1 pass 6). */
 export function verdictSentence(verdict: CleanVerdict): string {
   if (verdict.unverifiable) {
-    return t("Clean verdict: not verifiable ({why}).", { why: verdict.unverifiable });
+    // Never shown as a green; the types not verified said too (C8.1 pass 7).
+    return verdict.typesNotVerified
+      ? t("Clean verdict: not verifiable ({why}), and its types are not verified: {files}.", {
+          why: verdict.unverifiable,
+          files: notVerifiedFiles(verdict),
+        })
+      : t("Clean verdict: not verifiable ({why}).", { why: verdict.unverifiable });
   }
   if (verdict.typesNotVerified) {
     const files = notVerifiedFiles(verdict);

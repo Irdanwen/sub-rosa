@@ -50,6 +50,21 @@ pub(crate) mod engine;
 /// C3.3); the app's chat keeps delegation.
 const CODE_DISABLED_TOOLSETS: &str = "  disabled_toolsets: [browser, clarify, delegation, memory, session_search, cronjob, image_gen, video_gen, video, tts, computer_use, homeassistant, spotify, kanban, discord, discord_admin, x_search]\n";
 
+/// [`CODE_DISABLED_TOOLSETS`] for a run under the jail (lot C8.1, pass 7):
+/// `code_execution` too, whose sandbox binds its socket in `/tmp`, which the
+/// jail closes: it could only end in EPERM.
+fn code_disabled_toolsets(jailed: bool) -> String {
+    if jailed {
+        CODE_DISABLED_TOOLSETS.replacen(", x_search]", ", x_search, code_execution]", 1)
+    } else {
+        CODE_DISABLED_TOOLSETS.to_string()
+    }
+}
+
+/// What the model is told of `execute_code` under the jail (pass 7).
+pub(crate) const NO_EXECUTE_CODE_HINT: &str =
+    "The execute_code tool is not available in this sandbox: run scripts with the terminal tool.";
+
 /// What a code run's SOUL.md says after the identity paragraph. The code
 /// notes themselves (style by model family, edit format, when to stop) come
 /// from `crate::code::prompts`, the source the app's Code mode reads too.
@@ -489,6 +504,7 @@ pub(crate) async fn start_runtime(
                     &code_mcp,
                     &checks_entry,
                     options.supervised,
+                    sandbox_available(),
                 ),
                 &hermes_home,
             ),
@@ -598,6 +614,15 @@ pub(crate) async fn start_runtime(
             .and_then(|tmp| super::sandbox_profile::run_workdir_for(&tmp))
             .as_deref(),
         )
+    } else {
+        hint
+    };
+    // Pass 7: under the jail, `execute_code` is withdrawn, and said.
+    let hint = if sandboxed {
+        Some(match hint {
+            Some(hint) => format!("{hint} {NO_EXECUTE_CODE_HINT}"),
+            None => NO_EXECUTE_CODE_HINT.to_string(),
+        })
     } else {
         hint
     };
@@ -1054,6 +1079,7 @@ fn render_code_config(
     code_mcp: &str,
     checks_entry: &str,
     supervised: bool,
+    jailed: bool,
 ) -> String {
     let base_url = format!("http://127.0.0.1:{proxy_port}/v1");
     let config = super::render_hermes_config(
@@ -1070,7 +1096,11 @@ fn render_code_config(
         None,
         None,
     )
-    .replacen(super::RUNTIME_DISABLED_TOOLSETS, CODE_DISABLED_TOOLSETS, 1)
+    .replacen(
+        super::RUNTIME_DISABLED_TOOLSETS,
+        &code_disabled_toolsets(jailed),
+        1,
+    )
     .replacen("agent:\n", "agent:\n  coding_context: focus\n", 1)
     // The window, so the runtime never looks it up at a third party
     // (`openrouter.ai`, ADR-0127 addendum): the catalog's, else the
@@ -1550,8 +1580,16 @@ mod tests {
             "/venv/bin/python3",
             Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
         );
-        let config =
-            render_code_config("kimi-k2-7-code", None, 4321, "tok", &entry, &checks, false);
+        let config = render_code_config(
+            "kimi-k2-7-code",
+            None,
+            4321,
+            "tok",
+            &entry,
+            &checks,
+            false,
+            false,
+        );
         let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
         assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
         assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -1587,6 +1625,45 @@ mod tests {
         assert_eq!(checks["env"]["CARGO_TARGET_DIR"], "${CARGO_TARGET_DIR}");
         assert_eq!(checks["env"]["npm_config_cache"], "${npm_config_cache}");
         assert!(!config.contains("june_context"));
+    }
+
+    /// Pass 7 of C8.1: under the jail, `execute_code` (whose sandbox binds
+    /// its socket in `/tmp`, closed by the jail) is withdrawn from the
+    /// run's toolsets; without the jail it stays.
+    #[test]
+    fn under_the_jail_execute_code_is_withdrawn() {
+        let toolsets = |jailed: bool| -> Vec<String> {
+            let checks = crate::code::checks::mcp::entry(
+                "/runtime/venv/bin/python3",
+                Path::new("/data/code-cli/mcp/subrosa_checks_mcp.py"),
+            );
+            let entry = crate::code::structure::mcp::entry(
+                "/venv/bin/python3",
+                Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
+            );
+            let config = render_code_config(
+                "kimi-k2-7-code",
+                None,
+                1,
+                "t",
+                &entry,
+                &checks,
+                false,
+                jailed,
+            );
+            let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
+            parsed["agent"]["disabled_toolsets"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .map(|t| t.as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(toolsets(true).iter().any(|t| t == "code_execution"));
+        assert!(toolsets(true).iter().any(|t| t == "x_search"));
+        assert!(!toolsets(false).iter().any(|t| t == "code_execution"));
+        assert!(NO_EXECUTE_CODE_HINT.contains("execute_code"));
+        assert!(NO_EXECUTE_CODE_HINT.contains("terminal"));
     }
 
     #[test]

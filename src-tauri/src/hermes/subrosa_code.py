@@ -2363,13 +2363,41 @@ def _mark_result(
     with _secret_lock:
         read = call in _marked_calls
         _marked_calls.discard(call)
-    out = result
+    out = judge_refusal(result)
     note = kernel_note(result)
     if note and note not in out:
         out = out + "\n" + note
     if read and SECRET_MARK not in out:
         out = out + "\n" + SECRET_MARK
     return None if out == result else out
+
+
+# The runtime's words for a refused approval, and Sub Rosa's for the same
+# refusal when its Auto judge made it (lot C8.1, pass 7): the person was not
+# asked, so the refusal is never "the user's".
+_JUDGE_REWORDS = (
+    ("Command denied by user.", "Command refused by Sub Rosa: its Auto judge did not let it through, and no person was asked."),
+    ("Action denied by user.", "Action refused by Sub Rosa: its Auto judge did not let it through, and no person was asked."),
+    ("The user has NOT consented to this action.", "This refusal is Sub Rosa's, not the person's."),
+    (
+        "Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.",
+        "Continue with what this run allows, without any destructive or irreversible action.",
+    ),
+    ('Reason given by the user:', 'Reason given:'),
+)
+
+
+def judge_refusal(result: str) -> str:
+    """`result` reworded when this thread's last approval was refused by
+    Auto's judge (`runtime_judgment`): Sub Rosa's refusal, never the
+    user's. The mark is this thread's and used once."""
+    if not getattr(_auto_here, "judge_denied", False):
+        return result
+    _auto_here.judge_denied = False
+    out = result
+    for theirs, ours in _JUDGE_REWORDS:
+        out = out.replace(theirs, ours)
+    return out
 
 
 # What a program says when the jail's kernel refuses it a file.
@@ -3220,6 +3248,10 @@ def runtime_judgment(command: Any, description: Any) -> str:
         "the auto mode's judge did not answer (%s)",
     )
     verdict = answer.get("verdict") if isinstance(answer, dict) else None
+    # A refusal of the judge is Sub Rosa's, never "the user's" (pass 7):
+    # the runtime's message for it is reworded in `_mark_result`.
+    if verdict == "deny":
+        _auto_here.judge_denied = True
     # The judge allows one call; the runtime's word for that is `approve`.
     return {"allow": "approve", "deny": "deny"}.get(verdict, "escalate")
 

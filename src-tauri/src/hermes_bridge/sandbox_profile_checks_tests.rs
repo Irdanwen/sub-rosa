@@ -528,7 +528,9 @@ fn a_sweep_never_takes_a_live_runs_folder() {
         root.join("sr-wcdead"),
         root.join("keep-me"),
     );
-    for folder in [&live, &dead, &other] {
+    // A folder several processes share is never a run's own (pass 7).
+    let shared = root.join("sr-jail");
+    for folder in [&live, &dead, &other, &shared] {
         std::fs::create_dir_all(folder).unwrap();
         std::fs::write(folder.join("f"), "x").unwrap();
     }
@@ -553,6 +555,7 @@ fn a_sweep_never_takes_a_live_runs_folder() {
     );
     assert!(live.join("f").exists(), "a live run's folder is kept");
     assert!(other.exists(), "only run folders are swept");
+    assert!(shared.join("f").exists(), "a shared folder is never swept");
     assert!(
         outside.path().join("g").exists(),
         "a link is never followed"
@@ -562,4 +565,105 @@ fn a_sweep_never_takes_a_live_runs_folder() {
         super::sweep_run_folders(&root),
         vec!["sr-jclive".to_string()]
     );
+}
+
+/// The other process of [`a_folder_held_by_another_process_is_never_swept`]:
+/// it holds the folder named in `SR_HOLD_DIR` by the app's own lock, says so
+/// in `<dir>.ready`, and lets go when `<dir>.release` appears.
+#[test]
+#[ignore = "run by a_folder_held_by_another_process_is_never_swept, in a child"]
+fn hold_a_folder_until_released() {
+    let dir = std::path::PathBuf::from(std::env::var_os("SR_HOLD_DIR").expect("SR_HOLD_DIR"));
+    super::hold_for_tests(&dir).expect("the lock is taken");
+    std::fs::write(dir.with_extension("ready"), "held").unwrap();
+    let release = dir.with_extension("release");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !release.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Lot C8.1, pass 7 (the audit's C6): a run folder whose lock another LIVE
+/// process holds by the app's own `hold` is never swept; once that process
+/// ends, it is. Two processes: this test and a child of its own binary,
+/// waited on by files.
+#[test]
+fn a_folder_held_by_another_process_is_never_swept() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let dir = root.join("sr-jcheld");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("f"), "x").unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--include-ignored",
+            "--exact",
+            "hermes_bridge::sandbox_profile::checks_tests::hold_a_folder_until_released",
+            "--test-threads=1",
+        ])
+        .env("SR_HOLD_DIR", &dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let ready = dir.with_extension("ready");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !ready.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(ready.exists(), "the other process holds the folder");
+    let swept = super::sweep_run_folders(&root);
+    assert!(!swept.contains(&"sr-jcheld".to_string()), "{swept:?}");
+    assert!(dir.join("f").exists(), "a live process's folder is kept");
+    std::fs::write(dir.with_extension("release"), "go").unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let swept = super::sweep_run_folders(&root);
+    assert!(swept.contains(&"sr-jcheld".to_string()), "{swept:?}");
+}
+
+/// The auditor's SWEEP essai (audit 5), ported (pass 7): a run's own folder
+/// whose lock another process holds is refused to a second process (the
+/// lock not taken is an error, never ignored); a folder several processes
+/// share (`sr-jail`) is never swept, even with its lock free.
+#[test]
+fn audit_c81e_a_folder_never_used_unheld() {
+    use std::io::BufRead as _;
+    let name = format!("sr-jcaudit{}", crate::code::egress_proxy::random_hex(4));
+    let root = super::runs_root_real();
+    let dir = root.join(&name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut holder = std::process::Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import fcntl, os, sys\nfd = os.open(sys.argv[1], os.O_RDONLY)\nfcntl.flock(fd, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+            &dir.to_string_lossy(),
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3: a ported essai fails without it");
+    let mut line = String::new();
+    std::io::BufReader::new(holder.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "held");
+    let prepared = super::prepare_jail_tmp_named(&name);
+    assert!(
+        prepared.is_err(),
+        "a lock another process holds: an error, never ignored"
+    );
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+    // The shared folder, on a root of its own: never swept.
+    let other = tempfile::tempdir().unwrap();
+    let other_root = other.path().canonicalize().unwrap();
+    let live = other_root.join("sr-jail");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join("in-use.txt"), "B's live file\n").unwrap();
+    assert!(super::sweep_run_folders(&other_root).is_empty());
+    assert!(live.join("in-use.txt").exists());
 }

@@ -173,20 +173,20 @@ fn print_one(root: &Path, path: &Path, meta: &std::fs::Metadata) -> String {
 pub fn changed(before: &[(String, String)], after: &[(String, String)]) -> Option<String> {
     for (name, print) in before.iter().chain(after) {
         if print == UNPRINTABLE {
-            return Some(format!("{name} could not be printed"));
+            return Some(crate::tr!("{name} could not be printed", name = name));
         }
     }
     let names = |prints: &[(String, String)]| -> Vec<String> {
         prints.iter().map(|(name, _)| name.clone()).collect()
     };
     if names(before) != names(after) {
-        return Some("a dependency folder appeared or went".into());
+        return Some(crate::tr!("a dependency folder appeared or went"));
     }
     before
         .iter()
         .zip(after)
         .find(|((_, a), (_, b))| a != b)
-        .map(|((name, _), _)| format!("{name} changed during the run"))
+        .map(|((name, _), _)| crate::tr!("{name} changed during the run", name = name))
 }
 
 #[cfg(test)]

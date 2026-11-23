@@ -1709,14 +1709,16 @@ checks passed" for what the run's own `run_checks` said, "lock of the
 checks" for pass 3's lock.
 
 **Run's scratch folder (dossier de travail du run)** — the folder the app
-makes for a code run beside its temp folder (`sr-wc…` beside `sr-jc…`),
+makes for a code run (`sr-wc…`, the name of its temp folder `sr-jc…`),
 written by its jail, named in the runtime's note, never used by the
-runtime itself (lot C8.1, pass 5). In Auto a write under it is judged as
+runtime itself (lot C8.1, pass 5). Since pass 7 it lives under the app's
+cache folder (`~/Library/Caches/<the app>/sr`), in one canonical form,
+out of `/private/var/` (the runtime's own `write_file` refuses that). In Auto a write under it is judged as
 one in the project, by the rules, the tightening and the judge: a closed
 list of one. _Avoid_: "TMPDIR" or "temp folder" for it; the run's
 **temp folder** (`TMPDIR`) holds what the runtime runs (its shell
 snapshot) and is never exempted, and `/tmp` stays outside the project.
-Since pass 6 both live under the **runs root**.
+Since pass 6 the temp folder lives under the **runs root**.
 
 **Runs root (racine des dossiers de run)** — the one folder under which
 every code run's temp and scratch folders live (`sr` in the account's own

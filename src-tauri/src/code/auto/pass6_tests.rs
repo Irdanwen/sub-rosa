@@ -413,39 +413,55 @@ fn a_runner_whose_listing_fails_is_no_answer() {
 #[test]
 fn a_base_that_collects_nothing_is_not_verifiable() {
     let working = tempfile::tempdir().unwrap();
+    let working = working.path().canonicalize().unwrap();
     let tree = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(working.path().join("src/toy")).unwrap();
-    std::fs::write(working.path().join("src/toy/_version.py"), "v = 1\n").unwrap();
+    std::fs::create_dir_all(working.join("src/toy")).unwrap();
+    std::fs::write(working.join("src/toy/_version.py"), "v = 1\n").unwrap();
+    let print = super::clean::print_of_for_tests(&working.join("src/toy/_version.py")).unwrap();
+    let opening = |ignored: &[(&str, &str)]| super::lock::Opening {
+        root: working.clone(),
+        listed: std::collections::HashSet::new(),
+        truncated: false,
+        linked: Vec::new(),
+        deps: Vec::new(),
+        tracked: None,
+        ignored: ignored
+            .iter()
+            .map(|(name, print)| ((*name).to_string(), (*print).to_string()))
+            .collect(),
+    };
     let error = "ImportError while loading conftest\nE   ModuleNotFoundError: No module named 'toy._version'\n";
-    let why =
-        super::clean::base_collects_nothing_for_tests(Some(4), error, tree.path(), working.path())
-            .expect("not verifiable");
+    // Pass 7: ignored at step 0, its print the same now: the excuse.
+    let at_start = opening(&[("src/toy/_version.py", print.as_str())]);
+    let why = super::clean::base_collects_nothing_for_tests(Some(4), error, tree.path(), &at_start)
+        .expect("not verifiable");
     assert!(
         why.contains("src/toy/_version.py") && why.contains("No module named"),
         "{why}"
     );
-    // A base that cannot collect in the working folder either (a
-    // configuration the run changes, the person's card): not this case.
+    // A file git did not ignore at step 0 (the run created it): never.
     assert_eq!(
-        super::clean::base_collects_nothing_for_tests(
-            Some(2),
-            "ERROR collecting tests/test_x.py\nE   ModuleNotFoundError: No module named 'totals'\n",
-            tree.path(),
-            working.path(),
-        ),
+        super::clean::base_collects_nothing_for_tests(Some(4), error, tree.path(), &opening(&[])),
         None
     );
+    // Ignored at step 0 but changed since (by the run): never.
+    let changed = opening(&[("src/toy/_version.py", "0000")]);
+    assert_eq!(
+        super::clean::base_collects_nothing_for_tests(Some(4), error, tree.path(), &changed),
+        None
+    );
+    // A base that collects nothing on purpose (pytest's 5), or ran tests.
     assert_eq!(
         super::clean::base_collects_nothing_for_tests(
             Some(5),
             "no tests ran\n",
             tree.path(),
-            working.path()
+            &at_start
         ),
         None
     );
     assert_eq!(
-        super::clean::base_collects_nothing_for_tests(Some(0), "", tree.path(), working.path()),
+        super::clean::base_collects_nothing_for_tests(Some(0), "", tree.path(), &at_start),
         None
     );
 }

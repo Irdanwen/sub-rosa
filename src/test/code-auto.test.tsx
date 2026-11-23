@@ -227,7 +227,9 @@ describe("types not verified (C8.1 pass 6)", () => {
       const said = verdictSentence({ passed, typesNotVerified: types } as CleanVerdict);
       expect(said).toContain("types are not verified");
       expect(said).toContain("src/size.ts (encoding not admitted)");
-      expect(said).toContain("src/a.py (a type checker's directive)");
+      expect(said).toContain(
+        "src/a.py (a type checker's directive present in this file (before or by the run))",
+      );
       expect(said).not.toContain("declares no test");
       expect(said).not.toBe(
         "Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.",

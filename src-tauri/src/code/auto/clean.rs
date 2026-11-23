@@ -43,7 +43,7 @@
 //! that ends that process early or rewrites the runner's report from
 //! inside is the boundary of lot C7.3's separation, not of this tree.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -764,7 +764,9 @@ impl NotVerifiedReason {
     pub fn sentence(self) -> &'static str {
         match self {
             Self::Encoding => "encoding not admitted",
-            Self::Directive => "a type checker's directive",
+            Self::Directive => {
+                "a type checker's directive present in this file (before or by the run)"
+            }
         }
     }
 }
@@ -776,28 +778,41 @@ impl Verdict {
     /// "no test".
     #[must_use]
     pub fn sentence(&self) -> String {
+        let files = self.types_not_verified.as_ref().map(|types| {
+            types
+                .files
+                .iter()
+                .map(|one| {
+                    let reason = match one.reason {
+                        NotVerifiedReason::Encoding => crate::tr!("encoding not admitted"),
+                        NotVerifiedReason::Directive => crate::tr!(
+                            "a type checker's directive present in this file (before or by the run)"
+                        ),
+                    };
+                    format!("{} ({reason})", one.file)
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
         if let Some(why) = &self.unverifiable {
-            return crate::tr!("Clean verdict: not verifiable ({why}).", why = why);
+            // Never shown as a green, and the types not verified said too
+            // (pass 7).
+            return match files {
+                Some(files) => crate::tr!(
+                    "Clean verdict: not verifiable ({why}), and its types are not verified: {files}.",
+                    why = why,
+                    files = files
+                ),
+                None => crate::tr!("Clean verdict: not verifiable ({why}).", why = why),
+            };
         }
-        let Some(types) = &self.types_not_verified else {
+        let Some(files) = files else {
             return match self.passed {
                 Some(true) => crate::tr!("Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here."),
                 Some(false) => crate::tr!("Clean verdict: the project's tests fail."),
                 None => crate::tr!("Clean verdict: the project declares no test Sub Rosa runs."),
             };
         };
-        let files = types
-            .files
-            .iter()
-            .map(|one| {
-                let reason = match one.reason {
-                    NotVerifiedReason::Encoding => crate::tr!("encoding not admitted"),
-                    NotVerifiedReason::Directive => crate::tr!("a type checker's directive"),
-                };
-                format!("{} ({reason})", one.file)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         match self.passed {
             Some(true) => crate::tr!("Clean verdict: the project's tests pass, and its types are not verified: {files}. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.", files = files),
             Some(false) => crate::tr!("Clean verdict: the project's tests fail, and its types are not verified: {files}.", files = files),
@@ -1412,19 +1427,27 @@ pub fn canary_of(inputs: &Inputs<'_>) -> Result<(), super::barrier::CanaryFailur
 #[must_use]
 pub fn verdict(inputs: &Inputs<'_>) -> Verdict {
     if !cfg!(target_os = "macos") {
-        return Verdict::unverifiable("the clean verdict needs the jail, on macOS");
+        return Verdict::unverifiable(crate::tr!("the clean verdict needs the jail, on macOS"));
     }
     if let Some(why) = super::deps::changed(
         &inputs.opening.deps,
         &super::deps::print_all(&inputs.opening.root),
     ) {
-        return Verdict::unverifiable(format!("the lent dependencies changed: {why}"));
+        return Verdict::unverifiable(crate::tr!(
+            "the lent dependencies changed: {why}",
+            why = why
+        ));
     }
     // Nothing the run may write is read (pass 5): the barrier, or not
     // verifiable with the reason.
     let run_profile = match std::fs::read_to_string(inputs.profile) {
         Ok(text) => text,
-        Err(error) => return Verdict::unverifiable(format!("no jail for the clean tree: {error}")),
+        Err(error) => {
+            return Verdict::unverifiable(crate::tr!(
+                "no jail for the clean tree: {why}",
+                why = error
+            ))
+        }
     };
     let lent: Vec<String> = inputs
         .opening
@@ -1443,7 +1466,9 @@ pub fn verdict(inputs: &Inputs<'_>) -> Verdict {
     };
     let dir = match fresh(inputs.work) {
         Ok(dir) => dir,
-        Err(error) => return Verdict::unverifiable(format!("no clean tree: {error}")),
+        Err(error) => {
+            return Verdict::unverifiable(crate::tr!("no clean tree: {why}", why = error))
+        }
     };
     let outcome = verdict_in(inputs, &dir, &barrier);
     let _ = std::fs::remove_dir_all(&dir);
@@ -1501,11 +1526,14 @@ pub(super) fn base_tests_missing_for_tests(
 }
 
 /// Why the base's pytest collects nothing in the clean tree while the
-/// working folder's would (pass 6): no test ran, pytest did not end as a run
-/// (0) or as "no test collected" (5), and the module its error misses is a
-/// file the working folder holds and the clean tree does not. The error's
+/// working folder's would (passes 6 and 7): no test ran, pytest did not end
+/// as a run (0) or as "no test collected" (5), and the module its error
+/// misses is a file git IGNORED at the run's start (step 0), present then
+/// with its print kept in the opening, and the same now in the working
+/// folder. A file the run created or changed is never the excuse, and the
+/// answer does not depend on when the first verdict was taken. The error's
 /// line and that file.
-fn base_collects_nothing(ran: &Ran, tree: &Path, working: &Path) -> Option<String> {
+fn base_collects_nothing(ran: &Ran, tree: &Path, opening: &super::lock::Opening) -> Option<String> {
     if !ran.report.ran.is_empty() || matches!(ran.exit, Some(0 | 5)) {
         return None;
     }
@@ -1522,7 +1550,7 @@ fn base_collects_nothing(ran: &Ran, tree: &Path, working: &Path) -> Option<Strin
         .nth(1)
         .and_then(|rest| rest.split('\'').next())
         .map(|name| name.replace('.', "/"));
-    let missing = module.and_then(|path| {
+    let file = module.and_then(|path| {
         [
             format!("{path}.py"),
             format!("src/{path}.py"),
@@ -1530,16 +1558,81 @@ fn base_collects_nothing(ran: &Ran, tree: &Path, working: &Path) -> Option<Strin
             format!("src/{path}/__init__.py"),
         ]
         .into_iter()
-        .find(|candidate| working.join(candidate).is_file() && !tree.join(candidate).exists())
-    });
-    // Only when the working folder's base would collect (the pilot's
-    // decision): the file it misses is there, not in the clean tree. A base
-    // that cannot collect in either (a configuration the run must change)
-    // stays the verdict it was, the person's card among it.
-    let file = missing?;
-    Some(format!(
-        "the base's tests cannot be collected in the clean tree ({error}): {file} is in the working folder, not in the base (a file generated at install time that git ignores)"
+        .find(|candidate| {
+            let Some(at_start) = opening.ignored.get(candidate) else {
+                return false;
+            };
+            !tree.join(candidate).exists()
+                && print_of(&opening.root.join(candidate)).as_deref() == Some(at_start.as_str())
+        })
+    })?;
+    Some(crate::tr!(
+        "the base's tests cannot be collected in the clean tree ({error}): {file} is a file git ignores, there before the run and unchanged by it (generated at install time), not in the base",
+        error = error,
+        file = file
     ))
+}
+
+/// A file's print (sha-256), or `None` when it cannot be read.
+fn print_of(path: &Path) -> Option<String> {
+    use sha2::Digest as _;
+    let bytes = std::fs::read(path).ok()?;
+    Some(
+        sha2::Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
+/// The Python files git ignores in `root` at the run's start, with their
+/// print (pass 7): what may excuse a base that collects nothing. An ignored
+/// folder is listed whole and never walked (`--directory`), and the list is
+/// bounded.
+#[must_use]
+pub fn ignored_prints(root: &Path, data_dir: Option<&Path>) -> BTreeMap<String, String> {
+    const MOST: usize = 512;
+    let mut out = BTreeMap::new();
+    let Some(data_dir) = data_dir else {
+        return out;
+    };
+    let Some(view) = crate::code::repo_git::View::open(root, false, data_dir) else {
+        return out;
+    };
+    let Ok(output) = crate::code::repo_git::output(view.command().args([
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+        "--",
+        ".",
+    ])) else {
+        return out;
+    };
+    if !output.status.success() {
+        return out;
+    }
+    for name in output.stdout.split(|byte| *byte == 0) {
+        let name = String::from_utf8_lossy(name).into_owned();
+        if !(name.ends_with(".py") || name.ends_with(".pyi")) {
+            continue;
+        }
+        let at = root.join(&name);
+        if at
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= 1 << 20)
+        {
+            if let Some(print) = print_of(&at) {
+                out.insert(name, print);
+            }
+        }
+        if out.len() >= MOST {
+            break;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1547,7 +1640,7 @@ pub(super) fn base_collects_nothing_for_tests(
     exit: Option<i32>,
     output: &str,
     tree: &Path,
-    working: &Path,
+    opening: &super::lock::Opening,
 ) -> Option<String> {
     let ran = Ran {
         command: "python -m pytest".into(),
@@ -1559,7 +1652,17 @@ pub(super) fn base_collects_nothing_for_tests(
         report: Report::default(),
         not_verified: false,
     };
-    base_collects_nothing(&ran, tree, working)
+    base_collects_nothing(&ran, tree, opening)
+}
+
+#[cfg(test)]
+pub(super) fn print_of_for_tests(path: &Path) -> Option<String> {
+    print_of(path)
+}
+
+#[cfg(test)]
+pub(super) fn read_by_a_type_checker_for_tests(name: &str) -> bool {
+    read_by_a_type_checker(name)
 }
 
 static BASES: std::sync::LazyLock<
@@ -1610,7 +1713,7 @@ fn base_reports(
         // (a file generated at install time that git ignores) judges
         // nothing: not verifiable, with the reason, never "tests fail".
         if command.ecosystem == Ecosystem::Python {
-            if let Some(why) = base_collects_nothing(&ran, &tree, &inputs.opening.root) {
+            if let Some(why) = base_collects_nothing(&ran, &tree, inputs.opening) {
                 return Err(why);
             }
         }
@@ -1655,7 +1758,12 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
                 return Verdict::unverifiable(error.to_string());
             }
         }
-        Err(why) => return Verdict::unverifiable(format!("no jail for the clean tree: {why}")),
+        Err(why) => {
+            return Verdict::unverifiable(crate::tr!(
+                "no jail for the clean tree: {why}",
+                why = why
+            ))
+        }
     }
     let commands = commands_of(&tree, &python);
     let (mut overlaid, mut left_to_base) = (overlaid, left_to_base);
@@ -1773,14 +1881,17 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     // `passed`, so never a green and never the person's card.
     let counted: Vec<&Ran> = ran.iter().filter(|one| !one.not_verified).collect();
     let passed = (!counted.is_empty()).then(|| counted.iter().all(|one| one.passed));
-    let (passed, unverifiable) = if counts_only.is_empty() {
+    // Counts alone take a green away, never a red (pass 7, the pilot's
+    // decision): a failing ecosystem, or a runner of counts that counts a
+    // failure, keeps the verdict red.
+    let (passed, unverifiable) = if counts_only.is_empty() || passed != Some(true) {
         (passed, None)
     } else {
         (
             None,
-            Some(format!(
-                "the runner reports counts alone, not which tests ran ({})",
-                counts_only.join(", ")
+            Some(crate::tr!(
+                "the runner reports counts alone, not which tests ran ({commands})",
+                commands = counts_only.join(", ")
             )),
         )
     };
@@ -2012,18 +2123,27 @@ fn carries_a_type_directive(text: &str) -> bool {
 /// The UTF-8 byte order mark, the only one admitted.
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
-/// PEP 263's encoding declaration, as the PEP writes it, applied as is: no
-/// folding of case or blanks.
-static CODING_COOKIE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)").ok()
-});
+/// The lines a Python file's first two lines may be when they say anything
+/// of a `coding` (pass 7, the pilot's decision: whole lines compared to a
+/// closed list, no reader's expression imitated). Any other line holding
+/// `coding`, in any case (two cookies, a `vim:` mode line, a `\r`, a tab),
+/// is "encoding not admitted".
+const ADMITTED_CODING_LINES: &[&str] = &[
+    "# -*- coding: utf-8 -*-",
+    "# coding: utf-8",
+    "# coding=utf-8",
+    "# -*- coding: utf8 -*-",
+    "# coding: utf8",
+    "# coding=utf8",
+];
 
-/// A file's text when its bytes are in a form the rule admits (pass 6, P4,
-/// the pilot's decision: a closed list, never a race of decoders): strict
-/// UTF-8, no NUL byte, no byte order mark or the UTF-8 one alone; for
-/// Python, no PEP 263 cookie in its first two lines, or one that says
-/// exactly `utf-8` or `utf8`. Anything else (UTF-16 or UTF-32 with or
-/// without a mark, `utf-7`, `latin-1`, an invalid byte) is `None`.
+/// A file's text when its bytes are in a form the rule admits (passes 6 and
+/// 7, P4, the pilot's decisions: a closed list, never a race of decoders):
+/// strict UTF-8, no NUL byte, no byte order mark or the UTF-8 one alone; for
+/// Python, each of its first two lines that holds `coding` is exactly one
+/// of [`ADMITTED_CODING_LINES`] (only the line's `\n` taken off). Anything
+/// else (UTF-16 or UTF-32 with or without a mark, `utf-7`, `latin-1`, an
+/// invalid byte, a second cookie on the line) is `None`.
 fn admitted_text(bytes: &[u8], name: &str) -> Option<String> {
     let body = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     if body.contains(&0) {
@@ -2032,16 +2152,21 @@ fn admitted_text(bytes: &[u8], name: &str) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
     if name.ends_with(".py") || name.ends_with(".pyi") {
         for line in text.split('\n').take(2) {
-            // Without the pattern (never), no Python file is admitted.
-            let found = CODING_COOKIE.as_ref()?.captures(line);
-            if let Some(found) = found {
-                if !matches!(&found[1], "utf-8" | "utf8") {
-                    return None;
-                }
+            if line.to_lowercase().contains("coding") && !ADMITTED_CODING_LINES.contains(&line) {
+                return None;
             }
         }
     }
     Some(text.to_string())
+}
+
+/// Whether the type checkers read `name` (pass 7): sources and type
+/// declarations, never a binary the run changed (an image, a database).
+fn read_by_a_type_checker(name: &str) -> bool {
+    matches!(
+        name.rsplit('.').next().unwrap_or_default(),
+        "py" | "pyi" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+    ) && name.contains('.')
 }
 
 /// Why a file the run changed or created is not verified by the type
@@ -2071,6 +2196,7 @@ fn types_not_verified(inputs: &Inputs<'_>, changed: &[String]) -> Vec<NotVerifie
     let bytes_at = |tree: &str, name: &str| inputs.store.file_at(tree, name).ok().flatten();
     let mut out: Vec<NotVerifiedFile> = changed
         .iter()
+        .filter(|name| read_by_a_type_checker(name))
         .filter_map(|name| {
             let (was, now) = (bytes_at(inputs.start, name), bytes_at(inputs.now, name));
             not_verified_reason(was.as_deref(), now.as_deref(), name).map(|reason| {
@@ -2280,16 +2406,16 @@ pub fn of_run(
     deadline: Duration,
 ) -> Verdict {
     let Some(opening) = super::lock::opening(&timeline.run_id) else {
-        return Verdict::unverifiable("the run's lock was not laid in this process");
+        return Verdict::unverifiable(crate::tr!("the run's lock was not laid in this process"));
     };
     // What changed since the last step is recorded first.
     let _ = timeline.observe();
     let steps = timeline.steps();
     let (Some(start), Some(now)) = (steps.first(), steps.last()) else {
-        return Verdict::unverifiable("the run has no step");
+        return Verdict::unverifiable(crate::tr!("the run has no step"));
     };
     if start.n != 0 {
-        return Verdict::unverifiable("the run's start is not known");
+        return Verdict::unverifiable(crate::tr!("the run's start is not known"));
     }
     verdict(&Inputs {
         store: timeline.store(),

@@ -938,3 +938,30 @@ fn plan_mode_fails_closed_in_the_plugin() {
         crate::code::surface::modes::Mode::Build,
     );
 }
+
+/// Lot C8.1, pass 7: a refusal of the runtime's approval by Auto's judge
+/// reads as Sub Rosa's, never "the user's"; the same words after a refusal
+/// the judge did not make stay as the runtime wrote them; the mark is used
+/// once.
+#[test]
+fn a_refusal_of_the_judge_is_sub_rosas_never_the_users() {
+    let toy = Toy::new("rules-plugin-judge-refusal").expect("python3 and the plugin");
+    let blocked = "BLOCKED: Command denied by user. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.";
+    let out = toy.script(&format!(
+        "blocked = {blocked:?}\n\
+         plugin._auto_here.judge_denied = True\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=blocked, tool_call_id='j1', session_id=SESSION)))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=blocked, tool_call_id='j2', session_id=SESSION)))"
+    ));
+    let reworded = out[0].as_str().expect("reworded");
+    assert!(
+        !reworded.contains("by user") && !reworded.contains("The user"),
+        "{reworded}"
+    );
+    assert!(
+        reworded.contains("refused by Sub Rosa") && reworded.contains("not the person's"),
+        "{reworded}"
+    );
+    // Not the judge's refusal (the mark used once): left as it was.
+    assert_eq!(out[1], Value::Null);
+}

@@ -312,6 +312,9 @@ pub struct Opening {
     /// the folder is in no repository (then every file of the run's start
     /// counts, its caches left out).
     pub tracked: Option<std::collections::BTreeSet<String>>,
+    /// The Python files git ignored at the run's start, with their print
+    /// (pass 7): what alone may excuse a base that collects nothing.
+    pub ignored: std::collections::BTreeMap<String, String>,
 }
 
 static OPENINGS: LazyLock<Mutex<HashMap<String, Opening>>> =
@@ -359,6 +362,7 @@ pub fn open_run_in(run_id: &str, root: &Path, data_dir: Option<&Path>) -> Openin
         linked: hard_linked(&canonical, &listed),
         deps: super::deps::print_all(&canonical),
         tracked: super::clean::tracked(&canonical, data_dir),
+        ignored: super::clean::ignored_prints(&canonical, data_dir),
         root: canonical,
         listed: listed.into_iter().collect(),
         truncated,

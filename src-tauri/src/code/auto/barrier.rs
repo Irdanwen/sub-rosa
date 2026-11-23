@@ -373,9 +373,10 @@ impl Barrier {
                             out.push(relative);
                         }
                     } else if self.writable(&real) {
-                        return Err(format!(
-                            "an editable install of the lent environment points at {}, a folder the run writes ({name})",
-                            real.display()
+                        return Err(crate::tr!(
+                            "an editable install of the lent environment points at {path}, a folder the run writes ({name})",
+                            path = real.display(),
+                            name = name
                         ));
                     }
                 }
@@ -415,10 +416,10 @@ impl Barrier {
                 continue;
             };
             if target.starts_with(&self.root) && !target.starts_with(&modules) {
-                return Some(format!(
-                    "a dependency link leads into the project: {} -> {}",
-                    link.strip_prefix(&self.root).unwrap_or(&link).display(),
-                    target.strip_prefix(&self.root).unwrap_or(&target).display()
+                return Some(crate::tr!(
+                    "a dependency link leads into the project: {link} -> {target}",
+                    link = link.strip_prefix(&self.root).unwrap_or(&link).display(),
+                    target = target.strip_prefix(&self.root).unwrap_or(&target).display()
                 ));
             }
         }

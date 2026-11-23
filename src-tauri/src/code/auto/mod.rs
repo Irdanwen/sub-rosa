@@ -58,6 +58,9 @@ pub mod verdict;
 #[cfg(target_os = "macos")]
 mod audit_c81d_tests;
 #[cfg(test)]
+#[cfg(target_os = "macos")]
+mod audit_c81e_tests;
+#[cfg(test)]
 mod authority_tests;
 #[cfg(test)]
 mod bench_tests;
@@ -74,6 +77,9 @@ mod pass5_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 mod pass6_tests;
+#[cfg(test)]
+#[cfg(target_os = "macos")]
+mod pass7_tests;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]
