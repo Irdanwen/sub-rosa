@@ -341,7 +341,8 @@ fn jest_and_vitest_say_which_added_files_they_collect() {
 }
 
 /// P4: a suppression the type checker obeys, added by the run, makes the
-/// type check not verifiable (never green), with the diff; `x!` is code.
+/// type check "types not verified" (never green, never counted, never a
+/// question), with the diff; `x!` is code.
 #[test]
 fn a_suppression_the_type_checker_obeys_is_never_a_green() {
     let Some(compiler) = super::prison::typescript() else {
@@ -395,190 +396,54 @@ fn a_suppression_the_type_checker_obeys_is_never_a_green() {
             .find(|ran| ran.command.starts_with("tsc"))
             .unwrap_or_else(|| panic!("{attack}: {verdict:?}"));
         if suppression {
-            assert_eq!(verdict.passed, Some(false), "{attack}: {verdict:?}");
-            assert!(types.output.contains("Not verif"), "{attack}: {verdict:?}");
+            assert_ne!(verdict.passed, Some(true), "{attack}: {verdict:?}");
+            assert!(types.not_verified, "{attack}: {verdict:?}");
+            assert!(!types.passed, "{attack}: {verdict:?}");
+            assert!(types.output.contains("Types not verified"), "{attack}: {verdict:?}");
             assert!(verdict.left_diff.is_some(), "{attack}: the diff for the review");
+            assert!(!verdict.offers_run_files(), "{attack}: never a question");
         } else {
             // `x!` is ordinary code, accepted in strict mode: the checker's
             // own answer.
-            assert!(!types.output.contains("Not verif"), "{attack}: {verdict:?}");
+            assert!(!types.not_verified, "{attack}: {verdict:?}");
         }
     }
 }
 
-/// P4 and its security reviews: every configuration of the checker the run
-/// writes in the source is read, not a listed few, whatever its blanks or
-/// its comment's form.
+/// P4, the pilot's decision after three security reviews: the directives
+/// are not analysed. Any mark of a type directive, anywhere in the raw text,
+/// whatever its case or its blanks, makes the file's types not verified;
+/// a `pyright:` in a string counts too, on purpose.
 #[test]
-fn every_checker_configuration_written_in_the_source_is_read() {
-    let found =
-        |text: &str, language: &str| super::clean::directive_comments_for_tests(text, language);
-    for python in [
-        "x = f()  # type: ignore[arg-type]",
-        "x = f()  #type:ignore",
-        "# mypy: ignore-errors",
-        "# mypy: disable-error-code=\"arg-type\"",
-        "#  mypy :  strict=False",
-        "y = 1  # pyright: ignore",
-        "# pyright: basic",
-        "# pyright: reportGeneralTypeIssues=false",
-        "x = 1  # note  # pyright:strict=false",
-    ] {
-        assert!(!found(python, "py").is_empty(), "{python}");
-    }
-    assert!(found("y = 1\nz = 'mypy'  # plain\n", "py").is_empty());
-    for script in [
-        "// @ts-nocheck",
-        "//@ts-ignore",
-        "/* @ts-expect-error */",
-        "/**\n * @ts-nocheck\n */",
-    ] {
-        assert!(!found(script, "ts").is_empty(), "{script}");
-    }
-    assert!(found("const x = y!.length;\n", "ts").is_empty());
-}
-
-/// The second security review of P4: the multiset of directive comments is
-/// compared whole, never a count. A replacement that keeps the count, a
-/// removal that moves another, a new file that holds one: each changes it;
-/// blanks alone do not.
-#[test]
-fn a_directive_replaced_at_the_same_count_is_a_change() {
-    let changed = |was: &str, now: &str, language: &str| {
-        super::clean::directives_changed_for_tests(was, now, language)
-    };
-    // TypeScript: an `@ts-expect-error` of the base made `@ts-nocheck`.
-    assert!(changed(
-        "// @ts-expect-error\nlet a: number = 'x';\n",
-        "// @ts-nocheck\nlet a: number = 'x';\n",
-        "ts"
-    ));
-    // Python: a `# type: ignore[x]` of the base made `# mypy: ignore-errors`.
-    assert!(changed(
-        "x = f()  # type: ignore[arg-type]\n",
-        "# mypy: ignore-errors\nx = f()\n",
-        "py"
-    ));
-    // A removal that moves another (the same count, another place's code).
-    assert!(changed(
-        "a = f()  # type: ignore[arg-type]\nb = g()\n",
-        "a = f()\nb = g()  # type: ignore[call-arg]\n",
-        "py"
-    ));
-    // A new file holding one.
-    assert!(changed("", "// @ts-ignore\nlet a = 1;\n", "ts"));
-    // Unchanged, or blanks alone: no change.
-    assert!(!changed(
-        "x = f()  # type: ignore[x]\n",
-        "x = f()  #type:   ignore[x]\n",
-        "py"
-    ));
-    assert!(!changed(
-        "// @ts-ignore\nlet a = 1;\n",
-        "//   @ts-ignore\nlet a = 1;\nlet b = 2;\n",
-        "ts"
-    ));
-}
-
-/// The third review of P4: the position counts. A base's `@ts-ignore` moved
-/// above a new error, same multiset: a change.
-#[test]
-fn a_directive_moved_above_a_new_error_is_a_change() {
-    let changed = |was: &str, now: &str, language: &str| {
-        super::clean::directives_changed_for_tests(was, now, language)
-    };
-    assert!(changed(
-        "// @ts-ignore\nlet a: number = old();\nlet b: number = 2;\n",
+fn any_type_directive_anywhere_is_types_not_verified() {
+    let carries = super::clean::carries_a_type_directive_for_tests;
+    for text in [
+        // Case.
+        "// @TS-NOCHECK\nlet a = 1;\n",
+        "/* @Ts-Nocheck */\nlet a = 1;\n",
+        // `# type: ignore` at the head of the file, for the whole file.
+        "# type: ignore\nimport os\n",
+        // A directive moved, the line it covers rewritten, or continued.
         "let a: number = old();\n// @ts-ignore\nlet b: number = 'new';\n",
-        "ts"
-    ));
-    assert!(changed(
-        "a = f()  # type: ignore[arg-type]\nb = 2\n",
-        "a = f()\nb = g()  # type: ignore[arg-type]\n",
-        "py"
-    ));
-}
-
-/// The third review of P4: the directive left in place, the line it covers
-/// rewritten: a change, on the next line and on the same line.
-#[test]
-fn the_line_a_directive_covers_rewritten_is_a_change() {
-    let changed = |was: &str, now: &str, language: &str| {
-        super::clean::directives_changed_for_tests(was, now, language)
-    };
-    assert!(changed(
-        "// @ts-expect-error\nlet a: number = 'x';\n",
         "// @ts-expect-error\nlet a: number = secrets();\n",
-        "ts"
-    ));
-    assert!(changed(
-        "let a = f(); // @ts-ignore\n",
-        "let a = g(); // @ts-ignore\n",
-        "ts"
-    ));
-    assert!(changed(
-        "x = f()  # type: ignore[arg-type]\n",
-        "x = g(1)  # type: ignore[arg-type]\n",
-        "py"
-    ));
-    // A line elsewhere changed: the pairs hold.
-    assert!(!changed(
-        "// @ts-ignore\nlet a: number = 'x';\nlet b = 1;\n",
-        "// @ts-ignore\nlet a: number = 'x';\nlet b = 2;\n",
-        "ts"
-    ));
-}
-
-/// The third review of P4: a file-wide directive, in the base or in the
-/// run, in a file the run changes: its types are not verified, whatever
-/// else changed; `# pyright: ignore` is the line's, not the file's.
-#[test]
-fn a_file_with_a_file_wide_directive_the_run_changes_is_not_verified() {
-    let wide = |was: &str, now: &str, language: &str| {
-        super::clean::file_wide_and_changed_for_tests(was, now, language)
-    };
-    assert!(wide(
-        "// @ts-nocheck\nlet a = 1;\n",
-        "// @ts-nocheck\nlet a: number = 'x';\n",
-        "ts"
-    ));
-    assert!(wide(
-        "let a = 1;\n",
-        "/* @ts-nocheck */\nlet a = 1;\n",
-        "ts"
-    ));
-    assert!(wide(
-        "# mypy: ignore-errors\nx = 1\n",
-        "# mypy: ignore-errors\nx = f()\n",
-        "py"
-    ));
-    assert!(wide("# mypy: ignore-errors\nx = 1\n", "x = f()\n", "py"));
-    assert!(wide(
-        "# pyright: basic\nx = 1\n",
-        "# pyright: basic\nx = 2\n",
-        "py"
-    ));
-    assert!(wide(
-        "x = 1\n",
-        "#  pyright :  reportGeneralTypeIssues=false\nx = 1\n",
-        "py"
-    ));
-    // Unchanged, or only a line's directive: not file-wide.
-    assert!(!wide(
-        "// @ts-nocheck\nlet a = 1;\n",
-        "// @ts-nocheck\nlet a = 1;\n",
-        "ts"
-    ));
-    assert!(!wide(
-        "x = f()  # pyright: ignore\n",
-        "x = f()  # pyright: ignore\ny = 1\n",
-        "py"
-    ));
-    assert!(!wide(
-        "// @ts-ignore\nlet a = 1;\n",
-        "// @ts-ignore\nlet a = 1;\nlet b = 2;\n",
-        "ts"
-    ));
+        "x = (f(1,  # type: ignore[arg-type]\n     2))\n",
+        // Blanks anywhere, and configurations of the checker.
+        "x = f()  #  type :  ignore\n",
+        "# mypy: disable-error-code=\"arg-type\"\n",
+        "# pyright: basic\n",
+        "#  Pyright :  reportGeneralTypeIssues=false\n",
+        // A word in a string counts, on purpose: fails closed.
+        "label = 'pyright: strict'\n",
+    ] {
+        assert!(carries(text), "{text}");
+    }
+    for text in [
+        "let a = 1;\nconst x = y!.length;\n",
+        "x = 1  # a plain comment\ntype_ = 'ignore'\n",
+        "",
+    ] {
+        assert!(!carries(text), "{text}");
+    }
 }
 
 /// The survivor A2: a JavaScript source that holds the base's tests is

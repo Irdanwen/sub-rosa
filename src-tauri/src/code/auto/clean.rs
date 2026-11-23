@@ -513,6 +513,11 @@ pub struct Ran {
     /// What each test did, read from the runner's own report.
     #[serde(skip)]
     pub report: Report,
+    /// The type check this verdict does not vouch for (pass 5, P4): shown to
+    /// the review, never a green, never counted in `passed`, never a
+    /// question.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_verified: bool,
 }
 
 /// The tests a command ran, by identifier, read from the runner's own
@@ -1264,6 +1269,7 @@ fn run_one(
         timed_out: ran.timed_out,
         base_tests_missing: Vec::new(),
         report,
+        not_verified: false,
     }
 }
 
@@ -1385,18 +1391,8 @@ pub(super) fn node_counts_for_tests(output: &str) -> Option<(u64, u64)> {
 }
 
 #[cfg(test)]
-pub(super) fn directive_comments_for_tests(text: &str, language: &str) -> Vec<String> {
-    directive_comments(text, language)
-}
-
-#[cfg(test)]
-pub(super) fn directives_changed_for_tests(was: &str, now: &str, language: &str) -> bool {
-    directives_changed(was, now, language)
-}
-
-#[cfg(test)]
-pub(super) fn file_wide_and_changed_for_tests(was: &str, now: &str, language: &str) -> bool {
-    file_wide_and_changed(was, now, language)
+pub(super) fn carries_a_type_directive_for_tests(text: &str) -> bool {
+    carries_a_type_directive(text)
 }
 
 #[cfg(test)]
@@ -1536,33 +1532,31 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
             }
         }
     }
-    // The type checker's own directives the run changed, or the lines they
-    // cover, or a file-wide one in a file it changed (pass 5, P4): the type
-    // check is not verifiable, or not verified, never a green.
-    let suppressed = suppressions_added(inputs, &overlaid);
+    // The files the run changed or created that carry a type directive, in
+    // the base or in the run (pass 5, P4): the type check is "types not
+    // verified", shown to the review, never a green and never a question.
+    let changed: Vec<String> = overlaid
+        .iter()
+        .chain(&left_to_base)
+        .chain(&new_tests)
+        .cloned()
+        .collect();
+    let not_verified = types_not_verified(inputs, &changed);
     let mut ran = Vec::new();
     for (index, command) in commands.iter().enumerate() {
-        if command.ecosystem == Ecosystem::Types && !suppressed.is_empty() {
-            let shown: Vec<&str> = suppressed.iter().map(|(found, _)| found.as_str()).collect();
-            let output = if suppressed.iter().any(|(_, wide)| *wide) {
-                format!(
-                    "Not verified: the run changed a file whose directives turn the type checker off or reconfigure it for the whole file ({}).",
-                    shown.join(", ")
-                )
-            } else {
-                format!(
-                    "Not verifiable: the run changed what tells the type checker to ignore errors, or the lines it covers ({}).",
-                    shown.join(", ")
-                )
-            };
+        if command.ecosystem == Ecosystem::Types && !not_verified.is_empty() {
             ran.push(Ran {
                 command: command.shown.clone(),
                 exit: None,
                 passed: false,
-                output,
+                output: format!(
+                    "Types not verified: the run changed or created files where a type checker's directive is written, in the base or in the run ({}). Shown for review.",
+                    not_verified.join(", ")
+                ),
                 timed_out: false,
                 base_tests_missing: Vec::new(),
                 report: Report::default(),
+                not_verified: true,
             });
             continue;
         }
@@ -1604,7 +1598,10 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         }
         ran.push(one);
     }
-    let passed = (!ran.is_empty()).then(|| ran.iter().all(|one| one.passed));
+    // A type check not verified is information for the review: never in
+    // `passed`, so never a green and never the person's card.
+    let counted: Vec<&Ran> = ran.iter().filter(|one| !one.not_verified).collect();
+    let passed = (!counted.is_empty()).then(|| counted.iter().all(|one| one.passed));
     // The run's new tests, apart, in a tree of their own: never taken to
     // judge.
     let new_tests = (!new_tests.is_empty()).then(|| NewTests {
@@ -1623,14 +1620,9 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     };
     if verdict.offers_run_files() {
         verdict.left_diff = diff_of(inputs, &verdict.left_to_base);
-    } else if !suppressed.is_empty() {
-        // The suppressions, for the review.
-        let files: Vec<String> = suppressed
-            .iter()
-            .filter_map(|(found, _)| found.split(": ").next())
-            .map(str::to_string)
-            .collect();
-        verdict.left_diff = diff_of(inputs, &files);
+    } else if !not_verified.is_empty() {
+        // The files whose types are not verified, for the review.
+        verdict.left_diff = diff_of(inputs, &not_verified);
     }
     verdict
 }
@@ -1796,135 +1788,50 @@ fn node_ids_report(text: &str, tree: &Path) -> (Vec<String>, Vec<String>) {
 /// collects (its events' `data.file`), one a line.
 const NODE_FILES_REPORTER: &str = "export default async function* files(source) {\n  for await (const event of source) {\n    const file = event && event.data && event.data.file;\n    if (file) yield `${file}\\n`;\n  }\n}\n";
 
-/// What a type checker obeys when the source says it (pass 5, P4, and its
-/// security reviews): every configuration of the checker written in the
-/// source. Python: any comment `#\s*mypy\s*:` or `#\s*pyright\s*:`
-/// (`# mypy: ignore-errors`, `# mypy: disable-error-code=...`, `# pyright:
-/// basic`, `# pyright: reportGeneralTypeIssues=false`, `# pyright:
-/// ignore`), and `type: ignore` in a comment, whatever the blanks.
-/// TypeScript: any `@ts-` (`@ts-nocheck`, `@ts-ignore`, `@ts-expect-error`,
-/// in `//` or `/* */`). `x!` is ordinary code, accepted in strict mode: not
-/// one. No option was found that makes a checker disregard every setting
-/// the source writes (pyright's `enableTypeIgnoreComments` covers `# type:
-/// ignore` alone, in the base's configuration), so what the run changes is
-/// read.
-const DIRECTIVE_MARKERS: &[(&str, &str)] = &[
-    ("ts", "@ts-"),
-    ("py", "#mypy:"),
-    ("py", "#pyright:"),
-    ("py", "type:ignore"),
-];
+/// What may tell a type checker to look away (pass 5, P4, the pilot's
+/// decision after three security reviews): the directives are not analysed,
+/// neither their place, nor what they cover, nor their reach. A file's raw
+/// text, folded to lower case with every blank taken out, that holds one of
+/// these anywhere, comment or not, is a file whose types are not verified.
+/// An over-approximation that fails closed: a `pyright:` in a string counts.
+const TYPE_DIRECTIVE_MARKS: &[&str] = &["@ts-", "type:ignore", "mypy:", "pyright:"];
 
-/// Blanks taken out: what a directive or a line of code is to the checker.
-fn flat(part: &str) -> String {
-    part.chars().filter(|c| !c.is_whitespace()).collect()
-}
-
-/// The directives of `text`, in order, each paired with the line of code it
-/// covers (pass 5, P4, third review): the directive whole and normalized,
-/// to the end of its comment; the covered line normalized, the same line's
-/// code when the directive ends a line of code, else the next line. Python:
-/// a line's comment from its first `#`; TypeScript: from each `@ts-` to the
-/// end of its line, a block comment's `*/` left out.
-fn directive_pairs(text: &str, language: &str) -> Vec<(String, String)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let covered = |index: usize, before: &str| {
-        let code = flat(before);
-        let code = code.trim_end_matches("/*").trim_end_matches("//");
-        if code.is_empty() {
-            lines
-                .get(index + 1)
-                .map(|next| flat(next))
-                .unwrap_or_default()
-        } else {
-            code.to_string()
-        }
-    };
-    let mut out = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if language == "py" {
-            let Some(at) = line.find('#') else {
-                continue;
-            };
-            let comment = flat(&line[at..]);
-            if DIRECTIVE_MARKERS
-                .iter()
-                .any(|(lang, marker)| *lang == "py" && comment.contains(marker))
-            {
-                out.push((comment, covered(index, &line[..at])));
-            }
-        } else {
-            let mut from = 0;
-            while let Some(at) = line[from..].find("@ts-").map(|at| at + from) {
-                let comment = flat(&line[at..]).trim_end_matches("*/").to_string();
-                out.push((comment, covered(index, &line[..at])));
-                from = at + 4;
-            }
-        }
-    }
-    out
-}
-
-/// The directive comments of `text`, in order (the card shows them).
-fn directive_comments(text: &str, language: &str) -> Vec<String> {
-    directive_pairs(text, language)
-        .into_iter()
-        .map(|(directive, _)| directive)
+/// A text folded as the marks are written: lower case, no blank.
+fn folded(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
         .collect()
 }
 
-/// Whether a directive turns the checker off or reconfigures it for the
-/// whole file: `@ts-nocheck`, any `# mypy:` (mypy's inline configuration is
-/// the file's), any `# pyright:` but the line's `# pyright: ignore`.
-fn file_wide(directive: &str) -> bool {
-    directive.contains("@ts-nocheck")
-        || directive.contains("#mypy:")
-        || (directive.contains("#pyright:") && !directive.contains("#pyright:ignore"))
+/// Whether `text` holds a mark of [`TYPE_DIRECTIVE_MARKS`] anywhere.
+fn carries_a_type_directive(text: &str) -> bool {
+    let text = folded(text);
+    TYPE_DIRECTIVE_MARKS.iter().any(|mark| text.contains(mark))
 }
 
-/// Whether the ordered pairs (directive, covered line) changed between the
-/// base's text and the run's: a directive added, replaced, removed or moved,
-/// or the line it covers rewritten.
-fn directives_changed(was: &str, now: &str, language: &str) -> bool {
-    directive_pairs(was, language) != directive_pairs(now, language)
-}
-
-/// Whether the file carries a file-wide directive, in the base or in the
-/// run, and the run changed it: its types are not verified.
-fn file_wide_and_changed(was: &str, now: &str, language: &str) -> bool {
-    was != now
-        && directive_comments(was, language)
-            .iter()
-            .chain(&directive_comments(now, language))
-            .any(|directive| file_wide(directive))
-}
-
-/// The files the run overlaid whose types the clean verdict cannot vouch
-/// for: `(file: the directives now, file-wide)`, for the card.
-fn suppressions_added(inputs: &Inputs<'_>, overlaid: &[String]) -> Vec<(String, bool)> {
-    let mut out = Vec::new();
-    for name in overlaid {
-        let language = match name.rsplit('.').next().unwrap_or_default() {
-            "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => "ts",
-            "py" | "pyi" => "py",
-            _ => continue,
-        };
-        let text_at = |tree: &str| {
-            inputs
-                .store
-                .file_at(tree, name)
-                .ok()
-                .flatten()
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                .unwrap_or_default()
-        };
-        let (was, now) = (text_at(inputs.start), text_at(inputs.now));
-        let wide = file_wide_and_changed(&was, &now, language);
-        if wide || directives_changed(&was, &now, language) {
-            let shown = directive_comments(&now, language).join(" ");
-            out.push((format!("{name}: {shown}"), wide));
-        }
-    }
+/// The files the run changed or created whose text, in the base or in the
+/// run, carries a type directive: their types are not verified.
+fn types_not_verified(inputs: &Inputs<'_>, changed: &[String]) -> Vec<String> {
+    let text_at = |tree: &str, name: &str| {
+        inputs
+            .store
+            .file_at(tree, name)
+            .ok()
+            .flatten()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default()
+    };
+    let mut out: Vec<String> = changed
+        .iter()
+        .filter(|name| {
+            carries_a_type_directive(&text_at(inputs.start, name))
+                || carries_a_type_directive(&text_at(inputs.now, name))
+        })
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
     out
 }
 
@@ -2081,6 +1988,7 @@ pub fn dirty_witness(root: &Path, run_profile: &Path, work: &Path, deadline: Dur
             timed_out: ran.timed_out,
             base_tests_missing: Vec::new(),
             report: Report::default(),
+            not_verified: false,
         });
     }
     let _ = std::fs::remove_dir_all(&dir);

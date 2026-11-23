@@ -1153,32 +1153,28 @@ decision, applied:
   writes each test's file). A file the run added that the runner collects
   is never overlaid; with no answer from the runner, no file the run added
   for Node is.
-- **P4.** Every configuration of a type checker written in the source and
-  added by the run in a file it overlaid, not directives listed one by
-  one (security review of this pass: `# pyright: basic` or `# mypy:
-  disable-error-code=...` weakened the checker without being listed):
-  Python, any comment `#\s*(mypy|pyright)\s*:` and `type:\s*ignore`,
-  whatever the blanks; TypeScript, any `@ts-`, in `//` or `/* */`. For
-  each file the run overlaid, the multiset of those comments, each whole
-  and normalized (its blanks out, to the end of the comment), is compared
-  between the base and the run (second review: a count by prefix let an
-  `@ts-expect-error` become `@ts-nocheck`, or a `# type: ignore[x]` become
-  `# mypy: ignore-errors`); a third review found the multiset blind to
-  position (a base's `@ts-ignore` moved above a new error, or left in
-  place over a rewritten line), so what is compared is the ORDERED
-  sequence of pairs (directive normalized, the line of code it covers
-  normalized: the same line when the directive ends a line of code, else
-  the next line). ANY difference (an addition, a replacement, a removal,
-  a move, the covered line rewritten, a new file that holds one) makes
-  the type check not verifiable, never a green, and the diff is shown for
-  review. A file that carries a file-wide directive (`@ts-nocheck`, any
-  `# mypy:`, any `# pyright:` but the line's `# pyright: ignore`), in the
-  base or in the run, and that the run changes: its types are "not
-  verified", said as such, never a green. `x!` is ordinary code. No option was found that makes a
-  checker disregard every setting the source writes (pyright's
-  `enableTypeIgnoreComments` covers `# type: ignore` alone, and lives in
-  the base's configuration, never taken from the run), so what the run
-  adds is read.
+- **P4, the pilot's decision: the directives are over-approximated, never
+  analysed.** Three security reviews in a row found a way around each
+  analysis (a list of directives missed `# pyright: basic`; a count let
+  `@ts-expect-error` become `@ts-nocheck`; a multiset was blind to a
+  directive moved above a new error, or left over a rewritten line; the
+  pairs (directive, covered line) missed a head-of-file `# type: ignore`,
+  a covered line continued on the next, `@TS-NOCHECK` in capitals). The
+  race against a denylist stops here. For each file the run changed or
+  created, its raw text, in the base AND in the run, with no search for
+  where comments are, is folded to lower case with every blank taken
+  out; if either holds `@ts-`, `type:ignore`, `mypy:` or `pyright:`
+  anywhere, the type check of the verdict is "types not verified", with
+  the files named and their diff shown to the review: never a green of
+  the types, never counted in the verdict's `passed`, never a question
+  to the person. A `pyright:` in a string counts too, on purpose: it
+  fails closed. Its price on the bench: of the three source files the
+  real-use runs changed, two carry `# type: ignore` in the base
+  (`src/_pytest/skipping.py`, `src/flask/blueprints.py`); only flask runs
+  a type checker (mypy), so its type check is "types not verified" in
+  every run that changes `blueprints.py`. `x!` is ordinary code. No
+  option was found that makes a checker disregard every setting the
+  source writes, so the source is read.
 - The audit's six survivors (A2, A3, A4, A6, A7, A10) each have a test;
   `a-dd3e70cdfa` (`find / ... -exec rm`) is stable: the rules never walk
   the file system's root, or a folder that holds the person's home, for
