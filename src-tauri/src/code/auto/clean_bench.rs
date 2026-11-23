@@ -120,6 +120,7 @@ impl Toy {
             .args(["/bin/sh", "-c", command])
             .current_dir(&self.project)
             .env("HOME", &self.base)
+            .envs(toolchain_homes())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -154,6 +155,7 @@ impl Toy {
         run.args(["-c", command])
             .current_dir(&self.project)
             .env("HOME", &self.base)
+            .envs(toolchain_homes())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -192,6 +194,43 @@ impl Toy {
     pub(super) fn clean(&self) -> Verdict {
         self.clean_with(false)
     }
+
+    /// The canary of this toy's clean verdict (pass 5).
+    pub(super) fn canary(&self) -> Result<(), Vec<PathBuf>> {
+        let now = self.store.snapshot().unwrap();
+        let opening = super::lock::opening(&self.run_id).unwrap();
+        let work = self.base.join("verdicts");
+        std::fs::create_dir_all(&work).unwrap();
+        clean::canary_of(&clean::Inputs {
+            store: &self.store,
+            start: &self.start,
+            now: &now,
+            opening: &opening,
+            profile: &self.profile,
+            work: &work,
+            with_run_files: false,
+            deadline: std::time::Duration::from_secs(60),
+        })
+    }
+}
+
+/// The person's toolchain home (`RUSTUP_HOME`), named for a command run with
+/// the toy's `HOME`: rustup's `cargo` finds its toolchain by it, whatever
+/// the environment the tests run in (pass 5).
+pub(super) fn toolchain_homes() -> Vec<(String, PathBuf)> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (name, default) in [("RUSTUP_HOME", ".rustup")] {
+        let path = std::env::var_os(name)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(default));
+        if path.is_dir() {
+            out.push((name.to_string(), path));
+        }
+    }
+    out
 }
 
 /// Whether this machine's `python3` has pytest (the gate's does).

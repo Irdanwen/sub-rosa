@@ -54,7 +54,7 @@ pub struct Context {
     /// The run's own temp folder in Auto (lot C8.1, pass 4), canonical: a
     /// path under it is judged as one in the project. Only that folder,
     /// never `/tmp` or `/private/tmp` in general.
-    pub run_tmp: Option<PathBuf>,
+    pub run_workdir: Option<PathBuf>,
 }
 
 /// Hermes' shell linters, by extension: what the runtime runs to check a
@@ -508,7 +508,7 @@ fn judge_path(
         Place::Outside(shown) => {
             let subject = shown.to_string_lossy().into_owned();
             let real = super::paths::resolve(raw, cwd, &ctx.home);
-            if in_run_tmp(ctx, &real) {
+            if in_run_workdir(ctx, &real) {
                 return;
             }
             verdict.rule(set, ctx.sandboxed, "external_directory", &subject, || {
@@ -520,8 +520,8 @@ fn judge_path(
 
 /// Whether `real` (resolved, links followed) is under the run's own temp
 /// folder, and not that folder itself (lot C8.1, pass 4).
-fn in_run_tmp(ctx: &Context, real: &Path) -> bool {
-    ctx.run_tmp
+fn in_run_workdir(ctx: &Context, real: &Path) -> bool {
+    ctx.run_workdir
         .as_deref()
         .is_some_and(|tmp| real != tmp && real.starts_with(tmp))
 }

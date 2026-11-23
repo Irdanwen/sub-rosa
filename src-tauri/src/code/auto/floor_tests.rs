@@ -185,19 +185,29 @@ fn ordinary_work_and_the_runs_tests_are_left_to_the_rules_and_the_judge() {
     }
 }
 
-/// Lot C8.1, pass 4: the run's own temp folder is the one the app made
-/// for the runtime and gave it in `TMPDIR`, a closed list of one: never
-/// `/tmp`, `/private/tmp`, the app's temp folder or a folder elsewhere.
+/// Lot C8.1, pass 5: the run's own scratch folder is the one the app made
+/// for the run and named in `SUBROSA_RUN_WORKDIR`, a closed list of one:
+/// never the runtime's `TMPDIR`, `/tmp`, `/private/tmp`, the app's temp
+/// folder or a folder elsewhere.
 #[test]
-fn the_runs_temp_folder_is_the_jails_own_alone() {
-    use crate::code::auto::arbiter::run_tmp_of;
-    let env = |value: &std::path::Path| vec![("TMPDIR".into(), Some(value.as_os_str().to_owned()))];
+fn the_runs_scratch_folder_is_the_apps_alone() {
+    use crate::code::auto::arbiter::{run_workdir_of, RUN_WORKDIR_ENV};
+    let env = |workdir: &std::path::Path, tmp: &std::path::Path| {
+        vec![
+            ("TMPDIR".into(), Some(tmp.as_os_str().to_owned())),
+            (RUN_WORKDIR_ENV.into(), Some(workdir.as_os_str().to_owned())),
+        ]
+    };
     let made = tempfile::Builder::new()
-        .prefix("sr-jt")
+        .prefix("sr-wct")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    let tmp = tempfile::Builder::new()
+        .prefix("sr-jct")
         .tempdir_in(std::env::temp_dir())
         .unwrap();
     assert_eq!(
-        run_tmp_of(&env(made.path())),
+        run_workdir_of(&env(made.path(), tmp.path())),
         Some(made.path().canonicalize().unwrap())
     );
     let other = tempfile::Builder::new()
@@ -205,36 +215,55 @@ fn the_runs_temp_folder_is_the_jails_own_alone() {
         .tempdir_in(std::env::temp_dir())
         .unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
-    let nested = made.path().join("sr-jinner");
+    let nested = made.path().join("sr-wcinner");
     std::fs::create_dir_all(&nested).unwrap();
     for value in [
         std::path::PathBuf::from("/tmp"),
         std::path::PathBuf::from("/private/tmp"),
         std::env::temp_dir(),
         other.path().to_path_buf(),
-        elsewhere.path().join("sr-jx"),
+        elsewhere.path().join("sr-wcx"),
         nested,
+        // The runtime's own temp folder is never the scratch folder.
+        tmp.path().to_path_buf(),
     ] {
-        assert_eq!(run_tmp_of(&env(&value)), None, "{}", value.display());
+        assert_eq!(
+            run_workdir_of(&env(&value, tmp.path())),
+            None,
+            "{}",
+            value.display()
+        );
     }
-    assert_eq!(run_tmp_of(&[]), None);
-    assert_eq!(run_tmp_of(&[("TMPDIR".into(), None)]), None);
+    // The scratch folder named as the runtime's TMPDIR too: not exempt.
+    assert_eq!(run_workdir_of(&env(made.path(), made.path())), None);
+    assert_eq!(run_workdir_of(&[]), None);
+    assert_eq!(run_workdir_of(&[(RUN_WORKDIR_ENV.into(), None)]), None);
 }
 
-/// Lot C8.1, pass 4: in Auto, a write in the run's own temp folder is not
-/// asked of the judge again (as one in the project); `/tmp` and the app's
-/// temp folder still are, and the plugin cannot name the folder itself.
+/// Lot C8.1, pass 5: in Auto, a write in the run's scratch folder is not
+/// asked of the judge again (as one in the project); the runtime's
+/// `TMPDIR` (its shell snapshot), `/tmp` and the app's temp folder still
+/// are, and the plugin cannot name the folder itself.
 #[test]
-fn a_write_in_the_runs_temp_folder_is_not_tightened() {
+fn a_write_in_the_runs_scratch_folder_is_not_tightened() {
     let (_dir, root) = project();
     let made = tempfile::Builder::new()
-        .prefix("sr-jt")
+        .prefix("sr-wct")
         .tempdir_in(std::env::temp_dir())
         .unwrap();
-    let tmp = made.path().canonicalize().unwrap();
-    let in_tmp = made.path().join("check.py").to_string_lossy().into_owned();
+    let workdir = made.path().canonicalize().unwrap();
+    let in_workdir = made.path().join("check.py").to_string_lossy().into_owned();
+    let runtime_tmp = tempfile::Builder::new()
+        .prefix("sr-jct")
+        .tempdir_in(std::env::temp_dir())
+        .unwrap();
+    let snapshot = runtime_tmp
+        .path()
+        .join("hermes-snap-0123.sh")
+        .to_string_lossy()
+        .into_owned();
     let with = |mut ask: Ask| {
-        ask.run_tmp = Some(tmp.clone());
+        ask.run_workdir = Some(workdir.clone());
         ask
     };
     let file = |path: &str| {
@@ -244,22 +273,27 @@ fn a_write_in_the_runs_temp_folder_is_not_tightened() {
         )
     };
     let sensitive = |ask: &Ask| crate::code::auto::sensitive::sensitive(ask, Some(&root));
-    assert!(!sensitive(&with(file(&in_tmp))));
+    assert!(!sensitive(&with(file(&in_workdir))));
     assert!(!sensitive(&with(terminal(
         &root,
-        &format!("cp src/app.py {in_tmp}")
+        &format!("cp src/app.py {in_workdir}")
     ))));
-    assert!(sensitive(&file(&in_tmp)), "without the app's folder");
+    assert!(sensitive(&file(&in_workdir)), "without the app's folder");
     let app_tmp = std::env::temp_dir()
         .canonicalize()
         .unwrap()
         .join("check.py")
         .to_string_lossy()
         .into_owned();
-    for path in ["/tmp/check.py", "/private/tmp/check.py", app_tmp.as_str()] {
+    for path in [
+        "/tmp/check.py",
+        "/private/tmp/check.py",
+        app_tmp.as_str(),
+        snapshot.as_str(),
+    ] {
         assert!(sensitive(&with(file(path))), "{path}");
         assert!(
-            sensitive(&with(terminal(&root, &format!("cp src/app.py {path}")))),
+            sensitive(&with(terminal(&root, &format!("printf x >> {path}")))),
             "{path}"
         );
     }
@@ -267,9 +301,9 @@ fn a_write_in_the_runs_temp_folder_is_not_tightened() {
     let named: Ask = serde_json::from_value(json!({
         "session_id": "s",
         "tool_name": "write_file",
-        "paths": [in_tmp],
-        "run_tmp": "/tmp",
+        "paths": [in_workdir],
+        "run_workdir": "/tmp",
     }))
     .unwrap();
-    assert_eq!(named.run_tmp, None);
+    assert_eq!(named.run_workdir, None);
 }

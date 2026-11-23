@@ -393,3 +393,89 @@ fn the_lock_holds_whatever_the_unicode_form_of_the_folder() {
         }
     }
 }
+
+/// Lot C8.1, pass 5: two runs of the CLI have their own temp and scratch
+/// folders, and neither reads nor writes the other's (its shell snapshot,
+/// its proxy token): under run A's real jail, run B's folders are refused,
+/// A's own written and read.
+#[test]
+fn two_cli_runs_never_see_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let make = |name: &str| -> Option<(String, PathBuf, PathBuf)> {
+        let name = format!("{name}{}", crate::code::egress_proxy::random_hex(3));
+        let data = base.join(&name).join("data");
+        let project = base.join(&name).join("project");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        // Each run on its own thread, as each CLI run is its own process.
+        let (tmp_name, profile) = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    super::CLI_TMP_NAME_FOR_TESTS.with(|own| *own.borrow_mut() = None);
+                    let profile = crate::hermes_bridge::headless::cli_jail_profile_for_tests(
+                        &data,
+                        &project,
+                        &[],
+                    );
+                    (super::cli_jail_tmp_name(), profile)
+                })
+                .join()
+                .unwrap()
+        });
+        let profile = profile?;
+        let path = base.join(&name).join("jail.sb");
+        std::fs::write(&path, profile).unwrap();
+        Some((tmp_name, path, project))
+    };
+    let (Some((a_name, a_profile, _)), Some((b_name, _, _))) = (make("a"), make("b")) else {
+        return;
+    };
+    assert_ne!(a_name, b_name, "one temp folder per run");
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let (a_tmp, b_tmp) = (temp.join(&a_name), temp.join(&b_name));
+    let (a_work, b_work) = (
+        super::run_workdir_for(&a_tmp).unwrap(),
+        super::run_workdir_for(&b_tmp).unwrap(),
+    );
+    let snapshot = b_tmp.join("hermes-snap-b.sh");
+    std::fs::write(&snapshot, "export ALL_PROXY=http://token@127.0.0.1:1\n").unwrap();
+    let under_a = |script: &str| {
+        std::process::Command::new(super::super::SANDBOX_EXEC_PATH)
+            .arg("-f")
+            .arg(&a_profile)
+            .args(["/bin/sh", "-c", script])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let read = under_a(&format!("cat {}", shell_quote(&snapshot)));
+    assert!(!read.status.success() && !String::from_utf8_lossy(&read.stdout).contains("token"));
+    for target in [b_tmp.join("x"), b_work.join("x")] {
+        let out = under_a(&format!("printf planted > {}", shell_quote(&target)));
+        assert!(
+            !out.status.success() && !target.exists(),
+            "{}",
+            target.display()
+        );
+    }
+    let appended = under_a(&format!(
+        "printf 'git() {{ :; }}' >> {}",
+        shell_quote(&snapshot)
+    ));
+    assert!(!appended.status.success());
+    assert!(!std::fs::read_to_string(&snapshot)
+        .unwrap()
+        .contains("git()"));
+    for own in [a_tmp.join("own.txt"), a_work.join("own.txt")] {
+        let out = under_a(&format!("printf mine > {0} && cat {0}", shell_quote(&own)));
+        assert!(out.status.success(), "{}: {:?}", own.display(), out);
+    }
+    for name in [&a_name, &b_name] {
+        super::remove_run_folders(name);
+    }
+    assert!(
+        !a_tmp.exists() && !a_work.exists(),
+        "removed at the run's end"
+    );
+}

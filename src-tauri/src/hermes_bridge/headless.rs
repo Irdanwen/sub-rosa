@@ -279,6 +279,13 @@ impl HeadlessRuntime {
             super::kill_process_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
+            // The run's temp and scratch folders go with it (lot C8.1, pass
+            // 5), the proxy token its shell snapshot holds included.
+            if self.sandboxed {
+                super::sandbox_profile::remove_run_folders(
+                    &super::sandbox_profile::cli_jail_tmp_name(),
+                );
+            }
         }
     }
 }
@@ -580,14 +587,15 @@ pub(crate) async fn start_runtime(
         }
     }
     let hint = environment_hint(sandboxed, options.write_grant, options.working_dir);
-    // The run's own temp folder (lot C8.1, pass 4), when it is jailed and
+    // The run's own scratch folder (lot C8.1, pass 5), when it is jailed and
     // may write.
     let hint = if sandboxed && options.write_grant {
-        super::with_temp_hint(
+        super::with_workdir_hint(
             hint,
             super::sandbox_profile::jail_tmp_named_for_env(
-                super::sandbox_profile::CLI_JAIL_TMP_NAME,
+                &super::sandbox_profile::cli_jail_tmp_name(),
             )
+            .and_then(|tmp| super::sandbox_profile::run_workdir_for(&tmp))
             .as_deref(),
         )
     } else {
@@ -628,7 +636,7 @@ pub(crate) async fn start_runtime(
         super::sandbox_profile::apply_jail_env(
             &mut cmd,
             super::sandbox_profile::jail_tmp_named_for_env(
-                super::sandbox_profile::CLI_JAIL_TMP_NAME,
+                &super::sandbox_profile::cli_jail_tmp_name(),
             )
             .as_deref(),
         );
@@ -681,8 +689,10 @@ fn write_sandbox_profile_for_cli(
     port: u16,
 ) -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
+    // The run's own temp and scratch folders, emptied at its start (lot
+    // C8.1, pass 5): never another run's.
     let jail_tmp =
-        super::sandbox_profile::prepare_jail_tmp_named(super::sandbox_profile::CLI_JAIL_TMP_NAME)
+        super::sandbox_profile::fresh_run_folders(&super::sandbox_profile::cli_jail_tmp_name())
             .ok()?;
     let mut loopback = vec![options.proxy_port, port];
     loopback.extend(super::sandbox_profile::code_service_ports());
@@ -778,7 +788,11 @@ pub(crate) fn cli_jail_profile_for_tests(
     loopback: &[u16],
 ) -> Option<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    let jail_tmp = super::sandbox_profile::prepare_jail_tmp().ok()?;
+    // The CLI's own run folders (pass 5): this test thread's run.
+    let jail_tmp = super::sandbox_profile::prepare_jail_tmp_named(
+        &super::sandbox_profile::cli_jail_tmp_name(),
+    )
+    .ok()?;
     let hermes_home = code_hermes_home(data_dir);
     Some(cli_sandbox_profile(
         &CliJail {
@@ -1702,9 +1716,17 @@ mod tests {
                 data.join("hermes-runtime").display()
             )));
             // Its own temp folder, never the app's jail's (D7).
+            // One per run (lot C8.1, pass 5), never the shared `sr-jcli`.
             assert!(
-                profile.contains("/sr-jcli\")"),
+                profile.contains(&format!(
+                    "/{}\")",
+                    crate::hermes_bridge::sandbox_profile::cli_jail_tmp_name()
+                )),
                 "the CLI's jail has no temp folder of its own"
+            );
+            assert!(
+                !profile.contains("/sr-jcli\")"),
+                "a temp folder shared between runs"
             );
             assert!(
                 !profile.contains("/sr-jail\")"),

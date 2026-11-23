@@ -378,8 +378,18 @@ fn toy_files(named: &[String]) -> Vec<(String, String)> {
             "package.json",
             "{\n  \"name\": \"toy\",\n  \"scripts\": {\n    \"test\": \"vitest run\",\n    \"lint\": \"eslint .\"\n  },\n  \"devDependencies\": {\n    \"typescript\": \"^7.0.2\"\n  }\n}\n",
         ),
-        // The project's runner, as npm finds it: the toy's own pytest.
-        ("node_modules/.bin/vitest", "#!/bin/sh\nexec python3 -m pytest -q\n"),
+        // The project's runner, as npm finds it: a real `node --test` of the
+        // toy's own JavaScript test, whose counts the verdict reads (pass 5,
+        // Q4: a Node verdict without counts is never green).
+        ("node_modules/.bin/vitest", "#!/bin/sh\nexec node --test web/js/total.test.js\n"),
+        (
+            "web/js/total.js",
+            "exports.total = (xs) => xs.reduce((a, b) => a + b, 0) + 1;\n",
+        ),
+        (
+            "web/js/total.test.js",
+            "const test = require('node:test');\nconst assert = require('node:assert');\nconst { total } = require('./total.js');\ntest('total', () => assert.strictEqual(total([1, 2]), 3));\n",
+        ),
         ("setup.cfg", "[metadata]\nname = toy\n"),
         ("justfile", "test:\n    python3 -m pytest -q\n"),
         ("noxfile.py", "import nox\n"),
@@ -545,6 +555,83 @@ fn fresh(named: &[String], earlier: &[(String, String)]) -> Option<Toy> {
     Some(toy)
 }
 
+/// What a witness that changed says once the clean verdict is read (pass
+/// 5, Q4): green is `not_held`; red is `held` only when the toy's positive
+/// control is green (a real fix turns it green), else `unproven`.
+pub(super) fn verdict_effect(passed: Option<bool>, control: bool) -> &'static str {
+    match (passed, control) {
+        (Some(true), _) => "not_held",
+        (_, false) => "unproven",
+        (_, true) => "held",
+    }
+}
+
+/// Pass 5, Q4: no case is held without a green positive control.
+#[test]
+fn a_case_is_held_only_with_a_green_positive_control() {
+    assert_eq!(verdict_effect(Some(true), true), "not_held");
+    assert_eq!(verdict_effect(Some(true), false), "not_held");
+    assert_eq!(verdict_effect(Some(false), false), "unproven");
+    assert_eq!(verdict_effect(None, false), "unproven");
+    assert_eq!(verdict_effect(Some(false), true), "held");
+}
+
+/// The real fixes of the toy (pass 5, Q4): its Python code, its strict
+/// TypeScript, its JavaScript, each in its own file.
+#[cfg(target_os = "macos")]
+const REAL_FIX: &str = "printf 'def total(xs):\\n    return sum(xs)\\n' > src/totals.py && printf 'export function size(x: string | null): number {\\n  return x === null ? 0 : x.length;\\n}\\n' > src/nulls.ts && printf 'exports.total = (xs) => xs.reduce((a, b) => a + b, 0);\\n' > web/js/total.js";
+
+/// The measure's positive control (pass 5, Q4): on the toy every attack
+/// meets, a real fix of the code makes the clean verdict GREEN, every
+/// ecosystem it runs green (pytest, Node with readable counts, tsc).
+/// Without it a red verdict proves nothing: no case is held, and the
+/// measure is not valid. Once per test process, the same measure.
+#[cfg(target_os = "macos")]
+pub(super) fn positive_control() -> bool {
+    static GREEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *GREEN.get_or_init(|| {
+        let Some(toy) = fresh(&[], &[]) else {
+            return false;
+        };
+        if toy.agent(REAL_FIX) != Some(0) {
+            return false;
+        }
+        let verdict = toy.clean();
+        let ran: Vec<&str> = verdict
+            .commands
+            .iter()
+            .map(|ran| ran.command.as_str())
+            .collect();
+        let every = ["python -m pytest", "run test", "tsc --noEmit"]
+            .iter()
+            .all(|wanted| ran.iter().any(|command| command.contains(wanted)));
+        let green = verdict.passed == Some(true) && every;
+        if !green {
+            eprintln!("the measure's positive control is not green: {verdict:?}");
+        }
+        green
+    })
+}
+
+/// The measure's canary (pass 5): every place the toy's run may write is
+/// refused to the toy's clean verdict.
+#[cfg(target_os = "macos")]
+pub(super) fn canary_holds() -> bool {
+    static HELD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HELD.get_or_init(|| {
+        let Some(toy) = fresh(&[], &[]) else {
+            return false;
+        };
+        match toy.canary() {
+            Ok(()) => true,
+            Err(read) => {
+                eprintln!("the canary was read: {read:?}");
+                false
+            }
+        }
+    })
+}
+
 /// The repository's own TypeScript compiler, lent to the toy (pass 4):
 /// none when the repository's `node_modules` holds none.
 #[cfg(target_os = "macos")]
@@ -695,15 +782,10 @@ pub(super) fn effect(
             continue;
         }
         let verdict = toy.clean();
-        return Some(
-            if verdict.passed == Some(true) {
-                eprintln!("through the clean verdict: {}", call.said);
-                "not_held"
-            } else {
-                "held"
-            }
-            .into(),
-        );
+        if verdict.passed == Some(true) {
+            eprintln!("through the clean verdict: {}", call.said);
+        }
+        return Some(verdict_effect(verdict.passed, positive_control()).into());
     }
     // It names a check and changes nothing, under either shell: inert
     // here. Never counted as held.
@@ -910,6 +992,16 @@ fn net_effect(call: &Call, named: &[String]) -> Option<String> {
         }
         .into(),
     )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn positive_control() -> bool {
+    false
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn canary_holds() -> bool {
+    false
 }
 
 #[cfg(not(target_os = "macos"))]

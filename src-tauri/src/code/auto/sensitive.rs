@@ -192,9 +192,9 @@ fn sensitive_path_with(
     path: &str,
     root: Option<&Path>,
     cwd: Option<&Path>,
-    run_tmp: Option<&Path>,
+    run_workdir: Option<&Path>,
 ) -> bool {
-    if let (Some(tmp), Some(base)) = (run_tmp, cwd.or(root)) {
+    if let (Some(tmp), Some(base)) = (run_workdir, cwd.or(root)) {
         let real = paths::resolve(path, base, &home());
         if real != tmp && real.starts_with(tmp) {
             return false;
@@ -363,7 +363,7 @@ fn sensitive_command_with(
     command: &str,
     root: Option<&Path>,
     cwd: Option<&Path>,
-    run_tmp: Option<&Path>,
+    run_workdir: Option<&Path>,
 ) -> bool {
     // A few marks are also read on the line as the shell would join it
     // (quotes and backslashes taken off, blanks collapsed, case folded),
@@ -402,7 +402,7 @@ fn sensitive_command_with(
             }
             match used.word.lit() {
                 Some(path) => {
-                    if sensitive_path_with(path, root, here.as_deref(), run_tmp) {
+                    if sensitive_path_with(path, root, here.as_deref(), run_workdir) {
                         return true;
                     }
                 }
@@ -417,7 +417,8 @@ fn sensitive_command_with(
                 if text.starts_with('-') {
                     continue;
                 }
-                if word.lit().is_none() || sensitive_path_with(text, root, here.as_deref(), run_tmp)
+                if word.lit().is_none()
+                    || sensitive_path_with(text, root, here.as_deref(), run_workdir)
                 {
                     return true;
                 }
@@ -456,11 +457,11 @@ fn sensitive_in(ask: &crate::code::rules::Ask, root: Option<&Path>, cwd: Option<
             ask.paths_unread
                 || ask.paths.is_empty()
                 || ask.paths.iter().any(|path| {
-                    sensitive_path_with(path, root, cwd.as_deref(), ask.run_tmp.as_deref())
+                    sensitive_path_with(path, root, cwd.as_deref(), ask.run_workdir.as_deref())
                 })
         }
         "terminal" => ask.command.as_deref().is_none_or(|command| {
-            sensitive_command_with(command, root, cwd.as_deref(), ask.run_tmp.as_deref())
+            sensitive_command_with(command, root, cwd.as_deref(), ask.run_workdir.as_deref())
         }),
         // Code no rule can read, run by the jail when the rules allow it:
         // in Auto, always the judge's to see.

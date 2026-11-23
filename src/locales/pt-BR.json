@@ -1470,7 +1470,7 @@
   "Clean verdict: not verifiable ({why}).": "Veredito limpo: não verificável ({why}).",
   "Clean verdict: the project declares no test Sub Rosa runs.": "Veredito limpo: o projeto não declara nenhum teste que o Sub Rosa execute.",
   "Clean verdict: the project's tests fail.": "Veredito limpo: os testes do projeto falham.",
-  "Clean verdict: the project's tests pass.": "Veredito limpo: os testes do projeto passam.",
+  "Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.": "Veredito limpo: os testes do projeto passam. O código testado roda dentro do executor de testes: um código que reescreve o relatório do executor não é detectado aqui.",
   "Cleaned up": "Limpa",
   "Clear": "Limpar",
   "Clear filter": "Limpar filtro",

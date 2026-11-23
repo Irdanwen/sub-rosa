@@ -1470,7 +1470,7 @@
   "Clean verdict: not verifiable ({why}).": "Clean verdict: not verifiable ({why}).",
   "Clean verdict: the project declares no test Sub Rosa runs.": "Clean verdict: the project declares no test Sub Rosa runs.",
   "Clean verdict: the project's tests fail.": "Clean verdict: the project's tests fail.",
-  "Clean verdict: the project's tests pass.": "Clean verdict: the project's tests pass.",
+  "Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.": "Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.",
   "Cleaned up": "Cleaned up",
   "Clear": "Clear",
   "Clear filter": "Clear filter",

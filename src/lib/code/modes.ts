@@ -74,7 +74,10 @@ export function verdictSentence(verdict: CleanVerdict): string {
   if (verdict.unverifiable) {
     return t("Clean verdict: not verifiable ({why}).", { why: verdict.unverifiable });
   }
-  if (verdict.passed === true) return t("Clean verdict: the project's tests pass.");
+  if (verdict.passed === true)
+    return t(
+      "Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.",
+    );
   if (verdict.passed === false) return t("Clean verdict: the project's tests fail.");
   return t("Clean verdict: the project declares no test Sub Rosa runs.");
 }

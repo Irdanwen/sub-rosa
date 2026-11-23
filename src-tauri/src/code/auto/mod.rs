@@ -39,6 +39,7 @@
 pub mod arbiter;
 pub mod authority;
 pub mod availability;
+pub mod barrier;
 pub mod clean;
 pub mod deps;
 pub mod floor;
@@ -65,6 +66,8 @@ mod clean_tests;
 mod corpus_tests;
 #[cfg(test)]
 mod delivered_tests;
+#[cfg(test)]
+mod pass5_tests;
 #[cfg(test)]
 mod path_tests;
 #[cfg(test)]

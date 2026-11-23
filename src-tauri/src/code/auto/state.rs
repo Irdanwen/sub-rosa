@@ -178,7 +178,10 @@ impl RunAuto {
     /// The person said `words` to the run (the app's own record): the task
     /// the judge reads.
     pub fn person_said(&mut self, words: PersonWords) {
-        self.request = Some(Piece {
+        // A turn nobody typed (a retake of a review, a council's mandate, a
+        // shortcut's prompt) has no `<person>` (pass 5, N1'): what it says is
+        // scanned when it comes back, never the person's words.
+        self.request = (!words.typed.trim().is_empty()).then(|| Piece {
             label: TrustLabel::User,
             tool: String::new(),
             text: words.typed.clone(),

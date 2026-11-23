@@ -20,6 +20,7 @@ import {
   type TurnRewriteDeps,
 } from "../lib/hermes-turn-rewrite-actions";
 import type { HermesSessionMessage } from "../lib/tauri";
+import { rememberTypedTurn, typedForTurn } from "../lib/code-mode";
 
 const messages: HermesSessionMessage[] = [
   { id: "1", role: "user", content: "First question" },
@@ -178,7 +179,7 @@ describe("rewriting through the gateway", () => {
       arg: "",
     });
     expect(stored.source?.map((m) => m.id)).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
-    expect(deps.send).toHaveBeenCalledWith("source", "Third question");
+    expect(deps.send).toHaveBeenCalledWith("source", "Third question", undefined, [], "");
   });
 
   it("regenerates past a model-switch note: backs up through it, never asks it again", async () => {
@@ -195,7 +196,7 @@ describe("rewriting through the gateway", () => {
       arg: "2",
     });
     expect(stored.source?.map((m) => m.id)).toEqual(["1", "2", "3", "4", "5", "6", "7"]);
-    expect(deps.send).toHaveBeenCalledWith("source", "Third question");
+    expect(deps.send).toHaveBeenCalledWith("source", "Third question", undefined, [], "");
   });
 
   it("refuses to rewrite while a reply is still coming", async () => {
@@ -214,7 +215,13 @@ describe("rewriting through the gateway", () => {
 
     expect(sent).toBe("source");
     expect(request).not.toHaveBeenCalledWith("session.branch", expect.anything());
-    expect(deps.send).toHaveBeenCalledWith("source", "Third, sharper");
+    expect(deps.send).toHaveBeenCalledWith(
+      "source",
+      "Third, sharper",
+      undefined,
+      undefined,
+      "Third, sharper",
+    );
   });
 
   it("edits an earlier message in a fork rewound to just before it, on the source's model", async () => {
@@ -241,7 +248,13 @@ describe("rewriting through the gateway", () => {
       runtimeSessionId: "fork-runtime",
       sourceSessionId: "source",
     });
-    expect(deps.send).toHaveBeenCalledWith("fork", "Second, sharper", "zai-org-glm-5-2");
+    expect(deps.send).toHaveBeenCalledWith(
+      "fork",
+      "Second, sharper",
+      "zai-org-glm-5-2",
+      undefined,
+      "Second, sharper",
+    );
     // The source conversation is never rewound.
     expect(request).not.toHaveBeenCalledWith("command.dispatch", {
       session_id: "source-runtime",
@@ -326,7 +339,7 @@ describe("rewriting through the gateway", () => {
 
     const photo = { name: "photo.jpg", path: "uploads/photo.jpg" };
     expect(imagesReadable).toHaveBeenCalledWith([photo]);
-    expect(deps.send).toHaveBeenCalledWith("source", pictureQuestion, undefined, [photo]);
+    expect(deps.send).toHaveBeenCalledWith("source", pictureQuestion, undefined, [photo], "");
   });
 
   it("will not rewind a question whose pictures are gone, and leaves the transcript alone", async () => {
@@ -464,5 +477,43 @@ describe("what Regenerate can resend", () => {
     expect(rewriteTargetsFor([turn("1", "user"), reply], "s1", named).regenerateBlocked).toBe(
       false,
     );
+  });
+});
+
+// C8.1 pass 5, N1': `<person>` is what the person typed for THIS turn, on
+// every path. Asking again takes back the original turn's recorded words,
+// an edit the new text, and a turn nobody typed has none.
+describe("the person's typed words on a rewritten turn", () => {
+  it("regenerates with the words recorded for the original turn, never its whole text", async () => {
+    const { deps } = fakeDeps();
+    rememberTypedTurn(
+      "source",
+      "Third question\n\n--- Attached Context ---\n\nthe project's block",
+      "Third",
+    );
+    await regenerateLastReply(deps, "source");
+    expect(deps.send).toHaveBeenCalledWith("source", "Third question", undefined, [], "Third");
+  });
+
+  it("regenerates a turn nobody typed with no words of the person", async () => {
+    const { deps, request } = fakeDeps();
+    request.mockImplementation(async (method: string, params?: Record<string, unknown>) =>
+      method === "command.dispatch" && params?.name === "undo"
+        ? { type: "prefill", message: "A council's mandate" }
+        : {},
+    );
+    await regenerateLastReply(deps, "source");
+    expect(deps.send).toHaveBeenCalledWith("source", "A council's mandate", undefined, [], "");
+  });
+
+  it("keeps the words per session and per turn, and the rewrite's arguments carry them", () => {
+    rememberTypedTurn("a", "Do it", "do it");
+    expect(typedForTurn("a", "Do it")).toBe("do it");
+    expect(typedForTurn("b", "Do it")).toBe("");
+    expect(typedForTurn("a", "Something else")).toBe("");
+    rememberTypedTurn("a", "Empty", "   ");
+    expect(typedForTurn("a", "Empty")).toBe("");
+    expect(sendArgs([], "a", "Do it", undefined, undefined, "do it")[2].typedContent).toBe("do it");
+    expect(sendArgs([], "a", "Do it")[2].typedContent).toBe("");
   });
 });

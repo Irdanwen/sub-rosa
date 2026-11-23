@@ -2,6 +2,7 @@ import { registerAssistantsPanelHost } from "../assistants/AssistantLauncher";
 import { type AgentAssistantsTab, AgentAssistantsPanel } from "./AgentAssistantsPanel";
 import "../../styles/chat-reading.css";
 import { useSidePanelResize } from "./side-panel";
+import { typedForTurn } from "../../lib/code-mode";
 import {
   accountConversationPrepare,
   accountConversationBind,
@@ -1562,7 +1563,9 @@ export function AgentWorkspace({
       );
       if (!followUpSession) return;
       window.setTimeout(() => {
-        void submitHermesSession(followUpText, followUpSession).catch((err: unknown) => {
+        void submitHermesSession(followUpText, followUpSession, {
+          typedContent: followUpText,
+        }).catch((err: unknown) => {
           // The follow-up never reached the agent (e.g. a gateway reconnect
           // or a still-busy session right after completion). Surface it
           // rather than silently losing the instruction.
@@ -3546,6 +3549,7 @@ export function AgentWorkspace({
     try {
       setError(null);
       await submitHermesSession(request.goal, undefined, {
+        typedContent: request.goal,
         beforePrompt: async ({ gateway, runtimeSessionId, storedSessionId }) => {
           const response = (await createHermesMethods(gateway).dispatchGoalCommand({
             sessionId: runtimeSessionId,
@@ -4495,7 +4499,9 @@ export function AgentWorkspace({
       projects.withProjectContext(imageInputFallbackContent ?? content, projectContext),
       targetSessionId,
       workingDirDraftRef.current,
-      options?.typedContent ?? displayContent,
+      // What the person typed for this turn, or nothing (C8.1 pass 5, N1'):
+      // a path that passes no typed words has no `<person>`.
+      options?.typedContent,
     );
     // Issue reports skip title suggestion: the content is the wrapped
     // investigation prompt, which would title the session after the wrapper.
@@ -4981,9 +4987,9 @@ export function AgentWorkspace({
     storedMessages: (id) => hermesSessionMessagesRef.current[id] ?? [],
     replaceStoredMessages: (id, kept) =>
       setHermesSessionMessages((all) => ({ ...all, [id]: kept })),
-    send: (id, text, model, images) =>
+    send: (id, text, model, images, typed) =>
       submitHermesSession(
-        ...turnRewrites.sendArgs(hermesSessionItemsRef.current, id, text, model, images),
+        ...turnRewrites.sendArgs(hermesSessionItemsRef.current, id, text, model, images, typed),
       ),
     sessionModel: (id) =>
       hermesSessionItemsRef.current.find((session) => session.id === id)?.model?.trim() ||
@@ -5163,7 +5169,11 @@ export function AgentWorkspace({
       .find((turn) => turn.role === "user" && !isProcessNoticeTurn(turn));
     const text = lastUserTurn ? userPromptTextForTurn(lastUserTurn) : "";
     if (!text.trim()) return;
-    void submitHermesSession(text).catch((err: unknown) => {
+    void submitHermesSession(text, undefined, {
+      // The words the person typed for that turn, as recorded when it was
+      // first sent (C8.1 pass 5, N1'); none when none were.
+      typedContent: typedForTurn(selectedHermesSessionId, text),
+    }).catch((err: unknown) => {
       setBusyNotice(messageFromError(err));
     });
   }
@@ -6364,7 +6374,9 @@ export function AgentWorkspace({
                 turns={visibleTurns}
                 sessionId={selectedHermesSessionId}
                 workingIds={workingSessionIds}
-                send={(text, files) => submitHermesSession(text, undefined, { attachments: files })}
+                send={(text, files) =>
+                  submitHermesSession(text, undefined, { attachments: files, typedContent: text })
+                }
                 stop={stopHermesSession}
                 model={resolvedGenerationModel}
                 visionModel={preferredVisionModel}

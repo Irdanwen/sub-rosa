@@ -49,35 +49,51 @@ struct Ticket {
     issued: Instant,
 }
 
-/// The run's own temp folder (lot C8.1, pass 4), canonical, by run: from
-/// the `TMPDIR` the app gave the runtime ([`run_tmp_of`]), shown to the
-/// judge beside the project folder.
-static RUN_TMPS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+/// The run's own scratch folder (lot C8.1, pass 5), canonical, by run:
+/// from the environment the app launched its runtime with
+/// ([`run_workdir_of`]), shown to the judge beside the project folder.
+static RUN_WORKDIRS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The run's own temp folder, from the environment the app launched its
-/// runtime with: a `TMPDIR` that is one of the jail's own folders (named
-/// `sr-j…`, directly in the app's temp folder, a folder), canonical. A
-/// closed list of one: never `/tmp`, `/private/tmp`, the app's temp folder
-/// itself or anything else a runtime could be given.
+/// The variable the app names a run's scratch folder in, for itself: the
+/// runtime never uses it (its own files go to `TMPDIR`).
+pub const RUN_WORKDIR_ENV: &str = "SUBROSA_RUN_WORKDIR";
+
+/// The run's own scratch folder, from the environment the app launched its
+/// runtime with: the folder it named in [`RUN_WORKDIR_ENV`], made by the
+/// app for that run (named `sr-wc…`, directly in the app's temp folder, a
+/// folder), canonical. A closed list of one: never the runtime's `TMPDIR`
+/// (where it writes the shell snapshot it sources before each command),
+/// `/tmp`, `/private/tmp`, the app's temp folder itself or anything else.
 #[must_use]
-pub fn run_tmp_of(envs: &[(std::ffi::OsString, Option<std::ffi::OsString>)]) -> Option<PathBuf> {
+pub fn run_workdir_of(
+    envs: &[(std::ffi::OsString, Option<std::ffi::OsString>)],
+) -> Option<PathBuf> {
     let value = envs
         .iter()
         .rev()
-        .find(|(name, _)| name == "TMPDIR")?
+        .find(|(name, _)| name == RUN_WORKDIR_ENV)?
         .1
         .clone()?;
     let real = std::path::Path::new(&value).canonicalize().ok()?;
     let base = std::env::temp_dir().canonicalize().ok()?;
     let name = real.file_name()?.to_str()?;
-    (real.parent() == Some(base.as_path()) && name.starts_with("sr-j") && real.is_dir())
-        .then_some(real)
+    let tmpdir = envs
+        .iter()
+        .rev()
+        .find(|(name, _)| name == "TMPDIR")
+        .and_then(|(_, value)| value.as_ref())
+        .and_then(|value| std::path::Path::new(value).canonicalize().ok());
+    (real.parent() == Some(base.as_path())
+        && name.starts_with("sr-wc")
+        && real.is_dir()
+        && tmpdir.as_deref() != Some(real.as_path()))
+    .then_some(real)
 }
 
-/// Notes the run's own temp folder, for the judge's question.
-pub fn note_run_tmp(run_id: &str, tmp: Option<&std::path::Path>) {
-    let mut held = RUN_TMPS
+/// Notes the run's own scratch folder, for the judge's question.
+pub fn note_run_workdir(run_id: &str, tmp: Option<&std::path::Path>) {
+    let mut held = RUN_WORKDIRS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match tmp {
@@ -93,8 +109,8 @@ pub fn note_run_tmp(run_id: &str, tmp: Option<&std::path::Path>) {
     }
 }
 
-fn run_tmp(run_id: &str) -> Option<PathBuf> {
-    RUN_TMPS
+fn run_workdir(run_id: &str) -> Option<PathBuf> {
+    RUN_WORKDIRS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(run_id)
@@ -393,7 +409,7 @@ fn question(ticket: &Ticket, pieces: &[Piece]) -> Question {
             .map(|folder| mask(&folder.to_string_lossy()))
             .unwrap_or_default(),
         reasons,
-        temp: run_tmp(&ticket.run_id)
+        temp: run_workdir(&ticket.run_id)
             .map(|tmp| mask(&tmp.to_string_lossy()))
             .unwrap_or_default(),
         context: pieces

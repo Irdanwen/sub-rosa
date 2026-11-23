@@ -114,8 +114,15 @@ describe("the agent's context", () => {
       "code_review_status",
       { request: { sessionId: "s1", follow: true } },
     ]);
+    // A turn sent without typed words is nobody's (C8.1 pass 5, N1'): no
+    // `<person>`, never the whole text as the person's.
+    expect(calls).toContainEqual([
+      "code_auto_person_said",
+      { request: { sessionId: "s1", text: "Fix the bug", typed: "" } },
+    ]);
     // The person's words are recorded by the app before the turn goes
     // (C8.1 pass 2, D1): the auto mode never reads them from the runtime.
+    await withCodeContext("Fix the bug", "s1", FOLDER, "Fix the bug");
     expect(calls).toContainEqual([
       "code_auto_person_said",
       { request: { sessionId: "s1", text: "Fix the bug", typed: "Fix the bug" } },

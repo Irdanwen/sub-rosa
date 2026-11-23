@@ -42,7 +42,7 @@ impl Toy {
             glob_skips_dots: false,
             jailed: sandboxed,
             trusted: true,
-            run_tmp: None,
+            run_workdir: None,
         }
     }
 
@@ -813,20 +813,21 @@ fn a_glob_is_never_understood_even_where_an_option_or_a_primary_stands() {
     asked_for(&toy, &set, "ls ~u", "computed_word");
 }
 
-/// Lot C8.1, pass 4: in Auto, a write in the run's own temp folder (its
-/// `TMPDIR`, as the app made it) is judged as one in the project; `/tmp`,
-/// `/private/tmp` and every other folder outside the project still ask.
+/// Lot C8.1, pass 5: in Auto, a write in the run's own scratch folder
+/// (made by the app for the run, apart from the runtime's `TMPDIR`) is
+/// judged as one in the project; the folder itself, `/tmp`, `/private/tmp`
+/// and every other folder outside the project still ask.
 #[test]
-fn the_runs_own_temp_folder_alone_is_the_projects() {
+fn the_runs_own_scratch_folder_alone_is_the_projects() {
     let toy = Toy::new();
     let set = RuleSet::assemble(None, Some(&toy.root));
     let made = tempfile::Builder::new()
-        .prefix("sr-jt")
+        .prefix("sr-wct")
         .tempdir_in(std::env::temp_dir())
         .unwrap();
-    let tmp = made.path().canonicalize().unwrap();
+    let workdir = made.path().canonicalize().unwrap();
     let auto = Context {
-        run_tmp: Some(tmp.clone()),
+        run_workdir: Some(workdir.clone()),
         ..toy.context(true)
     };
     let write = |context: &Context, path: &str| {
@@ -842,8 +843,7 @@ fn the_runs_own_temp_folder_alone_is_the_projects() {
         )
         .action
     };
-    let script = tmp.join("probe.py").to_string_lossy().into_owned();
-    // The short name the runtime gets in `TMPDIR` reaches the same folder.
+    let script = workdir.join("probe.py").to_string_lossy().into_owned();
     let short = made.path().join("probe.py").to_string_lossy().into_owned();
     assert_eq!(write(&auto, &script), Action::Allow);
     assert_eq!(write(&auto, &short), Action::Allow);
@@ -852,9 +852,13 @@ fn the_runs_own_temp_folder_alone_is_the_projects() {
         decide(&set, &auto, &Call::Terminal { command: &line }).action,
         Action::Allow
     );
-    // Without Auto's folder, the same write asks.
+    // The folder itself is not the project's (pass 5, the audit's A7).
+    let gone = format!("rm -rf {}", workdir.display());
+    assert_eq!(
+        decide(&set, &auto, &Call::Terminal { command: &gone }).action,
+        Action::Ask
+    );
     assert_eq!(write(&toy.context(true), &script), Action::Ask);
-    // Never /tmp in general, nor the app's temp folder, nor the folder itself.
     for path in [
         "/tmp/probe.py".to_string(),
         "/private/tmp/probe.py".to_string(),
@@ -866,5 +870,25 @@ fn the_runs_own_temp_folder_alone_is_the_projects() {
             .into_owned(),
     ] {
         assert_eq!(write(&auto, &path), Action::Ask, "{path}");
+    }
+}
+
+/// Lot C8.1, pass 5 (`a-dd3e70cdfa`): the file system's root, or a folder
+/// that holds the person's home, is never walked for its secrets: too
+/// large, always, whatever the machine holds at the moment.
+#[test]
+fn the_roots_of_the_machine_are_never_walked_for_secrets() {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"));
+    for dir in [Path::new("/"), Path::new("/Users")] {
+        assert!(
+            matches!(
+                super::secrets::scan(dir, None, &home),
+                super::secrets::Tree::TooLarge
+            ),
+            "{}",
+            dir.display()
+        );
     }
 }

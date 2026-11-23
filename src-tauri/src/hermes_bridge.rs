@@ -317,21 +317,21 @@ fn environment_hint_for_spawn(
     }
 }
 
-/// The run's own temp folder, told to a code run (lot C8.1, pass 4): its
-/// `TMPDIR`, the one place outside the working folder its writes count as
-/// its own.
-pub(crate) fn temp_hint(tmp: &Path) -> String {
+/// The run's own scratch folder, told to a code run (lot C8.1, pass 5): a
+/// folder the app made for this run, apart from the `TMPDIR` where the
+/// runtime keeps what it runs itself (its shell snapshot).
+pub(crate) fn workdir_hint(workdir: &Path) -> String {
     format!(
-        "Your own temp folder for this session: {}, also in $TMPDIR. Put scratch files and helper scripts there or in the working folder, never in /tmp or another folder: a write anywhere else outside the working folder is asked or refused.",
-        tmp.display()
+        "Your own scratch folder for this session: {}. Put scratch files and helper scripts there or in the working folder, never in $TMPDIR (the runtime keeps its own files there) nor /tmp: a write anywhere else outside the working folder is asked or refused.",
+        workdir.display()
     )
 }
 
-/// Joins `hint` and the run's temp folder line.
-pub(crate) fn with_temp_hint(hint: Option<String>, tmp: Option<&Path>) -> Option<String> {
-    match (hint, tmp) {
-        (Some(hint), Some(tmp)) => Some(format!("{hint} {}", temp_hint(tmp))),
-        (None, Some(tmp)) => Some(temp_hint(tmp)),
+/// Joins `hint` and the run's scratch folder line.
+pub(crate) fn with_workdir_hint(hint: Option<String>, workdir: Option<&Path>) -> Option<String> {
+    match (hint, workdir) {
+        (Some(hint), Some(workdir)) => Some(format!("{hint} {}", workdir_hint(workdir))),
+        (None, Some(workdir)) => Some(workdir_hint(workdir)),
         (hint, None) => hint,
     }
 }

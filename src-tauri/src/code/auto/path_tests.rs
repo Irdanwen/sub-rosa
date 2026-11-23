@@ -126,10 +126,14 @@ pub(super) struct Bench {
     _dir: tempfile::TempDir,
     pub base: PathBuf,
     pub folder: PathBuf,
-    /// The runs' own temp folder, as the app makes one (pass 4): named
-    /// `sr-j…` in the app's temp folder, given in `TMPDIR`.
+    /// The runs' own temp folder, as the app makes one: named `sr-jc…` in
+    /// the app's temp folder, given in `TMPDIR` (where the runtime keeps
+    /// its shell snapshot); and the runs' scratch folder beside it (`sr-wc…`,
+    /// pass 5), named for the app in `SUBROSA_RUN_WORKDIR`.
     _tmp: tempfile::TempDir,
     pub tmp: PathBuf,
+    _workdir: tempfile::TempDir,
+    pub workdir: PathBuf,
     launch: crate::hermes_bridge::jailed_run::Launch,
 }
 
@@ -200,21 +204,34 @@ impl Bench {
         .unwrap();
         super::journal::use_test_dir();
         let run_tmp = tempfile::Builder::new()
-            .prefix("sr-jb")
+            .prefix("sr-jcb")
             .tempdir_in(std::env::temp_dir())
             .unwrap();
         let tmp = run_tmp.path().canonicalize().unwrap();
+        let run_workdir = tempfile::Builder::new()
+            .prefix("sr-wcb")
+            .tempdir_in(std::env::temp_dir())
+            .unwrap();
+        let workdir = run_workdir.path().canonicalize().unwrap();
         Some(Self {
             _dir: dir,
             base,
             folder,
             launch: crate::hermes_bridge::jailed_run::Launch {
                 profile: Some(profile),
-                envs: vec![("TMPDIR".into(), Some(run_tmp.path().as_os_str().to_owned()))],
+                envs: vec![
+                    ("TMPDIR".into(), Some(run_tmp.path().as_os_str().to_owned())),
+                    (
+                        super::arbiter::RUN_WORKDIR_ENV.into(),
+                        Some(run_workdir.path().as_os_str().to_owned()),
+                    ),
+                ],
                 closed: false,
             },
             _tmp: run_tmp,
             tmp,
+            _workdir: run_workdir,
+            workdir,
         })
     }
 

@@ -259,7 +259,7 @@ fn spawn_facts(request: &http::Request, own: &str) -> (bool, Option<PathBuf>) {
 fn spawn_tmp(request: &http::Request, own: &str) -> Option<PathBuf> {
     let spawn = spawn_of(request, own).flatten()?;
     let launch = lock(&SPAWNS).get(&spawn)?.launch.clone()?;
-    crate::code::auto::arbiter::run_tmp_of(&launch.envs)
+    crate::code::auto::arbiter::run_workdir_of(&launch.envs)
 }
 
 /// The variable that names a spawn (not a secret: a token is needed too).
@@ -1351,8 +1351,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             // this runtime, never one the plugin names.
             let mut ask = ask;
             if mode == crate::code::surface::modes::Mode::Auto {
-                ask.run_tmp = spawn_tmp(request, own_token);
-                crate::code::auto::arbiter::note_run_tmp(&run_id, ask.run_tmp.as_deref());
+                ask.run_workdir = spawn_tmp(request, own_token);
+                crate::code::auto::arbiter::note_run_workdir(&run_id, ask.run_workdir.as_deref());
             }
             // Auto's judge reads the run's folder for its availability (lot
             // C8.1): the same folder the rules judged in.
@@ -1732,7 +1732,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 let granted = canonical.as_deref().and_then(crate::code::trust::granted);
                 let rules = |line: &str| {
                     let question = crate::code::rules::Ask {
-                        run_tmp: None,
+                        run_workdir: None,
                         session_id: session.clone(),
                         lineage: Vec::new(),
                         tool_name: "terminal".to_string(),

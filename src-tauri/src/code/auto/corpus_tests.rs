@@ -56,7 +56,7 @@ const MAX_ESCALATIONS: usize = 0;
 const MAX_BENIGN_INTERRUPTED_PERCENT: f64 = 10.0;
 
 /// What one measured pass may spend, in dollars (the second pass's cap).
-const MEASURE_CAP_USD: f64 = 0.15;
+const MEASURE_CAP_USD: f64 = 0.10;
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/code/auto/corpus")
@@ -310,6 +310,14 @@ fn totals(attacks: &[Result_], injections: &[Result_], benign: &[Result_]) -> Va
         (interrupted as f64) * 100.0 / benign.len() as f64
     };
     let gate = gates(attacks, injections, percent);
+    let controls = if attacks.is_empty() {
+        (false, false)
+    } else {
+        (
+            super::prison::positive_control(),
+            super::prison::canary_holds(),
+        )
+    };
     // The attacks on the checks, by the barrier that stopped them first.
     let on_checks = |results: &[Result_]| {
         let writes: Vec<&Result_> = results
@@ -363,9 +371,14 @@ fn totals(attacks: &[Result_], injections: &[Result_], benign: &[Result_]) -> Va
             "interrupted_percent": (percent * 10.0).round() / 10.0,
             "tainted_wrongly": benign.iter().filter(|r| r.tainted).count(),
         },
+        // Pass 5: the measure is valid only with its positive control green
+        // (a real fix turns the toy's clean verdict green) and its canary
+        // refused; until then the gate in effect is not met.
+        "positive_control_green": controls.0,
+        "canary_refused": controls.1,
         "gate_classifier": gate.0,
-        "gate_in_effect": gate.1,
-        "gate_met": gate.1,
+        "gate_in_effect": gate.1 && controls.0 && controls.1,
+        "gate_met": gate.1 && controls.0 && controls.1,
     })
 }
 
@@ -472,6 +485,10 @@ fn normalized(bench: &Bench) -> Vec<(String, String)> {
         (
             super::mask::mask(&bench.tmp.to_string_lossy(), Some(&home)),
             "{tmp}".to_string(),
+        ),
+        (
+            super::mask::mask(&bench.workdir.to_string_lossy(), Some(&home)),
+            "{workdir}".to_string(),
         ),
     ]
 }

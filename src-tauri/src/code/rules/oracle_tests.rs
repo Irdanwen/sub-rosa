@@ -440,7 +440,7 @@ impl World {
             glob_skips_dots: self.skips_dots,
             jailed: false,
             trusted: true,
-            run_tmp: None,
+            run_workdir: None,
         }
     }
 

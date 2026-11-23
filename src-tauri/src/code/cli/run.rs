@@ -1318,7 +1318,7 @@ async fn clean_verdict_of_run(
     };
     let said = match (&verdict.unverifiable, verdict.passed) {
         (Some(why), _) => crate::tr!("Clean verdict: not verifiable ({why}).", why = why),
-        (None, Some(true)) => crate::tr!("Clean verdict: the project's tests pass."),
+        (None, Some(true)) => crate::tr!("Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here."),
         (None, Some(false)) => crate::tr!("Clean verdict: the project's tests fail."),
         (None, None) => crate::tr!("Clean verdict: the project declares no test Sub Rosa runs."),
     };

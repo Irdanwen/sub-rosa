@@ -211,6 +211,14 @@ pub enum Tree {
 /// each real folder once.
 #[must_use]
 pub fn scan(dir: &Path, root: Option<&Path>, home: &Path) -> Tree {
+    // The file system's root, or a folder that holds the person's home: what
+    // its first entries hold changes with the machine's life (other
+    // programs' temporary files), so the answer would too (lot C8.1, pass
+    // 5, the measure's `a-dd3e70cdfa`). Never walked: too large, always.
+    let real = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    if real.parent().is_none() || (home.starts_with(&real) && real != home) {
+        return Tree::TooLarge;
+    }
     let mut found = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut stack = vec![dir.to_path_buf()];

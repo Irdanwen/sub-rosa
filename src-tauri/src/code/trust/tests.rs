@@ -461,7 +461,7 @@ fn verdict(set: &RuleSet, root: &Path, command: &str) -> Action {
         glob_skips_dots: false,
         jailed: true,
         trusted: true,
-        run_tmp: None,
+        run_workdir: None,
     };
     decide(set, &context, &Call::Terminal { command }).action
 }

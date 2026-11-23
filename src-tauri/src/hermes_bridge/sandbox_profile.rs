@@ -206,7 +206,86 @@ pub(super) fn data_reads(
 /// of them into its own, where it may connect.
 #[cfg(target_os = "macos")]
 pub(super) fn jail_write_temp_roots(jail_tmp: Option<&Path>) -> Vec<PathBuf> {
-    jail_tmp.map(Path::to_path_buf).into_iter().collect()
+    let mut roots: Vec<PathBuf> = jail_tmp.map(Path::to_path_buf).into_iter().collect();
+    // A code run's scratch folder (lot C8.1, pass 5), beside its temp
+    // folder: the jail writes it, the runtime never uses it.
+    roots.extend(jail_tmp.and_then(run_workdir_for));
+    roots
+}
+
+/// A code run's scratch folder (lot C8.1, pass 5) for its temp folder
+/// `jail_tmp` (`sr-jc…`): `sr-wc…` beside it, made by the app, apart from
+/// the `TMPDIR` where the runtime keeps what it runs itself (its shell
+/// snapshot, sourced before each command). None for another jail.
+#[must_use]
+pub(crate) fn run_workdir_for(jail_tmp: &Path) -> Option<PathBuf> {
+    let name = jail_tmp.file_name()?.to_str()?;
+    let suffix = name.strip_prefix("sr-jc")?;
+    Some(jail_tmp.with_file_name(format!("sr-wc{suffix}")))
+}
+
+/// The name of this CLI process's temp folder (lot C8.1, pass 5): one per
+/// run, never shared (`sr-jcli` was, between every run of the CLI, with
+/// each run's shell snapshot and proxy token in it).
+#[must_use]
+pub(crate) fn cli_jail_tmp_name() -> String {
+    // Tests: one per test thread (several runs live in one test process).
+    #[cfg(test)]
+    {
+        CLI_TMP_NAME_FOR_TESTS.with(|name| {
+            name.borrow_mut()
+                .get_or_insert_with(|| format!("sr-jc{}", crate::code::egress_proxy::random_hex(4)))
+                .clone()
+        })
+    }
+    #[cfg(not(test))]
+    {
+        static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        NAME.get_or_init(|| format!("sr-jc{}", crate::code::egress_proxy::random_hex(4)))
+            .clone()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own run name for [`cli_jail_tmp_name`].
+    pub(crate) static CLI_TMP_NAME_FOR_TESTS: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The CLI's shared temp folder of earlier versions: removed at a run's
+/// start, with the shell snapshots and proxy tokens it holds.
+pub(crate) const LEGACY_CLI_JAIL_TMP_NAME: &str = "sr-jcli";
+
+/// Makes the run's temp and scratch folders fresh (emptied, private) for a
+/// run's start, and removes the legacy shared folder.
+pub(crate) fn fresh_run_folders(name: &str) -> std::io::Result<PathBuf> {
+    let base = std::env::temp_dir();
+    let base = std::fs::canonicalize(&base).unwrap_or(base);
+    let legacy = base.join(LEGACY_CLI_JAIL_TMP_NAME);
+    if legacy.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        let _ = std::fs::remove_dir_all(&legacy);
+    }
+    let tmp = base.join(name);
+    for dir in std::iter::once(tmp.clone()).chain(run_workdir_for(&tmp)) {
+        if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        create_private_dir(&dir)?;
+    }
+    Ok(tmp)
+}
+
+/// Removes the run's temp and scratch folders at its end.
+pub(crate) fn remove_run_folders(name: &str) {
+    let base = std::env::temp_dir();
+    let base = std::fs::canonicalize(&base).unwrap_or(base);
+    let tmp = base.join(name);
+    for dir in std::iter::once(tmp.clone()).chain(run_workdir_for(&tmp)) {
+        if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 /// Renders the profile text. Strategy: allow broadly, because the embedded
@@ -519,6 +598,35 @@ pub(super) fn build_sandbox_profile(grants: &SandboxGrants<'_>) -> String {
             ));
         }
         out.push_str(")\n");
+    }
+    // Lot C8.1, pass 5: no jail reads or writes another jail's temp or
+    // scratch folders (another run's shell snapshot, its proxy token), its
+    // own again after.
+    if let Some(own) = grants.jail_tmp {
+        let own = std::fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf());
+        if let Some(parent) = own.parent() {
+            out.push_str(";; Another jail's temp and scratch folders: neither read nor written.\n");
+            out.push_str(&format!(
+                "(deny file-read* file-write* (regex #\"^{}/sr-[jw][^/]*(/|$)\"))\n",
+                sbpl_regex_escape(&parent.to_string_lossy())
+            ));
+            out.push_str("(allow file-read* file-write*\n");
+            for folder in std::iter::once(own.clone()).chain(run_workdir_for(&own)) {
+                out.push_str(&format!(
+                    "  (subpath {})\n",
+                    sbpl_quote(&folder.to_string_lossy())
+                ));
+            }
+            out.push_str(")\n");
+            out.push_str("(deny file-write*\n");
+            for folder in std::iter::once(own.clone()).chain(run_workdir_for(&own)) {
+                out.push_str(&format!(
+                    "  (literal {})\n",
+                    sbpl_quote(&folder.to_string_lossy())
+                ));
+            }
+            out.push_str(")\n");
+        }
     }
     push_last_denies(&mut out, grants);
     out
@@ -1115,7 +1223,13 @@ fn write_profile(
     // ADR-0140 (H1): the only temp folder the jail writes is its own; the
     // shared ones (`/private/tmp`, `/private/var/tmp`, the app's `TMPDIR`)
     // hold other programs' sockets, which a rename would carry into it.
-    let jail_tmp = prepare_jail_tmp_named(jail_tmp_name).ok();
+    // A code run's own temp and scratch folders, emptied at its start (lot
+    // C8.1, pass 5).
+    let jail_tmp = if matches!(kind, JailKind::CodeRuntime) {
+        fresh_run_folders(jail_tmp_name).ok()
+    } else {
+        prepare_jail_tmp_named(jail_tmp_name).ok()
+    };
     let app_data_dir = crate::app_paths::app_data_dir(app).ok()?;
     if std::fs::create_dir_all(&app_data_dir).is_err() {
         return None;
@@ -1308,10 +1422,6 @@ pub(super) fn jail_tmp_for_env() -> Option<std::path::PathBuf> {
     jail_tmp_named_for_env(JAIL_TMP_NAME)
 }
 
-/// The code CLI's own temp folder (ADR-0140, addendum 2026-11-07, D7): its
-/// jail never shares a temp folder (and the sockets in it) with the app's.
-pub(super) const CLI_JAIL_TMP_NAME: &str = "sr-jcli";
-
 /// [`jail_tmp_for_env`] for the folder named `name`.
 pub(super) fn jail_tmp_named_for_env(name: &str) -> Option<std::path::PathBuf> {
     prepare_jail_tmp_named(name).ok()?;
@@ -1332,6 +1442,9 @@ pub(super) fn prepare_jail_tmp_named(name: &str) -> std::io::Result<std::path::P
     let base = std::fs::canonicalize(&base).unwrap_or(base);
     let dir = base.join(name);
     create_private_dir(&dir)?;
+    if let Some(workdir) = run_workdir_for(&dir) {
+        create_private_dir(&workdir)?;
+    }
     Ok(dir)
 }
 
@@ -1343,6 +1456,10 @@ pub(super) fn apply_jail_env(cmd: &mut std::process::Command, jail_tmp: Option<&
         cmd.env_remove(name);
     }
     if let Some(dir) = jail_tmp {
+        // The run's scratch folder, named for the app (lot C8.1, pass 5).
+        if let Some(workdir) = run_workdir_for(dir) {
+            cmd.env(crate::code::auto::arbiter::RUN_WORKDIR_ENV, workdir);
+        }
         cmd.env("TMPDIR", dir);
     }
 }
