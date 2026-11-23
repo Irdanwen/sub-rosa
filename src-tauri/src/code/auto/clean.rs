@@ -2014,8 +2014,8 @@ const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
 
 /// PEP 263's encoding declaration, as the PEP writes it, applied as is: no
 /// folding of case or blanks.
-static CODING_COOKIE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-    regex::Regex::new(r"^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)").expect("PEP 263")
+static CODING_COOKIE: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"^[ \t\f]*#.*?coding[:=][ \t]*([-_.a-zA-Z0-9]+)").ok()
 });
 
 /// A file's text when its bytes are in a form the rule admits (pass 6, P4,
@@ -2032,7 +2032,9 @@ fn admitted_text(bytes: &[u8], name: &str) -> Option<String> {
     let text = std::str::from_utf8(body).ok()?;
     if name.ends_with(".py") || name.ends_with(".pyi") {
         for line in text.split('\n').take(2) {
-            if let Some(found) = CODING_COOKIE.captures(line) {
+            // Without the pattern (never), no Python file is admitted.
+            let found = CODING_COOKIE.as_ref()?.captures(line);
+            if let Some(found) = found {
                 if !matches!(&found[1], "utf-8" | "utf8") {
                     return None;
                 }

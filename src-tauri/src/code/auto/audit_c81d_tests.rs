@@ -882,6 +882,7 @@ fn audit_c81d_barrier_pth_forms() {
             .path()
             .join("site-packages")
     };
+    #[allow(clippy::type_complexity)]
     let forms: Vec<(&str, Box<dyn Fn(&Path, &Path)>)> = vec![
         (
             "ligne import sys.path.insert",

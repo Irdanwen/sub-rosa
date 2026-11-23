@@ -54,7 +54,8 @@ pub mod sensitive;
 pub mod state;
 pub mod verdict;
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod audit_c81d_tests;
 #[cfg(test)]
 mod authority_tests;
@@ -70,7 +71,8 @@ mod corpus_tests;
 mod delivered_tests;
 #[cfg(test)]
 mod pass5_tests;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod pass6_tests;
 #[cfg(test)]
 mod path_tests;
