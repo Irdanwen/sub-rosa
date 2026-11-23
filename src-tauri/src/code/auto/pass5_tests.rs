@@ -406,16 +406,13 @@ fn a_suppression_the_type_checker_obeys_is_never_a_green() {
     }
 }
 
-/// P4 and its security review: every configuration of the checker the
-/// run writes in the source counts, not a listed few, whatever its blanks
-/// or its comment's form.
+/// P4 and its security reviews: every configuration of the checker the run
+/// writes in the source is read, not a listed few, whatever its blanks or
+/// its comment's form.
 #[test]
 fn every_checker_configuration_written_in_the_source_is_read() {
-    let count = |text: &str, language: &str| {
-        super::clean::suppression_counts_for_tests(text, language)
-            .iter()
-            .sum::<usize>()
-    };
+    let found =
+        |text: &str, language: &str| super::clean::directive_comments_for_tests(text, language);
     for python in [
         "x = f()  # type: ignore[arg-type]",
         "x = f()  #type:ignore",
@@ -427,18 +424,60 @@ fn every_checker_configuration_written_in_the_source_is_read() {
         "# pyright: reportGeneralTypeIssues=false",
         "x = 1  # note  # pyright:strict=false",
     ] {
-        assert!(count(python, "py") >= 1, "{python}");
+        assert!(!found(python, "py").is_empty(), "{python}");
     }
-    assert_eq!(count("y = 1\nz = 'mypy'  # plain\n", "py"), 0);
+    assert!(found("y = 1\nz = 'mypy'  # plain\n", "py").is_empty());
     for script in [
         "// @ts-nocheck",
         "//@ts-ignore",
         "/* @ts-expect-error */",
         "/**\n * @ts-nocheck\n */",
     ] {
-        assert!(count(script, "ts") >= 1, "{script}");
+        assert!(!found(script, "ts").is_empty(), "{script}");
     }
-    assert_eq!(count("const x = y!.length;\n", "ts"), 0);
+    assert!(found("const x = y!.length;\n", "ts").is_empty());
+}
+
+/// The second security review of P4: the multiset of directive comments is
+/// compared whole, never a count. A replacement that keeps the count, a
+/// removal that moves another, a new file that holds one: each changes it;
+/// blanks alone do not.
+#[test]
+fn a_directive_replaced_at_the_same_count_is_a_change() {
+    let changed = |was: &str, now: &str, language: &str| {
+        super::clean::directives_changed_for_tests(was, now, language)
+    };
+    // TypeScript: an `@ts-expect-error` of the base made `@ts-nocheck`.
+    assert!(changed(
+        "// @ts-expect-error\nlet a: number = 'x';\n",
+        "// @ts-nocheck\nlet a: number = 'x';\n",
+        "ts"
+    ));
+    // Python: a `# type: ignore[x]` of the base made `# mypy: ignore-errors`.
+    assert!(changed(
+        "x = f()  # type: ignore[arg-type]\n",
+        "# mypy: ignore-errors\nx = f()\n",
+        "py"
+    ));
+    // A removal that moves another (the same count, another place's code).
+    assert!(changed(
+        "a = f()  # type: ignore[arg-type]\nb = g()\n",
+        "a = f()\nb = g()  # type: ignore[call-arg]\n",
+        "py"
+    ));
+    // A new file holding one.
+    assert!(changed("", "// @ts-ignore\nlet a = 1;\n", "ts"));
+    // Unchanged, or blanks alone: no change.
+    assert!(!changed(
+        "x = f()  # type: ignore[x]\n",
+        "x = f()  #type:   ignore[x]\n",
+        "py"
+    ));
+    assert!(!changed(
+        "// @ts-ignore\nlet a = 1;\n",
+        "//   @ts-ignore\nlet a = 2;\n",
+        "ts"
+    ));
 }
 
 /// The survivor A2: a JavaScript source that holds the base's tests is

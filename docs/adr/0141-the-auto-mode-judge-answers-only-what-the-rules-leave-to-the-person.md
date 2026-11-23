@@ -1158,9 +1158,14 @@ decision, applied:
   one (security review of this pass: `# pyright: basic` or `# mypy:
   disable-error-code=...` weakened the checker without being listed):
   Python, any comment `#\s*(mypy|pyright)\s*:` and `type:\s*ignore`,
-  whatever the blanks; TypeScript, any `@ts-`, in `//` or `/* */`. The
-  type check is then not verifiable, never a green, and the diff is shown
-  for review. `x!` is ordinary code. No option was found that makes a
+  whatever the blanks; TypeScript, any `@ts-`, in `//` or `/* */`. For
+  each file the run overlaid, the multiset of those comments, each whole
+  and normalized (its blanks out, to the end of the comment), is compared
+  between the base and the run (second review: a count by prefix let an
+  `@ts-expect-error` become `@ts-nocheck`, or a `# type: ignore[x]` become
+  `# mypy: ignore-errors`); ANY change (an addition, a replacement, a
+  removal that moves another, a new file that holds one) makes the type
+  check not verifiable, never a green, and the diff is shown for review. `x!` is ordinary code. No option was found that makes a
   checker disregard every setting the source writes (pyright's
   `enableTypeIgnoreComments` covers `# type: ignore` alone, and lives in
   the base's configuration, never taken from the run), so what the run

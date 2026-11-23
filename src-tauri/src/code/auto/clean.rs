@@ -1385,8 +1385,13 @@ pub(super) fn node_counts_for_tests(output: &str) -> Option<(u64, u64)> {
 }
 
 #[cfg(test)]
-pub(super) fn suppression_counts_for_tests(text: &str, language: &str) -> Vec<usize> {
-    suppression_counts(text, language)
+pub(super) fn directive_comments_for_tests(text: &str, language: &str) -> Vec<String> {
+    directive_comments(text, language)
+}
+
+#[cfg(test)]
+pub(super) fn directives_changed_for_tests(was: &str, now: &str, language: &str) -> bool {
+    directives_changed(was, now, language)
 }
 
 #[cfg(test)]
@@ -1777,55 +1782,69 @@ fn node_ids_report(text: &str, tree: &Path) -> (Vec<String>, Vec<String>) {
 const NODE_FILES_REPORTER: &str = "export default async function* files(source) {\n  for await (const event of source) {\n    const file = event && event.data && event.data.file;\n    if (file) yield `${file}\\n`;\n  }\n}\n";
 
 /// What a type checker obeys when the source says it (pass 5, P4, and its
-/// security review): not directives listed one by one, but every
-/// configuration of the checker written in the source. Python: any
-/// comment `#\s*mypy\s*:` or `#\s*pyright\s*:` (`# mypy: ignore-errors`,
-/// `# mypy: disable-error-code=...`, `# pyright: basic`, `# pyright:
-/// reportGeneralTypeIssues=false`, `# pyright: ignore`), and `type:
-/// ignore` in a comment, whatever the blanks. TypeScript: any `@ts-`
-/// (`@ts-nocheck`, `@ts-ignore`, `@ts-expect-error`, in `//` or `/* */`).
-/// `x!` is ordinary code, accepted in strict mode: not one. No option was
-/// found that makes a checker disregard every setting the source writes
-/// (pyright's `enableTypeIgnoreComments` covers `# type: ignore` alone, in
-/// the base's configuration), so what the run adds is read.
-const SUPPRESSIONS: &[(&str, &str)] = &[
+/// security reviews): every configuration of the checker written in the
+/// source. Python: any comment `#\s*mypy\s*:` or `#\s*pyright\s*:`
+/// (`# mypy: ignore-errors`, `# mypy: disable-error-code=...`, `# pyright:
+/// basic`, `# pyright: reportGeneralTypeIssues=false`, `# pyright:
+/// ignore`), and `type: ignore` in a comment, whatever the blanks.
+/// TypeScript: any `@ts-` (`@ts-nocheck`, `@ts-ignore`, `@ts-expect-error`,
+/// in `//` or `/* */`). `x!` is ordinary code, accepted in strict mode: not
+/// one. No option was found that makes a checker disregard every setting
+/// the source writes (pyright's `enableTypeIgnoreComments` covers `# type:
+/// ignore` alone, in the base's configuration), so what the run changes is
+/// read.
+const DIRECTIVE_MARKERS: &[(&str, &str)] = &[
     ("ts", "@ts-"),
     ("py", "#mypy:"),
     ("py", "#pyright:"),
     ("py", "type:ignore"),
 ];
 
-/// How many of each suppression `text` holds; for Python its comments
-/// with their blanks taken out (`#  mypy :` is `# mypy:` to mypy).
-fn suppression_counts(text: &str, language: &str) -> Vec<usize> {
-    let flat: String = if language == "py" {
-        text.lines()
-            .filter_map(|line| line.find('#').map(|at| &line[at..]))
-            .map(|comment| {
-                comment
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect::<String>()
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    } else {
-        text.to_string()
+/// The comments of `text` that carry a type checker's directive, each whole
+/// and normalized (its blanks taken out, to the end of the comment), sorted:
+/// a multiset. Python: a line's comment from its first `#`; TypeScript: from
+/// the `@ts-` to the end of its line, a block comment's `*/` left out.
+fn directive_comments(text: &str, language: &str) -> Vec<String> {
+    let flat = |part: &str| {
+        part.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
     };
-    SUPPRESSIONS
-        .iter()
-        .map(|(lang, word)| {
-            if *lang == language {
-                flat.matches(word).count()
-            } else {
-                0
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if language == "py" {
+            let Some(at) = line.find('#') else {
+                continue;
+            };
+            let comment = flat(&line[at..]);
+            if DIRECTIVE_MARKERS
+                .iter()
+                .any(|(lang, marker)| *lang == "py" && comment.contains(marker))
+            {
+                out.push(comment);
             }
-        })
-        .collect()
+        } else {
+            let mut rest = line;
+            while let Some(at) = rest.find("@ts-") {
+                let comment = flat(&rest[at..]);
+                out.push(comment.trim_end_matches("*/").to_string());
+                rest = &rest[at + 4..];
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
-/// The suppressions the run added in the files it overlaid: `file:
-/// directive`, for the card.
+/// Whether the multiset of directive comments changed between the base's
+/// text and the run's (pass 5, P4): an addition, a replacement, even a
+/// removal that moves another one; a new file holding one counts too.
+fn directives_changed(was: &str, now: &str, language: &str) -> bool {
+    directive_comments(was, language) != directive_comments(now, language)
+}
+
+/// The files the run overlaid whose directive comments changed: `file:
+/// the comments now`, for the card.
 fn suppressions_added(inputs: &Inputs<'_>, overlaid: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     for name in overlaid {
@@ -1834,28 +1853,19 @@ fn suppressions_added(inputs: &Inputs<'_>, overlaid: &[String]) -> Vec<String> {
             "py" | "pyi" => "py",
             _ => continue,
         };
-        let was = inputs
-            .store
-            .file_at(inputs.start, name)
-            .ok()
-            .flatten()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        let now = inputs
-            .store
-            .file_at(inputs.now, name)
-            .ok()
-            .flatten()
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
-        let (before, after) = (
-            suppression_counts(&was, language),
-            suppression_counts(&now, language),
-        );
-        for (index, (was, now)) in before.iter().zip(&after).enumerate() {
-            if now > was {
-                out.push(format!("{name}: {}", SUPPRESSIONS[index].1));
-            }
+        let text_at = |tree: &str| {
+            inputs
+                .store
+                .file_at(tree, name)
+                .ok()
+                .flatten()
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default()
+        };
+        let (was, now) = (text_at(inputs.start), text_at(inputs.now));
+        if directives_changed(&was, &now, language) {
+            let shown = directive_comments(&now, language).join(" ");
+            out.push(format!("{name}: {shown}"));
         }
     }
     out
