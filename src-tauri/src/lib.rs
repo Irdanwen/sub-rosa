@@ -753,6 +753,7 @@ pub fn run() {
             code::guard::commands::code_run_guard,
             code::guard::commands::code_run_set_budget,
             code::egress_proxy::commands::code_run_network,
+            code::provenance::code_run_provenance,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
@@ -1592,6 +1593,7 @@ pub fn run() {
                     dictation::stop_helper(app);
                     hermes_bridge::shutdown(app);
                     hermes_bridge::code_runtime::stop_all();
+                    code::provenance::settle_on_exit(); // ADR-0131, third pass
                 }
                 carpe_diem::sidecar::shutdown(app);
             }

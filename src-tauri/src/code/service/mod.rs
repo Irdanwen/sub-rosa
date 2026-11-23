@@ -1032,6 +1032,45 @@ fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {
     all
 }
 
+/// Hands a decision of the rules or the hooks to the run's provenance
+/// journal: its action (an answer without one, `tracked: false`, decided
+/// nothing), its rule's key, the folder's trust when the rules say it.
+fn journal_decision(
+    run_id: &str,
+    judge: &'static str,
+    answer: &serde_json::Value,
+    tool: Option<String>,
+    call_id: Option<String>,
+) {
+    let action = match answer.get("action").and_then(serde_json::Value::as_str) {
+        Some("allow") => "allow",
+        Some("deny") => "deny",
+        Some("ask") => "ask",
+        _ => return,
+    };
+    let trusted = (judge == "rules").then(|| {
+        !answer
+            .pointer("/card/offer_trust")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    });
+    crate::code::provenance::journal::decided(
+        run_id,
+        crate::code::provenance::journal::Decision {
+            judge,
+            action,
+            by: None,
+            call_id,
+            rule_key: answer
+                .get("rule_key")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            tool,
+            trusted,
+        },
+    );
+}
+
 async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Value) {
     match (request.method.as_str(), request.path.as_str()) {
         ("POST", "/step/begin") => {
@@ -1302,6 +1341,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             // file (lot C3.5): asked only when the call reads one, from
             // this blocking task, on the runtime the route runs on.
             let handle = tokio::runtime::Handle::current();
+            let journaled_tool = Some(ask.tool_name.clone());
+            let journaled_call = subject.as_ref().map(|(call_id, _)| call_id.clone());
             match tokio::task::spawn_blocking(move || {
                 let facts =
                     |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
@@ -1310,6 +1351,9 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             .await
             {
                 Ok(mut answer) => {
+                    // The rules' decision enters the run's provenance
+                    // journal (lot C8.2, second pass, M4).
+                    journal_decision(&run_id, "rules", &answer, journaled_tool, journaled_call);
                     answer["mode"] = json!(mode.as_str());
                     // A call the rules ask about may be answered from the
                     // phone once the runtime waits on it (lot C6.2): what
@@ -1475,12 +1519,19 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let launch = spawn_launch(request, own_token);
             let root = run.folder().to_path_buf();
+            let journaled_tool = ask.tool_name.clone();
+            let run_id = run.run_id.clone();
             match tokio::task::spawn_blocking(move || {
                 crate::code::ext::hooks::run_answer(&ask, Some(&root), launch.as_ref())
             })
             .await
             {
-                Ok(answer) => (200, answer),
+                Ok(answer) => {
+                    // The hooks' decision enters the run's provenance
+                    // journal (lot C8.2, second pass, M4).
+                    journal_decision(&run_id, "hooks", &answer, journaled_tool, None);
+                    (200, answer)
+                }
                 Err(_) => (
                     200,
                     json!({"tracked": true, "action": "deny", "reason": "Sub Rosa could not run this folder's hooks."}),

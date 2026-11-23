@@ -708,6 +708,16 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/089_code_run_sandbox.sql")),
     )
     .await?;
+    // Lot C8.2: the provenance journal of a code run, appended to only and
+    // chained by hash (ADR-0131). Its number was reserved by the Code plan,
+    // so it is replayed after 089.
+    replay_statements(
+        _pool,
+        "086_code_run_events.sql",
+        include_str!("../../migrations/086_code_run_events.sql"),
+        split_sql_statements(include_str!("../../migrations/086_code_run_events.sql")),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:
@@ -931,6 +941,158 @@ mod split_tests {
             ledger
                 .iter()
                 .filter(|(name, _)| name == "089_code_run_sandbox.sql")
+                .count(),
+            1
+        );
+        run_migrations(&pool).await.expect("a third launch");
+        assert_eq!(applied_migrations(&pool).await.expect("ledger"), ledger);
+    }
+
+    /// Lot C8.2: a library at 089 takes 086 at its next launch, and its
+    /// journal is appended to only: the next number linked to the last
+    /// hash, never an update, a delete, a replace, a gap or a broken link;
+    /// a run with a journal is never replaced, and a resumed run's insert
+    /// still passes. The journal goes with its run, never alone.
+    #[tokio::test]
+    async fn a_library_at_089_takes_086_and_its_journal_is_appended_to_only() {
+        use sqlx::query::query;
+        use sqlx::row::Row as _;
+        let pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .expect("memory db");
+        sqlx::query::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .expect("foreign keys");
+        run_migrations(&pool).await.expect("first run");
+        // Back to 089: the table and its triggers gone, 086 out of the ledger.
+        for trigger in [
+            "code_run_events_next_only",
+            "code_run_events_never_rewritten",
+            "code_run_events_kept",
+            "code_run_events_run_never_replaced",
+        ] {
+            query(&format!("DROP TRIGGER {trigger}"))
+                .execute(&pool)
+                .await
+                .expect(trigger);
+        }
+        for table in [
+            "code_run_events",
+            "code_run_event_keys",
+            "code_run_event_losses",
+            "code_run_event_follows",
+        ] {
+            query(&format!("DROP TABLE {table}"))
+                .execute(&pool)
+                .await
+                .expect(table);
+        }
+        query("DELETE FROM schema_migrations WHERE name = '086_code_run_events.sql'")
+            .execute(&pool)
+            .await
+            .expect("ledger");
+        let insert_run = "INSERT INTO code_runs (id, folder, engine, mode, status, source, created_at, updated_at)
+             VALUES ('r1', '/tmp/p', 'hermes', 'build', 'completed', 'cli',
+                     '2026-11-19T00:00:00Z', '2026-11-19T00:00:00Z')";
+        query(insert_run)
+            .execute(&pool)
+            .await
+            .expect("a run of the 089 library");
+        run_migrations(&pool).await.expect("the launch after");
+        let zeros = "0".repeat(64);
+        let h1 = "1".repeat(64);
+        let h2 = "2".repeat(64);
+        let put = |seq: i64, prev: String, hash: String| {
+            let pool = pool.clone();
+            async move {
+                query(
+                    "INSERT INTO code_run_events (run_id, seq, type, at, body, prev_hash, hash)
+                     VALUES ('r1', ?1, 'run.started', '2026-11-19T00:00:00.000Z', '{}', ?2, ?3)",
+                )
+                .bind(seq)
+                .bind(prev)
+                .bind(hash)
+                .execute(&pool)
+                .await
+            }
+        };
+        assert!(put(2, zeros.clone(), h1.clone()).await.is_err(), "a gap");
+        assert!(
+            put(1, h2.clone(), h1.clone()).await.is_err(),
+            "a first row linked to something"
+        );
+        put(1, zeros.clone(), h1.clone())
+            .await
+            .expect("the first row");
+        assert!(
+            put(2, zeros.clone(), h2.clone()).await.is_err(),
+            "a broken link"
+        );
+        assert!(
+            put(1, zeros.clone(), h2.clone()).await.is_err(),
+            "the same number again"
+        );
+        put(2, h1.clone(), h2.clone()).await.expect("the next row");
+        let refused = |sql: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let error = query(sql).execute(&pool).await.expect_err(sql);
+                assert!(
+                    error.to_string().contains("appended to only")
+                        || error.to_string().contains("never replaced"),
+                    "{sql}: {error}"
+                );
+            }
+        };
+        refused("UPDATE code_run_events SET body = '{\"x\":1}' WHERE seq = 1").await;
+        refused("UPDATE code_run_events SET hash = prev_hash").await;
+        refused("DELETE FROM code_run_events WHERE seq = 2").await;
+        refused(
+            "INSERT OR REPLACE INTO code_run_events (run_id, seq, type, at, body, prev_hash, hash)
+             VALUES ('r1', 2, 'x', 'y', '{}', '1111111111111111111111111111111111111111111111111111111111111111',
+                     '3333333333333333333333333333333333333333333333333333333333333333')",
+        )
+        .await;
+        refused(
+            "INSERT OR REPLACE INTO code_runs (id, folder, engine, mode, status, source, created_at, updated_at)
+             VALUES ('r1', '/tmp/q', 'hermes', 'build', 'running', 'cli', 'a', 'b')",
+        )
+        .await;
+        // A resumed run's insert (runs::create) passes, and changes nothing.
+        query(
+            "INSERT INTO code_runs (id, folder, engine, mode, status, source, created_at, updated_at)
+             SELECT 'r1', '/tmp/q', 'hermes', 'build', 'running', 'cli', 'a', 'b'
+             WHERE NOT EXISTS (SELECT 1 FROM code_runs WHERE id = 'r1')
+             ON CONFLICT(id) DO NOTHING",
+        )
+        .execute(&pool)
+        .await
+        .expect("a resumed run");
+        let count: i64 = query("SELECT count(*) AS n FROM code_run_events WHERE run_id = 'r1'")
+            .fetch_one(&pool)
+            .await
+            .expect("count")
+            .get("n");
+        assert_eq!(count, 2);
+        // The journal goes with its run.
+        query("DELETE FROM code_runs WHERE id = 'r1'")
+            .execute(&pool)
+            .await
+            .expect("the run removed");
+        let count: i64 = query("SELECT count(*) AS n FROM code_run_events")
+            .fetch_one(&pool)
+            .await
+            .expect("count")
+            .get("n");
+        assert_eq!(count, 0);
+        let ledger = applied_migrations(&pool).await.expect("ledger");
+        assert_eq!(
+            ledger
+                .iter()
+                .filter(|(name, _)| name == "086_code_run_events.sql")
                 .count(),
             1
         );

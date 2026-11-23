@@ -1,0 +1,71 @@
+-- The provenance journal of a code run (lot C8.2, ADR-0131). Comments here
+-- carry no semicolon, the runner splits on them.
+--
+-- One row per event, appended to only, chained by hash. seq counts from 1
+-- per run. type is the event's type (run.started, tool.call, write,
+-- approval, model.usage, condensation, checkpoint and the others ADR-0131
+-- lists). at is when the app recorded it (RFC 3339, UTC, milliseconds).
+-- body is the event's canonical JSON, exactly the bytes ADR-0131 names.
+-- prev_hash is the hash of the run's row before it (64 zeros for the
+-- first), hash the SHA-256 (hex) of the row's canonical line, which the app
+-- computes and a verifier recomputes: SQLite has no SHA-256 to check it
+-- here, so this file only keeps the order and the links honest.
+--
+-- The table stays on this device. It is not synchronised: the mirror
+-- (088) remains the phone's only view of a run, and the journal leaves the
+-- device only as a git note the person pushes.
+CREATE TABLE IF NOT EXISTS code_run_events (
+    run_id TEXT NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    type TEXT NOT NULL CHECK (length(type) BETWEEN 1 AND 64),
+    at TEXT NOT NULL,
+    body TEXT NOT NULL,
+    prev_hash TEXT NOT NULL CHECK (length(prev_hash) = 64),
+    hash TEXT NOT NULL CHECK (length(hash) = 64),
+    PRIMARY KEY (run_id, seq)
+);
+
+-- A row comes at the next number of its run only, linked to the row before
+-- it. This also refuses an INSERT OR REPLACE, whose conflict would remove a
+-- row without the delete trigger below.
+CREATE TRIGGER IF NOT EXISTS code_run_events_next_only
+BEFORE INSERT ON code_run_events
+WHEN NEW.seq IS NOT (SELECT COALESCE(MAX(seq), 0) + 1 FROM code_run_events WHERE run_id = NEW.run_id)
+    OR NEW.prev_hash IS NOT COALESCE(
+        (SELECT hash FROM code_run_events WHERE run_id = NEW.run_id ORDER BY seq DESC LIMIT 1),
+        '0000000000000000000000000000000000000000000000000000000000000000')
+BEGIN
+    SELECT RAISE(ABORT, 'the provenance journal is appended to only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS code_run_events_never_rewritten
+BEFORE UPDATE ON code_run_events
+BEGIN
+    SELECT RAISE(ABORT, 'the provenance journal is appended to only');
+END;
+
+-- A row goes only with its run (the cascade of a run removed): never alone.
+CREATE TRIGGER IF NOT EXISTS code_run_events_kept
+BEFORE DELETE ON code_run_events
+WHEN EXISTS (SELECT 1 FROM code_runs WHERE id = OLD.run_id)
+BEGIN
+    SELECT RAISE(ABORT, 'the provenance journal is appended to only');
+END;
+
+-- A run with a journal is never replaced: an INSERT OR REPLACE of its id
+-- would remove it, and its journal with it, without any delete trigger.
+CREATE TRIGGER IF NOT EXISTS code_run_events_run_never_replaced
+BEFORE INSERT ON code_runs
+WHEN EXISTS (SELECT 1 FROM code_run_events WHERE run_id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'a run with a provenance journal is never replaced');
+END;
+
+-- The run's print key: 32 random bytes the journal keys its prints with
+-- (HMAC-SHA256 of a command, a message, a rule, a name it does not show).
+-- It stays on this device, in no line and no note, and goes with its run.
+-- A verifier never needs it, the chain covers each line as written.
+CREATE TABLE IF NOT EXISTS code_run_event_keys (
+    run_id TEXT PRIMARY KEY NOT NULL REFERENCES code_runs(id) ON DELETE CASCADE,
+    secret BLOB NOT NULL CHECK (length(secret) = 32)
+);

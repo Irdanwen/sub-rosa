@@ -264,11 +264,18 @@ pub async fn code_git_commit(
     if let Some(refused) = gate::refusal(&gate::blockers(&review)) {
         return Err(refused);
     }
-    blocking(move || {
+    let session_id = request.session_id.clone();
+    let committed = blocking(move || {
         let repo = git::Repo::open(&folder, Some(&data))?;
         git::commit(&repo, &request.message).map(|commit| Committed { commit })
     })
-    .await
+    .await?;
+    // The run's journal closes on the commit and goes with it as its note
+    // (lot C8.2, ADR-0131), on a task of its own: the button never waits
+    // for it (a run of the CLI that follows the run makes its seal wait),
+    // and the run bar says what came of it (finishing pass, D2).
+    crate::code::provenance::export_app_commit_in_background(&app, &session_id, &committed.commit);
+    Ok(committed)
 }
 
 #[derive(Debug, Deserialize)]

@@ -10,6 +10,7 @@ pub mod args;
 pub mod budget;
 mod engine_run;
 pub mod gateway;
+mod provenance;
 mod run;
 pub mod sink;
 pub mod state;
@@ -62,6 +63,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                 .write_all(crate::code::server::USAGE.as_bytes());
             run::EXIT_COMPLETED
         }
+        Ok(args::Invocation::Provenance(provenance_args)) => provenance::main(&provenance_args),
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
             run::EXIT_COMPLETED
@@ -134,9 +136,23 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
                     return run::EXIT_FAILED;
                 }
             };
-            runtime.block_on(run::run(run_args, env_key))
+            let code = runtime.block_on(run::run(run_args, env_key));
+            shut(runtime);
+            code
         }
     }
+}
+
+/// How long the CLI waits, once its work is done, for the blocking tasks
+/// still running (a keychain prompt no one answers among them) before the
+/// process ends anyway (lot C8.2, second pass, B1).
+pub(crate) const SHUTDOWN_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Ends `runtime` without waiting past [`SHUTDOWN_PATIENCE`] for its
+/// blocking tasks: dropping a runtime waits for them all, so a task stuck
+/// on the keychain would hold the CLI's exit forever.
+pub(crate) fn shut(runtime: tokio::runtime::Runtime) {
+    runtime.shutdown_timeout(SHUTDOWN_PATIENCE);
 }
 
 type TimelineFuture<'a> =
@@ -161,7 +177,9 @@ fn run_timeline(
             return run::EXIT_FAILED;
         }
     };
-    match runtime.block_on(work(args, &data_dir)) {
+    let done = runtime.block_on(work(args, &data_dir));
+    shut(runtime);
+    match done {
         Ok(()) => run::EXIT_COMPLETED,
         Err(message) => {
             eprintln!("{message}");

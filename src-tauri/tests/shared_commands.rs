@@ -108,6 +108,10 @@ fn platform_specific(name: &str) -> bool {
         "code::ext::tauri_commands::code_project_command_expand",
         "code::ext::tauri_commands::code_references_list",
         "code::ext::tauri_commands::code_references_sync",
+        // A run's provenance journal, verified for the run bar (lot C8.2,
+        // ADR-0131): its journal, its key and its repository are the
+        // desktop's; the phone follows a run through its mirror only.
+        "code::provenance::code_run_provenance",
         // The Shortcuts app is an iPhone app; the command only exists in the
         // phone's list.
         "open_url::open_shortcuts_app",

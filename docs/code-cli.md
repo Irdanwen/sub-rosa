@@ -299,6 +299,49 @@ last message.
 `src/test/subrosa-code-workflow.test.ts` holds these rules on the template,
 and runs the publishing job's own scripts on a scratch repository.
 
+## Provenance (lot C8.2)
+
+Every run keeps a **provenance journal** (ADR-0131): its start, each step's
+writes with the git object of every file, its tool calls, approvals,
+completions' metering and errors, appended to only and chained by SHA-256 in
+the app's database (`code_run_events`). At the end of a run whose key came
+from the keychain, the CLI signs a checkpoint with its own provenance key
+(Ed25519, keychain item `xyz.carpediem.subrosa.code-provenance` / `cli`); a
+run keyed by `SUBROSA_DEV_API_KEY` never touches the keychain, and its
+journal stays unsigned.
+
+    subrosa-code provenance attach <run_id> <commit>   # close the journal on a commit, write its note
+    subrosa-code provenance export <run_id>            # the journal up to its last checkpoint
+    subrosa-code provenance verify HEAD                # offline: the note of HEAD, in this repository
+    subrosa-code provenance verify note.txt --key <base64> --repo <folder>
+    subrosa-code provenance keys                       # this device's public keys and fingerprints, for a reviewer
+
+The note lives under `refs/notes/subrosa-provenance` (push it with
+`git push origin refs/notes/subrosa-provenance`). `verify` trusts this
+device's keys (`<data>/code-provenance/keys.json`), each `--key`, and a
+`--trusted` list in the same format; it prints `verified: …` (the run's
+engine, mode, models and decisions included) and exits 0; `verified outside
+the jail: …` and exits 4 when the journal does not say the run worked in the
+jail (this device's own trust does not hold for it then); or `not verified:
+line N (seq S): <why> [<code>]` and exits 1 (a journal that lost lines is
+`[incomplete]`). Every line it prints is escaped: nothing a note holds can
+move the cursor or rewrite the verdict. A third party can check a note
+without Sub Rosa: `python3 -I scripts/provenance_verify.py note.txt
+--trusted keys.json` (or `--repo <folder> <commit> --key <base64>`), written
+from ADR-0131 alone. It checks the
+chain, the signature, the continuity, the condensations and, for a commit,
+that every file the diff changes is what the journal last recorded (a change
+no step declared is refused). Carpe Diem returns no attestation receipt per
+completion, so every receipt reads absent: its TEE attests the inference,
+not what ran on the Mac, which only the device's signature covers.
+
+A `--data-dir` is made absolute and canonical before anything uses it, so
+the app and every run of the CLI find one another's follow locks however
+the folder was named. A data folder that does not take file locks (a
+network share mounted without locks, for one) is refused at the run's
+launch and by `provenance attach`: the journal could not tell a process
+that follows a run from one that died (ADR-0131, addendum 2026-11-21).
+
 ## What it does not do yet
 
 - Claude Code runs a new run only (no `--resume`), in build mode, in a

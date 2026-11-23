@@ -10,8 +10,11 @@ const STATUSES = new Set(["done", "hidden", "partial", "todo", "adapted", "refus
 const OPEN = new Set(["hidden", "partial", "todo"]);
 const COMPETITOR = new Set(["yes", "partial", "no"]);
 
-// Lower this as lots ship; the plan is finished at zero.
-const OPEN_CEILING = 36;
+// Lower this as lots ship; the plan is finished at zero. 37 since lot C8.2
+// added a row the plan's fifty did not have (a run's signed provenance,
+// idea 1), open for what it does not cover yet: a new row, not a reopened
+// one.
+const OPEN_CEILING = 37;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 

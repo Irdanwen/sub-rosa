@@ -78,13 +78,24 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
                 return;
             }
         };
+        // The run's decisions (the rules', the hooks') enter its provenance
+        // journal through this queue while the app follows it (lot C8.2,
+        // second pass, M4); `seal_on_release` settles it.
+        crate::code::provenance::journal::follow(pool.clone(), run.run_id.clone()).await;
         loop {
             for step in run.drain() {
-                if let Err(error) = runs::put_step(&pool, &run.run_id, &step).await {
-                    tracing::warn!(code = %error.code, "a timeline step was not saved");
+                match runs::put_step(&pool, &run.run_id, &step).await {
+                    // Its write enters the provenance journal (lot C8.2).
+                    Ok(()) => {
+                        crate::code::provenance::journal::record_step(&pool, &run, &step).await
+                    }
+                    Err(error) => {
+                        tracing::warn!(code = %error.code, "a timeline step was not saved")
+                    }
                 }
             }
             if run.is_closed() {
+                seal_on_release(&app, &pool, &run.run_id).await;
                 break;
             }
             // Woken by a step, or once a minute to see whether the run has
@@ -105,8 +116,13 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
                 let observed = run.clone();
                 let _ = blocking(move || observed.observe()).await;
                 for step in run.drain() {
-                    if let Err(error) = runs::put_step(&pool, &run.run_id, &step).await {
-                        tracing::warn!(code = %error.code, "a timeline step was not saved");
+                    match runs::put_step(&pool, &run.run_id, &step).await {
+                        Ok(()) => {
+                            crate::code::provenance::journal::record_step(&pool, &run, &step).await;
+                        }
+                        Err(error) => {
+                            tracing::warn!(code = %error.code, "a timeline step was not saved");
+                        }
                     }
                 }
                 if service::unregister_if(&session_id, &run) {
@@ -115,6 +131,14 @@ fn persist_in_background(app: &AppHandle, session_id: &str, run: Arc<RunTimeline
             }
         }
     });
+}
+
+/// The app lets go of a run: its journal is closed by a `run_end`
+/// checkpoint signed by the app's key (lot C8.2, ADR-0131).
+async fn seal_on_release(app: &AppHandle, pool: &sqlx_sqlite::SqlitePool, run_id: &str) {
+    if let Ok(dir) = data_dir(app) {
+        crate::code::provenance::seal_app_run(pool, &dir, run_id).await;
+    }
 }
 
 fn go_live(
@@ -138,6 +162,10 @@ pub(crate) async fn start_app_run(
     folder: &Path,
     mode: crate::code::surface::modes::Mode,
 ) -> Result<(Arc<RunTimeline>, String), AppError> {
+    // A data folder that takes no file lock cannot follow a run's journal:
+    // the run is refused before anything starts (lot C8.2, finishing, D3).
+    let pool = crate::commands::repositories(app).await?.pool.clone();
+    crate::code::provenance::journal::require_locks(&pool).await?;
     maintain_in_background(app);
     let store = open_store(app, folder).await?;
     // The folder's lock is taken before step 0 is snapshotted and kept by
@@ -153,7 +181,6 @@ pub(crate) async fn start_app_run(
         Ok(())
     })
     .await?;
-    let pool = crate::commands::repositories(app).await?.pool.clone();
     let run_id = crate::code::cli::state::new_run_id();
     let model = crate::providers::generation_model();
     runs::create(
@@ -219,6 +246,7 @@ pub(crate) async fn ensure_live(
         return Ok(run);
     }
     let pool = crate::commands::repositories(app).await?.pool.clone();
+    crate::code::provenance::journal::require_locks(&pool).await?;
     match runs::get(&pool, run_id).await? {
         Some(row) if row.status == "running" => {
             // The service learns the run's mode from its row (lot C2.5).
@@ -691,6 +719,7 @@ pub async fn code_timeline_restore(
     let report = blocking(move || rewinding.rewind_with(to, include, keep_moved)).await?;
     for step in timeline.drain() {
         runs::put_step(&pool, &run.id, &step).await?;
+        crate::code::provenance::journal::record_step(&pool, &timeline, &step).await;
     }
     drop(lock);
     Ok(report)
