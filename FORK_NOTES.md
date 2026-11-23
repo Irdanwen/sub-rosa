@@ -6733,3 +6733,116 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
     un test qui joue « un autre processus » avec `seal_as` doit `settle`
     avant, ou attendre ce refus. Une perte s'ajoute par UPDATE puis INSERT,
     jamais par un upsert (086 refuse un INSERT sur une ligne existante).
+
+## Sub Rosa comme moteur ACP pour les éditeurs (lot C8.7, 2026-11-22, ADR-0142)
+
+`subrosa-code acp --model <id> --budget <usd>` fait de Sub Rosa l'agent ACP
+qu'un éditeur lance (Zed, JetBrains). Une façade parle ACP à l'éditeur ; chaque
+`session/new` lance un processus à part (`__acp-session`) qui monte
+l'environnement d'un `subrosa-code run` autour de `hermes acp` sans patch.
+Rien dans `june-api/`, aucun patch Hermes géré, aucune migration. **Aucun
+fichier upstream de June n'est modifié** : tous les fichiers touchés sont du
+fork.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/cli/acp_engine/` (`mod.rs`
+  entrées et lanceur des sessions, `facade.rs` relais côté éditeur,
+  `session.rs` processus d'une session, `policy.rs` décisions pures, `args.rs`,
+  `facade_tests.rs`), `src-tauri/src/hermes_bridge/headless/acp.rs` (dossier,
+  temp et profil d'une session, et son test sous vraie prison),
+  `src-tauri/tests/fixtures/acp_engine_fake_session.py`,
+  `scripts/acp-engine-walk.py` (le client qui joue Zed), `docs/code/acp-engine.md`,
+  ADR-0142.
+- **Fichiers du fork modifiés** : `hermes_bridge/headless.rs`
+  (`HeadlessOptions::acp`, lancement `acp` sur tuyaux, magasin de confiance du
+  CLI quel que soit le dossier du runtime, profil et temp de prison par session),
+  `code/service/mod.rs` et `code/structure/mod.rs` (**`RUNTIME_COMMANDS`** :
+  `dashboard` et `acp`, liste fermée ; avant, un runtime `acp` ne recevait ni
+  coordonnées ni ticket et son plugin passait tout « untracked »),
+  `code/cli/{mod.rs,args.rs,run.rs,engine_run.rs}` (commandes `acp`, `trust`,
+  `__acp-session`, veille `hermes-acp`, `KEY_ENV` visible du module),
+  `code/acp/wire.rs` (`request_with_id`), `i18n.rs` (`load_from_config_dir` :
+  la langue de l'app pour un processus sans app), `src/locales/*.json`
+  (25 phrases, 6 langues), `docs/code-cli.md`, `docs/parity/code.md`,
+  `CONTEXT.md` (« Editor session »), `docs/index.md`.
+- **Revue de sécurité (même jour)** : `code/rules/{mod.rs,session.rs}`
+  gardent chaque carte émise (`remember_shown`/`take_shown`, par id, par
+  session, prise une fois, bornée comme `issued`) : le processus de session
+  la joint à la demande d'approbation dans `_meta.subrosa`, qu'il retire de
+  tout ce que le runtime écrit ; la façade ne lit jamais une carte dans le
+  texte, n'altère jamais `rawInput`, échappe les caractères de contrôle et
+  refuse une commande de plus de 2000 caractères au lieu de la couper.
+- **À la re-fusion** : un nouveau sous-commande du runtime qui fait tourner des
+  outils doit entrer dans `RUNTIME_COMMANDS`, sinon ses appels passent sans les
+  règles. Au prochain bump de Hermes, relire `acp_adapter/permissions.py` et
+  `edit_approval.py` (délai de 60 s, ids `allow_once`/`deny`) et
+  `server.py` (modes) : `policy.rs` les nomme.
+- **Pièges** : un dossier de travail sous un dossier temporaire est refusé
+  (ADR-0140), les tests créent leurs dépôts sous `~/Library/Caches` ; un
+  dossier de session supprimé à la fin (une build de debug le garde avec
+  `SUBROSA_ACP_KEEP_SESSION=1`) ; le catalogue de l'opérateur indisponible au
+  démarrage du backend donne un `422 model_not_priced` au premier prompt, comme
+  pour `run`.
+
+### Passe 2 de C8.7 (2026-11-22, après l'audit indépendant, 7,0/10)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **Façade** (`acp_engine/facade.rs`) : un « Stop » répond toujours
+  `cancelled` ; un runtime cassé par l'arrêt (Hermes 0.19) ou qui ne finit
+  pas le tour en 10 s reçoit un nouveau processus de session (même dossier,
+  même confiance, trois fois au plus) ; les prompts envoyés pendant ce temps
+  attendent ; les processus s'arrêtent sur un thread à eux ; ids JSON-RPC
+  conformes, aucune réponse à une réponse, `~` refusé avec sa phrase.
+- **Commandes slash** (`policy.rs`) : `RELAYED_COMMANDS` (`help`, `tools`,
+  `context`, `version`) seule relayée et seule permise ; les autres
+  commandes de Hermes (`RUNTIME_COMMANDS` et celles qu'il annonce) sont
+  refusées. À la re-fusion d'un bump de Hermes, relire
+  `_handle_slash_command`.
+- **Confiance** (`code/trust/mod.rs`) : `status_with` lit le magasin de
+  l'app à côté de celui du CLI (`app_store_beside`), la réponse la plus
+  récente gagnant.
+- **Échappement** : catégories Cc, Cf, Zl, Zp et `Default_Ignorable_Code_Point`
+  (`policy::hidden`), avec la dépendance directe `unicode-properties`
+  (déjà dans l'arbre, `Cargo.toml`).
+- **Reaper** (`hermes_bridge/jail_reaper.rs`, `headless.rs`) :
+  `take_only_own_runs` et la décision pure `owns_orphan` ; un processus de
+  session et sa veille ne prennent que les orphelins de leur run. La
+  barrière `jail_reaper_gate.rs` n'est pas touchée.
+- **Cartes** (`code/rules/session.rs`) : expiration à 120 s ; une demande
+  étiquetée règle sans carte est refusée par le processus de session.
+- **Ménage** : un verrou par session (`hermes-acp-<id>.lock`) ; la façade
+  supprime au démarrage ce que laisse une session dont personne ne tient le
+  verrou.
+- **Windows** : `subrosa-code acp` refuse de démarrer hors Unix.
+
+### Passe 3 de C8.7 (2026-11-22, après la contre-vérification, 8,5/10)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **`code/cli/mod.rs`** (`main_with_args`, code de C0.2) : tout processus de
+  `subrosa-code` ne prend que les orphelins de son propre run
+  (`take_only_own_runs`). Le marqueur de la prison est celui du binaire : la
+  fin d'un `subrosa-code run` prenait le démon d'une session d'éditeur
+  vivante (essai e15 de l'audit). À la re-fusion d'un changement du balayage
+  du CLI, garder cet appel avant toute commande.
+- **Carte** (`acp_engine/policy.rs`) : commande et texte du runtime dans un
+  bloc clôturé plus long que toute suite d'accents graves ou de tildes
+  (`fenced`), titre en Markdown littéral (`markdown_literal`).
+- **Confiance** (`code/trust/mod.rs`) : une date à plus de cinq minutes dans
+  le futur est lue comme illisible (`FUTURE_TOLERANCE`).
+- **Budget** : `__acp-session --spent`, et la notification
+  `_subrosa/spent` du processus de session (jetée si le runtime l'écrit).
+- **Verrou** (`acp_engine/session.rs::hold`) : vérifié contre le chemin après
+  l'avoir pris ; le journal ouvert par le processus de session après son
+  verrou (`dup2` sur stderr).
+
+### Finition de C8.7 (2026-11-23)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **`acp_engine/spend.rs`** (nouveau) : budget de la session.
+  - `session_budget` démarre de `--spent`.
+  - `settled` attend que le dernier flux soit compté avant de juger un prompt.
+  - `Turns` fait finir en `max_tokens` un tour arrêté par le budget.
+- **Titre de la carte** : il passe en code en ligne (`policy::code_span`) au lieu de la ponctuation échappée.
+- **`scripts/acp-engine-essays/README.md`** : les essais sont hors CI, et le README donne comment les rejouer.

@@ -97,6 +97,13 @@ pub fn request(id: u64, method: &str, params: &Value) -> Vec<u8> {
     line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
 }
 
+/// A request under an id the caller keeps (the ACP engine relays the
+/// facade's own ids to a session's runtime, lot C8.7), newline included.
+#[must_use]
+pub fn request_with_id(id: &Value, method: &str, params: &Value) -> Vec<u8> {
+    line(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+}
+
 /// A notification of the client (`session/cancel`), newline included.
 #[must_use]
 pub fn notification(method: &str, params: &Value) -> Vec<u8> {

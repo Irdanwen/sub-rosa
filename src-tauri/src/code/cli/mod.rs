@@ -6,6 +6,7 @@
 //! Seatbelt profile), drives one turn through the gateway, and writes every
 //! code event as one JSON line on stdout. Diagnostics go to stderr.
 
+mod acp_engine;
 pub mod args;
 pub mod budget;
 mod engine_run;
@@ -26,6 +27,10 @@ pub use run::default_data_dir;
 /// process exit code: 0 completed, 1 failed, 2 usage, 3 budget reached,
 /// 130 interrupted.
 pub fn main_with_args(args: Vec<String>) -> i32 {
+    // Every process of this binary knows only its own runs: its jail's
+    // sweeps take their own run's orphans alone, never an editor
+    // session's or another run's (lot C8.7, third pass, H1).
+    crate::hermes_bridge::headless::take_only_own_runs();
     // The engine run's watch (lot C4.3): not a command a person types.
     if args.first().map(String::as_str) == Some(engine_run::WATCH_COMMAND) {
         return engine_run::watch_main(&args[1..]);
@@ -64,6 +69,9 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
             run::EXIT_COMPLETED
         }
         Ok(args::Invocation::Provenance(provenance_args)) => provenance::main(&provenance_args),
+        Ok(args::Invocation::Acp(acp_args)) => acp_engine::serve_main(&acp_args),
+        Ok(args::Invocation::AcpSession(session_args)) => acp_engine::session_main(session_args),
+        Ok(args::Invocation::Trust(trust_args)) => acp_engine::trust_main(&trust_args),
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
             run::EXIT_COMPLETED

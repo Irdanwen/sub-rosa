@@ -52,7 +52,7 @@ const PLAN_PREFIX: &str =
     "Plan mode: read what you need, change nothing, and answer with a numbered plan.\n\n";
 /// The variable naming the key for a headless run (any build), ahead of the
 /// keychain: a CI runner or a server has no keychain to read.
-const KEY_ENV: &str = "SUBROSA_DEV_API_KEY";
+pub(super) const KEY_ENV: &str = "SUBROSA_DEV_API_KEY";
 /// A `june` backend binary to run instead of this build's default.
 const BACKEND_BIN_ENV: &str = "SUBROSA_JUNE_API_BIN";
 /// A file that receives every raw gateway frame, one per line (debugging and
@@ -660,6 +660,7 @@ async fn drive<W: Write>(
         egress: ctx.session.egress.as_ref(),
         context_length,
         supervised,
+        acp: None,
     })
     .await
     {

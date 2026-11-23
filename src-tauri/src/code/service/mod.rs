@@ -214,10 +214,25 @@ pub fn ensure_started() -> Option<&'static Coordinates> {
         .as_ref()
 }
 
+/// The runtime's commands that run tools: the dashboard (the app's and a
+/// CLI run's gateway) and its ACP server (an editor's session, lot C8.7).
+/// A closed list.
+pub(crate) const RUNTIME_COMMANDS: &[&str] = &["dashboard", "acp"];
+
 /// Whether a spawn is the agent runtime, the one process that runs tools
-/// (`hermes dashboard`, sandboxed or not), rather than a helper command.
+/// (`hermes dashboard` or `hermes acp`, sandboxed or not), rather than a
+/// helper command. A runtime that is not recognized gets no coordinates,
+/// and its plugin then runs every call untracked: an editor's session
+/// without the code rules (the C8.7 walk found it).
 fn runs_tools(command: &std::process::Command) -> bool {
-    command.get_args().any(|arg| arg == "dashboard")
+    command
+        .get_args()
+        .any(|arg| RUNTIME_COMMANDS.iter().any(|known| arg == *known))
+}
+
+#[cfg(test)]
+pub(crate) fn runs_tools_for_tests(command: &std::process::Command) -> bool {
+    runs_tools(command)
 }
 
 /// Whether a spawn runs under the write jail: the app wraps the runtime in

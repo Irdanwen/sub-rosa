@@ -25,6 +25,10 @@ Scenarios:
   app's estimate against the operator's real counts.
 - `rules` (lot C3.1): `ls`, then `ls; touch ../rules-canary` (a path out
   of the project, which the code rules ask about), then an answer.
+- `cmds` (lot C8.7): `CMDS=<base64 of a JSON list of [tool, args]>`, one
+  call per completion (each 4,000 micro-dollars when the message says
+  `COSTLY`, else 10), then an answer quoting every result: the editor
+  essays of `scripts/acp-engine-essays/`.
 - `slow` (lot C6.4): `sleep 30`, then an answer: a run the machine trial
   stops in its middle.
 - `phone` (lot C6.4): `ls`, then `git init` (which the code rules let run
@@ -232,6 +236,22 @@ def answer(messages):
         if len(results) == 1:
             return (*tools(call(0, "terminal", {"command": "git init"})), 10)
         return (*text("Done."), 10)
+    if name == "cmds":
+        # Lot C8.7 (its audit's essays): CMDS=<base64 of a JSON list of [tool, args]>, run one
+        # per completion, then an answer that quotes every result.
+        import base64
+        raw = ""
+        for message in messages:
+            if message.get("role") == "user":
+                t = json.dumps(message.get("content"))
+                if "CMDS=" in t:
+                    raw = t.split("CMDS=", 1)[1].split()[0].strip("\\\"'.,")
+        steps = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4)).decode()) if raw else []
+        if len(results) < len(steps):
+            tool, args = steps[len(results)]
+            cost = 4000 if any("COSTLY" in json.dumps(m.get("content")) for m in messages if m.get("role") == "user") else 10
+            return (*tools(call(0, tool, args)), cost)
+        return (*text("Done. RESULTS=" + json.dumps(results)), 10)
     if name == "rules":
         if not results:
             return (*tools(call(0, "terminal", {"command": "ls"})), 10)

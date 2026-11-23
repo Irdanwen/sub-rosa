@@ -154,9 +154,19 @@ pub fn open_route(path: &str) -> bool {
     path == "/structure/claim"
 }
 
-/// Whether the runtime spawned by `command` runs tools (the dashboard).
+/// Whether the runtime spawned by `command` runs tools: the dashboard or
+/// the ACP server (lot C8.7), the code service's one closed list.
 fn runs_tools(command: &std::process::Command) -> bool {
-    command.get_args().any(|arg| arg == "dashboard")
+    command.get_args().any(|arg| {
+        crate::code::service::RUNTIME_COMMANDS
+            .iter()
+            .any(|known| arg == *known)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn runs_tools_for_tests(command: &std::process::Command) -> bool {
+    runs_tools(command)
 }
 
 /// Hands a runtime about to be spawned in `working_dir` a ticket for that
