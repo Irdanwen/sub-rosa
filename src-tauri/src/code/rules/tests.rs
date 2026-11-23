@@ -852,7 +852,9 @@ fn the_runs_own_scratch_folder_alone_is_the_projects() {
         decide(&set, &auto, &Call::Terminal { command: &line }).action,
         Action::Allow
     );
-    // The folder itself is not the project's (pass 5, the audit's A7).
+    // The folder itself is not the project's (pass 5, the audit's A7): a
+    // write to it, by its name, asks.
+    assert_eq!(write(&auto, &workdir.to_string_lossy()), Action::Ask);
     let gone = format!("rm -rf {}", workdir.display());
     assert_eq!(
         decide(&set, &auto, &Call::Terminal { command: &gone }).action,
