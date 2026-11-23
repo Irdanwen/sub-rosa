@@ -6738,3 +6738,14 @@ Toujours aucun fichier upstream de June modifié.
 - **Verrou** (`acp_engine/session.rs::hold`) : vérifié contre le chemin après
   l'avoir pris ; le journal ouvert par le processus de session après son
   verrou (`dup2` sur stderr).
+
+### Finition de C8.7 (2026-11-23)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **`acp_engine/spend.rs`** (nouveau) : budget de la session.
+  - `session_budget` démarre de `--spent`.
+  - `settled` attend que le dernier flux soit compté avant de juger un prompt.
+  - `Turns` fait finir en `max_tokens` un tour arrêté par le budget.
+- **Titre de la carte** : il passe en code en ligne (`policy::code_span`) au lieu de la ponctuation échappée.
+- **`scripts/acp-engine-essays/README.md`** : les essais sont hors CI, et le README donne comment les rejouer.

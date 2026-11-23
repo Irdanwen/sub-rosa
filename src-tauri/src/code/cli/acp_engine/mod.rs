@@ -19,6 +19,7 @@ pub(super) mod args;
 mod facade;
 pub(crate) mod policy;
 mod session;
+mod spend;
 
 #[cfg(test)]
 mod facade_tests;

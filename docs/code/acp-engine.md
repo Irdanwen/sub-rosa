@@ -36,7 +36,8 @@ the command line is [code-cli.md](../code-cli.md).
   a check: each reaches the editor's approval prompt with two choices, once
   or no. A command the rules ask about is shown first as Sub Rosa's code
   service judged it, whole, in a code block the editor shows as it is
-  (never read as Markdown), its control characters made visible, beside
+  (never read as Markdown; its title is inline code, which reads the same
+  rendered or as plain text), its control characters made visible, beside
   the request as the runtime sent it; one too long to show in full is
   refused, and the thread says how long it was. "For this session" and "always" are kept by Sub Rosa, not offered
   here. With no answer within 45 seconds, Sub Rosa refuses and the thread
@@ -53,8 +54,13 @@ the command line is [code-cli.md](../code-cli.md).
   and a prompt that is one of them is refused with a sentence.
 - **The model and the budget** are the ones `acp` was started with. Each
   thread has its own budget, which covers every runtime it gets (a new one
-  after a broken stop starts with what the thread already spent); a thread
-  that reaches it stops its turn and refuses the next prompt, saying so.
+  after a broken stop starts with what the thread already spent). A prompt
+  is checked against it before it reaches the runtime, once the last turn's
+  completions are counted. A thread that reaches it stops its turn, which
+  ends as `max_tokens` (the ACP stop reason for a turn that ran out of what
+  it could use: `cancelled` is the editor's own stop, `refusal` says the
+  model would not answer), and refuses the next prompt, saying so. It can
+  go past the budget by the one completion under way when it was reached.
 - **The key** is Sub Rosa's own (the keychain item the app keeps; in a debug
   build, `SUBROSA_DEV_API_KEY` given to `acp`). The editor never sees it, and
   no `env` entry should hold it.
@@ -169,6 +175,14 @@ agents). In the AI Chat, the menu, Add Custom Agent, which opens
 The IDE's own MCP servers are offered to agents by its settings
 (`use_custom_mcp`, `use_idea_mcp`); Sub Rosa does not start them. Not tried
 on this bench.
+
+### Trial in a real JetBrains IDE (for the lot's close)
+
+Steps 1 to 7 of the Zed trial, in the AI Chat. Also check one thing Zed
+does not show: how the approval prompt shows its title. Sub Rosa writes it
+as inline code (`` `Approve edit: …` ``). Rendered, it is a code span. As
+plain text, it is the title between backticks, with no backslash added. If
+the IDE shows something else, note it in the lot's follow-ups.
 
 ## The test client
 

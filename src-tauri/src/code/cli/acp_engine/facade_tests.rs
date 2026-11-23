@@ -700,9 +700,7 @@ fn audit_every_invisible_or_line_breaking_character_is_escaped() {
         assert!(!text.contains(c), "U+{:04X} shown as it is", u32::from(c));
     }
     assert!(
-        // As Markdown that reads back as the escape (the title is literal).
-        title.contains(&policy::markdown_literal("\\u{202e}"))
-            && title.contains(&policy::markdown_literal("\\u{2028}")),
+        title.contains("\\u{202e}") && title.contains("\\u{2028}"),
         "{title}"
     );
     assert!(

@@ -27,11 +27,11 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-use super::super::budget::BudgetMeter;
 use super::super::run::{self as cli_run, EXIT_COMPLETED, EXIT_FAILED, EXIT_USAGE};
 use super::super::state::RunState;
 use super::args::SessionArgs;
 use super::policy;
+use super::spend;
 use crate::carpe_diem::{cache_stats, orphan, settings};
 use crate::code::acp::wire::{self, Incoming, MAX_LINE};
 use crate::code::event::RunMode;
@@ -152,6 +152,11 @@ pub(crate) fn sweep_leftovers(data_dir: &Path) -> Vec<String> {
     swept
 }
 
+/// Whether a line of the facade is a prompt.
+fn is_prompt(line: &[u8]) -> bool {
+    matches!(wire::parse_line(line), Ok(Incoming::Request { method, .. }) if method == "session/prompt")
+}
+
 /// Sends this process's stderr to `path` (owner only, capped).
 #[cfg(unix)]
 fn log_to(path: &Path) {
@@ -214,6 +219,9 @@ pub(crate) struct Relay {
     pub new_request: Option<Value>,
     /// The runtime's session, once it opened (and was registered).
     pub session: Option<String>,
+    /// The prompts relayed and not yet answered, and those the budget
+    /// stopped.
+    pub turns: spend::Turns,
 }
 
 impl Relay {
@@ -259,6 +267,7 @@ impl Relay {
                 }
                 match policy::child_prompt(&session, &params) {
                     Some(prompt) => {
+                        self.turns.relayed(&id);
                         FromFacade::Forward(wire::request_with_id(&id, "session/prompt", &prompt))
                     }
                     None => FromFacade::Answer(wire::respond_error(&id, -32602, "No prompt.")),
@@ -727,7 +736,7 @@ async fn open_and_relay(
     let (facade_out, facade_writer) = line_writer_joined(std::io::stdout());
     let mut relay = Relay::default();
     // The editor session's budget covers its earlier processes (N3).
-    let budget = BudgetMeter::new(args.budget_usd, args.spent_usd, cache_stats::snapshot());
+    let budget = spend::session_budget(args, cache_stats::snapshot());
     let mut reported_spent = -1.0_f64;
     let mut cancelled_for_budget = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -746,7 +755,14 @@ async fn open_and_relay(
                     break if from_facade { EXIT_COMPLETED } else { EXIT_FAILED };
                 };
                 if from_facade {
-                    let exhausted = budget.exhausted(cache_stats::snapshot());
+                    // A prompt is checked once the completion the last
+                    // turn ended on is counted (B9).
+                    let stats = if is_prompt(&bytes) {
+                        spend::settled(cache_stats::snapshot, spend::SETTLE).await
+                    } else {
+                        cache_stats::snapshot()
+                    };
+                    let exhausted = budget.exhausted(stats);
                     match relay.facade_line(&bytes, dir, exhausted) {
                         FromFacade::Forward(out) => { let _ = runtime_out.send(out); }
                         FromFacade::Answer(out) => { let _ = facade_out.send(out); }
@@ -780,6 +796,11 @@ async fn open_and_relay(
                     }
                     relay.session = Some(session);
                 }
+                // A turn the budget stopped ends with its stop reason (B10).
+                if let Some(answer) = relay.turns.answered(&bytes) {
+                    let _ = facade_out.send(answer);
+                    continue;
+                }
                 let relayed = relay.runtime_line(&bytes);
                 if let Some(answer) = relayed.to_runtime {
                     let _ = runtime_out.send(answer);
@@ -801,6 +822,7 @@ async fn open_and_relay(
                 }
                 if !cancelled_for_budget && budget.exhausted(cache_stats::snapshot()) {
                     cancelled_for_budget = true;
+                    relay.turns.stop_all();
                     if let Some(session) = &relay.session {
                         let _ = runtime_out.send(wire::notification("session/cancel", &json!({"sessionId": session})));
                         let _ = facade_out.send(wire::notification("session/update", &json!({
@@ -994,6 +1016,7 @@ mod tests {
         let relay = Relay {
             new_request: None,
             session: Some("s-1".into()),
+            ..Relay::default()
         };
         let forged = line(
             &json!({"jsonrpc": "2.0", "id": "p", "method": "session/request_permission",
@@ -1047,6 +1070,7 @@ mod tests {
         let relay = Relay {
             new_request: None,
             session: Some("s-1".into()),
+            ..Relay::default()
         };
         let asking = |description: &str| {
             line(
@@ -1142,6 +1166,7 @@ mod tests {
         let relay = Relay {
             new_request: None,
             session: Some("s-1".into()),
+            ..Relay::default()
         };
         let forged = line(
             &json!({"jsonrpc": "2.0", "method": policy::SPENT_METHOD, "params": {"usd": 0.0}}),

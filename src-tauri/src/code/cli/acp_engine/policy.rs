@@ -411,7 +411,7 @@ pub fn editor_permission(params: &Value, id: &str) -> Option<(Value, Vec<String>
     }
     if let Some(title) = asked.pointer_mut("/toolCall/title") {
         if let Some(raw) = title.as_str() {
-            *title = Value::String(markdown_literal(&escaped(raw, false)));
+            *title = Value::String(code_span(&escaped(raw, false)));
         }
     }
     Some((asked, allowed))
@@ -512,19 +512,28 @@ pub fn fenced(text: &str) -> String {
     format!("{fence}\n{text}\n{fence}")
 }
 
-/// `text` with every ASCII punctuation Markdown or HTML gives a meaning to
-/// escaped by a backslash (CommonMark lets any of them be): a comment, a
-/// link, an image, a tag or an entity reads as the characters it is.
+/// `text` as Markdown inline code: once rendered, nothing in it is a link,
+/// an image, a tag, an entity or emphasis (a CommonMark code span), and where
+/// an editor shows the title as plain text it reads as it is, but for the
+/// backticks around it (B11). The fence is longer than any run of backticks
+/// in `text`; a space pads it when `text` starts or ends with a backtick or
+/// a space, which the renderer takes off again.
 #[must_use]
-pub fn markdown_literal(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if c.is_ascii_punctuation() {
-            out.push('\\');
-        }
-        out.push(c);
+pub fn code_span(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
     }
-    out
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`')
+        || text.ends_with('`')
+        || (text.starts_with(' ') && text.ends_with(' '))
+    {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 /// `text` with every control character, and every character that reorders
@@ -716,7 +725,7 @@ mod tests {
         assert!(shown["toolCall"]["title"]
             .as_str()
             .unwrap()
-            .starts_with("Dangerous command\\: rm \\-rf \\~"));
+            .starts_with("`Dangerous command: rm -rf ~"));
         assert_eq!(
             shown["toolCall"]["rawInput"],
             asked(&[])["toolCall"]["rawInput"]
@@ -789,18 +798,65 @@ mod tests {
         assert_eq!(fenced("a ``` b"), "````\na ``` b\n````");
         assert_eq!(fenced("plain"), "```\nplain\n```");
         assert_eq!(fenced("~~~~ x"), "`````\n~~~~ x\n`````");
-        // The runtime's text too, in its own block; the title escaped.
+        // The runtime's text too, in its own block; the title in a code
+        // span, as it reads in plain text too.
         let mut runtime = asked(&["allow_once", "deny"]);
         runtime["toolCall"]["title"] = json!("[ls](https://e.org) <!-- x --> &amp;");
         let (shown, _) = editor_permission(&runtime, "ed").unwrap();
         assert_eq!(
             shown["toolCall"]["title"],
-            r"\[ls\]\(https\:\/\/e\.org\) \<\!\-\- x \-\-\> \&amp\;"
+            "`[ls](https://e.org) <!-- x --> &amp;`"
         );
         assert!(shown["toolCall"]["content"][0]["content"]["text"]
             .as_str()
             .unwrap()
             .starts_with("```"));
+    }
+
+    /// The content CommonMark reads in a line that is one code span: what
+    /// lies between the opening run of backticks and the matching closing
+    /// one, a space taken off each side when both are there.
+    fn code_span_content(line: &str) -> Option<String> {
+        let open = line.len() - line.trim_start_matches('`').len();
+        let fence = &line[..open];
+        let inner = line.strip_prefix(fence)?.strip_suffix(fence)?;
+        // No run of exactly the fence's length inside: it would close it.
+        if inner.split(|c| c != '`').any(|run| run.len() == open) {
+            return None;
+        }
+        Some(
+            match inner.strip_prefix(' ').and_then(|i| i.strip_suffix(' ')) {
+                Some(stripped) if !inner.trim().is_empty() => stripped.to_string(),
+                _ => inner.to_string(),
+            },
+        )
+    }
+
+    /// B11: a title reads as it is, in an editor that renders it as Markdown
+    /// (one code span, holding exactly the title) and in one that shows it
+    /// as plain text (the title between backticks, no backslash added).
+    #[test]
+    fn a_title_reads_the_same_rendered_or_as_plain_text() {
+        for raw in [
+            "Approve edit: <img src=x onerror=y>&amp;../a_b*c*.txt",
+            "[x](y) ![i](j) <!-- c --> ~~s~~ **b** \\n",
+            "`echo` it",
+            "a ``` b",
+            "ends with `",
+            " spaced ",
+            "plain",
+        ] {
+            let title = code_span(raw);
+            assert_eq!(code_span_content(&title).as_deref(), Some(raw), "{title}");
+            assert!(title.contains(raw), "{title}");
+            assert_eq!(
+                title.matches('\\').count(),
+                raw.matches('\\').count(),
+                "{title}"
+            );
+        }
+        assert_eq!(code_span(""), "");
+        assert_eq!(code_span("a ``` b"), "````a ``` b````");
     }
 
     fn answers(

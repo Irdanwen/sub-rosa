@@ -195,3 +195,22 @@ jail with a played model (`_pilot/audit-c87/`). What changes:
 - **A session's lock is the one at its path**, checked after it is taken,
   and its log is opened once the lock is held: a facade's sweep never takes
   a starting session.
+
+## Addendum 2026-11-23: the budget's edges, the title (finishing pass)
+
+- **A prompt is checked before it reaches the runtime**, once the
+  completion the last turn ended on is counted: its usage is counted as its
+  stream closes at the proxy, which can be after the runtime said the turn
+  ended. The prompt waits for that, two seconds at most. The budget can still
+  be passed by the one completion under way when it is reached.
+- **A turn the budget stopped ends as `max_tokens`**, never as the
+  runtime's error. Of the frozen schema's reasons, `cancelled` is the
+  editor's own stop, `refusal` says the model would not answer, and
+  `max_turn_requests` counts model requests. `max_tokens` says that the turn
+  ran out of what it could use.
+- **The approval prompt's title is inline code**, not escaped punctuation.
+  It reads the same rendered as Markdown and shown as plain text, which
+  JetBrains IDEs may do.
+- **The essays in `scripts/acp-engine-essays/` are not in CI.** They need
+  the dev runtime and the macOS jail. They are played by hand at every
+  change to the engine and at a lot's closing gate.
