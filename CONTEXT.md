@@ -1782,7 +1782,8 @@ Code or opencode (installed by the person). Not the model.
 Sub Rosa through `subrosa-code acp` (lot C8.7, ADR-0142): one process of
 its own, with a CLI run's environment, on the folder the editor names,
 read-only unless the person approved it outside the editor. It ends with
-its tab.
+its tab. Its run keeps a CLI run's provenance journal: an approval relayed
+to the editor is journaled as the person's answer (or the deadline's).
 _Avoid:_ "ACP engine" for the session (the engine is Hermes), "IDE mode".
 
 **Attempt** — one execution of the same run in a worktree of its own, with

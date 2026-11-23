@@ -635,7 +635,10 @@ impl<S: Spawner> Facade<'_, S> {
         for id in waiting {
             if let Some(asked) = self.asked.remove(&id) {
                 if let Some(link) = self.sessions.get(&asked.session) {
-                    link.send(wire::respond(&asked.child_id, &policy::child_refusal()));
+                    link.send(wire::respond(
+                        &asked.child_id,
+                        &policy::answered(policy::child_refusal(), policy::AnsweredBy::Policy),
+                    ));
                 }
             }
         }
@@ -646,7 +649,10 @@ impl<S: Spawner> Facade<'_, S> {
             // A late answer, after the deadline refused it: nothing to do.
             return;
         };
-        let answer = policy::child_answer(result.as_ref(), &asked.allowed);
+        let answer = policy::answered(
+            policy::child_answer(result.as_ref(), &asked.allowed),
+            policy::AnsweredBy::Person,
+        );
         if let Some(link) = self.sessions.get(&asked.session) {
             link.send(wire::respond(&asked.child_id, &answer));
         }
@@ -880,10 +886,22 @@ impl<S: Spawner> Facade<'_, S> {
             );
         }
         let Some(target) = self.route(session, params) else {
-            return reply(self, wire::respond(id, &policy::child_refusal()));
+            return reply(
+                self,
+                wire::respond(
+                    id,
+                    &policy::answered(policy::child_refusal(), policy::AnsweredBy::Classifier),
+                ),
+            );
         };
         let Some((mut asked, allowed)) = policy::editor_permission(params, &target) else {
-            return reply(self, wire::respond(id, &policy::child_refusal()));
+            return reply(
+                self,
+                wire::respond(
+                    id,
+                    &policy::answered(policy::child_refusal(), policy::AnsweredBy::Classifier),
+                ),
+            );
         };
         // The card the code service issued, which only the session's
         // process attaches (never one read from the runtime's text), and
@@ -894,7 +912,13 @@ impl<S: Spawner> Facade<'_, S> {
         }
         if let Some(card) = &card {
             if let Some(refused) = policy::card_refusal(card) {
-                reply(self, wire::respond(id, &policy::child_refusal()));
+                reply(
+                    self,
+                    wire::respond(
+                        id,
+                        &policy::answered(policy::child_refusal(), policy::AnsweredBy::Classifier),
+                    ),
+                );
                 return self.note(&target, &refused);
             }
             policy::show_card(&mut asked, card);
@@ -990,7 +1014,10 @@ impl<S: Spawner> Facade<'_, S> {
                 continue;
             };
             if let Some(link) = self.sessions.get(&asked.session) {
-                link.send(wire::respond(&asked.child_id, &policy::child_refusal()));
+                link.send(wire::respond(
+                    &asked.child_id,
+                    &policy::answered(policy::child_refusal(), policy::AnsweredBy::Policy),
+                ));
             }
             self.note(&asked.session, &policy::deadline_note(deadline));
         }

@@ -222,9 +222,72 @@ pub(crate) struct Relay {
     /// The prompts relayed and not yet answered, and those the budget
     /// stopped.
     pub turns: spend::Turns,
+    /// The runtime's approval requests relayed to the facade and not yet
+    /// answered, by the request's id as JSON text.
+    pub asked: std::collections::HashMap<String, Asked>,
+}
+
+/// A runtime's approval request the facade was sent: what its provenance
+/// lines name (lot C8.2, merged with C8.7).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Asked {
+    /// The runtime's request id, as JSON text.
+    pub request_id: String,
+    /// The runtime's tool call.
+    pub call_id: Option<String>,
+    /// The tool the code rules' card names, when it is theirs.
+    pub tool: Option<String>,
+    /// The command the card shows, or the runtime's own.
+    pub command: Option<String>,
+}
+
+impl Asked {
+    fn of(id: &Value, params: &Value, card: Option<&Value>) -> Self {
+        let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_string);
+        Self {
+            request_id: id.to_string(),
+            call_id: text(params.pointer("/toolCall/toolCallId")),
+            tool: text(card.and_then(|card| card.get("tool"))),
+            command: text(card.and_then(|card| card.get("command")))
+                .or_else(|| text(params.pointer("/toolCall/rawInput/command"))),
+        }
+    }
+}
+
+/// The facade's answer to one of the runtime's approval requests: the line
+/// for the runtime (its mark taken off), the request, and the decision.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Answered {
+    pub to_runtime: Vec<u8>,
+    pub asked: Asked,
+    pub allow: bool,
+    pub by: policy::AnsweredBy,
 }
 
 impl Relay {
+    /// The facade's answer to an approval request this relay sent it, if
+    /// `line` is one: the request is taken, so it is answered once.
+    pub(crate) fn answered(&mut self, line: &[u8]) -> Option<Answered> {
+        let mut value: Value = serde_json::from_slice(line).ok()?;
+        if value.get("method").is_some() {
+            return None;
+        }
+        let id = value.get("id")?.to_string();
+        if !self.asked.contains_key(&id) {
+            return None;
+        }
+        let result = value.get_mut("result")?;
+        let by = policy::take_answered_by(result);
+        let allow = policy::allows_once(result);
+        let asked = self.asked.remove(&id)?;
+        Some(Answered {
+            to_runtime: serde_json::to_vec(&value).ok()?,
+            asked,
+            allow,
+            by,
+        })
+    }
+
     /// One line of the facade, for the folder `dir`, the budget spent or
     /// not.
     pub(crate) fn facade_line(&mut self, line: &[u8], dir: &Path, exhausted: bool) -> FromFacade {
@@ -311,12 +374,15 @@ impl Relay {
         {
             changed |= meta.remove("subrosa").is_some();
         }
+        let mut asked = None;
         if value.get("method").and_then(Value::as_str) == Some("session/request_permission") {
             let params = value.get("params").cloned().unwrap_or(Value::Null);
+            let id = value.get("id").cloned().unwrap_or(Value::Null);
             let card = self
                 .session
                 .as_deref()
                 .and_then(|session| card_for(&params, session));
+            asked = Some(Asked::of(&id, &params, card.as_ref().map(|(card, _)| card)));
             match card {
                 Some((card, chars)) => {
                     if let Some(params) = value.get_mut("params").and_then(Value::as_object_mut) {
@@ -341,15 +407,22 @@ impl Relay {
                     return Relayed {
                         to_facade: note,
                         to_runtime: Some(wire::respond(&id, &policy::child_refusal())),
+                        refused: asked,
+                        ..Relayed::default()
                     };
                 }
                 None => {}
             }
         }
-        if !changed {
-            return Relayed::to_facade(line.to_vec());
+        let bytes = if changed {
+            serde_json::to_vec(&value).unwrap_or_else(|_| line.to_vec())
+        } else {
+            line.to_vec()
+        };
+        Relayed {
+            asked: asked.map(|asked| (asked.request_id.clone(), asked)),
+            ..Relayed::to_facade(bytes)
         }
-        Relayed::to_facade(serde_json::to_vec(&value).unwrap_or_else(|_| line.to_vec()))
     }
 
     /// The runtime's session, when `line` answers the facade's
@@ -374,15 +447,65 @@ impl Relay {
 pub(crate) struct Relayed {
     pub to_facade: Option<Vec<u8>>,
     pub to_runtime: Option<Vec<u8>>,
+    /// An approval request sent on to the facade, by its id.
+    pub asked: Option<(String, Asked)>,
+    /// An approval request refused here, before anyone was asked.
+    pub refused: Option<Asked>,
 }
 
 impl Relayed {
     fn to_facade(bytes: Vec<u8>) -> Self {
         Self {
             to_facade: Some(bytes),
-            to_runtime: None,
+            ..Self::default()
         }
     }
+}
+
+/// The provenance lines of an approval the runtime asked (lot C8.2, merged
+/// with C8.7), as a CLI run writes them: when someone was asked (the
+/// person, or the deadline that answered for them) its `approval` lines,
+/// requested then resolved; and always its `permission` line, judge
+/// `engine` (`journal::engine_answered`, the one way an engine run writes
+/// it too).
+pub(crate) fn journal_answer(run_id: &str, asked: &Asked, allow: bool, by: policy::AnsweredBy) {
+    use crate::code::event::{ApprovalDecision, ApprovalKind, CodeEvent, Resolver};
+    use crate::code::provenance::journal;
+    let resolver = match by {
+        policy::AnsweredBy::Person => Some(Resolver::User),
+        policy::AnsweredBy::Policy => Some(Resolver::Policy),
+        policy::AnsweredBy::Classifier => None,
+    };
+    if let Some(resolver) = resolver {
+        journal::observe(
+            run_id,
+            &CodeEvent::ApprovalRequested {
+                request_id: asked.request_id.clone(),
+                kind: ApprovalKind::Command,
+                command: asked.command.clone(),
+                description: None,
+                choices: vec!["once".into(), "deny".into()],
+                rule: asked.tool.clone(),
+            },
+        );
+        journal::observe(
+            run_id,
+            &CodeEvent::ApprovalResolved {
+                request_id: asked.request_id.clone(),
+                decision: if allow {
+                    ApprovalDecision::Once
+                } else {
+                    ApprovalDecision::Deny
+                },
+                by: resolver,
+            },
+        );
+    }
+    let by = match by {
+        policy::AnsweredBy::Person => None,
+        other => Some(other.as_str()),
+    };
+    journal::engine_answered(run_id, allow, by, asked.call_id.clone(), asked.tool.clone());
 }
 
 /// The label the runtime gives a plugin's approval: `<tool> (plugin
@@ -500,6 +623,9 @@ struct Started {
     /// A writable session's step timeline (ADR-0124), as a build run's.
     timeline: Option<super::super::timeline::CliTimeline>,
     spent_usd: f64,
+    /// The session's run, once registered: its provenance journal is
+    /// closed at the end as a CLI run's.
+    run_id: Option<String>,
 }
 
 impl Started {
@@ -571,6 +697,10 @@ pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted
             return EXIT_FAILED;
         }
     };
+    // A session whose key came from Sub Rosa's store may sign its journal
+    // there; one handed a key (the facade's dev key) never touches the
+    // keychain (ADR-0123), as a CLI run.
+    let keychain = key.is_none();
     // Its log, opened once its lock is held (N8): what it says from here
     // goes there.
     log_to(&records(&data_dir).join(format!("{}{}.log", headless::ACP_HOME_PREFIX, args.id)));
@@ -611,6 +741,11 @@ pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted
         "failed"
     };
     started.stop(&data_dir, &args.id, status).await;
+    // Its provenance journal closed as a CLI run's (lot C8.2): what is
+    // queued written, then a `run_end` checkpoint when it may sign.
+    if let Some(run_id) = started.run_id.take() {
+        crate::code::provenance::close_cli_run(&data_dir, &run_id, keychain).await;
+    }
     crate::carpe_diem::local_session::clear();
     code
 }
@@ -755,6 +890,13 @@ async fn open_and_relay(
                     break if from_facade { EXIT_COMPLETED } else { EXIT_FAILED };
                 };
                 if from_facade {
+                    // The answer to an approval: its provenance lines, then
+                    // the runtime gets it without the facade's mark.
+                    if let Some(answered) = relay.answered(&bytes) {
+                        journal_answer(&run_id, &answered.asked, answered.allow, answered.by);
+                        let _ = runtime_out.send(answered.to_runtime);
+                        continue;
+                    }
                     // A prompt is checked once the completion the last
                     // turn ended on is counted (B9).
                     let stats = if is_prompt(&bytes) {
@@ -779,6 +921,7 @@ async fn open_and_relay(
                         eprintln!("The session's record could not be written: {}", error.message);
                         break EXIT_FAILED;
                     }
+                    started.run_id = Some(run_id.clone());
                     let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::Cli, Some(args.budget_usd), args.spent_usd));
                     crate::code::guard::register(&session, run_guard.clone());
                     guard = Some((session.clone(), run_guard));
@@ -802,6 +945,12 @@ async fn open_and_relay(
                     continue;
                 }
                 let relayed = relay.runtime_line(&bytes);
+                if let Some((id, asked)) = relayed.asked {
+                    relay.asked.insert(id, asked);
+                }
+                if let Some(refused) = &relayed.refused {
+                    journal_answer(&run_id, refused, false, policy::AnsweredBy::Classifier);
+                }
                 if let Some(answer) = relayed.to_runtime {
                     let _ = runtime_out.send(answer);
                 }
@@ -1062,6 +1211,66 @@ mod tests {
         );
     }
 
+    /// Lot C8.2 merged with C8.7: an approval request relayed to the
+    /// facade is remembered with what its provenance lines name; the
+    /// facade's answer to it is taken once, its mark read and never sent on
+    /// to the runtime; any other line is not an answer.
+    #[test]
+    fn an_approval_is_answered_once_and_its_mark_never_reaches_the_runtime() {
+        let mut relay = Relay {
+            session: Some("s-1".into()),
+            ..Relay::default()
+        };
+        let asked = line(
+            &json!({"jsonrpc": "2.0", "id": "r1", "method": "session/request_permission",
+            "params": {"sessionId": "s-1", "toolCall": {"toolCallId": "t1", "title": "patch calc.py",
+                "kind": "edit", "rawInput": {"command": "ls"}}, "options": []}}),
+        );
+        let out = relay.runtime_line(asked.trim_ascii_end());
+        assert!(out.to_facade.is_some() && out.refused.is_none());
+        let (id, entry) = out.asked.unwrap();
+        assert_eq!(id, "\"r1\"");
+        assert_eq!(entry.call_id.as_deref(), Some("t1"));
+        assert_eq!(entry.command.as_deref(), Some("ls"));
+        assert_eq!(entry.tool, None);
+        relay.asked.insert(id, entry.clone());
+        let once = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+        let other = wire::respond(
+            &json!("r2"),
+            &policy::answered(once.clone(), policy::AnsweredBy::Person),
+        );
+        assert!(
+            relay.answered(other.trim_ascii_end()).is_none(),
+            "not its id"
+        );
+        let request =
+            line(&json!({"jsonrpc": "2.0", "id": "r1", "method": "session/prompt", "params": {}}));
+        assert!(
+            relay.answered(request.trim_ascii_end()).is_none(),
+            "a request"
+        );
+        let answer = wire::respond(
+            &json!("r1"),
+            &policy::answered(once.clone(), policy::AnsweredBy::Person),
+        );
+        let got = relay.answered(answer.trim_ascii_end()).unwrap();
+        assert!(got.allow);
+        assert_eq!(got.by, policy::AnsweredBy::Person);
+        assert_eq!(got.asked, entry);
+        let sent: Value = serde_json::from_slice(&got.to_runtime).unwrap();
+        assert_eq!(sent["result"], once, "the mark is the facade's alone");
+        assert!(relay.answered(answer.trim_ascii_end()).is_none(), "once");
+        // A refusal at the deadline is the standing policy's, never allowed.
+        relay.asked.insert("\"r3\"".into(), entry);
+        let late = wire::respond(
+            &json!("r3"),
+            &policy::answered(policy::child_refusal(), policy::AnsweredBy::Policy),
+        );
+        let got = relay.answered(late.trim_ascii_end()).unwrap();
+        assert!(!got.allow);
+        assert_eq!(got.by, policy::AnsweredBy::Policy);
+    }
+
     /// B8: a request the runtime labels as the rules' whose card is not
     /// found (never issued, another session's, taken, expired) is refused
     /// here and said, never relayed as text.
@@ -1085,6 +1294,7 @@ mod tests {
         );
         for description in [forged.as_str(), "Dangerous command"] {
             let out = relay.runtime_line(asking(description).trim_ascii_end());
+            assert!(out.refused.is_some(), "journaled as refused: {description}");
             let answer: Value = serde_json::from_slice(&out.to_runtime.unwrap()).unwrap();
             assert_eq!(answer["result"], policy::child_refusal(), "{description}");
             let note: Value = serde_json::from_slice(&out.to_facade.unwrap()).unwrap();

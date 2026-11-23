@@ -644,6 +644,72 @@ fn selected(option: &str) -> Value {
     json!({"outcome": {"outcome": "selected", "optionId": option}})
 }
 
+/// Who answered an approval, as the facade tells the session's process
+/// beside its answer (`_meta.subrosa.by`), so that the run's provenance
+/// journal says it (lot C8.2, merged with C8.7): the person, through the
+/// editor; Sub Rosa's standing policy (the deadline); or Sub Rosa before
+/// anyone was asked (a request it could not route or show). Only the
+/// facade writes it, from what it did itself: an editor never reaches it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnsweredBy {
+    Person,
+    Policy,
+    Classifier,
+}
+
+impl AnsweredBy {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Policy => "policy",
+            Self::Classifier => "classifier",
+        }
+    }
+
+    fn of(word: &str) -> Option<Self> {
+        [Self::Person, Self::Policy, Self::Classifier]
+            .into_iter()
+            .find(|by| by.as_str() == word)
+    }
+}
+
+/// `answer` (a runtime's approval answer) marked with who gave it.
+#[must_use]
+pub fn answered(mut answer: Value, by: AnsweredBy) -> Value {
+    if let Some(object) = answer.as_object_mut() {
+        object.insert("_meta".into(), json!({"subrosa": {"by": by.as_str()}}));
+    }
+    answer
+}
+
+/// Who gave `answer`, the mark taken off: what the runtime is sent never
+/// carries it. A missing or unknown mark reads as Sub Rosa's own refusal,
+/// never as the person's.
+pub fn take_answered_by(answer: &mut Value) -> AnsweredBy {
+    let by = answer
+        .pointer("/_meta/subrosa/by")
+        .and_then(Value::as_str)
+        .and_then(AnsweredBy::of)
+        .unwrap_or(AnsweredBy::Classifier);
+    if let Some(meta) = answer.get_mut("_meta").and_then(Value::as_object_mut) {
+        meta.remove("subrosa");
+        if meta.is_empty() {
+            if let Some(object) = answer.as_object_mut() {
+                object.remove("_meta");
+            }
+        }
+    }
+    by
+}
+
+/// Whether `answer` selects the option that allows once.
+#[must_use]
+pub fn allows_once(answer: &Value) -> bool {
+    answer.pointer("/outcome/outcome").and_then(Value::as_str) == Some("selected")
+        && answer.pointer("/outcome/optionId").and_then(Value::as_str) == Some(FORWARDED_OPTIONS[0])
+}
+
 /// What the editor reads when the engine refused an approval at its
 /// deadline.
 #[must_use]
@@ -1049,5 +1115,33 @@ mod tests {
         assert!(refusal_without_sandbox(true, false).is_some());
         assert!(refusal_without_sandbox(true, true).is_none());
         assert!(refusal_without_sandbox(false, false).is_none());
+    }
+
+    /// Lot C8.2 merged with C8.7: who answered an approval is read from
+    /// the facade's mark alone, and the mark is taken off; an answer
+    /// without one is never the person's.
+    #[test]
+    fn who_answered_is_the_facades_mark_and_only_it() {
+        for by in [
+            AnsweredBy::Person,
+            AnsweredBy::Policy,
+            AnsweredBy::Classifier,
+        ] {
+            let mut answer = answered(child_refusal(), by);
+            assert_eq!(take_answered_by(&mut answer), by);
+            assert_eq!(answer, child_refusal());
+        }
+        let mut unmarked = json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}});
+        assert_eq!(take_answered_by(&mut unmarked), AnsweredBy::Classifier);
+        let mut forged = json!({"outcome": {}, "_meta": {"subrosa": {"by": "user"}, "other": 1}});
+        assert_eq!(take_answered_by(&mut forged), AnsweredBy::Classifier);
+        assert_eq!(forged["_meta"], json!({"other": 1}));
+        assert!(allows_once(
+            &json!({"outcome": {"outcome": "selected", "optionId": "allow_once"}})
+        ));
+        assert!(!allows_once(&child_refusal()));
+        assert!(!allows_once(
+            &json!({"outcome": {"outcome": "cancelled", "optionId": "allow_once"}})
+        ));
     }
 }

@@ -631,6 +631,36 @@ pub fn permission_body(decision: &Decision, keyer: &Keyer) -> Value {
     })
 }
 
+/// An engine's permission request and the answer it got: its `permission`
+/// line, judge `engine`, whoever answered. `by` is `policy` when the run's
+/// standing policy answered (a CLI run's `--approvals`, an editor
+/// session's deadline), `classifier` when Sub Rosa refused or let the call
+/// through before anyone was asked, and `None` otherwise: the rules' own
+/// allow or deny in an engine run, the person's answer in an editor
+/// session (lot C8.7, whose `approval` lines then say `by: user`). The one
+/// way both the CLI's engine runs (second pass, M4) and the editor
+/// sessions write it.
+pub fn engine_answered(
+    run_id: &str,
+    allow: bool,
+    by: Option<&'static str>,
+    call_id: Option<String>,
+    tool: Option<String>,
+) {
+    decided(
+        run_id,
+        Decision {
+            judge: "engine",
+            action: if allow { "allow" } else { "deny" },
+            by,
+            call_id: call_id.filter(|id| !id.is_empty()),
+            rule_key: None,
+            tool,
+            trusted: None,
+        },
+    );
+}
+
 /// How many decisions of a run not followed yet wait for it.
 const PENDING_MAX: usize = 256;
 

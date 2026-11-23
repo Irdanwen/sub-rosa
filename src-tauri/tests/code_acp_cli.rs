@@ -115,7 +115,10 @@ struct Case {
 
 impl Drop for Case {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.base);
+        // Kept for a developer who asked (the session's own switch).
+        if std::env::var_os("SUBROSA_ACP_KEEP_SESSION").is_none() {
+            let _ = std::fs::remove_dir_all(&self.base);
+        }
     }
 }
 
@@ -157,14 +160,7 @@ fn case(name: &str, script: &Value) -> Case {
 }
 
 fn command(case: &Case, port: u16, extra: &[&str]) -> Command {
-    let home = case.base.join("home");
-    let config = home.join("Library/Application Support/xyz.carpediem.subrosa");
-    std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(
-        config.join("carpe-diem.json"),
-        json!({"base_url": format!("http://127.0.0.1:{port}/api/operator/v1")}).to_string(),
-    )
-    .unwrap();
+    let home = home_of(case, port);
     let node = node();
     // A copy of the binary may be named (the shared target is rebuilt by
     // other lots between a build and a run).
@@ -595,4 +591,302 @@ fn a_run_stopped_by_a_signal_settles_its_journal() {
             "{name}: nothing lost"
         );
     }
+}
+
+/// Lot C8.2 merged with C8.7: an editor session writes its run's
+/// provenance journal as a CLI run does. `subrosa-code acp` (the facade
+/// and a real session process, jail, egress proxy and code service) with
+/// this file's fake operator, the played backend
+/// (`fixtures/code_guard_backend.py`) and, in place of the runtime's ACP
+/// server (`JUNE_HERMES_COMMAND`), the fake that speaks its lines
+/// (`fixtures/acp_engine_fake_session.py`, prompt `fix`: Python, as the
+/// runtime is, because the runtime's jail does not run node). One
+/// session, one approval the person (this test, as the editor) gives once,
+/// one write. The session's process settles its journal; its key came from
+/// the environment, so it signs nothing (ADR-0123): the `run_end`
+/// checkpoint is then made here with a test key, as the CLI's key would,
+/// the note exported by the binary and verified by the third party's
+/// verifier (`scripts/provenance_verify.py`). The journal holds the
+/// approval as the person's (`approval` resolved `by: user`) and its
+/// `permission` line (judge `engine`, `allow`, `by: null`).
+#[test]
+#[ignore = "needs sandbox-exec and node"]
+fn an_editor_sessions_approval_and_write_enter_its_verified_journal() {
+    use os_june_lib::code::provenance::{self, format, key::Held};
+
+    let case = case("editor-journal", &json!({}));
+    std::fs::write(
+        case.work.join("calc.py"),
+        "def add(a, b):\n    return a - b\n",
+    )
+    .unwrap();
+    let port = fake_operator();
+    let home = home_of(&case, port);
+    let node = node();
+    // The runtime's ACP server, played.
+    let runtime = case.base.join("runtime/hermes");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    // Copied beside the case: the jail reads the case's folders, wherever
+    // the repository is (a mutation copy under /tmp).
+    let fixture = case.base.join("runtime/acp_engine_fake_session.py");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp_engine_fake_session.py"),
+        &fixture,
+    )
+    .unwrap();
+    std::fs::write(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexec /usr/bin/python3 -I {:?}\n",
+            fixture.display().to_string()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let backend =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
+    let binary = std::env::var_os("SUBROSA_CODE_BIN")
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_BIN_EXE_subrosa-code")),
+            PathBuf::from,
+        );
+    let env = |command: &mut Command| {
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    node.parent().unwrap().display()
+                ),
+            )
+            .env("TMPDIR", "/tmp/srx")
+            .env("USER", std::env::var_os("USER").unwrap_or_default())
+            .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
+            .env("JUNE_HERMES_COMMAND", &runtime)
+            .env("SUBROSA_JUNE_API_BIN", &backend)
+            .stdin(Stdio::null());
+        if let Some(keep) = std::env::var_os("SUBROSA_ACP_KEEP_SESSION") {
+            command.env("SUBROSA_ACP_KEEP_SESSION", keep);
+        }
+    };
+    let _ = std::fs::create_dir_all("/tmp/srx");
+    // The folder trusted from a terminal, as the person does it.
+    let trust = |extra: &[&str]| -> Value {
+        let mut command = Command::new(&binary);
+        command
+            .arg("trust")
+            .arg(&case.work)
+            .arg("--data-dir")
+            .arg(&case.data)
+            .args(extra);
+        env(&mut command);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "trust: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let fingerprint = trust(&[])["fingerprint"].as_str().unwrap().to_string();
+    assert_eq!(trust(&["--fingerprint", &fingerprint])["state"], "trusted");
+
+    // The editor.
+    let mut command = Command::new(&binary);
+    command
+        .args(["acp", "--model", MODEL, "--budget", "0.50", "--data-dir"])
+        .arg(&case.data);
+    env(&mut command);
+    let mut facade = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to_facade = facade.stdin.take().unwrap();
+    let (lines_tx, lines) = std::sync::mpsc::channel::<Value>();
+    let stdout = facade.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str(&line) {
+                if lines_tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    // It owns the facade's input: dropping it is the editor closing.
+    let mut send = move |value: &Value| {
+        to_facade
+            .write_all(format!("{value}\n").as_bytes())
+            .unwrap();
+        to_facade.flush().unwrap();
+    };
+    let until = |what: &str, wanted: &dyn Fn(&Value) -> bool| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match lines.recv_timeout(left) {
+                Ok(value) if wanted(&value) => return value,
+                Ok(_) => {}
+                Err(_) => panic!("never came: {what}\n{}", session_logs(&case)),
+            }
+        }
+    };
+    send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": {}}}));
+    until("initialize", &|v| v["id"] == 1);
+    send(&json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+        "params": {"cwd": case.work, "mcpServers": []}}));
+    let opened = until("session/new", &|v| v["id"] == 2);
+    let session = opened["result"]["sessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no session: {opened}\n{}", session_logs(&case)))
+        .to_string();
+    send(
+        &json!({"jsonrpc": "2.0", "id": 3, "method": "session/prompt",
+        "params": {"sessionId": session, "prompt": [{"type": "text", "text": "fix"}]}}),
+    );
+    let asked = until("the approval", &|v| {
+        v["method"] == "session/request_permission"
+    });
+    send(&json!({"jsonrpc": "2.0", "id": asked["id"],
+        "result": {"outcome": {"outcome": "selected", "optionId": "allow_once"}}}));
+    let answered = until("the turn's end", &|v| v["id"] == 3);
+    assert_eq!(answered["result"]["stopReason"], "end_turn", "{answered}");
+    drop(send);
+    let (code, _, err) = wait(facade, Duration::from_secs(120));
+    assert_eq!(code, Some(0), "{err}\n{}", session_logs(&case));
+    assert_eq!(
+        std::fs::read_to_string(case.work.join("calc.py")).unwrap(),
+        "def add(a, b):\n    return a + b\n",
+        "the approved edit was written"
+    );
+
+    // The session's process settled its journal and, its key handed to it,
+    // signed nothing.
+    let run_id = sql(&case, "SELECT DISTINCT run_id FROM code_run_events");
+    assert!(format::is_run_id(&run_id), "one run: {run_id:?}");
+    assert_eq!(
+        sql(&case, "SELECT COUNT(*) FROM code_run_event_follows"),
+        "0"
+    );
+    assert_eq!(
+        sql(
+            &case,
+            "SELECT COALESCE(SUM(lost), 0) FROM code_run_event_losses"
+        ),
+        "0"
+    );
+    assert_eq!(
+        sql(
+            &case,
+            "SELECT COUNT(*) FROM code_run_events WHERE type = 'checkpoint'"
+        ),
+        "0"
+    );
+    // The checkpoint a key from the keychain would have made.
+    let key: &'static Held = Box::leak(Box::new(Held::from_seed([0x5a; 32])));
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(provenance::close_cli_run_with(
+            &case.data, &run_id, true, key, "cli",
+        ));
+    let mut export = Command::new(&binary);
+    export
+        .args(["provenance", "export", &run_id, "--data-dir"])
+        .arg(&case.data);
+    env(&mut export);
+    let exported = export.output().unwrap();
+    assert!(exported.status.success(), "export: {exported:?}");
+    let note = case.base.join("journal.note");
+    std::fs::write(&note, &exported.stdout).unwrap();
+    let verifier =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/provenance_verify.py");
+    let verified = Command::new("/usr/bin/python3")
+        .arg("-I")
+        .arg(&verifier)
+        .arg(&note)
+        .arg("--trusted")
+        .arg(case.data.join("code-provenance/keys.json"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let verdict: Value = serde_json::from_slice(&verified.stdout).unwrap_or(Value::Null);
+    assert_eq!(verified.status.code(), Some(0), "{verdict} {verified:?}");
+    assert_eq!(verdict["verdict"], "verified");
+
+    // What it says of the session.
+    let text = String::from_utf8(exported.stdout).unwrap();
+    let journal: Vec<Value> = text
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let of = |kind: &str| -> Vec<&Value> {
+        journal
+            .iter()
+            .filter(|line| line["type"] == kind)
+            .map(|line| &line["body"])
+            .collect()
+    };
+    let permissions = of("permission");
+    assert!(
+        permissions.iter().any(|body| body["judge"] == "engine"
+            && body["action"] == "allow"
+            && body["by"].is_null()
+            && body["call_key"].is_string()),
+        "the person's approval as its permission line: {permissions:?}"
+    );
+    let approvals = of("approval");
+    assert!(
+        approvals.iter().any(|body| body["phase"] == "resolved"
+            && body["decision"] == "once"
+            && body["by"] == "user"),
+        "{approvals:?}"
+    );
+    let writes = of("write");
+    assert!(
+        writes.iter().any(|body| body["files"]
+            .as_array()
+            .is_some_and(|files| files.iter().any(|file| file["path"] == "calc.py"))),
+        "the approved write: {writes:?}"
+    );
+    assert!(of("sandbox").iter().all(|body| body["sandboxed"] == true));
+}
+
+/// What the case's session processes logged (their log beside the CLI's
+/// records), for a failure's message.
+fn session_logs(case: &Case) -> String {
+    let mut out = String::new();
+    for entry in std::fs::read_dir(case.data.join("code-cli"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "log") {
+            out.push_str(&format!(
+                "--- {}\n{}\n",
+                path.display(),
+                std::fs::read_to_string(&path).unwrap_or_default()
+            ));
+        }
+    }
+    out
+}
+
+/// The case's home, with the fake operator's address in its settings.
+fn home_of(case: &Case, port: u16) -> PathBuf {
+    let home = case.base.join("home");
+    let config = home.join("Library/Application Support/xyz.carpediem.subrosa");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("carpe-diem.json"),
+        json!({"base_url": format!("http://127.0.0.1:{port}/api/operator/v1")}).to_string(),
+    )
+    .unwrap();
+    home
 }

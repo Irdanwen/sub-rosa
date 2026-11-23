@@ -1672,10 +1672,12 @@ impl EngineRun<'_> {
             (Some(_), Action::Ask) => Some("policy"),
             (Some(_), _) => None,
         };
-        journal(
-            "engine",
-            if allow { Action::Allow } else { Action::Deny },
+        crate::code::provenance::journal::engine_answered(
+            &run_id,
+            allow,
             by,
+            Some(call_id.clone()),
+            tool.clone(),
         );
         if allow {
             if let Some(call) = &ruled {

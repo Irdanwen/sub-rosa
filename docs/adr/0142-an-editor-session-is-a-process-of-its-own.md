@@ -214,3 +214,22 @@ jail with a played model (`_pilot/audit-c87/`). What changes:
 - **The essays in `scripts/acp-engine-essays/` are not in CI.** They need
   the dev runtime and the macOS jail. They are played by hand at every
   change to the engine and at a lot's closing gate.
+
+## Addendum 2026-11-23: the session's provenance journal (merge with C8.2)
+
+- **An editor session keeps a CLI run's provenance journal** (ADR-0131).
+  Its process follows the run from its registration, as before, and closes
+  it as `subrosa-code run` does, once its processes are stopped: what is
+  queued is written, then a `run_end` checkpoint is signed when its key came
+  from the keychain. A session handed the facade's dev key signs nothing
+  (ADR-0123).
+- **Each approval the runtime asks and the facade relays is journaled** as
+  a CLI run journals one: `approval` requested, then resolved (`by: user`
+  for the person's answer, `by: policy` for the refusal at the deadline or on
+  a stop), then a `permission` line, judge `engine` (`by` null for the
+  person, `policy`, or `classifier` when Sub Rosa refused before anyone was
+  asked). No new type of line: the format stays version 1.
+- **Who answered is the facade's word, never the editor's.** The facade
+  marks its answer to the session's process (`_meta.subrosa.by`), and the
+  process takes the mark off before the runtime reads it. An answer without
+  a mark is read as Sub Rosa's refusal, never as the person's.

@@ -6846,3 +6846,30 @@ Toujours aucun fichier upstream de June modifié.
   - `Turns` fait finir en `max_tokens` un tour arrêté par le budget.
 - **Titre de la carte** : il passe en code en ligne (`policy::code_span`) au lieu de la ponctuation échappée.
 - **`scripts/acp-engine-essays/README.md`** : les essais sont hors CI, et le README donne comment les rejouer.
+
+### Fusion de C8.2 et C8.7 (2026-11-23) : le journal d'une session d'éditeur
+
+Toujours aucun fichier upstream de June modifié.
+
+- Une session d'éditeur tient le journal de provenance d'un run du CLI. Son
+  processus le suit dès `timeline::register` (déjà le cas) et le ferme comme
+  `run` : `close_cli_run` après l'arrêt de ses processus (`session.rs::run`).
+  Sa clé vient de l'environnement (la clé de dev de la façade), donc elle ne
+  signe rien (ADR-0123).
+- Chaque demande d'approbation du runtime relayée à l'éditeur, et sa réponse,
+  donnent les lignes d'un run du CLI : `approval` (demandée, puis résolue
+  `by: user` ou `policy`) et `permission` (juge `engine`). La façade dit qui a
+  répondu dans `_meta.subrosa.by` de sa réponse au processus de session
+  (`policy::answered`), qui le retire avant le runtime
+  (`policy::take_answered_by`). Une réponse sans marque n'est jamais celle de
+  la personne.
+- Une seule façon d'écrire la ligne `permission` d'un moteur :
+  `provenance::journal::engine_answered`, appelée aussi par
+  `engine_run.rs::on_permission`.
+- Test : `tests/code_acp_cli.rs::an_editor_sessions_approval_and_write_enter_its_verified_journal`.
+  Le runtime y est joué par `fixtures/acp_engine_fake_session.py`
+  (`JUNE_HERMES_COMMAND`), en Python comme le runtime : la prison du runtime
+  ne lance pas node.
+- **À la re-fusion** : toute nouvelle réponse de la façade à une approbation
+  passe par `policy::answered`, sinon le journal la lit comme un refus de Sub
+  Rosa (`classifier`).
