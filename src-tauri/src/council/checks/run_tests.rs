@@ -927,6 +927,17 @@ fn author_message(case: &Case, current: &Proposal, reasons: &[String], measured:
     if !measured.is_empty() {
         out.push_str(&format!("\nWhat Sub Rosa measured:\n{measured}\n"));
     }
+    // The block's ecosystem as the app reads it, word for word.
+    out.push_str(&format!(
+        "\nIn your block, write \"ecosystem\": {} exactly, and keep the path {}.\n",
+        serde_json::to_value(current.ecosystem).unwrap_or_default(),
+        current
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
     out
 }
 

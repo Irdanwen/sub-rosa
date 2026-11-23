@@ -1633,6 +1633,7 @@ fn decide(control: &Control<'_>) -> Report {
     }
     // Before each launch, and after the last: the store as adopted.
     let same = || unchanged(control.store, control.task, control.batch, &loaded.files);
+    let green_started = std::time::Instant::now();
     let runs = match run_checks_with(
         control.jail,
         control.timeline,
@@ -1692,7 +1693,15 @@ fn decide(control: &Control<'_>) -> Report {
     // their fates to the objection seat. Never a status changed.
     if matches!(done.status, Status::Green | Status::GreenUnverifiable) {
         let seed = super::probe::seed();
-        let (tried, code_diff) = mutation_probe(control, &loaded, &names, seed, &same);
+        // A mutant that loops costs no more than a quarter more than the
+        // green run, within [20 s, the run's deadline]: a mutant is a
+        // variant of the code that was just green, not a new program to
+        // wait for. One that does not end in time did not run (stillborn).
+        let bound = (green_started.elapsed() * 5 / 4).clamp(
+            Duration::from_secs(20),
+            control.jail.deadline.max(Duration::from_secs(20)),
+        );
+        let (tried, code_diff) = mutation_probe(control, &loaded, &names, seed, &same, bound);
         done.mutation_seed = Some(seed);
         done.no_mutant_drawn = code_diff
             && tried
@@ -1754,7 +1763,12 @@ fn mutation_probe(
     changed: &[String],
     seed: u64,
     same: &(dyn Fn() -> Result<(), Broken> + Sync),
+    bound: Duration,
 ) -> (Vec<super::mutation::Tried>, bool) {
+    let jail = Jail {
+        deadline: bound.min(control.jail.deadline),
+        ..*control.jail
+    };
     use super::mutation::{self, Fate, Tried};
     let ecosystem = loaded.manifest.ecosystem;
     let lang = super::vet::lang(ecosystem);
@@ -1806,7 +1820,7 @@ fn mutation_probe(
             content: mutant.content.clone(),
         }];
         let ran = run_checks_with(
-            control.jail,
+            &jail,
             control.timeline,
             control.tree,
             ecosystem,

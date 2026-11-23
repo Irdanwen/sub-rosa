@@ -44,7 +44,7 @@ use super::vet::{self, Lang};
 #[must_use]
 pub fn affordable(ecosystem: super::Ecosystem) -> usize {
     match ecosystem {
-        super::Ecosystem::Cargo => 8,
+        super::Ecosystem::Cargo => 6,
         _ => 24,
     }
 }
