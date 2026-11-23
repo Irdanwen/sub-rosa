@@ -221,16 +221,14 @@ pub(super) fn toolchain_homes() -> Vec<(String, PathBuf)> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .unwrap_or_default();
-    let mut out = Vec::new();
-    for (name, default) in [("RUSTUP_HOME", ".rustup")] {
-        let path = std::env::var_os(name)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(default));
-        if path.is_dir() {
-            out.push((name.to_string(), path));
-        }
+    let path = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".rustup"));
+    if path.is_dir() {
+        vec![("RUSTUP_HOME".to_string(), path)]
+    } else {
+        Vec::new()
     }
-    out
 }
 
 /// Whether this machine's `python3` has pytest (the gate's does).

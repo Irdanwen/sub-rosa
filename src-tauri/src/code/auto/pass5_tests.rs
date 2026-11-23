@@ -289,9 +289,7 @@ fn jest_and_vitest_say_which_added_files_they_collect() {
         return;
     }
     for runner in ["jest", "vitest"] {
-        let stand_in = format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--listTests\" ] || [ \"$1\" = \"list\" ]; then\n  find \"$PWD/src\" -name '*.js' -path '*check*'\n  exit 0\nfi\nexec node --test test/\n"
-        );
+        let stand_in = "#!/bin/sh\nif [ \"$1\" = \"--listTests\" ] || [ \"$1\" = \"list\" ]; then\n  find \"$PWD/src\" -name '*.js' -path '*check*'\n  exit 0\nfi\nexec node --test test/\n".to_string();
         let files: Vec<(&str, &str)> = vec![
             (
                 "package.json",

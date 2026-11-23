@@ -86,23 +86,24 @@ pub fn write_filters(profile: &str) -> Vec<String> {
                 break;
             };
             let filter = &after[..end];
-            if !filter.contains("\"/dev/") && !filter.contains("#\"^/dev/") {
-                if filter.starts_with("(subpath ")
+            if !filter.contains("\"/dev/")
+                && !filter.contains("#\"^/dev/")
+                && (filter.starts_with("(subpath ")
                     || filter.starts_with("(literal ")
                     || filter.starts_with("(regex ")
-                    || filter.starts_with("(prefix ")
-                {
-                    out.push(filter.to_string());
-                }
+                    || filter.starts_with("(prefix "))
+            {
+                out.push(filter.to_string());
             }
             text = &after[end..];
         }
         // The form closes when its parentheses close on this line.
         let opened = line.matches('(').count();
         let closed = line.matches(')').count();
-        if closed > opened || (line.starts_with("(allow file-write*") && closed == opened) {
-            inside = false;
-        } else if inside && line == ")" {
+        if closed > opened
+            || (line.starts_with("(allow file-write*") && closed == opened)
+            || (inside && line == ")")
+        {
             inside = false;
         }
     }
