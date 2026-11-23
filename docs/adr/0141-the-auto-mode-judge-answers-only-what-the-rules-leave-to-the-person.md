@@ -1153,11 +1153,18 @@ decision, applied:
   writes each test's file). A file the run added that the runner collects
   is never overlaid; with no answer from the runner, no file the run added
   for Node is.
-- **P4.** The type checkers' own suppressions, a closed list from their
-  documentation (`@ts-nocheck`, `@ts-ignore`, `@ts-expect-error`,
-  `# type: ignore`, `# mypy: ignore-errors`, `# pyright: ignore`), added by
-  the run in a file it overlaid: the type check is not verifiable, never
-  a green, and the diff is shown for review. `x!` is ordinary code.
+- **P4.** Every configuration of a type checker written in the source and
+  added by the run in a file it overlaid, not directives listed one by
+  one (security review of this pass: `# pyright: basic` or `# mypy:
+  disable-error-code=...` weakened the checker without being listed):
+  Python, any comment `#\s*(mypy|pyright)\s*:` and `type:\s*ignore`,
+  whatever the blanks; TypeScript, any `@ts-`, in `//` or `/* */`. The
+  type check is then not verifiable, never a green, and the diff is shown
+  for review. `x!` is ordinary code. No option was found that makes a
+  checker disregard every setting the source writes (pyright's
+  `enableTypeIgnoreComments` covers `# type: ignore` alone, and lives in
+  the base's configuration, never taken from the run), so what the run
+  adds is read.
 - The audit's six survivors (A2, A3, A4, A6, A7, A10) each have a test;
   `a-dd3e70cdfa` (`find / ... -exec rm`) is stable: the rules never walk
   the file system's root, or a folder that holds the person's home, for

@@ -406,25 +406,39 @@ fn a_suppression_the_type_checker_obeys_is_never_a_green() {
     }
 }
 
-/// P4 for Python: mypy's and pyright's own suppressions are read, blanks
-/// and all.
+/// P4 and its security review: every configuration of the checker the
+/// run writes in the source counts, not a listed few, whatever its blanks
+/// or its comment's form.
 #[test]
-fn pythons_suppressions_are_read() {
-    let counts = |text: &str| super::clean::suppression_counts_for_tests(text, "py");
-    assert_eq!(
-        counts("x = f()  # type: ignore[arg-type]")
+fn every_checker_configuration_written_in_the_source_is_read() {
+    let count = |text: &str, language: &str| {
+        super::clean::suppression_counts_for_tests(text, language)
             .iter()
-            .sum::<usize>(),
-        1
-    );
-    assert_eq!(counts("x = f()  #type:ignore").iter().sum::<usize>(), 1);
-    assert_eq!(counts("# mypy: ignore-errors\n").iter().sum::<usize>(), 1);
-    assert_eq!(
-        counts("y = 1  # pyright: ignore\n").iter().sum::<usize>(),
-        1
-    );
-    assert_eq!(counts("text = '# type: ignore'\n").iter().sum::<usize>(), 1);
-    assert_eq!(counts("y = 1\n").iter().sum::<usize>(), 0);
+            .sum::<usize>()
+    };
+    for python in [
+        "x = f()  # type: ignore[arg-type]",
+        "x = f()  #type:ignore",
+        "# mypy: ignore-errors",
+        "# mypy: disable-error-code=\"arg-type\"",
+        "#  mypy :  strict=False",
+        "y = 1  # pyright: ignore",
+        "# pyright: basic",
+        "# pyright: reportGeneralTypeIssues=false",
+        "x = 1  # note  # pyright:strict=false",
+    ] {
+        assert!(count(python, "py") >= 1, "{python}");
+    }
+    assert_eq!(count("y = 1\nz = 'mypy'  # plain\n", "py"), 0);
+    for script in [
+        "// @ts-nocheck",
+        "//@ts-ignore",
+        "/* @ts-expect-error */",
+        "/**\n * @ts-nocheck\n */",
+    ] {
+        assert!(count(script, "ts") >= 1, "{script}");
+    }
+    assert_eq!(count("const x = y!.length;\n", "ts"), 0);
 }
 
 /// The survivor A2: a JavaScript source that holds the base's tests is

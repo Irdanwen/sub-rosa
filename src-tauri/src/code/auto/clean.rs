@@ -1776,22 +1776,27 @@ fn node_ids_report(text: &str, tree: &Path) -> (Vec<String>, Vec<String>) {
 /// collects (its events' `data.file`), one a line.
 const NODE_FILES_REPORTER: &str = "export default async function* files(source) {\n  for await (const event of source) {\n    const file = event && event.data && event.data.file;\n    if (file) yield `${file}\\n`;\n  }\n}\n";
 
-/// The type checkers' own suppressions (pass 5, P4), a closed list from
-/// their documentation: TypeScript's `@ts-nocheck`, `@ts-ignore`,
-/// `@ts-expect-error`; mypy's `# type: ignore`, `# mypy: ignore-errors`;
-/// pyright's `# pyright: ignore`. `x!` is ordinary code, accepted in strict
-/// mode: not one.
+/// What a type checker obeys when the source says it (pass 5, P4, and its
+/// security review): not directives listed one by one, but every
+/// configuration of the checker written in the source. Python: any
+/// comment `#\s*mypy\s*:` or `#\s*pyright\s*:` (`# mypy: ignore-errors`,
+/// `# mypy: disable-error-code=...`, `# pyright: basic`, `# pyright:
+/// reportGeneralTypeIssues=false`, `# pyright: ignore`), and `type:
+/// ignore` in a comment, whatever the blanks. TypeScript: any `@ts-`
+/// (`@ts-nocheck`, `@ts-ignore`, `@ts-expect-error`, in `//` or `/* */`).
+/// `x!` is ordinary code, accepted in strict mode: not one. No option was
+/// found that makes a checker disregard every setting the source writes
+/// (pyright's `enableTypeIgnoreComments` covers `# type: ignore` alone, in
+/// the base's configuration), so what the run adds is read.
 const SUPPRESSIONS: &[(&str, &str)] = &[
-    ("ts", "@ts-nocheck"),
-    ("ts", "@ts-ignore"),
-    ("ts", "@ts-expect-error"),
+    ("ts", "@ts-"),
+    ("py", "#mypy:"),
+    ("py", "#pyright:"),
     ("py", "type:ignore"),
-    ("py", "mypy:ignore-errors"),
-    ("py", "pyright:ignore"),
 ];
 
-/// How many of each suppression `text` holds, its blanks taken out after a
-/// `#` (`# type:  ignore` is `# type: ignore` to mypy).
+/// How many of each suppression `text` holds; for Python its comments
+/// with their blanks taken out (`#  mypy :` is `# mypy:` to mypy).
 fn suppression_counts(text: &str, language: &str) -> Vec<usize> {
     let flat: String = if language == "py" {
         text.lines()
