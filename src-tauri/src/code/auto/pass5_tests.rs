@@ -237,6 +237,36 @@ fn the_canary_is_refused_and_a_jail_without_the_barrier_is_caught() {
     assert!(read.iter().any(|place| place == &toy.project), "{read:?}");
 }
 
+/// Point 1 on its own: the project's read is refused by the barrier's own
+/// rule, not only because the run's jail lets the run write there. A run
+/// profile that grants no write at all still leaves the project unread.
+#[test]
+fn the_project_is_unread_even_when_the_run_writes_nowhere() {
+    let project = tempfile::tempdir().unwrap();
+    let project = project.path().canonicalize().unwrap();
+    std::fs::write(project.join("module.py"), "x = 1\n").unwrap();
+    let barrier = super::barrier::Barrier::of_with_path(
+        &project,
+        "(version 1)\n(allow default)\n",
+        &[],
+        "python3",
+        std::ffi::OsStr::new("/usr/bin:/bin"),
+    )
+    .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path().canonicalize().unwrap();
+    let profile = scratch.join("verdict.sb");
+    std::fs::write(
+        &profile,
+        format!("(version 1)\n(allow default)\n{}", barrier.section()),
+    )
+    .unwrap();
+    assert_eq!(
+        super::barrier::canary(&profile, std::slice::from_ref(&project), &scratch),
+        Ok(())
+    );
+}
+
 /// P3: the verdict loads the base's tests alone, asked of the base's runner:
 /// a file the run added that `node --test` collects is never overlaid,
 /// whatever its name (`total-test.js`).
