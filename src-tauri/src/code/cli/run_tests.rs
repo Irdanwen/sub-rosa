@@ -131,6 +131,30 @@ fn a_wrap_up_ends_when_the_agent_keeps_calling_tools_or_takes_too_long() {
     assert!(wrap_up_over(false, short, WRAP_UP_COMPLETIONS));
     assert!(wrap_up_over(false, WRAP_UP_GRACE, 0));
     assert!(wrap_up_over(true, short, 0));
+    // C1.6, after C8.1's pass 7: one completion at most after the cap.
+    assert!(wrap_up_over(false, short, 1));
+}
+
+/// C1.6, after C8.1's pass 7: the stop sentence of a run the budget
+/// stopped names what the last usage billed, not what was known when the
+/// wrap-up began.
+#[test]
+fn a_budget_stop_names_what_was_billed() {
+    let finish = Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(false, true)),
+    }
+    .with_budget_sentence(0.02, 0.028_184);
+    let reason = finish.reason.unwrap();
+    assert!(
+        reason.contains("$0.02 was reached (spent $0.0282)"),
+        "{reason}"
+    );
+    // A finish of another kind keeps its own reason.
+    let other = Finish::failed("x").with_budget_sentence(0.02, 1.0);
+    assert_eq!(other.reason.as_deref(), Some("x"));
 }
 
 #[test]

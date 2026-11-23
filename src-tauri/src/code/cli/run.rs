@@ -74,6 +74,10 @@ struct Finish {
     reason: Option<String>,
     /// What the agent said is left, when the budget stopped the run.
     remaining: Option<String>,
+    /// How the turn ended when the budget stopped the run: the reason is
+    /// written once the last completion is metered, with what was billed
+    /// (C1.6, after C8.1's pass 7).
+    budget_tail: Option<&'static str>,
 }
 
 impl Finish {
@@ -82,7 +86,17 @@ impl Finish {
             status,
             reason,
             remaining: None,
+            budget_tail: None,
         }
+    }
+
+    /// The budget's stop sentence, with `spent` as billed by the last usage
+    /// received, once the run's last completion is metered.
+    fn with_budget_sentence(mut self, limit_usd: f64, spent_usd: f64) -> Self {
+        if let Some(tail) = self.budget_tail.take() {
+            self.reason = Some(budget_sentence(limit_usd, spent_usd, tail));
+        }
+        self
     }
 
     fn failed(reason: impl Into<String>) -> Self {
@@ -327,6 +341,8 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
+    // The budget's stop sentence names what the last usage billed (C1.6).
+    let finish = finish.with_budget_sentence(budget.limit_usd(), state.spent_usd);
     // The turn ended on its own, and its last completion, metered after it,
     // crossed the budget: the run did reach it.
     let finish = match finish {
@@ -1085,16 +1101,14 @@ async fn drive<W: Write>(
         stop_requested = Some(RunStatus::Failed);
     }
 
+    let remaining_said = remaining.is_some();
     match stop_requested {
         Some(RunStatus::BudgetExceeded) => Finish {
             status: RunStatus::BudgetExceeded,
-            reason: Some(format!(
-                "The run budget of ${} was reached (spent ${:.4}); {}",
-                dollars(ctx.budget.limit_usd()),
-                ctx.state.spent_usd,
-                wrap_up_outcome(stop_deadline.is_some(), remaining.is_some())
-            )),
+            // Written once the last completion is metered (C1.6).
+            reason: None,
             remaining,
+            budget_tail: Some(wrap_up_outcome(stop_deadline.is_some(), remaining_said)),
         },
         Some(RunStatus::Interrupted) => Finish::interrupted("The run was interrupted."),
         Some(status) if loop_stopped => Finish::new(
@@ -1407,6 +1421,17 @@ fn wrap_up_outcome(stopped: bool, concluded: bool) -> &'static str {
     } else {
         "the turn ended as the budget was reached."
     }
+}
+
+/// The sentence of a run the budget stopped: the cap, what was billed, how
+/// the turn ended.
+fn budget_sentence(limit_usd: f64, spent_usd: f64, tail: &str) -> String {
+    format!(
+        "The run budget of ${} was reached (spent ${:.4}); {}",
+        dollars(limit_usd),
+        spent_usd,
+        tail
+    )
 }
 
 /// A budget in dollars: cents, or more digits for a budget under a cent.

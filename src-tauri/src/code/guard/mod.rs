@@ -79,8 +79,9 @@ pub const WRAP_UP_REFUSALS: u32 = 3;
 /// The guard's news kept for a window that opens the chat later.
 const RECENT_KEPT: usize = 10;
 /// After the budget is reached, the completions at which the turn is
-/// stopped: the agent was told to conclude and has not.
-pub const WRAP_UP_COMPLETIONS: u32 = 3;
+/// stopped: one, the agent's conclusion (C1.6, after C8.1's pass 7: a run
+/// went two completions past its cap; one at most now).
+pub const WRAP_UP_COMPLETIONS: u32 = 1;
 /// Characters per token, for a completion that reported no usage: the
 /// runtime's own rough estimate (`estimate_tokens_rough`).
 pub const CHARS_PER_TOKEN: u64 = 4;

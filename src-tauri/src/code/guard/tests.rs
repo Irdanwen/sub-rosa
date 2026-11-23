@@ -455,7 +455,9 @@ fn completions_after_the_wrap_up_stop_the_turn() {
         completion: 1,
         cached: 0,
     };
-    for _ in 1..WRAP_UP_COMPLETIONS {
+    // The completions before the one that stops the turn: none since C1.6's
+    // fix (one completion at most past the budget).
+    for () in std::iter::repeat_n((), WRAP_UP_COMPLETIONS as usize - 1) {
         guard.record_completion(
             completion("kimi-k2-7-code", tokens, false),
             Some(&kimi_table()),
@@ -1358,12 +1360,16 @@ fn completions_start_their_turn_and_a_childs_do_not_count() {
             r#"{{"session_id":"session-guard-turns","model":"kimi-k2-7-code","prompt_tokens":10,"output_tokens":1,"api_request_id":"{request}","subagent":{subagent}}}"#
         )
     };
-    for request in ["t1:api:1", "t1:api:2"] {
+    // A turn's own completions short of the limit, then a child's: never
+    // the stop (WRAP_UP_COMPLETIONS is one since C1.6's fix after C8.1's
+    // pass 7, so the first turn has none of its own here).
+    let own = WRAP_UP_COMPLETIONS as usize - 1;
+    for index in 0..own {
         post(
             service.port,
             &service.token,
             "/guard/usage",
-            &report(request, false),
+            &report(&format!("t1:api:{}", index + 1), false),
         );
     }
     for request in ["c:api:1", "c:api:2", "c:api:3"] {
@@ -1375,25 +1381,21 @@ fn completions_start_their_turn_and_a_childs_do_not_count() {
         );
     }
     assert!(!guard.take_stop(), "a child's completions counted");
-    // The next turn: its answers count from zero.
-    post(
-        service.port,
-        &service.token,
-        "/guard/usage",
-        &report("t2:api:1", false),
-    );
-    post(
-        service.port,
-        &service.token,
-        "/guard/usage",
-        &report("t2:api:2", false),
-    );
+    // The next turn: its answers count from zero, and its limit stops it.
+    for index in 0..own {
+        post(
+            service.port,
+            &service.token,
+            "/guard/usage",
+            &report(&format!("t2:api:{}", index + 1), false),
+        );
+    }
     assert!(!guard.take_stop(), "the new turn kept the last one's count");
     post(
         service.port,
         &service.token,
         "/guard/usage",
-        &report("t2:api:3", false),
+        &report(&format!("t2:api:{}", own + 1), false),
     );
     assert!(guard.take_stop());
     unregister("session-guard-turns");
