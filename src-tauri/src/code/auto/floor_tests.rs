@@ -266,7 +266,8 @@ fn a_write_in_the_runs_scratch_folder_is_not_tightened() {
     };
     let sensitive = |ask: &Ask| crate::code::auto::sensitive::sensitive(ask, Some(&root));
     assert!(!sensitive(&with(file(&in_workdir))));
-    assert!(!sensitive(&with(terminal(
+    // Pass 10: a shell line has no exemption of the folder.
+    assert!(sensitive(&with(terminal(
         &root,
         &format!("cp src/app.py {in_workdir}")
     ))));

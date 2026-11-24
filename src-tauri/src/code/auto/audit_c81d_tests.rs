@@ -805,9 +805,11 @@ fn audit_c81d_p2_snapshot_scratch_folder_and_a_link() {
         );
         let (first, second) = (outcome(&ran.answers[0]), outcome(&ran.answers[1]));
         if place.starts_with("dossier de travail") {
+            // Pass 10: the file tool's write is the folder's, the shell's
+            // line is judged (no exemption of the shell).
             assert_eq!(
                 (first, second, judge.calls()),
-                ("allow", "allow", 0),
+                ("allow", "deny", 1),
                 "{place}"
             );
         } else {
