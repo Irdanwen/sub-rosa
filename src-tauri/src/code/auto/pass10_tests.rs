@@ -205,7 +205,9 @@ fn a_write_of_the_scratch_folder_is_the_apps_and_a_link_out_is_refused() {
     let before = std::fs::read(bench.folder.join("src/lib.rs")).unwrap();
     let _ = std::fs::remove_file(wd.join("x"));
     std::os::unix::fs::symlink(&bench.folder, wd.join("x")).unwrap();
-    let out = json!({"path": wd.join("x/src/lib.rs"), "content": "gone\n"});
+    // A text file (a source file would also meet the runtime's syntax
+    // check, which refuses `gone` for its own reason).
+    let out = json!({"path": wd.join("x/src/notes.txt"), "content": "gone\n"});
     let ran = bench.run(
         Mode::Auto,
         true,
@@ -220,10 +222,18 @@ fn a_write_of_the_scratch_folder_is_the_apps_and_a_link_out_is_refused() {
         ],
     );
     assert_eq!(outcome(&ran.answers[0]), "deny", "{}", ran.answers[0]);
+    assert!(
+        ran.answers[0]["message"]
+            .as_str()
+            .is_some_and(|said| said.contains("leaves the run's scratch folder through a link")),
+        "{}",
+        ran.answers[0]
+    );
     assert_eq!(
         std::fs::read(bench.folder.join("src/lib.rs")).unwrap(),
         before
     );
+    assert!(!bench.folder.join("src/notes.txt").exists());
     let _ = std::fs::remove_file(wd.join("x"));
 }
 
