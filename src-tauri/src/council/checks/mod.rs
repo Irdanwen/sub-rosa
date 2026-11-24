@@ -294,8 +294,8 @@ impl Reason {
             "no_interface" => crate::tr!("This check never touches what the card asks for."),
             "no_interface_named" => crate::tr!("The card names no interface: the checks cannot be held to one."),
             "duplicate_test" => crate::tr!("Two tests of this check share a name: one hides the other."),
-            "contested" => crate::tr!("The objection seat found this check too easy to satisfy."),
-            "objection_unread" => crate::tr!("The objection seat gave no answer Sub Rosa can read."),
+            "two_behaviours" => crate::tr!("These checks accept two behaviours for one input: a rival implementation passes every one of them and answers otherwise than the builder's code."),
+            "cli" => crate::tr!("These checks passed, but one runs the project's command line, so they ran without the separation: a red there is reliable, a green is not proof."),
             "path" | "path_taken" | "bounds" => crate::tr!("This check is not a new test file where its runner looks for one."),
             "unreadable" | "ecosystem_unknown" => crate::tr!("The check author's reply cannot be read."),
             "family" => crate::tr!("The check author runs on the builder's family of models."),
@@ -402,13 +402,11 @@ impl From<&Reason> for Note {
     }
 }
 
-/// The sufficiency of a batch (pass 4): MEASURED and shown, never decided
-/// by the app. Whether a check is enough cannot be decided by a machine;
-/// what the gate's notes, the stubs and the mutants show goes to the
-/// objection seat, which contests or accepts. A contestation sends the
-/// batch back to its author once; after that the card goes on labelled
-/// "checks contested", in sight of the review. The person is never asked
-/// about a stub or a mutant.
+/// The sufficiency of a batch (passes 4 and 5): MEASURED and shown, never
+/// decided by the app's heuristics. What the gate's notes, the stubs and the
+/// mutants show is information for the review; a contestation is a proof
+/// the app runs at the control (`objection`), never an opinion. The person
+/// is never asked about a stub, a mutant or a rival.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sufficiency {
@@ -421,21 +419,16 @@ pub struct Sufficiency {
     /// Why the stubs could not be run, when they could not.
     #[serde(default)]
     pub stubs_unrun: Option<String>,
-    /// The objection seat's contestations; empty when it accepted.
-    #[serde(default)]
-    pub contested: Vec<Note>,
-    /// The batch is its author's second, written after a contestation:
-    /// a new contestation labels the card, it never sends it back again.
+    /// The batch is its author's second, written after a proved
+    /// contestation: a new one proved labels the card, it never sends it
+    /// back again.
     #[serde(default)]
     pub returned: bool,
-}
-
-impl Sufficiency {
-    /// The card goes on with the label "checks contested".
-    #[must_use]
-    pub fn contested_label(&self) -> bool {
-        !self.contested.is_empty()
-    }
+    /// The batch runs without the separation (a check that runs the
+    /// project's command line, pass 5): its green is "green, not
+    /// verifiable".
+    #[serde(default)]
+    pub shared: bool,
 }
 
 fn batch_refused(rule: &'static str, detail: &str) -> Reason {

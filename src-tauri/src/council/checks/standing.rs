@@ -111,8 +111,9 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
             (other, ..) => other,
         };
         let mut line = format!("{}: {}", card.title, status_phrase(standing_of));
-        // The label "checks contested" (pass 4): in sight of the review,
-        // never a green taken away.
+        // The label (pass 5): a contestation proved on the author's second
+        // batch, the checks accepting two behaviours for one input, in
+        // sight of the review; never a green taken away.
         let contested = report
             .as_ref()
             .and_then(|report| report.get("contested"))
@@ -121,7 +122,7 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
         if contested {
             line.push_str(&format!(
                 " ({})",
-                crate::tr!("checks contested by the objection seat")
+                crate::tr!("the checks accept two behaviours for one input: a rival proved it")
             ));
         }
         match standing_of {

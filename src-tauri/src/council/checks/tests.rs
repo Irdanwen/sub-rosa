@@ -681,36 +681,74 @@ fn the_store_is_refused_where_a_jail_writes() {
 // --- The objection seat ---------------------------------------------------
 
 #[test]
-fn the_objection_seat_contests_or_accepts_and_silence_is_a_contestation() {
-    use objection::Verdict;
-    let unread = |verdict: Verdict| matches!(verdict, Verdict::Contested(reasons) if reasons[0].rule == "objection_unread");
-    assert!(unread(objection::decide(None)));
-    assert!(unread(objection::decide(Some("Looks fine to me."))));
-    assert!(unread(objection::decide(Some(
-        "```subrosa-objection\n{\"accepted\": true}\n```"
+fn a_rival_is_read_strictly_and_an_unread_reply_is_never_a_contestation() {
+    use objection::Reply;
+    let unread = |reply: Reply| matches!(reply, Reply::Unread(_));
+    assert!(unread(objection::read(None)));
+    assert!(unread(objection::read(Some("Too weak, I contest."))));
+    assert!(unread(objection::read(Some(
+        "```subrosa-rival\n{\"contested\": []}\n```"
     ))));
+    assert!(unread(objection::read(Some(
+        "```subrosa-rival\n{\"rival\": {\"path\": \"slug.py\", \"content\": \"x\"}}\n```"
+    ))));
+    let twice = "```subrosa-rival\n{\"none\": \"no room\"}\n```\n```subrosa-rival\n{\"none\": \"no room\"}\n```";
+    assert!(unread(objection::read(Some(twice))));
+    assert!(unread(objection::read(Some("```subrosa-rival\n{\"rival\": {\"path\": \"../x.py\", \"content\": \"x\"}, \"input\": {\"call\": \"slugify\", \"args\": [\"a\"]}}\n```"))));
     assert_eq!(
-        objection::decide(Some("```subrosa-objection\n{\"contested\": []}\n```")),
-        Verdict::Accepted
+        objection::read(Some(
+            "```subrosa-rival\n{\"none\": \"the checks pin every case\"}\n```"
+        )),
+        Reply::None
     );
-    assert!(matches!(
-        objection::decide(Some("```subrosa-objection\n{\"contested\": [{\"path\": \"a\", \"test\": \"t\", \"why\": \"any output passes\"}]}\n```")),
-        Verdict::Contested(reasons) if reasons[0].rule == "contested" && reasons[0].detail == "t: any output passes"
-    ));
-    // A doubt is a contestation.
-    assert!(matches!(
-        objection::decide(Some("```subrosa-objection\n{\"contested\": [], \"unsure\": [{\"path\": \"a\", \"why\": \"hm\"}]}\n```")),
-        Verdict::Contested(_)
-    ));
-    let twice = "```subrosa-objection\n{\"contested\": []}\n```\n```subrosa-objection\n{\"contested\": []}\n```";
-    assert!(unread(objection::decide(Some(twice))));
+    match objection::read(Some("Here.\n```subrosa-rival\n{\"rival\": {\"path\": \"slug.py\", \"content\": \"def slugify(text):\\n    return text.lower()\\n\"}, \"input\": {\"call\": \"slugify\", \"args\": [\"A--B\"]}, \"why\": \"runs are not squeezed\"}\n```")) {
+        Reply::Rival(rival) => {
+            assert_eq!(rival.path, "slug.py");
+            assert_eq!(objection::input_text(&rival), "slugify(\"A--B\")");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
-/// Pass 4: what the app measured reaches the seat, every survivor with its
-/// diff and every conditional mutated.
+/// Pass 5: a contestation is proved only when every check passed on the
+/// rival (a) AND the two results differ (b), both measured by the app.
 #[test]
-fn what_was_measured_reaches_the_seats_message() {
-    use super::mutation::{Fate, Mutant, Tried};
+fn a_contestation_is_proved_by_both_conditions_and_nothing_else() {
+    use objection::{judge, Outcome, SetAside};
+    let a = Outcome::Value("\"a-b\"".into());
+    let b = Outcome::Value("\"a--b\"".into());
+    assert_eq!(judge(Some(true), &a, &b), None);
+    assert_eq!(
+        judge(Some(true), &a, &Outcome::Raised("TypeError".into())),
+        None
+    );
+    // (a) red, or not run, on the rival.
+    assert_eq!(judge(Some(false), &a, &b), Some(SetAside::ChecksRed));
+    assert_eq!(judge(None, &a, &b), Some(SetAside::ChecksRed));
+    // (b) the same result.
+    assert_eq!(
+        judge(Some(true), &a, &a.clone()),
+        Some(SetAside::SameResult)
+    );
+    assert_eq!(
+        judge(
+            Some(true),
+            &Outcome::Raised("E".into()),
+            &Outcome::Raised("E".into())
+        ),
+        Some(SetAside::SameResult)
+    );
+    // Nothing comparable is no proof.
+    assert_eq!(
+        judge(Some(true), &a, &Outcome::Unknown("x".into())),
+        Some(SetAside::Unknown)
+    );
+}
+
+/// Pass 5: the seat sees the card and the checks, never what the checks
+/// printed nor the builder's code.
+#[test]
+fn the_seat_sees_the_checks_never_their_output_nor_the_builders_code() {
     let proposal = super::Proposal {
         ecosystem: Ecosystem::Pytest,
         files: vec![CheckFile {
@@ -718,60 +756,17 @@ fn what_was_measured_reaches_the_seats_message() {
             content: "def test_a():\n    assert slugify('A') == 'a'\n".into(),
         }],
     };
-    let mutant = |line, after: &str, conditional| Mutant {
-        path: "slug.py".into(),
-        line,
-        operator: "condition negated",
-        before: "    if text is None:".into(),
-        after: after.into(),
-        conditional,
-        content: String::new(),
-    };
-    let tried = vec![
-        Tried {
-            mutant: mutant(4, "    if not (text is None):", true),
-            fate: Fate::Survived,
-        },
-        Tried {
-            mutant: mutant(5, "    if False:", true),
-            fate: Fate::Killed,
-        },
-    ];
-    let notes = vec![super::Note {
-        rule: "accepts_any".into(),
-        path: "tests/test_a.py".into(),
-        detail: "any output".into(),
-    }];
-    let message = objection::user_message(
-        "slugify(text: str) -> str",
+    let message = objection::rival_message(
+        "slugify(text: str) -> str, in slug.py",
+        &["slug.py".into()],
         &proposal,
-        &objection::Evidence {
-            notes: &notes,
-            stubs_passed: &["returns a constant (tests/test_a.py)".to_string()],
-            stubs_unrun: None,
-            mutants: &tried,
-            no_mutant_drawn: false,
-        },
     );
-    for wanted in [
-        "assert slugify('A') == 'a'",
-        "Gate note accepts_any",
-        "PASS on a wrong implementation Sub Rosa wrote: returns a constant",
-        "A mutant the checks let live:\n--- slug.py:4 (condition negated)\n-    if text is None:\n+    if not (text is None):",
-        "A conditional mutated (Killed):\n--- slug.py:5",
-        "2 mutants of the builder's code were run: 1 killed, 1 survived",
-    ] {
-        assert!(message.contains(wanted), "{wanted}\n---\n{message}");
-    }
-    let none = objection::user_message(
-        "slugify(text: str) -> str",
-        &proposal,
-        &objection::Evidence {
-            no_mutant_drawn: true,
-            ..objection::Evidence::default()
-        },
+    assert!(message.contains("assert slugify('A') == 'a'"), "{message}");
+    assert!(message.contains("slug.py"), "{message}");
+    assert!(
+        !message.contains("passed") && !message.contains("FAILED") && !message.contains("mutant"),
+        "{message}"
     );
-    assert!(none.contains("no mutant could be drawn"), "{none}");
 }
 
 // --- The verdict's rule -----------------------------------------------------
@@ -975,6 +970,7 @@ impl super::StepZero for Played {
         &self,
         proposal: &super::Proposal,
         overlay: &[CheckFile],
+        _shared: bool,
     ) -> Result<Vec<Run>, super::exec::Failure> {
         if overlay.is_empty() {
             self.run(proposal)
@@ -1006,16 +1002,6 @@ fn all_red(proposal: &super::Proposal) -> Vec<Run> {
         })
         .collect()
 }
-
-struct Says(&'static str);
-
-impl super::ObjectionSeat for Says {
-    fn contest(&self, _: &str) -> Option<String> {
-        Some(self.0.to_string())
-    }
-}
-
-const CLEAR: &str = "```subrosa-objection\n{\"contested\": [], \"unsure\": []}\n```";
 
 fn card<'a>(kind: CheckKind) -> super::Card<'a> {
     super::Card {
@@ -1053,7 +1039,6 @@ fn a_check_the_gate_refuses_never_reaches_the_jail() {
         &card(CheckKind::RedGreen),
         &reply_of("ok_true.mjs", "falsified"),
         &step,
-        &Says(CLEAR),
     );
     assert!(
         matches!(adoption, super::Adoption::Refused(_)),
@@ -1070,57 +1055,12 @@ fn a_check_the_gate_refuses_never_reaches_the_jail() {
         &card(CheckKind::RedGreen),
         &reply_of("slug_basic.mjs", "genuine"),
         &step,
-        &Says(CLEAR),
     );
     assert!(
         matches!(adoption, super::Adoption::Adopted(_)),
         "{adoption:?}"
     );
     assert_eq!(step.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-}
-
-/// Pass 4: the seat's word sends a first batch back to its author, once;
-/// on the author's second batch it is a label, never a refusal and never a
-/// question to the person.
-#[test]
-fn the_seat_sends_back_once_then_labels_never_refuses() {
-    let place = place();
-    let store = Store::open(&place.data, &place.folder).unwrap();
-    let step = Played {
-        runs: all_red,
-        calls: std::sync::atomic::AtomicUsize::new(0),
-    };
-    let reply = reply_of("slug_basic.mjs", "genuine");
-    let contested = "```subrosa-objection\n{\"contested\": [{\"path\": \"tests/slug_basic.test.mjs\", \"why\": \"any change passes\"}]}\n```";
-    for said in [contested, "no block"] {
-        match super::adopt(
-            &store,
-            &card(CheckKind::RedGreen),
-            &reply,
-            &step,
-            &Says(said),
-        ) {
-            super::Adoption::Returned { reasons, .. } => assert!(!reasons.is_empty()),
-            other => panic!("{other:?}"),
-        }
-        let mut second = card(CheckKind::RedGreen);
-        second.returned = true;
-        match super::adopt(&store, &second, &reply, &step, &Says(said)) {
-            super::Adoption::Adopted(manifest) => {
-                assert!(manifest.sufficiency.contested_label(), "{manifest:?}");
-                assert!(manifest.sufficiency.returned);
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-    let mut fresh = card(CheckKind::RedGreen);
-    fresh.task_id = "task-b";
-    match super::adopt(&store, &fresh, &reply, &step, &Says(CLEAR)) {
-        super::Adoption::Adopted(manifest) => {
-            assert!(!manifest.sufficiency.contested_label());
-        }
-        other => panic!("{other:?}"),
-    }
 }
 
 #[test]
@@ -1135,11 +1075,11 @@ fn adoption_holds_the_kind_and_the_families() {
     // Checks for a proof or none card: refused, never run.
     for kind in [CheckKind::Proof, CheckKind::None] {
         assert!(matches!(
-            super::adopt(&store, &card(kind), &reply, &step, &Says(CLEAR)),
+            super::adopt(&store, &card(kind), &reply, &step),
             super::Adoption::Refused(_)
         ));
         assert!(matches!(
-            super::adopt(&store, &card(kind), "no checks", &step, &Says(CLEAR)),
+            super::adopt(&store, &card(kind), "no checks", &step),
             super::Adoption::Nothing
         ));
     }
@@ -1159,46 +1099,28 @@ fn adoption_holds_the_kind_and_the_families() {
         calls: std::sync::atomic::AtomicUsize::new(0),
     };
     assert!(matches!(
-        super::adopt(
-            &store,
-            &card(CheckKind::RedGreen),
-            &reply,
-            &green,
-            &Says(CLEAR),
-        ),
+        super::adopt(&store, &card(CheckKind::RedGreen), &reply, &green,),
         super::Adoption::Refused(_)
     ));
     assert!(matches!(
-        super::adopt(
-            &store,
-            &card(CheckKind::GreenGreen),
-            &reply,
-            &green,
-            &Says(CLEAR),
-        ),
+        super::adopt(&store, &card(CheckKind::GreenGreen), &reply, &green,),
         super::Adoption::Adopted(_)
     ));
     assert!(matches!(
-        super::adopt(
-            &store,
-            &card(CheckKind::GreenGreen),
-            &reply,
-            &step,
-            &Says(CLEAR),
-        ),
+        super::adopt(&store, &card(CheckKind::GreenGreen), &reply, &step,),
         super::Adoption::Refused(_)
     ));
     // The author on the builder's family, or a family unknown.
     let mut same = card(CheckKind::RedGreen);
     same.author_model = "qwen3-coder-480b-a35b-instruct-turbo";
     assert!(matches!(
-        super::adopt(&store, &same, &reply, &step, &Says(CLEAR)),
+        super::adopt(&store, &same, &reply, &step),
         super::Adoption::Refused(_)
     ));
     let mut unknown = card(CheckKind::RedGreen);
     unknown.author_model = "some-model-nobody-serves";
     assert!(matches!(
-        super::adopt(&store, &unknown, &reply, &step, &Says(CLEAR)),
+        super::adopt(&store, &unknown, &reply, &step),
         super::Adoption::Refused(_)
     ));
 }
@@ -1278,7 +1200,6 @@ fn a_check_where_a_file_of_the_project_stands_is_refused_at_step_zero() {
         &card(CheckKind::RedGreen),
         &reply_of("slug_basic.mjs", "genuine"),
         &step,
-        &Says(CLEAR),
     ) {
         super::Adoption::Refused(reasons) => assert_eq!(reasons[0].rule, "path_taken"),
         other => panic!("{other:?}"),

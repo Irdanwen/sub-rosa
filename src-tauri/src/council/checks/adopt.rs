@@ -13,19 +13,20 @@
 //!   dependency folders unchanged. Any of them refuses.
 //! - SUFFICIENCY, measured and shown, never decided: the gate's notes (no
 //!   interface touched, any output accepted, the interface replaced), the
-//!   app's wrong implementations the checks pass on ([`super::probe`]).
-//!   All of it goes to the objection seat, the one paid step, which
-//!   contests or accepts. Contested on a first batch: sent back to its
-//!   author ([`Adoption::Returned`]). Contested again on the author's second
-//!   batch: adopted, labelled "checks contested" for the review. Never a
-//!   question to the person.
+//!   app's wrong implementations the checks pass on ([`super::probe`]),
+//!   kept in the manifest. The objection seat no longer speaks here (pass
+//!   5): a contestation is a proof run at the control, against the
+//!   builder's code (`exec`, `objection`). Never a question to the person.
+//! - A Python check that runs the project's command line (the gate's note
+//!   `cli`) is run without the separation (pass 5): its green will be
+//!   "green, not verifiable", never a refusal and never a green.
 
 use super::exec::{self, Extra, Failure, Jail};
 use super::outcome::{self, Run};
 use super::store::{Manifest, Store};
 use super::{
-    check_paths, deps, objection, parse_proposal, probe, vet, CheckFile, CheckKind, Decision, Note,
-    Proposal, Reason, Sufficiency,
+    check_paths, deps, parse_proposal, probe, vet, CheckFile, CheckKind, Decision, Note, Proposal,
+    Reason, Sufficiency,
 };
 use crate::code::timeline::Store as Timeline;
 
@@ -38,9 +39,9 @@ pub struct Card<'a> {
     /// The models the check author and the builder run on.
     pub author_model: &'a str,
     pub builder_model: &'a str,
-    /// This batch is its author's second, written after the objection
-    /// seat contested the first: contested again, it is adopted with the
-    /// label, never sent back a second time.
+    /// This batch is its author's second, written after a contestation was
+    /// proved on the first: one proved again labels the card, it is never
+    /// sent back a second time.
     pub returned: bool,
 }
 
@@ -49,9 +50,15 @@ pub struct Card<'a> {
 pub trait StepZero: Sync {
     fn run(&self, proposal: &Proposal) -> Result<Vec<Run>, Failure>;
     /// The batch over step 0 with the app's files over the project's (a new
-    /// module's stub, a probe's wrong implementation).
-    fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Result<Vec<Run>, Failure> {
-        let _ = overlay;
+    /// module's stub, a probe's wrong implementation), separated or not
+    /// (`shared`: a check that runs the project's command line).
+    fn run_over(
+        &self,
+        proposal: &Proposal,
+        overlay: &[CheckFile],
+        shared: bool,
+    ) -> Result<Vec<Run>, Failure> {
+        let _ = (overlay, shared);
         self.run(proposal)
     }
     /// A file of step 0, `None` when the tree does not hold it.
@@ -88,18 +95,25 @@ impl JailStepZero<'_> {
 
 impl StepZero for JailStepZero<'_> {
     fn run(&self, proposal: &Proposal) -> Result<Vec<Run>, Failure> {
-        self.run_over(proposal, &[])
+        self.run_over(proposal, &[], false)
     }
 
-    fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Result<Vec<Run>, Failure> {
+    fn run_over(
+        &self,
+        proposal: &Proposal,
+        overlay: &[CheckFile],
+        shared: bool,
+    ) -> Result<Vec<Run>, Failure> {
         let lent = self.lent();
+        let mut extra = Extra::for_card(overlay, &lent, self.interface);
+        extra.shared = shared;
         exec::run_checks_with(
             self.jail,
             self.timeline,
             self.base_tree,
             proposal.ecosystem,
             &proposal.files,
-            &Extra::for_card(overlay, &lent, self.interface),
+            &extra,
             &|| Ok(()),
         )
     }
@@ -124,37 +138,33 @@ impl StepZero for JailStepZero<'_> {
 /// The probe's runs, through step 0.
 struct Probing<'a> {
     step_zero: &'a dyn StepZero,
+    shared: bool,
 }
 
 impl probe::Runner for Probing<'_> {
     fn run_over(&self, proposal: &Proposal, overlay: &[CheckFile]) -> Option<Vec<Run>> {
-        self.step_zero.run_over(proposal, overlay).ok()
+        self.step_zero.run_over(proposal, overlay, self.shared).ok()
     }
 }
 
 /// The objection seat: its reply to a user message of
-/// [`objection::user_message`] (its system prompt is [`objection::SYSTEM`]),
-/// `None` when it failed.
+/// [`super::objection::rival_message`] (its system prompt is
+/// [`super::objection::SYSTEM`]),
+/// `None` when it failed. Asked at the control (`exec::Control::seat`).
 pub trait ObjectionSeat: Sync {
     fn contest(&self, message: &str) -> Option<String>;
 }
 
-/// What adoption ended with.
+/// What adoption ended with. Made once per batch, read at once: the size
+/// of the manifest it carries is not worth a box.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Adoption {
     /// A proof or none card: no checks are adopted.
     Nothing,
-    /// Adopted: the manifest carries what was measured and the seat's word
-    /// (`Manifest::sufficiency`, its label "checks contested").
+    /// Adopted: the manifest carries what was measured
+    /// (`Manifest::sufficiency`).
     Adopted(Manifest),
-    /// The objection seat contested a first batch: back to its author, once.
-    /// The batch stays staged.
-    Returned {
-        staged: String,
-        reasons: Vec<Reason>,
-        /// What was measured, for the author's second batch.
-        sufficiency: Sufficiency,
-    },
     Refused(Vec<Reason>),
 }
 
@@ -162,16 +172,9 @@ fn refused(rule: &'static str, detail: impl Into<String>) -> Adoption {
     Adoption::Refused(vec![Reason::new(rule, "", 0, detail)])
 }
 
-/// Adopts the check author's `reply` for `card`, sends it back to its
-/// author once, or says why not.
+/// Adopts the check author's `reply` for `card`, or says why not.
 #[allow(clippy::too_many_lines)]
-pub fn adopt(
-    store: &Store,
-    card: &Card<'_>,
-    reply: &str,
-    step_zero: &dyn StepZero,
-    seat: &dyn ObjectionSeat,
-) -> Adoption {
+pub fn adopt(store: &Store, card: &Card<'_>, reply: &str, step_zero: &dyn StepZero) -> Adoption {
     if matches!(card.kind, CheckKind::Proof | CheckKind::None) {
         // Judged on evidence, or said in the quote: a batch here is refused
         // rather than ignored, since someone believed it would run.
@@ -195,10 +198,9 @@ pub fn adopt(
         Ok(proposal) => proposal,
         Err(reason) => return Adoption::Refused(vec![reason]),
     };
-    let staged = match store.stage(card.task_id, proposal.ecosystem, &proposal.files) {
-        Ok(id) => id,
-        Err(broken) => return refused("store", broken.message()),
-    };
+    if let Err(broken) = store.stage(card.task_id, proposal.ecosystem, &proposal.files) {
+        return refused("store", broken.message());
+    }
     let paths = check_paths(&proposal);
     if !paths.is_empty() {
         return Adoption::Refused(paths);
@@ -216,6 +218,8 @@ pub fn adopt(
         Decision::Ask(reasons) => reasons.iter().map(Note::from).collect(),
         Decision::Adopt => Vec::new(),
     };
+    // A check that runs the project's command line: no separation for it.
+    let shared = notes.iter().any(|note| note.rule == vet::CLI_RULE);
     // A module the card names that the tree lacks: the app's stub of it,
     // under step 0 and under every probe.
     let new_modules = if card.kind == CheckKind::RedGreen {
@@ -225,7 +229,7 @@ pub fn adopt(
     } else {
         Vec::new()
     };
-    let runs = match step_zero.run_over(&proposal, &new_modules) {
+    let runs = match step_zero.run_over(&proposal, &new_modules, shared) {
         Ok(runs) => runs,
         Err(Failure::Taken(path)) => {
             return Adoption::Refused(vec![Reason::new(
@@ -272,7 +276,7 @@ pub fn adopt(
         card.interface,
         &|path| step_zero.read(path),
         &new_modules,
-        &Probing { step_zero },
+        &Probing { step_zero, shared },
         seed,
     );
     if lent != step_zero.deps() {
@@ -281,37 +285,13 @@ pub fn adopt(
             "A dependency folder of the project changed while its checks ran at step 0.",
         );
     }
-    let message = objection::user_message(
-        card.interface,
-        &proposal,
-        &objection::Evidence {
-            notes: &notes,
-            stubs_passed: &shown.passed,
-            stubs_unrun: shown.unrun.as_deref(),
-            ..objection::Evidence::default()
-        },
-    );
-    let mut sufficiency = Sufficiency {
+    let sufficiency = Sufficiency {
         notes,
         stubs_passed: shown.passed,
         stubs_unrun: shown.unrun,
-        contested: Vec::new(),
         returned: card.returned,
+        shared,
     };
-    match objection::decide(seat.contest(&message).as_deref()) {
-        objection::Verdict::Accepted => {}
-        objection::Verdict::Contested(reasons) if !card.returned => {
-            sufficiency.contested = reasons.iter().map(Note::from).collect();
-            return Adoption::Returned {
-                staged,
-                reasons,
-                sufficiency,
-            };
-        }
-        objection::Verdict::Contested(reasons) => {
-            sufficiency.contested = reasons.iter().map(Note::from).collect();
-        }
-    }
     match store.adopt_card(
         card.task_id,
         proposal.ecosystem,

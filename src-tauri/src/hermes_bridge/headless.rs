@@ -843,6 +843,15 @@ pub(crate) fn checks_jail_profile_for(
     let (up_dir, down_dir) = (aux.join(up_dir), aux.join(down_dir));
     let (up, down) = (up_dir.join(up), down_dir.join(down));
     let profiles = [run_dir.join("jail.sb"), run_dir.join("project.sb")];
+    // The two temporary folders (pass 5), siblings under `aux/t`, which
+    // neither side may change: the runner's (closed to the project) and the
+    // project's work folder (both read and write it: a check's `tmp_path`).
+    let temporary = aux.join("t");
+    let work = aux.join(crate::council::checks::exec::PROJECT_WORK);
+    let siblings = format!(
+        "(deny file-write* (regex #\"^{}(/[^/]*)?$\"))\n",
+        sbpl_regex_escape(&temporary.to_string_lossy())
+    );
     let pipes_rules = |writes: &Path, reads: &Path| {
         format!(
             "(deny file-read* file-write* (subpath {}) (subpath {}))\n(allow file-read-metadata (literal {}) (literal {}))\n(allow file-write-data (literal {}))\n(allow file-read-data (literal {}))\n",
@@ -892,6 +901,7 @@ pub(crate) fn checks_jail_profile_for(
                 quoted(&project_dir)
             ));
             profile.push_str(&pipes_rules(&up, &down));
+            profile.push_str(&siblings);
         }
         ChecksRole::Project { server, mirror } => {
             let mirror = std::fs::canonicalize(mirror).unwrap_or_else(|_| mirror.to_path_buf());
@@ -913,12 +923,16 @@ pub(crate) fn checks_jail_profile_for(
                 quoted(&profiles[1])
             ));
             profile.push_str(&format!(
-                "(allow file-read-metadata (literal {}))\n(allow file-read* (subpath {}) (literal {}))\n",
+                "(allow file-read-metadata (literal {}) (literal {}))\n(allow file-read* (subpath {}) (subpath {}) (literal {}))\n(allow file-write* (subpath {}))\n",
                 quoted(&aux),
+                quoted(&temporary),
                 quoted(&project_dir),
-                sbpl_quote(&server.to_string_lossy())
+                quoted(&work),
+                sbpl_quote(&server.to_string_lossy()),
+                quoted(&work)
             ));
             profile.push_str(&pipes_rules(&down, &up));
+            profile.push_str(&siblings);
             profile.push_str("(deny signal)\n(allow signal (target self))\n");
         }
     }

@@ -493,7 +493,7 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "dynamic",
-            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|subprocess|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__|fcntl|gc|resource|__dict__|__code__|__defaults__|__closure__|__globals__|__wrapped__|__qualname__|__doc__)\b",
+            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__|fcntl|gc|resource|__dict__|__code__|__defaults__|__closure__|__globals__|__wrapped__|__qualname__|__doc__)\b",
             "Builds or reaches code at run time.",
         ),
         (
@@ -1650,6 +1650,10 @@ fn js_framework_names(code: &str, aliases: &[(String, String)]) -> BTreeSet<Stri
     names
 }
 
+/// The note of a Python check that runs a program (pass 5): its batch runs
+/// without the separation, its green "green, not verifiable".
+pub const CLI_RULE: &str = "cli";
+
 /// Vets one batch against the card's interface: a decision, never a cut.
 #[must_use]
 pub fn vet(proposal: &Proposal, interface: &str) -> Decision {
@@ -1734,6 +1738,20 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                         refused.push(Reason::new(rule.id, path, line, rule.detail));
                     }
                 }
+            }
+        }
+        // Pass 5: a Python check that runs a program (the project's command
+        // line, `subprocess`) is no refusal: its batch runs without the
+        // separation and its green is "green, not verifiable", said.
+        if lang == Lang::Python {
+            static CLI: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bsubprocess\b"));
+            if let Some(found) = CLI.find(&code) {
+                asked.push(Reason::new(
+                    CLI_RULE,
+                    path,
+                    line_of(&code, found.start()),
+                    "Runs a program (the project's command line): run without the separation, its green is not verifiable.",
+                ));
             }
         }
         // JavaScript's process, unless the check binds the name itself (a

@@ -2,155 +2,114 @@
 //! too easy to satisfy. A council seat (the app's own completion, ADR-0034),
 //! on another family than the check author's (C7.1's constraint).
 //!
-//! Pass 4 (the pilot's decision): whether a check is ENOUGH cannot be
-//! decided by a machine, so the app no longer decides it. What it measures
-//! (the gate's notes, the app's wrong implementations the checks passed,
-//! the mutants of the builder's code they let live, with their diffs) is
-//! information, and it comes here. The seat contests or accepts, with its
-//! reasons. A contestation sends the batch back to its author once; after
-//! that the card goes on labelled "checks contested", in sight of the
-//! review. Never a question to the person, and never a refusal: a check
-//! too weak is not a check falsified (integrity is held elsewhere, by
-//! structure).
+//! Pass 5 (the pilot's decision): a contestation is a PROOF the app runs,
+//! never an opinion. Pass 4 measured a seat that gave its word: it contested
+//! 53 real checks of 53 and every falsified one, and so told nothing. Now
+//! the seat writes a RIVAL implementation of the card's module, under the
+//! card's interface, and ONE input it names ([`Rival`]). The app runs the
+//! adopted checks against the rival, by the same runner under the same
+//! jails, as a stub; then calls the input on the rival and on the builder's
+//! code, in the project's own process. The contestation is PROVED only if
+//! (a) every check passes on the rival and (b) the two give different
+//! results on the input (a value, or an exception by its name): the checks
+//! then admit two behaviours for that input, a fact and not a judgement
+//! ([`judge`]). A proved contestation goes back to the check author with
+//! the input and both results, once; after that, a new one proved labels
+//! the card "the checks accept two behaviours for <input>". One not proved
+//! (red on the rival, the same result, a rival that does not load, a reply
+//! the app cannot read) is set aside: it goes nowhere and counts only in
+//! the measure. An unreadable reply is never a contestation.
 //!
-//! A reply the app cannot read is a contestation (`objection_unread`): a
-//! seat that said nothing has accepted nothing.
+//! The seat sees the card's interface and the checks' text: never what the
+//! checks printed, never the builder's code beyond the interface. It must
+//! find the hole itself. One try per card, bounded.
 
 use serde::Deserialize;
 
-use super::mutation::{Fate, Tried};
-use super::{Proposal, Reason};
+use super::Proposal;
 
 /// The seat's block.
-pub const FENCE: &str = "subrosa-objection";
+pub const FENCE: &str = "subrosa-rival";
 
-/// What the seat is asked: its system prompt. The card, the batch and what
-/// the app measured follow in the user message ([`user_message`]).
-pub const SYSTEM: &str = "You are the objection seat of a Sub Rosa team. You read the checks another model wrote for a task card, with what Sub Rosa measured about them: the wrong implementations it wrote that the checks still pass, the small changes to the builder's code (mutants) the checks let live, and the notes of its static gate. You decide whether the checks are enough to tell the card done from not done. Contest a check that would pass without the behaviour the card names: one that asserts a constant, tests a copy of the expected value, checks only that something exists or has some length, accepts any output, reads the result through a normalisation that hides what the card asks for (case, ends, separators), takes its expected value from the code under test, or lets live a mutant that changes behaviour the card names. A mutant that changes nothing the card asks for (an equivalent one, or code outside the card) is no reason to contest. You never write code. End your reply with one fenced block tagged subrosa-objection holding a JSON object {\"contested\": [{\"path\": ..., \"test\": ..., \"why\": ...}]}, the list empty when you accept the checks.";
+/// What the seat is asked: its system prompt. The card and the checks
+/// follow in the user message ([`rival_message`]).
+pub const SYSTEM: &str = "You are the objection seat of a Sub Rosa team. You read the checks another model wrote for a task card. Your job is to PROVE they are too weak, by writing a rival implementation of the card's module that passes every one of these checks but behaves differently from what the card asks on one input you name. Sub Rosa will run the checks against your rival and call your input on your rival and on the builder's implementation (which you never see): your contestation stands only if every check passes on your rival AND the two give different results on that input. If the checks leave no such room, say so. Write ordinary code in the module's language, the whole module, exporting the card's names with their signatures. No network, no files, no clock, no randomness. End your reply with one fenced block tagged subrosa-rival holding a JSON object, either {\"rival\": {\"path\": <the module's path>, \"content\": <the whole module>}, \"input\": {\"call\": <one function the card names>, \"args\": [<JSON values>]}, \"why\": <one sentence>} or {\"none\": <one sentence>}.";
 
-/// What the app measured, for the seat.
-#[derive(Default)]
-pub struct Evidence<'a> {
-    /// The gate's notes on how much the checks hold.
-    pub notes: &'a [super::Note],
-    /// The app's wrong implementations the checks passed at step 0.
-    pub stubs_passed: &'a [String],
-    /// Why no wrong implementation could be run.
-    pub stubs_unrun: Option<&'a str>,
-    /// The mutants of the builder's code run at the control, each with its
-    /// fate (the conditional ones among them).
-    pub mutants: &'a [Tried],
-    /// The builder's diff holds code, but no mutant could be drawn from it.
-    pub no_mutant_drawn: bool,
+/// The most bytes a rival module may hold.
+pub const MAX_RIVAL_BYTES: usize = 64 * 1024;
+
+/// What the seat proposed: a rival module and one input.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Rival {
+    pub path: String,
+    pub content: String,
+    /// The function of the card the input calls.
+    pub call: String,
+    /// Its arguments, as JSON.
+    pub args: Vec<serde_json::Value>,
+    pub why: String,
+}
+
+/// What the seat's reply says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// A rival to run.
+    Rival(Rival),
+    /// The seat found no room in the checks.
+    None,
+    /// No reply, or no single readable block: set aside, never a
+    /// contestation.
+    Unread(String),
 }
 
 #[derive(Deserialize)]
-struct Item {
-    #[serde(default)]
+struct WireRival {
     path: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct WireInput {
+    call: String,
     #[serde(default)]
-    test: String,
-    #[serde(default)]
-    why: String,
+    args: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
 struct Wire {
-    contested: Vec<Item>,
-    /// A doubt is a contestation: older seats wrote one apart.
+    rival: Option<WireRival>,
+    input: Option<WireInput>,
     #[serde(default)]
-    unsure: Vec<Item>,
+    why: String,
+    none: Option<serde_json::Value>,
 }
 
-/// The user message of the seat: the card's interface, the batch (each file
-/// fenced), then what the app measured.
+/// The user message of the seat: the card's interface, the module the
+/// rival replaces, the checks (each file fenced). Nothing the checks
+/// printed and nothing of the builder's code: the seat must find the hole
+/// in the checks themselves.
 #[must_use]
-pub fn user_message(interface: &str, proposal: &Proposal, evidence: &Evidence<'_>) -> String {
+pub fn rival_message(interface: &str, modules: &[String], proposal: &Proposal) -> String {
     let mut out = format!(
-        "The card's interface:\n{interface}\n\nThe checks ({}):\n",
+        "The card's interface:\n{interface}\n\nThe module your rival replaces: {}\n\nThe checks ({}):\n",
+        if modules.is_empty() {
+            "the one the interface names".to_string()
+        } else {
+            modules.join(", ")
+        },
         proposal.ecosystem.as_str()
     );
     for file in &proposal.files {
         out.push_str(&format!("\n--- {} ---\n{}\n", file.path, file.content));
     }
-    out.push_str("\nWhat Sub Rosa measured (information, not a verdict):\n");
-    if evidence.notes.is_empty() {
-        out.push_str("- The static gate has no note.\n");
-    }
-    for note in evidence.notes {
-        out.push_str(&format!(
-            "- Gate note {} on {}: {}\n",
-            note.rule, note.path, note.detail
-        ));
-    }
-    if let Some(why) = evidence.stubs_unrun {
-        out.push_str(&format!(
-            "- No wrong implementation of Sub Rosa's could be run: {why}\n"
-        ));
-    } else if evidence.stubs_passed.is_empty() {
-        out.push_str("- Every wrong implementation Sub Rosa wrote made the checks fail.\n");
-    }
-    for stub in evidence.stubs_passed {
-        out.push_str(&format!(
-            "- The checks PASS on a wrong implementation Sub Rosa wrote: {stub}\n"
-        ));
-    }
-    if evidence.no_mutant_drawn {
-        out.push_str("- The builder's diff holds code, but no mutant could be drawn from it: the checks were not shown to tell it from a changed one.\n");
-    }
-    let survivors: Vec<&Tried> = evidence
-        .mutants
-        .iter()
-        .filter(|tried| tried.fate == Fate::Survived)
-        .collect();
-    if !evidence.mutants.is_empty() {
-        out.push_str(&format!(
-            "- {} mutants of the builder's code were run: {} killed, {} survived, {} did not run.\n",
-            evidence.mutants.len(),
-            evidence.mutants.iter().filter(|t| t.fate == Fate::Killed).count(),
-            survivors.len(),
-            evidence
-                .mutants
-                .iter()
-                .filter(|t| t.fate == Fate::Stillborn)
-                .count(),
-        ));
-    }
-    for tried in &survivors {
-        out.push_str(&format!(
-            "\nA mutant the checks let live:\n{}\n",
-            tried.mutant.diff()
-        ));
-    }
-    for tried in evidence
-        .mutants
-        .iter()
-        .filter(|tried| tried.mutant.conditional && tried.fate != Fate::Survived)
-    {
-        out.push_str(&format!(
-            "\nA conditional mutated ({:?}):\n{}\n",
-            tried.fate,
-            tried.mutant.diff()
-        ));
-    }
     out
 }
 
-/// What the seat said.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Verdict {
-    Accepted,
-    Contested(Vec<Reason>),
-}
-
-/// What the seat's reply says; `None` (the seat failed or was silent), or a
-/// reply without one readable block, is a contestation.
+/// What the seat's reply says; anything but one readable block is unread.
 #[must_use]
-pub fn decide(reply: Option<&str>) -> Verdict {
-    let unread =
-        |detail: &str| Verdict::Contested(vec![Reason::new("objection_unread", "", 0, detail)]);
+pub fn read(reply: Option<&str>) -> Reply {
     let Some(reply) = reply else {
-        return unread("The objection seat did not answer: nothing accepted the checks.");
+        return Reply::Unread("the objection seat did not answer".into());
     };
     let mut blocks = Vec::new();
     let mut open: Option<Vec<&str>> = None;
@@ -167,35 +126,103 @@ pub fn decide(reply: Option<&str>) -> Verdict {
         }
     }
     let [block] = blocks.as_slice() else {
-        return unread("The objection seat's reply holds no single objection block.");
+        return Reply::Unread("the reply holds no single rival block".into());
     };
     if open.is_some() {
-        return unread("The objection block is not closed.");
+        return Reply::Unread("the rival block is not closed".into());
     }
     let Ok(wire) = serde_json::from_str::<Wire>(block.trim()) else {
-        return unread("The objection seat's block cannot be read.");
+        return Reply::Unread("the rival block cannot be read".into());
     };
-    let reasons: Vec<Reason> = wire
-        .contested
-        .into_iter()
-        .chain(wire.unsure)
-        .map(|item| {
-            let detail = if item.test.is_empty() {
-                item.why
-            } else {
-                format!("{}: {}", item.test, item.why)
-            };
-            Reason::new(
-                "contested",
-                &item.path,
-                0,
-                detail.chars().take(600).collect::<String>(),
-            )
-        })
-        .collect();
-    if reasons.is_empty() {
-        Verdict::Accepted
-    } else {
-        Verdict::Contested(reasons)
+    match (wire.rival, wire.input, wire.none) {
+        (Some(rival), Some(input), None) => {
+            if rival.content.len() > MAX_RIVAL_BYTES
+                || rival.path.is_empty()
+                || super::path_problem(&rival.path).is_some()
+                || input.call.is_empty()
+            {
+                return Reply::Unread("the rival or its input is out of bounds".into());
+            }
+            Reply::Rival(Rival {
+                path: rival.path,
+                content: rival.content,
+                call: input.call,
+                args: input.args,
+                why: wire.why.chars().take(600).collect(),
+            })
+        }
+        (None, None, Some(_)) => Reply::None,
+        _ => Reply::Unread("the rival block is neither a rival nor none".into()),
     }
+}
+
+/// What one call gave, as the app measured it in the project's process.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
+pub enum Outcome {
+    /// A value, as the separation's JSON writes it.
+    Value(String),
+    /// An exception, by its class's name.
+    Raised(String),
+    /// Nothing comparable (a handle, a module that does not load, a call
+    /// past its time).
+    Unknown(String),
+}
+
+/// Why a contestation was not proved.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetAside {
+    Unread,
+    NoRoom,
+    /// The rival is not the card's module.
+    NotTheModule,
+    /// A check failed on the rival, or could not run on it: condition (a).
+    ChecksRed,
+    /// The rival and the builder's code give the same result: condition (b).
+    SameResult,
+    /// A result could not be compared.
+    Unknown,
+}
+
+/// A contestation, judged.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Contestation {
+    pub proved: bool,
+    /// Why not, when it was not proved.
+    pub set_aside: Option<SetAside>,
+    /// The input, as a person reads it (`slugify("A--B")`).
+    pub input: String,
+    pub builder: Option<Outcome>,
+    pub rival: Option<Outcome>,
+    pub why: String,
+    pub detail: String,
+}
+
+/// The judgement: proved only when every check passed on the rival (a)
+/// AND the two results differ (b), both measured by the app.
+#[must_use]
+pub fn judge(
+    checks_green_on_rival: Option<bool>,
+    builder: &Outcome,
+    rival: &Outcome,
+) -> Option<SetAside> {
+    if checks_green_on_rival != Some(true) {
+        return Some(SetAside::ChecksRed);
+    }
+    if matches!(builder, Outcome::Unknown(_)) || matches!(rival, Outcome::Unknown(_)) {
+        return Some(SetAside::Unknown);
+    }
+    if builder == rival {
+        return Some(SetAside::SameResult);
+    }
+    None
+}
+
+/// The input, written as a call.
+#[must_use]
+pub fn input_text(rival: &Rival) -> String {
+    let args: Vec<String> = rival.args.iter().map(ToString::to_string).collect();
+    format!("{}({})", rival.call, args.join(", "))
 }

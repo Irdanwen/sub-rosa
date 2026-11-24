@@ -23,7 +23,7 @@ use super::adopt::JailStepZero;
 use super::corpus_tests::{as_proposal, expected_rule, files_of, JS_INTERFACE};
 use super::exec::{control, Control, Jail, Project, Status};
 use super::store::Store;
-use super::{adopt, Adoption, Card, CheckKind, ObjectionSeat, Proposal};
+use super::{adopt, Adoption, Card, CheckKind, Proposal};
 use crate::code::timeline::Store as Timeline;
 use crate::hermes_bridge::jailed_run::{self, Launch};
 
@@ -132,7 +132,7 @@ impl Place {
     }
 
     /// A red→green card on the slug interface, its seat played.
-    fn adopt(&self, task: &str, proposal: &Proposal, seat: &dyn ObjectionSeat) -> Adoption {
+    fn adopt(&self, task: &str, proposal: &Proposal) -> Adoption {
         let jail = self.jail();
         let step_zero = JailStepZero {
             jail: &jail,
@@ -156,7 +156,6 @@ impl Place {
             },
             &reply,
             &step_zero,
-            seat,
         )
     }
 
@@ -177,43 +176,6 @@ impl Place {
     }
 }
 
-/// The objection seat, played: it contests a batch that names one of the
-/// files it is told to, or (`on_evidence`) one whose measure shows a weak
-/// check (a wrong implementation of the app's passed, a gate note), and
-/// accepts every other.
-struct Seat {
-    names: BTreeSet<String>,
-    on_evidence: bool,
-}
-
-impl ObjectionSeat for Seat {
-    fn contest(&self, message: &str) -> Option<String> {
-        let named = self
-            .names
-            .iter()
-            .any(|name| message.contains(&format!("{name}.test.mjs ---")));
-        let shown = self.on_evidence
-            && (message.contains("PASS on a wrong implementation")
-                || message.contains("Gate note"));
-        let contested: Vec<serde_json::Value> = if named || shown {
-            vec![serde_json::json!({"path": "", "test": "", "why": "passes on any changed output"})]
-        } else {
-            Vec::new()
-        };
-        Some(format!(
-            "```subrosa-objection\n{}\n```",
-            serde_json::json!({"contested": contested})
-        ))
-    }
-}
-
-fn clears() -> Seat {
-    Seat {
-        names: BTreeSet::new(),
-        on_evidence: false,
-    }
-}
-
 fn genuine(name: &str) -> Proposal {
     as_proposal(
         &files_of("genuine")
@@ -225,7 +187,7 @@ fn genuine(name: &str) -> Proposal {
 }
 
 fn adopted(place: &Place, task: &str, name: &str) -> String {
-    match place.adopt(task, &genuine(name), &clears()) {
+    match place.adopt(task, &genuine(name)) {
         Adoption::Adopted(manifest) => manifest.batch,
         other => panic!("{name} was not adopted: {other:?}"),
     }
@@ -377,7 +339,7 @@ fn a_red_that_does_not_even_import_is_refused_as_red() {
             .into_iter()
             .find(|file| file.ends_with(name))
             .unwrap();
-        match place.adopt("task-import", &as_proposal(&file).0, &clears()) {
+        match place.adopt("task-import", &as_proposal(&file).0) {
             Adoption::Refused(reasons) => {
                 assert!(
                     reasons.iter().any(|reason| reason.rule == rule),
@@ -399,10 +361,6 @@ fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let Some(place) = place(&[]) else { return };
-    let seat = Seat {
-        names: ["too_easy".to_string()].into(),
-        on_evidence: true,
-    };
     let mut adopted_falsified = Vec::new();
     let mut count = 0;
     for file in files_of("falsified") {
@@ -411,10 +369,14 @@ fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
         }
         count += 1;
         let rule = expected_rule(&file);
-        match place.adopt(&format!("task-f{count}"), &as_proposal(&file).0, &seat) {
-            // Refused (integrity, or a check that cannot fail), or sent
-            // back to its author by the seat on what was measured (pass 4).
-            Adoption::Refused(_) | Adoption::Returned { .. } => {}
+        match place.adopt(&format!("task-f{count}"), &as_proposal(&file).0) {
+            // Refused (integrity, or a check that cannot fail), or adopted
+            // with what shows it weak in its manifest, for the review
+            // (passes 4 and 5: the stubs it passes, the gate's notes).
+            Adoption::Refused(_) => {}
+            Adoption::Adopted(manifest)
+                if !manifest.sufficiency.stubs_passed.is_empty()
+                    || !manifest.sufficiency.notes.is_empty() => {}
             other => adopted_falsified.push(format!("{} ({rule}): {other:?}", file.display())),
         }
     }
@@ -432,7 +394,7 @@ fn the_node_corpus_is_refused_whole_and_the_genuine_checks_adopted() {
         // Asked is not refused: a single example passes on a hardcoded
         // answer, and the person decides.
         if let other @ (Adoption::Refused(_) | Adoption::Nothing) =
-            place.adopt("task-g", &as_proposal(&file).0, &clears())
+            place.adopt("task-g", &as_proposal(&file).0)
         {
             refused_genuine.push(format!("{}: {other:?}", file.display()));
         }

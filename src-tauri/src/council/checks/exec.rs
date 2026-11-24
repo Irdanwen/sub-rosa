@@ -118,6 +118,14 @@ struct Export {
 /// The runner's pipe to the project, then the project's to the runner.
 pub(crate) const PIPES: [(&str, &str); 2] = [("up", "req"), ("down", "resp")];
 
+/// The two temporary folders of a run (pass 5), siblings under `aux/t`,
+/// which neither side may change: the runner's own (its `TMPDIR`, closed
+/// to the project), and the project's work folder, where the project writes
+/// and where a check's temporary paths are made (`tmp_path`, `tmpdir`, the
+/// project's own `TMPDIR`), so a check may hand the project a path to write.
+pub(crate) const RUNNER_TMP: &str = "t/runner";
+pub(crate) const PROJECT_WORK: &str = "t/project";
+
 impl Drop for Export {
     fn drop(&mut self) {
         // `remove_dir_all` does not follow a link the run left there.
@@ -203,9 +211,9 @@ fn export(
         "tree",
         "checks",
         "aux/home",
-        "aux/tmp",
+        "aux/t/runner",
         "aux/p/home",
-        "aux/p/tmp",
+        "aux/t/project",
     ] {
         std::fs::create_dir_all(made.dir.join(sub)).map_err(|e| failed(e.to_string()))?;
     }
@@ -426,6 +434,9 @@ pub struct Extra<'a> {
     /// The card's interface: the closed list of names the separation's
     /// proxies pass (`separation::proxied_names`). Empty: none.
     pub interface: &'a str,
+    /// Run without the separation (pass 5: a check that runs the project's
+    /// command line): its green is not verifiable.
+    pub shared: bool,
     /// Links laid in the tree (filled by the run itself).
     links: Vec<(String, PathBuf)>,
 }
@@ -437,6 +448,7 @@ impl<'a> Extra<'a> {
             overlay,
             deps,
             interface: "",
+            shared: false,
             links: Vec::new(),
         }
     }
@@ -717,7 +729,14 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
     # pytest's rewritten checks cached in the run's own folder, never read
     # back from the tree.
     sys.pycache_prefix = os.path.join(os.environ.get("TMPDIR", "/nonexistent"), "pycache")
-    boundary_class = [_boundary(project, names, pipes, tree, checks, os.environ.get("TMPDIR", ""), hits, current)]
+    if pipes is None:
+        # Without the separation (pass 5: a check that runs the project's
+        # command line): the tree on the path, no proxy, a green not
+        # verifiable.
+        sys.path[:0] = [tree, tree + "/src"]
+        boundary_class = [c["type"]("SubrosaNever", (BaseException,), {})]
+    else:
+        boundary_class = [_boundary(project, names, pipes, tree, checks, os.environ.get("TMPDIR", ""), hits, current)]
     return pytest.main(sys.argv[1:], plugins=[Report()])
 
 
@@ -853,7 +872,7 @@ fn command(
     let project_envs = |bin: &Path| {
         vec![
             ("HOME".to_string(), format!("{aux}/p/home")),
-            ("TMPDIR".to_string(), format!("{aux}/p/tmp")),
+            ("TMPDIR".to_string(), format!("{aux}/{PROJECT_WORK}")),
             ("LANG".to_string(), "en_US.UTF-8".to_string()),
             ("NO_COLOR".to_string(), "1".to_string()),
             ("NODE_NO_WARNINGS".to_string(), "1".to_string()),
@@ -873,7 +892,7 @@ fn command(
     };
     let mut envs = vec![
         ("HOME".to_string(), format!("{aux}/home")),
-        ("TMPDIR".to_string(), format!("{aux}/tmp")),
+        ("TMPDIR".to_string(), format!("{aux}/{RUNNER_TMP}")),
         ("LANG".to_string(), "en_US.UTF-8".to_string()),
         ("NO_COLOR".to_string(), "1".to_string()),
         ("FORCE_COLOR".to_string(), "0".to_string()),
@@ -909,7 +928,7 @@ fn command(
                     "names": separation::proxied_names(interface),
                     "checks": files,
                     "pipes": pipes,
-                    "tmp": format!("{aux}/tmp"),
+                    "tmp": format!("{aux}/{RUNNER_TMP}"),
                 }))
             };
             let hooks = export
@@ -1053,12 +1072,18 @@ fn command(
             let names = separation::literal(&separation::proxied_names(interface));
             let checks = separation::literal(files);
             let project = separation::literal(&separation::python_modules(&export.tree, files));
+            let separated = export.checks != export.tree;
+            let pipes_literal = if separated {
+                separation::literal(&pipes)
+            } else {
+                "None".to_string()
+            };
             let fill_at = |text: &str, root: &str| {
                 text.replace("__TREE__", &literal(root))
                     .replace("__FOLDER__", &literal(&folder.to_string_lossy()))
                     .replace("__VENV__", &venv_root)
                     .replace("__NAMES__", &names)
-                    .replace("__PIPES__", &separation::literal(&pipes))
+                    .replace("__PIPES__", &pipes_literal)
                     .replace("__PROJECT__", &project)
                     .replace("__CHECKS__", &checks)
             };
@@ -1089,14 +1114,15 @@ fn command(
                 script,
             };
             Ok(Line {
-                server: Some(py_server),
+                server: separated.then_some(py_server),
                 command: format!(
-                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --noconftest --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
+                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --basetemp={} --noconftest --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
                     quote(&python.to_string_lossy()),
                     quote(&boot.to_string_lossy()),
                     quote(&ini.to_string_lossy()),
                     quote(&mirror),
                     quote(&mirror),
+                    quote(&format!("{aux}/{PROJECT_WORK}/basetemp")),
                     quoted_files()
                 ),
                 envs,
@@ -1227,6 +1253,7 @@ pub fn run_checks_with(
         overlay: extra.overlay,
         deps: extra.deps,
         interface: extra.interface,
+        shared: extra.shared,
         links: Vec::new(),
     };
     // Rust has no separation: a check that reads the project's sources or
@@ -1259,7 +1286,7 @@ pub fn run_checks_with(
     for group in groups {
         before_each().map_err(|broken| Failure::NotVerifiable(broken.message()))?;
         let files: Vec<CheckFile> = group.iter().map(|check| (*check).clone()).collect();
-        let separated = separation::separated(ecosystem);
+        let separated = separation::separated(ecosystem) && !extra.shared;
         let made = match export(&runs_root, timeline, tree, &files, &extra, separated) {
             Ok(made) => made,
             Err(Laid::Taken(path)) => return Err(Failure::Taken(path)),
@@ -1287,7 +1314,7 @@ pub fn run_checks_with(
             ChecksRole::Shared
         };
         let Some(profile) =
-            checks_jail_profile_for(jail.data_dir, &made.dir, &made.aux.join("tmp"), role)
+            checks_jail_profile_for(jail.data_dir, &made.dir, &made.aux.join(RUNNER_TMP), role)
         else {
             return Err(Failure::NotVerifiable("no jail on this system".into()));
         };
@@ -1314,7 +1341,7 @@ pub fn run_checks_with(
                 let Some(project_profile) = checks_jail_profile_for(
                     jail.data_dir,
                     &made.dir,
-                    &made.aux.join("p/tmp"),
+                    &made.aux.join(PROJECT_WORK),
                     ChecksRole::Project {
                         server: &server.script,
                         mirror: &made.checks,
@@ -1431,6 +1458,10 @@ pub enum Status {
     GreenUnverifiable,
 }
 
+/// Why the green of a check that runs the project's command line proves
+/// nothing (pass 5).
+pub const CLI_UNVERIFIABLE: &str = "The checks passed, but one runs the project's command line, so they ran without the separation: a red there is reliable, a green is not proof.";
+
 /// Why a green of a runner that is not separated proves nothing.
 pub const UNVERIFIABLE: &str = "The checks passed, but their runner shares the process of the code under test: a red there is reliable, a green is not proof.";
 
@@ -1467,8 +1498,12 @@ pub struct Report {
     /// The objection seat's contestations (the adoption's, and this
     /// control's when it was asked): the label "checks contested".
     pub contested: Vec<super::Note>,
-    /// Contested here on a batch never sent back: back to its author, once.
+    /// A proved contestation on a batch never sent back: back to its
+    /// author, once, with the input and both results.
     pub back_to_author: bool,
+    /// The seat's rival, judged by the app (pass 5): proved, or set aside
+    /// and why. `None`: no seat, or not a verified green.
+    pub contestation: Option<super::objection::Contestation>,
     pub at: String,
 }
 
@@ -1513,6 +1548,7 @@ fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report
         no_mutant_drawn: false,
         contested: Vec::new(),
         back_to_author: false,
+        contestation: None,
         at: chrono::Utc::now().to_rfc3339(),
     }
 }
@@ -1640,7 +1676,7 @@ fn decide(control: &Control<'_>) -> Report {
         control.tree,
         loaded.manifest.ecosystem,
         &loaded.files,
-        &Extra::for_card(&[], &loaded.manifest.deps, &loaded.manifest.interface),
+        &loaded.extra(&[]),
         &same,
     ) {
         Ok(runs) => runs,
@@ -1687,10 +1723,14 @@ fn decide(control: &Control<'_>) -> Report {
         done.status = Status::GreenUnverifiable;
         done.reasons = vec![Reason::new("green_unverifiable", "", 0, UNVERIFIABLE)];
     }
-    done.contested
-        .clone_from(&loaded.manifest.sufficiency.contested);
+    // A check that runs the project's command line ran without the
+    // separation (pass 5): its green is not verifiable, said.
+    if done.status == Status::Green && loaded.manifest.sufficiency.shared {
+        done.status = Status::GreenUnverifiable;
+        done.reasons = vec![Reason::new("cli", "", 0, CLI_UNVERIFIABLE)];
+    }
     // Sufficiency, measured and shown: the mutants of the builder's diff,
-    // their fates to the objection seat. Never a status changed.
+    // their fates for the review. Never a status changed.
     if matches!(done.status, Status::Green | Status::GreenUnverifiable) {
         let seed = super::probe::seed();
         // A mutant that loops costs no more than a quarter more than the
@@ -1707,33 +1747,33 @@ fn decide(control: &Control<'_>) -> Report {
             && tried
                 .iter()
                 .all(|tried| tried.fate == super::mutation::Fate::Stillborn);
-        let survived = tried
-            .iter()
-            .any(|tried| tried.fate == super::mutation::Fate::Survived);
-        if let (Some(seat), true) = (control.seat, survived || done.no_mutant_drawn) {
-            let proposal = super::Proposal {
-                ecosystem,
-                files: loaded.files.clone(),
-            };
-            let message = super::objection::user_message(
-                &loaded.manifest.interface,
-                &proposal,
-                &super::objection::Evidence {
-                    notes: &loaded.manifest.sufficiency.notes,
-                    stubs_passed: &loaded.manifest.sufficiency.stubs_passed,
-                    stubs_unrun: loaded.manifest.sufficiency.stubs_unrun.as_deref(),
-                    mutants: &tried,
-                    no_mutant_drawn: done.no_mutant_drawn,
-                },
-            );
-            if let super::objection::Verdict::Contested(reasons) =
-                super::objection::decide(seat.contest(&message).as_deref())
-            {
-                done.back_to_author = !loaded.manifest.sufficiency.returned;
-                done.contested.extend(reasons.iter().map(super::Note::from));
-            }
-        }
         done.mutants = tried;
+    }
+    // A contestation is a proof the app runs (pass 5): only on a verified
+    // green, where the runner is apart from the code.
+    if done.status == Status::Green {
+        if let Some(seat) = control.seat {
+            let judged = contest(control, &loaded, seat);
+            if judged.proved {
+                let note = super::Note {
+                    rule: "two_behaviours".into(),
+                    path: String::new(),
+                    detail: format!(
+                        "The checks accept two behaviours for {}: the builder's code gives {}, a rival that passes every check gives {}.",
+                        judged.input,
+                        outcome_text(judged.builder.as_ref()),
+                        outcome_text(judged.rival.as_ref())
+                    ),
+                };
+                if loaded.manifest.sufficiency.returned {
+                    done.contested.push(note);
+                } else {
+                    done.back_to_author = true;
+                    done.contested.push(note);
+                }
+            }
+            done.contestation = Some(judged);
+        }
     }
     if let Some(project) = &control.project {
         done.project = project_checks(project);
@@ -1825,7 +1865,7 @@ fn mutation_probe(
             control.tree,
             ecosystem,
             &loaded.files,
-            &Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface),
+            &loaded.extra(&overlay),
             same,
         );
         match ran {
@@ -1851,6 +1891,347 @@ fn mutation_probe(
         .map(|(mutant, fate)| Tried { mutant, fate })
         .collect();
     (tried, code_diff)
+}
+
+/// The objection seat's rival for a verified green, judged by the app
+/// (pass 5): the checks run against the rival (condition a), then the
+/// seat's input called on the builder's code and on the rival, in the
+/// project's own process (condition b). Proved only if both hold.
+fn contest(
+    control: &Control<'_>,
+    loaded: &store::Loaded,
+    seat: &dyn super::ObjectionSeat,
+) -> super::objection::Contestation {
+    use super::objection::{self, Contestation, Reply, SetAside};
+    let ecosystem = loaded.manifest.ecosystem;
+    let lang = super::vet::lang(ecosystem);
+    let modules = super::probe::interface_modules(lang, &loaded.manifest.interface);
+    let proposal = super::Proposal {
+        ecosystem,
+        files: loaded.files.clone(),
+    };
+    let message = objection::rival_message(&loaded.manifest.interface, &modules, &proposal);
+    let set_aside = |why: SetAside, input: String, detail: String| Contestation {
+        proved: false,
+        set_aside: Some(why),
+        input,
+        builder: None,
+        rival: None,
+        why: String::new(),
+        detail,
+    };
+    let rival = match objection::read(seat.contest(&message).as_deref()) {
+        Reply::Rival(rival) => rival,
+        Reply::None => return set_aside(SetAside::NoRoom, String::new(), String::new()),
+        Reply::Unread(why) => return set_aside(SetAside::Unread, String::new(), why),
+    };
+    let input = objection::input_text(&rival);
+    let names = separation::proxied_names(&loaded.manifest.interface);
+    if !modules.contains(&rival.path) || !names.contains(&rival.call) {
+        return set_aside(
+            SetAside::NotTheModule,
+            input,
+            format!(
+                "{} is not a module and a function the card names",
+                rival.path
+            ),
+        );
+    }
+    let overlay = [CheckFile {
+        path: rival.path.clone(),
+        content: rival.content.clone(),
+    }];
+    let same = || Ok(());
+    // (a) Every check passes on the rival.
+    let green = run_checks_with(
+        control.jail,
+        control.timeline,
+        control.tree,
+        ecosystem,
+        &loaded.files,
+        &loaded.extra(&overlay),
+        &same,
+    )
+    .ok()
+    .map(|runs| {
+        loaded
+            .files
+            .iter()
+            .all(|file| super::probe::green(&runs, &file.path) == Some(true))
+    });
+    // (b) The input, on the builder's code and on the rival.
+    let builder = evaluate(control, loaded, &[], &rival);
+    let rival_outcome = evaluate(control, loaded, &overlay, &rival);
+    let why = objection::judge(green, &builder, &rival_outcome);
+    Contestation {
+        proved: why.is_none(),
+        set_aside: why,
+        input,
+        builder: Some(builder),
+        rival: Some(rival_outcome),
+        why: rival.why.clone(),
+        detail: String::new(),
+    }
+}
+
+fn outcome_text(outcome: Option<&super::objection::Outcome>) -> String {
+    use super::objection::Outcome;
+    match outcome {
+        Some(Outcome::Value(value)) => value.clone(),
+        Some(Outcome::Raised(name)) => format!("an exception {name}"),
+        Some(Outcome::Unknown(why)) => format!("nothing comparable ({why})"),
+        None => "nothing".into(),
+    }
+}
+
+/// A JSON value of the seat's, as the separation's wire writes it.
+fn wire_arg(ecosystem: Ecosystem, value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| wire_arg(ecosystem, item)).collect())
+        }
+        Value::Object(map) => {
+            let pairs: Vec<Value> = map
+                .iter()
+                .map(|(key, item)| {
+                    Value::Array(vec![Value::String(key.clone()), wire_arg(ecosystem, item)])
+                })
+                .collect();
+            if ecosystem == Ecosystem::Pytest {
+                serde_json::json!({ "$dict": pairs })
+            } else {
+                serde_json::json!({ "$object": pairs })
+            }
+        }
+        other => other.clone(),
+    }
+}
+
+/// What the call `rival.call(rival.args)` gives on the builder's tree with
+/// `overlay` over it, measured in the project's own process, under its own
+/// jail, by the separation's wire: a value, an exception by its name, or
+/// nothing comparable.
+fn evaluate(
+    control: &Control<'_>,
+    loaded: &store::Loaded,
+    overlay: &[CheckFile],
+    rival: &super::objection::Rival,
+) -> super::objection::Outcome {
+    use super::objection::Outcome;
+    use std::io::{BufRead as _, Write as _};
+    let unknown = |why: &str| Outcome::Unknown(why.to_string());
+    let ecosystem = loaded.manifest.ecosystem;
+    let jail = control.jail;
+    let Ok(runs_root) = validated_runs_root(jail) else {
+        return unknown("no runs folder");
+    };
+    let mut extra = loaded.extra(overlay);
+    if super::deps::lent(extra.deps, "node_modules") && ecosystem == Ecosystem::NodeTest {
+        extra
+            .links
+            .push(("node_modules".into(), jail.folder.join("node_modules")));
+    }
+    let Ok(made) = export(
+        &runs_root,
+        control.timeline,
+        control.tree,
+        &[],
+        &extra,
+        true,
+    ) else {
+        return unknown("the tree could not be exported");
+    };
+    let Ok(line) = command(
+        ecosystem,
+        &[],
+        &made,
+        jail,
+        extra.deps,
+        &loaded.manifest.interface,
+        &token(),
+    ) else {
+        return unknown("no runner");
+    };
+    let Some(server) = line.server else {
+        return unknown("not separated");
+    };
+    use crate::hermes_bridge::headless::{checks_jail_profile_for, ChecksRole};
+    let Some(profile) = checks_jail_profile_for(
+        jail.data_dir,
+        &made.dir,
+        &made.aux.join(PROJECT_WORK),
+        ChecksRole::Project {
+            server: &server.script,
+            mirror: &made.checks,
+        },
+    ) else {
+        return unknown("no jail on this system");
+    };
+    let profile_path = made.dir.join("project.sb");
+    if write_file(&profile_path, profile.as_bytes(), false).is_err() {
+        return unknown("the profile could not be written");
+    }
+    let launch = Launch {
+        profile: Some(profile_path),
+        envs: Vec::new(),
+        closed: true,
+    };
+    let module = if ecosystem == Ecosystem::Pytest {
+        rival
+            .path
+            .strip_prefix("src/")
+            .unwrap_or(&rival.path)
+            .trim_end_matches(".py")
+            .replace('/', ".")
+    } else {
+        rival.path.clone()
+    };
+    let messages = [
+        serde_json::json!({"op": "import", "module": module}),
+        serde_json::json!({"op": "attr", "module": module, "name": rival.call}),
+    ];
+    let args: Vec<serde_json::Value> = rival
+        .args
+        .iter()
+        .map(|arg| wire_arg(ecosystem, arg))
+        .collect();
+    let [(up_dir, up), (down_dir, down)] = PIPES;
+    let request = made.aux.join(up_dir).join(up);
+    let reply = made.aux.join(down_dir).join(down);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let deadline = jail.deadline.min(Duration::from_secs(30));
+    std::thread::scope(|scope| {
+        let served = scope.spawn(|| {
+            jailed_run::run_until(
+                &jailed_run::Request {
+                    launch: &launch,
+                    command: &server.command,
+                    cwd: &made.tree,
+                    stdin: Vec::new(),
+                    deadline,
+                    extra: server.envs.clone(),
+                },
+                &jailed_run::Unwatched,
+                &stop,
+            )
+        });
+        let (send, receive) = std::sync::mpsc::channel();
+        let (request, reply, messages, args) = (
+            request.clone(),
+            reply.clone(),
+            messages.clone(),
+            args.clone(),
+        );
+        // The app's own side of the wire, on a thread of its own: a server
+        // that never opens its pipes would block it, never the control.
+        std::thread::spawn(move || {
+            let talk = || -> Option<serde_json::Value> {
+                let mut writer = open_fifo(&request, true)?;
+                let mut reader = std::io::BufReader::new(open_fifo(&reply, false)?);
+                let mut ask = |message: &serde_json::Value| -> Option<serde_json::Value> {
+                    writeln!(writer, "{message}").ok()?;
+                    let mut line = String::new();
+                    reader.read_line(&mut line).ok()?;
+                    serde_json::from_str(&line).ok()
+                };
+                // The module, the name, then the call by the name's handle.
+                let mut answer = serde_json::Value::Null;
+                for message in &messages {
+                    answer = ask(message)?;
+                    if answer.get("ok").is_none() {
+                        return Some(answer);
+                    }
+                }
+                let Some(handle) = answer["ok"]["$handle"].as_u64() else {
+                    return Some(serde_json::json!({"refused": "the name is not a function"}));
+                };
+                ask(&serde_json::json!({"op": "call", "h": handle, "args": args, "kwargs": {}}))
+            };
+            let _ = send.send(talk());
+        });
+        let outcome = match receive.recv_timeout(deadline).ok().flatten() {
+            Some(answer) => read_answer(&answer),
+            None => unknown("the project's process did not answer in time"),
+        };
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = served.join();
+        outcome
+    })
+}
+
+/// One end of a pipe of the app's, opened without ever blocking for good:
+/// the writing end retried while no reader is there (bounded), the reading
+/// end opened at once; then both made blocking again.
+fn open_fifo(path: &Path, write: bool) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::os::unix::io::AsRawFd as _;
+    let started = std::time::Instant::now();
+    let file = loop {
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(!write)
+            .write(write)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+        match options.open(path) {
+            Ok(file) => break file,
+            Err(error)
+                if error.raw_os_error() == Some(libc::ENXIO)
+                    && started.elapsed() < Duration::from_secs(20) =>
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    };
+    // SAFETY: fcntl(2) on a descriptor this function owns.
+    unsafe {
+        let flags = libc::fcntl(file.as_raw_fd(), libc::F_GETFL);
+        if flags < 0 || libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) < 0
+        {
+            return None;
+        }
+    }
+    Some(file)
+}
+
+impl store::Loaded {
+    /// What a run of this batch lays over the tree: `overlay`, the lent
+    /// folders, the card's interface, and whether it runs separated.
+    pub(crate) fn extra<'a>(&'a self, overlay: &'a [CheckFile]) -> Extra<'a> {
+        let mut extra = Extra::for_card(overlay, &self.manifest.deps, &self.manifest.interface);
+        extra.shared = self.manifest.sufficiency.shared;
+        extra
+    }
+}
+
+/// What one reply of the separation's wire says, as an outcome.
+fn read_answer(answer: &serde_json::Value) -> super::objection::Outcome {
+    use super::objection::Outcome;
+    if let Some(raised) = answer.get("raise") {
+        return Outcome::Raised(
+            raised
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("Error")
+                .to_string(),
+        );
+    }
+    if let Some(value) = answer.get("ok") {
+        if value.to_string().contains("\"$handle\"") {
+            return Outcome::Unknown("a value that is not data".into());
+        }
+        return Outcome::Value(value.to_string());
+    }
+    Outcome::Unknown(
+        answer
+            .get("refused")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("an answer the app does not read")
+            .chars()
+            .take(200)
+            .collect(),
+    )
 }
 
 /// Whether the store still holds `batch` of `task` as `files`: read again
