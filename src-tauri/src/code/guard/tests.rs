@@ -1340,11 +1340,12 @@ fn a_stop_finds_the_runs_session_after_a_compression() {
     );
 }
 
-/// In the app a completion is reported before its calls are checked: its
-/// turn starts there, so a later turn's answers past the budget start their
-/// count over; a delegated child's completions never count.
+/// A turn's completions after the budget is reached (C1.6): each turn
+/// starts its own count, and since C8.1's pass 8 a delegated child's
+/// completion counts as the agent's own: one completion at most passes the
+/// cap, in all, the child's included.
 #[test]
-fn completions_start_their_turn_and_a_childs_do_not_count() {
+fn completions_start_their_turn_and_a_childs_count_too() {
     let service = crate::code::service::ensure_started().unwrap();
     set_price_table(kimi_table());
     let guard = Arc::new(RunGuard::new(
@@ -1360,45 +1361,90 @@ fn completions_start_their_turn_and_a_childs_do_not_count() {
             r#"{{"session_id":"session-guard-turns","model":"kimi-k2-7-code","prompt_tokens":10,"output_tokens":1,"api_request_id":"{request}","subagent":{subagent}}}"#
         )
     };
-    // A turn's own completions short of the limit, then a child's: never
-    // the stop (WRAP_UP_COMPLETIONS is one since C1.6's fix after C8.1's
-    // pass 7, so the first turn has none of its own here).
-    let own = WRAP_UP_COMPLETIONS as usize - 1;
-    for index in 0..own {
-        post(
-            service.port,
-            &service.token,
-            "/guard/usage",
-            &report(&format!("t1:api:{}", index + 1), false),
-        );
-    }
-    for request in ["c:api:1", "c:api:2", "c:api:3"] {
-        post(
-            service.port,
-            &service.token,
-            "/guard/usage",
-            &report(request, true),
-        );
-    }
-    assert!(!guard.take_stop(), "a child's completions counted");
-    // The next turn: its answers count from zero, and its limit stops it.
-    for index in 0..own {
-        post(
-            service.port,
-            &service.token,
-            "/guard/usage",
-            &report(&format!("t2:api:{}", index + 1), false),
-        );
-    }
-    assert!(!guard.take_stop(), "the new turn kept the last one's count");
+    // A child's completion after the cap: the stop.
     post(
         service.port,
         &service.token,
         "/guard/usage",
-        &report(&format!("t2:api:{}", own + 1), false),
+        &report("c:api:1", true),
+    );
+    assert!(
+        guard.take_stop(),
+        "a child's completion passed the cap uncounted"
+    );
+    // The next turn: its count starts over, and its own completion stops it.
+    post(
+        service.port,
+        &service.token,
+        "/guard/usage",
+        &report("t2:api:1", false),
     );
     assert!(guard.take_stop());
     unregister("session-guard-turns");
+}
+
+/// The audit's C16-CHILD essai (C8.1, pass 8), ported: after the cap, a
+/// delegated child that asks for a tool at each completion, or answers
+/// without one, passes one completion at most before the stop; no new
+/// child starts (its `delegate_task` is refused) and the running child's
+/// calls are refused.
+#[test]
+fn audit_c81f_a_childs_completions_after_the_cap() {
+    let tokens = Tokens {
+        prompt: 10,
+        completion: 1,
+        cached: 0,
+    };
+    let guard = RunGuard::new("run_audit_child", Driver::App, Some(0.01), 0.0);
+    guard.reach_budget(0.011);
+    let mut delegate = call("parent", "t", "d0", "delegate_task", "d0");
+    delegate.api_request_id = "t:api:9".into();
+    assert!(
+        matches!(guard.check(&delegate), Verdict::Block(_)),
+        "a new child starts after the cap"
+    );
+    let _ = guard.take_stop();
+    let guard = RunGuard::new("run_audit_child", Driver::App, Some(0.01), 0.0);
+    guard.reach_budget(0.011);
+    let mut stopped_at = None;
+    for index in 0..10 {
+        guard.record_completion_of(
+            false,
+            completion("kimi-k2-7-code", tokens, false),
+            Some(&kimi_table()),
+        );
+        let mut child = call(
+            "child",
+            "t",
+            &format!("c{index}"),
+            "terminal",
+            &format!("c{index}"),
+        );
+        child.subagent = true;
+        child.api_request_id = format!("child:api:{index}");
+        assert!(matches!(guard.check(&child), Verdict::Block(_)));
+        if guard.take_stop() {
+            stopped_at = Some(index + 1);
+            break;
+        }
+    }
+    assert_eq!(
+        stopped_at,
+        Some(1),
+        "a child passed more than one completion"
+    );
+    let guard = RunGuard::new("run_audit_child2", Driver::App, Some(0.01), 0.0);
+    guard.reach_budget(0.011);
+    let mut n = 0;
+    while n < 10 && !guard.take_stop() {
+        guard.record_completion_of(
+            false,
+            completion("kimi-k2-7-code", tokens, false),
+            Some(&kimi_table()),
+        );
+        n += 1;
+    }
+    assert_eq!(n, 1, "a child answering without a tool was never stopped");
 }
 
 /// The person's message waits in the queue when the turn is stopped: the

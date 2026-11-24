@@ -146,15 +146,53 @@ fn a_budget_stop_names_what_was_billed() {
         remaining: None,
         budget_tail: Some(wrap_up_outcome(false, true)),
     }
-    .with_budget_sentence(0.02, 0.028_184);
+    .with_budget_sentence(0.02, 0.028_184, false);
     let reason = finish.reason.unwrap();
     assert!(
         reason.contains("$0.02 was reached (spent $0.0282)"),
         "{reason}"
     );
     // A finish of another kind keeps its own reason.
-    let other = Finish::failed("x").with_budget_sentence(0.02, 1.0);
+    let other = Finish::failed("x").with_budget_sentence(0.02, 1.0, false);
     assert_eq!(other.reason.as_deref(), Some("x"));
+}
+
+/// C1.6, after C8.1's pass 8 (the audit's F6): the amount the stop sentence
+/// names is the one the ledger at the run's end says, tested at the site
+/// that passes it; a cost partly estimated is said "about".
+#[test]
+fn the_stop_sentence_takes_the_ledgers_amount_at_its_call_site() {
+    let baseline = crate::carpe_diem::cache_stats::CacheStats {
+        turns: 2,
+        cost_usdc_micro: 4_000,
+        ..Default::default()
+    };
+    let budget = BudgetMeter::new(0.02, 0.0, baseline);
+    let stopped = || Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(true, false)),
+    };
+    let billed = crate::carpe_diem::cache_stats::CacheStats {
+        turns: 9,
+        cost_usdc_micro: 4_000 + 25_175,
+        ..Default::default()
+    };
+    let (finish, spent) = settle_finish(stopped(), &budget, billed);
+    assert!((spent - 0.025_175).abs() < 1e-9, "{spent}");
+    let reason = finish.reason.unwrap();
+    assert!(reason.contains("(spent $0.0252)"), "{reason}");
+    assert!(!reason.contains("about"), "{reason}");
+    let estimated = crate::carpe_diem::cache_stats::CacheStats {
+        estimated_turns: 1,
+        ..billed
+    };
+    let (finish, _) = settle_finish(stopped(), &budget, estimated);
+    assert!(
+        finish.reason.unwrap().contains("(spent about $0.0252)"),
+        "an estimate is said as one"
+    );
 }
 
 #[test]

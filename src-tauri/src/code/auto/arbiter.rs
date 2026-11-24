@@ -475,6 +475,9 @@ pub(crate) fn charge(lineage: &[String], reply: &Reply) {
                 completion_tokens: reply.completion_tokens,
                 cost_usdc_micro: (reply.cost_usd * 1_000_000.0).ceil() as u64,
                 cost_reported: true,
+                // Pass 8: an estimate is said as one (the stop sentence's
+                // "about").
+                estimated: reply.estimated,
                 ..Default::default()
             });
         }

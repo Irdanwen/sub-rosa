@@ -106,6 +106,36 @@ pub fn endpoint(base: &str) -> Option<String> {
     (!url.contains("/router")).then_some(url)
 }
 
+/// The billed cost of a reply, in micro-USDC, read on the operator's header
+/// (pass 8: `X-Carpe-Cost-Usdc-Micro`, seen on a real call on `/v1`).
+#[must_use]
+pub fn billed_micro(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get("x-carpe-cost-usdc-micro")?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The reply's body with the billed cost of its header laid in its usage
+/// (pass 8), where [`usd_of`] reads it.
+#[must_use]
+pub fn with_billed(mut value: serde_json::Value, billed: Option<u64>) -> serde_json::Value {
+    if let Some(micro) = billed {
+        if let Some(object) = value.as_object_mut() {
+            let usage = object
+                .entry("usage")
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(usage) = usage.as_object_mut() {
+                usage.insert("carpe_cost_usdc_micro".into(), micro.into());
+            }
+        }
+    }
+    value
+}
+
 fn usd_of(value: &serde_json::Value) -> (f64, bool) {
     let usage = value.get("usage");
     let micro = usage
@@ -207,6 +237,9 @@ impl Judge for CarpeJudge {
             if !status.is_success() {
                 return Err(Failure::Status(status.as_u16()));
             }
+            // Pass 8 (C1.6): the operator bills on `/v1` in a header
+            // (`X-Carpe-Cost-Usdc-Micro`), not in the body: read there first.
+            let billed = billed_micro(response.headers());
             let value: serde_json::Value = response.json().await.map_err(|error| {
                 if error.is_timeout() {
                     Failure::Timeout
@@ -214,7 +247,7 @@ impl Judge for CarpeJudge {
                     Failure::Unreadable
                 }
             })?;
-            reply_of(&value).ok_or(Failure::Unreadable)
+            reply_of(&with_billed(value, billed)).ok_or(Failure::Unreadable)
         })
     }
 }
@@ -471,5 +504,30 @@ mod tests {
         let reply = reply_of(&silent).unwrap();
         assert!(reply.estimated);
         assert!(reply.cost_usd > 2000.0 * 0.0715 / 1e6);
+    }
+
+    /// C1.6, after C8.1's pass 8: `/v1` bills the judge in a header
+    /// (`X-Carpe-Cost-Usdc-Micro`, read on a real call: 127 for a call the
+    /// ledger billed $0.000127), not in its body: the cost is read there,
+    /// and is no estimate.
+    #[test]
+    fn the_judges_cost_is_read_on_its_bill() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-carpe-cost-usdc-micro", "127".parse().unwrap());
+        assert_eq!(billed_micro(&headers), Some(127));
+        let body = serde_json::json!({
+            "choices": [{"message": {"content": "{}"}}],
+            "usage": {"prompt_tokens": 1694, "completion_tokens": 16}
+        });
+        let reply = reply_of(&with_billed(body.clone(), billed_micro(&headers))).unwrap();
+        assert!(
+            (reply.cost_usd - 0.000_127).abs() < 1e-12,
+            "{}",
+            reply.cost_usd
+        );
+        assert!(!reply.estimated);
+        let reply = reply_of(&with_billed(body, None)).unwrap();
+        assert!(reply.estimated, "no bill: an estimate, said as one");
+        assert_eq!(billed_micro(&reqwest::header::HeaderMap::new()), None);
     }
 }

@@ -365,14 +365,14 @@ impl RunGuard {
     }
 
     /// As [`Self::record_completion`]; `own` is false for a delegated
-    /// child's completion, which does not count toward stopping the turn
-    /// after the wrap-up (the agent's own answers do).
+    /// child's completion. Since C1.6's fix after C8.1's pass 8 a child's
+    /// completion counts toward stopping the turn after the wrap-up as the
+    /// agent's own do: one completion at most passes the cap, in all.
     pub fn record_completion_of(&self, own: bool, completion: Completion, table: Option<&Table>) {
+        let _ = own;
         let reached = {
             let mut state = self.lock();
-            if own {
-                state.count_after_wrap_up();
-            }
+            state.count_after_wrap_up();
             let Some(table) = table else {
                 // The table could not be read: the completion waits.
                 let pending = state.pending.entry(completion.model.clone()).or_default();
@@ -450,10 +450,10 @@ impl RunGuard {
 
     /// As [`Self::record_unmetered`], for the run's own session or not.
     pub fn record_unmetered_of(&self, own: bool) {
+        let _ = own;
         let mut state = self.lock();
-        if own {
-            state.count_after_wrap_up();
-        }
+        // Pass 8: a child's completion counts as the agent's (C1.6).
+        state.count_after_wrap_up();
         if !state.unmetered {
             state.unmetered = true;
             state.push(CodeEvent::Error {

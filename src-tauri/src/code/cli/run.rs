@@ -92,9 +92,9 @@ impl Finish {
 
     /// The budget's stop sentence, with `spent` as billed by the last usage
     /// received, once the run's last completion is metered.
-    fn with_budget_sentence(mut self, limit_usd: f64, spent_usd: f64) -> Self {
+    fn with_budget_sentence(mut self, limit_usd: f64, spent_usd: f64, estimated: bool) -> Self {
         if let Some(tail) = self.budget_tail.take() {
-            self.reason = Some(budget_sentence(limit_usd, spent_usd, tail));
+            self.reason = Some(budget_sentence(limit_usd, spent_usd, tail, estimated));
         }
         self
     }
@@ -337,12 +337,12 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     local_session::clear();
     let egress_lost = session.egress_lost;
     let stats = cache_stats::snapshot();
-    state.spent_usd = budget.spent_usd(stats);
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
     // The budget's stop sentence names what the last usage billed (C1.6).
-    let finish = finish.with_budget_sentence(budget.limit_usd(), state.spent_usd);
+    let (finish, spent) = settle_finish(finish, &budget, stats);
+    state.spent_usd = spent;
     // The turn ended on its own, and its last completion, metered after it,
     // crossed the budget: the run did reach it.
     let finish = match finish {
@@ -1425,12 +1425,30 @@ fn wrap_up_outcome(stopped: bool, concluded: bool) -> &'static str {
 
 /// The sentence of a run the budget stopped: the cap, what was billed, how
 /// the turn ended.
-fn budget_sentence(limit_usd: f64, spent_usd: f64, tail: &str) -> String {
+fn budget_sentence(limit_usd: f64, spent_usd: f64, tail: &str, estimated: bool) -> String {
+    // Pass 8: a cost partly estimated (the Auto judge's, when its reply
+    // carried no bill) is said "about".
+    let about = if estimated { "about " } else { "" };
     format!(
-        "The run budget of ${} was reached (spent ${:.4}); {}",
+        "The run budget of ${} was reached (spent {about}${:.4}); {}",
         dollars(limit_usd),
         spent_usd,
         tail
+    )
+}
+
+/// The run's finish once its last completion is metered (C1.6, after C8.1's
+/// pass 8: the amount passed to the stop sentence, tested at this site):
+/// what the ledger at `stats` says was spent, and the sentence with it.
+fn settle_finish(
+    finish: Finish,
+    budget: &BudgetMeter,
+    stats: cache_stats::CacheStats,
+) -> (Finish, f64) {
+    let spent = budget.spent_usd(stats);
+    (
+        finish.with_budget_sentence(budget.limit_usd(), spent, budget.estimated(stats)),
+        spent,
     )
 }
 
