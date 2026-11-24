@@ -224,5 +224,5 @@ pub fn judge(
 #[must_use]
 pub fn input_text(rival: &Rival) -> String {
     let args: Vec<String> = rival.args.iter().map(ToString::to_string).collect();
-    format!("{}({})", rival.call, args.join(", "))
+    super::exec::kept(&format!("{}({})", rival.call, args.join(", ")))
 }

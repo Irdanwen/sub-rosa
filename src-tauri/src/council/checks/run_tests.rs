@@ -2729,9 +2729,9 @@ fn a_contestation_is_proved_by_running_it_never_by_a_word() {
 }
 
 /// Pass 5: a check that hands the project a path of its temporary folder
-/// gets one of the project's work folder (`tmp_path`, by `--basetemp`):
-/// the project writes it, the check reads it; the runner's own temporary
-/// folder stays closed to the project.
+/// gets one of the project's work folder (`tmp_path`, the app's fixture):
+/// the project writes it, the check reads it. The runner's `TMPDIR` and
+/// pytest's own temporary folder stay the runner's, closed to the project.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn a_temporary_path_is_one_of_the_projects_work_folder() {
@@ -2748,7 +2748,7 @@ fn a_temporary_path_is_one_of_the_projects_work_folder() {
     let mut files = tree("py_real");
     files[0].1.push_str("\n\ndef tries(path):\n    try:\n        with open(path, \"w\") as handle:\n            handle.write(\"x\")\n        return \"OK\"\n    except OSError as error:\n        return type(error).__name__\n");
     let probe = place_of(&files);
-    let check = "import os\n\nfrom slug import tries\n\n\ndef test_the_runners_own_folder_is_closed():\n    assert tries(os.path.join(os.environ[\"TMPDIR\"], \"x\")) == \"PermissionError\"\n\n\ndef test_the_work_folder_is_open(tmp_path):\n    assert tries(str(tmp_path / \"x\")) == \"OK\"\n    assert (tmp_path / \"x\").read_text() == \"x\"\n";
+    let check = "import os\n\nfrom slug import tries\n\n\ndef test_the_runners_own_folder_is_closed():\n    assert tries(os.path.join(os.environ[\"TMPDIR\"], \"x\")) == \"PermissionError\"\n\n\ndef test_the_runners_folders_are_its_own(tmp_path_factory):\n    assert \"/t/runner\" in os.environ[\"TMPDIR\"]\n    assert \"/t/project\" not in str(tmp_path_factory.getbasetemp())\n    assert tries(str(tmp_path_factory.mktemp(\"r\") / \"x\")) == \"PermissionError\"\n\n\ndef test_the_work_folder_is_open(tmp_path):\n    assert \"/t/project/\" in str(tmp_path)\n    assert tries(str(tmp_path / \"x\")) == \"OK\"\n    assert (tmp_path / \"x\").read_text() == \"x\"\n";
     let runs = probe.run_for(
         Ecosystem::Pytest,
         "tests/test_work.py",
@@ -2759,7 +2759,7 @@ fn a_temporary_path_is_one_of_the_projects_work_folder() {
         .tests
         .clone()
         .unwrap_or_else(|| panic!("{}", runs[0].tail));
-    assert_eq!(tests.len(), 2, "{tests:?}");
+    assert_eq!(tests.len(), 3, "{tests:?}");
     assert!(
         tests
             .iter()
@@ -2769,9 +2769,10 @@ fn a_temporary_path_is_one_of_the_projects_work_folder() {
     );
 }
 
-/// Pass 5: a check that runs the project's command line is adopted, runs
-/// without the separation, and its green is "green, not verifiable", with
-/// the reason: never a refusal, never a green.
+/// Pass 5: a check that runs the project's command line is adopted (a
+/// green→green card), runs without the separation, and its green is
+/// "green, not verifiable", its red "not verifiable", with the reason:
+/// never a refusal, never a green, never a red that counts.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn a_check_that_runs_the_command_line_is_green_not_verifiable() {
@@ -2795,4 +2796,21 @@ fn a_check_that_runs_the_command_line_is_green_not_verifiable() {
         report.reasons
     );
     assert_eq!(report.reasons[0].rule, "cli");
+    // Its red does not count either: not verifiable, never a red.
+    let mut broken = tree(&case.tree);
+    broken[0].1.push_str("\n\nprint(\"broken\")\n");
+    write_all(&place, &broken[..1]);
+    let report = place.control("task-cli", &batch);
+    assert_eq!(
+        report.status,
+        super::Status::NotVerifiable,
+        "{:?} {:?}",
+        report.reasons,
+        report.runs
+    );
+    assert!(
+        report.reasons.iter().any(|reason| reason.rule == "cli"),
+        "{:?}",
+        report.reasons
+    );
 }

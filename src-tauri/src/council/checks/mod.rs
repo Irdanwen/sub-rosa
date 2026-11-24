@@ -295,7 +295,7 @@ impl Reason {
             "no_interface_named" => crate::tr!("The card names no interface: the checks cannot be held to one."),
             "duplicate_test" => crate::tr!("Two tests of this check share a name: one hides the other."),
             "two_behaviours" => crate::tr!("These checks accept two behaviours for one input: a rival implementation passes every one of them and answers otherwise than the builder's code."),
-            "cli" => crate::tr!("These checks passed, but one runs the project's command line, so they ran without the separation: a red there is reliable, a green is not proof."),
+            "cli" => crate::tr!("One of these checks runs the project's command line, so they ran without the separation: neither their red nor their green is verifiable."),
             "path" | "path_taken" | "bounds" => crate::tr!("This check is not a new test file where its runner looks for one."),
             "unreadable" | "ecosystem_unknown" => crate::tr!("The check author's reply cannot be read."),
             "family" => crate::tr!("The check author runs on the builder's family of models."),

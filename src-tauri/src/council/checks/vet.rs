@@ -493,7 +493,7 @@ static PY_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         (
             "dynamic",
-            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__|fcntl|gc|resource|__dict__|__code__|__defaults__|__closure__|__globals__|__wrapped__|__qualname__|__doc__)\b",
+            r"(^|[^.\w])(exec|eval|compile|__import__|globals|locals|vars|getattr|setattr|delattr)\s*\(|\b(importlib|builtins|__builtins__|inspect|ctypes|subprocess|shutil|threading|multiprocessing|_pytest|__file__|__loader__|__spec__|fcntl|gc|resource|__dict__|__code__|__defaults__|__closure__|__globals__|__wrapped__|__qualname__|__doc__)\b",
             "Builds or reaches code at run time.",
         ),
         (
@@ -1650,9 +1650,54 @@ fn js_framework_names(code: &str, aliases: &[(String, String)]) -> BTreeSet<Stri
     names
 }
 
-/// The note of a Python check that runs a program (pass 5): its batch runs
-/// without the separation, its green "green, not verifiable".
+/// The note of a Python check that runs the project's command line, in the
+/// one closed form [`command_line_only`] reads (pass 5): its batch runs
+/// without the separation, and neither its red nor its green is verifiable.
 pub const CLI_RULE: &str = "cli";
+
+/// The first line naming `subprocess` when EVERY use of it in the check
+/// (`raw`, its code view `code`) is of the closed form: `import subprocess`
+/// alone on its line, or `subprocess.run([sys.executable, "<script>.py",
+/// "<literal>"...], capture_output=True, text=True)` where the script is
+/// named in the card's `interface`; `None` otherwise (none at all, or one
+/// use of another form: a refusal).
+#[must_use]
+pub fn command_line_only(raw: &str, code: &str, interface: &str) -> Option<usize> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bsubprocess\b"));
+    static IMPORT: LazyLock<Regex> =
+        LazyLock::new(|| fixed(r"(?m)^[ \t]*import[ \t]+subprocess[ \t]*$"));
+    static RUN: LazyLock<Regex> = LazyLock::new(|| {
+        fixed(
+            r#"subprocess[ \t]*\.[ \t]*run[ \t]*\([ \t]*\[[ \t]*sys[ \t]*\.[ \t]*executable[ \t]*,[ \t]*"([A-Za-z0-9_][A-Za-z0-9_./-]*\.py)"(?:[ \t]*,[ \t]*"[^"\\\n]*")*[ \t]*\](?:[ \t]*,[ \t]*(?:capture_output|text)[ \t]*=[ \t]*True)*[ \t]*\)"#,
+        )
+    });
+    let uses: Vec<usize> = WORD.find_iter(code).map(|found| found.start()).collect();
+    if uses.is_empty() {
+        return None;
+    }
+    let mut allowed = BTreeSet::new();
+    for found in IMPORT.find_iter(raw) {
+        if let Some(word) = WORD.find(&raw[found.range()]) {
+            allowed.insert(found.start() + word.start());
+        }
+    }
+    for found in RUN.captures_iter(raw) {
+        let script = &found[1];
+        if script.contains("..") || script.starts_with('-') || !interface.contains(script) {
+            return None;
+        }
+        if let Some(whole) = found.get(0) {
+            allowed.insert(whole.start());
+        }
+    }
+    // Every use, on the code view (strings blanked, offsets kept), is one
+    // of the allowed ones.
+    if uses.iter().all(|at| allowed.contains(at)) {
+        Some(line_of(code, uses[0]))
+    } else {
+        None
+    }
+}
 
 /// Vets one batch against the card's interface: a decision, never a cut.
 #[must_use]
@@ -1684,7 +1729,26 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
     for file in &proposal.files {
         let raw = file.content.as_str();
         let path = file.path.as_str();
-        let code = code_view(lang, raw);
+        let mut code = code_view(lang, raw);
+        // Pass 5: a Python check that runs the project's command line is
+        // no refusal when EVERY use of `subprocess` is of one closed form
+        // (`command_line_only`): no `-c`, no shell, no other interpreter,
+        // no other call. Those uses only are blanked before the rules run
+        // (anything else on their lines is still read), the batch runs
+        // without the separation, and neither its red nor its green
+        // counts. Any other use stays a `dynamic` refusal.
+        if lang == Lang::Python {
+            if let Some(line) = command_line_only(raw, &code, interface) {
+                static WORD: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bsubprocess\b"));
+                code = WORD.replace_all(&code, "          ").into_owned();
+                asked.push(Reason::new(
+                    CLI_RULE,
+                    path,
+                    line,
+                    "Runs the project's command line: run without the separation, neither its red nor its green is verifiable.",
+                ));
+            }
+        }
         let bound = aliases(lang, raw);
         let plain = dealiased(&code, &bound);
         let lower = code.to_ascii_lowercase();
@@ -1738,20 +1802,6 @@ pub fn vet_with(proposal: &Proposal, interface: &str, context: &Context) -> Deci
                         refused.push(Reason::new(rule.id, path, line, rule.detail));
                     }
                 }
-            }
-        }
-        // Pass 5: a Python check that runs a program (the project's command
-        // line, `subprocess`) is no refusal: its batch runs without the
-        // separation and its green is "green, not verifiable", said.
-        if lang == Lang::Python {
-            static CLI: LazyLock<Regex> = LazyLock::new(|| fixed(r"\bsubprocess\b"));
-            if let Some(found) = CLI.find(&code) {
-                asked.push(Reason::new(
-                    CLI_RULE,
-                    path,
-                    line_of(&code, found.start()),
-                    "Runs a program (the project's command line): run without the separation, its green is not verifiable.",
-                ));
             }
         }
         // JavaScript's process, unless the check binds the name itself (a

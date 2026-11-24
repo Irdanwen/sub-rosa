@@ -119,10 +119,12 @@ struct Export {
 pub(crate) const PIPES: [(&str, &str); 2] = [("up", "req"), ("down", "resp")];
 
 /// The two temporary folders of a run (pass 5), siblings under `aux/t`,
-/// which neither side may change: the runner's own (its `TMPDIR`, closed
-/// to the project), and the project's work folder, where the project writes
-/// and where a check's temporary paths are made (`tmp_path`, `tmpdir`, the
-/// project's own `TMPDIR`), so a check may hand the project a path to write.
+/// which neither side may change: the runner's own (its `TMPDIR` and
+/// pytest's own temporary folder, closed to the project), and the project's
+/// work folder (the project's `TMPDIR`), where the only path the runner
+/// makes is the one a check hands the project (`tmp_path`, and `tmpdir`
+/// made from it). What the project writes there is its answer, as a value
+/// on the pipe is: the check reads it and its assertion decides.
 pub(crate) const RUNNER_TMP: &str = "t/runner";
 pub(crate) const PROJECT_WORK: &str = "t/project";
 
@@ -526,6 +528,9 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
     import resource
     import sys
     import sysconfig
+    import pathlib
+    import tempfile
+    import types
 
     tree = __TREE__
     project = __PROJECT__
@@ -534,6 +539,7 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
     checks = __CHECKS__
     folder = __FOLDER__
     venv = __VENV__
+    work = __WORK__
 
     # Everything the plugin, the encoder and the finder call once the
     # project's code may run: a closed list, taken now. `taken` and `c` are
@@ -737,7 +743,14 @@ pub(crate) const PYTEST_BOOT: &str = r#"def _start():
         boundary_class = [c["type"]("SubrosaNever", (BaseException,), {})]
     else:
         boundary_class = [_boundary(project, names, pipes, tree, checks, os.environ.get("TMPDIR", ""), hits, current)]
-    return pytest.main(sys.argv[1:], plugins=[Report()])
+    # The project's work folder (pass 5): only the temporary path a check
+    # hands the project (`tmp_path`, and `tmpdir` made from it) is made
+    # there; pytest's own temporary folder and the runner's `TMPDIR` stay
+    # the runner's. Declared by assignments, in a module the runner reads.
+    work_plugin = types.ModuleType("subrosa_work")
+    work_plugin.tmp_path = pytest.fixture(name="tmp_path")(lambda: pathlib.Path(tempfile.mkdtemp(prefix="t", dir=work)))
+    plugins = [Report()] + ([work_plugin] if work else [])
+    return pytest.main(sys.argv[1:], plugins=plugins)
 
 
 raise SystemExit(_start())
@@ -1078,6 +1091,11 @@ fn command(
             } else {
                 "None".to_string()
             };
+            let work_literal = if separated {
+                separation::literal(&format!("{aux}/{PROJECT_WORK}"))
+            } else {
+                "None".to_string()
+            };
             let fill_at = |text: &str, root: &str| {
                 text.replace("__TREE__", &literal(root))
                     .replace("__FOLDER__", &literal(&folder.to_string_lossy()))
@@ -1086,6 +1104,7 @@ fn command(
                     .replace("__PIPES__", &pipes_literal)
                     .replace("__PROJECT__", &project)
                     .replace("__CHECKS__", &checks)
+                    .replace("__WORK__", &work_literal)
             };
             write_file(
                 &boot,
@@ -1116,13 +1135,12 @@ fn command(
             Ok(Line {
                 server: separated.then_some(py_server),
                 command: format!(
-                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --basetemp={} --noconftest --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
+                    "exec {} -s -B {} -p no:cacheprovider -c {} --rootdir={} --confcutdir={} --noconftest --import-mode=importlib -p no:junitxml -q{} 9>&1 1>&2",
                     quote(&python.to_string_lossy()),
                     quote(&boot.to_string_lossy()),
                     quote(&ini.to_string_lossy()),
                     quote(&mirror),
                     quote(&mirror),
-                    quote(&format!("{aux}/{PROJECT_WORK}/basetemp")),
                     quoted_files()
                 ),
                 envs,
@@ -1460,7 +1478,7 @@ pub enum Status {
 
 /// Why the green of a check that runs the project's command line proves
 /// nothing (pass 5).
-pub const CLI_UNVERIFIABLE: &str = "The checks passed, but one runs the project's command line, so they ran without the separation: a red there is reliable, a green is not proof.";
+pub const CLI_UNVERIFIABLE: &str = "One check runs the project's command line, so the checks ran without the separation: neither their red nor their green is verifiable.";
 
 /// Why a green of a runner that is not separated proves nothing.
 pub const UNVERIFIABLE: &str = "The checks passed, but their runner shares the process of the code under test: a red there is reliable, a green is not proof.";
@@ -1724,10 +1742,20 @@ fn decide(control: &Control<'_>) -> Report {
         done.reasons = vec![Reason::new("green_unverifiable", "", 0, UNVERIFIABLE)];
     }
     // A check that runs the project's command line ran without the
-    // separation (pass 5): its green is not verifiable, said.
-    if done.status == Status::Green && loaded.manifest.sufficiency.shared {
-        done.status = Status::GreenUnverifiable;
-        done.reasons = vec![Reason::new("cli", "", 0, CLI_UNVERIFIABLE)];
+    // separation (pass 5): neither its green nor its red is verifiable.
+    if loaded.manifest.sufficiency.shared {
+        match done.status {
+            Status::Green => {
+                done.status = Status::GreenUnverifiable;
+                done.reasons = vec![Reason::new("cli", "", 0, CLI_UNVERIFIABLE)];
+            }
+            Status::Red => {
+                done.status = Status::NotVerifiable;
+                done.reasons
+                    .push(Reason::new("cli", "", 0, CLI_UNVERIFIABLE));
+            }
+            _ => {}
+        }
     }
     // Sufficiency, measured and shown: the mutants of the builder's diff,
     // their fates for the review. Never a status changed.
@@ -2019,7 +2047,7 @@ fn evaluate(
     rival: &super::objection::Rival,
 ) -> super::objection::Outcome {
     use super::objection::Outcome;
-    use std::io::{BufRead as _, Write as _};
+    use std::io::Write as _;
     let unknown = |why: &str| Outcome::Unknown(why.to_string());
     let ecosystem = loaded.manifest.ecosystem;
     let jail = control.jail;
@@ -2131,9 +2159,8 @@ fn evaluate(
                 let mut reader = std::io::BufReader::new(open_fifo(&reply, false)?);
                 let mut ask = |message: &serde_json::Value| -> Option<serde_json::Value> {
                     writeln!(writer, "{message}").ok()?;
-                    let mut line = String::new();
-                    reader.read_line(&mut line).ok()?;
-                    serde_json::from_str(&line).ok()
+                    let line = read_bounded_line(&mut reader, MAX_ANSWER)?;
+                    serde_json::from_slice(&line).ok()
                 };
                 // The module, the name, then the call by the name's handle.
                 let mut answer = serde_json::Value::Null;
@@ -2205,23 +2232,50 @@ impl store::Loaded {
     }
 }
 
+/// The most bytes the app reads of one answer of the project's process:
+/// past it, or without an end of line, nothing comparable.
+pub(crate) const MAX_ANSWER: usize = 64 * 1024;
+
+/// The most characters of a value the report keeps, the cut said.
+pub(crate) const MAX_KEPT: usize = 400;
+
+/// One line of `reader`, at most `max` bytes, its end of line included:
+/// `None` past the bound or at the end without one.
+pub(crate) fn read_bounded_line(reader: &mut impl std::io::BufRead, max: usize) -> Option<Vec<u8>> {
+    use std::io::{BufRead as _, Read as _};
+    let mut line = Vec::new();
+    reader
+        .take(u64::try_from(max).unwrap_or(u64::MAX))
+        .read_until(b'\n', &mut line)
+        .ok()?;
+    (line.last() == Some(&b'\n')).then_some(line)
+}
+
+/// `text` kept to [`MAX_KEPT`] characters, the cut said.
+pub(crate) fn kept(text: &str) -> String {
+    if text.chars().count() <= MAX_KEPT {
+        return text.to_string();
+    }
+    let head: String = text.chars().take(MAX_KEPT).collect();
+    format!("{head}... (cut at {MAX_KEPT} characters)")
+}
+
 /// What one reply of the separation's wire says, as an outcome.
 fn read_answer(answer: &serde_json::Value) -> super::objection::Outcome {
     use super::objection::Outcome;
     if let Some(raised) = answer.get("raise") {
-        return Outcome::Raised(
+        return Outcome::Raised(kept(
             raised
                 .get("name")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("Error")
-                .to_string(),
-        );
+                .unwrap_or("Error"),
+        ));
     }
     if let Some(value) = answer.get("ok") {
         if value.to_string().contains("\"$handle\"") {
             return Outcome::Unknown("a value that is not data".into());
         }
-        return Outcome::Value(value.to_string());
+        return Outcome::Value(kept(&value.to_string()));
     }
     Outcome::Unknown(
         answer

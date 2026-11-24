@@ -218,8 +218,16 @@ pub fn adopt(store: &Store, card: &Card<'_>, reply: &str, step_zero: &dyn StepZe
         Decision::Ask(reasons) => reasons.iter().map(Note::from).collect(),
         Decision::Adopt => Vec::new(),
     };
-    // A check that runs the project's command line: no separation for it.
+    // A check that runs the project's command line: no separation for it,
+    // and neither its red nor its green counts. A red→green card needs a
+    // red the app can trust at step 0: refused there.
     let shared = notes.iter().any(|note| note.rule == vet::CLI_RULE);
+    if shared && card.kind == CheckKind::RedGreen {
+        return refused(
+            "cli",
+            "A check that runs the project's command line runs without the separation: its red at step 0 is not verifiable, so it cannot show the code missing.",
+        );
+    }
     // A module the card names that the tree lacks: the app's stub of it,
     // under step 0 and under every probe.
     let new_modules = if card.kind == CheckKind::RedGreen {

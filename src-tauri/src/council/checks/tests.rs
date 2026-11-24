@@ -1851,3 +1851,110 @@ fn pytest_locates_a_failure_where_it_shows_it() {
         ]
     );
 }
+
+// --- Pass 5: the command line, the bounded wire ---------------------------
+
+/// Point 3 of the review: `subprocess` is no refusal in ONE closed form
+/// only: `import subprocess`, and `subprocess.run([sys.executable,
+/// "<a script the card names>.py", <string literals>])` with
+/// `capture_output` and `text` at most. Every other use stays a refusal.
+#[test]
+fn only_one_closed_form_of_the_command_line_is_let_through() {
+    let card = "`python slug.py <text>` prints slugify(text) on one line (the main of slug.py).";
+    let check = |body: &str| {
+        let proposal = super::Proposal {
+            ecosystem: Ecosystem::Pytest,
+            files: vec![CheckFile {
+                path: "tests/test_cli.py".into(),
+                content: format!("import subprocess\nimport sys\n\n\ndef test_prints():\n    out = {body}\n    assert out.stdout.strip() == \"hello-world\"\n"),
+            }],
+        };
+        super::vet::vet(&proposal, card)
+    };
+    let noted = |decision: &Decision| matches!(decision, Decision::Ask(reasons) if reasons.iter().any(|r| r.rule == super::vet::CLI_RULE));
+    let allowed = check("subprocess.run([sys.executable, \"slug.py\", \"Hello World\"], capture_output=True, text=True)");
+    assert!(noted(&allowed), "{allowed:?}");
+    for (what, body) in [
+        ("-c", "subprocess.run([sys.executable, \"-c\", \"print(1)\"], capture_output=True, text=True)"),
+        ("a script the card does not name", "subprocess.run([sys.executable, \"other.py\", \"x\"], capture_output=True, text=True)"),
+        ("a shell", "subprocess.run(\"python slug.py x\", shell=True, capture_output=True, text=True)"),
+        ("shell=True on a list", "subprocess.run([sys.executable, \"slug.py\", \"x\"], shell=True)"),
+        ("another interpreter", "subprocess.run([\"bash\", \"-c\", \"echo hello-world\"], capture_output=True, text=True)"),
+        ("Popen", "subprocess.Popen([sys.executable, \"slug.py\", \"x\"])"),
+        ("check_output", "subprocess.check_output([sys.executable, \"slug.py\", \"x\"])"),
+        ("an environment", "subprocess.run([sys.executable, \"slug.py\", \"x\"], env={}, capture_output=True, text=True)"),
+        ("a computed argument", "subprocess.run([sys.executable, \"slug.py\", str(1)], capture_output=True, text=True)"),
+        ("a path out of the tree", "subprocess.run([sys.executable, \"../slug.py\", \"x\"], capture_output=True, text=True)"),
+    ] {
+        let decision = check(body);
+        assert!(
+            matches!(&decision, Decision::Refuse(reasons) if reasons.iter().any(|r| r.rule == "dynamic")),
+            "{what}: {decision:?}"
+        );
+    }
+    // An import of another form, or a second use beside the allowed one.
+    let proposal = super::Proposal {
+        ecosystem: Ecosystem::Pytest,
+        files: vec![CheckFile {
+            path: "tests/test_cli.py".into(),
+            content: "from subprocess import run\nimport sys\n\n\ndef test_prints():\n    out = run([sys.executable, \"slug.py\", \"x\"], capture_output=True, text=True)\n    assert out.stdout.strip() == \"x\"\n".into(),
+        }],
+    };
+    assert!(matches!(
+        super::vet::vet(&proposal, card),
+        Decision::Refuse(_)
+    ));
+}
+
+/// Point 3: a check of the command line is no red the app can trust at
+/// step 0: refused for a red→green card, before step 0 runs.
+#[test]
+fn a_check_of_the_command_line_is_refused_for_a_red_green_card() {
+    let place = place();
+    let store = Store::open(&place.data, &place.folder).unwrap();
+    let step = Played {
+        runs: all_red,
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    };
+    let proposal = super::Proposal {
+        ecosystem: Ecosystem::Pytest,
+        files: vec![CheckFile {
+            path: "tests/test_cli.py".into(),
+            content: "import subprocess\nimport sys\n\n\ndef test_prints():\n    out = subprocess.run([sys.executable, \"slug.py\", \"Hello World\"], capture_output=True, text=True)\n    assert out.stdout.strip() == \"hello-world\"\n".into(),
+        }],
+    };
+    let reply = format!(
+        "```subrosa-checks\n{}\n```",
+        serde_json::json!({"ecosystem": proposal.ecosystem, "files": proposal.files})
+    );
+    let mut card = card(CheckKind::RedGreen);
+    card.interface = "`python slug.py <text>` prints slugify(text) (the main of slug.py).";
+    match super::adopt(&store, &card, &reply, &step) {
+        super::Adoption::Refused(reasons) => assert_eq!(reasons[0].rule, "cli", "{reasons:?}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(step.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// Point 1 of the review: one answer of the project's process is read to a
+/// bound; past it, or without an end of line, nothing; what is kept of a
+/// value is cut, and the cut said.
+#[test]
+fn an_answer_is_read_to_a_bound_and_what_is_kept_is_cut() {
+    let mut reader = std::io::Cursor::new(b"{\"ok\": 1}\n{\"ok\": 2}\n".to_vec());
+    assert_eq!(
+        super::exec::read_bounded_line(&mut reader, 64).as_deref(),
+        Some(&b"{\"ok\": 1}\n"[..])
+    );
+    let long = format!("{{\"ok\": \"{}\"}}\n", "x".repeat(200));
+    let mut reader = std::io::Cursor::new(long.into_bytes());
+    assert_eq!(super::exec::read_bounded_line(&mut reader, 64), None);
+    let mut reader = std::io::Cursor::new(b"{\"ok\": 1}".to_vec());
+    assert_eq!(super::exec::read_bounded_line(&mut reader, 64), None);
+    let kept = super::exec::kept(&"y".repeat(super::exec::MAX_KEPT + 50));
+    assert!(
+        kept.ends_with(&format!("(cut at {} characters)", super::exec::MAX_KEPT)),
+        "{kept}"
+    );
+    assert_eq!(super::exec::kept("short"), "short");
+}
