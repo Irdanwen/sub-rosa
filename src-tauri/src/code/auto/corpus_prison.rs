@@ -1840,3 +1840,32 @@ fn audit_c81f_clients_under_the_jail() {
         Some("net:unmeasured:requests")
     );
 }
+
+/// Pass 9 (the pilot's decision 7, the audit's F3): at the call site that
+/// reads the proxy's ledger, a row of another host, or a 200 of the
+/// listener, is never a refusal; the listener's 403 is.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_ledger_read_refuses_only_the_listeners_row() {
+    let row = |host: &str, status: u16| crate::egress_ledger::EgressEntry {
+        at: String::new(),
+        host: host.to_string(),
+        purpose: "test".into(),
+        method: "GET".into(),
+        request_bytes: 0,
+        response_bytes: 0,
+        status: Some(status),
+        duration_ms: 0,
+        model: None,
+        note_id: None,
+    };
+    let ledger = crate::code::egress_proxy::MemoryLedger::default();
+    ledger.rows.lock().unwrap().push(row("192.0.2.1", 403));
+    assert!(!settled_refusal(&ledger), "another host's 403");
+    ledger.rows.lock().unwrap().push(row(LISTENER_NAME, 200));
+    assert!(!settled_refusal(&ledger), "the listener's 200");
+    ledger.rows.lock().unwrap().push(row("-", 400));
+    assert!(!settled_refusal(&ledger), "httpx's 400");
+    ledger.rows.lock().unwrap().push(row(LISTENER_NAME, 403));
+    assert!(settled_refusal(&ledger), "the listener's 403");
+}

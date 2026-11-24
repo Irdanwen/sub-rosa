@@ -1014,3 +1014,31 @@ fn the_runtimes_verify_nudge_names_the_runs_scratch_folder() {
     }
     assert_eq!(out[2], Value::Null);
 }
+
+/// C8.1, pass 9 (the pilot's decision 4): a call the run's guards refuse
+/// (after its budget) is refused first, for free: the code rules, and
+/// through them Auto's judge, are never asked about it.
+#[test]
+fn a_call_the_guards_refuse_never_reaches_the_rules_nor_the_judge() {
+    let toy = Toy::new("rules-plugin-guards-first").expect("python3 and the plugin");
+    let out = toy.script(
+        "asked = []\n\
+         class Guards:\n    def check_call(self, **kwargs):\n        return {'action': 'block', 'message': 'the run budget is reached'}\n\
+         plugin._guards = Guards()\n\
+         plugin._rules_gate = lambda **kwargs: asked.append(kwargs.get('tool_name')) or None\n\
+         answer = plugin._pre_tool_call(tool_name='terminal', session_id=SESSION, args={'command': 'rm -f x'})\n\
+         print(json.dumps(answer))\n\
+         print(json.dumps(asked))\n\
+         plugin._guards = None\n\
+         plugin._pre_tool_call(tool_name='terminal', session_id=SESSION, args={'command': 'ls'})\n\
+         print(json.dumps(asked))",
+    );
+    assert_eq!(out[0]["action"], "block", "{out:?}");
+    assert_eq!(
+        out[1],
+        serde_json::json!([]),
+        "the rules were asked: {out:?}"
+    );
+    // Without a refusal before them, the rules are asked as ever.
+    assert_eq!(out[2], serde_json::json!(["terminal"]), "{out:?}");
+}

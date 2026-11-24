@@ -874,6 +874,29 @@ fn the_runs_own_scratch_folder_alone_is_the_projects() {
         decide(&set, &auto, &Call::Terminal { command: &gone }).action,
         Action::Ask
     );
+    // Pass 9 (the pilot's decision 4): a removal of a file under it is as
+    // a write there, the folder's: never asked, so never the judge's.
+    std::fs::write(workdir.join("probe.py"), "print(1)\n").unwrap();
+    std::fs::create_dir_all(workdir.join("sub")).unwrap();
+    for line in [
+        format!("rm -f {script}"),
+        format!("rm {script}"),
+        format!("unlink {script}"),
+        format!("rmdir {}", workdir.join("sub").display()),
+        format!("bash {script} && rm {script}"),
+    ] {
+        let decided = decide(&set, &auto, &Call::Terminal { command: &line });
+        assert_eq!(decided.action, Action::Allow, "{line}: {decided:?}");
+    }
+    // A word after `--`, or a word that is no flag, is a path: one out of
+    // the folder is never exempt.
+    for line in [
+        format!("rm -- -important {script}"),
+        format!("rm -f --some-option {script}"),
+    ] {
+        let decided = decide(&set, &auto, &Call::Terminal { command: &line });
+        assert_ne!(decided.action, Action::Allow, "{line}: {decided:?}");
+    }
     assert_eq!(write(&toy.context(true), &script), Action::Ask);
     for path in [
         "/tmp/probe.py".to_string(),

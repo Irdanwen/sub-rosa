@@ -162,6 +162,8 @@ fn not_verifiable_says_the_types_not_verified_too() {
         base_red: Vec::new(),
         shape_changed: Vec::new(),
         unverifiable_detail: None,
+        unjudged: Vec::new(),
+        base_red_types: Vec::new(),
     };
     let said = verdict.sentence();
     assert!(

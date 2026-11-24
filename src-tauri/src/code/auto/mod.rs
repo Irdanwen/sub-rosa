@@ -84,6 +84,9 @@ mod pass7_tests;
 #[cfg(target_os = "macos")]
 mod pass8_tests;
 #[cfg(test)]
+#[cfg(target_os = "macos")]
+mod pass9_tests;
+#[cfg(test)]
 mod path_tests;
 #[cfg(test)]
 #[path = "corpus_prison.rs"]

@@ -278,6 +278,12 @@ fn audit_c81e_a_run_makes_the_base_unverifiable() {
             "{case}: {}",
             brief(&verdict)
         );
-        assert_eq!(verdict.passed, Some(false), "{case}: {}", brief(&verdict));
+        // Pass 9: the same module the base could not collect either is red
+        // at the start; never a green, never a grey.
+        assert!(
+            super::clean_bench::not_green(&verdict),
+            "{case}: {}",
+            brief(&verdict)
+        );
     }
 }

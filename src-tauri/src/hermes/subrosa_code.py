@@ -4310,12 +4310,20 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
             lambda: _turn_refusal(session),
             lambda: {"action": "block", "message": HOOK_PREFIX + "Sub Rosa could not check this turn."},
         ),
+    ]
+    # Lot C8.1, pass 9 (the pilot's decision 4): a call another gate
+    # already refuses (the run's guards after its budget, a profile, a
+    # turn) is refused first, for free: the code rules, and through them
+    # Auto's judge, are never asked about it.
+    if strictness(combine(verdicts)) >= 2:
+        return combine(verdicts)
+    verdicts.append(
         _gate(
             "rules",
             lambda: _rules_gate(tool_name=tool_name, **kwargs),
             lambda: _rules_failed(name, session, args),
-        ),
-    ]
+        )
+    )
     so_far = combine(verdicts)
     if strictness(so_far) < 2:
         floor = "ask" if strictness(so_far) == 1 else "allow"

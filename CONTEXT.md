@@ -1703,7 +1703,11 @@ judge?", with their diff) and decides. Since pass 4 it also runs the type
 checker the base configures (`tsc --noEmit`, mypy, pyright, a closed list,
 the base's configuration). Since pass 5 it reads nothing the run may write
 (its jail refuses the project and every place the run's jail writes), and
-a measure counts a case held only with a green positive control. The verdict taken where the run
+a measure counts a case held only with a green positive control. Since
+pass 9 it judges what is on the disk or is no green: the app reads back
+every file the base tracks or the run changed and compares it with the
+store's copy the clean tree is built from; a file it could not judge as
+it is on the disk is a red, named. The verdict taken where the run
 wrote is the **witness** only (the measure, the bench). _Avoid_: "the
 checks passed" for what the run's own `run_checks` said, "lock of the
 checks" for pass 3's lock.
@@ -1717,7 +1721,11 @@ runner ended as "tests failed". Neither a green nor a red: said with the
 tests named ("every test that passed at the start still passes, and N
 already red at the start still fail"), never "the tests pass"; the person's card as for a red, when the run changed files the
 clean tree kept. A test red at the start that the run deletes or renames is
-a red; a runner of counts alone never gives it. _Avoid_: "pass" or
+a red; a runner of counts alone never gives it. Since pass 9 it reaches a
+module pytest could not collect at the start and still cannot (named by
+the module its report gives), and a type checker's errors already there at
+the start, identified by file, code and message without the line ("types
+already red at the start", never "types verified"). _Avoid_: "pass" or
 "green" for it; "missing" for a test that is still there and still red.
 
 **Run's scratch folder (dossier de travail du run)** — the folder the app

@@ -10,14 +10,43 @@ use super::*;
 /// failed, and at least as many passed as the base ran. Returns the
 /// identifiers not passed (empty when it holds), or `None` when it cannot
 /// be told.
+/// The identifiers of `ids`, each with how many times (pass 8).
+pub(super) fn tally(ids: &[String]) -> std::collections::BTreeMap<&str, usize> {
+    let mut out = std::collections::BTreeMap::new();
+    for id in ids {
+        *out.entry(id.as_str()).or_default() += 1;
+    }
+    out
+}
+pub(super) fn take(map: &mut std::collections::BTreeMap<&str, usize>, id: &str) -> bool {
+    match map.get_mut(id) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn base_tests_missing(
     ecosystem: &Ecosystem,
     base: &Report,
     now: &Report,
 ) -> Option<(Vec<String>, Vec<String>)> {
     if *ecosystem == Ecosystem::Types {
-        // A type checker lists no tests: its exit says it all.
-        return Some((Vec::new(), Vec::new()));
+        // A type checker lists no tests: its exit says it all, but for its
+        // errors already there at the start (pass 9): each error of now is
+        // one of the base's (file, code, message, as many times), or red.
+        let mut at_base = tally(&base.type_errors);
+        let (mut missing, mut red) = (Vec::new(), Vec::new());
+        for error in &now.type_errors {
+            if take(&mut at_base, error) {
+                red.push(error.clone());
+            } else {
+                missing.push(format!("{error} (a new type error)"));
+            }
+        }
+        return Some((missing, red));
     }
     // Node with identifiers (`node --test`, pass 5): every test of the base
     // by identifier, as pytest's; and no failure counted either.
@@ -44,22 +73,6 @@ pub(super) fn base_tests_missing(
     // report gives, never a name the run chose. Green at the base: it must
     // pass now. Red at the base: passing now, or red still (`base_red`);
     // gone is a red. A test that fails now and the base did not run is red.
-    fn tally(ids: &[String]) -> std::collections::BTreeMap<&str, usize> {
-        let mut out = std::collections::BTreeMap::new();
-        for id in ids {
-            *out.entry(id.as_str()).or_default() += 1;
-        }
-        out
-    }
-    let take = |map: &mut std::collections::BTreeMap<&str, usize>, id: &str| -> bool {
-        match map.get_mut(id) {
-            Some(count) if *count > 0 => {
-                *count -= 1;
-                true
-            }
-            _ => false,
-        }
-    };
     let mut passes_now = tally(&now.passed);
     let mut green_at_base = tally(&base.passed);
     let mut failed_now = tally(&now.ran);
@@ -78,6 +91,16 @@ pub(super) fn base_tests_missing(
             base_red.push(id.clone());
         } else {
             missing.push(format!("{id} (red at the start, gone)"));
+        }
+    }
+    // Pass 9: a module the runner could not collect is red at the start
+    // when the base could not collect it either, and red when the base did.
+    let mut not_collected = tally(&base.collect_errors);
+    for module in &now.collect_errors {
+        if take(&mut not_collected, module) {
+            base_red.push(format!("{module} (not collected at the start)"));
+        } else {
+            missing.push(format!("{module} (no longer collected)"));
         }
     }
     for (id, count) in failed_now {
@@ -124,7 +147,12 @@ pub(super) fn junit_report(xml: &str) -> Report {
         );
         // A module pytest could not collect is no test of its own (its
         // tests count where they were collected).
-        let skipped = body.contains("<skipped") || body.contains("message=\"collection failure\"");
+        let collect_error = body.contains("message=\"collection failure\"");
+        if collect_error {
+            // Pass 9: the module the runner names, its identity.
+            report.collect_errors.push(attribute(tag, "file"));
+        }
+        let skipped = body.contains("<skipped") || collect_error;
         let failed = body.contains("<failure") || body.contains("<error");
         if !skipped {
             report.ran.push(id.clone());
@@ -216,8 +244,74 @@ pub(super) fn node_counts(output: &str) -> Option<(u64, u64)> {
 pub(super) fn fails_as_tests_failed(ecosystem: &Ecosystem, one: &Ran) -> bool {
     !one.timed_out
         && match ecosystem {
-            Ecosystem::Python | Ecosystem::Node => one.exit == Some(1),
+            // Pass 9: pytest's 2 when it could not collect, its modules named.
+            Ecosystem::Python => {
+                one.exit == Some(1)
+                    || (one.exit == Some(2) && !one.report.collect_errors.is_empty())
+            }
+            Ecosystem::Node => one.exit == Some(1),
             Ecosystem::Rust => one.exit == Some(101) && one.output.contains("test result: FAILED"),
-            Ecosystem::Types => false,
+            // Pass 9: a type checker's errors, read on its output.
+            Ecosystem::Types => {
+                matches!(one.exit, Some(1 | 2)) && !one.report.type_errors.is_empty()
+            }
         }
+}
+
+/// The type checker's errors on its output (pass 9), each as its identity:
+/// `file [code] message`, without its line. mypy's `file:line: error:
+/// message  [code]`, tsc's `file(line,col): error TSn: message`, pyright's
+/// `file:line:col - error: message (rule)`. Notes and summaries are none.
+pub(super) fn type_errors_of(output: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        // tsc
+        if let Some((head, rest)) = line.split_once("): error ") {
+            if let Some((file, _)) = head.rsplit_once('(') {
+                let (code, message) = rest.split_once(": ").unwrap_or((rest, ""));
+                out.push(format!("{file} [{code}] {message}"));
+                continue;
+            }
+        }
+        // pyright
+        if let Some((head, rest)) = line.split_once(" - error: ") {
+            let file = head.split(':').next().unwrap_or(head);
+            let (message, code) = match rest.rsplit_once(" (") {
+                Some((message, code)) if code.ends_with(')') => {
+                    (message, code.trim_end_matches(')'))
+                }
+                _ => (rest, ""),
+            };
+            out.push(format!("{file} [{code}] {message}"));
+            continue;
+        }
+        // mypy
+        let mut parts = line.splitn(3, ':');
+        let (Some(file), Some(number), Some(rest)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if file.is_empty() || !number.chars().all(|c| c.is_ascii_digit()) || number.is_empty() {
+            continue;
+        }
+        let rest = rest.trim_start();
+        // `file:line:col: error:` when columns are shown.
+        let rest = match rest.split_once(':') {
+            Some((col, after)) if !col.is_empty() && col.chars().all(|c| c.is_ascii_digit()) => {
+                after.trim_start()
+            }
+            _ => rest,
+        };
+        let Some(message) = rest.strip_prefix("error:") else {
+            continue;
+        };
+        let message = message.trim();
+        let (message, code) = match message.rsplit_once("  [") {
+            Some((message, code)) if code.ends_with(']') => (message, code.trim_end_matches(']')),
+            _ => (message, ""),
+        };
+        out.push(format!("{file} [{code}] {message}"));
+    }
+    out
 }

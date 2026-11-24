@@ -264,6 +264,8 @@ fn a_verdict_with_types_not_verified_says_so_whatever_passed_is() {
             base_red: Vec::new(),
             shape_changed: Vec::new(),
             unverifiable_detail: None,
+            unjudged: Vec::new(),
+            base_red_types: Vec::new(),
         };
         let said = verdict.sentence();
         assert!(said.contains("src/size.ts"), "{passed:?}: {said}");

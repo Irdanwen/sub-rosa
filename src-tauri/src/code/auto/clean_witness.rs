@@ -126,8 +126,19 @@ pub fn of_run(
     let Some(opening) = super::super::lock::opening(&timeline.run_id) else {
         return Verdict::unverifiable(crate::tr!("the run's lock was not laid in this process"));
     };
-    // What changed since the last step is recorded first.
-    let _ = timeline.observe();
+    // What changed since the last step is recorded first. Pass 9: an
+    // observation that fails is never passed over, the verdict could not
+    // judge the folder as it is.
+    if let Err(error) = timeline.observe() {
+        return Verdict::unjudged(
+            vec![crate::tr!(
+                "the run's folder (its last observation failed: {why})",
+                why = error.message
+            )],
+            with_run_files,
+        );
+    }
+    let left_out = super::judged_left_out(&timeline.left_out());
     let steps = timeline.steps();
     let (Some(start), Some(now)) = (steps.first(), steps.last()) else {
         return Verdict::unverifiable(crate::tr!("the run has no step"));
@@ -144,5 +155,6 @@ pub fn of_run(
         work,
         with_run_files,
         deadline,
+        left_out: &left_out,
     })
 }

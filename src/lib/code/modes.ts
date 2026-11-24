@@ -68,7 +68,21 @@ export type CleanVerdict = {
   shapeChanged?: string[];
   /** The system's own words when not verifiable, apart (C8.1 pass 8). */
   unverifiableDetail?: string | null;
+  /** The files the verdict could not judge as they are on the disk (C8.1
+   * pass 9): a red, named. */
+  unjudged?: string[];
+  /** The type checker's errors already there at the start (C8.1 pass 9). */
+  baseRedTypes?: string[];
 };
+
+/** Red at the start (C8.1 passes 8 and 9): neither a green nor a red. */
+export function redAtTheStart(verdict: CleanVerdict): boolean {
+  return (
+    !verdict.unverifiable &&
+    verdict.passed == null &&
+    ((verdict.baseRed?.length ?? 0) > 0 || (verdict.baseRedTypes?.length ?? 0) > 0)
+  );
+}
 
 /** Takes the clean verdict of the chat's run; `useRunFiles` is the
  * person's answer to its card. */
@@ -80,8 +94,7 @@ export function codeAutoVerdict(sessionId: string, useRunFiles = false): Promise
  * the clean tree kept from its start. */
 export function offersRunFiles(verdict: CleanVerdict): boolean {
   // C8.1 pass 8: red at the start too.
-  const notGreen =
-    verdict.passed === false || (verdict.passed == null && (verdict.baseRed?.length ?? 0) > 0);
+  const notGreen = verdict.passed === false || redAtTheStart(verdict);
   return notGreen && !verdict.withRunFiles && (verdict.leftToBase?.length ?? 0) > 0;
 }
 
@@ -120,18 +133,37 @@ export function verdictSentence(verdict: CleanVerdict): string {
       { paths: (verdict.shapeChanged ?? []).join(", ") },
     );
   }
-  const baseRed = verdict.baseRed ?? [];
-  if (verdict.passed == null && baseRed.length > 0) {
-    // C8.1 pass 8: neither a green nor a red, and never "tests pass".
+  if ((verdict.unjudged?.length ?? 0) > 0) {
+    return t(
+      "Clean verdict: the project's tests fail: the verdict could not judge {paths} as it is on the disk.",
+      { paths: (verdict.unjudged ?? []).join(", ") },
+    );
+  }
+  if (redAtTheStart(verdict)) {
+    // C8.1 passes 8 and 9: neither a green nor a red, never "tests pass",
+    // with the runner's reserve as the green says it.
+    const baseRed = verdict.baseRed ?? [];
+    const parts = [t("every test that passed at the start still passes")];
+    if (baseRed.length > 0)
+      parts.push(
+        t("{count} already red at the start still fail: {tests}", {
+          count: baseRed.length,
+          tests: redList(baseRed),
+        }),
+      );
+    if ((verdict.baseRedTypes?.length ?? 0) > 0)
+      parts.push(
+        t("its types were already red at the start: {count} errors, none new", {
+          count: verdict.baseRedTypes?.length ?? 0,
+        }),
+      );
+    const said = t(
+      "Clean verdict: red at the start: {what}. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.",
+      { what: parts.join("; ") },
+    );
     return verdict.typesNotVerified
-      ? t(
-          "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}; and its types are not verified: {files}.",
-          { count: baseRed.length, tests: redList(baseRed), files: notVerifiedFiles(verdict) },
-        )
-      : t(
-          "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}.",
-          { count: baseRed.length, tests: redList(baseRed) },
-        );
+      ? `${said} ${t("Its types are not verified: {files}.", { files: notVerifiedFiles(verdict) })}`
+      : said;
   }
   if (verdict.typesNotVerified) {
     const files = notVerifiedFiles(verdict);

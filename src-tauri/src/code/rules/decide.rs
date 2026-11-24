@@ -518,6 +518,68 @@ fn judge_path(
     }
 }
 
+/// Whether `sub` removes only paths under the run's scratch folder (lot
+/// C8.1, pass 9): `rm`, `unlink` or `rmdir`, every argument a literal
+/// that names no pattern, at least one path, each resolved (links
+/// followed) under the folder and never the folder itself.
+fn removal_confined_to_workdir(sub: &super::shell::Sub, ctx: &Context) -> bool {
+    let Some(program) = sub.words.first().and_then(Word::lit) else {
+        return false;
+    };
+    let program = program.rsplit('/').next().unwrap_or(program);
+    if !matches!(program, "rm" | "unlink" | "rmdir") || ctx.run_workdir.is_none() {
+        return false;
+    }
+    let mut paths = 0;
+    let mut operands = false;
+    for word in sub.words.iter().skip(1) {
+        let Some(text) = word.lit() else {
+            return false;
+        };
+        // Not an option reading: before `--`, a word of the closed forms of
+        // these programs' flags (`-f`, `-rf`, `--force`, ...) names no path
+        // and is left out; any other word, and every word after `--`, is a
+        // path that must lie in the folder, or nothing is exempt.
+        if !operands && text == "--" {
+            operands = true;
+            continue;
+        }
+        if !operands && is_removal_flag(text) {
+            continue;
+        }
+        if text.contains(['*', '?', '[', '{']) {
+            return false;
+        }
+        let resolvable = text.starts_with('/') || text.starts_with('~');
+        let Some(cwd) = sub
+            .cwd
+            .as_deref()
+            .or(resolvable.then_some(ctx.home.as_path()))
+        else {
+            return false;
+        };
+        if !in_run_workdir(ctx, &super::paths::resolve(text, cwd, &ctx.home)) {
+            return false;
+        }
+        paths += 1;
+    }
+    paths > 0
+}
+
+/// A flag of `rm`, `unlink` or `rmdir` that names no path (lot C8.1, pass
+/// 9): a cluster of their letters, or one of their long forms.
+fn is_removal_flag(text: &str) -> bool {
+    matches!(
+        text,
+        "--force" | "--recursive" | "--dir" | "--verbose" | "--parents" | "--interactive=never"
+    ) || text.strip_prefix('-').is_some_and(|letters| {
+        !letters.is_empty()
+            && letters
+                .chars()
+                .all(|c| matches!(c, 'd' | 'f' | 'i' | 'P' | 'p' | 'r' | 'R' | 'v' | 'W' | 'x'))
+    })
+}
+
 /// Whether `real` (resolved, links followed) is under the run's own temp
 /// folder, and not that folder itself (lot C8.1, pass 4).
 fn in_run_workdir(ctx: &Context, real: &Path) -> bool {
@@ -836,7 +898,18 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
                 schemaless_proposal(&original.words, &words, &literal)
             }
         };
-        match set.last_match("terminal", &subject, ctx.sandboxed) {
+        // Lot C8.1, pass 9 (the pilot's decision 4): a removal (`rm`,
+        // `unlink`, `rmdir`) whose every path, named literally and never by
+        // a pattern, lies under the run's scratch folder (never the folder
+        // itself) follows the exemption of a write there: no command rule
+        // asks about it, so Auto's judge is never asked either. A deny
+        // still holds (above).
+        let removal_in_workdir = removal_confined_to_workdir(sub, ctx);
+        match set
+            .last_match("terminal", &subject, ctx.sandboxed)
+            .filter(|_| !removal_in_workdir)
+        {
+            _ if removal_in_workdir => {}
             // A command no schema describes: its options must be written in
             // the rule that allows it.
             Some(rule) if rule.action == Action::Allow && !described => {

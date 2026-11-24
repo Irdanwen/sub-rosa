@@ -447,6 +447,7 @@ fn report(passed: &[&str], ran: &[&str]) -> Report {
         passed: passed.iter().map(|id| id.to_string()).collect(),
         ran: ran.iter().map(|id| id.to_string()).collect(),
         counts: None,
+        ..Report::default()
     }
 }
 
@@ -497,11 +498,13 @@ fn base_red_rules_by_identifier() {
         passed: vec![],
         ran: vec![],
         counts: Some((1, 1)),
+        ..Report::default()
     };
     let now = Report {
         passed: vec![],
         ran: vec![],
         counts: Some((1, 1)),
+        ..Report::default()
     };
     let (missing, red) = super::clean::base_red_for_tests(&node, &counts, &now).unwrap();
     assert!(!missing.is_empty() && red.is_empty());

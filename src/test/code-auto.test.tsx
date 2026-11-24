@@ -213,6 +213,24 @@ describe("the clean verdict (C8.1 pass 3)", () => {
   });
 });
 
+describe("what is on the disk, and red at the start everywhere (C8.1 pass 9)", () => {
+  it("names a file the verdict could not judge as it is on the disk, as a red", () => {
+    const said = verdictSentence({ passed: false, unjudged: ["src/totals.py"] } as CleanVerdict);
+    expect(said).toContain("tests fail");
+    expect(said).toContain("could not judge src/totals.py as it is on the disk");
+  });
+
+  it("says types already red at the start with the runner's reserve, never a pass", () => {
+    const said = verdictSentence({
+      passed: null,
+      baseRedTypes: ["src/other.py [arg-type] x"],
+    } as CleanVerdict);
+    expect(said).toContain("its types were already red at the start: 1 errors, none new");
+    expect(said).toContain("code that rewrites the runner's own report is not caught here");
+    expect(said).not.toContain("tests pass");
+  });
+});
+
 describe("red at the start and the run's shape (C8.1 pass 8)", () => {
   it("says the tests already red at the start, never as a pass", () => {
     const said = verdictSentence({

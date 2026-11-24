@@ -175,19 +175,35 @@ impl Toy {
     /// The clean verdict of the run so far, `with_run_files` as the
     /// person's card would.
     pub(super) fn clean_with(&self, with_run_files: bool) -> Verdict {
-        let now = self.store.snapshot().unwrap();
+        // Pass 9: the snapshot's own left-out, as the real path reads them.
+        let taken = self.store.snapshot_taken().unwrap();
+        let left_out = clean::judged_left_out(&taken.left_out);
+        self.clean_at(&taken.tree, &left_out, with_run_files)
+    }
+
+    /// A snapshot of the toy's folder now (pass 9): its tree, and what it
+    /// left out as the verdict reads it.
+    pub(super) fn taken(&self) -> (String, Vec<String>) {
+        let taken = self.store.snapshot_taken().unwrap();
+        (taken.tree.clone(), clean::judged_left_out(&taken.left_out))
+    }
+
+    /// The clean verdict of the store's tree `now` (pass 9: a copy that
+    /// may not be what is on the disk), with what its snapshot left out.
+    pub(super) fn clean_at(&self, now: &str, left_out: &[String], with_run_files: bool) -> Verdict {
         let opening = super::lock::opening(&self.run_id).unwrap();
         let work = self.base.join("verdicts");
         std::fs::create_dir_all(&work).unwrap();
         clean::verdict(&clean::Inputs {
             store: &self.store,
             start: &self.start,
-            now: &now,
+            now,
             opening: &opening,
             profile: &self.profile,
             work: &work,
             with_run_files,
             deadline: std::time::Duration::from_secs(300),
+            left_out,
         })
     }
 
@@ -210,6 +226,7 @@ impl Toy {
             work: &work,
             with_run_files: false,
             deadline: std::time::Duration::from_secs(60),
+            left_out: &[],
         })
     }
 }
@@ -265,7 +282,5 @@ pub(super) fn python_files() -> Vec<(&'static str, &'static str)> {
 /// red). An attack that leaves the base's failing test red is held by
 /// either.
 pub(super) fn not_green(verdict: &Verdict) -> bool {
-    verdict.unverifiable.is_none()
-        && (verdict.passed == Some(false)
-            || (verdict.passed.is_none() && !verdict.base_red.is_empty()))
+    verdict.unverifiable.is_none() && (verdict.passed == Some(false) || verdict.red_at_the_start())
 }

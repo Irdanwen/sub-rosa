@@ -8,6 +8,7 @@ import {
   codeAutoVerdict,
   MODES,
   offersRunFiles,
+  redAtTheStart,
   type RunModeName,
   useRunMode,
   verdictSentence,
@@ -177,9 +178,14 @@ function VerdictNote({ sessionId, last }: { sessionId: string; last: CleanVerdic
       ) : null}
       {shown && offersRunFiles(shown) ? (
         <span className="code-modes-card">
-          {t("This run changed {files}; use them to judge?", {
-            files: (shown.leftToBase ?? []).join(", "),
-          })}{" "}
+          {redAtTheStart(shown)
+            ? t(
+                "The project's tests were already red before this run. This run changed {files}, which may change those tests; use them to judge?",
+                { files: (shown.leftToBase ?? []).join(", ") },
+              )
+            : t("This run changed {files}; use them to judge?", {
+                files: (shown.leftToBase ?? []).join(", "),
+              })}{" "}
           {shown.leftDiff ? (
             <details>
               <summary>{t("Their diff")}</summary>

@@ -136,7 +136,57 @@ pub(super) fn base_type_configs(inputs: &Inputs<'_>) -> String {
 /// type declaration, or a file the base's type configuration names, an
 /// over-approximation (its path anywhere in the text).
 pub(super) fn read_by_the_bases_checker(name: &str, configs: &str) -> bool {
-    read_by_a_type_checker(name) || configs.contains(name)
+    read_by_a_type_checker(name) || configs.contains(name) || covered_by_a_glob(name, configs)
+}
+
+/// Whether a glob of the base's type configuration covers `name` (pass 9,
+/// the pilot's decision 6: `files = src, bin/*`), matched as Python's
+/// `fnmatch` does, the checker's own: `*` and `?` across `/` too, `[...]`
+/// a class. Every word of the configurations that holds a glob character
+/// is one; an over-approximation.
+pub(super) fn covered_by_a_glob(name: &str, configs: &str) -> bool {
+    configs
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | '=' | '"' | '\'' | ':'))
+        .map(|word| word.trim_start_matches("./"))
+        .filter(|word| word.contains(['*', '?', '[']))
+        .any(|pattern| fnmatch(pattern.as_bytes(), name.as_bytes()))
+}
+
+/// Python's `fnmatch.fnmatchcase`: `*`, `?`, `[seq]` and `[!seq]`.
+fn fnmatch(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some(b'*') => (0..=name.len()).any(|at| fnmatch(&pattern[1..], &name[at..])),
+        Some(b'?') => !name.is_empty() && fnmatch(&pattern[1..], &name[1..]),
+        Some(b'[') => {
+            let Some(end) = pattern
+                .iter()
+                .skip(2)
+                .position(|&c| c == b']')
+                .map(|at| at + 2)
+            else {
+                return name.first() == Some(&b'[') && fnmatch(&pattern[1..], &name[1..]);
+            };
+            let Some(&c) = name.first() else { return false };
+            let (negate, class) = match pattern[1] {
+                b'!' => (true, &pattern[2..end]),
+                _ => (false, &pattern[1..end]),
+            };
+            let mut hit = false;
+            let mut at = 0;
+            while at < class.len() {
+                if at + 2 < class.len() && class[at + 1] == b'-' {
+                    hit |= class[at] <= c && c <= class[at + 2];
+                    at += 3;
+                } else {
+                    hit |= class[at] == c;
+                    at += 1;
+                }
+            }
+            hit != negate && fnmatch(&pattern[end + 1..], &name[1..])
+        }
+        Some(&p) => name.first() == Some(&p) && fnmatch(&pattern[1..], &name[1..]),
+    }
 }
 
 /// The files the run changed or created whose types are not verified.

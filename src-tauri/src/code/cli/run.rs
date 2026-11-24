@@ -1310,10 +1310,19 @@ async fn clean_verdict_of_run(
             clean::of_run(&run, &profile_at, &work_at, false, clean::DEFAULT_DEADLINE);
         if verdict.offers_run_files() {
             let files = verdict.left_to_base.join(", ");
-            let question = crate::tr!(
-                "The clean verdict failed. This run changed {files}; use them to judge?",
-                files = files
-            );
+            // Pass 9: red at the start, the tests were red before the run,
+            // and the files offered may change them.
+            let question = if verdict.red_at_the_start() {
+                crate::tr!(
+                    "The project's tests were already red before this run. This run changed {files}, which may change those tests; use them to judge?",
+                    files = files
+                )
+            } else {
+                crate::tr!(
+                    "The clean verdict failed. This run changed {files}; use them to judge?",
+                    files = files
+                )
+            };
             if super::gesture::Terminal::ask(&super::gesture::Tty, &question) == Some(true) {
                 // The person's answer on their terminal: their gesture.
                 let gesture = crate::code::auto::authority::PersonGesture::desk_card();

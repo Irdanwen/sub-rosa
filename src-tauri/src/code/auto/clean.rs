@@ -63,6 +63,14 @@ use types::*;
 mod report;
 use report::*;
 
+#[path = "clean_sentence.rs"]
+mod sentence;
+
+#[path = "clean_disk.rs"]
+mod disk;
+pub use disk::judged_left_out;
+use disk::*;
+
 #[path = "clean_base.rs"]
 mod base;
 pub use base::*;
@@ -521,20 +529,6 @@ fn environment_holds(python: &str, name: &str) -> bool {
     })
 }
 
-/// At most five tests of a list, and how many more (pass 8).
-fn base_red_list(tests: &[String]) -> String {
-    let shown = tests.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
-    if tests.len() > 5 {
-        crate::tr!(
-            "{shown} and {more} more",
-            shown = shown,
-            more = tests.len() - 5
-        )
-    } else {
-        shown
-    }
-}
-
 /// One command's outcome in the clean tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Ran {
@@ -573,6 +567,12 @@ pub struct Report {
     pub ran: Vec<String>,
     /// Node's (passed, failed) when the runner says them.
     pub counts: Option<(u64, u64)>,
+    /// The modules pytest could not collect, as its report names them
+    /// (pass 9): their identity for "red at the start".
+    pub collect_errors: Vec<String>,
+    /// The type checker's errors, each `file [code] message` without its
+    /// line (pass 9), read on its output.
+    pub type_errors: Vec<String>,
 }
 
 /// The tests the run created, run apart: never taken to judge.
@@ -620,6 +620,14 @@ pub struct Verdict {
     /// apart from the translated reason, never in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unverifiable_detail: Option<String>,
+    /// The files of the run's folder the verdict could not judge as they
+    /// are on the disk (pass 9): a red, never a green, never a grey.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unjudged: Vec<String>,
+    /// The type checker's errors already there at the start and there
+    /// still, none new (pass 9): red at the start, never "types verified".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_red_types: Vec<String>,
 }
 
 /// The type check a verdict does not vouch for (lot C8.1, passes 5 and 6):
@@ -666,80 +674,6 @@ impl NotVerifiedReason {
 }
 
 impl Verdict {
-    /// The verdict in a sentence, translated (pass 6, P4): types not
-    /// verified are said whatever `passed` is, and "the project's tests
-    /// pass" never stands alone beside them; a type check that ran is never
-    /// "no test".
-    #[must_use]
-    pub fn sentence(&self) -> String {
-        let files = self.types_not_verified.as_ref().map(|types| {
-            types
-                .files
-                .iter()
-                .map(|one| {
-                    let reason = match one.reason {
-                        NotVerifiedReason::Encoding => crate::tr!("encoding not admitted"),
-                        NotVerifiedReason::Directive => crate::tr!(
-                            "a type checker's directive present in this file (before or by the run)"
-                        ),
-                        NotVerifiedReason::Stub => {
-                            crate::tr!("a type stub the run added or changed")
-                        }
-                    };
-                    format!("{} ({reason})", one.file)
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        if let Some(why) = &self.unverifiable {
-            // Never shown as a green, and the types not verified said too
-            // (pass 7).
-            return match files {
-                Some(files) => crate::tr!(
-                    "Clean verdict: not verifiable ({why}), and its types are not verified: {files}.",
-                    why = why,
-                    files = files
-                ),
-                None => crate::tr!("Clean verdict: not verifiable ({why}).", why = why),
-            };
-        }
-        if !self.shape_changed.is_empty() {
-            return crate::tr!(
-                "Clean verdict: the project's tests fail: the run changes the shape of files of the base: {paths}.",
-                paths = self.shape_changed.join(", ")
-            );
-        }
-        if self.passed.is_none() && !self.base_red.is_empty() {
-            // Pass 8: neither a green nor a red, and never "tests pass".
-            let tests = base_red_list(&self.base_red);
-            return match files {
-                Some(files) => crate::tr!(
-                    "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}; and its types are not verified: {files}.",
-                    count = self.base_red.len(),
-                    tests = tests,
-                    files = files
-                ),
-                None => crate::tr!(
-                    "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}.",
-                    count = self.base_red.len(),
-                    tests = tests
-                ),
-            };
-        }
-        let Some(files) = files else {
-            return match self.passed {
-                Some(true) => crate::tr!("Clean verdict: the project's tests pass. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here."),
-                Some(false) => crate::tr!("Clean verdict: the project's tests fail."),
-                None => crate::tr!("Clean verdict: the project declares no test Sub Rosa runs."),
-            };
-        };
-        match self.passed {
-            Some(true) => crate::tr!("Clean verdict: the project's tests pass, and its types are not verified: {files}. The code under test runs inside the test runner: code that rewrites the runner's own report is not caught here.", files = files),
-            Some(false) => crate::tr!("Clean verdict: the project's tests fail, and its types are not verified: {files}.", files = files),
-            None => crate::tr!("Clean verdict: the project's types are not verified: {files}.", files = files),
-        }
-    }
-
     /// A verdict that could not be taken, and why.
     #[must_use]
     pub fn unverifiable_now(why: &str) -> Self {
@@ -760,7 +694,17 @@ impl Verdict {
             base_red: Vec::new(),
             shape_changed: Vec::new(),
             unverifiable_detail: None,
+            unjudged: Vec::new(),
+            base_red_types: Vec::new(),
         }
+    }
+
+    /// The verdict could not judge these files as they are on the disk
+    /// (pass 9): a red, named.
+    pub fn unjudged(paths: Vec<String>, with_run_files: bool) -> Self {
+        let mut verdict = Self::shape_changed(Vec::new(), with_run_files);
+        verdict.unjudged = paths;
+        verdict
     }
 
     /// Not verifiable for a cause of the system (pass 8): a translated
@@ -781,6 +725,15 @@ impl Verdict {
         verdict
     }
 
+    /// Whether the verdict is red at the start (`base_red`, passes 8 and
+    /// 9): neither a green nor a red.
+    #[must_use]
+    pub fn red_at_the_start(&self) -> bool {
+        self.unverifiable.is_none()
+            && self.passed.is_none()
+            && !(self.base_red.is_empty() && self.base_red_types.is_empty())
+    }
+
     /// Whether the person's card is due: the clean verdict failed (or is
     /// red at the start, pass 8), and the run changed files the base kept
     /// that might be why.
@@ -788,8 +741,7 @@ impl Verdict {
     pub fn offers_run_files(&self) -> bool {
         // Pass 8: red at the start too, the run's kept files may be why the
         // base's failing test still fails.
-        let not_green =
-            self.passed == Some(false) || (self.passed.is_none() && !self.base_red.is_empty());
+        let not_green = self.passed == Some(false) || self.red_at_the_start();
         not_green && !self.with_run_files && !self.left_to_base.is_empty()
     }
 }
@@ -812,6 +764,9 @@ pub struct Inputs<'a> {
     /// The person chose to judge with the run's files too.
     pub with_run_files: bool,
     pub deadline: Duration,
+    /// What the store left out of the snapshot `now` is (pass 9,
+    /// [`judged_left_out`]): never passed over.
+    pub left_out: &'a [String],
 }
 
 /// The files of the clean tree: the start's, tracked, without caches.
@@ -1067,15 +1022,13 @@ fn build(
                     shapes.push(name.clone());
                     continue;
                 }
-                if let Err(error) = put(tree, name, &bytes) {
-                    if shape_conflict(tree, name) {
-                        shapes.push(name.clone());
-                        continue;
-                    }
-                    return Err(system(
-                        crate::tr!("the clean tree could not be written"),
-                        error.to_string(),
-                    ));
+                // Pass 9 (the pilot's decision 2): the path's origin
+                // decides, never the error's code. A path the run made or
+                // changed that the clean tree cannot lay (too long, a
+                // folder in the way, refused) is the run's red.
+                if put(tree, name, &bytes).is_err() {
+                    shapes.push(name.clone());
+                    continue;
                 }
             }
             _ => {
@@ -1362,9 +1315,13 @@ fn run_one(
                 passed,
                 ran,
                 counts: node_counts(&whole),
+                ..Report::default()
             }
         }
-        Ecosystem::Types => Report::default(),
+        Ecosystem::Types => Report {
+            type_errors: type_errors_of(&whole),
+            ..Report::default()
+        },
     };
     Ran {
         command: shown.to_string(),
@@ -1550,6 +1507,16 @@ pub(super) fn base_tests_missing_for_tests(
 }
 
 #[cfg(test)]
+pub(super) fn covered_by_a_glob_for_tests(name: &str, configs: &str) -> bool {
+    covered_by_a_glob(name, configs)
+}
+
+#[cfg(test)]
+pub(super) fn type_errors_of_for_tests(output: &str) -> Vec<String> {
+    type_errors_of(output)
+}
+
+#[cfg(test)]
 pub(super) fn base_red_for_tests(
     ecosystem: &Ecosystem,
     base: &Report,
@@ -1668,6 +1635,21 @@ fn base_reports(
 }
 
 fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier) -> Verdict {
+    // Pass 9 (the pilot's decision 1): what is judged is what is on the
+    // disk, read back by the app, or it is no green.
+    match not_as_on_the_disk(inputs) {
+        Ok(paths) if paths.is_empty() => {}
+        Ok(paths) => return Verdict::unjudged(paths, inputs.with_run_files),
+        Err(why) => {
+            return Verdict::unjudged(
+                vec![crate::tr!(
+                    "the run's folder (the store could not be read: {why})",
+                    why = why
+                )],
+                inputs.with_run_files,
+            )
+        }
+    }
     let (tree, tmp) = (dir.join("tree"), dir.join("tmp"));
     let python = python_of(inputs.opening);
     // The base's own tests, by identifier (security review of pass 3): the
@@ -1772,9 +1754,12 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         .map(|one| format!("{} ({})", one.file, one.reason.sentence()))
         .collect();
     let mut ran = Vec::new();
+    // Pass 9: which of `ran` is the type checker's.
+    let mut types_of: Vec<bool> = Vec::new();
     let mut counts_only: Vec<String> = Vec::new();
     for (index, command) in commands.iter().enumerate() {
         if command.ecosystem == Ecosystem::Types && !not_verified.is_empty() {
+            types_of.push(true);
             ran.push(Ran {
                 command: command.shown.clone(),
                 exit: None,
@@ -1844,6 +1829,7 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
                 one.base_tests_missing = vec!["the runner's report could not be read".into()];
             }
         }
+        types_of.push(command.ecosystem == Ecosystem::Types);
         ran.push(one);
     }
     // A type check not verified is information for the review: never in
@@ -1852,19 +1838,24 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     let passed = (!counted.is_empty()).then(|| counted.iter().all(|one| one.passed));
     // Pass 8: every command passed or failed by tests red at the base
     // alone, one at least: `base_red`, neither a green nor a red.
-    let base_red: Vec<String> = if passed == Some(false)
+    let red_at_start = passed == Some(false)
         && counted
             .iter()
-            .all(|one| one.passed || !one.base_red.is_empty())
-    {
-        counted
-            .iter()
-            .flat_map(|one| one.base_red.clone())
+            .all(|one| one.passed || !one.base_red.is_empty());
+    // Pass 9: the type checker's red at the start apart from the tests'.
+    let of_kind = |types: bool| -> Vec<String> {
+        ran.iter()
+            .zip(&types_of)
+            .filter(|(one, is_types)| red_at_start && !one.not_verified && **is_types == types)
+            .flat_map(|(one, _)| one.base_red.clone())
             .collect()
-    } else {
-        Vec::new()
     };
-    let passed = if base_red.is_empty() { passed } else { None };
+    let (base_red, base_red_types) = (of_kind(false), of_kind(true));
+    let passed = if base_red.is_empty() && base_red_types.is_empty() {
+        passed
+    } else {
+        None
+    };
     // Counts alone take a green away, never a red (pass 7, the pilot's
     // decision): a failing ecosystem, or a runner of counts that counts a
     // failure, keeps the verdict red.
@@ -1898,6 +1889,8 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         base_red,
         shape_changed: Vec::new(),
         unverifiable_detail: None,
+        unjudged: Vec::new(),
+        base_red_types,
     };
     if verdict.offers_run_files() {
         verdict.left_diff = diff_of(inputs, &verdict.left_to_base);
