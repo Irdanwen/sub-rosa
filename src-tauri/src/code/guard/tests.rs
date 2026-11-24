@@ -1589,3 +1589,17 @@ print(json.dumps(out))
         })
     );
 }
+
+/// C8.1, pass 9 (the audit's G4): a delegated child's completion that
+/// reported no usage, after the cap, counts as its metered ones do.
+#[test]
+fn a_childs_unmetered_completion_after_the_cap_stops_the_turn() {
+    let guard = RunGuard::new("run_child_unmetered", Driver::App, Some(0.01), 0.0);
+    guard.reach_budget(0.011);
+    assert!(!guard.take_stop());
+    guard.record_unmetered_of(false);
+    assert!(
+        guard.take_stop(),
+        "a child's unmetered completion passed the cap"
+    );
+}

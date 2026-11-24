@@ -774,3 +774,39 @@ async fn a_run_whose_mark_cannot_be_written_is_refused() {
         super::super::timeline::register(data.path(), &state, work.path(), "hermes", false).await;
     assert!(refused.is_err(), "the run must not start without its mark");
 }
+
+/// C8.1, pass 9 (the audit's G5), end to end: a judge's reply that carries
+/// no bill is an estimate, charged to a CLI run's ledger as one, and the
+/// stop sentence says "about".
+#[test]
+fn a_judges_reply_without_its_bill_makes_the_stop_sentence_say_about() {
+    let session = "session-g5-about";
+    let guard = std::sync::Arc::new(crate::code::guard::RunGuard::new(
+        "run_g5",
+        crate::code::guard::Driver::Cli,
+        Some(0.0001),
+        0.0,
+    ));
+    crate::code::guard::register(session, guard);
+    let baseline = crate::carpe_diem::cache_stats::snapshot();
+    let budget = BudgetMeter::new(0.0001, 0.0, baseline);
+    let body = serde_json::json!({
+        "choices": [{"message": {"content": "{}"}}],
+        "usage": {"prompt_tokens": 1694, "completion_tokens": 16}
+    });
+    let reply =
+        crate::code::auto::judge::reply_of(&crate::code::auto::judge::with_billed(body, None))
+            .unwrap();
+    crate::code::auto::arbiter::charge(&[session.to_string()], &reply);
+    let stats = crate::carpe_diem::cache_stats::snapshot();
+    crate::code::guard::unregister(session);
+    let stopped = Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(true, false)),
+    };
+    let (finish, _) = settle_finish(stopped, &budget, stats);
+    let reason = finish.reason.unwrap();
+    assert!(reason.contains("(spent about $"), "{reason}");
+}
