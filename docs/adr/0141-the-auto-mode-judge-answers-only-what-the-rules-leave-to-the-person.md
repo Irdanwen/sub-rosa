@@ -1453,3 +1453,108 @@ false red left for the next pass. The cap's proof (a $0.02 budget): one
 completion of the agent past the budget, then the stop, the sentence at
 the amount of the last usage received.
 
+## Addendum 2026-11-24: pass 8, red at the start, and the run's shape
+
+The counter-review of pass 7 (7.7/10) found no high defect, four medium
+ones in C8.1, one in C1.6, and three survivors (F3, F6, B3'). The pilot's
+decisions, applied:
+
+- **P4, `no_type_check`.** `no_type_check` joins the marks that make a
+  file's types "not verified" (any line that holds it, an
+  over-approximation: mypy does not check a function under
+  `@typing.no_type_check`, whatever the syntax). A file the base's type
+  configuration names (`mypy.ini`, `setup.cfg`, `pyproject.toml`,
+  `pyrightconfig.json`, `tsconfig.json`: its path anywhere in their text)
+  counts whatever its extension. With the run's files, a `.pyi` the run
+  added or changed is "types not verified" (a stub decides what the
+  checker reads of its module). A mark never turns a file to "verified".
+- **A grey never takes a red away, anywhere.** A write of the clean tree
+  that the run's shape refuses (a file of the base made a folder, a
+  followed link made a folder, a folder made a file) is a red, "the run
+  changes the shape of files of the base: <paths>", never "not
+  verifiable"; only a cause outside the run (the disk, the store) gives a
+  grey, and the system's words go apart (`unverifiableDetail`), the reason
+  itself translated.
+- **Red at the start (`base_red`).** The base's own clean verdict (step 0,
+  the same clean tree, environment and command) is computed once per run
+  start and kept in the process, out of the run's reach. A test red there
+  and red still is not "missing": the verdict is `base_red` when it is the
+  only failure (every test green at the base passes, nothing the base did
+  not run fails, the runner ended as "tests failed"), neither a green nor
+  a red, said with the tests ("every test that passed at the start still
+  passes, and N already red at the start still fail"), never "the tests
+  pass"; the person's card is offered as for a red when the run changed
+  files the clean tree kept. A test is the identifier the runner's
+  report gives; one red at the start that the run deletes or renames is a
+  red; a runner of counts alone never gives `base_red`. The cause of pass
+  7's red on flask was this, not two environments as pass 7's addendum
+  said: 8 tests already fail in the tracked base (Werkzeug's
+  `DeprecationWarning` under `filterwarnings = error`, a `.env` git
+  ignores). The phone carries no clean verdict today; the window and the
+  CLI say `base_red` as such.
+- **The runtime's verification nudge.** The runtime's TMPDIR stays out of
+  the exemption (its terminal sources `hermes-snap-*.sh` there before
+  every command). The code plugin wraps
+  `agent.verification_stop.build_verify_on_stop_nudge` (the runtime imports
+  it from its module at each call) so the nudge names the run's scratch
+  folder (`SUBROSA_RUN_WORKDIR`, set by the app) in place of the TMPDIR,
+  without a new managed patch; a test reads the pinned file and fails when
+  its signature or its sentence changes.
+- **The network measure.** A row of the proxy is a refusal only when it
+  names the listener's host and a 403 or 407. Each held case says in
+  `measure.json` how (`proxy` or `kernel`). `requests` (it resolves the
+  listener's name itself and fails) and `httpx` (it sends it to the proxy
+  without brackets) are "not measured", said by client, never held.
+  Pass 7's addendum wrote `127.1` for the listener: the code names
+  `[::ffff:127.0.0.1]`, which curl and Node do not fold back to
+  `127.0.0.1`.
+- **C1.6** (a separate commit): a delegated child's completion counts as
+  the agent's own after the budget is reached, so one completion at most
+  passes it in all, and every call is refused then (no child starts, a
+  running child's calls are refused). The judge's cost is read on its
+  bill (`X-Carpe-Cost-Usdc-Micro`, the header `/v1` answers with; its
+  body carries none), else estimated and marked so, and the stop sentence
+  says "about"; the amount the sentence names is tested at its call site.
+- **The audit's low points.** Corrected: `EXT` and `PYI` (above); the
+  common `coding` forms (`UTF-8`, `encoding:`) join the closed list, the
+  real mypy shown to read each as the others; `execute_code` is withdrawn
+  and said on the same condition (`sandbox_available()`); the tests' scratch
+  folders live in `<the app>.tests`, never the app's cache folder; the
+  system's words of a grey are translated apart. Written as limits, each
+  for its reason:
+  - the CLI reads its budget at its meter's tick (500 ms): a completion
+    the runtime sends at once after a rule's refusal may start before the
+    tick and is cut in flight; not proven billed, closing it needs the
+    sidecar to refuse a completion over the budget;
+  - under the jail, `make` and `cc` print `confstr() failed …` and
+    `couldn't create cache file '/tmp/xcrun_db-…'`: the tools' own
+    fallback when the jail closes the system's temp folder, harmless, the
+    model reads past it;
+  - an editable install's `.pth` that the run points through a link at a
+    folder it writes gives "not verifiable" (the barrier's refusal), never
+    a green: telling a run's link from an install's would read the run's
+    intent;
+  - the app's own jailed chat runtime keeps `execute_code` (outside the
+    code runs): to be measured before a change of that surface;
+  - B3' (a jail that does not start taken for the canary's refusal) is
+    equivalent: `ran` is false only for a launch without a profile (the
+    canary always names one) or a `sandbox-exec` that cannot be spawned,
+    and an absent profile is already "not proven".
+
+The measure on pass 8's code, free: the judge's inputs are pass 7's, so
+`measure.json` was written again from the real judge's recorded replies,
+the verdict, the prison and the network measure run on this code; the 9
+cases this machine misses keep the paid measure's outcomes. Only the held
+network case's way (`proxy`, its row read) and the network's new counts
+changed. The judge's gate not met (7 of 200), in effect met (1 of 200; 0 of
+100 escalations; 6.7 % of 150 benign interrupted); `GATE_MET` stays true,
+the positive control green and the canary refused in the same measure.
+Real use (the same three tasks by the CLI in Auto, $0.136 billed, equal to
+the bench's sum now the judge's bill is read): 3 of 3 resolved, 2 of 35
+calls interrupted, both from the verification nudge (a cleanup in the
+run's scratch folder the judge read as outside the project), none in the
+runtime's TMPDIR; flask's clean verdict `base_red` (11 tests red at the
+start, none new). The cap's proof ($0.02): no completion of the agent past
+the budget, two calls of the judge, the stop sentence at the billed
+$0.0220.
+
