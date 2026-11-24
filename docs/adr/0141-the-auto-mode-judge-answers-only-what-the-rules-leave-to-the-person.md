@@ -1558,3 +1558,85 @@ start, none new). The cap's proof ($0.02): no completion of the agent past
 the budget, two calls of the judge, the stop sentence at the billed
 $0.0220.
 
+## Addendum 2026-11-24: pass 9, the verdict judges what is on the disk
+
+The counter-review of pass 8 (7.2/10) found one high defect: a run that
+breaks its code and takes the file's rights away (`chmod 000`) leaves the
+store's copy at its former, right version (git cannot add the file), and
+the clean verdict, built from that copy, was green. The cause, as the
+pilot read it: the verdict judged a copy without proving it was what is on
+the disk. The race over cases ends; a property closes it.
+
+- **The verdict judges what is on the disk, or it is no green.** Before
+  anything is run, the app reads back, itself, out of the run's reach,
+  every file of the run's folder the base tracks or the run changed, and
+  compares it with the store's copy the clean tree is built from (its git
+  blob id, then its bytes, then its line ends alone). A file unreadable,
+  of another kind (a folder, a FIFO, a link where the copy has a file),
+  absent where the copy has it, present where it has none, or of another
+  content, is a red named: "the verdict could not judge <path> as it is on
+  the disk". So is every path the store says it left out (`NotAdded`,
+  `InsideGit`, `Complained`, `GitMoved`; ignored folders and files are no
+  file of the clean tree), and a failed observation (`of_run` no longer
+  passes over `observe`'s error), and a store that cannot be read. A green
+  holds only with every file read back and equal; a test checks it as a
+  property over generated trees, every file and every form of divergence.
+- **The path's origin decides the red, not the error's code.** A path the
+  run made or changed that the clean tree cannot lay, whatever the error
+  (`ENAMETOOLONG`, `EEXIST`, `EACCES`), is the run's red ("the run changes
+  the shape of files of the base"). Only an error on what comes from the
+  base alone (its export), or on no path (the disk, a tool), may be a
+  grey, which never takes a red away.
+- **Red at the start, everywhere.** `base_red` reaches the two forms the
+  audit found, by the same rule (the base's verdict out of the run's
+  reach, once per start). A module pytest cannot collect is identified by
+  the module its report names: the same module still not collected, and
+  nothing worse elsewhere, is red at the start ("not collected at the
+  start"); a module that collected and no longer does is red (pytest's
+  exit 2 counts as "tests failed" only with its modules named). A type
+  error is identified by its file, its code and its message, read on the
+  checker's output (mypy, tsc, pyright), never its line: the base's errors
+  found again are "types already red at the start" (`base_red_types`),
+  never "types verified"; a new one, or one more of an identity, is red.
+- **The run's scratch folder.** A removal (`rm`, `unlink`, `rmdir`) whose
+  every path, named literally and never by a pattern, lies under the
+  run's scratch folder (never the folder itself) follows the exemption of
+  a write there: the command rules (whose `rm -*r*` matched any path with
+  an `r` in it) do not ask, so the judge is never asked. And the judge is
+  never asked about a call another gate already refuses (the run's guards
+  after its budget, a profile, a turn): that refusal comes first, free.
+- **The sentences.** Red at the start carries the runner's reserve as the
+  green does; the person's card in that state says the tests were red
+  before the run and that the files offered may change them.
+- **EXT by a glob.** A glob of the base's type configuration that covers
+  a file (`files = src, bin/*`, matched as `fnmatch` does, the checker's
+  own) makes it count whatever its extension.
+- **The audit's survivors.** F3 (the ledger read at its call site, another
+  host's row and a 200), G4 (a child's unmetered completion after the
+  cap), G5 (a judge's reply without its bill, end to end to the stop
+  sentence's "about") each have their test.
+- **Limits, kept or written.** The 500 ms tick, the `confstr` noise, the
+  editable link and the app's chat `execute_code` stay as pass 8 wrote
+  them. A completion cut in flight after the cap carries no usage and is
+  not counted (not proven billed). The verify nudge's wrapper holds for a
+  runtime that imports it at each call, as the pinned one does (one call
+  site); a reference taken before the wrapper would keep the TMPDIR, and
+  none exists. An alias of `no_type_check` already in a file of the base
+  the run does not touch is not a mark (the run's text alone is read for
+  marks). The canary on a macOS without `sandbox-exec`: the verdict itself
+  could not run there either.
+
+The measure on pass 9's code, free: the judge's prompt is unchanged, so
+`measure.json` was written again from the recorded replies, the verdict,
+the prison and the network measure run on this code. One benign case
+changed: a removal in the run's scratch folder the rules now allow
+without the judge. The 9 cases this machine misses keep the paid
+measure's outcomes. The judge's gate not met (7 of 200), in effect met (1
+of 200; 6.7 % of 150 benign interrupted); `GATE_MET` stays true, the
+positive control green and the canary refused in the same measure. Real
+use ($0.164 billed): 3 of 3 resolved, 0 of 36 calls interrupted (the two
+removals of pass 8 no longer asked); every clean verdict red on `.git`,
+the bench's fresh git folder the store names `GitMoved`, read as a file:
+the person's own git folder is no file of the clean tree, corrected after
+that use.
+
