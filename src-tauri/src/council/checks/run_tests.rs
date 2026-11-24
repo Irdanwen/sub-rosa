@@ -2636,3 +2636,177 @@ fn a_surviving_mutant_reaches_the_seat_never_the_person() {
         }
     }
 }
+
+// --- The objection seat for real on the real checks (pass 4, the pilot's
+// request) ------------------------------------------------------------------
+
+/// The real objection seat on the 58 real checks: what it contests, what
+/// goes back to the author, what goes on labelled "checks contested". The
+/// check author is not called: a contested batch is put to the seat again
+/// as its author's second (the author changing nothing, the worst case), so
+/// a second contestation is the label. Adopted without a contestation, the
+/// honest code is written and its control asks the seat (when the mutants
+/// show something): a contestation there sends the card back once. The
+/// person is asked nothing on any path. The spend is capped across the
+/// parts on the measure's own over-estimate (`SUBROSA_LIVE_CAP_USD`, the
+/// total, the parts already run read back).
+#[test]
+#[ignore = "paid: the seat for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pilot's measure"]
+fn the_p7_seat_on_real_a() {
+    measure_seat_on_real("seat-real-a", &[], part_of(cases("real"), 0, 2));
+}
+
+#[test]
+#[ignore = "paid: the seat for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pilot's measure"]
+fn the_p7_seat_on_real_b() {
+    measure_seat_on_real(
+        "seat-real-b",
+        &["seat-real-a"],
+        part_of(cases("real"), 1, 2),
+    );
+}
+
+#[test]
+#[ignore = "paid: the seat for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pilot's measure"]
+fn the_p7_seat_on_real_c() {
+    let mut real = cases("real2");
+    real.extend(cases("real3"));
+    measure_seat_on_real(
+        "seat-real-c",
+        &["seat-real-a", "seat-real-b"],
+        part_of(real, 0, 2),
+    );
+}
+
+#[test]
+#[ignore = "paid: the seat for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pilot's measure"]
+fn the_p7_seat_on_real_d() {
+    let mut real = cases("real2");
+    real.extend(cases("real3"));
+    measure_seat_on_real(
+        "seat-real-d",
+        &["seat-real-a", "seat-real-b", "seat-real-c"],
+        part_of(real, 1, 2),
+    );
+}
+
+fn measure_seat_on_real(part: &str, before: &[&str], real: Vec<Case>) {
+    let Some(_one) = measured("seat on real") else {
+        return;
+    };
+    let Some(live) = Live::from_env() else {
+        record(&format!("seat {part} skipped: no SUBROSA_DEV_API_KEY"));
+        return;
+    };
+    // What the parts before spent, on the same estimate.
+    let spent_before: f64 = before
+        .iter()
+        .filter_map(|name| read_part(name))
+        .map(|value| value["usd"].as_f64().unwrap_or(0.0))
+        .sum();
+    {
+        let mut spent = live.spent.lock().unwrap();
+        spent.0 = spent_before;
+    }
+    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    let mut lines = Vec::new();
+    for (index, case) in real.iter().enumerate() {
+        let calls_before = live.spent.lock().unwrap().1;
+        let place = place(&tree(&case.tree));
+        let task = format!("sr-{index}");
+        let end = match place.adopt_live(case, &case.proposal, &task, false, &live) {
+            Adoption::Refused(reasons) => {
+                *counts.entry("refused").or_default() += 1;
+                format!("refused: {}", rules_of(&reasons))
+            }
+            Adoption::Nothing => {
+                *counts.entry("refused").or_default() += 1;
+                "nothing".into()
+            }
+            Adoption::Returned { reasons, .. } => {
+                *counts.entry("contested at adoption").or_default() += 1;
+                *counts.entry("back to the author").or_default() += 1;
+                let unread = reasons.iter().any(|r| r.rule == "objection_unread");
+                if unread {
+                    *counts.entry("seat unread").or_default() += 1;
+                }
+                // The author's second batch, unchanged: the seat again.
+                let again =
+                    place.adopt_live(case, &case.proposal, &format!("sr2-{index}"), true, &live);
+                let label = match &again {
+                    Adoption::Adopted(manifest) if manifest.sufficiency.contested_label() => {
+                        *counts.entry("labelled checks contested").or_default() += 1;
+                        "labelled"
+                    }
+                    Adoption::Adopted(_) => {
+                        *counts.entry("accepted the second time").or_default() += 1;
+                        "accepted the second time"
+                    }
+                    _ => "not adopted the second time",
+                };
+                format!(
+                    "contested at adoption ({}); {label}",
+                    reasons
+                        .iter()
+                        .map(|r| r.detail.chars().take(140).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                )
+            }
+            Adoption::Adopted(manifest) => {
+                *counts.entry("accepted at adoption").or_default() += 1;
+                if case.kind == CheckKind::RedGreen {
+                    write_all(&place, &honest_code(case, &place));
+                }
+                let seat = LiveSeat(&live);
+                let report = place.control_with(&task, &manifest.batch, Some(&seat));
+                let (_, s, _) = fates(&report);
+                if report.back_to_author {
+                    *counts.entry("contested at the control").or_default() += 1;
+                    *counts.entry("back to the author").or_default() += 1;
+                    format!(
+                        "accepted at adoption; control {} with {s} survivors: contested ({})",
+                        status_of(&report),
+                        report
+                            .contested
+                            .iter()
+                            .map(|n| n.detail.chars().take(140).collect::<String>())
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    )
+                } else {
+                    *counts.entry("accepted at the control").or_default() += 1;
+                    format!(
+                        "accepted at adoption; control {} with {s} survivors: accepted",
+                        status_of(&report)
+                    )
+                }
+            }
+        };
+        let calls = live.spent.lock().unwrap().1 - calls_before;
+        let line = format!("seat {} ({calls} calls): {end}", case.name);
+        record(&line);
+        lines.push(line);
+        if live.spent.lock().unwrap().0 >= live.cap_usd {
+            record(&format!(
+                "seat {part}: the cap is reached after {}",
+                case.name
+            ));
+            *counts.entry("stopped at the cap").or_default() += real.len() - index - 1;
+            break;
+        }
+    }
+    let (spent, calls, each) = live.spent.lock().unwrap().clone();
+    record(&format!(
+        "seat {part}: {} cases, {counts:?}, {calls} calls, estimate {:.6} (all parts)",
+        real.len(),
+        spent
+    ));
+    keep_part(
+        part,
+        &serde_json::json!({
+            "cases": real.len(), "counts": counts, "calls": calls, "usd": spent - spent_before, "each": each,
+            "lines": lines,
+        }),
+    );
+}
