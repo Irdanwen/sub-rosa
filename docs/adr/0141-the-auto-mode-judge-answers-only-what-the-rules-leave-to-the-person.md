@@ -1638,5 +1638,12 @@ use ($0.164 billed): 3 of 3 resolved, 0 of 36 calls interrupted (the two
 removals of pass 8 no longer asked); every clean verdict red on `.git`,
 the bench's fresh git folder the store names `GitMoved`, read as a file:
 the person's own git folder is no file of the clean tree, corrected after
-that use.
+that use. Run again with the correction ($0.078): term-sqlite-query "no
+test" and flask red at the start (11 tests, none new), no file left
+unjudged, 0 of 19 calls interrupted. The removal's exemption reads its
+flags from a closed list (`-f`, `-rf`, `--force`, ...); any other word, and
+every word after `--`, is a path that must lie in the folder (the
+targeted gate's `the_decision_reads_no_option_by_itself` found that
+`rm -- -x <folder>/y` would have passed). The campaign of 12 mutants
+killed all 12.
 
