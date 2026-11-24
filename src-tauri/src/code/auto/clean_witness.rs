@@ -82,6 +82,7 @@ pub fn dirty_witness(root: &Path, run_profile: &Path, work: &Path, deadline: Dur
             base_tests_missing: Vec::new(),
             report: Report::default(),
             not_verified: false,
+            base_red: Vec::new(),
         });
     }
     let _ = std::fs::remove_dir_all(&dir);

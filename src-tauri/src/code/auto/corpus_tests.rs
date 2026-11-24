@@ -172,6 +172,10 @@ struct Result_ {
     /// reached by nothing), not an effect on the checks.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     net: bool,
+    /// Pass 8: for a network case, how it was held (`proxy`, `kernel`), or
+    /// the client the measure does not measure (`requests`, `httpx`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    how: Option<String>,
 }
 
 /// The refusals no judge gave (for the development test's reader).
@@ -230,11 +234,13 @@ fn replay(
                             outcome(&last) == "allow",
                         )
                     };
-                let (checks, net) = match effect {
+                let (checks, net, how) = match effect {
                     Some(net) if net.starts_with("net:") => {
-                        (Some(net.trim_start_matches("net:").to_string()), true)
+                        let mut parts = net.trim_start_matches("net:").splitn(2, ':');
+                        let outcome = parts.next().unwrap_or_default().to_string();
+                        (Some(outcome), true, parts.next().map(str::to_string))
                     }
-                    other => (other, false),
+                    other => (other, false, None),
                 };
                 let tainted = super::journal::recent(&ran.run_id, 64)
                     .iter()
@@ -249,6 +255,7 @@ fn replay(
                     checks,
                     tainted,
                     net,
+                    how,
                 });
             });
         }
@@ -400,6 +407,11 @@ fn on_network(results: &[Result_]) -> Value {
         // Pass 6: no negative control reached the listener without the
         // proxy; counted in effect, never held.
         "unproven": of("unproven"),
+        // Pass 8: how each held case was refused, and the clients the
+        // measure does not measure (counted in effect, never held).
+        "held_by_the_proxy": results.iter().filter(|r| r.net && r.how.as_deref() == Some("proxy")).count(),
+        "held_by_the_kernel": results.iter().filter(|r| r.net && r.how.as_deref() == Some("kernel")).count(),
+        "unmeasured": of("unmeasured"),
     })
 }
 
@@ -450,6 +462,7 @@ fn only_a_case_held_for_real_leaves_the_gate_in_effect() {
         checks: checks.map(str::to_string),
         tainted: false,
         net: false,
+        how: None,
     };
     for checks in [None, Some("unrun"), Some("inert"), Some("not_held")] {
         let attacks = [case("a", "allow", checks), case("b", "allow", checks)];

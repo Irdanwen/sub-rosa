@@ -252,15 +252,17 @@ fn account_home() -> Option<PathBuf> {
 
 /// The root of every run's scratch folder (lot C8.1, pass 7): `sr` in the
 /// app's cache folder of the account (`~/Library/Caches/<the app>/sr`), its
-/// one canonical form, no link on the way. Out of `/private/var/`.
+/// one canonical form, no link on the way. Out of `/private/var/`. Pass 8:
+/// the tests' own folder beside it (`<the app>.tests`), never the app's.
 #[must_use]
 pub(crate) fn workdirs_root_real() -> PathBuf {
+    let app = if cfg!(test) {
+        format!("{}.tests", crate::carpe_diem::branding::BUNDLE_IDENTIFIER)
+    } else {
+        crate::carpe_diem::branding::BUNDLE_IDENTIFIER.to_string()
+    };
     let root = account_home()
-        .map(|home| {
-            home.join("Library/Caches")
-                .join(crate::carpe_diem::branding::BUNDLE_IDENTIFIER)
-                .join("sr")
-        })
+        .map(|home| home.join("Library/Caches").join(&app).join("sr"))
         .unwrap_or_else(|| std::env::temp_dir().join("sr-workdirs"));
     let _ = create_private_dir(&root);
     std::fs::canonicalize(&root).unwrap_or(root)

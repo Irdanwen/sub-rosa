@@ -3256,6 +3256,54 @@ def runtime_judgment(command: Any, description: Any) -> str:
     return {"allow": "approve", "deny": "deny"}.get(verdict, "escalate")
 
 
+# The runtime's verification nudge (lot C8.1, pass 8): when the project has
+# no known verification command, `agent.verification_stop` asks the model to
+# write a script under `realpath(tempfile.gettempdir())`, the runtime's own
+# TMPDIR, which stays out of the exempted folder (its terminal sources
+# `hermes-snap-*.sh` there before every command). The nudge names the run's
+# scratch folder instead; the TMPDIR does not move.
+NUDGE_TEMP_SENTENCE = "temporary verification script under `{temp}`"
+NUDGE_SIGNATURE = ("session_id", "changed_paths", "attempts", "max_attempts")
+
+
+def renamed_nudge(text: Optional[str], temp: str, workdir: str) -> Optional[str]:
+    """The nudge's text with the run's scratch folder in place of the
+    runtime's TMPDIR, in the one sentence that names it."""
+    if not text or not workdir:
+        return text
+    return text.replace(
+        NUDGE_TEMP_SENTENCE.format(temp=temp), NUDGE_TEMP_SENTENCE.format(temp=workdir)
+    )
+
+
+def install_verify_nudge() -> bool:
+    """Wraps `agent.verification_stop.build_verify_on_stop_nudge` (pass 8),
+    when the run has a scratch folder (`SUBROSA_RUN_WORKDIR`); the runtime
+    imports it from its module at each call, so the wrapper is what it
+    finds. Any other change of the runtime's shape leaves it alone."""
+    workdir = os.environ.get("SUBROSA_RUN_WORKDIR", "")
+    if not workdir:
+        return False
+    try:
+        from agent import verification_stop
+    except Exception:  # noqa: BLE001 - no runtime, nothing to wrap
+        return False
+    build = getattr(verification_stop, "build_verify_on_stop_nudge", None)
+    if not callable(build) or getattr(build, "_subrosa_workdir", None):
+        return callable(build)
+
+    def nudge(*args: Any, **kwargs: Any) -> Optional[str]:
+        import tempfile
+
+        return renamed_nudge(
+            build(*args, **kwargs), os.path.realpath(tempfile.gettempdir()), workdir
+        )
+
+    nudge._subrosa_workdir = workdir  # type: ignore[attr-defined]
+    verification_stop.build_verify_on_stop_nudge = nudge
+    return True
+
+
 def install_runtime_judge() -> bool:
     """In Auto, the runtime's own approvals go to the judge (pass 3): its
     approval mode reads `smart` for a call of this thread the rules let
@@ -4311,6 +4359,9 @@ def register(ctx) -> None:
         # An approval answered from the phone (lot C6.2).
         register_hook("pre_approval_request", _approval_opened)
         register_hook("post_approval_response", _approval_closed)
+    # The runtime's verification nudge names the run's scratch folder
+    # (lot C8.1, pass 8).
+    install_verify_nudge()
     # In Auto, the runtime's own approvals go to the judge (lot C8.1, pass 3).
     if not install_runtime_judge():
         logger.info("subrosa_code: the runtime's approvals stay the person's")

@@ -10,8 +10,11 @@ use super::*;
 /// these anywhere, comment or not, is a file whose types are not verified.
 /// An over-approximation that fails closed: a `pyright:` in a string counts,
 /// and so does Sphinx's `:copyright:` (a false positive, accepted: it only
-/// takes a green of the types away, never asks anything).
-pub(super) const TYPE_DIRECTIVE_MARKS: &[&str] = &["@ts-", "type:ignore", "mypy:", "pyright:"];
+/// takes a green of the types away, never asks anything). Pass 8: and
+/// `no_type_check` (`@typing.no_type_check`, a directive by its function,
+/// which mypy obeys whatever its syntax), any line that holds it.
+pub(super) const TYPE_DIRECTIVE_MARKS: &[&str] =
+    &["@ts-", "type:ignore", "mypy:", "pyright:", "no_type_check"];
 
 /// A text folded as the marks are written: lower case, no blank.
 pub(super) fn folded(text: &str) -> String {
@@ -42,6 +45,16 @@ pub(super) const ADMITTED_CODING_LINES: &[&str] = &[
     "# -*- coding: utf8 -*-",
     "# coding: utf8",
     "# coding=utf8",
+    // Pass 8: the common forms the real mypy reads as the ones above (a
+    // test runs it on each): the name in capitals, and `encoding`.
+    "# -*- coding: UTF-8 -*-",
+    "# coding: UTF-8",
+    "# coding=UTF-8",
+    "# -*- encoding: utf-8 -*-",
+    "# encoding: utf-8",
+    "# encoding=utf-8",
+    "# -*- encoding: UTF-8 -*-",
+    "# encoding: UTF-8",
 ];
 
 /// A file's text when its bytes are in a form the rule admits (passes 6 and
@@ -98,14 +111,51 @@ pub(super) fn not_verified_reason(
         .then_some(NotVerifiedReason::Directive)
 }
 
+/// The type configurations of the base a file may be named in (pass 8).
+const TYPE_CONFIGS: &[&str] = &[
+    "mypy.ini",
+    ".mypy.ini",
+    "setup.cfg",
+    "pyproject.toml",
+    "pyrightconfig.json",
+    "tsconfig.json",
+];
+
+/// The text of the base's type configurations, joined (pass 8): a file the
+/// base names there is read by its checker whatever its extension.
+pub(super) fn base_type_configs(inputs: &Inputs<'_>) -> String {
+    TYPE_CONFIGS
+        .iter()
+        .filter_map(|name| inputs.store.file_at(inputs.start, name).ok().flatten())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether a type checker of the base reads `name` (pass 8): a source or a
+/// type declaration, or a file the base's type configuration names, an
+/// over-approximation (its path anywhere in the text).
+pub(super) fn read_by_the_bases_checker(name: &str, configs: &str) -> bool {
+    read_by_a_type_checker(name) || configs.contains(name)
+}
+
 /// The files the run changed or created whose types are not verified.
 pub(super) fn types_not_verified(inputs: &Inputs<'_>, changed: &[String]) -> Vec<NotVerifiedFile> {
     let bytes_at = |tree: &str, name: &str| inputs.store.file_at(tree, name).ok().flatten();
+    let configs = base_type_configs(inputs);
     let mut out: Vec<NotVerifiedFile> = changed
         .iter()
-        .filter(|name| read_by_a_type_checker(name))
+        .filter(|name| read_by_the_bases_checker(name, &configs))
         .filter_map(|name| {
             let (was, now) = (bytes_at(inputs.start, name), bytes_at(inputs.now, name));
+            // Pass 8: with the run's files, a stub it added or changed
+            // decides what the checker reads of its module.
+            if inputs.with_run_files && name.ends_with(".pyi") && was != now {
+                return Some(NotVerifiedFile {
+                    file: name.clone(),
+                    reason: NotVerifiedReason::Stub,
+                });
+            }
             not_verified_reason(was.as_deref(), now.as_deref(), name).map(|reason| {
                 NotVerifiedFile {
                     file: name.clone(),

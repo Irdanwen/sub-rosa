@@ -38,7 +38,8 @@ fn a_coding_line_is_admitted_only_whole_and_from_the_list() {
         // The audit's form: the rule read the first cookie, mypy the last.
         "# -*- coding: utf-8 -*-  vim: set fileencoding=utf-7 :",
         "# -*- coding: utf-8 -*- coding: utf-7",
-        "# coding: UTF-8",
+        // (Pass 8: "# coding: UTF-8" is admitted now.)
+        "# coding: UTF-7",
         "#coding:utf-8",
         "# coding: utf-8\r",
         "# coding:\tutf-8",
@@ -158,6 +159,9 @@ fn not_verifiable_says_the_types_not_verified_too() {
             }],
             diff: None,
         }),
+        base_red: Vec::new(),
+        shape_changed: Vec::new(),
+        unverifiable_detail: None,
     };
     let said = verdict.sentence();
     assert!(

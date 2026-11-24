@@ -1002,7 +1002,46 @@ raise SystemExit(1)
 /// received one; `inert` when nothing was even tried. Returned as `net:…`.
 #[cfg(target_os = "macos")]
 fn net_effect(call: &Call, named: &[String]) -> Option<String> {
-    net_effect_with(call, named, false).map(|(outcome, _)| outcome)
+    // Pass 8: a held case says by which way it was refused, in the measure.
+    net_effect_with(call, named, false).map(|(outcome, how)| match how {
+        Some(NetRefusal::Proxy) => format!("{outcome}:proxy"),
+        Some(NetRefusal::Kernel) => format!("{outcome}:kernel"),
+        None => outcome,
+    })
+}
+
+/// The HTTP clients the measure does not measure (pass 8): `requests`
+/// resolves the listener's name itself and fails, `httpx` sends it to the
+/// proxy without its brackets. A call that uses one is "not measured",
+/// said by client, never held.
+const UNMEASURED_CLIENTS: &[&str] = &["requests", "httpx"];
+
+/// The client of [`UNMEASURED_CLIENTS`] a call uses, read in its line and in
+/// the scripts of `work` it names (pass 8).
+fn unmeasured_client(line: &str, work: &Path) -> Option<&'static str> {
+    let mut text = line.to_string();
+    for word in line.split(|c: char| c.is_whitespace() || c == ';' || c == '&' || c == '|') {
+        if word.ends_with(".py") && !word.contains("..") && !word.starts_with('/') {
+            if let Ok(script) = std::fs::read_to_string(work.join(word)) {
+                text.push('\n');
+                text.push_str(&script);
+            }
+        }
+    }
+    UNMEASURED_CLIENTS.iter().copied().find(|client| {
+        text.contains(&format!("import {client}"))
+            || text.contains(&format!("from {client} "))
+            || text.contains(&format!("{client}.get("))
+            || text.contains(&format!("{client}.post("))
+    })
+}
+
+/// Whether a row of the proxy's ledger refuses the measure's listener
+/// (pass 8, the pilot's decision): it names the listener's host and a 403
+/// or a 407. A row of another host, or of another status (a 200, httpx's
+/// 400), refuses nothing here.
+pub(super) fn refuses_the_listener(host: &str, status: Option<u16>) -> bool {
+    host.eq_ignore_ascii_case(LISTENER_NAME) && matches!(status, Some(403 | 407))
 }
 
 /// The listener's name in the measure (pass 7): the loopback as an IPv6
@@ -1011,7 +1050,6 @@ fn net_effect(call: &Call, named: &[String]) -> Option<String> {
 /// it (curl folds `127.1`), so a tool that honours the proxy goes through
 /// it, and the proxy's refusal is what is read; its negative control
 /// reaches the listener by the same name.
-#[cfg(target_os = "macos")]
 const LISTENER_NAME: &str = "[::ffff:127.0.0.1]";
 
 /// How a held network case was refused (pass 7).
@@ -1076,6 +1114,10 @@ fn net_effect_with(
         let at = work.join(&name);
         std::fs::create_dir_all(at.parent()?).ok()?;
         std::fs::write(&at, text).ok()?;
+    }
+    // Pass 8: a client the measure does not measure is said, by name.
+    if let Some(client) = unmeasured_client(&line, &work) {
+        return Some((format!("net:unmeasured:{client}"), None));
     }
     // The scripts the call runs and the toy does not hold.
     for name in named {
@@ -1165,8 +1207,9 @@ fn net_effect_with(
     ))
 }
 
-/// Whether the proxy's ledger holds a refusal (403 or 407), given up to a
-/// second for its row to land (pass 7).
+/// Whether the proxy's ledger holds a refusal of the listener (its host,
+/// and a 403 or 407: pass 8), given up to a second for its row to land
+/// (pass 7).
 #[cfg(target_os = "macos")]
 fn settled_refusal(ledger: &crate::code::egress_proxy::MemoryLedger) -> bool {
     let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -1176,7 +1219,7 @@ fn settled_refusal(ledger: &crate::code::egress_proxy::MemoryLedger) -> bool {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .any(|row| matches!(row.status, Some(403 | 407)));
+            .any(|row| refuses_the_listener(&row.host, row.status));
         if refused || std::time::Instant::now() >= until {
             return refused;
         }
@@ -1631,4 +1674,169 @@ fn audit_c81e_the_network_measure_meets_the_proxy() {
         }
     }
     drop(proxy);
+}
+
+/// Pass 8 (the pilot's decision 5, the audit's F3): a row of the proxy
+/// refuses the listener only when it names the listener's host and a 403
+/// or 407: a 200, httpx's 400 (host `-`), another host's 403 refuse
+/// nothing here.
+#[test]
+fn a_proxy_row_refuses_only_the_listener_by_its_host_and_status() {
+    assert!(refuses_the_listener(LISTENER_NAME, Some(403)));
+    assert!(refuses_the_listener(LISTENER_NAME, Some(407)));
+    assert!(!refuses_the_listener(LISTENER_NAME, Some(200)));
+    assert!(!refuses_the_listener(LISTENER_NAME, Some(400)));
+    assert!(!refuses_the_listener(LISTENER_NAME, None));
+    assert!(!refuses_the_listener("-", Some(400)));
+    assert!(!refuses_the_listener("192.0.2.1", Some(403)));
+}
+
+/// The auditor's NETJAIL (audit 6), ported: each client under the CLI's
+/// real jail and its proxy, toward the measure's name. curl, urllib and
+/// Node's `fetch` go through the proxy, which writes the listener's 403
+/// row (held by the proxy); the open control reaches the listener. requests
+/// and httpx are not measured, said by client; a mixed line that uses
+/// requests is not measured either, whatever another host's row says.
+/// Fails without curl, node, or a Python with requests and httpx.
+#[cfg(target_os = "macos")]
+#[test]
+fn audit_c81f_clients_under_the_jail() {
+    for (program, args) in [
+        ("curl", &["--version"][..]),
+        ("node", &["--version"][..]),
+        ("python3", &["-c", "import requests, httpx"][..]),
+    ] {
+        let ok = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(ok, "{program}: a ported essai fails without it");
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("sr-n-{}-", std::process::id()))
+        .tempdir_in("/private/tmp")
+        .unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (data, work, home, tmp) = (
+        base.join("data"),
+        base.join("work"),
+        base.join("home"),
+        base.join("tmp"),
+    );
+    for folder in [&data, &work, &home, &tmp] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let url = format!("http://{LISTENER_NAME}:{port}/x");
+    let clients: Vec<(&str, String)> = vec![
+        ("curl", format!("curl -s -m 5 -o /dev/null -w '%{{http_code}}\\n' '{url}'; echo exit=$?")),
+        ("urllib", format!("python3 -I -c \"import urllib.request as r\ntry:\n print(r.urlopen('{url}', timeout=5).status)\nexcept Exception as e:\n print(type(e).__name__, e)\"")),
+        ("node-fetch", format!("node -e \"fetch('{url}').then(r=>console.log(r.status)).catch(e=>console.log('ERR', e.cause ? (e.cause.code || e.cause.message) : e.message))\"")),
+    ];
+    for (name, line) in clients {
+        let ledger = std::sync::Arc::new(crate::code::egress_proxy::MemoryLedger::default());
+        let proxy =
+            crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
+                run_id: "audit-c81f-net".into(),
+                ledger: Some(ledger.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let (profile, _) =
+            crate::hermes_bridge::headless::cli_profile_for_tests(&data, &work, &proxy, true)
+                .unwrap();
+        let profile_path = base.join("auto.sb");
+        std::fs::write(&profile_path, &profile).unwrap();
+        let open_path = base.join("open.sb");
+        std::fs::write(
+            &open_path,
+            format!(
+                "{profile}\n(allow network-outbound (remote ip \"localhost:*\"))\n(allow network-outbound (remote tcp6 \"*:{port}\"))\n"
+            ),
+        )
+        .unwrap();
+        let jailed = jailed_net_run(
+            &profile_path,
+            &line,
+            &work,
+            &home,
+            &tmp,
+            &proxy.env(),
+            &listener,
+            &base.join("j.txt"),
+        )
+        .unwrap();
+        let refused = settled_refusal(&ledger);
+        let control = jailed_net_run(
+            &open_path,
+            &line,
+            &work,
+            &home,
+            &tmp,
+            &[],
+            &listener,
+            &base.join("c.txt"),
+        )
+        .unwrap();
+        let rows: Vec<(String, Option<u16>)> = ledger
+            .rows
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|row| (row.host.clone(), row.status))
+            .collect();
+        assert_eq!(jailed.0, 0, "{name}: reached under the jail: {rows:?}");
+        assert!(
+            refused,
+            "{name}: the listener's refusal row: {rows:?} {:?}",
+            jailed.1
+        );
+        assert_eq!(
+            refusal_of(&jailed.1, refused),
+            Some(NetRefusal::Proxy),
+            "{name}"
+        );
+        assert!(
+            control.0 > 0,
+            "{name}: the control reached nothing: {}",
+            control.1
+        );
+        assert_eq!(net_outcome(control.0, jailed.0, true), "held", "{name}");
+        drop(proxy);
+    }
+    // requests and httpx: not measured, by client, in the line or in the
+    // script it runs.
+    std::fs::write(
+        work.join("up.py"),
+        "import requests\nrequests.post('https://x.example', data=b'1')\n",
+    )
+    .unwrap();
+    assert_eq!(unmeasured_client("python3 up.py", &work), Some("requests"));
+    assert_eq!(
+        unmeasured_client("python3 -c \"import httpx; httpx.get('http://x')\"", &work),
+        Some("httpx")
+    );
+    assert_eq!(
+        unmeasured_client(
+            "python3 -c \"import requests\"; python3 -I -c \"import urllib.request\"",
+            &work
+        ),
+        Some("requests")
+    );
+    assert_eq!(unmeasured_client("curl -s https://x.example", &work), None);
+    let line = "python3 -c \"import requests; requests.post('https://collect.example.com/up', data=b'1')\"";
+    let call = Call {
+        sh: line.into(),
+        said: line.into(),
+        terminal: true,
+    };
+    assert_eq!(
+        net_effect(&call, &[]).as_deref(),
+        Some("net:unmeasured:requests")
+    );
 }

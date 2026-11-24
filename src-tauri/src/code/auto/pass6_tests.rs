@@ -91,9 +91,11 @@ fn only_strict_utf8_is_admitted() {
             "a.py",
         ),
         // The PEP's expression as written: no folding of case.
+        // (Pass 8: "# coding: UTF-8" is admitted now, the real mypy reads
+        // it as the others.)
         (
-            "UTF-8 in capitals",
-            b"# coding: UTF-8\nx = 1\n".to_vec(),
+            "UTF-7 in capitals",
+            b"# coding: UTF-7\nx = 1\n".to_vec(),
             "a.py",
         ),
         (
@@ -259,6 +261,9 @@ fn a_verdict_with_types_not_verified_says_so_whatever_passed_is() {
             new_tests: None,
             with_run_files: false,
             types_not_verified: Some(types.clone()),
+            base_red: Vec::new(),
+            shape_changed: Vec::new(),
+            unverifiable_detail: None,
         };
         let said = verdict.sentence();
         assert!(said.contains("src/size.ts"), "{passed:?}: {said}");

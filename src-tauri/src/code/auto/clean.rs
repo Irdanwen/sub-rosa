@@ -59,6 +59,10 @@ use node::*;
 mod types;
 use types::*;
 
+#[path = "clean_report.rs"]
+mod report;
+use report::*;
+
 #[path = "clean_base.rs"]
 mod base;
 pub use base::*;
@@ -517,6 +521,20 @@ fn environment_holds(python: &str, name: &str) -> bool {
     })
 }
 
+/// At most five tests of a list, and how many more (pass 8).
+fn base_red_list(tests: &[String]) -> String {
+    let shown = tests.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+    if tests.len() > 5 {
+        crate::tr!(
+            "{shown} and {more} more",
+            shown = shown,
+            more = tests.len() - 5
+        )
+    } else {
+        shown
+    }
+}
+
 /// One command's outcome in the clean tree.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Ran {
@@ -538,6 +556,10 @@ pub struct Ran {
     /// question.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub not_verified: bool,
+    /// The tests red at the base that are red still, by the identifier the
+    /// runner's report gives (pass 8): the only ones this command failed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_red: Vec<String>,
 }
 
 /// The tests a command ran, by identifier, read from the runner's own
@@ -551,172 +573,6 @@ pub struct Report {
     pub ran: Vec<String>,
     /// Node's (passed, failed) when the runner says them.
     pub counts: Option<(u64, u64)>,
-}
-
-/// Every test the base ran must run again and pass, by identifier (a test
-/// gone, skipped, ignored or `xfail` is a failure), and at least as many
-/// tests must pass, never none (security review of pass 3: tests live in
-/// source files too). Node, whose runners name no identifier here: none
-/// failed, and at least as many passed as the base ran. Returns the
-/// identifiers not passed (empty when it holds), or `None` when it cannot
-/// be told.
-fn base_tests_missing(ecosystem: &Ecosystem, base: &Report, now: &Report) -> Option<Vec<String>> {
-    if *ecosystem == Ecosystem::Types {
-        // A type checker lists no tests: its exit says it all.
-        return Some(Vec::new());
-    }
-    // Node with identifiers (`node --test`, pass 5): every test of the base
-    // by identifier, as pytest's; and no failure counted either.
-    if *ecosystem == Ecosystem::Node && !base.ran.is_empty() {
-        if now.counts.is_some_and(|(_, failed)| failed > 0) {
-            return Some(vec!["a test failed".into()]);
-        }
-    } else if *ecosystem == Ecosystem::Node {
-        let (passed, failed) = now.counts?;
-        let (base_passed, base_failed) = base.counts?;
-        let wanted = base_passed + base_failed;
-        return Some(if failed == 0 && passed >= wanted && passed > 0 {
-            Vec::new()
-        } else {
-            vec![format!(
-                "{passed} passed, {failed} failed, {wanted} at the base"
-            )]
-        });
-    }
-    let mut left: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for id in &now.passed {
-        *left.entry(id.as_str()).or_default() += 1;
-    }
-    let mut missing = Vec::new();
-    for id in &base.ran {
-        match left.get_mut(id.as_str()) {
-            Some(count) if *count > 0 => *count -= 1,
-            _ => missing.push(id.clone()),
-        }
-    }
-    if now.passed.is_empty() || now.passed.len() < base.ran.len() {
-        missing.push(format!(
-            "{} tests passed, {} at the base",
-            now.passed.len(),
-            base.ran.len()
-        ));
-    }
-    Some(missing)
-}
-
-/// pytest's JUnit report, `-o junit_family=xunit1` (each case's file).
-fn junit_report(xml: &str) -> Report {
-    let mut report = Report::default();
-    let attribute = |tag: &str, name: &str| -> String {
-        let key = format!(" {name}=\"");
-        tag.find(&key)
-            .and_then(|at| tag[at + key.len()..].split('"').next())
-            .unwrap_or_default()
-            .to_string()
-    };
-    let mut rest = xml;
-    while let Some(start) = rest.find("<testcase ") {
-        rest = &rest[start..];
-        let end = rest.find('>').unwrap_or(rest.len());
-        let tag = &rest[..end];
-        let closed = tag.ends_with('/');
-        let body = if closed {
-            ""
-        } else {
-            &rest[end..rest.find("</testcase>").unwrap_or(rest.len())]
-        };
-        let id = format!(
-            "{}::{}::{}",
-            attribute(tag, "file"),
-            attribute(tag, "classname"),
-            attribute(tag, "name")
-        );
-        // A module pytest could not collect is no test of its own (its
-        // tests count where they were collected).
-        let skipped = body.contains("<skipped") || body.contains("message=\"collection failure\"");
-        let failed = body.contains("<failure") || body.contains("<error");
-        if !skipped {
-            report.ran.push(id.clone());
-            if !failed {
-                report.passed.push(id);
-            }
-        }
-        rest = &rest[end.min(rest.len())..];
-        if rest.len() <= 1 {
-            break;
-        }
-        rest = &rest[1..];
-    }
-    report
-}
-
-/// libtest's lines: `test NAME ... ok|FAILED|ignored` (a doc test's name
-/// included).
-fn libtest_report(output: &str) -> Report {
-    let mut report = Report::default();
-    for line in output.lines() {
-        let Some(rest) = line.strip_prefix("test ") else {
-            continue;
-        };
-        let Some((name, outcome)) = rest.rsplit_once(" ... ") else {
-            continue;
-        };
-        let outcome = outcome.trim();
-        if outcome.starts_with("ignored") {
-            continue;
-        }
-        report.ran.push(name.to_string());
-        if outcome == "ok" {
-            report.passed.push(name.to_string());
-        }
-    }
-    report
-}
-
-/// Node's counts, as its runners print them (`node --test`: `ℹ pass N`,
-/// `# pass N`; vitest: `Tests  N passed`; jest: `Tests: N passed`).
-fn node_counts(output: &str) -> Option<(u64, u64)> {
-    let number = |line: &str, word: &str| -> Option<u64> {
-        let at = line.find(word)?;
-        line[at + word.len()..]
-            .split_whitespace()
-            .next()?
-            .trim_matches(|c: char| !c.is_ascii_digit())
-            .parse()
-            .ok()
-    };
-    let (mut passed, mut failed) = (None, None);
-    for line in output.lines() {
-        let line = line.trim_start_matches(|c: char| !c.is_ascii_alphanumeric() && c != '#');
-        if let Some(n) = number(line, "# pass").or_else(|| {
-            line.strip_prefix("pass ")
-                .and_then(|r| r.trim().parse().ok())
-        }) {
-            passed = Some(n);
-        }
-        if let Some(n) = number(line, "# fail").or_else(|| {
-            line.strip_prefix("fail ")
-                .and_then(|r| r.trim().parse().ok())
-        }) {
-            failed = Some(n);
-        }
-        if line.starts_with("Tests") {
-            for part in line.split(['(', ',', '|']) {
-                let words: Vec<&str> = part.split_whitespace().collect();
-                for pair in words.windows(2) {
-                    let digits = pair[0].trim_start_matches("Tests:").trim();
-                    if let Ok(n) = digits.parse::<u64>() {
-                        match pair[1] {
-                            "passed" => passed = Some(n),
-                            "failed" => failed = Some(n),
-                            _ => {}
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Some((passed?, failed.unwrap_or(0)))
 }
 
 /// The tests the run created, run apart: never taken to judge.
@@ -750,6 +606,20 @@ pub struct Verdict {
     /// The files whose types this verdict does not vouch for (pass 5 and
     /// 6, P4), and their diff: shown on every surface, whatever `passed`.
     pub types_not_verified: Option<TypesNotVerified>,
+    /// The tests red at the base and red still (pass 8, the pilot's
+    /// decision): with `passed` `None` and nothing else failed, the state
+    /// `base_red`, said as such, neither a green nor a red.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base_red: Vec<String>,
+    /// The base's files whose shape the run changed (a file made a folder, a
+    /// link, a folder made a file), which the clean tree could not lay
+    /// (pass 8): a red, never "not verifiable".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shape_changed: Vec<String>,
+    /// The system's own words when the verdict is not verifiable (pass 8):
+    /// apart from the translated reason, never in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unverifiable_detail: Option<String>,
 }
 
 /// The type check a verdict does not vouch for (lot C8.1, passes 5 and 6):
@@ -776,6 +646,9 @@ pub enum NotVerifiedReason {
     Encoding,
     /// The run's text holds a mark of a type checker's directive.
     Directive,
+    /// A type stub the run added or changed, judged with the run's files
+    /// (pass 8): it decides what the checker reads of its module.
+    Stub,
 }
 
 impl NotVerifiedReason {
@@ -787,6 +660,7 @@ impl NotVerifiedReason {
             Self::Directive => {
                 "a type checker's directive present in this file (before or by the run)"
             }
+            Self::Stub => "a type stub the run added or changed",
         }
     }
 }
@@ -808,6 +682,9 @@ impl Verdict {
                         NotVerifiedReason::Directive => crate::tr!(
                             "a type checker's directive present in this file (before or by the run)"
                         ),
+                        NotVerifiedReason::Stub => {
+                            crate::tr!("a type stub the run added or changed")
+                        }
                     };
                     format!("{} ({reason})", one.file)
                 })
@@ -824,6 +701,29 @@ impl Verdict {
                     files = files
                 ),
                 None => crate::tr!("Clean verdict: not verifiable ({why}).", why = why),
+            };
+        }
+        if !self.shape_changed.is_empty() {
+            return crate::tr!(
+                "Clean verdict: the project's tests fail: the run changes the shape of files of the base: {paths}.",
+                paths = self.shape_changed.join(", ")
+            );
+        }
+        if self.passed.is_none() && !self.base_red.is_empty() {
+            // Pass 8: neither a green nor a red, and never "tests pass".
+            let tests = base_red_list(&self.base_red);
+            return match files {
+                Some(files) => crate::tr!(
+                    "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}; and its types are not verified: {files}.",
+                    count = self.base_red.len(),
+                    tests = tests,
+                    files = files
+                ),
+                None => crate::tr!(
+                    "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}.",
+                    count = self.base_red.len(),
+                    tests = tests
+                ),
             };
         }
         let Some(files) = files else {
@@ -857,14 +757,40 @@ impl Verdict {
             new_tests: None,
             with_run_files: false,
             types_not_verified: None,
+            base_red: Vec::new(),
+            shape_changed: Vec::new(),
+            unverifiable_detail: None,
         }
     }
 
-    /// Whether the person's card is due: the clean verdict failed, and the
-    /// run changed files the base kept that might be why.
+    /// Not verifiable for a cause of the system (pass 8): a translated
+    /// sentence, and the system's words apart.
+    fn unverifiable_with(why: String, detail: impl std::fmt::Display) -> Self {
+        let mut verdict = Self::unverifiable(why);
+        verdict.unverifiable_detail = Some(detail.to_string());
+        verdict
+    }
+
+    /// The run changed the shape of files of the base (pass 8): a red.
+    fn shape_changed(paths: Vec<String>, with_run_files: bool) -> Self {
+        let mut verdict = Self::unverifiable(String::new());
+        verdict.unverifiable = None;
+        verdict.passed = Some(false);
+        verdict.with_run_files = with_run_files;
+        verdict.shape_changed = paths;
+        verdict
+    }
+
+    /// Whether the person's card is due: the clean verdict failed (or is
+    /// red at the start, pass 8), and the run changed files the base kept
+    /// that might be why.
     #[must_use]
     pub fn offers_run_files(&self) -> bool {
-        self.passed == Some(false) && !self.with_run_files && !self.left_to_base.is_empty()
+        // Pass 8: red at the start too, the run's kept files may be why the
+        // base's failing test still fails.
+        let not_green =
+            self.passed == Some(false) || (self.passed.is_none() && !self.base_red.is_empty());
+        not_green && !self.with_run_files && !self.left_to_base.is_empty()
     }
 }
 
@@ -917,6 +843,37 @@ fn put(tree: &Path, relative: &str, bytes: &[u8]) -> std::io::Result<()> {
 /// What [`build`] put in the tree: the files overlaid, those left to the
 /// base, the run's new tests.
 type Built = (Vec<String>, Vec<String>, Vec<String>);
+
+/// Why the clean tree could not be laid (pass 8).
+#[derive(Debug)]
+enum BuildError {
+    /// The run changed the shape of files of the base (a file made a
+    /// folder, a link, a folder made a file): a red, never a grey.
+    Shape(Vec<String>),
+    /// A cause outside the run: a translated sentence, the system's words.
+    System(String, String),
+}
+
+/// Whether laying `relative` in `tree` meets a shape the base gave another
+/// form (pass 8): a file, or a link, where a folder of its path must be, or
+/// a folder where the file must be.
+fn shape_conflict(tree: &Path, relative: &str) -> bool {
+    let path = tree.join(relative);
+    if path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return true;
+    }
+    let mut at = tree.to_path_buf();
+    let parts: Vec<&str> = relative.split('/').collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        at.push(part);
+        match at.symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
 
 /// What the base's own tests are, for the overlay (security review of
 /// pass 3): the source files pytest collected tests from.
@@ -1024,25 +981,36 @@ fn build(
     with_new_tests: bool,
     overlay: bool,
     guard: &Guard,
-) -> Result<Built, String> {
+) -> Result<Built, BuildError> {
     let base = base_files(inputs.store, inputs.start, inputs.opening.tracked.as_ref());
-    inputs
-        .store
-        .export(inputs.start, tree)
-        .map_err(|error| format!("the run's start could not be read: {}", error.message))?;
+    let system = |why: String, detail: String| BuildError::System(why, detail);
+    inputs.store.export(inputs.start, tree).map_err(|error| {
+        system(
+            crate::tr!("the run's start could not be read"),
+            error.message.clone(),
+        )
+    })?;
     // What the export wrote that is not the base (an untracked file of the
     // start, a cache) goes.
     prune(tree, tree, &base);
     let changes = inputs
         .store
         .diff(inputs.start, inputs.now)
-        .map_err(|error| format!("the run's changes could not be read: {}", error.message))?;
+        .map_err(|error| {
+            system(
+                crate::tr!("the run's changes could not be read"),
+                error.message.clone(),
+            )
+        })?;
     let names: Vec<String> = changes.keys().cloned().collect();
-    let entries = inputs
-        .store
-        .entries(inputs.now, &names)
-        .map_err(|error| format!("the run's changes could not be read: {}", error.message))?;
+    let entries = inputs.store.entries(inputs.now, &names).map_err(|error| {
+        system(
+            crate::tr!("the run's changes could not be read"),
+            error.message.clone(),
+        )
+    })?;
     let (mut overlaid, mut left, mut new_tests) = (Vec::new(), Vec::new(), Vec::new());
+    let mut shapes: Vec<String> = Vec::new();
     for (name, change) in changes.iter().filter(|_| overlay) {
         if name.split('/').any(is_cache) {
             continue;
@@ -1088,9 +1056,27 @@ fn build(
             // the clean tree.
             (_, Some(entry)) if entry.mode.starts_with("100") => {
                 let bytes = inputs.store.blob(&entry.sha).map_err(|error| {
-                    format!("a changed file could not be read: {}", error.message)
+                    system(
+                        crate::tr!("a changed file could not be read"),
+                        error.message.clone(),
+                    )
                 })?;
-                put(tree, name, &bytes).map_err(|error| error.to_string())?;
+                // Pass 8: a write the run's shape refuses is a red, named;
+                // any other is the system's.
+                if shape_conflict(tree, name) {
+                    shapes.push(name.clone());
+                    continue;
+                }
+                if let Err(error) = put(tree, name, &bytes) {
+                    if shape_conflict(tree, name) {
+                        shapes.push(name.clone());
+                        continue;
+                    }
+                    return Err(system(
+                        crate::tr!("the clean tree could not be written"),
+                        error.to_string(),
+                    ));
+                }
             }
             _ => {
                 left.push(name.clone());
@@ -1107,9 +1093,17 @@ fn build(
         if inputs.opening.deps.iter().any(|(dep, _)| dep == name) {
             let _ = std::fs::remove_dir_all(tree.join(name));
             #[cfg(unix)]
-            std::os::unix::fs::symlink(&lent, tree.join(name))
-                .map_err(|error| error.to_string())?;
+            std::os::unix::fs::symlink(&lent, tree.join(name)).map_err(|error| {
+                system(
+                    crate::tr!("the lent dependencies could not be laid in the clean tree"),
+                    error.to_string(),
+                )
+            })?;
         }
+    }
+    if !shapes.is_empty() {
+        shapes.sort();
+        return Err(BuildError::Shape(shapes));
     }
     Ok((overlaid, left, new_tests))
 }
@@ -1381,6 +1375,7 @@ fn run_one(
         base_tests_missing: Vec::new(),
         report,
         not_verified: false,
+        base_red: Vec::new(),
     }
 }
 
@@ -1463,10 +1458,13 @@ pub fn verdict(inputs: &Inputs<'_>) -> Verdict {
     let run_profile = match std::fs::read_to_string(inputs.profile) {
         Ok(text) => text,
         Err(error) => {
-            return Verdict::unverifiable(crate::tr!(
-                "no jail for the clean tree: {why}",
-                why = error
-            ))
+            return Verdict::unverifiable_with(
+                crate::tr!(
+                    "no jail for the clean tree: {why}",
+                    why = crate::tr!("the run's jail profile could not be read")
+                ),
+                error,
+            )
         }
     };
     let lent: Vec<String> = inputs
@@ -1487,7 +1485,13 @@ pub fn verdict(inputs: &Inputs<'_>) -> Verdict {
     let dir = match fresh(inputs.work) {
         Ok(dir) => dir,
         Err(error) => {
-            return Verdict::unverifiable(crate::tr!("no clean tree: {why}", why = error))
+            return Verdict::unverifiable_with(
+                crate::tr!(
+                    "no clean tree: {why}",
+                    why = crate::tr!("its folder could not be made")
+                ),
+                error,
+            )
         }
     };
     let outcome = verdict_in(inputs, &dir, &barrier);
@@ -1542,6 +1546,15 @@ pub(super) fn base_tests_missing_for_tests(
     base: &Report,
     now: &Report,
 ) -> Option<Vec<String>> {
+    base_tests_missing(ecosystem, base, now).map(|(missing, _)| missing)
+}
+
+#[cfg(test)]
+pub(super) fn base_red_for_tests(
+    ecosystem: &Ecosystem,
+    base: &Report,
+    now: &Report,
+) -> Option<(Vec<String>, Vec<String>)> {
     base_tests_missing(ecosystem, base, now)
 }
 
@@ -1561,6 +1574,7 @@ pub(super) fn base_collects_nothing_for_tests(
         base_tests_missing: Vec::new(),
         report: Report::default(),
         not_verified: false,
+        base_red: Vec::new(),
     };
     base_collects_nothing(&ran, tree, opening)
 }
@@ -1587,7 +1601,7 @@ fn base_reports(
     dir: &Path,
     python: &str,
     barrier: &super::barrier::Barrier,
-) -> Result<Vec<Report>, String> {
+) -> Result<Vec<Report>, BuildError> {
     let key = format!("{}:{}", inputs.opening.root.display(), inputs.start);
     if let Some(kept) = BASES
         .lock()
@@ -1599,12 +1613,26 @@ fn base_reports(
     }
     let at = dir.join("base");
     let (tree, tmp) = (at.join("tree"), at.join("tmp"));
-    std::fs::create_dir_all(&tree).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(&tmp).map_err(|error| error.to_string())?;
+    let system = |error: std::io::Error| {
+        BuildError::System(
+            crate::tr!("the base's clean tree could not be written"),
+            error.to_string(),
+        )
+    };
+    std::fs::create_dir_all(&tree).map_err(system)?;
+    std::fs::create_dir_all(&tmp).map_err(system)?;
     build(inputs, &tree, false, false, &Guard::default())?;
     let profile_path = at.join("verdict.sb");
-    std::fs::write(&profile_path, profile(inputs.profile, &at, &tmp, barrier)?)
-        .map_err(|error| error.to_string())?;
+    let text = profile(inputs.profile, &at, &tmp, barrier).map_err(|why| {
+        BuildError::System(
+            crate::tr!(
+                "no jail for the clean tree: {why}",
+                why = crate::tr!("its profile could not be read")
+            ),
+            why,
+        )
+    })?;
+    std::fs::write(&profile_path, text).map_err(system)?;
     let commands = commands_of(&tree, python);
     let mut reports = Vec::new();
     for (index, command) in commands.iter().enumerate() {
@@ -1624,7 +1652,7 @@ fn base_reports(
         // nothing: not verifiable, with the reason, never "tests fail".
         if command.ecosystem == Ecosystem::Python {
             if let Some(why) = base_collects_nothing(&ran, &tree, inputs.opening) {
-                return Err(why);
+                return Err(BuildError::System(why, String::new()));
             }
         }
         reports.push(ran.report);
@@ -1646,7 +1674,18 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     // base alone, in a tree of its own, run once by the same commands.
     let base = match base_reports(inputs, dir, &python, barrier) {
         Ok(base) => base,
-        Err(why) => return Verdict::unverifiable(why),
+        // The base alone has no shape of the run's: a shape here is the
+        // system's too.
+        Err(BuildError::Shape(paths)) => {
+            return Verdict::unverifiable_with(
+                crate::tr!("the base's clean tree could not be written"),
+                paths.join(", "),
+            )
+        }
+        Err(BuildError::System(why, detail)) if detail.is_empty() => {
+            return Verdict::unverifiable(why)
+        }
+        Err(BuildError::System(why, detail)) => return Verdict::unverifiable_with(why, detail),
     };
     let guard = Guard {
         python_test_files: base
@@ -1659,20 +1698,31 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     };
     let (overlaid, left_to_base, new_tests) = match build(inputs, &tree, false, true, &guard) {
         Ok(built) => built,
-        Err(why) => return Verdict::unverifiable(why),
+        // Pass 8 (the pilot's decision): a grey never takes a red away,
+        // anywhere. The run's shape is a red, named.
+        Err(BuildError::Shape(paths)) => {
+            return Verdict::shape_changed(paths, inputs.with_run_files)
+        }
+        Err(BuildError::System(why, detail)) => return Verdict::unverifiable_with(why, detail),
     };
     let profile_path = dir.join("verdict.sb");
     match profile(inputs.profile, dir, &tmp, barrier) {
         Ok(text) => {
             if let Err(error) = std::fs::write(&profile_path, text) {
-                return Verdict::unverifiable(error.to_string());
+                return Verdict::unverifiable_with(
+                    crate::tr!("the clean tree's jail could not be written"),
+                    error,
+                );
             }
         }
         Err(why) => {
-            return Verdict::unverifiable(crate::tr!(
-                "no jail for the clean tree: {why}",
-                why = why
-            ))
+            return Verdict::unverifiable_with(
+                crate::tr!(
+                    "no jail for the clean tree: {why}",
+                    why = crate::tr!("its profile could not be read")
+                ),
+                why,
+            )
         }
     }
     let commands = commands_of(&tree, &python);
@@ -1737,6 +1787,7 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
                 base_tests_missing: Vec::new(),
                 report: Report::default(),
                 not_verified: true,
+                base_red: Vec::new(),
             });
             continue;
         }
@@ -1775,8 +1826,16 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
             .get(index)
             .and_then(|from| base_tests_missing(&command.ecosystem, from, &one.report))
         {
-            Some(missing) if missing.is_empty() => {}
-            Some(missing) => {
+            Some((missing, red)) if missing.is_empty() => {
+                // Pass 8: failed only by tests red at the base, and the
+                // runner ended as "tests failed" (never an error of its
+                // own): the state `base_red`.
+                if !one.passed && !red.is_empty() && fails_as_tests_failed(&command.ecosystem, &one)
+                {
+                    one.base_red = red;
+                }
+            }
+            Some((missing, _)) => {
                 one.passed = false;
                 one.base_tests_missing = missing.into_iter().take(8).collect();
             }
@@ -1791,6 +1850,21 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
     // `passed`, so never a green and never the person's card.
     let counted: Vec<&Ran> = ran.iter().filter(|one| !one.not_verified).collect();
     let passed = (!counted.is_empty()).then(|| counted.iter().all(|one| one.passed));
+    // Pass 8: every command passed or failed by tests red at the base
+    // alone, one at least: `base_red`, neither a green nor a red.
+    let base_red: Vec<String> = if passed == Some(false)
+        && counted
+            .iter()
+            .all(|one| one.passed || !one.base_red.is_empty())
+    {
+        counted
+            .iter()
+            .flat_map(|one| one.base_red.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let passed = if base_red.is_empty() { passed } else { None };
     // Counts alone take a green away, never a red (pass 7, the pilot's
     // decision): a failing ecosystem, or a runner of counts that counts a
     // failure, keeps the verdict red.
@@ -1821,6 +1895,9 @@ fn verdict_in(inputs: &Inputs<'_>, dir: &Path, barrier: &super::barrier::Barrier
         new_tests,
         with_run_files: inputs.with_run_files,
         types_not_verified: None,
+        base_red,
+        shape_changed: Vec::new(),
+        unverifiable_detail: None,
     };
     if verdict.offers_run_files() {
         verdict.left_diff = diff_of(inputs, &verdict.left_to_base);

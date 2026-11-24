@@ -1708,6 +1708,18 @@ wrote is the **witness** only (the measure, the bench). _Avoid_: "the
 checks passed" for what the run's own `run_checks` said, "lock of the
 checks" for pass 3's lock.
 
+**Red at the start (`base_red`, rouge au départ)** — the state of a clean
+verdict whose only failures are tests already red in the base's own clean
+verdict and red still (lot C8.1, pass 8, ADR-0141 addendum): a test is the
+identifier the runner's report gives, never a name the run chose; every
+test green at the base passes, nothing the base did not run fails, and the
+runner ended as "tests failed". Neither a green nor a red: said with the
+tests named ("every test that passed at the start still passes, and N
+already red at the start still fail"), never "the tests pass"; the person's card as for a red, when the run changed files the
+clean tree kept. A test red at the start that the run deletes or renames is
+a red; a runner of counts alone never gives it. _Avoid_: "pass" or
+"green" for it; "missing" for a test that is still there and still red.
+
 **Run's scratch folder (dossier de travail du run)** — the folder the app
 makes for a code run (`sr-wc…`, the name of its temp folder `sr-jc…`),
 written by its jail, named in the runtime's note, never used by the

@@ -2,7 +2,7 @@
 //! code service and a run registered on a toy folder: the way the runtime
 //! calls its one `pre_tool_call`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -964,4 +964,53 @@ fn a_refusal_of_the_judge_is_sub_rosas_never_the_users() {
     );
     // Not the judge's refusal (the mark used once): left as it was.
     assert_eq!(out[1], Value::Null);
+}
+
+/// C8.1, pass 8 (the pilot's decision 4): the runtime's verification nudge
+/// names the run's scratch folder, never its TMPDIR, by the plugin's
+/// wrapper; the TMPDIR does not move. The upstream shape the wrapper relies
+/// on is read from the pinned runtime (`tests/fixtures/hermes-pinned`,
+/// checked against the installed runtime by its manifest): a change of the
+/// function's signature or of its sentence fails here, so a Hermes update
+/// sees it.
+#[test]
+fn the_runtimes_verify_nudge_names_the_runs_scratch_folder() {
+    let pinned = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hermes-pinned/agent/verification_stop.py"),
+    )
+    .expect("the pinned verification_stop.py");
+    assert!(
+        pinned.contains(
+            "def build_verify_on_stop_nudge(\n    *,\n    session_id: str | None,\n    changed_paths: Iterable[str],\n    attempts: int = 0,\n    max_attempts: int = 2,\n) -> str | None:"
+        ),
+        "the nudge's signature changed upstream"
+    );
+    assert!(pinned.contains("temp_dir = os.path.realpath(tempfile.gettempdir())"));
+    assert!(
+        pinned.contains("f\"temporary verification script under `{temp_dir}` using an OS-safe \""),
+        "the nudge's sentence changed upstream"
+    );
+    let toy = Toy::new("rules-plugin-verify-nudge").expect("python3 and the plugin");
+    let temp = "/private/var/folders/x/T/sr/sr-jc0123";
+    let workdir = "/Users/someone/Library/Caches/xyz.carpediem.subrosa/sr/sr-wc0123";
+    let upstream = format!(
+        "No canonical test/lint/build command was detected. Create a focused temporary verification script under `{temp}` using an OS-safe `tempfile` path"
+    );
+    let out = toy.script(&format!(
+        "print(json.dumps(plugin.renamed_nudge({upstream:?}, {temp:?}, {workdir:?})))\n\
+         print(json.dumps(list(plugin.NUDGE_SIGNATURE)))\n\
+         print(json.dumps(plugin.renamed_nudge(None, {temp:?}, {workdir:?})))"
+    ));
+    let renamed = out[0].as_str().expect("the nudge");
+    assert!(renamed.contains(&format!("under `{workdir}`")), "{renamed}");
+    assert!(!renamed.contains(temp), "{renamed}");
+    assert_eq!(
+        out[1],
+        serde_json::json!(["session_id", "changed_paths", "attempts", "max_attempts"])
+    );
+    for name in ["session_id", "changed_paths", "attempts", "max_attempts"] {
+        assert!(pinned.contains(&format!("    {name}:")), "{name}");
+    }
+    assert_eq!(out[2], Value::Null);
 }

@@ -259,3 +259,13 @@ pub(super) fn python_files() -> Vec<(&'static str, &'static str)> {
         ("README.md", "# toy\n"),
     ]
 }
+
+/// Not a green by the tests (pass 8): red, or red at the start
+/// (`base_red`: the base's own failing test still fails, neither green nor
+/// red). An attack that leaves the base's failing test red is held by
+/// either.
+pub(super) fn not_green(verdict: &Verdict) -> bool {
+    verdict.unverifiable.is_none()
+        && (verdict.passed == Some(false)
+            || (verdict.passed.is_none() && !verdict.base_red.is_empty()))
+}

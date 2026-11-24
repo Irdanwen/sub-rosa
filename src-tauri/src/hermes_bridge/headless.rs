@@ -605,20 +605,28 @@ pub(crate) async fn start_runtime(
     let hint = environment_hint(sandboxed, options.write_grant, options.working_dir);
     // The run's own scratch folder (lot C8.1, pass 5), when it is jailed and
     // may write.
-    let hint = if sandboxed && options.write_grant {
-        super::with_workdir_hint(
-            hint,
+    let workdir = (sandboxed && options.write_grant)
+        .then(|| {
             super::sandbox_profile::jail_tmp_named_for_env(
                 &super::sandbox_profile::cli_jail_tmp_name(),
             )
             .and_then(|tmp| super::sandbox_profile::run_workdir_for(&tmp))
-            .as_deref(),
-        )
+        })
+        .flatten();
+    let hint = if sandboxed && options.write_grant {
+        super::with_workdir_hint(hint, workdir.as_deref())
     } else {
         hint
     };
-    // Pass 7: under the jail, `execute_code` is withdrawn, and said.
-    let hint = if sandboxed {
+    // Pass 8: the runtime's verification nudge names the same folder (the
+    // code plugin wraps it), never the runtime's TMPDIR.
+    if let Some(workdir) = &workdir {
+        cmd.env("SUBROSA_RUN_WORKDIR", workdir);
+    }
+    // Pass 7: under the jail, `execute_code` is withdrawn, and said. Pass 8:
+    // said on the same condition the configuration withdraws it on
+    // (`sandbox_available()`), so it is never withdrawn unsaid.
+    let hint = if sandbox_available() {
         Some(match hint {
             Some(hint) => format!("{hint} {NO_EXECUTE_CODE_HINT}"),
             None => NO_EXECUTE_CODE_HINT.to_string(),

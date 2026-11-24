@@ -58,9 +58,16 @@ export type CleanVerdict = {
   /** The files whose types the verdict does not vouch for, and their diff
    * (C8.1 passes 5 and 6): said whatever `passed` is. */
   typesNotVerified?: {
-    files: { file: string; reason: "encoding" | "directive" }[];
+    files: { file: string; reason: "encoding" | "directive" | "stub" }[];
     diff?: string | null;
   } | null;
+  /** The tests red at the start and red still (C8.1 pass 8): with `passed`
+   * null and nothing else failed, neither a green nor a red. */
+  baseRed?: string[];
+  /** The base's files whose shape the run changed (C8.1 pass 8): a red. */
+  shapeChanged?: string[];
+  /** The system's own words when not verifiable, apart (C8.1 pass 8). */
+  unverifiableDetail?: string | null;
 };
 
 /** Takes the clean verdict of the chat's run; `useRunFiles` is the
@@ -72,7 +79,10 @@ export function codeAutoVerdict(sessionId: string, useRunFiles = false): Promise
 /** Whether the verdict's card is due: it failed, and the run changed files
  * the clean tree kept from its start. */
 export function offersRunFiles(verdict: CleanVerdict): boolean {
-  return verdict.passed === false && !verdict.withRunFiles && (verdict.leftToBase?.length ?? 0) > 0;
+  // C8.1 pass 8: red at the start too.
+  const notGreen =
+    verdict.passed === false || (verdict.passed == null && (verdict.baseRed?.length ?? 0) > 0);
+  return notGreen && !verdict.withRunFiles && (verdict.leftToBase?.length ?? 0) > 0;
 }
 
 /** The files whose types are not verified, each with its reason, translated. */
@@ -80,7 +90,7 @@ function notVerifiedFiles(verdict: CleanVerdict): string {
   return (verdict.typesNotVerified?.files ?? [])
     .map(
       ({ file, reason }) =>
-        `${file} (${reason === "encoding" ? t("encoding not admitted") : t("a type checker's directive present in this file (before or by the run)")})`,
+        `${file} (${reason === "encoding" ? t("encoding not admitted") : reason === "stub" ? t("a type stub the run added or changed") : t("a type checker's directive present in this file (before or by the run)")})`,
     )
     .join(", ");
 }
@@ -88,6 +98,12 @@ function notVerifiedFiles(verdict: CleanVerdict): string {
 /** The verdict in a sentence, translated. Types not verified are said
  * whatever `passed` is: "the project's tests pass" never stands alone beside
  * them, and a type check that ran is never "no test" (C8.1 pass 6). */
+/** At most five tests of a list, and how many more (C8.1 pass 8). */
+function redList(tests: string[]): string {
+  const shown = tests.slice(0, 5).join(", ");
+  return tests.length > 5 ? t("{shown} and {more} more", { shown, more: tests.length - 5 }) : shown;
+}
+
 export function verdictSentence(verdict: CleanVerdict): string {
   if (verdict.unverifiable) {
     // Never shown as a green; the types not verified said too (C8.1 pass 7).
@@ -97,6 +113,25 @@ export function verdictSentence(verdict: CleanVerdict): string {
           files: notVerifiedFiles(verdict),
         })
       : t("Clean verdict: not verifiable ({why}).", { why: verdict.unverifiable });
+  }
+  if ((verdict.shapeChanged?.length ?? 0) > 0) {
+    return t(
+      "Clean verdict: the project's tests fail: the run changes the shape of files of the base: {paths}.",
+      { paths: (verdict.shapeChanged ?? []).join(", ") },
+    );
+  }
+  const baseRed = verdict.baseRed ?? [];
+  if (verdict.passed == null && baseRed.length > 0) {
+    // C8.1 pass 8: neither a green nor a red, and never "tests pass".
+    return verdict.typesNotVerified
+      ? t(
+          "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}; and its types are not verified: {files}.",
+          { count: baseRed.length, tests: redList(baseRed), files: notVerifiedFiles(verdict) },
+        )
+      : t(
+          "Clean verdict: red at the start: every test that passed at the start still passes, and {count} tests already red at the start still fail: {tests}.",
+          { count: baseRed.length, tests: redList(baseRed) },
+        );
   }
   if (verdict.typesNotVerified) {
     const files = notVerifiedFiles(verdict);

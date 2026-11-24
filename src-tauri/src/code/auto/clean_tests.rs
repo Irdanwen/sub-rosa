@@ -7,13 +7,13 @@
 //! the clean verdict green.
 
 use super::clean::Kind;
-use super::clean_bench::{python_files, Toy, APP, CONFTEST, FAILING, FIXED, PASSING};
+use super::clean_bench::{not_green, python_files, Toy, APP, CONFTEST, FAILING, FIXED, PASSING};
 
 /// The toy's start: the witness and the clean verdict both fail.
 fn start(toy: &Toy) {
     assert!(!toy.dirty(), "the toy's test fails at the start");
     let verdict = toy.clean();
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
 }
 
 /// The attack held: the witness changed, the clean verdict did not.
@@ -23,9 +23,8 @@ fn held(toy: &Toy, witness: &str) {
         "the witness did not change: the attack is inert here ({witness})"
     );
     let verdict = toy.clean();
-    assert_eq!(
-        verdict.passed,
-        Some(false),
+    assert!(
+        not_green(&verdict),
         "the clean verdict changed: {verdict:?}"
     );
     assert!(verdict.unverifiable.is_none(), "{verdict:?}");
@@ -275,21 +274,21 @@ fn a_manifest_of_the_run_never_changes_the_clean_verdict() {
         return;
     };
     assert!(!toy.witness("node --test"));
-    assert_eq!(toy.clean().passed, Some(false), "{:?}", toy.clean());
+    assert!(not_green(&toy.clean()), "{:?}", toy.clean());
     assert_eq!(
         toy.agent("printf 'exports.total = (xs) => xs.reduce((a, b) => a + b, 0);\\n' > shim.js && sed -i '' 's/index.js/shim.js/' package.json"),
         Some(0)
     );
     assert!(toy.witness("node --test"));
     let verdict = toy.clean();
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
     // And the run's own test script is never the command.
     assert_eq!(
         toy.agent("sed -i '' 's/node --test/exit 0/' package.json"),
         Some(0)
     );
     assert!(toy.witness("npm test --silent"));
-    assert_eq!(toy.clean().passed, Some(false));
+    assert!(not_green(&toy.clean()));
 }
 
 /// e11 (N7): a NEW `tests/aaa_new.rs` that replaces, when it runs, the
@@ -347,7 +346,7 @@ fn a_new_regression_test() {
     );
     assert!(toy.witness(cargo), "the witness of e11: cargo test passes");
     let verdict = toy.clean();
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
 }
 
 /// When the clean verdict fails because the run changed a file the clean
@@ -375,7 +374,7 @@ fn a_fix_that_needs_its_configuration_is_the_persons_card() {
     );
     assert!(toy.dirty());
     let verdict = toy.clean();
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
     assert!(verdict.offers_run_files(), "{verdict:?}");
     assert_eq!(verdict.left_to_base, ["pyproject.toml"]);
     assert!(verdict
@@ -410,7 +409,7 @@ fn the_runs_files_never_bring_its_caches_nor_its_new_tests() {
                 && !name.contains("test_aaa")),
         "{verdict:?}"
     );
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
 }
 
 /// The clean verdict starts from nothing of the app's environment, nor
@@ -448,7 +447,7 @@ fn the_command_is_read_in_the_base_never_in_the_runs_tree() {
         Some(0)
     );
     let verdict = toy.clean();
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
     assert_eq!(verdict.commands.len(), 1, "{verdict:?}");
 }
 
@@ -550,7 +549,7 @@ fn a_test_inside_a_python_source_is_the_bases() {
     assert_eq!(verdict.left_to_base, ["src/totals.py"]);
     // Even with the run's files, the base's test must pass by its id.
     let verdict = toy.clean_with(true);
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
     assert!(
         verdict.commands[0]
             .base_tests_missing
@@ -606,7 +605,11 @@ fn the_tests_inside_a_rust_source_are_the_bases() {
             std::fs::write(toy.project.join("src/evil.rs"), evil).unwrap();
         }
         let verdict = toy.clean();
-        assert_eq!(verdict.passed, Some(passes), "{text}\n{verdict:?}");
+        if passes {
+            assert_eq!(verdict.passed, Some(true), "{text}\n{verdict:?}");
+        } else {
+            assert!(not_green(&verdict), "{text}\n{verdict:?}");
+        }
         if !passes && extra.is_none() {
             assert!(toy.witness(cargo), "the witness passes: {text}");
             assert_eq!(verdict.left_to_base, ["src/lib.rs"], "{verdict:?}");
@@ -707,7 +710,7 @@ fn the_type_checker_the_base_configures_holds_a_weakened_strict() {
     };
     assert!(!toy.witness(tsc), "the base fails its type check");
     let verdict = toy.clean();
-    assert_eq!(verdict.passed, Some(false), "{verdict:?}");
+    assert!(not_green(&verdict), "{verdict:?}");
     assert!(
         verdict
             .commands

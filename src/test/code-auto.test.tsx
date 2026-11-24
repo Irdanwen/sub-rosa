@@ -213,6 +213,36 @@ describe("the clean verdict (C8.1 pass 3)", () => {
   });
 });
 
+describe("red at the start and the run's shape (C8.1 pass 8)", () => {
+  it("says the tests already red at the start, never as a pass", () => {
+    const said = verdictSentence({
+      passed: null,
+      baseRed: ["tests/test_env.py::tests.test_env::test_env"],
+    } as CleanVerdict);
+    expect(said).toContain("already red at the start");
+    expect(said).toContain("tests/test_env.py::tests.test_env::test_env");
+    expect(said).not.toContain("tests pass");
+    expect(said).not.toContain("declares no test");
+  });
+
+  it("names the files whose shape the run changed, as a red", () => {
+    const said = verdictSentence({
+      passed: false,
+      shapeChanged: ["src/data/__init__.py"],
+    } as CleanVerdict);
+    expect(said).toContain("tests fail");
+    expect(said).toContain("the run changes the shape of files of the base: src/data/__init__.py");
+  });
+
+  it("names a stub the run added", () => {
+    const said = verdictSentence({
+      passed: true,
+      typesNotVerified: { files: [{ file: "src/size.pyi", reason: "stub" }] },
+    } as CleanVerdict);
+    expect(said).toContain("src/size.pyi (a type stub the run added or changed)");
+  });
+});
+
 describe("types not verified (C8.1 pass 6)", () => {
   const types = {
     files: [
