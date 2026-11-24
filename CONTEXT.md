@@ -744,11 +744,19 @@ _Avoid_: weak check, bad test.
 **Sufficiency** (suffisance):
 Whether an honest check is strong enough to tell the task done from not
 done. Not decidable by a machine: the app measures and shows it (the static
-gate's notes, the stubs it passes, the mutants it lets live) to the
-objection seat, which contests or accepts. A contestation sends the batch
-back to its author once, then the card goes on labelled **checks contested**.
-Never a question to the person.
+gate's notes, the stubs it passes, the mutants it lets live) for the review,
+and the objection seat may bring a **proved contestation**. Never a question
+to the person.
 _Avoid_: check quality, coverage.
+
+**Proved contestation** (contestation prouvée):
+A rival implementation of the card's module, written by the objection seat
+with one input, that the app runs: every adopted check passes on it, and on
+that input it answers otherwise than the builder's code. The checks then
+admit two behaviours there, a fact the app measured. It sends the batch back
+to its author once, then labels the card. A contestation not proved, or a
+reply the app cannot read, is set aside.
+_Avoid_: objection, the seat's opinion, contested checks.
 
 **Unverifiable green** (vert non vérifiable):
 A control whose checks passed under a runner that shares the process of the
