@@ -6919,6 +6919,11 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   - Les commits de base et attendu sont écrits octet par octet
     (`git::commit_text`) : changer l'auteur, la date ou le message change
     leurs noms des deux côtés et invalide tous les bundles existants.
+  - Passe 2 (2026-11-24) : nouveau type de ligne `completion` du journal de
+    provenance (`provenance/{format.rs, verify.rs}` et le vérificateur tiers
+    `scripts/provenance_verify.py`) ; `ApprovalPolicy::Terminal` (le rejeu
+    pose ses questions au terminal) dans `code/cli/{args.rs, run.rs}` ; les
+    tests de la passe dans `tests/code_bundle_cli.rs`.
   - Le chemin du run est écrit `${SUBROSA_RUN_ROOT}` dans les réponses ; un
     fichier que le run a changé et qui contiendrait ce chemin, un jeton ou
     la valeur d'un secret est refusé à l'export (son objet ne serait plus

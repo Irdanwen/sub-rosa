@@ -286,6 +286,36 @@ pub fn apply(repo: &Path, base: &str, patch: &[u8]) -> Result<String, String> {
     done
 }
 
+/// The paths `patch` changes (git's own reading of it, nothing applied),
+/// and the bytes its binary hunks declare.
+pub fn patch_paths(repo: &Path, patch: &[u8]) -> Result<(Vec<String>, u64), String> {
+    if patch.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let out = git(
+        repo,
+        &["apply", "--numstat", "-z", "--binary", "-"],
+        Some(patch),
+    )?;
+    let mut paths = Vec::new();
+    for record in out.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+        let record = String::from_utf8_lossy(record);
+        let path = record.rsplit('\t').next().unwrap_or_default().to_string();
+        if !path.is_empty() {
+            paths.push(path);
+        }
+    }
+    let declared = String::from_utf8_lossy(patch)
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("literal ")
+                .or_else(|| l.strip_prefix("delta "))
+        })
+        .filter_map(|n| n.trim().parse::<u64>().ok())
+        .sum();
+    Ok((paths, declared))
+}
+
 /// Writes a git bundle of [`BASE_REF`] at `file`.
 pub fn bundle(repo: &Path, file: &Path) -> Result<(), String> {
     let mut command = command(Some(repo));
@@ -309,6 +339,45 @@ pub fn fetch_base(repo: &Path, file: &Path) -> Result<String, String> {
         .arg(format!("{BASE_REF}:{BASE_REF}"));
     run(fetch, None)?;
     resolve(repo, BASE_REF)
+}
+
+/// Whether the git bundle `file` carries the base commit `base` and
+/// nothing else: one reference, `refs/heads/base`, and no object `base`
+/// does not reach (checked in `repo`, which fetched it).
+pub fn only_base(repo: &Path, file: &Path, base: &str) -> Result<(), String> {
+    let mut heads = command(Some(repo));
+    heads.args(["bundle", "list-heads"]).arg(file);
+    let listed = text(run(heads, None)?);
+    if listed != format!("{base} {BASE_REF}") {
+        return Err("The bundle's base carries other references than its base.".into());
+    }
+    let all = git(
+        repo,
+        &[
+            "cat-file",
+            "--batch-all-objects",
+            "--batch-check=%(objectname)",
+        ],
+        None,
+    )?;
+    let reached = git(
+        repo,
+        &["rev-list", "--objects", "--end-of-options", base],
+        None,
+    )?;
+    let reached: std::collections::HashSet<&str> = std::str::from_utf8(&reached)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .collect();
+    let stray = std::str::from_utf8(&all)
+        .unwrap_or_default()
+        .lines()
+        .any(|l| !reached.contains(l.trim()));
+    if stray {
+        return Err("The bundle's base carries objects its base does not reach.".into());
+    }
+    Ok(())
 }
 
 /// Clones the base of the git bundle `file` into the new folder `into`.

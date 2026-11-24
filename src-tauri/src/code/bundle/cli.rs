@@ -39,13 +39,17 @@ seed in --signing-key-file (owner only).
 
 `inspect` checks a bundle without running anything: the key, every chunk,
 the signature by a key you trust (--signer, --trusted, or this device's),
-the journal, the base and the expected diff against the journal, every
-answer. `replay` does the same first, then clones the base into a new
+the journal, the answers it binds, the base and the expected diff against
+the journal; it then shows what a replay would run (every recorded call,
+and the versions it would ask of the tools of its closed list found here).
+`replay` does the same checks first, then clones the base into a new
 folder and runs the agent again with the recorded answers served in place
 of a model: the tools run for real, under your jail and your rules, the
-folder untrusted unless you pass --trust-folder, every question refused (no
-one answers during a replay). A missing answer stops it; no model is ever
-asked. It prints a verdict: identical (exit 0), or different (exit 4) with
+folder untrusted unless you pass --trust-folder. A question your rules
+ask is asked of you at your terminal (y allows it once); without a
+terminal it is refused. Nothing the sender approved approves anything
+here, and nothing the bundle names runs outside your jail. A missing
+answer stops it; no model is ever asked. It prints a verdict: identical (exit 0), or different (exit 4) with
 the first step that diverged and why. `resume` replays, then starts a new
 run on the result with a real model under your --budget, its journal
 naming the bundle; it refuses when the replay differed, unless
@@ -355,6 +359,16 @@ async fn reading_command(
 ) -> Result<i32, String> {
     let key = read_key(args.key_file.as_deref().unwrap_or(Path::new("-")))?;
     let trust = trust_of(&args, data_dir)?;
+    // Its size first: a file larger than a bundle may be is never read.
+    let size = std::fs::metadata(&args.target)
+        .map_err(|e| format!("{}: {e}", args.target))?
+        .len();
+    if size > super::envelope::MAX_FILE {
+        return Ok(refused(&Refusal::new(
+            "too_large",
+            "The file is larger than a bundle may be: it was not read.",
+        )));
+    }
     let file = std::fs::read(&args.target).map_err(|e| format!("{}: {e}", args.target))?;
     std::fs::create_dir_all(data_dir).map_err(|e| e.to_string())?;
     let scratch = Scratch::new(data_dir).map_err(|r| r.message)?;
@@ -363,6 +377,36 @@ async fn reading_command(
         Err(refusal) => return Ok(refused(&refusal)),
     };
     if args.command == "inspect" {
+        // What a replay would run: the versions it asks (programs of the
+        // closed list, found here, never a name the bundle gives), and every
+        // call the recorded answers make, which the rules here judge.
+        let names: Vec<String> = opened
+            .manifest
+            .env
+            .tools
+            .iter()
+            .map(|(t, _)| t.clone())
+            .collect();
+        let probes = super::environment::planned_probes(&names, data_dir, data_dir);
+        let calls: Vec<serde_json::Value> = opened
+            .completions
+            .iter()
+            .flat_map(|c| {
+                c.tool_calls.iter().map(move |call| {
+                    serde_json::json!({
+                        "step": c.n,
+                        "tool": format::shown(&call.name.chars().take(80).collect::<String>()),
+                        "arguments": format::shown(&call.arguments.chars().take(400).collect::<String>()),
+                    })
+                })
+            })
+            .collect();
+        line(&serde_json::json!({
+            "type": "bundle.plan",
+            "version_probes": probes,
+            "calls": calls,
+            "note": "Every call is judged by your rules and jail; a question is asked at your terminal, never answered by the sender's approvals.",
+        }));
         line(&serde_json::json!({
             "type": "bundle.verified",
             "bundle": opened.bundle,
@@ -384,7 +428,7 @@ async fn reading_command(
         trust_folder: args.trust_folder,
     };
     let say = |verdict: &replay::Verdict| {
-        if !verdict.sandboxed {
+        if verdict.sandboxed == Some(false) {
             eprintln!(
                 "Replayed WITHOUT a sandbox (no jail on this system): every question was refused."
             );

@@ -178,6 +178,9 @@ enum Kind {
     /// A string whose form a later step checks (the checkpoint's key and
     /// signature: `bad_key`, `bad_signature`).
     Str,
+    /// A completion's tool calls (ADR-0143 addendum): each exactly its
+    /// `tool` (a word), `args` (SHA-256) and `call_key` (keyed print).
+    Calls,
 }
 
 /// The git modes a file entry may name.
@@ -187,8 +190,9 @@ pub const MODES: &[&str] = &["100644", "100755", "120000", "160000"];
 /// "Bodies"). A v1 verifier refuses a field or a type it does not know.
 fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
     use Kind::{
-        BeforeRun, Bool, BoolOrNull, Exact, Files, Hash, HashOrNull, Int, IntOrNull, OidOrNull,
-        OneOf, OneOfOrNull, Opened, PathOrNull, Prefix, Receipt, Seqs, Str, Text, WordOrNull,
+        BeforeRun, Bool, BoolOrNull, Calls, Exact, Files, Hash, HashOrNull, Int, IntOrNull,
+        OidOrNull, OneOf, OneOfOrNull, Opened, PathOrNull, Prefix, Receipt, Seqs, Str, Text,
+        WordOrNull,
     };
     match kind {
         "run.started" => &[
@@ -259,6 +263,15 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
             ("output_tokens", Int),
             ("receipt", Receipt),
             ("route_declared", WordOrNull),
+        ],
+        // A model's answer a bundle carries (ADR-0143 addendum): its place,
+        // the SHA-256 of the answer as the bundle holds it, its calls.
+        "completion" => &[
+            ("answer", Hash),
+            ("calls", Calls),
+            ("kind", OneOf(&["main", "aux"])),
+            ("n", Int),
+            ("turn", Int),
         ],
         "error" => &[
             ("code", WordOrNull),
@@ -484,6 +497,25 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
                 }
                 _ => false,
             },
+            Kind::Calls => value.as_array().is_some_and(|calls| {
+                calls.iter().all(|call| {
+                    call.as_object().is_some_and(|call| {
+                        exactly(call, &["args", "call_key", "tool"])
+                            && call
+                                .get("args")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_hash)
+                            && call
+                                .get("call_key")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_hash)
+                            && call
+                                .get("tool")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_word)
+                    })
+                })
+            }),
             Kind::BeforeRun => entries_ok(value, before_ok).map_err(str::to_string)?,
             Kind::Opened => entries_ok(value, opened_ok).map_err(str::to_string)?,
             Kind::Receipt => {

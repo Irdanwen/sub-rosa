@@ -300,7 +300,12 @@ impl Player {
                 ),
             );
         };
-        if index > 0 && completion.tools_digest != asked.tools_digest {
+        let expected = if completion.quiet {
+            &asked.tools_digest
+        } else {
+            &asked.tools_digest_raw
+        };
+        if index > 0 && completion.tools_digest != *expected {
             // The tool results of the step before differ.
             let before = u32::try_from(index).unwrap_or(u32::MAX);
             if !state.differed.contains(&before) {
@@ -339,6 +344,52 @@ fn first_write(
         .filter_map(|step| step.tool_call_id.as_deref())
         .filter_map(|call| player.step_of_call(call))
         .min()
+}
+
+/// How long a question waits for the person at the terminal.
+const TERMINAL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// A question of a replay, asked of the person at their terminal: `y`
+/// allows the call once; anything else, no answer within
+/// [`TERMINAL_PATIENCE`], or no terminal at all, refuses it. A recorded
+/// approval never answers (ADR-0143, decision 6).
+#[must_use]
+pub fn ask_on_terminal(asked: &str) -> crate::code::event::ApprovalDecision {
+    use crate::code::event::ApprovalDecision;
+    use std::io::{BufRead as _, Write as _};
+    let Ok(tty) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return ApprovalDecision::Deny;
+    };
+    let Ok(mut out) = tty.try_clone() else {
+        return ApprovalDecision::Deny;
+    };
+    let shown =
+        crate::code::provenance::format::shown(&asked.chars().take(400).collect::<String>());
+    if write!(
+        out,
+        "\nThe replay asks to run: {shown}\nNothing the sender approved approves it here. Allow it this once? [y/N] "
+    )
+    .and_then(|()| out.flush())
+    .is_err()
+    {
+        return ApprovalDecision::Deny;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(tty).read_line(&mut line);
+        let _ = sender.send(line);
+    });
+    match receiver.recv_timeout(TERMINAL_PATIENCE) {
+        Ok(line) if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") => {
+            ApprovalDecision::Once
+        }
+        _ => ApprovalDecision::Deny,
+    }
 }
 
 /// What a run of the CLI carries when a bundle drives it: the player of a
@@ -449,9 +500,12 @@ pub struct Verdict {
     pub environment: Vec<String>,
     /// Steps whose tools gave another result, even when the diff is the same.
     pub differed: Vec<u32>,
+    /// How many files the run changed (none: the replay proves nothing).
+    pub changed: usize,
     /// The first tool result that differed, there and here.
     pub detail: Option<String>,
-    pub sandboxed: bool,
+    /// Whether the replay ran in the jail; `None` when no turn ran.
+    pub sandboxed: Option<bool>,
     pub dir: String,
 }
 
@@ -484,8 +538,9 @@ fn mode_of(manifest_mode: &str) -> RunMode {
 fn final_files(data_dir: &Path, into: &Path, tree: &str) -> Result<Vec<git::File>, Refusal> {
     let store =
         crate::code::timeline::Store::open(&crate::code::timeline::store_root(data_dir), into)?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let scrub = Scrubber::new(into, home.as_deref());
+    // The folder alone: what the replay wrote of this home is its own, and
+    // a difference if the sender's run did not write it.
+    let scrub = Scrubber::new(into, None);
     let mut files = Vec::new();
     for (path, entry) in store.list(tree)? {
         if secret_names::is_secret_path(Path::new(&path))
@@ -570,7 +625,7 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
             resume: (turn > 1).then(|| run_id.clone()),
             prompt: PromptSource::Text(prompt),
             data_dir: Some(options.data_dir.clone()),
-            approvals: ApprovalPolicy::Deny,
+            approvals: ApprovalPolicy::Terminal,
             trust_folder: options.trust_folder && turn == 1,
             allow_hosts: Vec::new(),
             pass_env: Vec::new(),
@@ -631,28 +686,67 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
         None => (None, Vec::new()),
     };
     let identical = got.as_deref() == Some(expected_tree.as_str());
-    let facts = environment::load_facts(&options.data_dir, &run_id).unwrap_or_default();
+    // How many files the run changed (M1): a replay of a run that changed
+    // nothing is identical and proves nothing, and says so.
+    let changed = {
+        let listing = |tree: &str| -> BTreeMap<String, (String, String)> {
+            git::list(&check, tree)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(p, m, s)| (p, (m, s)))
+                .collect()
+        };
+        let base_tree = git::tree_of(&check, &manifest.base).map_err(|m| Refusal::new("git", m))?;
+        let (before, after) = (listing(&base_tree), listing(&expected_tree));
+        before
+            .keys()
+            .chain(after.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|p| before.get(*p) != after.get(*p))
+            .count()
+    };
+    // No fact when no turn ran: nothing is said of a jail that never ran.
+    let ran = environment::load_facts(&options.data_dir, &run_id);
+    let facts = ran.clone().unwrap_or_else(|| environment::RunFacts {
+        approvals: manifest.env.approvals.clone(),
+        trusted: manifest.env.trusted,
+        rules: manifest.env.rules.clone(),
+        sandbox: manifest.env.sandbox.clone(),
+        context_length: None,
+    });
     let names: Vec<String> = manifest.env.tools.iter().map(|(t, _)| t.clone()).collect();
     let here = Environment {
         os: environment::os(),
         runtime: crate::hermes_bridge::headless::runtime_pin(),
         sandbox: facts.sandbox.clone(),
-        tools: environment::tool_versions(&names, &options.data_dir, &[&into]),
+        tools: environment::tool_versions(&names, &options.data_dir, &into),
         lockfiles: manifest.env.lockfiles.clone(),
         mode: manifest.mode.clone(),
         approvals: facts.approvals.clone(),
         trusted: facts.trusted,
         rules: facts.rules.clone(),
     };
-    let differences = environment::differences(&manifest.env, &here);
+    let mut differences = environment::differences(&manifest.env, &here);
+    // The rules are said only where they decided something: an identical
+    // replay under other rules is not news.
+    if identical {
+        differences
+            .retain(|d| d != environment::RULES_DIFFER && !d.starts_with("unattended requests"));
+    }
     let (first, differed) = player.outcome();
-    let sandboxed = facts.sandbox != "none" && !facts.sandbox.is_empty();
+    let sandboxed = ran.map(|facts| facts.sandbox == "seatbelt");
     let (outcome, step, cause, reason) = if identical {
         (
             "identical",
             None,
             None,
-            "identical: the replay's diff is the expected one".to_string(),
+            if changed == 0 {
+                "identical, but the run changed nothing: this replay proves nothing of its tools"
+                    .to_string()
+            } else {
+                "identical: the replay's diff is the expected one".to_string()
+            },
         )
     } else {
         // The first step whose tool results differed, or else the first
@@ -713,6 +807,7 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
         files,
         environment: differences,
         differed,
+        changed,
         detail: player.detail(),
         sandboxed,
         dir: into.to_string_lossy().into_owned(),
@@ -793,6 +888,7 @@ mod tests {
             kind: Kind::Main,
             prompt: prompt.map(str::to_string),
             tools_digest: digest.into(),
+            quiet: true,
             tool_results: Vec::new(),
             stream: true,
             status: 200,

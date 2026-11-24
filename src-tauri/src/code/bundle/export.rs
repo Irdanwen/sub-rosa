@@ -20,7 +20,7 @@ use super::contents::{Contents, Manifest};
 use super::environment::{self, Environment};
 use super::git::{self, File};
 use super::record::{self, Completion, Kind};
-use super::scrub::Scrubber;
+use super::scrub::{Scrubber, Secrets};
 use super::{BundleKey, Refusal, Scratch};
 use crate::code::provenance::{export as note_export, format, journal, key::DeviceKey};
 use crate::code::rules::secret_names;
@@ -46,6 +46,14 @@ struct Built {
     scrubbed: Vec<String>,
     lockfiles: Vec<(String, String)>,
     scrub: Scrubber,
+    secrets: Secrets,
+}
+
+fn leaked(what: String) -> Refusal {
+    Refusal::new(
+        "secret_value",
+        format!("{what} holds the value of a secret (as written or encoded), so the run cannot be shared: remove it and share again."),
+    )
 }
 
 fn home() -> Option<PathBuf> {
@@ -59,6 +67,7 @@ fn carried(
     store: &crate::code::timeline::Store,
     tree: &str,
     scrub: &Scrubber,
+    secrets: &Secrets,
     changed: &std::collections::BTreeSet<String>,
     withheld: &mut Vec<String>,
     scrubbed: &mut Vec<String>,
@@ -74,7 +83,24 @@ fn carried(
             }
             continue;
         }
+        // A name is scrubbed as a text is (a token in a file's name).
+        let shown = scrub.text(&path);
+        if shown != path && changed.contains(&path) {
+            return Err(Refusal::new(
+                "private_change",
+                format!(
+                    "A file the run changed has a token or this folder's path in its name ({}): the bundle cannot carry it as it is.",
+                    format::quoted(&shown)
+                ),
+            ));
+        }
+        if secrets.found(path.as_bytes())? {
+            return Err(leaked(format!("The name of {}", format::quoted(&shown))));
+        }
         let bytes = store.blob(&entry.sha)?;
+        if secrets.found(&bytes)? {
+            return Err(leaked(format::quoted(&shown)));
+        }
         weight += bytes.len() as u64;
         if weight > MAX_TREE_BYTES {
             return Err(Refusal::new(
@@ -111,13 +137,65 @@ fn carried(
                 scrubbed.push(path.clone());
             }
         }
+        if shown != path && !scrubbed.contains(&shown) {
+            scrubbed.push(shown.clone());
+        }
         files.push(File {
-            path,
+            path: shown,
             mode: entry.mode,
             bytes: kept,
         });
     }
     Ok(files)
+}
+
+/// The most entries walked in the run's folder for its secret files.
+const MAX_FOLDER_ENTRIES: usize = 200_000;
+
+/// The values of every secret file the run's folder holds on disk, the
+/// ones git ignores included (the shadow store keeps none of those): C3.5's
+/// list of names, its extraction of values. A folder too large to walk is a
+/// refusal (fail closed).
+fn folder_secrets(folder: &Path) -> Result<Vec<String>, Refusal> {
+    let mut values = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    let mut entries = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(listing) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in listing.flatten() {
+            entries += 1;
+            if entries > MAX_FOLDER_ENTRIES {
+                return Err(Refusal::new(
+                    "too_large",
+                    "The run's folder holds too many files to be looked through for secrets: it cannot be shared as a bundle.",
+                ));
+            }
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let name = entry.file_name();
+            if meta.is_dir() {
+                if name != ".git" {
+                    stack.push(path);
+                }
+                continue;
+            }
+            let relative = path.strip_prefix(folder).unwrap_or(&path);
+            if meta.is_file() && meta.len() <= 1024 * 1024 && secret_names::is_secret_path(relative)
+            {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    values.extend(crate::code::rules::secret_values::values_of(
+                        relative,
+                        &String::from_utf8_lossy(&bytes),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(values)
 }
 
 fn build(
@@ -126,7 +204,10 @@ fn build(
     first: &str,
     last: &str,
     work: &Path,
+    prints_dir: &Path,
 ) -> Result<Built, Refusal> {
+    // The prints of the values the app served (C3.5), for this run's side.
+    crate::code::rules::secret_sessions::use_dir(prints_dir);
     let store =
         crate::code::timeline::Store::open(&crate::code::timeline::store_root(data_dir), folder)?;
     let before = store.list(first)?;
@@ -151,17 +232,28 @@ fn build(
             }
         }
     }
-    let scrub = Scrubber::new(folder, home().as_deref()).with_secrets(values);
+    values.extend(folder_secrets(folder)?);
+    let scrub = Scrubber::new(folder, home().as_deref());
+    let secrets = Secrets::new(values);
     let (mut withheld, mut scrubbed) = (Vec::new(), Vec::new());
     let base_files = carried(
         &store,
         first,
         &scrub,
+        &secrets,
         &changed,
         &mut withheld,
         &mut scrubbed,
     )?;
-    let final_files = carried(&store, last, &scrub, &changed, &mut withheld, &mut scrubbed)?;
+    let final_files = carried(
+        &store,
+        last,
+        &scrub,
+        &secrets,
+        &changed,
+        &mut withheld,
+        &mut scrubbed,
+    )?;
     git::init(work).map_err(|m| Refusal::new("git", m))?;
     let base_tree = git::write_tree(work, &base_files).map_err(|m| Refusal::new("git", m))?;
     let base = git::write_commit(work, &base_tree, None, "subrosa-bundle/1 base")
@@ -188,6 +280,7 @@ fn build(
         scrubbed,
         lockfiles: environment::lockfiles(&base_files),
         scrub,
+        secrets,
     })
 }
 
@@ -258,9 +351,17 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
             last.tree.clone(),
             scratch.path().to_path_buf(),
         );
-        tokio::task::spawn_blocking(move || build(&data, &folder, &first, &last, &work))
-            .await
-            .map_err(|e| Refusal::new("failed", e.to_string()))??
+        // The app keeps its prints in its data folder, the CLI in its own.
+        let prints_dir = if run.source == "app" {
+            data_dir.to_path_buf()
+        } else {
+            data_dir.join(crate::hermes_bridge::headless::CODE_CLI_DIR)
+        };
+        tokio::task::spawn_blocking(move || {
+            build(&data, &folder, &first, &last, &work, &prints_dir)
+        })
+        .await
+        .map_err(|e| Refusal::new("failed", e.to_string()))??
     };
     let repo_facts = {
         let (work, base, expected) = (
@@ -275,6 +376,39 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
         .await
         .map_err(|e| Refusal::new("failed", e.to_string()))??
     };
+    // The answers, as the bundle carries them; none may hold a secret's
+    // value, in any form (M2).
+    let mut texts = Vec::with_capacity(completions.len());
+    for completion in &completions {
+        let scrubbed = completion.scrubbed(&built.scrub);
+        let text = serde_json::to_string(&scrubbed)
+            .map_err(|_| Refusal::new("malformed", "A completion cannot be written."))?;
+        if built.secrets.found(text.as_bytes())? {
+            return Err(leaked(format!(
+                "Model answer {} (its text, its calls or the tool results it was given)",
+                completion.n
+            )));
+        }
+        texts.push((scrubbed, text));
+    }
+    if built.secrets.found(&built.patch)? {
+        return Err(leaked("The expected diff".into()));
+    }
+    // Each answer bound to the signed journal (M3): a `completion` line
+    // with its place and the SHA-256 of its text, right before the
+    // checkpoint that closes the journal on the expected commit.
+    let keyer = journal::keyer(&pool, run_id).await?;
+    for (completion, text) in &texts {
+        journal::append(
+            &pool,
+            run_id,
+            "completion",
+            completion_body(completion, text, &keyer),
+        )
+        .await
+        .map_err(|e| Refusal::new("journal", e.message))?;
+    }
+    let texts: Vec<String> = texts.into_iter().map(|(_, text)| text).collect();
     let start = note_export::start_reader(&pool, data_dir, run_id, &folder).await;
     let lines = note_export::seal_commit(&pool, run_id, &repo_facts, "", key, start)
         .await
@@ -287,24 +421,12 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
         .map(|line| line.hash.clone())
         .ok_or_else(|| Refusal::new("journal", "The run's journal is empty."))?;
 
-    let mut texts = Vec::with_capacity(completions.len());
-    for completion in &completions {
-        let scrubbed = completion.scrubbed(&built.scrub);
-        texts.push(
-            serde_json::to_string(&scrubbed)
-                .map_err(|_| Refusal::new("malformed", "A completion cannot be written."))?,
-        );
-    }
     let model = run.model.clone().unwrap_or_default();
     let env = Environment {
         os: environment::os(),
         runtime: crate::hermes_bridge::headless::runtime_pin(),
         sandbox: facts.sandbox.clone(),
-        tools: environment::tool_versions(
-            &environment::launched(&completions),
-            data_dir,
-            &[&folder],
-        ),
+        tools: environment::tool_versions(&environment::launched(&completions), data_dir, &folder),
         lockfiles: built.lockfiles.clone(),
         mode: run.mode.clone(),
         approvals: facts.approvals.clone(),
@@ -359,6 +481,36 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
         file,
         key: bundle_key,
         manifest,
+    })
+}
+
+/// The word a journal writes for a tool's name (the mirror's rule; a name
+/// it does not admit is `unnamed`).
+#[must_use]
+pub fn tool_word(name: &str) -> String {
+    crate::code::mirror::safe_tool(name).unwrap_or_else(|| "unnamed".into())
+}
+
+/// The body of the `completion` line of `completion`, whose text in the
+/// bundle is `text`: its place, the SHA-256 of that text, and each call
+/// (its tool, the SHA-256 of its arguments, the keyed print of its id, as
+/// the journal's other lines name the call).
+#[must_use]
+pub fn completion_body(
+    completion: &Completion,
+    text: &str,
+    keyer: &journal::Keyer,
+) -> serde_json::Value {
+    serde_json::json!({
+        "n": completion.n,
+        "turn": completion.turn,
+        "kind": match completion.kind { Kind::Main => "main", Kind::Aux => "aux" },
+        "answer": format::sha256_hex(text.as_bytes()),
+        "calls": completion.tool_calls.iter().map(|call| serde_json::json!({
+            "tool": tool_word(&call.name),
+            "args": format::sha256_hex(call.arguments.as_bytes()),
+            "call_key": keyer.print("call", &call.id),
+        })).collect::<Vec<_>>(),
     })
 }
 

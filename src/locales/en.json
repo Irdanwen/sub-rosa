@@ -7140,6 +7140,7 @@
   "What was sent ({count} passages, {screened} more checked for relevance)": "What was sent ({count} passages, {screened} more checked for relevance)",
   "What was sent ({count} passages)": "What was sent ({count} passages)",
   "What went wrong?": "What went wrong?",
+  "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.": "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.",
   "What would you like to create?": "What would you like to create?",
   "What would you like to do with this note?": "What would you like to do with this note?",
   "What you made": "What you made",

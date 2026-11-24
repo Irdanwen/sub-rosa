@@ -385,6 +385,10 @@ pub enum ApprovalPolicy {
     /// (`run_checks`) once each, refuse the rest like `Deny`. For a folder
     /// trusted by construction, such as a bench task (ADR-0122 addendum).
     Checks,
+    /// A bundle's replay (lot C8.8, second pass): each request asked of the
+    /// person at the terminal (`y` allows it once); without a terminal,
+    /// refused. Never from the command line of `run`.
+    Terminal,
 }
 
 /// The runtime rules [`ApprovalPolicy::Checks`] allows.
@@ -397,7 +401,7 @@ impl ApprovalPolicy {
     /// as refused by the person, whose refusal it must never work around.
     #[must_use]
     pub fn offers_checks(self) -> bool {
-        self != Self::Deny
+        !matches!(self, Self::Deny | Self::Terminal)
     }
 
     /// The policy as `--approvals` names it.
@@ -407,6 +411,7 @@ impl ApprovalPolicy {
             Self::Deny => "deny",
             Self::Once => "once",
             Self::Checks => "checks",
+            Self::Terminal => "terminal",
         }
     }
 
@@ -421,7 +426,7 @@ impl ApprovalPolicy {
         match self {
             Self::Once => ApprovalDecision::Once,
             Self::Checks if check => ApprovalDecision::Once,
-            Self::Checks | Self::Deny => ApprovalDecision::Deny,
+            Self::Checks | Self::Deny | Self::Terminal => ApprovalDecision::Deny,
         }
     }
 }

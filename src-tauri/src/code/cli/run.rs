@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::{
-    args::{PromptSource, RunArgs},
+    args::{ApprovalPolicy, PromptSource, RunArgs},
     budget::{round_usd, BudgetMeter},
     gateway::Gateway,
     state::{self, RunLock, RunState},
@@ -905,12 +905,19 @@ async fn drive<W: Write>(
                             request_id,
                             kind,
                             rule,
+                            command,
+                            description,
                             ..
-                        } => Some((request_id.clone(), *kind, rule.clone())),
+                        } => Some((
+                            request_id.clone(),
+                            *kind,
+                            rule.clone(),
+                            command.clone().or_else(|| description.clone()),
+                        )),
                         _ => None,
                     };
                     ctx.out.emit(event);
-                    if let Some((request_id, kind, rule)) = request {
+                    if let Some((request_id, kind, rule, asked)) = request {
                         // Opened for the phone by the plugin (C6.2's desk,
                         // in this process): the runtime waits on it, and
                         // the phone or the runtime's own wait answers.
@@ -931,12 +938,23 @@ async fn drive<W: Write>(
                             }
                             Route::Policy => {}
                         }
+                        // A replay asks the person at its terminal, never a
+                        // recorded approval (lot C8.8, second pass).
+                        let (wanted, by) = if ctx.args.approvals == ApprovalPolicy::Terminal {
+                            let asked = asked.unwrap_or_default();
+                            let answer = tokio::task::block_in_place(|| {
+                                crate::code::bundle::replay::ask_on_terminal(&asked)
+                            });
+                            (answer, if answer == ApprovalDecision::Deny { Resolver::Policy } else { Resolver::User })
+                        } else {
+                            (ctx.args.approvals.decide(rule.as_deref()), Resolver::Policy)
+                        };
                         let decision = answer_request(
                             gateway,
                             &runtime_session,
                             &request_id,
                             kind,
-                            ctx.args.approvals.decide(rule.as_deref()),
+                            wanted,
                         )
                         .await;
                         if decision == ApprovalDecision::Deny {
@@ -947,7 +965,7 @@ async fn drive<W: Write>(
                         ctx.out.emit(CodeEvent::ApprovalResolved {
                             request_id,
                             decision,
-                            by: Resolver::Policy,
+                            by,
                         });
                     }
                 }

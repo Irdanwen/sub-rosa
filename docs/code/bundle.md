@@ -22,11 +22,18 @@ the file goes one way, its key another.
 - the **expected diff**, from the base to the run's last step.
 
 Nothing secret is in it. Secret files (`.env` and C3.5's list) are left out
-and named; every text is scrubbed: the run's folder is written
-`${SUBROSA_RUN_ROOT}`, the sender's home `~`, tokens (`cdm_`, `ghp_`, `sk-`,
-`Bearer`…) and the values the secret files held `[redacted]`. A file the run
-changed that would need scrubbing is refused at export (the journal would
-no longer verify): remove the token or the path from it first.
+and named; every text and file name is scrubbed: the run's folder is
+written `${SUBROSA_RUN_ROOT}`, the sender's home `~`, tokens (`cdm_`,
+`ghp_`, `sk-`, `Bearer`…) `[redacted]`. The value of a secret, in any form
+C3.5 knows (raw, base64, hex, percent, JSON), anywhere (a file, a file
+name, a tool's output, an answer, the diff), **refuses the export**, which
+names where: remove it and share again. A file the run changed that would
+need scrubbing is refused too (the journal would no longer verify).
+
+Each answer is bound to the signed journal: the export writes one
+`completion` line per answer (its place and the SHA-256 of its text) right
+before the checkpoint, so a recipient replays exactly what this device
+recorded, or refuses.
 
 What can be shared: a finished run of Sub Rosa's own agent (the code CLI,
 or Code mode in the app), from this version on. Not an external engine's
@@ -65,12 +72,24 @@ you trust, the journal, the base, the expected diff against the journal,
 every answer. `--key-file -` reads the key from stdin; a key is never typed
 on a command line.
 
+`inspect` shows, before anything runs, what a replay would run: every call
+the recorded answers make, and the versions it would ask (of the tools of
+its own closed list, found on your `PATH`, never under the replayed folder,
+the app's data or your home; a name the bundle gives is only compared with
+that list, never run).
+
 The replay clones the base into the new folder and runs the agent with the
 recorded answers. The tools run for real, under **your** jail and **your**
-rules; the folder is not trusted unless you pass `--trust-folder`; every
-question the rules ask is refused, because no one answers during a replay.
-Nothing the sender approved approves anything here. A missing answer stops
-the replay: no model is ever asked, nothing is spent.
+rules; the folder is not trusted unless you pass `--trust-folder`. A
+question your rules ask is asked of you at your terminal (`y` allows the
+call once); without a terminal it is refused. Nothing the sender approved
+approves anything here. A missing answer stops the replay: no model is
+ever asked, nothing is spent.
+
+A run made in the app replays through the code CLI: the app's own tools
+(your notes, connectors) are not there, and the questions its person
+approved are asked of you. Expect `refused` or `different` where it used
+them.
 
 The verdict is one JSON line:
 
@@ -99,26 +118,76 @@ On Windows there is no jail: export and replay run, the verdict says
 
 The lot's gate simulated a second Mac on this one (another HOME, another
 data folder, another path, the sender's files under a folder the
-recipient's jail refuses). The real trial:
+recipient's jail refuses). The real trial, step by step. **Each command
+below is run as written by `the_recipe_of_the_doc_runs_as_written`
+(`src-tauri/tests/code_bundle_cli.rs`)**, in the simulated layout, with
+the played model in place of a paid one.
 
-1. On this Mac, in a scratch copy of a small project, run something short:
-   `subrosa-code run --dir ~/tmp/trial --model kimi-k2-7-code --budget 0.05
-   --prompt "Fix the failing test in calc.py, then run it"`. Note the run id
-   on the first line.
-2. `subrosa-code bundle export <run_id> --out trial.subrosa-bundle --key-file
-   trial.key`, then `subrosa-code provenance keys` and copy the `cli`
-   public key.
-3. Copy `trial.subrosa-bundle` to the other Mac (AirDrop); send the key and
-   the public key by another channel (Messages).
-4. On the other Mac (Sub Rosa installed, opened once so its agent runtime is
-   installed): put the key in a file, `chmod 600` it, then
-   `subrosa-code bundle replay trial.subrosa-bundle --key-file trial.key
-   --signer <the public key> --into ~/replays/trial`.
-5. Expected: `"outcome":"identical"`, exit 0, and `git -C ~/replays/trial
-   diff` showing the run's change. If it differs, the verdict's `step` and
-   `reason` say where and why; keep the line for the report.
-6. Then `bundle inspect` with a wrong key (one character changed): refused,
-   `wrong_key`.
+Before you start, on both Macs:
+
+- **The same Sub Rosa**, built from the same commit (the agent runtime is
+  pinned per version: `subrosa-code --version` must print the same line).
+  Sub Rosa itself installed and opened once, and **its agent started once**
+  (a chat), so its runtime is installed in its data folder.
+- `subrosa-code` is not in the app bundle: build it from the repository
+  (`git clone`, `git checkout` the tag of the version the app runs). A
+  binary you copy over AirDrop carries the quarantine: build it on each
+  Mac rather.
+- **The rules**: the other Mac has the default rules. A tool your rules
+  allow and the defaults ask about comes back `refused` there (the replay
+  asks at the terminal: answer `y`), or copy your
+  `~/Library/Application Support/xyz.carpediem.subrosa/code-cli/code-rules.json`
+  to the same place on the other Mac first.
+
+On this Mac (the sender):
+
+```sh
+# recipe: sender
+cd sub-rosa/src-tauri && cargo build --features code-cli --bin subrosa-code
+SR="${CARGO_TARGET_DIR:-$PWD/target}/debug/subrosa-code"
+DATA="$HOME/Library/Application Support/xyz.carpediem.subrosa"
+mkdir -p "$HOME/trial" && cd "$HOME/trial" && git init -q && printf 'def add(a, b):\n    return a - b\n' > calc.py && git add -A && git -c user.name=t -c user.email=t@example.org commit -qm start
+"$SR" run --dir "$HOME/trial" --model "${MODEL:-kimi-k2-7-code}" --budget 0.05 --data-dir "$DATA" --prompt "Fix add in calc.py so that add(2, 3) == 5. Edit only calc.py." > "$HOME/run.jsonl"
+RUN=$(head -1 "$HOME/run.jsonl" | sed 's/.*"run_id":"\([^"]*\)".*/\1/')
+"$SR" bundle export "$RUN" --out "$HOME/trial.subrosa-bundle" --key-file "$HOME/trial.key" --data-dir "$DATA" ${SIGNING:+--signing-key-file "$SIGNING"} > "$HOME/export.json"
+cat "$HOME/export.json"
+```
+
+The export's line names your provenance key (`signer`). Send
+`trial.subrosa-bundle` by AirDrop, and the key (`cat ~/trial.key`) and the
+signer by another channel (Messages).
+
+On the other Mac (the recipient), `KEY` and `SIGNER` set to what you
+received:
+
+```sh
+# recipe: recipient
+cd sub-rosa/src-tauri && cargo build --features code-cli --bin subrosa-code
+SR="${CARGO_TARGET_DIR:-$PWD/target}/debug/subrosa-code"
+DATA="$HOME/Library/Application Support/xyz.carpediem.subrosa"
+xattr -d com.apple.quarantine "$HOME/trial.subrosa-bundle" 2>/dev/null || true
+printf '%s' "$KEY" > "$HOME/trial.key" && chmod 600 "$HOME/trial.key"
+"$SR" bundle inspect "$HOME/trial.subrosa-bundle" --key-file "$HOME/trial.key" --signer "$SIGNER" --data-dir "$DATA"
+"$SR" bundle replay "$HOME/trial.subrosa-bundle" --key-file "$HOME/trial.key" --signer "$SIGNER" --into "$HOME/replays/trial" --data-dir "$DATA"
+git -C "$HOME/replays/trial" status --short --untracked-files=all
+git -C "$HOME/replays/trial" diff
+KEY2=$(printf '%s' "$KEY" | awk '{ m = int(length($0) / 2); c = substr($0, m, 1); r = (c == "A") ? "B" : "A"; print substr($0, 1, m - 1) r substr($0, m + 1) }')
+printf '%s' "$KEY2" > "$HOME/wrong.key" && chmod 600 "$HOME/wrong.key"
+"$SR" bundle inspect "$HOME/trial.subrosa-bundle" --key-file "$HOME/wrong.key" --signer "$SIGNER" --data-dir "$DATA" || true
+```
+
+What to expect:
+
+- `inspect` prints `bundle.plan` (every call the replay will make, the
+  versions it will ask) and `bundle.verified`.
+- `replay` prints a `bundle.verdict` line: `"outcome":"identical"`, exit 0.
+  If it differs, its `step`, `cause`, `reason` and `detail` say where and
+  why: keep the line for the report.
+- `git status --untracked-files=all` lists every file the run changed or
+  created (the replay commits nothing; `git diff` alone misses new files).
+- The last `inspect` is refused with `wrong_key` (a character in the
+  **middle** of the key: changing the last one gives `key_malformed`,
+  because the last character of 43 carries padding bits).
 
 ## Where it lives
 

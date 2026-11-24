@@ -119,11 +119,18 @@ function ShareRunDialog({ runId, onClose }: { runId: string; onClose: () => void
             ) : null}
           </>
         ) : (
-          <p className="code-trust-note">
-            {t(
-              "The recipient's own rules and jail judge every tool again: nothing you approved approves anything for them, and their copy of the folder is not trusted until they say so.",
-            )}
-          </p>
+          <>
+            <p className="code-trust-note">
+              {t(
+                "The recipient's own rules and jail judge every tool again: nothing you approved approves anything for them, and their copy of the folder is not trusted until they say so.",
+              )}
+            </p>
+            <p className="code-trust-note">
+              {t(
+                "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.",
+              )}
+            </p>
+          </>
         )}
       </div>
     </Dialog>

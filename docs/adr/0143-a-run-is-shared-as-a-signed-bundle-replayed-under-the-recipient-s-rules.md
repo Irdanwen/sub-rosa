@@ -143,7 +143,9 @@ The trial on a real second Mac is in docs/code/bundle.md.
 Measured on 2026-11-23 (`tests/code_bundle_cli.rs`, the real runs through
 Carpe Diem's `/v1` with `kimi-k2-7-code`, 0.056 $ in all):
 
-- **6 of 6 real runs replayed identically on the other Mac**: a Python fix,
+- **6 of 6 real runs replayed identically on the other Mac** (corrected
+  by the addendum of 2026-11-24: 4 of them effective, two had an empty
+  expected diff): a Python fix,
   a TypeScript edit, a shell run, files created, deleted and renamed (a
   bundle of two chunks), a run of two turns, and a run of a tool of the
   person's. Auto mode is not on this branch: build mode.
@@ -208,3 +210,79 @@ Carpe Diem's `/v1` with `kimi-k2-7-code`, 0.056 $ in all):
   calls on the recipient's machine: refused by decision 6.
 - **Fall back to the model on a missing answer.** Silent spending, and a
   replay that is no longer one: refused by decision 7.
+
+## Addendum 2026-11-24: second pass, after the audit (5.0/10)
+
+The audit found one high fault and six medium ones. This addendum amends
+decisions 3, 5, 6 and 7 and the gate.
+
+1. **Nothing a bundle names runs outside the recipient's jail (É1).** The
+   print of the environment is data, never a command. The first version
+   asked each tool the bundle's print named for its version, by a name a
+   sender could write as a path (absolute, `../`, a script of the base or
+   one the replay wrote): the recipient ran it outside the jail. Now:
+   - each side takes its own print from its **closed list** of tools
+     (`environment::KNOWN_TOOLS`), bare names resolved on the `PATH` the
+     agent's runtime gets;
+   - the candidate is canonicalised (links followed) and **never run** when
+     it lies under the run's or the replay's folder, the app's data or the
+     home ("found where it is not run");
+   - a name a bundle gives is only compared, as a string, with that list:
+     one off it is said "unknown tool, ignored" and never resolved;
+   - `inspect` shows what a replay will run: the versions it will ask, and
+     every call the recorded answers make.
+2. **Each answer served is bound to the signed journal (M3).** The export
+   appends one `completion` line per recorded answer to the run's journal,
+   right before the checkpoint that closes it on the expected commit:
+   `{n, turn, kind, answer, calls}`, where `answer` is the SHA-256 of the
+   answer as the bundle carries it, and each call its tool, the SHA-256 of
+   its arguments and the keyed print of its id (the print the journal's
+   decision and write lines name it by). This is a new line type of the
+   provenance format, added in place since version 1 shipped in no release
+   (as ADR-0131's own addendum did); `verify.rs` and the third-party
+   `scripts/provenance_verify.py` know it. Before anything runs, the
+   recipient requires:
+   - the answers to be exactly those lines, one for one, byte for byte, in
+     order, their turns the journal's (a bundle without answers whose
+     journal names calls is refused, never "verified");
+   - the manifest and every checkpoint of the journal to be signed by the
+     **same key**, trusted as one identity (`other_signer` otherwise);
+   - the manifest's model and mode to be the ones the journal started.
+3. **A secret's value is never carried, in any form (M2).** The export
+   looks for every value of the run's secret files (on disk, ignored ones
+   included) and every value the app kept prints of
+   (`code-secret-values.json`), in each of C3.5's forms
+   (`secret_values::forms`: raw, JSON, percent, hex, base64 at each
+   alignment), in every file, file name, answer, tool output and the diff.
+   The export is **refused**, naming the file or the answer. Rewriting the
+   value instead would change an answer the journal binds. Token-shaped
+   words in file names are scrubbed like texts.
+4. **The recipient answers, never the sender (M5).** A replay asks each
+   question the recipient's rules raise at the recipient's terminal (`y`
+   allows the call once); without a terminal it is refused. Neither a
+   replay nor a resumption ever trusts the folder unless the person passes
+   `--trust-folder`. The "Share the run" dialog and the doc say what an app
+   run loses in a replay: the app's own tools, and the approvals given
+   there.
+5. **Bounds and order.**
+   - The file's size is checked before it is read, the number of chunks
+     (every chunk but the last is full) and of answers are bounded, and
+     repeated chunks are found by a set.
+   - The journal is verified before any git runs.
+   - The expected diff's paths must be ones the closing checkpoint names,
+     and its declared binary sizes bounded, before `git apply`.
+   - A git bundle that carries anything but the base commit (another
+     reference, a stray object) is refused.
+   - A folder written in ASCII-escaped JSON is still the run's root mark.
+   - The verdict says nothing of a jail when no turn ran, mentions the
+     rules only when the replay differed, and the print of tool results
+     leaves out what a clone's `.git` always shows differently.
+6. **The corpus counts runs that changed something.** The first pass
+   counted six runs, but two of them had an empty expected diff (their
+   only tool had been refused on the sender's side): four were effective.
+   The corpus now refuses an empty diff, and it was redone with a real
+   TypeScript edit (the folder trusted on both sides, since a TypeScript
+   write is linted) and a real shell run allowed by the default rules.
+
+Measured: see the second report (`_pilot/p8-c88/rapport-pass2.md`) and
+the matrix.

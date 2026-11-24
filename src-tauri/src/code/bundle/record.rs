@@ -76,6 +76,10 @@ pub struct Completion {
     /// SHA-256 of the tool results the request carried (paths and tokens
     /// scrubbed): a replay compares its own.
     pub tools_digest: String,
+    /// Whether `tools_digest` was taken through [`quiet`] (from the second
+    /// pass of C8.8 on).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
     /// Those tool results, scrubbed and cut: what a replay shows when its
     /// own differ.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +118,34 @@ fn text_of(content: Option<&Value>) -> String {
     }
 }
 
+/// A tool result as its print reads it: without what a replay's clone
+/// always shows differently from the sender's folder (its `.git`, never
+/// the same history, and a count of files that holds it). The result kept
+/// to explain a divergence is left whole.
+#[must_use]
+pub fn quiet(text: &str) -> String {
+    static NAMES: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    static COUNTS: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let names = NAMES
+        .get_or_init(|| regex::Regex::new(r#""(?:[^"\n]*/)?\.git(?:/[^"\n]*)?"\s*,?\s*"#).ok());
+    let counts = COUNTS.get_or_init(|| regex::Regex::new(r#""total_count"\s*:\s*\d+"#).ok());
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim().trim_start_matches("./");
+            !(trimmed == ".git" || trimmed.starts_with(".git/") || trimmed.contains("/.git/"))
+        })
+        .collect();
+    let mut out = lines.join("\n");
+    if let Some(names) = names {
+        out = names.replace_all(&out, "").into_owned();
+    }
+    if let Some(counts) = counts {
+        out = counts.replace_all(&out, "").into_owned();
+    }
+    out
+}
+
 /// What a request is: its kind, whether it streams, the print of the tool
 /// results it carries (scrubbed by `scrub`), the print of all its
 /// messages, and its last message when the person wrote it.
@@ -122,6 +154,9 @@ pub struct Asked {
     pub kind: Kind,
     pub stream: bool,
     pub tools_digest: String,
+    /// The same print taken before `quiet` existed (a recording made
+    /// before the second pass of C8.8 is compared with it).
+    pub tools_digest_raw: String,
     pub messages_digest: String,
     pub person: Option<String>,
     /// The tool results it carried, scrubbed, each cut to
@@ -155,6 +190,7 @@ pub fn asked(body: &[u8], scrub: &Scrubber) -> Asked {
         .cloned()
         .unwrap_or_default();
     let mut results = Vec::new();
+    let mut raw = Vec::new();
     let mut kept = Vec::new();
     for message in messages.iter().rev() {
         match message.get("role").and_then(Value::as_str) {
@@ -169,13 +205,15 @@ pub fn asked(body: &[u8], scrub: &Scrubber) -> Asked {
                     id: id.clone(),
                     text: text.chars().take(MAX_RESULT_CHARS).collect(),
                 });
-                results.push(json!([id, text]));
+                results.push(json!([id, quiet(&text)]));
+                raw.push(json!([id, text.clone()]));
             }
             Some("assistant" | "user") => break,
             _ => {}
         }
     }
     results.reverse();
+    raw.reverse();
     kept.reverse();
     let person = messages
         .last()
@@ -185,6 +223,7 @@ pub fn asked(body: &[u8], scrub: &Scrubber) -> Asked {
         kind: if tools { Kind::Main } else { Kind::Aux },
         stream,
         tools_digest: sha256_hex(Value::Array(results).to_string().as_bytes()),
+        tools_digest_raw: sha256_hex(Value::Array(raw).to_string().as_bytes()),
         messages_digest: sha256_hex(Value::Array(messages).to_string().as_bytes()),
         person,
         results: kept,
@@ -535,6 +574,7 @@ impl Recorder {
             kind: ticket.asked.kind,
             prompt: ticket.prompt,
             tools_digest: ticket.asked.tools_digest,
+            quiet: true,
             tool_results: ticket.asked.results,
             stream: ticket.asked.stream,
             status: read.status,
@@ -669,6 +709,7 @@ mod tests {
             kind: Kind::Main,
             prompt: None,
             tools_digest: String::new(),
+            quiet: false,
             tool_results: Vec::new(),
             stream: true,
             status: read.status,
@@ -734,6 +775,15 @@ mod tests {
         let c = shared.begin(next.as_bytes());
         assert_eq!((c.turn, c.prompt.as_deref()), (2, Some("again")));
         let recorder = shared;
+        // What a clone's `.git` always shows differently is not a difference.
+        assert_eq!(
+            quiet(
+                r#"{"total_count": 34, "files": ["./.git/logs/HEAD", "./a.txt", "./.git/index"]}"#
+            ),
+            quiet(r#"{"total_count": 30, "files": ["./a.txt", "./.git/config"]}"#)
+        );
+        assert_eq!(quiet("a.txt\n.git/HEAD\nb.txt"), quiet("a.txt\nb.txt"));
+        assert_ne!(quiet("a.txt"), quiet("b.txt"));
         let aux = recorder.begin(br#"{"messages":[{"role":"user","content":"title"}]}"#);
         assert_eq!(aux.asked.kind, Kind::Aux);
         // The folder is scrubbed out of the tool results' print.

@@ -158,29 +158,63 @@ fn first_words(line: &str) -> Vec<String> {
     out
 }
 
-/// Where `name` is found on `PATH`, skipping every entry that is not
-/// absolute or lies under one of `excluded` (the run's folder).
+/// What the print says when the persons' rules differ.
+pub const RULES_DIFFER: &str = "your code rules differ from the sender's";
+
+/// What a closed-list name is in the print when it is not asked.
+pub const UNKNOWN: &str = "unknown tool, ignored";
+/// A program found under a folder the replay, the app or the person
+/// writes: never run (ADR-0143 addendum, É1).
+pub const NOT_RUN: &str = "found where it is not run";
+
+/// Whether `name` is a tool of the closed list: compared as a string,
+/// never resolved otherwise.
 #[must_use]
-pub fn find(name: &str, path: Option<&std::ffi::OsStr>, excluded: &[&Path]) -> Option<PathBuf> {
-    let path = path?;
+pub fn known(name: &str) -> bool {
+    KNOWN_TOOLS.contains(&name)
+}
+
+/// Where a closed-list tool is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Found {
+    Program(PathBuf),
+    /// Found first under one of the excluded folders: never run.
+    Excluded,
+    Absent,
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Where the closed-list tool `name` is on `PATH`: only absolute entries,
+/// the candidate itself canonicalised (links followed) and refused when it
+/// lies under one of `excluded` (the run's or the replay's folder, the
+/// app's data, the home). A name off the list is never looked for.
+#[must_use]
+pub fn find(name: &str, path: Option<&std::ffi::OsStr>, excluded: &[&Path]) -> Found {
+    let Some(path) = path.filter(|_| known(name)) else {
+        return Found::Absent;
+    };
+    let excluded: Vec<PathBuf> = excluded.iter().map(|e| canonical(e)).collect();
     for dir in std::env::split_paths(path) {
         if !dir.is_absolute() {
             continue;
         }
-        let real = dir.canonicalize().unwrap_or_else(|_| dir.clone());
-        if excluded.iter().any(|ex| {
-            let ex = ex.canonicalize().unwrap_or_else(|_| ex.to_path_buf());
-            real.starts_with(&ex) || dir.starts_with(&ex)
-        }) {
+        let candidate = dir.join(name);
+        if !candidate.is_file() {
             continue;
         }
-        for candidate in [dir.join(name), dir.join(format!("{name}.exe"))] {
-            if candidate.is_file() {
-                return Some(candidate);
-            }
+        let real = canonical(&candidate);
+        if excluded
+            .iter()
+            .any(|ex| real.starts_with(ex) || canonical(&dir).starts_with(ex))
+        {
+            return Found::Excluded;
         }
+        return Found::Program(real);
     }
-    None
+    Found::Absent
 }
 
 /// The first line `program --version` writes, bounded.
@@ -208,25 +242,69 @@ fn version_of(program: &Path) -> String {
     }
 }
 
-/// The versions of `tools` here, found on the `PATH` the agent's runtime
-/// gets in `data_dir` (the login shell's, the usual install places, then
-/// the inherited one: `toolchain::runtime_path`), the folders `excluded`
-/// left out.
+/// The `PATH` the agent's runtime gets in `data_dir`
+/// (`toolchain::runtime_path`: the login shell's, the usual install places,
+/// then the inherited one).
 #[must_use]
-pub fn tool_versions(
-    tools: &[String],
-    data_dir: &Path,
-    excluded: &[&Path],
-) -> Vec<(String, String)> {
-    let path = Some(crate::code::toolchain::runtime_path(
-        &crate::hermes_bridge::headless::code_hermes_home(data_dir),
-    ));
+pub fn runtime_path(data_dir: &Path) -> std::ffi::OsString {
+    crate::code::toolchain::runtime_path(&crate::hermes_bridge::headless::code_hermes_home(
+        data_dir,
+    ))
+}
+
+/// The print of `tools` here: each name of the closed list found on the
+/// runtime's `PATH` of `data_dir` and asked its version, outside `folder`,
+/// `data_dir` and the home; any other name is said unknown and never run.
+/// The names may come from a bundle: they are only compared, as strings,
+/// with the closed list.
+#[must_use]
+pub fn tool_versions(tools: &[String], data_dir: &Path, folder: &Path) -> Vec<(String, String)> {
+    let path = runtime_path(data_dir);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut excluded: Vec<&Path> = vec![folder, data_dir];
+    if let Some(home) = home.as_deref() {
+        excluded.push(home);
+    }
     tools
         .iter()
         .map(|tool| {
-            let version = find(tool, path.as_deref(), excluded)
-                .map_or_else(|| ABSENT.to_string(), |p| version_of(&p));
+            let version = if known(tool) {
+                match find(tool, Some(&path), &excluded) {
+                    Found::Program(program) => version_of(&program),
+                    Found::Excluded => NOT_RUN.to_string(),
+                    Found::Absent => ABSENT.to_string(),
+                }
+            } else {
+                UNKNOWN.to_string()
+            };
             (tool.clone(), version)
+        })
+        .collect()
+}
+
+/// What the replay will run to take the print here: each closed-list name
+/// of the bundle and where it is found (`inspect` shows it).
+#[must_use]
+pub fn planned_probes(tools: &[String], data_dir: &Path, folder: &Path) -> Vec<(String, String)> {
+    let path = runtime_path(data_dir);
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut excluded: Vec<&Path> = vec![folder, data_dir];
+    if let Some(home) = home.as_deref() {
+        excluded.push(home);
+    }
+    tools
+        .iter()
+        .map(|tool| {
+            let what = if !known(tool) {
+                UNKNOWN.to_string()
+            } else {
+                match find(tool, Some(&path), &excluded) {
+                    Found::Program(program) => format!("{} --version", program.display()),
+                    Found::Excluded => NOT_RUN.to_string(),
+                    Found::Absent => ABSENT.to_string(),
+                }
+            };
+            (tool.clone(), what)
         })
         .collect()
 }
@@ -278,6 +356,13 @@ pub fn differences(sent: &Environment, here: &Environment) -> Vec<String> {
             .iter()
             .find(|(t, _)| t == tool)
             .map_or(ABSENT, |(_, v)| v.as_str());
+        if mine == UNKNOWN {
+            out.push(format!(
+                "{}: {UNKNOWN}",
+                super::scrub::mask_tokens(&tool.chars().take(60).collect::<String>())
+            ));
+            continue;
+        }
         if mine != version {
             out.push(if mine == ABSENT {
                 format!("{tool} is missing here ({version} there)")
@@ -289,7 +374,7 @@ pub fn differences(sent: &Environment, here: &Environment) -> Vec<String> {
         }
     }
     if sent.rules != here.rules {
-        out.push("your code rules differ from the sender's".into());
+        out.push(RULES_DIFFER.into());
     }
     if sent.trusted != here.trusted {
         out.push(if sent.trusted {
@@ -380,6 +465,7 @@ mod tests {
             kind: super::super::record::Kind::Main,
             prompt: None,
             tools_digest: String::new(),
+            quiet: false,
             tool_results: Vec::new(),
             stream: true,
             status: 200,
@@ -409,8 +495,49 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::write(inside.join("jq"), "#!/bin/sh\n").unwrap();
         let path = std::env::join_paths([inside.clone(), PathBuf::from("run/bin")]).unwrap();
-        assert_eq!(find("jq", Some(&path), &[&root.join("run")]), None);
-        assert!(find("jq", Some(&path), &[]).is_some());
+        assert_eq!(
+            find("jq", Some(&path), &[&root.join("run")]),
+            Found::Excluded
+        );
+        assert!(matches!(find("jq", Some(&path), &[]), Found::Program(_)));
+        // A link on the way into an excluded folder: the candidate is judged
+        // where it leads.
+        let elsewhere = root.join("tools");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(inside.join("jq"), elsewhere.join("jq")).unwrap();
+        let path = std::env::join_paths([elsewhere.clone()]).unwrap();
+        assert_eq!(
+            find("jq", Some(&path), &[&root.join("run")]),
+            Found::Excluded
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// É1: a name a bundle forged (a path, `..`, a script) is only compared
+    /// with the closed list, never resolved and never run.
+    #[test]
+    fn a_forged_name_is_never_looked_for() {
+        let root = std::env::temp_dir().join(format!("srb-env-{}", uuid::Uuid::now_v7().simple()));
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("check.sh"), "#!/bin/sh\n").unwrap();
+        let path = std::env::join_paths([bin.clone()]).unwrap();
+        let forged = [
+            bin.join("check.sh").to_string_lossy().into_owned(),
+            "../bin/check.sh".to_string(),
+            "check.sh".to_string(),
+            String::new(),
+            "git/../check.sh".to_string(),
+        ];
+        for name in &forged {
+            assert!(!known(name), "{name}");
+            assert_eq!(find(name, Some(&path), &[]), Found::Absent, "{name}");
+        }
+        let print = tool_versions(&forged, &root.join("data"), &root.join("folder"));
+        assert!(
+            print.iter().all(|(_, version)| version == UNKNOWN),
+            "{print:?}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

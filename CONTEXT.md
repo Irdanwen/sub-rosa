@@ -1729,8 +1729,12 @@ the device's provenance key, sealed with the account's envelope under a
 **bundle key** (256 random bits, 43 characters) given out of band (lot C8.8,
 ADR-0143). Secret files are **withheld**, texts **scrubbed** (the run's
 folder written `${SUBROSA_RUN_ROOT}`, the home `~`, tokens and secret values
-`[redacted]`). The **recording** is what the run's completion proxy keeps of
-each completion on the device.
+`[redacted]`; a secret's value in any form refuses the export). The
+**recording** is what the run's completion proxy keeps of each completion
+on the device; at export each answer is bound to the signed journal by a
+**completion line** (its place and the SHA-256 of its text). The **print**
+of the environment is data: each side takes its own from its closed list
+of tools, and nothing a bundle names is ever run.
 _Avoid:_ "share link", "session link" (there is no link and no server),
 "export" alone (the git panel exports notes), "archive" (the account's).
 

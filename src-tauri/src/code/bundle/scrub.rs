@@ -7,9 +7,13 @@
 //!   for the same prefixes (`cdm_`, `ghp_`, `github_pat_`, `sk-`,
 //!   `Bearer `, `token=`, `api_key=`), here held to a word's start and a
 //!   token's length, so a source file's `task-list` is not mangled.
-//! - **Secret files' values.** C3.5's extraction (`secret_values::values_of`)
-//!   of every secret file the run's folder held: any of them seen anywhere
-//!   else is replaced.
+//! - **Secret values are never carried, nor rewritten** (ADR-0143 addendum,
+//!   M2): [`Secrets`] looks for every value C3.5 extracts from the run's
+//!   secret files and every value the app kept prints of
+//!   (`code-secret-values.json`), in each of C3.5's forms
+//!   (`secret_values::forms`: raw, JSON, percent, hex, base64 at each
+//!   alignment), and the export is refused, naming where. Rewriting it would
+//!   change an answer the signed journal binds.
 //!
 //! Each replacement is `[redacted]`, the diagnostics' own word.
 
@@ -35,7 +39,6 @@ const AFTER: &[&str] = &["Bearer ", "bearer ", "token=", "api_key="];
 pub struct Scrubber {
     roots: Vec<String>,
     homes: Vec<String>,
-    secrets: Vec<String>,
 }
 
 fn variants(path: &Path) -> Vec<String> {
@@ -57,8 +60,77 @@ fn variants(path: &Path) -> Vec<String> {
     } else if text.starts_with("/tmp/") || text.starts_with("/var/") {
         push(&PathBuf::from(format!("/private{text}")));
     }
+    // As a JSON writer that keeps to ASCII writes it (`\u00e9`): a folder
+    // with an accent, in arguments some providers escape.
+    let escaped: Vec<String> = out
+        .iter()
+        .filter(|t| !t.is_ascii())
+        .map(|t| {
+            t.chars()
+                .map(|c| {
+                    if c.is_ascii() {
+                        c.to_string()
+                    } else {
+                        let mut units = [0u16; 2];
+                        c.encode_utf16(&mut units)
+                            .iter()
+                            .map(|u| format!("\\u{u:04x}"))
+                            .collect()
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    out.extend(escaped);
     out.sort_by_key(|t| std::cmp::Reverse(t.len()));
     out
+}
+
+/// The secret values a bundle must never carry, in every form C3.5 looks
+/// for them.
+#[derive(Clone, Debug, Default)]
+pub struct Secrets {
+    forms: Vec<Vec<u8>>,
+}
+
+impl Secrets {
+    /// The values of the run's secret files, in C3.5's forms.
+    #[must_use]
+    pub fn new(values: impl IntoIterator<Item = String>) -> Self {
+        let mut forms = Vec::new();
+        for value in values {
+            let value = value.trim();
+            if value.len() >= MIN_SECRET {
+                forms.extend(crate::code::rules::secret_values::forms(value));
+            }
+        }
+        forms.sort();
+        forms.dedup();
+        Self { forms }
+    }
+
+    /// Whether `bytes` carry one of these values, in one of its forms.
+    #[must_use]
+    pub fn in_forms(&self, bytes: &[u8]) -> bool {
+        self.forms
+            .iter()
+            .any(|form| bytes.windows(form.len()).any(|w| w == form.as_slice()))
+    }
+
+    /// Whether `bytes` carry one of these values, or one the app kept
+    /// prints of (`code-secret-values.json`); refused when those prints
+    /// cannot be read (fail closed).
+    pub fn found(&self, bytes: &[u8]) -> Result<bool, super::Refusal> {
+        if self.in_forms(bytes) {
+            return Ok(true);
+        }
+        crate::code::rules::secret_values::carried_in(bytes).map_err(|_| {
+            super::Refusal::new(
+                "secret_prints_unreadable",
+                "The prints of the secret values Sub Rosa keeps cannot be read, so nothing can be shared until they are (Settings, Privacy).",
+            )
+        })
+    }
 }
 
 impl Scrubber {
@@ -68,26 +140,10 @@ impl Scrubber {
         Self {
             roots: variants(root),
             homes: home.map(variants).unwrap_or_default(),
-            secrets: Vec::new(),
         }
     }
 
-    /// The values of the secret files the run's folder held, looked for in
-    /// every text too.
-    #[must_use]
-    pub fn with_secrets(mut self, values: impl IntoIterator<Item = String>) -> Self {
-        for value in values {
-            let value = value.trim().to_string();
-            if value.len() >= MIN_SECRET && !self.secrets.contains(&value) {
-                self.secrets.push(value);
-            }
-        }
-        self.secrets.sort_by_key(|v| std::cmp::Reverse(v.len()));
-        self
-    }
-
-    /// `text` with the folder, the home, the secret values and the tokens
-    /// replaced.
+    /// `text` with the folder, the home and the tokens replaced.
     #[must_use]
     pub fn text(&self, text: &str) -> String {
         let mut out = text.to_string();
@@ -96,9 +152,6 @@ impl Scrubber {
         }
         for home in &self.homes {
             out = out.replace(home.as_str(), "~");
-        }
-        for value in &self.secrets {
-            out = out.replace(value.as_str(), MASK);
         }
         mask_tokens(&out)
     }
@@ -197,20 +250,49 @@ mod tests {
 
     #[test]
     fn the_folder_the_home_the_tokens_and_the_values_are_replaced() {
-        let s = Scrubber::new(Path::new("/Users/p/work/app"), Some(Path::new("/Users/p")))
-            .with_secrets(["hunter22-value".to_string(), "abc".to_string()]);
+        let s = Scrubber::new(Path::new("/Users/p/work/app"), Some(Path::new("/Users/p")));
         let fake = format!("{}{}", "cdm_", "A".repeat(30));
         let text = format!(
-            "cd /Users/p/work/app/src && cat /Users/p/.zshrc; key {fake}; pw hunter22-value; abc; Authorization: Bearer abcdefghijkl"
+            "cd /Users/p/work/app/src && cat /Users/p/.zshrc; key {fake}; abc; Authorization: Bearer abcdefghijkl"
         );
         let out = s.text(&text);
         assert_eq!(
             out,
-            "cd ${SUBROSA_RUN_ROOT}/src && cat ~/.zshrc; key [redacted]; pw [redacted]; abc; Authorization: Bearer [redacted]"
+            "cd ${SUBROSA_RUN_ROOT}/src && cat ~/.zshrc; key [redacted]; abc; Authorization: Bearer [redacted]"
         );
         assert_eq!(place_root("${SUBROSA_RUN_ROOT}/x", Path::new("/r")), "/r/x");
         // Idempotent.
         assert_eq!(s.text(&out), out);
+    }
+
+    /// M2: a secret's value is found raw, base64 at any alignment, hex,
+    /// percent-encoded and JSON-escaped (C3.5's forms).
+    #[test]
+    fn a_secret_value_is_found_in_every_form_c3_5_knows() {
+        use base64::Engine as _;
+        let value = "s3cr3t-value-77113";
+        let secrets = Secrets::new([value.to_string(), "abc".to_string()]);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(format!("x{value}"));
+        let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+        for carried in [
+            format!("token: {value}"),
+            format!("data:\n  token: {b64}\n"),
+            format!("dump {hex}"),
+            "q=s3cr3t-value-77113&x=1".to_string(),
+        ] {
+            assert!(secrets.in_forms(carried.as_bytes()), "{carried}");
+        }
+        assert!(!secrets.in_forms(b"nothing secret here, abc"));
+    }
+
+    /// H3: a folder with an accent, its arguments escaped to ASCII.
+    #[test]
+    fn an_escaped_folder_is_still_the_folder() {
+        let s = Scrubber::new(Path::new("/Users/p/caf\u{e9}"), None);
+        assert_eq!(
+            s.text(r#"{"path": "/Users/p/caf\u00e9/a.txt"}"#),
+            r#"{"path": "${SUBROSA_RUN_ROOT}/a.txt"}"#
+        );
     }
 
     #[test]

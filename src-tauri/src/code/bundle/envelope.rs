@@ -28,6 +28,14 @@ pub const CHUNK: usize = 4 * 1024 * 1024;
 pub const MAX_CLEAR: usize = 256 * 1024 * 1024;
 /// The longest header line read.
 const MAX_HEADER: usize = 512;
+/// The most chunks a bundle has: every chunk but the last is full.
+pub const MAX_CHUNKS: u32 = (MAX_CLEAR / CHUNK) as u32 + 1;
+/// What a sealed chunk adds to its clear bytes (the envelope's byte, the
+/// nonce, the tag) and its length prefix.
+const CHUNK_OVERHEAD: usize = 1 + 12 + 16 + 4;
+/// The largest bundle file read at all (checked before it is read).
+pub const MAX_FILE: u64 =
+    (MAX_CLEAR + MAX_CHUNKS as usize * CHUNK_OVERHEAD + MAX_HEADER + 64) as u64;
 
 /// A bundle's key: 32 random bytes, written as 43 base64url characters.
 pub struct BundleKey(Zeroizing<[u8; 32]>);
@@ -142,6 +150,12 @@ fn header(file: &[u8]) -> Result<(Header, usize), Refusal> {
     if header.v != 1 || !is_bundle_id(&header.bundle) || header.chunks == 0 {
         return Err(not());
     }
+    if header.chunks > MAX_CHUNKS {
+        return Err(Refusal::new(
+            "too_large",
+            "The bundle says it has more chunks than a bundle may: it is not read.",
+        ));
+    }
     Ok((header, MAGIC.len() + 1 + end + 1))
 }
 
@@ -166,8 +180,14 @@ pub fn open(key: &BundleKey, file: &[u8]) -> Result<(String, Zeroizing<Vec<u8>>)
             ),
         )
     };
+    if file.len() as u64 > MAX_FILE {
+        return Err(Refusal::new(
+            "too_large",
+            "The bundle is larger than a bundle may be.",
+        ));
+    }
     let mut clear = Zeroizing::new(Vec::new());
-    let mut seen: Vec<&[u8]> = Vec::new();
+    let mut seen: std::collections::HashSet<[u8; 32]> = std::collections::HashSet::new();
     for index in 0..header.chunks {
         let Some(length) = file.get(at..at + 4) else {
             return Err(Refusal::new(
@@ -194,7 +214,11 @@ pub fn open(key: &BundleKey, file: &[u8]) -> Result<(String, Zeroizing<Vec<u8>>)
         at += length;
         // Nonces are random: the same sealed bytes twice are a chunk
         // replayed, whatever its place.
-        if seen.contains(&sealed) {
+        let print: [u8; 32] = {
+            use sha2::Digest as _;
+            sha2::Sha256::digest(sealed).into()
+        };
+        if !seen.insert(print) {
             return Err(Refusal::new(
                 "replayed_chunk",
                 format!(
@@ -203,7 +227,6 @@ pub fn open(key: &BundleKey, file: &[u8]) -> Result<(String, Zeroizing<Vec<u8>>)
                 ),
             ));
         }
-        seen.push(sealed);
         let piece = crypto::open_chunk(
             &key.0,
             &aad(&header.bundle, index, header.chunks, &header.check),
@@ -212,6 +235,15 @@ pub fn open(key: &BundleKey, file: &[u8]) -> Result<(String, Zeroizing<Vec<u8>>)
         .map_err(|_| altered(&format!("chunk {}", index + 1)))?;
         if clear.len() + piece.len() > MAX_CLEAR {
             return Err(altered("too large"));
+        }
+        // Every chunk but the last is full, the last is not empty (but in a
+        // bundle of one): no run of empty chunks to wade through.
+        let last = index + 1 == header.chunks;
+        if (!last && piece.len() != CHUNK) || (last && piece.is_empty() && header.chunks > 1) {
+            return Err(altered(&format!(
+                "chunk {} is not of a chunk's size",
+                index + 1
+            )));
         }
         clear.extend_from_slice(&piece);
     }

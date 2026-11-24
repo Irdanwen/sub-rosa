@@ -7140,6 +7140,7 @@
   "What was sent ({count} passages, {screened} more checked for relevance)": "Ce qui a été envoyé ({count} passages, et {screened} vérifiés pour leur pertinence)",
   "What was sent ({count} passages)": "Passages envoyés ({count})",
   "What went wrong?": "Qu’est-ce qui n’allait pas ?",
+  "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.": "Ce qui différera : le rejeu lance l’assistant de code sans l’app, donc les outils propres à l’app (vos notes, les connecteurs) y manquent, et chaque question que vous avez approuvée ici est posée au destinataire dans son terminal, ou refusée.",
   "What would you like to create?": "Que souhaitez-vous créer ?",
   "What would you like to do with this note?": "Que voulez-vous faire de cette note ?",
   "What you made": "Ce que vous avez fait",
