@@ -1735,7 +1735,11 @@ runtime itself (lot C8.1, pass 5). Since pass 7 it lives under the app's
 cache folder (`~/Library/Caches/<the app>/sr`), in one canonical form,
 out of `/private/var/` (the runtime's own `write_file` refuses that). In Auto a write under it is judged as
 one in the project, by the rules, the tightening and the judge: a closed
-list of one. _Avoid_: "TMPDIR" or "temp folder" for it; the run's
+list of one. Since pass 10 only the file tools (`write_file`, a `patch`
+that replaces text) have this exemption, and the app writes what they
+write there through its confined writer (a link out of the folder is
+refused); a shell line naming the folder is judged as any other, since
+macOS refuses a narrower jail inside the run's. _Avoid_: "TMPDIR" or "temp folder" for it; the run's
 **temp folder** (`TMPDIR`) holds what the runtime runs (its shell
 snapshot) and is never exempted, and `/tmp` stays outside the project.
 Since pass 6 the temp folder lives under the **runs root**.

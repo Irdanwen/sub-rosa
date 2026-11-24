@@ -234,6 +234,77 @@ pub fn tighten(
     answer["auto_tightened"] = json!(true);
 }
 
+/// Lot C8.1, pass 10 (the pilot's decision 1): a write of a file tool the
+/// rules let through under the run's scratch folder is written by the app,
+/// at the file named, through its confined writer of the folder
+/// ([`super::lock::serve_workdir_write`]: `O_NOFOLLOW` at every component,
+/// checked again at the write), never by the runtime at a path resolved
+/// when the rules decided. A V4A patch, or a write whose call cannot be
+/// tied to its arguments, has no such way: it is asked.
+pub fn serve_workdir(
+    answer: &mut Value,
+    ask: &crate::code::rules::Ask,
+    run_id: &str,
+    call: Option<(&str, &str)>,
+) {
+    let Some(folder) = ask.run_workdir.as_deref() else {
+        return;
+    };
+    if !matches!(ask.tool_name.as_str(), "write_file" | "patch")
+        || !matches!(
+            answer.get("action").and_then(Value::as_str),
+            Some("allow" | "ask")
+        )
+    {
+        return;
+    }
+    let folder_real = folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
+    let mut served = Vec::new();
+    let mut unnamed = false;
+    for raw in &ask.paths {
+        let real = crate::code::rules::paths::real(std::path::Path::new(raw));
+        let inside = real != folder_real && real.starts_with(&folder_real);
+        match (super::lock::under_folder(raw, &folder_real), inside) {
+            // Named under the folder, and a link leads it out (to the
+            // project, or onto the folder itself): refused.
+            (Some(_), false) => {
+                answer["action"] = json!("deny");
+                answer["message"] = json!(
+                    "This path leaves the run's scratch folder through a link: Sub Rosa does not write it."
+                );
+                return;
+            }
+            (Some(decided), true) => served.push(decided),
+            // The folder's, by a name the writer cannot open as it is.
+            (None, true) => unnamed = true,
+            (None, false) => {}
+        }
+    }
+    if served.is_empty() && !unnamed {
+        return;
+    }
+    if answer.get("action").and_then(Value::as_str) != Some("allow") {
+        return;
+    }
+    let v4a = ask.tool_name == "patch" && ask.patch_mode.as_deref() != Some("replace");
+    match (call, served.as_slice()) {
+        (Some((call_id, hash)), [decided]) if !v4a && !unnamed && ask.paths.len() == 1 => {
+            super::lock::expect_workdir_serve(
+                run_id,
+                call_id,
+                &ask.session_id,
+                hash,
+                &folder_real,
+                decided,
+            );
+            answer["serve_write"] = json!(true);
+        }
+        _ => answer["action"] = json!("ask"),
+    }
+}
+
 /// Step 1: adds a ticket to `answer` when the judge may answer it.
 pub fn offer(
     answer: &mut Value,

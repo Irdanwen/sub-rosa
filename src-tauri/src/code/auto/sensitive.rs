@@ -460,9 +460,12 @@ fn sensitive_in(ask: &crate::code::rules::Ask, root: Option<&Path>, cwd: Option<
                     sensitive_path_with(path, root, cwd.as_deref(), ask.run_workdir.as_deref())
                 })
         }
-        "terminal" => ask.command.as_deref().is_none_or(|command| {
-            sensitive_command_with(command, root, cwd.as_deref(), ask.run_workdir.as_deref())
-        }),
+        // Pass 10: a shell command has no exemption of the run's scratch
+        // folder (no narrower jail can hold it on macOS).
+        "terminal" => ask
+            .command
+            .as_deref()
+            .is_none_or(|command| sensitive_command_with(command, root, cwd.as_deref(), None)),
         // Code no rule can read, run by the jail when the rules allow it:
         // in Auto, always the judge's to see.
         "execute_code" => true,

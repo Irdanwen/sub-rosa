@@ -67,15 +67,19 @@ enum Diverge {
     Fifo,
     /// A link to a file of the same content in its place.
     Link,
+    /// Pass 10 (the audit's H1): on the disk, while the copy says it was
+    /// removed (removed, the copy taken, then put back as it was).
+    Reappeared,
 }
 
-const FORMS: [Diverge; 6] = [
+const FORMS: [Diverge; 7] = [
     Diverge::Content,
     Diverge::Unreadable,
     Diverge::Removed,
     Diverge::Folder,
     Diverge::Fifo,
     Diverge::Link,
+    Diverge::Reappeared,
 ];
 
 fn diverge(project: &std::path::Path, name: &str, form: Diverge) {
@@ -110,6 +114,8 @@ fn diverge(project: &std::path::Path, name: &str, form: Diverge) {
             std::fs::remove_file(&path).unwrap();
             std::os::unix::fs::symlink(&copy, &path).unwrap();
         }
+        // Done around the copy, in the property itself.
+        Diverge::Reappeared => {}
     }
 }
 
@@ -161,7 +167,14 @@ fn the_verdict_judges_what_is_on_the_disk_or_is_no_green() {
         for form in FORMS {
             let name = candidates[next(candidates.len())];
             let toy = make(&files);
+            let kept = std::fs::read(toy.project.join(name)).unwrap();
+            if matches!(form, Diverge::Reappeared) {
+                std::fs::remove_file(toy.project.join(name)).unwrap();
+            }
             let (now, left_out) = toy.taken();
+            if matches!(form, Diverge::Reappeared) {
+                std::fs::write(toy.project.join(name), &kept).unwrap();
+            }
             diverge(&toy.project, name, form);
             let verdict = toy.clean_at(&now, &left_out, false);
             restore(&toy);

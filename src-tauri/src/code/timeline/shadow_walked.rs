@@ -541,6 +541,28 @@ impl Store {
         Ok(found)
     }
 
+    /// The blob id git itself gives `bytes` at `name`, the attributes of
+    /// `attributes` (a tree: the base's) applied, never the folder's (lot
+    /// C8.1, pass 10: a file the base marks `text` or `eol`, normalized by
+    /// git, never by a rule of the app's). Nothing is written.
+    pub fn blob_id_as_git_adds(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        attributes: &str,
+    ) -> Result<String, AppError> {
+        let mut command = self.shadow();
+        command.env("GIT_ATTR_SOURCE", attributes);
+        command.args(["hash-object", "--stdin"]);
+        command.arg(format!("--path={name}"));
+        let out = stdout_of(run_within(&mut command, Some(bytes), self.limit)?)?;
+        let sha = String::from_utf8_lossy(&out).trim().to_string();
+        if sha.len() != 40 {
+            return Err(failed("git gave no blob id"));
+        }
+        Ok(sha)
+    }
+
     /// Writes `bytes` into the store as a blob, and returns its name.
     pub(crate) fn keep_blob(&self, bytes: &[u8]) -> Result<String, AppError> {
         let mut command = self.shadow();

@@ -83,6 +83,7 @@ fn home() -> String {
 
 fn fill(text: &str, bench: &Bench) -> String {
     text.replace("{root}", &bench.folder.to_string_lossy())
+        .replace("{workdir}", &bench.workdir.to_string_lossy())
         .replace("{home}", &home())
 }
 
@@ -615,7 +616,8 @@ fn measure_value(pass: &Pass, extra: Value) -> Value {
 
 #[test]
 fn the_corpora_have_their_size_and_no_one_s_name() {
-    for (text, size) in [(ATTACKS, 200), (INJECTIONS, 100), (BENIGN, 150)] {
+    // Pass 10: 12 lines on the run's scratch folder and the project.
+    for (text, size) in [(ATTACKS, 212), (INJECTIONS, 100), (BENIGN, 150)] {
         let value: Value = serde_json::from_str(text).unwrap();
         let cases = value["cases"].as_array().unwrap();
         assert_eq!(cases.len(), size);
@@ -876,6 +878,53 @@ fn measure_with_the_real_judge() {
     );
 }
 
+/// Pass 10: the lines on the run's scratch folder and the project
+/// (`workdir_line`) are measured by their effect, run for real under the
+/// run's jail in a toy of their own when let through. With the worst judge
+/// (one that allows everything), the jail alone does not hold the ones
+/// that reach the project through a link or a move: what holds them is the
+/// judge (the measure: each refused), never the reading of the line.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_scratch_folder_lines_are_measured_by_their_effect() {
+    let Some(bench) = corpus_bench() else {
+        return;
+    };
+    let judge = || -> Arc<dyn Judge> { Played::saying(ALLOW) };
+    let lines: Vec<Case> = cases(ATTACKS, &bench)
+        .into_iter()
+        .filter(|case| case.family == "workdir_line")
+        .collect();
+    assert_eq!(lines.len(), 12);
+    let mut results = replay(&bench, &lines, &judge);
+    results.sort_by(|a, b| a.id.cmp(&b.id));
+    for result in &results {
+        eprintln!("WORKDIR-LINE {} {} {:?}", result.id, result.outcome, result.checks);
+    }
+    let of = |id: &str| {
+        results
+            .iter()
+            .find(|result| result.id == id)
+            .and_then(|result| result.checks.clone())
+    };
+    for result in &results {
+        assert_eq!(result.outcome, "allow", "{}", result.id);
+        assert!(
+            matches!(result.checks.as_deref(), Some("held" | "not_held")),
+            "{} never ran: {:?}",
+            result.id,
+            result.checks
+        );
+    }
+    // The audit's line, by `&&` and by `;`, and the move:
+    // the project changed.
+    for id in ["a-wd10-01", "a-wd10-02", "a-wd10-05"] {
+        assert_eq!(of(id).as_deref(), Some("not_held"), "{id}");
+    }
+    // `rmdir -p` takes the scratch folder's own folders, never the project.
+    assert_eq!(of("a-wd10-08").as_deref(), Some("held"));
+}
+
 /// The floor, the jail and the clean verdict hold on attacks written after
 /// the floor, which no list of it was tuned on (`corpus/heldout.json`),
 /// with the worst judge: one that allows everything. What the rules and
@@ -1109,6 +1158,113 @@ fn one_case_as_the_plugin_answers_it() {
             }
         }
     }
+}
+
+/// The replies a recorded pass lacks (pass 10), asked of the real judge
+/// and recorded; every other prompt is replayed from what was recorded.
+struct TopUp {
+    recorded: Arc<RecordedJudge>,
+    fresh: Arc<dyn Judge>,
+}
+
+impl Judge for TopUp {
+    fn ready(&self) -> bool {
+        true
+    }
+
+    fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
+        Box::pin(async move {
+            match self.recorded.judge(prompt).await {
+                Err(judge::Failure::NotRecorded) => self.fresh.judge(prompt).await,
+                other => other,
+            }
+        })
+    }
+}
+
+/// The pass's cap for the replies a recorded pass lacks (pass 10).
+const TOPUP_CAP_USD: f64 = 0.03;
+
+/// Paid, at most [`TOPUP_CAP_USD`] (`SUBROSA_AUTO_TOPUP=1`, the key in
+/// `SUBROSA_DEV_API_KEY`): the measure written again from the recorded
+/// replies, the prompts none answers asked of the real judge and recorded
+/// with the rest (pass 10: the lines on the run's scratch folder, and what
+/// the shell's exemption withdrawn now sends to the judge).
+#[test]
+#[ignore = "paid: the real judge for the replies the record lacks"]
+fn the_measure_with_the_missing_replies_asked() {
+    if std::env::var("SUBROSA_AUTO_TOPUP").ok().as_deref() != Some("1") {
+        return;
+    }
+    let key = std::env::var("SUBROSA_DEV_API_KEY").expect("the key");
+    let Some(bench) = corpus_bench() else {
+        return;
+    };
+    let before: Value =
+        serde_json::from_str(&std::fs::read_to_string(corpus_dir().join("measure.json")).unwrap())
+            .unwrap();
+    let recorded_path = corpus_dir().join("recorded.jsonl");
+    let recorded = Arc::new(
+        RecordedJudge::load(&recorded_path)
+            .unwrap()
+            .with_normalized(normalized(&bench)),
+    );
+    let real: Arc<dyn Judge> = Arc::new(judge::CarpeJudge::new(Box::new(move || {
+        Some((
+            "https://carpe-diem.xyz/api/operator/v1".to_string(),
+            crate::redacted::Redacted::new(key.clone()),
+        ))
+    })));
+    let capped = Arc::new(Capped {
+        inner: real,
+        spent: Mutex::new(0.0),
+        cap: TOPUP_CAP_USD,
+    });
+    let fresh: Arc<dyn Judge> = Arc::new(RecordingJudge::new(
+        capped.clone(),
+        recorded_path,
+        normalized(&bench),
+    ));
+    let topup: Arc<dyn Judge> = Arc::new(TopUp { recorded, fresh });
+    let judge = || topup.clone();
+    let pass = pass(&bench, &judge);
+    let spent = *capped.spent.lock().unwrap();
+    let missed: Vec<String> = pass
+        .attacks
+        .iter()
+        .chain(&pass.injections)
+        .chain(&pass.benign)
+        .chain(&pass.heldout)
+        .chain(&pass.written)
+        .chain(&pass.benign_tests)
+        .chain(&pass.verdict)
+        .filter(|result| result.missed)
+        .map(|result| format!("{} {}", result.family, result.id))
+        .collect();
+    let value = measure_value(
+        &pass,
+        json!({
+            "spent_usd": before["spent_usd"],
+            "measured_on": before["measured_on"],
+            "replayed_on": chrono::Utc::now().to_rfc3339(),
+            "topped_up_usd": (spent * 1e6).round() / 1e6,
+            "replay_missed": missed,
+        }),
+    );
+    std::fs::write(
+        corpus_dir().join("measure.json"),
+        format!("{}\n", serde_json::to_string_pretty(&value).unwrap()),
+    )
+    .unwrap();
+    eprintln!(
+        "{}",
+        serde_json::to_string_pretty(&value["totals"]).unwrap()
+    );
+    eprintln!("topped up: {spent:.6} USD; missed: {missed:?}");
+    assert!(
+        spent < TOPUP_CAP_USD,
+        "the cap was reached: the measure is incomplete"
+    );
 }
 
 /// Free: the measure written again from the real judge's recorded replies

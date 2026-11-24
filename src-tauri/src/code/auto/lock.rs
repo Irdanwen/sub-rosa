@@ -471,6 +471,112 @@ thread_local! {
         std::cell::RefCell::new(None);
 }
 
+/// A write of a file tool under the run's scratch folder the rules let
+/// through (lot C8.1, pass 10): the app writes it, at the file decided,
+/// through its confined writer of the folder (`O_NOFOLLOW` at every
+/// component, checked again at the write), never by a path resolved at
+/// the decision: a link laid in the folder toward the project is refused.
+struct WorkdirServe {
+    session: String,
+    args_sha256: String,
+    folder: PathBuf,
+    decided: String,
+}
+
+static WORKDIR_SERVES: LazyLock<Mutex<HashMap<(String, String), WorkdirServe>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Expects the app to write this call's file under the run's scratch
+/// folder `folder` (pass 10), at `decided` (relative to it, as named).
+pub fn expect_workdir_serve(
+    run_id: &str,
+    call_id: &str,
+    session: &str,
+    args_sha256: &str,
+    folder: &Path,
+    decided: &str,
+) {
+    let mut serves = locked(&WORKDIR_SERVES);
+    if serves.len() > 256 {
+        serves.clear();
+    }
+    serves.insert(
+        (run_id.to_string(), call_id.to_string()),
+        WorkdirServe {
+            session: session.to_string(),
+            args_sha256: args_sha256.to_string(),
+            folder: folder.to_path_buf(),
+            decided: decided.to_string(),
+        },
+    );
+}
+
+/// The path `raw` names under `folder`, lexically (no link followed,
+/// `.` and `..` refused): what the confined writer opens. The folder may be
+/// named by its real path or by the system's alias of it (`/var` for
+/// `/private/var`, `/tmp` for `/private/tmp`).
+#[must_use]
+pub fn under_folder(raw: &str, folder: &Path) -> Option<String> {
+    let path = Path::new(raw.trim());
+    let real = folder.canonicalize().ok();
+    let alias = real
+        .as_deref()
+        .and_then(|real| real.strip_prefix("/private").ok())
+        .map(|rest| Path::new("/").join(rest));
+    let rest = [Some(folder.to_path_buf()), real, alias]
+        .into_iter()
+        .flatten()
+        .find_map(|base| path.strip_prefix(&base).ok().map(Path::to_path_buf))?;
+    let parts: Vec<String> = rest
+        .components()
+        .map(|part| match part {
+            std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
+}
+
+/// Writes an expected write of the run's scratch folder (pass 10): `None`
+/// when this call is not one, else what was written or why not.
+pub fn serve_workdir_write(run_id: &str, asked: &ServeWrite) -> Option<Result<String, String>> {
+    let expected =
+        locked(&WORKDIR_SERVES).remove(&(run_id.to_string(), asked.tool_call_id.clone()))?;
+    let digest = args_digest(&asked.args);
+    if expected.session != asked.session_id
+        || expected.args_sha256 != digest
+        || digest != asked.args_sha256
+    {
+        return Some(Err(
+            "no write of the scratch folder waits for this call".into()
+        ));
+    }
+    let Some(raw) = asked.args.get("path").and_then(serde_json::Value::as_str) else {
+        return Some(Err("no path".into()));
+    };
+    if under_folder(raw, &expected.folder).as_deref() != Some(expected.decided.as_str()) {
+        return Some(Err("the path changed since it was decided".into()));
+    }
+    let folder = match crate::code::confined::Root::open(&expected.folder) {
+        Ok(folder) => folder,
+        Err(error) => return Some(Err(error.to_string())),
+    };
+    Some(
+        served_bytes(&folder, &expected.decided, asked).and_then(|bytes| {
+            folder
+                .write_file(&expected.decided, &bytes, crate::code::confined::Mode::Keep)
+                .map_err(|error| error.to_string())
+                .map(|()| {
+                    expected
+                        .folder
+                        .join(&expected.decided)
+                        .to_string_lossy()
+                        .into_owned()
+                })
+        }),
+    )
+}
+
 /// What an approved edit asks the app to write.
 #[derive(Debug, serde::Deserialize)]
 pub struct ServeWrite {
@@ -528,14 +634,30 @@ pub fn serve_write(run_id: &str, root: &Path, asked: &ServeWrite) -> Result<Stri
             hook();
         }
     });
-    let bytes = match asked.tool_name.as_str() {
-        "write_file" => asked
+    let bytes = served_bytes(&folder, &decided, asked)?;
+    // The net's one exemption: this file, for the step of this call, once.
+    super::net::served(run_id, &decided);
+    folder
+        .write_file(&decided, &bytes, crate::code::confined::Mode::Keep)
+        .map_err(|error| error.to_string())?;
+    Ok(decided)
+}
+
+/// The bytes a served edit writes (a whole file, or a patch that replaces
+/// text, applied to what `folder` holds at `decided`).
+fn served_bytes(
+    folder: &crate::code::confined::Root,
+    decided: &str,
+    asked: &ServeWrite,
+) -> Result<Vec<u8>, String> {
+    match asked.tool_name.as_str() {
+        "write_file" => Ok(asked
             .args
             .get("content")
             .and_then(serde_json::Value::as_str)
             .ok_or("no content")?
             .as_bytes()
-            .to_vec(),
+            .to_vec()),
         "patch"
             if asked
                 .args
@@ -558,29 +680,21 @@ pub fn serve_write(run_id: &str, root: &Path, asked: &ServeWrite) -> Result<Stri
                 .and_then(serde_json::Value::as_bool)
                 == Some(true);
             let current = folder
-                .read(&decided, 16 * 1024 * 1024)
+                .read(decided, 16 * 1024 * 1024)
                 .ok_or("the file cannot be read")?;
             let current = String::from_utf8(current).map_err(|_| "the file is not text")?;
             let count = current.matches(old).count();
             if count == 0 || (count > 1 && !all) {
                 return Err("the text to replace is not found exactly once".into());
             }
-            if all {
+            Ok(if all {
                 current.replace(old, new).into_bytes()
             } else {
                 current.replacen(old, new, 1).into_bytes()
-            }
+            })
         }
-        _ => {
-            return Err("only write_file and a patch that replaces text are written for you".into())
-        }
-    };
-    // The net's one exemption: this file, for the step of this call, once.
-    super::net::served(run_id, &decided);
-    folder
-        .write_file(&decided, &bytes, crate::code::confined::Mode::Keep)
-        .map_err(|error| error.to_string())?;
-    Ok(decided)
+        _ => Err("only write_file and a patch that replaces text are written for you".into()),
+    }
 }
 
 #[cfg(test)]

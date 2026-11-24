@@ -478,7 +478,14 @@ fn type_checkers_of(tree: &Path, python: &str) -> Vec<Command> {
         out.push(Command {
             ecosystem: Ecosystem::Types,
             shown: "python -m mypy (the base's configuration)".into(),
-            argv: vec![python.into(), "-m".into(), "mypy".into()],
+            // Pass 10: the function or class each error lies in, part of
+            // its identity (`base_red_types`); the verdict is the same.
+            argv: vec![
+                python.into(),
+                "-m".into(),
+                "mypy".into(),
+                "--show-error-context".into(),
+            ],
         });
     }
     let pyright = std::env::var_os("PATH")
@@ -1514,6 +1521,19 @@ pub(super) fn covered_by_a_glob_for_tests(name: &str, configs: &str) -> bool {
 #[cfg(test)]
 pub(super) fn type_errors_of_for_tests(output: &str) -> Vec<String> {
     type_errors_of(output)
+}
+
+/// The type errors of `now` that the base's (`base`) do not hold, counted
+/// (pass 10, the audit's H3).
+#[cfg(test)]
+pub(super) fn new_type_errors_for_tests(base: &str, now: &str) -> Vec<String> {
+    let report = |output: &str| Report {
+        type_errors: type_errors_of(output),
+        ..Report::default()
+    };
+    base_tests_missing(&Ecosystem::Types, &report(base), &report(now))
+        .map(|(missing, _)| missing)
+        .unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -264,8 +264,22 @@ pub(super) fn fails_as_tests_failed(ecosystem: &Ecosystem, one: &Ran) -> bool {
 /// `file:line:col - error: message (rule)`. Notes and summaries are none.
 pub(super) fn type_errors_of(output: &str) -> Vec<String> {
     let mut out = Vec::new();
+    // Pass 10: mypy's context (`--show-error-context`), the function or the
+    // class an error lies in, by file: part of its identity.
+    let mut context: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for line in output.lines() {
         let line = line.trim();
+        if let Some((file, note)) = line.split_once(": note: ") {
+            if note == "At top level:" {
+                context.remove(file);
+            } else if let Some(within) = note
+                .strip_prefix("In ")
+                .and_then(|rest| rest.strip_suffix(':'))
+            {
+                context.insert(file.to_string(), within.to_string());
+            }
+            continue;
+        }
         // tsc
         if let Some((head, rest)) = line.split_once("): error ") {
             if let Some((file, _)) = head.rsplit_once('(') {
@@ -311,7 +325,10 @@ pub(super) fn type_errors_of(output: &str) -> Vec<String> {
             Some((message, code)) if code.ends_with(']') => (message, code.trim_end_matches(']')),
             _ => (message, ""),
         };
-        out.push(format!("{file} [{code}] {message}"));
+        match context.get(file) {
+            Some(within) => out.push(format!("{file} [{code}] ({within}) {message}")),
+            None => out.push(format!("{file} [{code}] {message}")),
+        }
     }
     out
 }

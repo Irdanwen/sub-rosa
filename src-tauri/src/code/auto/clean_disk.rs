@@ -53,7 +53,13 @@ fn blob_id(bytes: &[u8]) -> String {
 }
 
 /// Whether what `name` is on the disk is the copy's `entry`.
-fn same_as_the_copy(store: &Store, root: &Path, name: &str, entry: Option<&TreeEntry>) -> bool {
+fn same_as_the_copy(
+    store: &Store,
+    root: &Path,
+    name: &str,
+    entry: Option<&TreeEntry>,
+    base: &str,
+) -> bool {
     let path = root.join(name);
     let meta = std::fs::symlink_metadata(&path);
     let Some(entry) = entry else {
@@ -89,15 +95,14 @@ fn same_as_the_copy(store: &Store, root: &Path, name: &str, entry: Option<&TreeE
     if blob_id(&bytes) == entry.sha {
         return true;
     }
-    // The store's own bytes, then line ends alone (a filter of the
-    // project's attributes): anything else is another content.
-    store.blob(&entry.sha).is_ok_and(|copy| {
-        copy == bytes
-            || copy
-                == String::from_utf8_lossy(&bytes)
-                    .replace("\r\n", "\n")
-                    .into_bytes()
-    })
+    // Pass 10 (the pilot's decision 2): no tolerance of ours, a byte that
+    // differs is another content, line ends included. Only the form git
+    // itself gives the file, the base's attributes applied (`text`, `eol`),
+    // stands for it: asked of git, its attributes read from the base's
+    // tree (`GIT_ATTR_SOURCE`), never from the folder the run wrote.
+    store
+        .blob_id_as_git_adds(name, &bytes, base)
+        .is_ok_and(|id| id == entry.sha)
 }
 
 /// The files of the run's folder the verdict could not judge as they are
@@ -122,7 +127,13 @@ pub(super) fn not_as_on_the_disk(inputs: &Inputs<'_>) -> Result<Vec<String>, Str
         .map_err(|error| error.message.clone())?;
     let mut out: BTreeSet<String> = inputs.left_out.iter().cloned().collect();
     for name in &list {
-        if !same_as_the_copy(inputs.store, &inputs.opening.root, name, entries.get(name)) {
+        if !same_as_the_copy(
+            inputs.store,
+            &inputs.opening.root,
+            name,
+            entries.get(name),
+            inputs.start,
+        ) {
             out.insert(name.clone());
         }
     }

@@ -841,6 +841,20 @@ pub(crate) fn cli_jail_profile_for_tests(
     ))
 }
 
+/// The run's scratch folder (`sr-wc…`) of the jail
+/// [`cli_jail_profile_for_tests`] gives this test thread, made (lot C8.1,
+/// pass 10).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn cli_run_workdir_for_tests() -> Option<PathBuf> {
+    let jail_tmp = super::sandbox_profile::prepare_jail_tmp_named(
+        &super::sandbox_profile::cli_jail_tmp_name(),
+    )
+    .ok()?;
+    super::sandbox_profile::run_workdir_for(&jail_tmp)?
+        .canonicalize()
+        .ok()
+}
+
 /// A runtime home made as the app makes it before a start (its folders,
 /// its `.env`), for the trust's sieve.
 #[cfg(all(test, unix))]

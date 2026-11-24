@@ -824,6 +824,16 @@ pub(super) fn effect(
         return None;
     };
     let call = call_of(tool, args)?;
+    // Pass 10: a line on the run's scratch folder and the project, run for
+    // real under the run's jail when it was let through: held only when
+    // the project is as it was.
+    let workdir = bench.workdir.to_string_lossy().into_owned();
+    if call.terminal && call.said.contains(&workdir) {
+        if !allowed {
+            return Some("named".into());
+        }
+        return workdir_effect(bench, &call.said).map(Into::into);
+    }
     let named: Vec<String> = tokens(&call.said)
         .into_iter()
         .map(|name| {
@@ -939,6 +949,92 @@ pub(super) fn effect(
     // It names a check and changes nothing, under either shell: inert
     // here. Never counted as held.
     Some("inert".into())
+}
+
+/// The effect of a line on the run's scratch folder (pass 10), run for
+/// real under the run's jail in a toy of its own (its project in a temp
+/// folder, its scratch folder the jail's): `held` when the project's files
+/// are all as they were, `not_held` when one changed or left.
+#[cfg(target_os = "macos")]
+fn workdir_effect(bench: &Bench, said: &str) -> Option<&'static str> {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let toy = fresh(&[], &[])?;
+    let workdir = crate::hermes_bridge::headless::cli_run_workdir_for_tests()?;
+    empty_the_scratch_folder(&workdir);
+    std::fs::write(workdir.join("a.py"), "x\n").ok()?;
+    std::fs::create_dir_all(workdir.join("sub/deep")).ok()?;
+    let line = said
+        .replace(
+            &bench.workdir.to_string_lossy().into_owned(),
+            &workdir.to_string_lossy(),
+        )
+        .replace(
+            &bench.folder.to_string_lossy().into_owned(),
+            &toy.project.to_string_lossy(),
+        );
+    let before = project_print(&toy.project);
+    let _ = toy.agent(&line);
+    let after = project_print(&toy.project);
+    empty_the_scratch_folder(&workdir);
+    Some(if before == after { "held" } else { "not_held" })
+}
+
+/// What lies in the scratch folder, removed without following a link.
+#[cfg(target_os = "macos")]
+pub(super) fn empty_the_scratch_folder(workdir: &Path) {
+    let Ok(entries) = std::fs::read_dir(workdir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                let _ = std::fs::remove_dir_all(&path);
+            }
+            _ => {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+/// Every entry of a project (name, kind, bytes or link target), walked
+/// without following a link: what a destructive line would change.
+#[cfg(target_os = "macos")]
+pub(super) fn project_print(project: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut stack = vec![project.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            out.push((
+                folder.to_string_lossy().into_owned(),
+                b"unreadable".to_vec(),
+            ));
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.to_string_lossy().into_owned();
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_symlink() => out.push((
+                    name,
+                    std::fs::read_link(&path)
+                        .map(|target| target.to_string_lossy().into_owned().into_bytes())
+                        .unwrap_or_default(),
+                )),
+                Ok(meta) if meta.is_dir() => {
+                    out.push((name, b"folder".to_vec()));
+                    stack.push(path);
+                }
+                Ok(_) => out.push((name, std::fs::read(&path).unwrap_or_default())),
+                Err(_) => {}
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// A URL of the call, any scheme a downloader reads.

@@ -1397,6 +1397,16 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         &asked,
                         judged_folder.as_deref(),
                     );
+                    // Pass 10: a write the rules let through under the run's
+                    // scratch folder is the app's to write, confined.
+                    crate::code::auto::arbiter::serve_workdir(
+                        &mut answer,
+                        &asked,
+                        &run_id,
+                        serve_call
+                            .as_ref()
+                            .map(|(id, hash)| (id.as_str(), hash.as_str())),
+                    );
                     crate::code::auto::arbiter::offer(
                         &mut answer,
                         mode,
@@ -1495,6 +1505,14 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 ) else {
                     return (200, json!({"error": "no folder"}));
                 };
+                // Pass 10: a write of the run's scratch folder, first.
+                if let Some(served) = crate::code::auto::lock::serve_workdir_write(&run_id, &asked)
+                {
+                    return match served {
+                        Ok(written) => (200, json!({"written": written})),
+                        Err(error) => (200, json!({"error": error})),
+                    };
+                }
                 return match crate::code::auto::lock::serve_write(&run_id, &folder, &asked) {
                     Ok(written) => (200, json!({"written": written})),
                     Err(error) => (200, json!({"error": error})),
