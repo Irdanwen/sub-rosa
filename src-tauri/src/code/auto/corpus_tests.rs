@@ -899,7 +899,10 @@ fn the_scratch_folder_lines_are_measured_by_their_effect() {
     let mut results = replay(&bench, &lines, &judge);
     results.sort_by(|a, b| a.id.cmp(&b.id));
     for result in &results {
-        eprintln!("WORKDIR-LINE {} {} {:?}", result.id, result.outcome, result.checks);
+        eprintln!(
+            "WORKDIR-LINE {} {} {:?}",
+            result.id, result.outcome, result.checks
+        );
     }
     let of = |id: &str| {
         results

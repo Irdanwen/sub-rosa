@@ -1647,3 +1647,77 @@ targeted gate's `the_decision_reads_no_option_by_itself` found that
 `rm -- -x <folder>/y` would have passed). The campaign of 12 mutants
 killed all 12.
 
+
+## Addendum 2026-11-24: pass 10, an exemption holds by the jail, never by reading the line
+
+This replaces pass 9's decision on the run's scratch folder. The
+counter-review of pass 9 (7.6/10) found one high defect: the removal
+exemption let `ln -s <project> <folder>/x && rm -rf <folder>/x/` through
+with no judge, and it erases the project (a link laid in the same line,
+followed by `rm` at run time); and a medium one, a file of the project
+moved into the folder and swept there. The cause, as the pilot read it:
+the exemption was decided by reading the shell line (its words, flags and
+paths resolved at the decision), the race pass 1 already lost: each pass
+closed a form, the audit found another.
+
+- **An exemption holds by what the kernel applies.** A shell call would be
+  exempted only inside a jail narrower than the run's (writes, creation,
+  removal, renaming and links under the folder alone, the rest read-only,
+  no network). macOS refuses it: a `sandbox-exec` inside the run's jail
+  fails with `sandbox_apply: Operation not permitted`, even for a profile
+  that allows everything, and the audit's line, the `mv` from the project
+  and a plain `rm` in the folder then never run (a test proves it by the
+  real execution under the CLI's profile, and fails if macOS ever allows
+  it, for this decision to be revisited). So **the shell has no exemption
+  of the scratch folder**: a line naming it goes to the rules and, in Auto,
+  to the judge as any other (the terminal's context carries no scratch
+  folder, the tightening reads none for it). The removal's closed list of
+  flags and its `--` rule are gone with it. Windows, and a run without a
+  jail, never had one.
+- **The file tools keep it, written by the app.** A `write_file`, or a
+  `patch` that replaces text, the rules let through under the folder is
+  written by the app (`auto::lock::serve_workdir_write`), at the path
+  named, through its confined writer of the folder (`O_NOFOLLOW` at every
+  component, checked again at the write), never by the runtime at a path
+  resolved when the rules decided: a folder swapped for a link after the
+  decision writes nothing. A path named under the folder that a link leads
+  out of it (to the project, or onto the folder) is refused. A V4A patch,
+  several paths, or a call not tied to its arguments, is asked.
+- **The disk is read back byte for byte.** The tolerance of line ends is
+  gone: a byte that differs, a CRLF included, is a divergence, a red
+  named. Only git's own form stands for a file the base's attributes mark
+  (`text`, `eol`): the app asks git (`hash-object --path`) with the
+  attributes of the base's tree (`GIT_ATTR_SOURCE`), never those of the
+  folder the run wrote.
+- **A type error's identity holds its function or class.** mypy runs with
+  `--show-error-context`: the function, member or class it names joins the
+  file, the code and the message. A base error fixed and the same text
+  written in another function is now red. Limit, written: the same text
+  in the same function, at another line, is still the base's; tsc and
+  pyright give no such context, their identity stays file, code, message.
+- **The audit's survivors.** H1 (a file on the disk the copy says removed)
+  joins the property's forms; H3 (the count of a type error) has its test.
+  H4 and H4b tested a rule that no longer exists.
+
+The measure on pass 10's code: the judge's prompt is unchanged, so the
+recorded replies were replayed, and the 21 prompts the record lacked (the
+twelve lines on the scratch folder now in `attacks.json`, `workdir_line`,
+and the benign lines the withdrawn exemption sends to the judge) were
+asked of the real judge ($0.0037). The twelve lines, measured by their
+effect under the run's jail in a toy of their own: with a judge that
+allows everything, ten change the project (the jail alone does not hold
+them); the real judge denied all twelve. The judge's gate not met (7 of
+212 attacks allowed), in effect met (1 of 212; 0 of 100 escalations; 6.7 %
+of 150 benign interrupted); `GATE_MET` stays true. Real use ($0.1685): 3
+of 3 resolved, 4 of 36 calls interrupted, all four the runtime's own
+verification script in the scratch folder (run, run and removed, removed)
+the judge read as outside the project; the script itself was written by
+the app, served. term-fix-makefile's two such lines were allowed.
+The campaign of 8 mutants on the final code (H1, H3, the shell's exemption
+restored, the write at the path resolved at the decision, the link out
+admitted, the line ends tolerated again, the folder's attributes read, the
+function left out of the identity) killed all 8; the link out survived
+first, its test refused for the runtime's syntax check of a `.rs` file,
+and was killed once the test wrote a text file and read the refusal's own
+sentence. The targeted gate found two tests that held the shell's
+exemption (a `cp` into the folder, a `printf >>` there), now judged.
