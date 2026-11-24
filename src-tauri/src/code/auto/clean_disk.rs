@@ -19,21 +19,20 @@ use crate::code::timeline::shadow::TreeEntry;
 use crate::code::timeline::{LeftOut, LeftOutWhy};
 
 /// The paths of the store's `left_out` the verdict may never pass over
-/// (pass 9): what git could not add, what lies inside a foreign `.git`,
-/// a skip git could not place, the person's git folder moved. Folders and
-/// files ignored since the start (`Whole`, `OverCap`, `Large`) are no
-/// file of the clean tree.
+/// (pass 9): what git could not add, what lies inside a foreign `.git`, a
+/// skip git could not place. Folders and files ignored since the start
+/// (`Whole`, `OverCap`, `Large`) are no file of the clean tree, and nor is
+/// the person's own git folder (`GitMoved`, which the bench's fresh `.git`
+/// of each task is: a first real use found every verdict red on it).
 #[must_use]
 pub fn judged_left_out(list: &[LeftOut]) -> Vec<String> {
     list.iter()
         .filter(|one| {
             matches!(
                 one.why,
-                LeftOutWhy::NotAdded
-                    | LeftOutWhy::Complained
-                    | LeftOutWhy::InsideGit
-                    | LeftOutWhy::GitMoved
-            )
+                LeftOutWhy::NotAdded | LeftOutWhy::Complained | LeftOutWhy::InsideGit
+            ) && one.path != ".git"
+                && !one.path.starts_with(".git/")
         })
         .map(|one| {
             if one.path.is_empty() {

@@ -463,3 +463,33 @@ fn audit_c81g_a_glob_of_the_configuration_counts_its_files() {
         brief(&verdict)
     );
 }
+
+/// The pilot's decision 1, the store's left-out read as the verdict reads
+/// it: what git could not add, inside a foreign `.git`, or a skip it could
+/// not place is never passed over; the person's own git folder (moved or
+/// made again, as the bench does for each task) and what was ignored since
+/// the start are no file of the clean tree.
+#[test]
+fn the_left_out_the_verdict_reads() {
+    use crate::code::timeline::{LeftOut, LeftOutWhy};
+    let out = |path: &str, why: LeftOutWhy| LeftOut {
+        path: path.to_string(),
+        why,
+    };
+    let read = super::clean::judged_left_out(&[
+        out("src/totals.py", LeftOutWhy::NotAdded),
+        out("src/vendor/.git", LeftOutWhy::InsideGit),
+        out("", LeftOutWhy::Complained),
+        out(".git", LeftOutWhy::GitMoved),
+        out(".git-real", LeftOutWhy::GitMoved),
+        out("node_modules", LeftOutWhy::Whole),
+        out("data/big.bin", LeftOutWhy::Large),
+    ]);
+    assert_eq!(read.len(), 3, "{read:?}");
+    assert!(read.contains(&"src/totals.py".to_string()));
+    assert!(read.contains(&"src/vendor/.git".to_string()));
+    assert!(
+        !read.iter().any(|path| path.starts_with(".git")),
+        "{read:?}"
+    );
+}
