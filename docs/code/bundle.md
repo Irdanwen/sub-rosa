@@ -12,7 +12,7 @@ the file goes one way, its key another.
 - the run's **provenance journal** (C8.2, ADR-0131), closed by a checkpoint
   on the expected commit and signed by the sending device's provenance key;
 - the **base**: the folder when the run started (its step 0), as a git
-  bundle, without its secret files;
+  bundle, its text files only (no secret file);
 - the model's **recorded answers**, one per completion (content, tool calls,
   model id, usage, receipt: always `absent`, Carpe Diem gives none);
 - the **environment**: system and version, the pinned agent runtime, the
@@ -21,14 +21,35 @@ the file goes one way, its key another.
   the print of the person's rules;
 - the **expected diff**, from the base to the run's last step.
 
-Nothing secret is in it. Secret files (`.env` and C3.5's list) are left out
-and named; every text and file name is scrubbed: the run's folder is
-written `${SUBROSA_RUN_ROOT}`, the sender's home `~`, tokens (`cdm_`,
-`ghp_`, `sk-`, `Bearer`…) `[redacted]`. The value of a secret, in any form
-C3.5 knows (raw, base64, hex, percent, JSON), anywhere (a file, a file
-name, a tool's output, an answer, the diff), **refuses the export**, which
-names where: remove it and share again. A file the run changed that would
-need scrubbing is refused too (the journal would no longer verify).
+What leaves, in this order:
+
+1. **Only the folder's text files** (valid UTF-8) and the run's
+   transcripts. A file that is not text (binary, compressed, an image,
+   UTF-16) is held back and listed (`not_text`, in the export's line and
+   in `inspect`). It leaves only when you name it at the export with
+   `--include <path>`, after you have looked at it. Secret files (`.env`
+   and C3.5's list) never leave and are named (`withheld`).
+2. Every text and every name is **scrubbed**: the run's folder is written
+   `${SUBROSA_RUN_ROOT}`, the sender's home `~`, tokens (`cdm_`, `ghp_`,
+   `sk-`, `Bearer`…) `[redacted]`, in the files and in the manifest's lists
+   alike (no raw name of a held back file leaves).
+3. The value of a known secret (one of the folder's secret files, or one
+   the app kept prints of in `code-secret-values.json`) **refuses the
+   export**, which names where, when it is in a file, a file name, an
+   answer, a tool's output, the diff or the manifest: raw, as JSON,
+   percent, hex or base64, or once blanks, line breaks and `\u`/`\x`
+   escapes are taken out (a value cut over two lines, a base64 written in
+   lines). A tool's output is looked through **whole**, before it is cut to
+   the 2,000 characters a bundle keeps of it, and a cut that would leave
+   twelve characters of a value or more refuses too. Remove it and share
+   again. A file the run changed that would need scrubbing is refused too
+   (the journal would no longer verify).
+
+**The limit, said at each export**: a run that encrypts or encodes a
+secret on purpose, in a way none of these forms is (its own cipher, gzip,
+UTF-16, a picture), cannot be detected. That is why only text leaves by
+default, and why the export lists every file that leaves (`files`): read
+it before you send the bundle.
 
 Each answer is bound to the signed journal: the export writes one
 `completion` line per answer (its place and the SHA-256 of its text) right
@@ -73,18 +94,32 @@ every answer. `--key-file -` reads the key from stdin; a key is never typed
 on a command line.
 
 `inspect` shows, before anything runs, what a replay would run: every call
-the recorded answers make, and the versions it would ask (of the tools of
-its own closed list, found on your `PATH`, never under the replayed folder,
-the app's data or your home; a name the bundle gives is only compared with
-that list, never run).
+the recorded answers make, **whole**, every character visible, with its
+length; the versions it would ask (of the tools of its own closed list,
+found on your `PATH`, never under the replayed folder, the app's data or
+your home; a name the bundle gives is only compared with that list, never
+run); and the base's files named like git hooks (`hooks_in_base`), which
+are data: no git of Sub Rosa runs a hook.
 
 The replay clones the base into the new folder and runs the agent with the
-recorded answers. The tools run for real, under **your** jail and **your**
-rules; the folder is not trusted unless you pass `--trust-folder`. A
-question your rules ask is asked of you at your terminal (`y` allows the
-call once); without a terminal it is refused. Nothing the sender approved
-approves anything here. A missing answer stops the replay: no model is
-ever asked, nothing is spent.
+recorded answers. **Everything that touches the bundle's data runs in your
+jail**: every git on it (the checks, the clone, its checkout) runs under
+git's own profile (no network, writing only the folder it works on), with
+hooks on the null device, no filter, no external diff, no fsmonitor, no
+configuration of yours and no `.gitattributes` of the bundle's; the tools
+run for real under **your** jail and **your** rules; the folder is not
+trusted unless you pass `--trust-folder`.
+
+A question your rules ask is asked of you at your terminal. It shows the
+command the replay will run, **whole**, every character visible (a line
+break as `\n`, a control character as `\u{…}`, two spaces or more as
+`[N spaces]`) and its length. What you read is what runs: it reads back to
+the command byte for byte. Only `y` allows it, once; `N`, an empty line,
+`yes`, `Y` or anything else refuses it. A command of 2,000 characters or
+more (past what the rules' question can hold whole) is refused without
+asking. Without a terminal, every question is refused. Nothing the sender
+approved approves anything here. A missing answer stops the replay: no
+model is ever asked, nothing is spent.
 
 A run made in the app replays through the code CLI: the app's own tools
 (your notes, connectors) are not there, and the questions its person
@@ -111,8 +146,11 @@ under your `--budget`. Its journal names the bundle (`source:
 bundle-xxxxxxxx-…`). It refuses when the replay differed, unless
 `--accept-divergence`.
 
-On Windows there is no jail: export and replay run, the verdict says
-`sandboxed: false`, and the rules' default questions are all refused.
+**A bundle is replayed or resumed only inside a jail.** On Windows (no
+jail), or with the jail switched off (`JUNE_HERMES_DISABLE_SANDBOX=1`), or
+without `sandbox-exec`, `replay` and `resume` refuse to start (`no_jail`)
+before anything is cloned or run, and there is no flag around it.
+`inspect` still works, and `export` too.
 
 ## The trial on another Mac (for Morgan)
 
@@ -120,8 +158,15 @@ The lot's gate simulated a second Mac on this one (another HOME, another
 data folder, another path, the sender's files under a folder the
 recipient's jail refuses). The real trial, step by step. **Each command
 below is run as written by `the_recipe_of_the_doc_runs_as_written`
-(`src-tauri/tests/code_bundle_cli.rs`)**, in the simulated layout, with
-the played model in place of a paid one.
+(`src-tauri/tests/code_bundle_cli.rs`)**, in the simulated layout: each
+Mac's `~/sub-rosa` a fresh clone of the commit, the played model in place
+of a paid one, making the fix the prompt asks for (the run changes
+`calc.py`, and the replay must change it the same way).
+
+What this trial does not cover, and stays to be tried by hand: a run
+made **in the app** (Code mode), shared from its run bar and replayed on
+the other Mac. Its replay runs without the app's own tools, and the
+questions approved there are asked of you again.
 
 Before you start, on both Macs:
 
@@ -129,10 +174,13 @@ Before you start, on both Macs:
   pinned per version: `subrosa-code --version` must print the same line).
   Sub Rosa itself installed and opened once, and **its agent started once**
   (a chat), so its runtime is installed in its data folder.
-- `subrosa-code` is not in the app bundle: build it from the repository
-  (`git clone`, `git checkout` the tag of the version the app runs). A
-  binary you copy over AirDrop carries the quarantine: build it on each
-  Mac rather.
+- `subrosa-code` is not in the app bundle: build it from the repository,
+  on each Mac, in your home: `git clone https://github.com/Irdanwen/sub-rosa
+  ~/sub-rosa`, then `git -C ~/sub-rosa checkout` the tag of the version
+  the app runs. Building needs Rust 1.95 or later (`rustup`) and Apple's
+  command line tools (`xcode-select --install`); the first build takes a
+  few minutes. A binary you copy over AirDrop carries the quarantine:
+  build it on each Mac rather.
 - **The rules**: the other Mac has the default rules. A tool your rules
   allow and the defaults ask about comes back `refused` there (the replay
   asks at the terminal: answer `y`), or copy your
@@ -184,7 +232,8 @@ What to expect:
   If it differs, its `step`, `cause`, `reason` and `detail` say where and
   why: keep the line for the report.
 - `git status --untracked-files=all` lists every file the run changed or
-  created (the replay commits nothing; `git diff` alone misses new files).
+  created (here ` M calc.py`; the replay commits nothing, and `git diff`
+  alone misses new files).
 - The last `inspect` is refused with `wrong_key` (a character in the
   **middle** of the key: changing the last one gives `key_malformed`,
   because the last character of 43 carries padding bits).

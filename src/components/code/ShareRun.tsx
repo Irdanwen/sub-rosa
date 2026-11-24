@@ -117,6 +117,19 @@ function ShareRunDialog({ runId, onClose }: { runId: string; onClose: () => void
                 })}
               </p>
             ) : null}
+            {(shared.notText ?? []).length > 0 ? (
+              <p className="code-trust-note">
+                {t("Left out because they are not text: {files}", {
+                  files: (shared.notText ?? []).join(", "),
+                })}
+              </p>
+            ) : null}
+            <p className="code-trust-note">
+              {t(
+                "{count} files leave in the bundle. A secret's value is refused when it is written as is or in a common encoding, but a run that encrypts or encodes one on purpose another way cannot be detected: check what the run wrote before you send the file.",
+                { count: String(shared.carried ?? 0) },
+              )}
+            </p>
           </>
         ) : (
           <>
@@ -128,6 +141,11 @@ function ShareRunDialog({ runId, onClose }: { runId: string; onClose: () => void
             <p className="code-trust-note">
               {t(
                 "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.",
+              )}
+            </p>
+            <p className="code-trust-note">
+              {t(
+                "The recipient replays it only inside a jail: on Windows, the bundle can be inspected, not replayed.",
               )}
             </p>
           </>

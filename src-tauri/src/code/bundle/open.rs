@@ -35,6 +35,9 @@ pub struct Opened {
     pub summary: Summary,
     /// The git bundle of the base, written in the work folder.
     pub git_bundle: std::path::PathBuf,
+    /// The base's files named like git hooks (third pass, É2), shown as
+    /// what they are: data, which no git of Sub Rosa ever runs.
+    pub hooks_in_base: Vec<String>,
 }
 
 /// The verifier's faults that mean the expected diff and the journal
@@ -361,6 +364,14 @@ pub fn open(file: &[u8], key: &BundleKey, trust: &Trust, work: &Path) -> Result<
         ));
     }
     git::only_base(&repo, &git_bundle, &base).map_err(|m| Refusal::new("base", m))?;
+    let hooks_in_base: Vec<String> = git::tree_of(&repo, &base)
+        .and_then(|tree| git::list(&repo, &tree))
+        .map_err(|m| Refusal::new("base", m))?
+        .into_iter()
+        .map(|(path, _, _)| path)
+        .filter(|path| git::looks_like_a_hook(path))
+        .map(|path| super::replay::visible(&path))
+        .collect();
 
     // The expected diff rebuilds the commit the journal signs.
     let patch = format::unb64(&contents.patch)
@@ -441,5 +452,6 @@ pub fn open(file: &[u8], key: &BundleKey, trust: &Trust, work: &Path) -> Result<
         completions,
         summary,
         git_bundle,
+        hooks_in_base,
     })
 }

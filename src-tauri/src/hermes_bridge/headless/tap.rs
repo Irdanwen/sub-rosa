@@ -12,9 +12,10 @@ pub(crate) enum Tap {
     Play(Arc<crate::code::bundle::replay::Player>),
 }
 
-/// Forwards one completion as the proxy does, through a loopback pair whose
-/// far end relays every byte to the runtime and keeps a copy for
-/// `recorder` (the answer's head and body, as the runtime received them).
+/// Forwards one completion as the proxy does, through an in-memory pipe
+/// (no socket another process could reach first) whose far end relays every
+/// byte to the runtime and keeps a copy for `recorder` (the answer's head
+/// and body, as the runtime received them).
 pub(super) async fn forward_recorded(
     stream: &mut tokio::net::TcpStream,
     request: &super::super::HttpRequest,
@@ -24,12 +25,7 @@ pub(super) async fn forward_recorded(
 ) -> io::Result<()> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     let ticket = recorder.begin(&request.body);
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-    let address = listener.local_addr()?;
-    let (near, far) = tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
-    drop(listener);
-    let mut near = near?;
-    let (mut far, _) = far?;
+    let (mut near, mut far) = tokio::io::duplex(64 * 1024);
     let forward = async move {
         let done =
             super::super::provider_proxy::forward_chat_completions(&mut far, request, app, run)

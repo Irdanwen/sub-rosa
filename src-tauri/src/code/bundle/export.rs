@@ -25,6 +25,10 @@ use super::{BundleKey, Refusal, Scratch};
 use crate::code::provenance::{export as note_export, format, journal, key::DeviceKey};
 use crate::code::rules::secret_names;
 
+/// What the export cannot see, told to the person each time (third pass,
+/// M2; ADR-0143, addendum of 2026-11-24, second).
+pub const LIMIT: &str = "Read the list of files that leave before you send the bundle: a secret's value is refused raw, as JSON, percent, hex or base64, and once blanks and escapes are taken out, but a run that encrypts or encodes a secret on purpose in another way cannot be detected.";
+
 /// The most a base or an expected tree may weigh, in bytes.
 pub const MAX_TREE_BYTES: u64 = 200 * 1024 * 1024;
 
@@ -34,6 +38,9 @@ pub struct Shared {
     pub file: Vec<u8>,
     pub key: BundleKey,
     pub manifest: Manifest,
+    /// The files that leave, by their scrubbed names: the export shows
+    /// them, since a value encoded on purpose cannot be found (M2).
+    pub carried: Vec<String>,
 }
 
 /// What the two trees became in the scratch repository.
@@ -43,7 +50,10 @@ struct Built {
     patch: Vec<u8>,
     git_bundle: Vec<u8>,
     withheld: Vec<String>,
+    not_text: Vec<String>,
     scrubbed: Vec<String>,
+    /// The files the expected commit carries, by their scrubbed names.
+    carried: Vec<String>,
     lockfiles: Vec<(String, String)>,
     scrub: Scrubber,
     secrets: Secrets,
@@ -60,31 +70,55 @@ fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
-/// The files of `tree` a bundle carries: the secret files left out (named
-/// in `withheld`), each text scrubbed; `changed` the files the run changed,
-/// which the scrub must leave as they are.
+/// What the export holds back and why, and what it was told to carry.
+#[derive(Default)]
+struct Held {
+    /// Secret files and special modes, by their scrubbed names.
+    withheld: Vec<String>,
+    /// Files that are not text, by their scrubbed names.
+    not_text: Vec<String>,
+    /// Files whose text was scrubbed, by their scrubbed names.
+    scrubbed: Vec<String>,
+    /// The paths the person named to carry although they are not text.
+    include: Vec<String>,
+    /// The included paths seen.
+    included: std::collections::BTreeSet<String>,
+}
+
+fn noted(list: &mut Vec<String>, name: String) {
+    if !list.contains(&name) {
+        list.push(name);
+    }
+}
+
+/// The files of `tree` a bundle carries (third pass, M2 and M11): a file
+/// leaves only when it is text (valid UTF-8) or the person named it, never
+/// a secret file; every name is scrubbed, and a name or a content that
+/// carries a secret's value refuses the export. `changed` are the files the
+/// run changed, which the scrub must leave as they are.
 fn carried(
     store: &crate::code::timeline::Store,
     tree: &str,
     scrub: &Scrubber,
     secrets: &Secrets,
     changed: &std::collections::BTreeSet<String>,
-    withheld: &mut Vec<String>,
-    scrubbed: &mut Vec<String>,
+    held: &mut Held,
 ) -> Result<Vec<File>, Refusal> {
     let mut files = Vec::new();
     let mut weight = 0u64;
     for (path, entry) in store.list(tree)? {
+        // A name is scrubbed as a text is (a token in a file's name), and
+        // never carries a value, kept back or not (M11).
+        let shown = scrub.text(&path);
+        if secrets.found(path.as_bytes())? {
+            return Err(leaked(format!("The name of {}", format::quoted(&shown))));
+        }
         if secret_names::is_secret_path(Path::new(&path))
             || !matches!(entry.mode.as_str(), "100644" | "100755" | "120000")
         {
-            if !withheld.contains(&path) {
-                withheld.push(path);
-            }
+            noted(&mut held.withheld, shown);
             continue;
         }
-        // A name is scrubbed as a text is (a token in a file's name).
-        let shown = scrub.text(&path);
         if shown != path && changed.contains(&path) {
             return Err(Refusal::new(
                 "private_change",
@@ -94,10 +128,16 @@ fn carried(
                 ),
             ));
         }
-        if secrets.found(path.as_bytes())? {
-            return Err(leaked(format!("The name of {}", format::quoted(&shown))));
-        }
         let bytes = store.blob(&entry.sha)?;
+        let text = super::scrub::is_text(&bytes);
+        let named = held.include.contains(&path);
+        if named {
+            held.included.insert(path.clone());
+        }
+        if !text && !named {
+            noted(&mut held.not_text, shown);
+            continue;
+        }
         if secrets.found(&bytes)? {
             return Err(leaked(format::quoted(&shown)));
         }
@@ -116,7 +156,7 @@ fn carried(
                         "private_binary",
                         format!(
                             "{} is a binary file that holds a token, a secret's value or this folder's path: the bundle cannot carry it.",
-                            format::quoted(&path)
+                            format::quoted(&shown)
                         ),
                     ));
                 }
@@ -129,16 +169,13 @@ fn carried(
                     "private_change",
                     format!(
                         "{}, which the run changed, holds a token, a secret's value or this folder's path: the bundle cannot carry it as it is and keep the journal verifiable. Remove it from the file, or share the run another way.",
-                        format::quoted(&path)
+                        format::quoted(&shown)
                     ),
                 ));
             }
-            if !scrubbed.contains(&path) {
-                scrubbed.push(path.clone());
-            }
-        }
-        if shown != path && !scrubbed.contains(&shown) {
-            scrubbed.push(shown.clone());
+            noted(&mut held.scrubbed, shown.clone());
+        } else if shown != path {
+            noted(&mut held.scrubbed, shown.clone());
         }
         files.push(File {
             path: shown,
@@ -205,6 +242,7 @@ fn build(
     last: &str,
     work: &Path,
     prints_dir: &Path,
+    include: &[String],
 ) -> Result<Built, Refusal> {
     // The prints of the values the app served (C3.5), for this run's side.
     crate::code::rules::secret_sessions::use_dir(prints_dir);
@@ -235,25 +273,28 @@ fn build(
     values.extend(folder_secrets(folder)?);
     let scrub = Scrubber::new(folder, home().as_deref());
     let secrets = Secrets::new(values);
-    let (mut withheld, mut scrubbed) = (Vec::new(), Vec::new());
-    let base_files = carried(
-        &store,
-        first,
-        &scrub,
-        &secrets,
-        &changed,
-        &mut withheld,
-        &mut scrubbed,
-    )?;
-    let final_files = carried(
-        &store,
-        last,
-        &scrub,
-        &secrets,
-        &changed,
-        &mut withheld,
-        &mut scrubbed,
-    )?;
+    let mut held = Held {
+        include: include.to_vec(),
+        ..Held::default()
+    };
+    let base_files = carried(&store, first, &scrub, &secrets, &changed, &mut held)?;
+    let final_files = carried(&store, last, &scrub, &secrets, &changed, &mut held)?;
+    if let Some(unknown) = held.include.iter().find(|p| !held.included.contains(*p)) {
+        return Err(Refusal::new(
+            "include_unknown",
+            format!(
+                "--include names {}, which is no file of the run's folder: nothing was shared.",
+                format::quoted(&scrub.text(unknown))
+            ),
+        ));
+    }
+    let Held {
+        mut withheld,
+        mut not_text,
+        mut scrubbed,
+        ..
+    } = held;
+    let carried_names: Vec<String> = final_files.iter().map(|f| f.path.clone()).collect();
     git::init(work).map_err(|m| Refusal::new("git", m))?;
     let base_tree = git::write_tree(work, &base_files).map_err(|m| Refusal::new("git", m))?;
     let base = git::write_commit(work, &base_tree, None, "subrosa-bundle/1 base")
@@ -267,9 +308,11 @@ fn build(
     git::bundle(work, &file).map_err(|m| Refusal::new("git", m))?;
     let git_bundle = std::fs::read(&file).map_err(|e| Refusal::new("io", e.to_string()))?;
     withheld.sort();
+    not_text.sort();
     scrubbed.sort();
     // A name the verifier would refuse is counted, never written.
     withheld.retain(|p| crate::code::provenance::verify::plain_relative(p));
+    not_text.retain(|p| crate::code::provenance::verify::plain_relative(p));
     scrubbed.retain(|p| crate::code::provenance::verify::plain_relative(p));
     Ok(Built {
         base,
@@ -277,7 +320,9 @@ fn build(
         patch,
         git_bundle,
         withheld,
+        not_text,
         scrubbed,
+        carried: carried_names,
         lockfiles: environment::lockfiles(&base_files),
         scrub,
         secrets,
@@ -308,7 +353,12 @@ fn turns_of(completions: &[Completion]) -> Result<u32, Refusal> {
 }
 
 /// Makes the bundle of `run_id`, signed by `key`.
-pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Result<Shared, Refusal> {
+pub async fn export(
+    data_dir: &Path,
+    run_id: &str,
+    key: &dyn DeviceKey,
+    include: &[String],
+) -> Result<Shared, Refusal> {
     let pool = crate::code::runs::open_pool(data_dir).await?;
     journal::require_locks(&pool).await?;
     let run = crate::code::runs::get(&pool, run_id)
@@ -344,12 +394,13 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
     let folder = PathBuf::from(&run.folder);
     let scratch = Scratch::new(data_dir)?;
     let built = {
-        let (data, folder, first, last, work) = (
+        let (data, folder, first, last, work, include) = (
             data_dir.to_path_buf(),
             folder.clone(),
             first.tree.clone(),
             last.tree.clone(),
             scratch.path().to_path_buf(),
+            include.to_vec(),
         );
         // The app keeps its prints in its data folder, the CLI in its own.
         let prints_dir = if run.source == "app" {
@@ -358,7 +409,7 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
             data_dir.join(crate::hermes_bridge::headless::CODE_CLI_DIR)
         };
         tokio::task::spawn_blocking(move || {
-            build(&data, &folder, &first, &last, &work, &prints_dir)
+            build(&data, &folder, &first, &last, &work, &prints_dir, &include)
         })
         .await
         .map_err(|e| Refusal::new("failed", e.to_string()))??
@@ -376,20 +427,33 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
         .await
         .map_err(|e| Refusal::new("failed", e.to_string()))??
     };
-    // The answers, as the bundle carries them; none may hold a secret's
-    // value, in any form (M2).
+    // The answers, as the bundle carries them (M2): each looked through
+    // WHOLE for a secret's value, as written and normalized; only then are
+    // its tool results cut to what explains a divergence, and a cut that
+    // would leave the start of a value refuses too.
     let mut texts = Vec::with_capacity(completions.len());
     for completion in &completions {
         let scrubbed = completion.scrubbed(&built.scrub);
-        let text = serde_json::to_string(&scrubbed)
-            .map_err(|_| Refusal::new("malformed", "A completion cannot be written."))?;
-        if built.secrets.found(text.as_bytes())? {
-            return Err(leaked(format!(
+        let leak = || {
+            leaked(format!(
                 "Model answer {} (its text, its calls or the tool results it was given)",
                 completion.n
-            )));
+            ))
+        };
+        let whole = serde_json::to_string(&scrubbed)
+            .map_err(|_| Refusal::new("malformed", "A completion cannot be written."))?;
+        if built.secrets.found(whole.as_bytes())? {
+            return Err(leak());
         }
-        texts.push((scrubbed, text));
+        let cut = scrubbed.cut();
+        if cut.tool_results.iter().any(|r| {
+            r.text.chars().count() >= record::MAX_RESULT_CHARS && built.secrets.touches_cut(&r.text)
+        }) {
+            return Err(leak());
+        }
+        let text = serde_json::to_string(&cut)
+            .map_err(|_| Refusal::new("malformed", "A completion cannot be written."))?;
+        texts.push((cut, text));
     }
     if built.secrets.found(&built.patch)? {
         return Err(leaked("The expected diff".into()));
@@ -460,9 +524,23 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
         turns,
         env,
         withheld: built.withheld.clone(),
+        not_text: built.not_text.clone(),
         scrubbed: built.scrubbed.clone(),
         signer: format::b64(&public),
     };
+    // Every string the manifest, the export's line and `inspect` show,
+    // looked through before anything is signed (M11).
+    let canonical = manifest.canonical()?;
+    if built.secrets.found(canonical.as_bytes())?
+        || built
+            .carried
+            .iter()
+            .any(|name| built.secrets.found(name.as_bytes()).unwrap_or(true))
+    {
+        return Err(leaked(
+            "The bundle's manifest (a file's name, a version)".into(),
+        ));
+    }
     let signature = manifest.sign(key)?;
     let contents = Contents {
         v: 1,
@@ -481,6 +559,7 @@ pub async fn export(data_dir: &Path, run_id: &str, key: &dyn DeviceKey) -> Resul
         file,
         key: bundle_key,
         manifest,
+        carried: built.carried.clone(),
     })
 }
 

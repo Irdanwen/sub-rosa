@@ -86,11 +86,96 @@ fn variants(path: &Path) -> Vec<String> {
     out
 }
 
-/// The secret values a bundle must never carry, in every form C3.5 looks
-/// for them.
+/// The secret values a bundle must never carry (third pass, M2): each
+/// value of the run's secret files in C3.5's forms (raw, JSON, percent,
+/// hex, base64 at each alignment), looked for in a text as it is and in
+/// its [`normalized`] form, besides the values the app kept prints of
+/// (`code-secret-values.json`). What this does not see is written in the
+/// ADR and told at the export: a run that encrypts or encodes a value on
+/// purpose, in a way none of these forms is, cannot be found.
 #[derive(Clone, Debug, Default)]
 pub struct Secrets {
     forms: Vec<Vec<u8>>,
+    /// The same forms, [`normalized`].
+    normal: Vec<Vec<u8>>,
+}
+
+/// The shortest start of a value that, left at the end of a text cut short,
+/// refuses the export (M2): a cut could otherwise carry most of a value.
+pub const MIN_PREFIX_AT_CUT: usize = 12;
+
+/// `bytes` as the search reads them besides: `\uXXXX` and `\xHH` escapes
+/// decoded, every blank and line break taken out (a line break or a tab
+/// written as JSON writes it too, once or more), the backslashes of an
+/// escape read through, ASCII letters in lower case (hex of any case, a
+/// value cut over lines, a value written as escapes).
+#[must_use]
+pub fn normalized(bytes: &[u8]) -> Vec<u8> {
+    fn hex_at(bytes: &[u8], at: usize, len: usize) -> Option<u32> {
+        let digits = bytes.get(at..at + len)?;
+        if !digits.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let b = bytes[at];
+        if b == b'\\' {
+            // A run of backslashes is escaping, however many times the text
+            // was written as JSON (a tool's result inside an answer): it
+            // is read through, and what it escapes decoded.
+            let mut next = at;
+            while bytes.get(next) == Some(&b'\\') {
+                next += 1;
+            }
+            match bytes.get(next) {
+                // A line break or a tab as JSON writes it: a blank too.
+                Some(b'n' | b'r' | b't') => {
+                    at = next + 1;
+                    continue;
+                }
+                Some(b'u') => {
+                    if let Some(c) = hex_at(bytes, next + 1, 4).and_then(char::from_u32) {
+                        let mut buffer = [0u8; 4];
+                        out.extend(
+                            c.encode_utf8(&mut buffer)
+                                .as_bytes()
+                                .iter()
+                                .map(u8::to_ascii_lowercase),
+                        );
+                        at = next + 5;
+                        continue;
+                    }
+                }
+                Some(b'x') => {
+                    if let Some(v) = hex_at(bytes, next + 1, 2) {
+                        let byte = u8::try_from(v).unwrap_or(0);
+                        if !byte.is_ascii_whitespace() {
+                            out.push(byte.to_ascii_lowercase());
+                        }
+                        at = next + 3;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            at = next;
+            continue;
+        }
+        if !b.is_ascii_whitespace() {
+            out.push(b.to_ascii_lowercase());
+        }
+        at += 1;
+    }
+    out
+}
+
+fn holds(haystack: &[u8], needles: &[Vec<u8>]) -> bool {
+    needles
+        .iter()
+        .any(|n| !n.is_empty() && haystack.windows(n.len()).any(|w| w == n.as_slice()))
 }
 
 impl Secrets {
@@ -106,31 +191,65 @@ impl Secrets {
         }
         forms.sort();
         forms.dedup();
-        Self { forms }
+        let mut normal: Vec<Vec<u8>> = forms
+            .iter()
+            .map(|f| normalized(f))
+            .filter(|f| f.len() >= crate::code::rules::secret_values::ANCHOR)
+            .collect();
+        normal.sort();
+        normal.dedup();
+        Self { forms, normal }
     }
 
-    /// Whether `bytes` carry one of these values, in one of its forms.
+    /// Whether `bytes` carry one of these values, in one of its forms, as
+    /// they are or [`normalized`].
     #[must_use]
     pub fn in_forms(&self, bytes: &[u8]) -> bool {
-        self.forms
-            .iter()
-            .any(|form| bytes.windows(form.len()).any(|w| w == form.as_slice()))
+        holds(bytes, &self.forms) || holds(&normalized(bytes), &self.normal)
     }
 
     /// Whether `bytes` carry one of these values, or one the app kept
-    /// prints of (`code-secret-values.json`); refused when those prints
-    /// cannot be read (fail closed).
+    /// prints of (`code-secret-values.json`), as they are or
+    /// [`normalized`]; refused when those prints cannot be read (fail
+    /// closed). Run on a text WHOLE, before any cut.
     pub fn found(&self, bytes: &[u8]) -> Result<bool, super::Refusal> {
         if self.in_forms(bytes) {
             return Ok(true);
         }
-        crate::code::rules::secret_values::carried_in(bytes).map_err(|_| {
+        let unreadable = |_| {
             super::Refusal::new(
                 "secret_prints_unreadable",
                 "The prints of the secret values Sub Rosa keeps cannot be read, so nothing can be shared until they are (Settings, Privacy).",
             )
-        })
+        };
+        if crate::code::rules::secret_values::carried_in(bytes).map_err(unreadable)? {
+            return Ok(true);
+        }
+        crate::code::rules::secret_values::carried_in(&normalized(bytes)).map_err(unreadable)
     }
+
+    /// Whether the text `kept`, cut short, ends on the start of one of
+    /// these values ([`MIN_PREFIX_AT_CUT`] characters of it or more): the
+    /// rest of the value was cut away, and its start would leave.
+    #[must_use]
+    pub fn touches_cut(&self, kept: &str) -> bool {
+        let kept = kept.as_bytes();
+        let normal = normalized(kept);
+        let ends = |text: &[u8], forms: &[Vec<u8>]| {
+            forms
+                .iter()
+                .any(|form| (MIN_PREFIX_AT_CUT..form.len()).any(|k| text.ends_with(&form[..k])))
+        };
+        ends(kept, &self.forms) || ends(&normal, &self.normal)
+    }
+}
+
+/// Whether `bytes` are a text a bundle carries by default (third pass,
+/// M2): valid UTF-8 with no NUL byte. Anything else (binary, compressed,
+/// an image, UTF-16) is held back unless the person names it.
+#[must_use]
+pub fn is_text(bytes: &[u8]) -> bool {
+    !bytes.contains(&0) && std::str::from_utf8(bytes).is_ok()
 }
 
 impl Scrubber {
@@ -307,5 +426,71 @@ mod tests {
             assert_eq!(mask_tokens(text), text);
         }
         assert_eq!(mask_tokens("é sk-abcdefghijklmnopq é"), "é [redacted] é");
+    }
+
+    /// M2: the audit's forms of a value of `.env` that left (N7): found
+    /// once blanks, line breaks and escapes are taken out, hex of any case.
+    #[test]
+    fn a_value_is_found_once_blanks_and_escapes_are_taken_out() {
+        use base64::Engine as _;
+        let value = "s3cr3t-value-77113-abcdefgh";
+        let secrets = Secrets::new([value.to_string()]);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(value);
+        let cut_b64: String = b64
+            .as_bytes()
+            .chunks(10)
+            .map(|c| std::str::from_utf8(c).unwrap().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let escaped: String = value
+            .chars()
+            .map(|c| format!("\\u{:04x}", c as u32))
+            .collect();
+        let x_escaped: String = value.bytes().map(|b| format!("\\x{b:02X}")).collect();
+        let hex_upper: String = value.bytes().map(|b| format!("{b:02X}")).collect();
+        for carried in [
+            format!("token:\n{cut_b64}\n"),
+            format!("{{\"t\": \"{escaped}\"}}"),
+            format!("printf '{x_escaped}'"),
+            format!("{}\n{}", &value[..12], &value[12..]),
+            "output: s3cr3t-value\n-77113-abcdefgh".to_string(),
+            r#"{"output": "s3cr3t-value\n-77113-abcdefgh"}"#.to_string(),
+            r#"{"tool_results": [{"text": "{\"output\": \"s3cr3t-value\\n-77113-abcdefgh\"}"}]}"#
+                .to_string(),
+            format!("dump {hex_upper}"),
+        ] {
+            assert!(secrets.in_forms(carried.as_bytes()), "{carried}");
+        }
+        assert!(!secrets.in_forms(b"nothing of it: s3cr3t-value-0000"));
+    }
+
+    /// M2: a text cut short that ends on twelve characters of a value or
+    /// more refuses; fewer, or no value, does not.
+    #[test]
+    fn a_cut_that_leaves_the_start_of_a_value_is_found() {
+        let value = "s3cr3t-value-77113-abcdefgh";
+        let secrets = Secrets::new([value.to_string()]);
+        for k in MIN_PREFIX_AT_CUT..value.len() {
+            assert!(secrets.touches_cut(&format!("aaaa{}", &value[..k])), "{k}");
+        }
+        assert!(!secrets.touches_cut(&format!("aaaa{}", &value[..MIN_PREFIX_AT_CUT - 1])));
+        assert!(!secrets.touches_cut("aaaa nothing"));
+    }
+
+    /// M2: only valid UTF-8 without a NUL is text: UTF-16, gzip, a PNG are
+    /// not.
+    #[test]
+    fn only_utf8_without_a_nul_is_text() {
+        assert!(is_text(b"plain text\n"));
+        assert!(is_text("caf\u{e9}".as_bytes()));
+        let utf16: Vec<u8> = "abc".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for bytes in [
+            utf16,
+            vec![0x1f, 0x8b, 8, 0],
+            vec![0x89, b'P', b'N', b'G'],
+            vec![0xff, 0xfe],
+        ] {
+            assert!(!is_text(&bytes), "{bytes:?}");
+        }
     }
 }

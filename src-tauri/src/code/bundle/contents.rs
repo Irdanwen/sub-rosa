@@ -50,6 +50,13 @@ pub struct Manifest {
     pub env: Environment,
     /// The secret files the folder held, left out of the base.
     pub withheld: Vec<String>,
+    /// The folder's files that are not text (binary, compressed, an image,
+    /// UTF-16), held back since the person did not name them (third pass,
+    /// M2), by their scrubbed names.
+    /// Left out of the canonical bytes when empty: a manifest signed
+    /// before the field existed reads, and verifies, the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_text: Vec<String>,
     /// The base's files whose text was scrubbed (a token, a path).
     pub scrubbed: Vec<String>,
     /// The signer's Ed25519 public key, standard base64.
@@ -186,6 +193,7 @@ mod tests {
                 ..Environment::default()
             },
             withheld: vec![".env".into()],
+            not_text: Vec::new(),
             scrubbed: Vec::new(),
             signer: format::b64(&signer.public().unwrap()),
         }

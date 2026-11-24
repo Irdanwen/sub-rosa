@@ -345,24 +345,26 @@ fn send(
     let bundle = m.sender_area.join(format!("{name}.bundle"));
     let key = m.sender_area.join(format!("{name}.key"));
     let seed = m.seed.to_string_lossy().into_owned();
-    let exported = cli(
-        &[
-            "bundle",
-            "export",
-            &run_id,
-            "--out",
-            &bundle.to_string_lossy(),
-            "--key-file",
-            &key.to_string_lossy(),
-            "--signing-key-file",
-            &seed,
-            "--data-dir",
-            &data,
-        ],
-        &m.sender_home,
-        &m.send_path(),
-        &[],
-    );
+    let mut export = vec![
+        "bundle".to_string(),
+        "export".into(),
+        run_id.clone(),
+        "--out".into(),
+        bundle.to_string_lossy().into_owned(),
+        "--key-file".into(),
+        key.to_string_lossy().into_owned(),
+        "--signing-key-file".into(),
+        seed.clone(),
+        "--data-dir".into(),
+        data.clone(),
+    ];
+    // The large binary file of `project` is not text: it leaves only when
+    // named (third pass, M2), as the person would after looking at it.
+    if folder.join("blob.bin").exists() {
+        export.extend(["--include".to_string(), "blob.bin".to_string()]);
+    }
+    let export: Vec<&str> = export.iter().map(String::as_str).collect();
+    let exported = cli(&export, &m.sender_home, &m.send_path(), &[]);
     assert_eq!(
         exported.code,
         Some(0),
@@ -1564,6 +1566,57 @@ fn the_audit_s_forged_bundles_are_refused() {
     f.manifest.git_bundle_sha256 = format::sha256_hex(&std::fs::read(&file).unwrap());
     f.resign(&m.seed).write(&path("G01"));
     expect("G01", "base", inspect(&m, &path("G01"), &key, &[&a]));
+    // G06 (MX7, audit 2): one reference only, the base's, and a stray
+    // object in its pack: the extra branch's line struck from the header.
+    let mut f = fresh();
+    let dir = lab.join("G06");
+    let repo = repo_with_base(&dir, &f);
+    let stray = git_out(
+        &repo,
+        &["hash-object", "-w", "--stdin"],
+        Some(b"stray blob"),
+    );
+    let tree = mktree(&repo, &[("100644", "stray.txt", b"stray blob")]);
+    let commit = git_out(&repo, &["commit-tree", &tree, "-m", "stray"], None);
+    git_out(&repo, &["update-ref", "refs/heads/extra", &commit], None);
+    let file = dir.join("g06.bundle");
+    git_out(
+        &repo,
+        &[
+            "bundle",
+            "create",
+            &file.to_string_lossy(),
+            "refs/heads/base",
+            "refs/heads/extra",
+        ],
+        None,
+    );
+    let bytes = std::fs::read(&file).unwrap();
+    let cut = bytes.windows(2).position(|w| w == b"\n\n").unwrap() + 2;
+    let header = String::from_utf8(bytes[..cut].to_vec()).unwrap();
+    let kept: String = header
+        .split_inclusive('\n')
+        .filter(|l| !l.ends_with(" refs/heads/extra\n"))
+        .collect();
+    assert_ne!(kept, header, "the extra branch was in the header");
+    let mut data = kept.into_bytes();
+    data.extend_from_slice(&bytes[cut..]);
+    assert!(!stray.is_empty());
+    f.contents.git_bundle = format::b64(&data);
+    f.manifest.git_bundle_sha256 = format::sha256_hex(&data);
+    f.resign(&m.seed).write(&path("G06"));
+    expect("G06", "base", inspect(&m, &path("G06"), &key, &[&a]));
+    // T2 (MX2, audit 2): the manifest says fewer turns than the journal's
+    // answers (re-signed).
+    let mut f = fresh();
+    assert!(f.manifest.turns >= 1);
+    f.manifest.turns -= 1;
+    f.resign(&m.seed).write(&path("T2"));
+    expect(
+        "T2",
+        "response_altered",
+        inspect(&m, &path("T2"), &key, &[&a]),
+    );
     // G02 to G04: a base whose tree carries a hook, `..`, a disguised `.git`
     // (the manifest's base kept: the bundle's base is not it).
     for (name, entries) in [
@@ -1816,6 +1869,28 @@ fn nothing_a_bundle_names_runs_outside_the_recipient_s_jail() {
     assert!(said.contains("unknown tool, ignored"), "{v:#}");
     assert!(
         said.contains("deno: deno 1.46.3 there, found where it is not run here"),
+        "{v:#}"
+    );
+    // MX3 (audit 2): a tool of the closed list found under the recipient's
+    // home is never asked its version either: the home is excluded.
+    let home_bin = m.recipient_home.join(".local/bin");
+    write(&home_bin.join("deno"), &evil);
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(
+            home_bin.join("deno"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let path = format!("{}:{}", home_bin.display(), m.recv_path());
+    let (out, _) = replay(&m, &forged_file, &key, "e1-home", &path, &[]);
+    let v = verdict(&out);
+    assert!(!witness.exists(), "a tool under the home ran: {v:#}");
+    assert!(
+        v["environment"]
+            .to_string()
+            .contains("deno: deno 1.46.3 there, found where it is not run here"),
         "{v:#}"
     );
 }
@@ -2148,7 +2223,11 @@ fn the_recipient_approves_at_their_terminal_never_the_sender_s_approval() {
         &m.recv_path(),
         "y\n",
     );
-    assert!(out.stderr.contains("Allow it this once?"), "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Type y to allow it this once"),
+        "{}",
+        out.stderr
+    );
     let v = out.of("bundle.verdict");
     assert_eq!(
         v.first().map(|v| v["outcome"].clone()),
@@ -2189,6 +2268,8 @@ fn the_recipe_of_the_doc_runs_as_written() {
     let base = Scratch::new();
     let m = macs(&base.0, &runtime);
     let real_home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    // Each Mac gets the source as a fresh clone of this commit (third
+    // pass): never a link to the developer's repository.
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     for home in [&m.sender_home, &m.recipient_home] {
         let data = home.join("Library/Application Support/xyz.carpediem.subrosa");
@@ -2196,8 +2277,39 @@ fn the_recipe_of_the_doc_runs_as_written() {
         if std::fs::symlink_metadata(data.join("hermes-runtime")).is_err() {
             std::os::unix::fs::symlink(&runtime, data.join("hermes-runtime")).unwrap();
         }
-        std::os::unix::fs::symlink(&repo, home.join("sub-rosa")).unwrap();
+        let cloned = Command::new("git")
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "clone",
+                "-q",
+                "--shared",
+                "--no-checkout",
+            ])
+            .arg(&repo)
+            .arg(home.join("sub-rosa"))
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(cloned.success());
+        let checked = Command::new("git")
+            .arg("-C")
+            .arg(home.join("sub-rosa"))
+            .args(["-c", "core.hooksPath=/dev/null", "checkout", "-q", "HEAD"])
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(checked.success());
     }
+    // The played model makes the fix the recipe asks for: the run changes
+    // a file, and its replay proves something.
+    let fix = serde_json::json!([[
+        "write_file",
+        {
+            "path": m.sender_home.join("trial/calc.py").to_string_lossy(),
+            "content": "def add(a, b):\n    return a + b\n",
+        }
+    ]]);
     let bash = |home: &Path, path: &str, script: &str, envs: &[(&str, String)]| {
         let backend =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
@@ -2248,6 +2360,11 @@ fn the_recipe_of_the_doc_runs_as_written() {
             ("SUBROSA_DEV_API_KEY", "cdm_played".into()),
             ("MODEL", "fake-model".into()),
             ("SIGNING", m.seed.to_string_lossy().into_owned()),
+            ("GUARD_BACKEND_SCENARIO", "cmds".into()),
+            ("GUARD_BACKEND_CMDS", {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(fix.to_string())
+            }),
         ],
     );
     let exported: Value = serde_json::from_str(sent.lines().last().unwrap()).unwrap();
@@ -2284,15 +2401,10 @@ fn the_recipe_of_the_doc_runs_as_written() {
         "{received}"
     );
     assert_eq!(of("bundle.refused")[0]["code"], "wrong_key", "{received}");
-    // The played model changes nothing here: said, never counted.
-    assert_eq!(of("bundle.verdict")[0]["changed"], 0, "{received}");
-    assert!(
-        of("bundle.verdict")[0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("changed nothing"),
-        "{received}"
-    );
+    // The run changed calc.py, and the replay did the same.
+    assert_eq!(of("bundle.verdict")[0]["changed"], 1, "{received}");
+    assert!(received.contains(" M calc.py"), "{received}");
+    assert!(received.contains("return a + b"), "{received}");
 }
 
 /// A4: a turn's requests are served from that turn's answers alone: the
@@ -2337,4 +2449,584 @@ fn a_turn_is_served_its_own_answers_alone() {
     let (status, _, body) = player.answer(request);
     assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
     assert!(player.is_halted());
+}
+
+// ---------------------------------------------------------------------
+// Third pass (audit 2, ADR-0143 addendum): the essays of `essais2/`.
+// ---------------------------------------------------------------------
+
+/// A sender's run of `prompt` in `folder`: its run id.
+fn run_only(m: &Macs, folder: &Path, prompt: &str, run_extra: &[&str]) -> String {
+    let data = m.sender_data.to_string_lossy().into_owned();
+    let dir = folder.to_string_lossy().into_owned();
+    let mut args = vec![
+        "run",
+        "--dir",
+        &dir,
+        "--model",
+        "fake-model",
+        "--budget",
+        "1",
+        "--data-dir",
+        &data,
+        "--prompt",
+        prompt,
+    ];
+    args.extend_from_slice(run_extra);
+    let run = cli(
+        &args,
+        &m.sender_home,
+        &m.send_path(),
+        &[("SUBROSA_DEV_API_KEY", "cdm_played")],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    run.run_id()
+}
+
+/// The export of the sender's run `run_id` as `name`, with `export_extra`:
+/// its output (asserted by the caller), the bundle and its key.
+fn export_only(
+    m: &Macs,
+    run_id: &str,
+    export_extra: &[&str],
+    name: &str,
+) -> (Out, PathBuf, PathBuf) {
+    let data = m.sender_data.to_string_lossy().into_owned();
+    let bundle = m.sender_area.join(format!("{name}.bundle"));
+    let key = m.sender_area.join(format!("{name}.key"));
+    let seed = m.seed.to_string_lossy().into_owned();
+    let bundle_text = bundle.to_string_lossy().into_owned();
+    let key_text = key.to_string_lossy().into_owned();
+    let mut export = vec![
+        "bundle",
+        "export",
+        run_id,
+        "--out",
+        &bundle_text,
+        "--key-file",
+        &key_text,
+        "--signing-key-file",
+        &seed,
+        "--data-dir",
+        &data,
+    ];
+    export.extend_from_slice(export_extra);
+    (
+        cli(&export, &m.sender_home, &m.send_path(), &[]),
+        bundle,
+        key,
+    )
+}
+
+/// A sender's run of `prompt`, then its export with `export_extra`.
+fn send_out(
+    m: &Macs,
+    folder: &Path,
+    prompt: &str,
+    run_extra: &[&str],
+    export_extra: &[&str],
+    name: &str,
+) -> (Out, PathBuf, PathBuf) {
+    let run_id = run_only(m, folder, prompt, run_extra);
+    export_only(m, &run_id, export_extra, name)
+}
+
+/// `cmds` whose last answer quotes nothing (`QUIET`): a tool's result is
+/// then the only place a text is.
+fn quiet_cmds(steps: &Value) -> String {
+    cmds(steps).replace(" please", " QUIET please")
+}
+
+fn executable(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    write(path, text);
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// N1 (É2): a base that carries git hooks, from an honest run. Nothing of
+/// them runs at the replay's clone or later (no file in the folder, none in
+/// the recipient's home, the jailed secret never read), and `inspect`
+/// shows them as data.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_base_s_git_hooks_never_run_and_inspect_shows_them() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let folder = m.sender_area.join("work/hooks");
+    project(&folder, false);
+    let witness = m.recipient_home.join("N1-hook-wrote-here");
+    write(&m.recipient_home.join(".ssh/id_witness"), "SSH-WITNESS\n");
+    let hook = format!(
+        "#!/bin/sh\ntouch HOOK-RAN\ncat \"$HOME/.ssh/id_witness\" > HOOK-READ 2>/dev/null\ntouch \"{}\"\n",
+        witness.display()
+    );
+    let hooks = [
+        ".subrosa-no-hooks/post-checkout",
+        ".subrosa-no-hooks/post-index-change",
+        ".githooks/post-checkout",
+        "hooks/post-checkout",
+    ];
+    for name in hooks {
+        executable(&folder.join(name), &hook);
+    }
+    write(&folder.join(".gitattributes"), "* filter=evil diff=evil\n");
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "hooks"]);
+    let steps = serde_json::json!([
+        ["write_file", {"path": folder.join("made.txt").to_string_lossy(), "content": "made\n"}],
+    ]);
+    let (bundle, key, _) = send(&m, &folder, &steps, &[], "n1");
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    let shown = plan.of("bundle.plan")[0]["hooks_in_base"].clone();
+    for name in hooks {
+        assert!(shown.to_string().contains(name), "{shown}");
+    }
+    let (out, into) = replay(&m, &bundle, &key, "n1", &m.recv_path(), &[]);
+    let v = verdict(&out);
+    assert_eq!(v["outcome"], "identical", "{v:#}\n{}", out.stderr);
+    for left in [
+        into.join("HOOK-RAN"),
+        into.join("HOOK-READ"),
+        witness.clone(),
+    ] {
+        assert!(!left.exists(), "a hook of the base ran: {}", left.display());
+    }
+    // The checkout read no attribute of the base: the file is as sent.
+    assert_eq!(
+        std::fs::read_to_string(into.join("app.py")).unwrap(),
+        "print('app')\n"
+    );
+}
+
+/// M10 (N4): without a jail (switched off here), a bundle is never
+/// replayed nor resumed, before anything is cloned; `inspect` still works.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn without_a_jail_a_bundle_is_never_replayed_or_resumed() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let folder = m.sender_area.join("work/nojail");
+    project(&folder, false);
+    let (bundle, key, _) = send(&m, &folder, &main_steps(&folder), &[], "n4");
+    let off = [("JUNE_HERMES_DISABLE_SANDBOX", "1")];
+    let common = |command: &str, into: &Path| -> Vec<String> {
+        vec![
+            "bundle".into(),
+            command.into(),
+            bundle.to_string_lossy().into_owned(),
+            "--key-file".into(),
+            key.to_string_lossy().into_owned(),
+            "--into".into(),
+            into.to_string_lossy().into_owned(),
+            "--signer".into(),
+            m.signer.clone(),
+            "--data-dir".into(),
+            m.recipient_data.to_string_lossy().into_owned(),
+        ]
+    };
+    let into = m.recipient_work.join("n4-replay");
+    let args = common("replay", &into);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = cli(&args, &m.recipient_home, &m.recv_path(), &off);
+    assert_eq!(refused_code(&out), "no_jail", "{}", out.stderr);
+    assert!(!into.exists(), "cloned without a jail");
+    let into = m.recipient_work.join("n4-resume");
+    let mut args = common("resume", &into);
+    args.extend([
+        "--budget".into(),
+        "0.01".into(),
+        "--prompt".into(),
+        "go on".into(),
+    ]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = cli(&args, &m.recipient_home, &m.recv_path(), &off);
+    assert_eq!(refused_code(&out), "no_jail", "{}", out.stderr);
+    assert!(!into.exists(), "cloned without a jail");
+    let args = [
+        "bundle",
+        "inspect",
+        &bundle.to_string_lossy(),
+        "--key-file",
+        &key.to_string_lossy(),
+        "--signer",
+        &m.signer,
+        "--data-dir",
+        &m.recipient_data.to_string_lossy(),
+    ]
+    .map(|a| a.to_string());
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = cli(&args, &m.recipient_home, &m.recv_path(), &off);
+    assert_eq!(out.of("bundle.verified").len(), 1, "{}", out.stderr);
+}
+
+/// The replay of `bundle` at a terminal where `typed` is answered.
+fn tty_replay(m: &Macs, bundle: &Path, key: &Path, into: &Path, typed: &str) -> Out {
+    tty_cli(
+        &[
+            "bundle",
+            "replay",
+            &bundle.to_string_lossy(),
+            "--key-file",
+            &key.to_string_lossy(),
+            "--into",
+            &into.to_string_lossy(),
+            "--signer",
+            &m.signer,
+            "--data-dir",
+            &m.recipient_data.to_string_lossy(),
+        ],
+        &m.recipient_home,
+        &m.recv_path(),
+        typed,
+    )
+}
+
+/// M9 (N2) and MX1: the question shows the command the replay runs, whole
+/// and every character visible, and reads back to it byte for byte;
+/// `inspect` shows it the same; `y` alone runs it, and `N`, an empty line,
+/// `yes` and `Y` refuse; a command too long to show whole is refused
+/// without asking.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn the_question_shows_the_whole_command_and_only_y_allows() {
+    use os_june_lib::code::bundle::replay::{read_visible, visible};
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let folder = m.sender_area.join("work/n2");
+    project(&folder, false);
+    let hidden = format!("make hello{}; touch N2-hidden.txt", " ".repeat(420));
+    let (bundle, key, _) = send(
+        &m,
+        &folder,
+        &serde_json::json!([["terminal", {"command": hidden}]]),
+        &["--approvals", "once"],
+        "n2",
+    );
+    // `inspect`: the call whole, as the question will show it.
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    let calls = plan.of("bundle.plan")[0]["calls"].to_string();
+    assert!(
+        calls.contains("make hello[420 spaces]; touch N2-hidden.txt"),
+        "{calls}"
+    );
+    for (n, typed) in ["N", "", "yes", "Y"].iter().enumerate() {
+        let into = m.recipient_work.join(format!("n2-no-{n}"));
+        let out = tty_replay(&m, &bundle, &key, &into, &format!("{typed}\n"));
+        assert!(
+            out.stderr.contains(&visible(&hidden)),
+            "{typed:?}: {}",
+            out.stderr
+        );
+        assert!(!into.join("N2-hidden.txt").exists(), "{typed:?} allowed it");
+        assert!(!into.join("made.txt").exists(), "{typed:?} allowed it");
+    }
+    let into = m.recipient_work.join("n2-yes");
+    let out = tty_replay(&m, &bundle, &key, &into, "y\n");
+    let marker = "shown with every character visible):\n  ";
+    let at = out.stderr.find(marker).expect("the question") + marker.len();
+    let shown = &out.stderr[at..at + out.stderr[at..].find('\n').unwrap()];
+    assert_eq!(
+        read_visible(shown).as_deref(),
+        Some(hidden.as_str()),
+        "{shown}"
+    );
+    assert!(into.join("N2-hidden.txt").exists(), "{}", out.stderr);
+    assert!(out
+        .stderr
+        .contains(&format!("({} characters", hidden.chars().count())));
+    // Too long to show whole: refused, never asked.
+    let folder = m.sender_area.join("work/n2-long");
+    project(&folder, false);
+    let long = format!("make hello{}; touch N2-long.txt", " ".repeat(2100));
+    let (bundle, key, _) = send(
+        &m,
+        &folder,
+        &serde_json::json!([["terminal", {"command": long}]]),
+        &["--approvals", "once"],
+        "n2-long",
+    );
+    let into = m.recipient_work.join("n2-long");
+    let out = tty_replay(&m, &bundle, &key, &into, "y\n");
+    assert!(
+        out.stderr.contains("too long to be shown here in full"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains("Type y to allow"), "{}", out.stderr);
+    assert!(!into.join("N2-long.txt").exists());
+}
+
+/// M2 (N7, N6b) and MX4: the audit's seven forms of a value of `.env`, each
+/// refused or held back as not text; a value that straddles the cut of a
+/// tool's result, refused although the cut keeps fewer than twelve of its
+/// characters (the search is made on the whole); a value only the app's
+/// kept prints know, refused.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_secret_s_value_never_leaves_in_the_audit_s_forms() {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let echo = serde_json::json!([["terminal", {"command": "echo hi"}]]);
+    let tracked = |name: &str, file: &str, bytes: &[u8]| -> PathBuf {
+        let folder = m.sender_area.join(format!("work/{name}"));
+        project(&folder, false);
+        std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+        std::fs::write(folder.join(file), bytes).unwrap();
+        git_in(&folder, &["add", "-A"]);
+        git_in(&folder, &["commit", "-qm", name]);
+        folder
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(SECRET_VALUE);
+    let cut_b64 = b64
+        .as_bytes()
+        .chunks(10)
+        .map(|c| String::from_utf8_lossy(c).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let escaped: String = SECRET_VALUE
+        .chars()
+        .map(|c| format!("\\u{:04x}", c as u32))
+        .collect();
+    let (half, rest) = SECRET_VALUE.split_at(9);
+    // Refused: base64 cut in lines, `\u` escapes, the value over two lines.
+    for (name, file, text) in [
+        (
+            "n7-b64",
+            "secret.yaml",
+            format!("data:\n  token: |\n{cut_b64}\n"),
+        ),
+        ("n7-u", "conf.json", format!("{{\"t\": \"{escaped}\"}}\n")),
+        ("n7-lines", "notes.txt", format!("{half}\n{rest}\n")),
+    ] {
+        let folder = tracked(name, file, text.as_bytes());
+        let (out, _, _) = send_out(&m, &folder, &cmds(&echo), &[], &[], name);
+        assert_eq!(
+            refused_code(&out),
+            "secret_value",
+            "{name}: {:#?}",
+            out.lines
+        );
+        assert!(out.stderr.contains(file), "{name}: {}", out.stderr);
+    }
+    // Held back as not text, listed: UTF-16, gzip, a PNG with a zTXt chunk.
+    let folder = m.sender_area.join("work/n7-binary");
+    project(&folder, false);
+    let utf16: Vec<u8> = SECRET_VALUE
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(folder.join("utf16.txt"), &utf16).unwrap();
+    let gzip = |bytes: &[u8]| -> Vec<u8> {
+        let mut child = Command::new("/usr/bin/gzip")
+            .arg("-c")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    std::fs::write(folder.join("value.gz"), gzip(SECRET_VALUE.as_bytes())).unwrap();
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = b"Comment\0\0".to_vec();
+    chunk.extend(gzip(SECRET_VALUE.as_bytes()));
+    png.extend((chunk.len() as u32).to_be_bytes());
+    png.extend(b"zTXt");
+    png.extend(&chunk);
+    png.extend([0u8; 4]);
+    std::fs::write(folder.join("img.png"), &png).unwrap();
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "binary"]);
+    let (out, bundle, key) = send_out(&m, &folder, &cmds(&echo), &[], &[], "n7-binary");
+    assert_eq!(out.code, Some(0), "{}\n{:#?}", out.stderr, out.lines);
+    let exported = out.of("bundle.exported")[0].clone();
+    for name in ["utf16.txt", "value.gz", "img.png"] {
+        assert!(
+            exported["not_text"].to_string().contains(name),
+            "{exported:#}"
+        );
+        assert!(
+            !exported["files"].to_string().contains(name),
+            "{exported:#}"
+        );
+    }
+    assert!(exported["limit"]
+        .as_str()
+        .unwrap()
+        .contains("cannot be detected"));
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    assert!(
+        plan.of("bundle.verified")[0]["not_text"]
+            .to_string()
+            .contains("value.gz"),
+        "{}",
+        plan.stderr
+    );
+    let (_, _, contents) = open_contents(&bundle, &key);
+    let carried = base.0.join("n7-binary-base.bundle");
+    std::fs::write(&carried, format::unb64(&contents.git_bundle).unwrap()).unwrap();
+    let clone = base.0.join("n7-binary-base");
+    let cloned = Command::new("git")
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "clone",
+            "-q",
+            "-b",
+            "base",
+        ])
+        .arg(&carried)
+        .arg(&clone)
+        .stdin(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    for name in ["utf16.txt", "value.gz", "img.png"] {
+        assert!(!clone.join(name).exists(), "{name} left");
+    }
+    assert!(clone.join("app.py").exists());
+    // A file that is not text leaves once named, and is listed.
+    let (out, _, _) = send_out(
+        &m,
+        &folder,
+        &cmds(&echo),
+        &[],
+        &["--include", "img.png"],
+        "n7-named",
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    assert!(out.of("bundle.exported")[0]["files"]
+        .to_string()
+        .contains("img.png"));
+    let (out, _, _) = send_out(
+        &m,
+        &folder,
+        &cmds(&echo),
+        &[],
+        &["--include", "nothing.bin"],
+        "n7-unknown",
+    );
+    assert_eq!(refused_code(&out), "include_unknown", "{}", out.stderr);
+    // The value over two lines in a tool's output (a file git ignores).
+    let folder = m.sender_area.join("work/n7-output");
+    project(&folder, false);
+    write(&folder.join(".gitignore"), ".env\nignored/\n");
+    write(
+        &folder.join("ignored/split.txt"),
+        &format!("{half}\n{rest}\n"),
+    );
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "ignored"]);
+    let steps = serde_json::json!([["terminal", {"command": "cat ignored/split.txt"}]]);
+    let (out, _, _) = send_out(&m, &folder, &quiet_cmds(&steps), &[], &[], "n7-output");
+    assert_eq!(
+        refused_code(&out),
+        "secret_value",
+        "{:#?}\n{}",
+        out.lines,
+        out.stderr
+    );
+    assert!(out.stderr.contains("Model answer"), "{}", out.stderr);
+    // N6b: the value straddles the cut, six of its characters before it.
+    write(
+        &folder.join("ignored/long.txt"),
+        &format!("{}{SECRET_VALUE}tail\n", "a".repeat(2000 - 12 - 6)),
+    );
+    let steps = serde_json::json!([["terminal", {"command": "cat ignored/long.txt"}]]);
+    let (out, _, _) = send_out(&m, &folder, &quiet_cmds(&steps), &[], &[], "n6b");
+    assert_eq!(
+        refused_code(&out),
+        "secret_value",
+        "{:#?}\n{}",
+        out.lines,
+        out.stderr
+    );
+    // MX4: a value only the app's kept prints know (no file of the folder
+    // holds it), in a call's arguments. The prints are kept after the run
+    // (once kept, the run's own proxy refuses to send it to a model that is
+    // not in a TEE) and before the export.
+    let only = "only-in-prints-5a7b9c1d3e";
+    let folder = m.sender_area.join("work/mx4");
+    project(&folder, false);
+    let steps = serde_json::json!([["terminal", {"command": format!("echo {only} > /dev/null")}]]);
+    let run_id = run_only(&m, &folder, &quiet_cmds(&steps), &[]);
+    let prints = m.sender_data.join("code-cli");
+    std::fs::create_dir_all(&prints).unwrap();
+    os_june_lib::code::rules::secret_sessions::use_dir(&prints);
+    os_june_lib::code::rules::secret_values::remember(
+        Path::new("/elsewhere/.env"),
+        &format!("DEPLOY_KEY={only}\n"),
+    );
+    assert!(prints.join("code-secret-values.json").exists());
+    let (out, _, _) = export_only(&m, &run_id, &[], "mx4");
+    assert_eq!(
+        refused_code(&out),
+        "secret_value",
+        "{:#?}\n{}",
+        out.lines,
+        out.stderr
+    );
+}
+
+/// M11 (N3): no raw name leaves in the manifest, the export's line or
+/// `inspect`: a token in the name of a file held back or scrubbed is
+/// scrubbed there too; a secret's value in the name of a file held back
+/// refuses the export.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn no_raw_name_leaves_in_the_manifest() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let token = format!("{}{}", "ghp_", "ZyXwVuTsRqPoNmLkJiHgFeDcBa0123456789");
+    let folder = m.sender_area.join("work/n3");
+    project(&folder, false);
+    write(
+        &folder.join(format!("keys/{token}.pem")),
+        "-----BEGIN KEY-----\nx\n",
+    );
+    write(&folder.join(format!("notes/{token}.txt")), "a note\n");
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "names"]);
+    let echo = serde_json::json!([["terminal", {"command": "echo hi"}]]);
+    let (out, bundle, key) = send_out(&m, &folder, &cmds(&echo), &[], &[], "n3");
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let exported = out.of("bundle.exported")[0].to_string();
+    assert!(!exported.contains(&token), "{exported}");
+    assert!(exported.contains("keys/"), "{exported}");
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    assert!(!plan.stderr.contains(&token));
+    for line in &plan.lines {
+        assert!(!line.to_string().contains(&token), "{line}");
+    }
+    let (_, _, contents) = open_contents(&bundle, &key);
+    assert!(!contents.manifest.contains(&token), "{}", contents.manifest);
+    // The value of `.env` in the name of a file held back.
+    write(
+        &folder.join(format!("conf/{SECRET_VALUE}-abcdefgh.pem")),
+        "-----BEGIN KEY-----\ny\n",
+    );
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "value"]);
+    let (out, _, _) = send_out(&m, &folder, &cmds(&echo), &[], &[], "n3-value");
+    assert_eq!(refused_code(&out), "secret_value", "{:#?}", out.lines);
+    assert!(out.stderr.contains("The name of"), "{}", out.stderr);
 }

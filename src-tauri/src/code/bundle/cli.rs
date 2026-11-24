@@ -12,7 +12,8 @@ use crate::code::provenance::{format, key, verify::Trust};
 
 pub const USAGE: &str = "\
 Usage: subrosa-code bundle export <run_id> --out <file> [--key-file <file>]
-                           [--signing-key-file <file>] [--data-dir <folder>]
+                           [--signing-key-file <file>] [--include <path>]...
+                           [--data-dir <folder>]
        subrosa-code bundle inspect <file> --key-file <file> [--signer <base64>]
                            [--trusted <keys.json>] [--data-dir <folder>]
        subrosa-code bundle replay <file> --key-file <file> --into <new folder>
@@ -28,8 +29,15 @@ Usage: subrosa-code bundle export <run_id> --out <file> [--key-file <file>]
 A bundle is one encrypted file that holds a finished run: its signed
 provenance journal, its base (the folder when it started) as a git bundle,
 the model's answers completion by completion, the print of its environment
-and the expected diff. Nothing secret is in it: secret files are left out,
-paths and tokens are scrubbed.
+and the expected diff. Secret files are left out, paths and tokens are
+scrubbed, and only the folder's text files leave: a file that is not text
+(binary, compressed, an image, UTF-16) is held back and listed, and leaves
+only when you name it with --include <path> after you have looked at it.
+The export is refused when a known secret's value is in what would leave,
+raw, JSON, percent, hex or base64, or once blanks and escapes are taken
+out. A run that encrypts or encodes a secret on purpose another way cannot
+be detected: the export lists every file that leaves, read it before you
+send the bundle.
 
 `export` writes it, sealed under a new random key: give the key to the
 recipient by another channel than the file (written to --key-file, owner
@@ -45,9 +53,13 @@ and the versions it would ask of the tools of its closed list found here).
 `replay` does the same checks first, then clones the base into a new
 folder and runs the agent again with the recorded answers served in place
 of a model: the tools run for real, under your jail and your rules, the
-folder untrusted unless you pass --trust-folder. A question your rules
-ask is asked of you at your terminal (y allows it once); without a
-terminal it is refused. Nothing the sender approved approves anything
+folder untrusted unless you pass --trust-folder. Every git on the bundle's
+data runs in your jail too, with no hook. Without a jail (Windows, or the
+jail switched off) a bundle is never replayed or resumed; `inspect` still
+works. A question your rules ask is asked of you at your terminal, the
+command shown whole with every character visible (y alone allows it once;
+anything else refuses it, and a command too long to show whole is refused
+without asking); without a terminal it is refused. Nothing the sender approved approves anything
 here, and nothing the bundle names runs outside your jail. A missing
 answer stops it; no model is ever asked. It prints a verdict: identical (exit 0), or different (exit 4) with
 the first step that diverged and why. `resume` replays, then starts a new
@@ -74,6 +86,8 @@ pub struct BundleArgs {
     pub prompt: Option<PromptSource>,
     pub approvals: ApprovalPolicy,
     pub accept_divergence: bool,
+    /// Files that are not text, named to leave anyway (`export`).
+    pub include: Vec<String>,
 }
 
 /// Exit code of a replay that differed.
@@ -119,6 +133,7 @@ pub fn parse<I: Iterator<Item = String>>(mut args: I) -> Result<BundleArgs, Stri
                 out.signing_key_file = Some(PathBuf::from(value("--signing-key-file")?));
             }
             "--signer" if reading => out.signers.push(value("--signer")?),
+            "--include" if command == "export" => out.include.push(value("--include")?),
             "--trusted" if reading && out.trusted.is_none() => {
                 out.trusted = Some(PathBuf::from(value("--trusted")?))
             }
@@ -200,6 +215,7 @@ fn empty() -> BundleArgs {
         prompt: None,
         approvals: ApprovalPolicy::Deny,
         accept_divergence: false,
+        include: Vec::new(),
     }
 }
 
@@ -321,7 +337,7 @@ async fn export_command(args: &BundleArgs, data_dir: &Path) -> Result<i32, Strin
             out.display()
         ));
     }
-    let shared = match export::export(data_dir, &args.target, signer).await {
+    let shared = match export::export(data_dir, &args.target, signer, &args.include).await {
         Ok(shared) => shared,
         Err(refusal) => return Ok(refused(&refusal)),
     };
@@ -345,10 +361,14 @@ async fn export_command(args: &BundleArgs, data_dir: &Path) -> Result<i32, Strin
         "completions": shared.manifest.completions.len(),
         "turns": shared.manifest.turns,
         "withheld": shared.manifest.withheld,
+        "not_text": shared.manifest.not_text,
         "scrubbed": shared.manifest.scrubbed,
+        "files": shared.carried,
+        "limit": export::LIMIT,
         "signer": shared.manifest.signer,
         "fingerprint": format::fingerprint(&public),
     }));
+    eprintln!("{}", export::LIMIT);
     Ok(crate::code::cli::EXIT_COMPLETED)
 }
 
@@ -393,11 +413,21 @@ async fn reading_command(
             .iter()
             .flat_map(|c| {
                 c.tool_calls.iter().map(move |call| {
-                    serde_json::json!({
+                    // Whole, every character visible, as the replay's
+                    // question shows it (M9): never cut.
+                    let length = call.arguments.chars().count();
+                    let mut shown = serde_json::json!({
                         "step": c.n,
-                        "tool": format::shown(&call.name.chars().take(80).collect::<String>()),
-                        "arguments": format::shown(&call.arguments.chars().take(400).collect::<String>()),
-                    })
+                        "tool": replay::visible(&call.name),
+                        "arguments": replay::visible(&call.arguments),
+                        "length": length,
+                    });
+                    if length >= replay::MAX_ASKED {
+                        shown["asked"] = serde_json::json!(format!(
+                            "too long to be shown in full at a question ({length} characters): refused without asking if your rules ask about it"
+                        ));
+                    }
+                    shown
                 })
             })
             .collect();
@@ -405,6 +435,7 @@ async fn reading_command(
             "type": "bundle.plan",
             "version_probes": probes,
             "calls": calls,
+            "hooks_in_base": opened.hooks_in_base,
             "note": "Every call is judged by your rules and jail; a question is asked at your terminal, never answered by the sender's approvals.",
         }));
         line(&serde_json::json!({
@@ -417,6 +448,7 @@ async fn reading_command(
             "completions": opened.completions.len(),
             "journal": opened.summary.outcome(),
             "withheld": opened.manifest.withheld,
+            "not_text": opened.manifest.not_text,
             "scrubbed": opened.manifest.scrubbed,
             "environment": opened.manifest.env,
         }));
@@ -427,12 +459,12 @@ async fn reading_command(
         into: args.into.clone().unwrap_or_default(),
         trust_folder: args.trust_folder,
     };
+    // A replay or a resumption runs inside a jail, or not at all (M10):
+    // said before anything is cloned.
+    if let Err(refusal) = replay::require_jail() {
+        return Ok(refused(&refusal));
+    }
     let say = |verdict: &replay::Verdict| {
-        if verdict.sandboxed == Some(false) {
-            eprintln!(
-                "Replayed WITHOUT a sandbox (no jail on this system): every question was refused."
-            );
-        }
         line(&serde_json::to_value(verdict).unwrap_or_default());
     };
     if args.command == "replay" {

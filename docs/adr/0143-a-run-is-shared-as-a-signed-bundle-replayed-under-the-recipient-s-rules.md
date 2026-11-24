@@ -286,3 +286,76 @@ decisions 3, 5, 6 and 7 and the gate.
 
 Measured: see the second report (`_pilot/p8-c88/rapport-pass2.md`) and
 the matrix.
+
+## Addendum 2026-11-24: third pass, after the second audit (6.0/10)
+
+The second audit found one high fault and five medium ones. This addendum
+amends the second addendum's points 1, 3 and 4 and decision 7 (Windows).
+
+1. **Everything that touches a bundle's data runs in the recipient's
+   jail, git included (É2).** The clone, its checkout, the scratch
+   repositories that check the base and rebuild the expected commit, and
+   every other git on the bundle's content run under git's own Seatbelt
+   profile (`repo_git::for_bundle`, ADR-0124's profile): no network,
+   writes only in the folder the command names. Besides, never instead:
+   `core.hooksPath` on the null device (the first version wrote a
+   relative path, which git read from the replayed tree: an honest base
+   that carried `.subrosa-no-hooks/post-checkout` ran it outside the jail
+   at the clone), the factory's closed configuration (`core.fsmonitor`
+   off, no filter, no external diff, no system or global configuration),
+   attributes read from the empty tree alone (never a `.gitattributes`
+   the bundle carries), `protocol.file.allow` only for the command that
+   reads the git bundle, `safe.directory` exactly the folder written,
+   links checked out by the clone alone. `inspect` lists the base's files
+   named like git hooks, as data.
+2. **No replay without a jail (M10).** `replay` and `resume` refuse to
+   start (`no_jail`) on a machine without one (Windows, Linux,
+   `JUNE_HERMES_DISABLE_SANDBOX`, `sandbox-exec` missing), before anything
+   is cloned and before any runtime starts. There is no flag around it:
+   the bundle is someone else's, and the rules alone are not a jail.
+   `inspect` stays available. This supersedes decision 7's "Windows runs
+   without a jail" for the recipient's side: the sender exports anywhere.
+3. **What the person approves is what runs, whole (M9).** The question
+   shows the command the rules' card names (the plugin's
+   `subrosa-rule-approval` card, never the runtime's label), never cut,
+   every character visible (`\n`, `\u{…}`, `[N spaces]`, `\\`, `\[`), with
+   its length; the text shown reads back to the command byte for byte.
+   Only `y` allows. A command of 2,000 characters or more (the card's own
+   bound, `MAX_RULE_SHOWN`: past it the card may have cut it) is refused
+   without asking. `inspect` shows each recorded call the same way.
+4. **We stop chasing the forms of a secret (M2).** Three rules, in order:
+   - only the folder's **text** files (valid UTF-8, no NUL) and the
+     transcripts leave by default; anything else is held back, listed
+     (`not_text`) in the export's line and in `inspect`, and leaves only
+     when the person names it (`--include <path>`), after seeing it;
+   - the search reads each text **whole**, before any cut, as written and
+     normalized (blanks and line breaks taken out, `\u` and `\x` escapes
+     decoded, ASCII in lower case); the recording keeps tool results
+     whole, and the export cuts them to `MAX_RESULT_CHARS` only after;
+   - a known value (the folder's secret files, the prints of
+     `code-secret-values.json`) raw or normalized, or twelve characters or
+     more of one left at a cut, refuses the export, saying where.
+   **The limit, written and told at each export**: a run that encrypts or
+   encodes a secret on purpose, in a way none of these forms is, cannot be
+   detected. That is why only text leaves by default and the export lists
+   every file that leaves.
+5. **No raw name in the manifest (M11).** Held back and scrubbed files are
+   named by their scrubbed names; a name that carries a known value
+   refuses the export, held back or not; the manifest's canonical text and
+   the list of files that leave are looked through before anything is
+   signed.
+6. **Lows.** The recording's tap is an in-memory pipe
+   (`tokio::io::duplex`), no socket another process could reach first
+   (the provider proxy's writers take any writer). The verdict compares
+   tool results read whole (without what a clone's `.git` shows
+   differently) when the bundle kept them whole, never says how the
+   sender's unattended requests were answered, and its detail points at
+   the first character that differs.
+7. **What the signature does not prove (N9).** The sender holds the key
+   that signs both the journal and the answers: they can bind answers
+   their run never received (edit their own recording before the export).
+   The holder of the key is the bundle's author; a replay proves what that
+   author signed, not what a model said.
+
+Measured: the third report (`_pilot/p8-c88/rapport-pass3.md`) and the
+matrix.

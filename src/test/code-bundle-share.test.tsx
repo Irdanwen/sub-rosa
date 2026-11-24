@@ -58,6 +58,30 @@ describe("sharing a run", () => {
     expect(screen.getByText(/\.env/)).toBeTruthy();
   });
 
+  it("lists what was held back as not text, and says what cannot be detected (third pass)", async () => {
+    answer({
+      cancelled: false,
+      fileName: "run_1.subrosa-bundle",
+      key: "k".repeat(43),
+      bundle: "b".repeat(32),
+      completions: 4,
+      turns: 1,
+      withheld: [],
+      notText: ["img.png", "value.gz"],
+      carried: 3,
+      signer: "PUBLICKEY=",
+      fingerprint: "f".repeat(64),
+    });
+    render(<RunProvenance sessionId="s1" />);
+    fireEvent.click(await screen.findByText("Share the run"));
+    expect(screen.getByText(/only inside a jail: on Windows/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Choose where to save it"));
+    await screen.findByText("k".repeat(43));
+    expect(screen.getByText(/not text: img\.png, value\.gz/)).toBeTruthy();
+    expect(screen.getByText(/3 files leave in the bundle/)).toBeTruthy();
+    expect(screen.getByText(/cannot be detected/)).toBeTruthy();
+  });
+
   it("shows nothing when the save dialog was closed, and says a refusal", async () => {
     answer({ cancelled: true, completions: 0, turns: 0, withheld: [] });
     render(<RunProvenance sessionId="s1" />);

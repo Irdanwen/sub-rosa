@@ -18,6 +18,10 @@ export type SharedRun = {
   turns: number;
   /** The secret files left out of the bundle. */
   withheld: string[];
+  /** The files that are not text, held back (the CLI's --include carries one). */
+  notText: string[];
+  /** How many files leave in the bundle. */
+  carried: number;
   /** This device's provenance key, which the recipient passes as --signer. */
   signer?: string | null;
   fingerprint?: string | null;

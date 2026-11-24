@@ -27,8 +27,11 @@ Scenarios:
   of the project, which the code rules ask about), then an answer.
 - `cmds` (lot C8.7): `CMDS=<base64 of a JSON list of [tool, args]>`, one
   call per completion (each 4,000 micro-dollars when the message says
-  `COSTLY`, else 10), then an answer quoting every result: the editor
-  essays of `scripts/acp-engine-essays/`.
+  `COSTLY`, else 10), then an answer quoting every result (only `Done.`
+  when the message says `QUIET`): the editor essays of
+  `scripts/acp-engine-essays/`. A message with no `SCENARIO=` word takes
+  `GUARD_BACKEND_SCENARIO` (and `GUARD_BACKEND_CMDS`) from the environment:
+  the doc's recipe, written for a real model (lot C8.8).
 - `slow` (lot C6.4): `sleep 30`, then an answer: a run the machine trial
   stops in its middle.
 - `phone` (lot C6.4): `ls`, then `git init` (which the code rules let run
@@ -89,7 +92,9 @@ def scenario(messages):
             text = json.dumps(message.get("content"))
             if "SCENARIO=" in text:
                 return text.split("SCENARIO=", 1)[1].split()[0].strip("\\\"'.,")
-    return ""
+    # A prompt written for a real model (the doc's recipe, lot C8.8): the
+    # scenario the test chose for it.
+    return os.environ.get("GUARD_BACKEND_SCENARIO", "")
 
 
 def turn_tools(messages):
@@ -246,11 +251,16 @@ def answer(messages):
                 t = json.dumps(message.get("content"))
                 if "CMDS=" in t:
                     raw = t.split("CMDS=", 1)[1].split()[0].strip("\\\"'.,")
+        raw = raw or os.environ.get("GUARD_BACKEND_CMDS", "")
         steps = json.loads(base64.b64decode(raw + "=" * (-len(raw) % 4)).decode()) if raw else []
         if len(results) < len(steps):
             tool, args = steps[len(results)]
             cost = 4000 if any("COSTLY" in json.dumps(m.get("content")) for m in messages if m.get("role") == "user") else 10
             return (*tools(call(0, tool, args)), cost)
+        if any("QUIET" in json.dumps(m.get("content")) for m in messages if m.get("role") == "user"):
+            # Lot C8.8, third pass: an answer that quotes nothing, so a
+            # tool's result is the only place a value is.
+            return (*text("Done."), 10)
         return (*text("Done. RESULTS=" + json.dumps(results)), 10)
     if name == "rules":
         if not results:

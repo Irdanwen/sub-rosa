@@ -912,7 +912,10 @@ async fn drive<W: Write>(
                             request_id.clone(),
                             *kind,
                             rule.clone(),
-                            command.clone().or_else(|| description.clone()),
+                            crate::code::bundle::replay::asked_of(
+                                command.as_deref(),
+                                description.as_deref(),
+                            ),
                         )),
                         _ => None,
                     };
@@ -941,9 +944,8 @@ async fn drive<W: Write>(
                         // A replay asks the person at its terminal, never a
                         // recorded approval (lot C8.8, second pass).
                         let (wanted, by) = if ctx.args.approvals == ApprovalPolicy::Terminal {
-                            let asked = asked.unwrap_or_default();
                             let answer = tokio::task::block_in_place(|| {
-                                crate::code::bundle::replay::ask_on_terminal(&asked)
+                                crate::code::bundle::replay::ask_on_terminal(asked.as_deref())
                             });
                             (answer, if answer == ApprovalDecision::Deny { Resolver::Policy } else { Resolver::User })
                         } else {

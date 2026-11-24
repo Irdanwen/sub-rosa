@@ -29,6 +29,8 @@ pub struct SharedRun {
     pub turns: u32,
     /// The secret files left out.
     pub withheld: Vec<String>,
+    pub not_text: Vec<String>,
+    pub carried: usize,
     /// This device's provenance key, for the recipient's `--signer`.
     pub signer: Option<String>,
     pub fingerprint: Option<String>,
@@ -60,7 +62,7 @@ pub async fn code_bundle_share(
     )
     .await
     .map_err(|message| AppError::new("code_bundle_key_unavailable", message))?;
-    let shared = super::export::export(&data_dir, &request.run_id, &key::APP)
+    let shared = super::export::export(&data_dir, &request.run_id, &key::APP, &[])
         .await
         .map_err(|r| refused(&r))?;
     let Some(path) = pick(&app, &request.run_id).await? else {
@@ -80,6 +82,8 @@ pub async fn code_bundle_share(
         completions: shared.manifest.completions.len(),
         turns: shared.manifest.turns,
         withheld: shared.manifest.withheld.clone(),
+        not_text: shared.manifest.not_text.clone(),
+        carried: shared.carried.len(),
         signer: Some(shared.manifest.signer.clone()),
         fingerprint: public.map(|p| format::fingerprint(&p)),
     })

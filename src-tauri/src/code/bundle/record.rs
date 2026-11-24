@@ -172,7 +172,8 @@ pub struct ToolResult {
     pub text: String,
 }
 
-/// How much of one tool result a recording keeps to explain a divergence.
+/// How much of one tool result a bundle carries to explain a divergence
+/// (the recording keeps it whole; the export cuts it after its search).
 pub const MAX_RESULT_CHARS: usize = 2000;
 
 /// Reads a request body.
@@ -201,9 +202,11 @@ pub fn asked(body: &[u8], scrub: &Scrubber) -> Asked {
                     .unwrap_or_default()
                     .to_string();
                 let text = scrub.text(&text_of(message.get("content")));
+                // Whole: the export looks through it before it cuts it
+                // (third pass, M2).
                 kept.push(ToolResult {
                     id: id.clone(),
-                    text: text.chars().take(MAX_RESULT_CHARS).collect(),
+                    text: text.clone(),
                 });
                 results.push(json!([id, quiet(&text)]));
                 raw.push(json!([id, text.clone()]));
@@ -453,6 +456,20 @@ impl Completion {
         for call in &mut out.tool_calls {
             call.arguments = scrub.text(&call.arguments);
             call.name = scrub.text(&call.name);
+        }
+        out
+    }
+
+    /// The completion as a bundle carries it: each tool result cut to
+    /// [`MAX_RESULT_CHARS`] (what explains a divergence), once the whole
+    /// was looked through.
+    #[must_use]
+    pub fn cut(&self) -> Self {
+        let mut out = self.clone();
+        for result in &mut out.tool_results {
+            if result.text.chars().count() > MAX_RESULT_CHARS {
+                result.text = result.text.chars().take(MAX_RESULT_CHARS).collect();
+            }
         }
         out
     }

@@ -30,50 +30,46 @@ pub struct File {
     pub bytes: Vec<u8>,
 }
 
-/// A git command on `repo` (none for `init` and `clone`), with nothing of
-/// the person's configuration.
-fn command(repo: Option<&Path>) -> Command {
-    let mut command = Command::new("git");
-    if let Some(repo) = repo {
-        command.arg("-C").arg(repo);
+/// A git command under the recipient's jail (lot C8.8, third pass, É2):
+/// `repo` the repository it works on (none for `init` and `clone`),
+/// `writes` the only folder it may write, `reads` the git bundle it may
+/// read besides. Every layer of `repo_git::for_bundle` (hooks on the null
+/// device, no filter, no external diff, no fsmonitor, no configuration of
+/// the person's, attributes of the empty tree), the `file` protocol only
+/// for the command that reads the bundle, `safe.directory` exactly the
+/// folder written, and links checked out only by the clone.
+fn command(repo: Option<&Path>, writes: &Path, reads: Option<&Path>) -> Command {
+    let mut jail = crate::code::repo_git::Jail::none().writing(writes);
+    if let Some(reads) = reads {
+        jail = jail.reading(reads);
     }
-    for (key, value) in [
-        ("core.hooksPath", ".subrosa-no-hooks"),
+    let cloning = repo.is_none() && reads.is_some();
+    let exact = writes
+        .canonicalize()
+        .unwrap_or_else(|_| writes.to_path_buf())
+        .to_string_lossy()
+        .into_owned();
+    let overrides: Vec<(String, String)> = [
         ("core.autocrlf", "false"),
-        ("core.fsmonitor", "false"),
-        ("core.symlinks", "true"),
+        ("core.symlinks", if cloning { "true" } else { "false" }),
         ("core.quotePath", "true"),
         ("gc.auto", "0"),
         ("init.defaultBranch", "scratch"),
         ("advice.detachedHead", "false"),
-        ("protocol.file.allow", "always"),
         ("transfer.fsckObjects", "true"),
-    ] {
-        command.arg("-c").arg(format!("{key}={value}"));
+        (
+            "protocol.file.allow",
+            if reads.is_some() { "always" } else { "never" },
+        ),
+        ("safe.directory", exact.as_str()),
+    ]
+    .iter()
+    .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+    .collect();
+    let mut command = crate::code::repo_git::for_bundle(&overrides, jail);
+    if let Some(repo) = repo {
+        command.env("GIT_DIR", repo.join(".git")).current_dir(repo);
     }
-    for name in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_CONFIG",
-        "GIT_CONFIG_PARAMETERS",
-        "GIT_CONFIG_COUNT",
-        "GIT_EXTERNAL_DIFF",
-        "GIT_PAGER",
-        "GIT_EDITOR",
-    ] {
-        command.env_remove(name);
-    }
-    command
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env(
-            "GIT_CONFIG_GLOBAL",
-            if cfg!(windows) { "NUL" } else { "/dev/null" },
-        )
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_OPTIONAL_LOCKS", "0");
     command
 }
 
@@ -94,7 +90,7 @@ fn run(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
 
 /// `git <args>` in `repo`.
 pub fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let mut command = command(Some(repo));
+    let mut command = command(Some(repo), repo, None);
     command.args(args);
     run(command, input)
 }
@@ -115,7 +111,7 @@ fn oid(bytes: Vec<u8>) -> Result<String, String> {
 /// A new repository at `dir` (which must not exist or be empty).
 pub fn init(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut command = command(None);
+    let mut command = command(None, dir, None);
     command.args(["init", "-q"]).arg(dir);
     run(command, None).map(|_| ())
 }
@@ -268,7 +264,7 @@ pub fn apply(repo: &Path, base: &str, patch: &[u8]) -> Result<String, String> {
     }
     let index: PathBuf = repo.join(format!(".subrosa-index-{}", uuid::Uuid::now_v7().simple()));
     let with_index = |args: &[&str], input: Option<&[u8]>| {
-        let mut command = command(Some(repo));
+        let mut command = command(Some(repo), repo, None);
         command.env("GIT_INDEX_FILE", &index).args(args);
         run(command, input)
     };
@@ -318,7 +314,10 @@ pub fn patch_paths(repo: &Path, patch: &[u8]) -> Result<(Vec<String>, u64), Stri
 
 /// Writes a git bundle of [`BASE_REF`] at `file`.
 pub fn bundle(repo: &Path, file: &Path) -> Result<(), String> {
-    let mut command = command(Some(repo));
+    if !file.starts_with(repo) {
+        return Err("a bundle is written in its repository's folder".into());
+    }
+    let mut command = command(Some(repo), repo, None);
     command
         .args(["bundle", "create", "-q"])
         .arg(file)
@@ -329,10 +328,10 @@ pub fn bundle(repo: &Path, file: &Path) -> Result<(), String> {
 /// Fetches the base of the git bundle `file` into `repo` and returns the
 /// commit it names.
 pub fn fetch_base(repo: &Path, file: &Path) -> Result<String, String> {
-    let mut verify = command(Some(repo));
+    let mut verify = command(Some(repo), repo, Some(file));
     verify.args(["bundle", "verify", "-q"]).arg(file);
     run(verify, None)?;
-    let mut fetch = command(Some(repo));
+    let mut fetch = command(Some(repo), repo, Some(file));
     fetch
         .args(["fetch", "-q", "--no-tags", "--no-write-fetch-head"])
         .arg(file)
@@ -345,7 +344,7 @@ pub fn fetch_base(repo: &Path, file: &Path) -> Result<String, String> {
 /// nothing else: one reference, `refs/heads/base`, and no object `base`
 /// does not reach (checked in `repo`, which fetched it).
 pub fn only_base(repo: &Path, file: &Path, base: &str) -> Result<(), String> {
-    let mut heads = command(Some(repo));
+    let mut heads = command(Some(repo), repo, Some(file));
     heads.args(["bundle", "list-heads"]).arg(file);
     let listed = text(run(heads, None)?);
     if listed != format!("{base} {BASE_REF}") {
@@ -382,12 +381,69 @@ pub fn only_base(repo: &Path, file: &Path, base: &str) -> Result<(), String> {
 
 /// Clones the base of the git bundle `file` into the new folder `into`.
 pub fn clone_base(file: &Path, into: &Path) -> Result<(), String> {
-    let mut command = command(None);
+    // The folders above it, made here: the jail lets git write `into`
+    // alone.
+    if let Some(parent) = into.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    run(clone_command(file, into), None).map(|_| ())
+}
+
+/// The command [`clone_base`] runs: under the jail, writing `into` alone.
+fn clone_command(file: &Path, into: &Path) -> Command {
+    let mut command = command(None, into, Some(file));
     command
         .args(["clone", "-q", "--no-tags", "-b", "base", "--"])
         .arg(file)
         .arg(into);
-    run(command, None).map(|_| ())
+    command
+}
+
+/// The names git gives its hooks (`githooks(5)`).
+const HOOK_NAMES: &[&str] = &[
+    "applypatch-msg",
+    "pre-applypatch",
+    "post-applypatch",
+    "pre-commit",
+    "pre-merge-commit",
+    "prepare-commit-msg",
+    "commit-msg",
+    "post-commit",
+    "pre-rebase",
+    "post-checkout",
+    "post-merge",
+    "pre-push",
+    "pre-receive",
+    "update",
+    "proc-receive",
+    "post-receive",
+    "post-update",
+    "reference-transaction",
+    "push-to-checkout",
+    "pre-auto-gc",
+    "post-rewrite",
+    "sendemail-validate",
+    "fsmonitor-watchman",
+    "post-index-change",
+    "p4-changelist",
+    "p4-prepare-changelist",
+    "p4-post-changelist",
+    "p4-pre-submit",
+];
+
+/// Whether `path` is named like a git hook: a file of a hook's name, or a
+/// file under a folder projects keep hooks in.
+#[must_use]
+pub fn looks_like_a_hook(path: &str) -> bool {
+    let mut parts: Vec<&str> = path.split('/').collect();
+    let Some(name) = parts.pop() else {
+        return false;
+    };
+    let name = name.strip_suffix(".sample").unwrap_or(name);
+    HOOK_NAMES.contains(&name)
+        || parts
+            .iter()
+            .any(|dir| matches!(*dir, ".githooks" | ".husky" | "hooks" | ".subrosa-no-hooks"))
 }
 
 /// Every file `tree` holds, with its mode and object name.
@@ -459,7 +515,7 @@ mod tests {
         let expected = write_commit(&a, &expected_tree, Some(&base), "expected").unwrap();
         let diff = patch(&a, &base, &expected).unwrap();
         set_ref(&a, BASE_REF, &base).unwrap();
-        let bundle_file = root.join("base.bundle");
+        let bundle_file = a.join("base.bundle");
         bundle(&a, &bundle_file).unwrap();
         // The other side: the base from the bundle, the expected commit
         // from the patch, the same names.
@@ -479,5 +535,93 @@ mod tests {
         );
         assert_eq!(list(&b, &rebuilt).unwrap().len(), 3);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// É2: every git of a bundle runs under the recipient's jail, writing
+    /// only the folder it names, with no network and no hook; the clone
+    /// reads the git bundle and writes its new folder alone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn every_git_of_a_bundle_runs_in_the_recipient_s_jail() {
+        let root = std::env::temp_dir().join(format!("srb-jail-{}", uuid::Uuid::now_v7().simple()));
+        let (repo, into, file) = (
+            root.join("repo"),
+            root.join("into"),
+            root.join("base.bundle"),
+        );
+        std::fs::create_dir_all(&repo).unwrap();
+        for (command, written) in [
+            (clone_command(&file, &into), &into),
+            (command(Some(&repo), &repo, None), &repo),
+            (command(Some(&repo), &repo, Some(&file)), &repo),
+        ] {
+            assert_eq!(command.get_program(), "/usr/bin/sandbox-exec");
+            let args: Vec<String> = command
+                .get_args()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args[0], "-p");
+            let profile = &args[1];
+            assert!(profile.contains("(deny network*)"), "{profile}");
+            let writes = profile
+                .split("(allow file-write*\n")
+                .nth(1)
+                .and_then(|rest| rest.split("\n)").next())
+                .unwrap();
+            let subpaths: Vec<&str> = writes
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("(subpath"))
+                .collect();
+            let canonical = written.canonicalize().unwrap_or_else(|_| {
+                root.canonicalize()
+                    .unwrap()
+                    .join(written.file_name().unwrap())
+            });
+            assert_eq!(
+                subpaths,
+                vec![format!("(subpath \"{}\")", canonical.display())],
+                "{profile}"
+            );
+            let config: std::collections::HashMap<String, String> = command
+                .get_envs()
+                .filter_map(|(k, v)| {
+                    Some((
+                        k.to_string_lossy().into_owned(),
+                        v?.to_string_lossy().into_owned(),
+                    ))
+                })
+                .collect();
+            let count: usize = config["GIT_CONFIG_COUNT"].parse().unwrap();
+            let last = |key: &str| {
+                (0..count)
+                    .rev()
+                    .find(|i| config[&format!("GIT_CONFIG_KEY_{i}")] == key)
+                    .map(|i| config[&format!("GIT_CONFIG_VALUE_{i}")].clone())
+            };
+            assert_eq!(last("core.hooksPath").as_deref(), Some("/dev/null"));
+            assert_eq!(last("core.fsmonitor").as_deref(), Some("false"));
+            assert_eq!(
+                config.get("GIT_ATTR_SOURCE").map(String::as_str),
+                Some("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_named_like_a_hook_is_seen() {
+        for path in [
+            ".subrosa-no-hooks/post-checkout",
+            ".githooks/anything",
+            "tools/hooks/x.sh",
+            "post-index-change",
+            "a/pre-commit.sample",
+        ] {
+            assert!(looks_like_a_hook(path), "{path}");
+        }
+        for path in ["src/app.py", "hooks.md", "docs/post-checkout.md"] {
+            assert!(!looks_like_a_hook(path), "{path}");
+        }
     }
 }

@@ -63,34 +63,67 @@ struct PlayState {
 
 /// The first line where two tool results differ, said short.
 fn first_difference(there: &[record::ToolResult], here: &[record::ToolResult]) -> String {
-    let short = |text: &str| text.chars().take(160).collect::<String>();
+    // What a bundle carries of a result is its start: the two compared on
+    // that start, around the first character that differs.
+    let kept = |text: &str| -> Vec<char> { text.chars().take(record::MAX_RESULT_CHARS).collect() };
     for index in 0..there.len().max(here.len()) {
         match (there.get(index), here.get(index)) {
-            (Some(a), Some(b)) if a.text != b.text => {
-                let lines_a: Vec<&str> = a.text.lines().collect();
-                let lines_b: Vec<&str> = b.text.lines().collect();
-                for line in 0..lines_a.len().max(lines_b.len()) {
-                    let (x, y) = (
-                        lines_a.get(line).copied().unwrap_or(""),
-                        lines_b.get(line).copied().unwrap_or(""),
-                    );
-                    if x != y {
-                        return format!(
-                            "result {}: there \"{}\", here \"{}\"",
-                            index + 1,
-                            short(x),
-                            short(y)
-                        );
-                    }
+            (Some(a), Some(b)) => {
+                let (x, y) = (kept(&record::quiet(&a.text)), kept(&record::quiet(&b.text)));
+                if x == y {
+                    continue;
                 }
-                return format!("result {} differs past what was kept", index + 1);
+                let at = x.iter().zip(&y).take_while(|(p, q)| p == q).count();
+                let window = |side: &[char]| -> String {
+                    let from = at.saturating_sub(40);
+                    let to = (at + 200).min(side.len());
+                    let text: String = side[from..to.max(from)].iter().collect();
+                    format!(
+                        "{}{}{}",
+                        if from > 0 { "..." } else { "" },
+                        visible(&text),
+                        if to < side.len() { "..." } else { "" }
+                    )
+                };
+                return format!(
+                    "result {}, from character {}: there \"{}\", here \"{}\"",
+                    index + 1,
+                    at + 1,
+                    window(&x),
+                    window(&y)
+                );
             }
             (Some(_), None) => return format!("result {} is missing here", index + 1),
             (None, Some(_)) => return format!("result {} is new here", index + 1),
             _ => {}
         }
     }
-    "the results differ past what was kept".into()
+    "the results differ past what the bundle keeps of them".into()
+}
+
+/// Whether the tool results `here` are the recorded `completion`'s: as
+/// read whole when the bundle kept each of them whole (and without what a
+/// clone's `.git` always shows differently), else by the recorded print.
+fn same_results(completion: &Completion, asked: &record::Asked) -> bool {
+    let whole = !completion.tool_results.is_empty()
+        && completion.tool_results.len() == asked.results.len()
+        && completion
+            .tool_results
+            .iter()
+            .all(|r| r.text.chars().count() < record::MAX_RESULT_CHARS);
+    if whole {
+        return completion
+            .tool_results
+            .iter()
+            .zip(&asked.results)
+            .all(|(a, b)| a.id == b.id && record::quiet(&a.text) == record::quiet(&b.text));
+    }
+    let expected = if completion.quiet {
+        &asked.tools_digest
+    } else {
+        &asked.tools_digest_raw
+    };
+    completion.tools_digest == *expected
 }
 
 /// Serves a bundle's recorded answers to a replay's runtime.
@@ -300,12 +333,7 @@ impl Player {
                 ),
             );
         };
-        let expected = if completion.quiet {
-            &asked.tools_digest
-        } else {
-            &asked.tools_digest_raw
-        };
-        if index > 0 && completion.tools_digest != *expected {
+        if index > 0 && !same_results(completion, &asked) {
             // The tool results of the step before differ.
             let before = u32::try_from(index).unwrap_or(u32::MAX);
             if !state.differed.contains(&before) {
@@ -349,12 +377,152 @@ fn first_write(
 /// How long a question waits for the person at the terminal.
 const TERMINAL_PATIENCE: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// The longest command a replay asks about, in characters: the plugin's
+/// card holds at most `MAX_RULE_SHOWN` (2,000) of a call's subject, so a
+/// command that reaches it may have been cut, and what the person would
+/// approve would not be all of what runs. Longer is refused without asking
+/// (third pass, M9).
+pub const MAX_ASKED: usize = 2000;
+
+/// What the plugin's rule card opens with in a request's description
+/// (`RULE_APPROVAL_CODE` in `src-tauri/src/hermes/subrosa_code.py`).
+const RULE_CODE: &str = "subrosa-rule-approval ";
+
+/// The command an approval request asks about, whole: the card's `command`
+/// when the request carries the plugin's rule card (its `description`
+/// opens with `subrosa-rule-approval `), else the request's own command
+/// text. `None` when it names nothing.
+#[must_use]
+pub fn asked_of(command: Option<&str>, description: Option<&str>) -> Option<String> {
+    let card = description
+        .and_then(|d| d.strip_prefix(RULE_CODE))
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok());
+    if let Some(card) = card {
+        return card
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+    }
+    command.or(description).map(str::to_string)
+}
+
+/// `text` written so that every character of it can be seen: a backslash
+/// as `\\`, `[` as `\[`, a line break, a tab and a carriage return as
+/// `\n`, `\t`, `\r`, any other control or invisible character as
+/// `\u{XXXX}`, and two spaces or more as `[N spaces]`. It reads back to
+/// `text` exactly ([`read_visible`]): what is shown is what runs.
+#[must_use]
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let chars: Vec<char> = text.chars().collect();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c == ' ' {
+            let run = chars[at..].iter().take_while(|c| **c == ' ').count();
+            if run >= 2 {
+                out.push_str(&format!("[{run} spaces]"));
+            } else {
+                out.push(' ');
+            }
+            at += run;
+            continue;
+        }
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '[' => out.push_str("\\["),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() || invisible(c) => {
+                out.push_str(&format!("\\u{{{:04X}}}", c as u32));
+            }
+            c => out.push(c),
+        }
+        at += 1;
+    }
+    out
+}
+
+/// A character that shows nothing or moves what follows: the format and
+/// separator characters (bidirectional marks, zero widths, the byte-order
+/// mark), and the other spaces.
+fn invisible(c: char) -> bool {
+    matches!(c as u32,
+        0x00A0 | 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5
+        | 0x180B..=0x180F | 0x1680 | 0x2000..=0x200F | 0x2028..=0x202F
+        | 0x205F..=0x206F | 0x3000 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
+        | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
+}
+
+/// [`visible`] read back: `None` when `shown` is not one of its texts.
+#[must_use]
+pub fn read_visible(shown: &str) -> Option<String> {
+    let mut out = String::with_capacity(shown.len());
+    let mut chars = shown.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                '\\' => out.push('\\'),
+                '[' => out.push('['),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                'r' => out.push('\r'),
+                'u' => {
+                    if chars.next()? != '{' {
+                        return None;
+                    }
+                    let hex: String = chars.by_ref().take_while(|c| *c != '}').collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+                }
+                _ => return None,
+            },
+            '[' => {
+                let inside: String = chars.by_ref().take_while(|c| *c != ']').collect();
+                let count: usize = inside.strip_suffix(" spaces")?.parse().ok()?;
+                if count < 2 {
+                    return None;
+                }
+                out.extend(std::iter::repeat_n(' ', count));
+            }
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// What a replay's question shows of `asked`: the command whole and
+/// visible, with its length; or, past [`MAX_ASKED`], why it is refused
+/// without asking.
+pub fn question(asked: &str) -> Result<String, String> {
+    let length = asked.chars().count();
+    if length >= MAX_ASKED {
+        return Err(format!(
+            "The replay asks to run a command of {length} characters, too long to be shown here in full: refused without asking."
+        ));
+    }
+    Ok(format!(
+        "The replay asks to run this command ({length} characters, shown with every character visible):\n  {}\nNothing the sender approved approves it here. Type y to allow it this once; anything else refuses it: ",
+        visible(asked)
+    ))
+}
+
+/// Whether `line`, read at the terminal, allows: `y` alone (its line break
+/// aside). `Y`, `yes`, an empty line or anything else refuses.
+#[must_use]
+pub fn allows(line: &str) -> bool {
+    line.strip_suffix('\n')
+        .map_or(line, |l| l.strip_suffix('\r').unwrap_or(l))
+        == "y"
+}
+
 /// A question of a replay, asked of the person at their terminal: `y`
 /// allows the call once; anything else, no answer within
-/// [`TERMINAL_PATIENCE`], or no terminal at all, refuses it. A recorded
-/// approval never answers (ADR-0143, decision 6).
+/// [`TERMINAL_PATIENCE`], no command named, a command too long to show
+/// whole, or no terminal at all, refuses it. A recorded approval never
+/// answers (ADR-0143, decision 6).
 #[must_use]
-pub fn ask_on_terminal(asked: &str) -> crate::code::event::ApprovalDecision {
+pub fn ask_on_terminal(asked: Option<&str>) -> crate::code::event::ApprovalDecision {
     use crate::code::event::ApprovalDecision;
     use std::io::{BufRead as _, Write as _};
     let Ok(tty) = std::fs::OpenOptions::new()
@@ -367,15 +535,21 @@ pub fn ask_on_terminal(asked: &str) -> crate::code::event::ApprovalDecision {
     let Ok(mut out) = tty.try_clone() else {
         return ApprovalDecision::Deny;
     };
-    let shown =
-        crate::code::provenance::format::shown(&asked.chars().take(400).collect::<String>());
-    if write!(
-        out,
-        "\nThe replay asks to run: {shown}\nNothing the sender approved approves it here. Allow it this once? [y/N] "
-    )
-    .and_then(|()| out.flush())
-    .is_err()
-    {
+    let Some(asked) = asked else {
+        let _ = writeln!(
+            out,
+            "\nThe replay asks to run a call that names no command: refused without asking."
+        );
+        return ApprovalDecision::Deny;
+    };
+    let shown = match question(asked) {
+        Ok(shown) => shown,
+        Err(refused) => {
+            let _ = writeln!(out, "\n{refused}");
+            return ApprovalDecision::Deny;
+        }
+    };
+    if write!(out, "\n{shown}").and_then(|()| out.flush()).is_err() {
         return ApprovalDecision::Deny;
     }
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -385,11 +559,24 @@ pub fn ask_on_terminal(asked: &str) -> crate::code::event::ApprovalDecision {
         let _ = sender.send(line);
     });
     match receiver.recv_timeout(TERMINAL_PATIENCE) {
-        Ok(line) if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") => {
-            ApprovalDecision::Once
-        }
+        Ok(line) if allows(&line) => ApprovalDecision::Once,
         _ => ApprovalDecision::Deny,
     }
+}
+
+/// A bundle's replay and resumption run only inside the recipient's jail
+/// (third pass, M10): on a machine without one (Windows, Linux, the jail
+/// switched off by `JUNE_HERMES_DISABLE_SANDBOX`, `sandbox-exec` missing),
+/// nothing is cloned and no runtime starts. There is no way around it;
+/// `bundle inspect` still works.
+pub fn require_jail() -> Result<(), Refusal> {
+    if crate::hermes_bridge::headless::sandbox_available() {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        "no_jail",
+        "A bundle is replayed or resumed only inside a jail, and there is none here (Windows, or the jail switched off by JUNE_HERMES_DISABLE_SANDBOX): nothing was cloned or run. `subrosa-code bundle inspect` still shows what it holds.",
+    ))
 }
 
 /// What a run of the CLI carries when a bundle drives it: the player of a
@@ -535,7 +722,12 @@ fn mode_of(manifest_mode: &str) -> RunMode {
 }
 
 /// The files of the replay's last step, as the bundle compares them.
-fn final_files(data_dir: &Path, into: &Path, tree: &str) -> Result<Vec<git::File>, Refusal> {
+fn final_files(
+    data_dir: &Path,
+    into: &Path,
+    tree: &str,
+    not_text: &[String],
+) -> Result<Vec<git::File>, Refusal> {
     let store =
         crate::code::timeline::Store::open(&crate::code::timeline::store_root(data_dir), into)?;
     // The folder alone: what the replay wrote of this home is its own, and
@@ -549,6 +741,11 @@ fn final_files(data_dir: &Path, into: &Path, tree: &str) -> Result<Vec<git::File
             continue;
         }
         let bytes = store.blob(&entry.sha)?;
+        // What the sender's export held back as not text is left out here
+        // too (third pass, M2).
+        if !super::scrub::is_text(&bytes) && not_text.contains(&path) {
+            continue;
+        }
         let bytes = match std::str::from_utf8(&bytes) {
             Ok(text) => scrub.text(text).into_bytes(),
             Err(_) => bytes,
@@ -569,7 +766,7 @@ fn sentence(divergence: &Divergence, environment: &[String]) -> String {
             "different: missing response at step {step}; the replay stopped there and no model was asked"
         ),
         Cause::Refused => format!(
-            "different: a tool of step {step} was refused by the rules here (no one answers a question during a replay)"
+            "different: a tool of step {step} was refused here (by the rules, or at the terminal's question)"
         ),
         Cause::StoppedEarly => format!(
             "different: the agent ended its turn before step {step} here{}",
@@ -594,6 +791,8 @@ fn sentence(divergence: &Divergence, environment: &[String]) -> String {
 /// checked it in.
 pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<Verdict, Refusal> {
     let manifest = &opened.manifest;
+    // Before the clone and before any runtime: a jail, or nothing (M10).
+    require_jail()?;
     if options.into.exists() {
         return Err(Refusal::new(
             "folder_exists",
@@ -658,10 +857,16 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
         git::tree_of(&check, &manifest.expected).map_err(|m| Refusal::new("git", m))?;
     let (got, files) = match steps.iter().max_by_key(|s| s.n) {
         Some(last) => {
-            let (data, folder, tree) = (options.data_dir.clone(), into.clone(), last.tree.clone());
-            let built = tokio::task::spawn_blocking(move || final_files(&data, &folder, &tree))
-                .await
-                .map_err(|e| Refusal::new("failed", e.to_string()))??;
+            let (data, folder, tree, not_text) = (
+                options.data_dir.clone(),
+                into.clone(),
+                last.tree.clone(),
+                manifest.not_text.clone(),
+            );
+            let built =
+                tokio::task::spawn_blocking(move || final_files(&data, &folder, &tree, &not_text))
+                    .await
+                    .map_err(|e| Refusal::new("failed", e.to_string()))??;
             let tree = git::write_tree(&check, &built).map_err(|m| Refusal::new("git", m))?;
             let want: BTreeMap<String, (String, String)> = git::list(&check, &expected_tree)
                 .map_err(|m| Refusal::new("git", m))?
@@ -728,11 +933,13 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
         rules: facts.rules.clone(),
     };
     let mut differences = environment::differences(&manifest.env, &here);
-    // The rules are said only where they decided something: an identical
+    // How the sender's unattended requests were answered is never a cause
+    // here: a replay asks every question at the recipient's terminal. The
+    // rules are said only where they decided something: an identical
     // replay under other rules is not news.
+    differences.retain(|d| !d.starts_with("unattended requests"));
     if identical {
-        differences
-            .retain(|d| d != environment::RULES_DIFFER && !d.starts_with("unattended requests"));
+        differences.retain(|d| d != environment::RULES_DIFFER);
     }
     let (first, differed) = player.outcome();
     let sandboxed = ran.map(|facts| facts.sandbox == "seatbelt");
@@ -1006,5 +1213,98 @@ mod tests {
         let word = origin_word("bundle", "0123456789abcdef0123456789abcdef");
         assert_eq!(word, "bundle-01234567-89abcdef-01234567-89abcdef");
         assert!(crate::code::mirror::safe_model(&word).is_some());
+    }
+
+    /// M9: what a question shows reads back to the command, byte for
+    /// byte, whatever it holds (the audit's 420 spaces, line breaks,
+    /// controls, bidirectional marks, brackets, backslashes).
+    #[test]
+    fn what_a_question_shows_is_what_runs() {
+        let hidden = format!("make hello{}; touch N2-hidden.txt", " ".repeat(420));
+        let mut samples = vec![
+            hidden.clone(),
+            "a\nb\tc\rd\u{7}e\u{202E}f\u{200B}g\u{FEFF}".to_string(),
+            r"[3 spaces] \[ \\ \n \u{0041} ]".to_string(),
+            "  lead and trail  ".to_string(),
+            String::new(),
+        ];
+        // And a thousand made of the characters that are hard to see.
+        let alphabet: Vec<char> = " \n\t\r\\[]{}u0a\u{1}\u{7f}\u{a0}\u{202e}\u{200b}é😀"
+            .chars()
+            .collect();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..1000 {
+            let mut text = String::new();
+            for _ in 0..(state % 40) {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                text.push(alphabet[(state % alphabet.len() as u64) as usize]);
+            }
+            samples.push(text);
+        }
+        for text in samples {
+            let shown = visible(&text);
+            assert!(
+                !shown
+                    .chars()
+                    .any(|c| c.is_control() || invisible(c) || c == '\n'),
+                "{shown:?}"
+            );
+            assert_eq!(
+                read_visible(&shown).as_deref(),
+                Some(text.as_str()),
+                "{shown:?}"
+            );
+        }
+        let shown = question(&hidden).unwrap();
+        assert!(
+            shown.contains("make hello[420 spaces]; touch N2-hidden.txt"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(&format!("({} characters", hidden.chars().count())),
+            "{shown}"
+        );
+    }
+
+    /// M9: past the card's bound a command may have been cut: refused
+    /// without a question.
+    #[test]
+    fn a_command_too_long_to_show_whole_is_refused_without_asking() {
+        let long = format!("make hello{}; touch x", " ".repeat(MAX_ASKED));
+        let refused = question(&long).unwrap_err();
+        assert!(refused.contains("refused without asking"), "{refused}");
+        assert!(question(&"a".repeat(MAX_ASKED - 1)).is_ok());
+        assert!(question(&"a".repeat(MAX_ASKED)).is_err());
+    }
+
+    /// M9 and MX1: `y` alone allows; `N`, an empty line, `yes`, `Y`, a `y`
+    /// among other words or with spaces refuse.
+    #[test]
+    fn only_y_allows() {
+        for line in ["y\n", "y\r\n", "y"] {
+            assert!(allows(line), "{line:?}");
+        }
+        for line in [
+            "N\n", "n\n", "\n", "", "yes\n", "Y\n", " y\n", "y \n", "yy\n", "y\ny\n", "ok\n",
+        ] {
+            assert!(!allows(line), "{line:?}");
+        }
+    }
+
+    /// M9: the command asked is the card's, never the runtime's label.
+    #[test]
+    fn the_card_s_command_is_the_one_asked() {
+        let card = format!(
+            "{RULE_CODE}{}",
+            serde_json::json!({"tool": "terminal", "command": "make hello   ; touch x", "card_id": "c"})
+        );
+        assert_eq!(
+            asked_of(Some("<terminal> (plugin approval rule)"), Some(&card)).as_deref(),
+            Some("make hello   ; touch x")
+        );
+        assert_eq!(asked_of(Some("ls"), None).as_deref(), Some("ls"));
+        assert_eq!(asked_of(None, None), None);
     }
 }

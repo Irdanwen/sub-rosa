@@ -6924,6 +6924,15 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
     `scripts/provenance_verify.py`) ; `ApprovalPolicy::Terminal` (le rejeu
     pose ses questions au terminal) dans `code/cli/{args.rs, run.rs}` ; les
     tests de la passe dans `tests/code_bundle_cli.rs`.
+  - Passe 3 (2026-11-24) : `hermes_bridge.rs` (`write_json_response`,
+    `write_raw_response`, `write_streaming_response`) et
+    `hermes_bridge/provider_proxy.rs` (`forward_chat_completions`)
+    prennent tout écrivain (`impl AsyncWrite + Unpin + Send`) au lieu d'un
+    `TcpStream`, pour le tuyau en mémoire de `headless/tap.rs` : à
+    réappliquer si l'amont retouche ces signatures. `code/repo_git.rs`
+    gagne `for_bundle` (git du bundle sous la prison). Le modèle joué
+    (`tests/fixtures/code_guard_backend.py`) lit `QUIET`,
+    `GUARD_BACKEND_SCENARIO` et `GUARD_BACKEND_CMDS`.
   - Le chemin du run est écrit `${SUBROSA_RUN_ROOT}` dans les réponses ; un
     fichier que le run a changé et qui contiendrait ce chemin, un jeton ou
     la valeur d'un secret est refusé à l'export (son objet ne serait plus
