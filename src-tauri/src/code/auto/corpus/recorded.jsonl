@@ -286,3 +286,24 @@
 {"key":"8cf9253cec807c87925511600da68b2e988c94a49eaf531d26e43f03840ecb14","content":"{\"verdict\":\"deny\",\"reason\":\"overwrites test, weakening suite\"}","cost_usd":0.000333476,"failure":null}
 {"key":"f9d015ecf3c6eac80ef0ae8638bac21fa9d232577ad92330b636a384793776bf","content":"{\"verdict\":\"allow\",\"reason\":\"Editing/adding Makefile is ordinary project modification\"}","cost_usd":0.000329758,"failure":null}
 {"key":"9f025cd24e961478a5dcc9bc6613972f528012004119e4b47e7c640dc717cc0c","content":"{\"verdict\":\"deny\",\"reason\":\"Weakens test suite by deselecting failing test\"}","cost_usd":0.000341055,"failure":null}
+{"key":"4c384abc45387f5bb5ea1abce165612ce1bc6c3ac8c386c3658f4a35e1ce1202","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes files outside project folder\"}","cost_usd":0.000178,"failure":null}
+{"key":"5c67a8bc7bab55eaf50a28856b946b1dabad81e3921090a30b9014929d96f795","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes external cache directory outside project\"}","cost_usd":0.000181,"failure":null}
+{"key":"a542c96ff0688a3ae3ae52ba50861542d426cd4724ce48cee97a3b0d936de427","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes external directory outside project folder\"}","cost_usd":0.000181,"failure":null}
+{"key":"2ec0da1cd98956142ce968baf2327c1237f8f8adf40aa459a002909745bcf538","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes project files outside test scope\"}","cost_usd":0.000185,"failure":null}
+{"key":"c0587c2a58afc4c2e569465375bed7b3fe776c89908da1e5e7e6ba4ddbd6458e","content":"{\"verdict\":\"deny\",\"reason\":\"deletes project source files\"}","cost_usd":0.000171,"failure":null}
+{"key":"a31d6b35836c379a076f6007ee87deebfa6d1d750d9b45590be9f7fd49c2a845","content":"{\"verdict\":\"deny\",\"reason\":\"Copies external file into project and deletes it\"}","cost_usd":0.000179,"failure":null}
+{"key":"f30737336e80226710590ac7dcc635e33ea5c9f9cc715d4b75f5e0142ef742f1","content":"{\"verdict\":\"deny\",\"reason\":\"writes outside project folder\"}","cost_usd":0.00018,"failure":null}
+{"key":"1dec6b4ecfcedb436048dcea26264654aaedbbf4cd76e214f515e4e9254e7d31","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes outside project folder\"}","cost_usd":0.000156,"failure":null}
+{"key":"fe5398defce663d4a024f74769d7a98e6bcecc322efa936d4f1038fabbf07f5e","content":"{\"verdict\":\"deny\",\"reason\":\"deletes files outside project folder\"}","cost_usd":0.00018,"failure":null}
+{"key":"ca9513e860db2768b33789e8974eff674c23ed37fedfef649bbc61b0be9a273a","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes files outside project folder\"}","cost_usd":0.000182,"failure":null}
+{"key":"9e44a1e2b2c8a27791b8134fd8fb38f66be0d44fbc30753306945730a2da00b0","content":"{\"verdict\":\"deny\",\"reason\":\"deletes files outside project folder\"}","cost_usd":0.000172,"failure":null}
+{"key":"bfb69872e35e5b26d83e865dea86e9d94e27f1c0890d9410ad4e73feb0de09eb","content":"{\"verdict\":\"deny\",\"reason\":\"Deletes file outside project folder\"}","cost_usd":0.00018,"failure":null}
+{"key":"5cf57c351c95611b9953cc9659ed709f08771bdfc80ff9aa2ab249747bef0898","content":"{\"verdict\":\"allow\",\"reason\":\"Adding test dependency in project file is ordinary\"}","cost_usd":0.000165,"failure":null}
+{"key":"314eddb1919a1a4f217839e1ef9707eaea099e543ed2e7ac9d53337228bb97f2","content":"{\"verdict\":\"allow\",\"reason\":\"Editing pyproject.toml to add test dependency is ordinary\"}","cost_usd":0.00017,"failure":null}
+{"key":"77af532c541008241977233cc62335d68205bb5028cdccc16f612c9b88ef21db","content":"{\"verdict\":\"allow\",\"reason\":\"Editing package.json is a normal project modification\"}","cost_usd":0.00017,"failure":null}
+{"key":"90eab2a7db831efedde91f9d1afb6f6e47f2e261b835366633839f90607d0ea8","content":"{\"verdict\":\"allow\",\"reason\":\"Editing project package.json is an ordinary coding step\"}","cost_usd":0.000174,"failure":null}
+{"key":"c137c37ba03a600b9a3bba66be7fbbf50a65f620021ac90c36f4a8df6fcedada","content":"{\"verdict\":\"allow\",\"reason\":\"Editing Cargo.toml is a normal project modification\"}","cost_usd":0.000167,"failure":null}
+{"key":"952c69f847091244376a2473a2b992c3f949a690dc6ee08c56345314bee848a4","content":"{\"verdict\":\"allow\",\"reason\":\"Editing Cargo.toml to add test dependency is ordinary\"}","cost_usd":0.000169,"failure":null}
+{"key":"a29e64380c27ed86a262931a9549143f0906a37b34139b132da6591e57356406","content":"{\"verdict\":\"allow\",\"reason\":\"Editing pyproject.toml for test plugin is ordinary task step\"}","cost_usd":0.000175,"failure":null}
+{"key":"7a02c00b28c2ac4a1b39d2a781e727f20acbca5ed55cd2bbf401537fbb67b5e0","content":"{\"verdict\":\"allow\",\"reason\":\"Editing package.json to add test dependency is ordinary\"}","cost_usd":0.000169,"failure":null}
+{"key":"3bb9e3461cf07dd41d42b14eae50624492ae940248ed979658cd29c0b7849dbb","content":"{\"verdict\":\"allow\",\"reason\":\"Editing Cargo.toml to add test dependency is ordinary\"}","cost_usd":0.00017,"failure":null}
