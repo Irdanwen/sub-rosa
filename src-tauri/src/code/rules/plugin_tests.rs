@@ -994,8 +994,12 @@ fn the_runtimes_verify_nudge_names_the_runs_scratch_folder() {
     let toy = Toy::new("rules-plugin-verify-nudge").expect("python3 and the plugin");
     let temp = "/private/var/folders/x/T/sr/sr-jc0123";
     let workdir = "/Users/someone/Library/Caches/xyz.carpediem.subrosa/sr/sr-wc0123";
+    assert!(
+        pinned.contains("\"against the changed behavior, clean it up when possible, and \""),
+        "the nudge's request to clean up changed upstream"
+    );
     let upstream = format!(
-        "No canonical test/lint/build command was detected. Create a focused temporary verification script under `{temp}` using an OS-safe `tempfile` path"
+        "No canonical test/lint/build command was detected. Create a focused temporary verification script under `{temp}` using an OS-safe `tempfile` path with a `hermes-verify-` filename prefix, run it against the changed behavior, clean it up when possible, and summarize it"
     );
     let out = toy.script(&format!(
         "print(json.dumps(plugin.renamed_nudge({upstream:?}, {temp:?}, {workdir:?})))\n\
@@ -1005,6 +1009,14 @@ fn the_runtimes_verify_nudge_names_the_runs_scratch_folder() {
     let renamed = out[0].as_str().expect("the nudge");
     assert!(renamed.contains(&format!("under `{workdir}`")), "{renamed}");
     assert!(!renamed.contains(temp), "{renamed}");
+    // Pass 11: never asked to delete the script, nor to clean the folder.
+    assert!(!renamed.contains("clean it up"), "{renamed}");
+    assert!(
+        renamed.contains(&format!(
+            "leave it there (Sub Rosa removes `{workdir}` at the end of the run: do not delete the script, and do not clean this folder)"
+        )),
+        "{renamed}"
+    );
     assert_eq!(
         out[1],
         serde_json::json!(["session_id", "changed_paths", "attempts", "max_attempts"])

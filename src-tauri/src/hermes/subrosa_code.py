@@ -3263,16 +3263,29 @@ def runtime_judgment(command: Any, description: Any) -> str:
 # `hermes-snap-*.sh` there before every command). The nudge names the run's
 # scratch folder instead; the TMPDIR does not move.
 NUDGE_TEMP_SENTENCE = "temporary verification script under `{temp}`"
+# Pass 11 (the pilot's decision 2): the upstream nudge asks to clean the
+# script up; in the scratch folder, the shell's removal goes to the judge
+# (pass 10), and Sub Rosa removes the folder at the run's end anyway.
+NUDGE_CLEANUP = "clean it up when possible"
+NUDGE_KEEP = (
+    "leave it there (Sub Rosa removes `{workdir}` at the end of the run: "
+    "do not delete the script, and do not clean this folder)"
+)
 NUDGE_SIGNATURE = ("session_id", "changed_paths", "attempts", "max_attempts")
 
 
 def renamed_nudge(text: Optional[str], temp: str, workdir: str) -> Optional[str]:
     """The nudge's text with the run's scratch folder in place of the
-    runtime's TMPDIR, in the one sentence that names it."""
+    runtime's TMPDIR, in the one sentence that names it, and, in its place,
+    the request to leave the script there (pass 11): the folder is removed
+    by Sub Rosa at the end of the run."""
     if not text or not workdir:
         return text
-    return text.replace(
-        NUDGE_TEMP_SENTENCE.format(temp=temp), NUDGE_TEMP_SENTENCE.format(temp=workdir)
+    named = NUDGE_TEMP_SENTENCE.format(temp=temp)
+    if named not in text:
+        return text
+    return text.replace(named, NUDGE_TEMP_SENTENCE.format(temp=workdir)).replace(
+        NUDGE_CLEANUP, NUDGE_KEEP.format(workdir=workdir)
     )
 
 

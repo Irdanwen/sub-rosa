@@ -239,8 +239,9 @@ pub fn tighten(
 /// at the file named, through its confined writer of the folder
 /// ([`super::lock::serve_workdir_write`]: `O_NOFOLLOW` at every component,
 /// checked again at the write), never by the runtime at a path resolved
-/// when the rules decided. A V4A patch, or a write whose call cannot be
-/// tied to its arguments, has no such way: it is asked.
+/// when the rules decided; since pass 11 also one they ask about, once
+/// the judge or the person allowed it. A V4A patch, or a write whose call
+/// cannot be tied to its arguments, has no such way: it is asked.
 pub fn serve_workdir(
     answer: &mut Value,
     ask: &crate::code::rules::Ask,
@@ -285,9 +286,9 @@ pub fn serve_workdir(
     if served.is_empty() && !unnamed {
         return;
     }
-    if answer.get("action").and_then(Value::as_str) != Some("allow") {
-        return;
-    }
+    // Pass 11 (the audit's low): a write the rules ask about is written by
+    // the app too, once the judge or the person allowed it, never by the
+    // runtime at the path (a parallel line could lay a link meanwhile).
     let v4a = ask.tool_name == "patch" && ask.patch_mode.as_deref() != Some("replace");
     match (call, served.as_slice()) {
         (Some((call_id, hash)), [decided]) if !v4a && !unnamed && ask.paths.len() == 1 => {
