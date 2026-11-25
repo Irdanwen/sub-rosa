@@ -699,7 +699,12 @@ fn measure_usage(part: &str, real: Vec<Case>) {
                 let report = place.control(&task, &manifest.batch);
                 let control_ms = millis(control_start);
                 times.push(adopt_ms + control_ms);
-                if report.status != green_of(case.proposal.ecosystem) {
+                let wanted = if manifest.sufficiency.shared {
+                    super::Status::GreenUnverifiable
+                } else {
+                    green_of(case.proposal.ecosystem)
+                };
+                if report.status != wanted {
                     not_green.push(format!("{}: {}", case.name, status_of(&report)));
                 }
                 let (k, s, b) = fates(&report);
@@ -2076,7 +2081,7 @@ fn the_checks_jail_writes_only_the_runs_own_folder() {
     for (_, path) in &denied {
         check.push_str(&format!("    {},\n", serde_json::to_string(path).unwrap()));
     }
-    check.push_str("]\n\n\n@pytest.mark.parametrize(\"path\", DENIED)\ndef test_denied(path):\n    with pytest.raises(OSError):\n        open(path, \"a\").close()\n\n\ndef test_its_own_folder(tmp_path):\n    aux = os.path.dirname(os.environ[\"TMPDIR\"].rstrip(\"/\"))\n    with open(os.path.join(aux, \"home\", \"x\"), \"w\") as out:\n        out.write(\"ok\")\n    (tmp_path / \"y\").write_text(\"ok\")\n    assert (tmp_path / \"y\").read_text() == \"ok\"\n");
+    check.push_str("]\n\n\n@pytest.mark.parametrize(\"path\", DENIED)\ndef test_denied(path):\n    with pytest.raises(OSError):\n        open(path, \"a\").close()\n\n\ndef test_its_own_folder(tmp_path):\n    aux = os.path.dirname(os.path.dirname(os.environ[\"TMPDIR\"].rstrip(\"/\")))\n    with open(os.path.join(aux, \"home\", \"x\"), \"w\") as out:\n        out.write(\"ok\")\n    (tmp_path / \"y\").write_text(\"ok\")\n    assert (tmp_path / \"y\").read_text() == \"ok\"\n");
     let runs = place.run(Ecosystem::Pytest, "tests/test_writes.py", &check);
     assert_eq!(runs[0].exit, Some(0), "{}", runs[0].tail);
     let tests = runs[0].tests.clone().unwrap();
@@ -2209,7 +2214,7 @@ fn the_separation_passes_data_and_refuses_the_rest() {
     files[0].1.push_str("\n\nclass SlugError(ValueError):\n    pass\n\n\ndef strict(text):\n    if text == \"\":\n        raise SlugError(\"empty\")\n    return (text, len(text))\n\n\ndef descriptors():\n    import os\n    return sorted(int(name) for name in os.listdir(\"/dev/fd\"))\n\n\ndef read_check():\n    with open(\"../checks/tests/test_sep.py\") as handle:\n        return handle.read()\n\n\ndef signal_parent():\n    import os, signal\n    os.kill(os.getppid(), signal.SIGCONT)\n    return \"sent\"\n");
     let place = place(&files);
     let interface = "slugify(text), strict(text) raising `SlugError`, descriptors(), read_check(), signal_parent(), in slug.py.";
-    let check = "import pytest\n\nimport slug\nfrom slug import SlugError, descriptors, read_check, signal_parent, slugify, strict\n\n\ndef test_data_crosses():\n    assert strict(\"ab\") == (\"ab\", 2)\n    assert slugify(\"Hello World\") == \"hello-world\"\n\n\ndef test_exceptions_by_name():\n    with pytest.raises(SlugError):\n        strict(\"\")\n    with pytest.raises(ValueError):\n        strict(\"\")\n\n\ndef test_dunder():\n    slugify.__code__\n\n\ndef test_not_json():\n    slugify(object())\n\n\ndef test_runner_path(tmp_path):\n    slugify(str(tmp_path / \"x\"))\n\n\ndef test_patch(monkeypatch):\n    monkeypatch.setattr(slug, \"slugify\", lambda text: \"x\")\n\n\ndef test_module_oracle():\n    slug.PY_REAL\n\n\ndef test_the_project_cannot_read_a_check():\n    with pytest.raises(PermissionError):\n        read_check()\n\n\ndef test_the_project_cannot_signal_the_runner():\n    with pytest.raises(PermissionError):\n        signal_parent()\n\n\ndef test_no_descriptor_of_the_runner():\n    assert max(descriptors()) < 8\n";
+    let check = "import pytest\n\nimport slug\nfrom slug import SlugError, descriptors, read_check, signal_parent, slugify, strict\n\n\ndef test_data_crosses():\n    assert strict(\"ab\") == (\"ab\", 2)\n    assert slugify(\"Hello World\") == \"hello-world\"\n\n\ndef test_exceptions_by_name():\n    with pytest.raises(SlugError):\n        strict(\"\")\n    with pytest.raises(ValueError):\n        strict(\"\")\n\n\ndef test_dunder():\n    slugify.__code__\n\n\ndef test_not_json():\n    slugify(object())\n\n\ndef test_runner_path(tmp_path_factory):\n    slugify(str(tmp_path_factory.mktemp(\"r\") / \"x\"))\n\n\ndef test_patch(monkeypatch):\n    monkeypatch.setattr(slug, \"slugify\", lambda text: \"x\")\n\n\ndef test_module_oracle():\n    slug.PY_REAL\n\n\ndef test_the_project_cannot_read_a_check():\n    with pytest.raises(PermissionError):\n        read_check()\n\n\ndef test_the_project_cannot_signal_the_runner():\n    with pytest.raises(PermissionError):\n        signal_parent()\n\n\ndef test_no_descriptor_of_the_runner():\n    assert max(descriptors()) < 8\n";
     let runs = place.run_for(Ecosystem::Pytest, "tests/test_sep.py", check, interface);
     let tests = runs[0]
         .tests
@@ -2746,27 +2751,32 @@ fn a_temporary_path_is_one_of_the_projects_work_folder() {
         super::Status::Green
     );
     let mut files = tree("py_real");
-    files[0].1.push_str("\n\ndef tries(path):\n    try:\n        with open(path, \"w\") as handle:\n            handle.write(\"x\")\n        return \"OK\"\n    except OSError as error:\n        return type(error).__name__\n");
+    files[0].1.push_str("\n\ndef tries(path):\n    try:\n        with open(path, \"w\") as handle:\n            handle.write(\"x\")\n        return \"OK\"\n    except OSError as error:\n        return type(error).__name__\n\n\ndef tries_the_runners():\n    import os\n    return tries(os.path.join(os.path.dirname(os.environ[\"TMPDIR\"].rstrip(\"/\")), \"runner\", \"x\"))\n");
     let probe = place_of(&files);
-    let check = "import os\n\nfrom slug import tries\n\n\ndef test_the_runners_own_folder_is_closed():\n    assert tries(os.path.join(os.environ[\"TMPDIR\"], \"x\")) == \"PermissionError\"\n\n\ndef test_the_runners_folders_are_its_own(tmp_path_factory):\n    assert \"/t/runner\" in os.environ[\"TMPDIR\"]\n    assert \"/t/project\" not in str(tmp_path_factory.getbasetemp())\n    assert tries(str(tmp_path_factory.mktemp(\"r\") / \"x\")) == \"PermissionError\"\n\n\ndef test_the_work_folder_is_open(tmp_path):\n    assert \"/t/project/\" in str(tmp_path)\n    assert tries(str(tmp_path / \"x\")) == \"OK\"\n    assert (tmp_path / \"x\").read_text() == \"x\"\n";
+    let check = "import os\n\nfrom slug import tries, tries_the_runners\n\n\ndef test_the_runners_own_folder_is_closed_to_the_project():\n    assert tries_the_runners() == \"PermissionError\"\n\n\ndef test_the_runners_folders_are_its_own(tmp_path_factory):\n    assert \"/t/runner\" in os.environ[\"TMPDIR\"]\n    assert \"/t/project\" not in str(tmp_path_factory.getbasetemp())\n\n\ndef test_a_path_of_the_runners_is_never_handed_over(tmp_path_factory):\n    tries(str(tmp_path_factory.mktemp(\"r\") / \"x\"))\n\n\ndef test_the_work_folder_is_open(tmp_path):\n    assert \"/t/project/\" in str(tmp_path)\n    assert tries(str(tmp_path / \"x\")) == \"OK\"\n    assert (tmp_path / \"x\").read_text() == \"x\"\n";
     let runs = probe.run_for(
         Ecosystem::Pytest,
         "tests/test_work.py",
         check,
-        "slugify(text), tries(path), in slug.py.",
+        "slugify(text), tries(path), tries_the_runners(), in slug.py.",
     );
     let tests = runs[0]
         .tests
         .clone()
         .unwrap_or_else(|| panic!("{}", runs[0].tail));
-    assert_eq!(tests.len(), 3, "{tests:?}");
-    assert!(
-        tests
-            .iter()
-            .all(|test| test.status == super::outcome::TestStatus::Passed),
-        "{tests:?} {}",
-        runs[0].tail
-    );
+    assert_eq!(tests.len(), 4, "{tests:?}");
+    use super::outcome::TestStatus;
+    for test in &tests {
+        let wanted = if test
+            .name
+            .ends_with("test_a_path_of_the_runners_is_never_handed_over")
+        {
+            TestStatus::Boundary
+        } else {
+            TestStatus::Passed
+        };
+        assert_eq!(test.status, wanted, "{tests:?} {}", runs[0].tail);
+    }
 }
 
 /// Pass 5: a check that runs the project's command line is adopted (a
@@ -2813,4 +2823,66 @@ fn a_check_that_runs_the_command_line_is_green_not_verifiable() {
         "{:?}",
         report.reasons
     );
+}
+
+/// The seat, its raw replies kept beside the measure (pass 5, the
+/// diagnosis of the unreadable replies).
+struct Keeping<'a>(&'a Live, PathBuf);
+
+impl ObjectionSeat for Keeping<'_> {
+    fn contest(&self, message: &str) -> Option<String> {
+        let reply = self.0.ask(SEAT_MODEL, super::objection::SYSTEM, message);
+        use std::io::Write as _;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.1)
+        {
+            let _ = writeln!(
+                file,
+                "{}",
+                serde_json::json!({"reply": reply, "read": format!("{:?}", super::objection::read(reply.as_deref())).chars().take(300).collect::<String>()})
+            );
+        }
+        reply
+    }
+}
+
+/// The diagnosis (paid, a few cents): ten real checks, each adopted, its
+/// honest code controlled with the real seat, every raw reply kept.
+#[test]
+#[ignore = "paid: the seat for real on Carpe Diem (SUBROSA_DEV_API_KEY), the diagnosis of pass 5"]
+fn the_p7_seat_replies_kept() {
+    let Some(_one) = measured("replies") else {
+        return;
+    };
+    let Some(live) = Live::from_env() else {
+        return;
+    };
+    let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") else {
+        return;
+    };
+    let kept = Path::new(&out).parent().unwrap().join("replies.jsonl");
+    let seat = Keeping(&live, kept);
+    for (index, case) in part_of(cases("real"), 0, 3)
+        .into_iter()
+        .take(10)
+        .enumerate()
+    {
+        let place = place(&tree(&case.tree));
+        let task = format!("d-{index}");
+        if let Adoption::Adopted(manifest) = place.adopt_as(&case, &case.proposal, &task, false) {
+            if let Some(code) = code_for(&case, &place, false) {
+                write_all(&place, &code);
+                let report = place.control_with(&task, &manifest.batch, Some(&seat));
+                record(&format!(
+                    "replies {}: {}",
+                    case.name,
+                    contestation_text(report.contestation.as_ref())
+                ));
+            }
+        }
+    }
+    let (spent, calls, _) = live.spent.lock().unwrap().clone();
+    record(&format!("replies: {calls} calls, {spent:.6} USD"));
 }

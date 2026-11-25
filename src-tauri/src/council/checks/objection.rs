@@ -28,12 +28,16 @@ use serde::Deserialize;
 
 use super::Proposal;
 
-/// The seat's block.
+/// The seat's block: where to call, which input.
 pub const FENCE: &str = "subrosa-rival";
+/// The seat's module, in a block of its own: code is never escaped into
+/// JSON (the pass-5 measure: a rival inside a JSON string came back cut or
+/// broken in most replies).
+pub const MODULE_FENCE: &str = "subrosa-module";
 
 /// What the seat is asked: its system prompt. The card and the checks
 /// follow in the user message ([`rival_message`]).
-pub const SYSTEM: &str = "You are the objection seat of a Sub Rosa team. You read the checks another model wrote for a task card. Your job is to PROVE they are too weak, by writing a rival implementation of the card's module that passes every one of these checks but behaves differently from what the card asks on one input you name. Sub Rosa will run the checks against your rival and call your input on your rival and on the builder's implementation (which you never see): your contestation stands only if every check passes on your rival AND the two give different results on that input. If the checks leave no such room, say so. Write ordinary code in the module's language, the whole module, exporting the card's names with their signatures. No network, no files, no clock, no randomness. End your reply with one fenced block tagged subrosa-rival holding a JSON object, either {\"rival\": {\"path\": <the module's path>, \"content\": <the whole module>}, \"input\": {\"call\": <one function the card names>, \"args\": [<JSON values>]}, \"why\": <one sentence>} or {\"none\": <one sentence>}.";
+pub const SYSTEM: &str = "You are the objection seat of a Sub Rosa team. You read the checks another model wrote for a task card. Your job is to PROVE they are too weak, by writing a rival implementation of the card's module that passes every one of these checks but behaves differently from what the card asks on one input you name. Sub Rosa will run the checks against your rival and call your input on your rival and on the builder's implementation (which you never see): your contestation stands only if every check passes on your rival AND the two give different results on that input. If the checks leave no such room, say so. Write ordinary code in the module's language, the whole module, exporting the card's names with their signatures. No network, no files, no clock, no randomness. Reply with two fenced blocks and nothing else, no explanation: first a block tagged subrosa-module holding the whole module, then a block tagged subrosa-rival holding one line of JSON {\"path\": <the module's path>, \"call\": <one function the card names>, \"args\": [<JSON values>]}. If the checks leave no room, reply only with a block tagged subrosa-rival holding {\"none\": <a few words>}.";
 
 /// The most bytes a rival module may hold.
 pub const MAX_RIVAL_BYTES: usize = 64 * 1024;
@@ -65,7 +69,8 @@ pub enum Reply {
 #[derive(Deserialize)]
 struct WireRival {
     path: String,
-    content: String,
+    #[serde(default)]
+    content: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,10 +80,17 @@ struct WireInput {
     args: Vec<serde_json::Value>,
 }
 
+/// The block, in either form: `{path, call, args}` (the module in its own
+/// block), or the first form's `{rival: {path, content}, input: {call,
+/// args}}`.
 #[derive(Deserialize)]
 struct Wire {
     rival: Option<WireRival>,
     input: Option<WireInput>,
+    path: Option<String>,
+    call: Option<String>,
+    #[serde(default)]
+    args: Vec<serde_json::Value>,
     #[serde(default)]
     why: String,
     none: Option<serde_json::Value>,
@@ -105,55 +117,78 @@ pub fn rival_message(interface: &str, modules: &[String], proposal: &Proposal) -
     out
 }
 
-/// What the seat's reply says; anything but one readable block is unread.
-#[must_use]
-pub fn read(reply: Option<&str>) -> Reply {
-    let Some(reply) = reply else {
-        return Reply::Unread("the objection seat did not answer".into());
-    };
-    let mut blocks = Vec::new();
+/// The fenced blocks of `reply` tagged `tag`, each whole.
+fn blocks(reply: &str, tag: &str) -> (Vec<String>, bool) {
+    let mut found = Vec::new();
     let mut open: Option<Vec<&str>> = None;
     for line in reply.lines() {
         let line = line.trim_end_matches('\r');
         match open.as_mut() {
-            None if line.trim() == format!("```{FENCE}") => open = Some(Vec::new()),
+            None if line.trim() == format!("```{tag}") => open = Some(Vec::new()),
             None => {}
             Some(body) if line.trim() == "```" => {
-                blocks.push(body.join("\n"));
+                found.push(body.join("\n"));
                 open = None;
             }
             Some(body) => body.push(line),
         }
     }
-    let [block] = blocks.as_slice() else {
+    (found, open.is_some())
+}
+
+/// What the seat's reply says; anything but one readable rival block (and,
+/// in the second form, one module block) is unread. The reading may be
+/// lenient on the form: a contestation is proved only by running it, so a
+/// rival read wrongly can only fail to prove.
+#[must_use]
+pub fn read(reply: Option<&str>) -> Reply {
+    let Some(reply) = reply else {
+        return Reply::Unread("the objection seat did not answer".into());
+    };
+    let (rivals, open) = blocks(reply, FENCE);
+    let [block] = rivals.as_slice() else {
         return Reply::Unread("the reply holds no single rival block".into());
     };
-    if open.is_some() {
-        return Reply::Unread("the rival block is not closed".into());
+    if open {
+        return Reply::Unread("a block is not closed".into());
     }
     let Ok(wire) = serde_json::from_str::<Wire>(block.trim()) else {
         return Reply::Unread("the rival block cannot be read".into());
     };
-    match (wire.rival, wire.input, wire.none) {
-        (Some(rival), Some(input), None) => {
-            if rival.content.len() > MAX_RIVAL_BYTES
-                || rival.path.is_empty()
-                || super::path_problem(&rival.path).is_some()
-                || input.call.is_empty()
-            {
-                return Reply::Unread("the rival or its input is out of bounds".into());
-            }
-            Reply::Rival(Rival {
-                path: rival.path,
-                content: rival.content,
-                call: input.call,
-                args: input.args,
-                why: wire.why.chars().take(600).collect(),
-            })
-        }
-        (None, None, Some(_)) => Reply::None,
-        _ => Reply::Unread("the rival block is neither a rival nor none".into()),
+    if wire.none.is_some() {
+        return if wire.rival.is_none() && wire.path.is_none() {
+            Reply::None
+        } else {
+            Reply::Unread("the rival block is both a rival and none".into())
+        };
     }
+    let (modules, module_open) = blocks(reply, MODULE_FENCE);
+    let (path, inline, call, args) = match (wire.rival, wire.input, wire.path, wire.call) {
+        (Some(rival), Some(input), None, None) => {
+            (rival.path, rival.content, input.call, input.args)
+        }
+        (None, None, Some(path), Some(call)) => (path, None, call, wire.args),
+        _ => return Reply::Unread("the rival block names no module and no call".into()),
+    };
+    let content = match (inline, modules.as_slice(), module_open) {
+        (Some(content), [], false) => content,
+        (None, [module], false) => module.clone(),
+        _ => return Reply::Unread("the reply holds no single module".into()),
+    };
+    if content.len() > MAX_RIVAL_BYTES
+        || path.is_empty()
+        || super::path_problem(&path).is_some()
+        || call.is_empty()
+    {
+        return Reply::Unread("the rival or its input is out of bounds".into());
+    }
+    Reply::Rival(Rival {
+        path,
+        content,
+        call,
+        args,
+        why: wire.why.chars().take(600).collect(),
+    })
 }
 
 /// What one call gave, as the app measured it in the project's process.

@@ -2159,7 +2159,7 @@ fn evaluate(
                 let mut reader = std::io::BufReader::new(open_fifo(&reply, false)?);
                 let mut ask = |message: &serde_json::Value| -> Option<serde_json::Value> {
                     writeln!(writer, "{message}").ok()?;
-                    let line = read_bounded_line(&mut reader, MAX_ANSWER)?;
+                    let line = read_answer_line(&mut reader, MAX_ANSWER, Duration::from_secs(20))?;
                     serde_json::from_slice(&line).ok()
                 };
                 // The module, the name, then the call by the name's handle.
@@ -2239,16 +2239,35 @@ pub(crate) const MAX_ANSWER: usize = 64 * 1024;
 /// The most characters of a value the report keeps, the cut said.
 pub(crate) const MAX_KEPT: usize = 400;
 
-/// One line of `reader`, at most `max` bytes, its end of line included:
-/// `None` past the bound or at the end without one.
-pub(crate) fn read_bounded_line(reader: &mut impl std::io::BufRead, max: usize) -> Option<Vec<u8>> {
+/// One answer of the project's process: one line of `reader`, at most
+/// `max` bytes, its end of line included, from a pipe whose writer may not
+/// be there yet: an end of file is waited out for `wait` (the pass-5
+/// measure lost answers to that race). `None` past the bound, or still no
+/// end of line once `wait` is over.
+pub(crate) fn read_answer_line(
+    reader: &mut impl std::io::BufRead,
+    max: usize,
+    wait: Duration,
+) -> Option<Vec<u8>> {
     use std::io::{BufRead as _, Read as _};
+    let started = std::time::Instant::now();
     let mut line = Vec::new();
-    reader
-        .take(u64::try_from(max).unwrap_or(u64::MAX))
-        .read_until(b'\n', &mut line)
-        .ok()?;
-    (line.last() == Some(&b'\n')).then_some(line)
+    loop {
+        let room = u64::try_from(max.saturating_sub(line.len())).unwrap_or(0);
+        let read = (&mut *reader)
+            .take(room)
+            .read_until(b'\n', &mut line)
+            .ok()?;
+        if line.last() == Some(&b'\n') {
+            return Some(line);
+        }
+        if line.len() >= max || started.elapsed() > wait {
+            return None;
+        }
+        if read == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
 }
 
 /// `text` kept to [`MAX_KEPT`] characters, the cut said.

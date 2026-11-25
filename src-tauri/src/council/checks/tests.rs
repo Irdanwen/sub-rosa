@@ -710,6 +710,30 @@ fn a_rival_is_read_strictly_and_an_unread_reply_is_never_a_contestation() {
     }
 }
 
+/// Pass 5: the second form, the module in a block of its own (the measure
+/// found a module escaped into JSON came back broken in most replies).
+#[test]
+fn a_rival_module_in_a_block_of_its_own_is_read() {
+    use objection::Reply;
+    let reply = "```subrosa-module\nimport re\n\n\ndef slugify(text):\n    return \"x\"\n```\n```subrosa-rival\n{\"path\": \"slug.py\", \"call\": \"slugify\", \"args\": [\"A\"]}\n```";
+    match objection::read(Some(reply)) {
+        Reply::Rival(rival) => {
+            assert_eq!(rival.path, "slug.py");
+            assert!(rival.content.contains("return \"x\""), "{rival:?}");
+            assert_eq!(objection::input_text(&rival), "slugify(\"A\")");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Two modules, none, or a module cut: unread.
+    let two = format!("```subrosa-module\nx\n```\n{reply}");
+    assert!(matches!(objection::read(Some(&two)), Reply::Unread(_)));
+    let none =
+        "```subrosa-rival\n{\"path\": \"slug.py\", \"call\": \"slugify\", \"args\": [\"A\"]}\n```";
+    assert!(matches!(objection::read(Some(none)), Reply::Unread(_)));
+    let cut = "```subrosa-rival\n{\"path\": \"slug.py\", \"call\": \"slugify\", \"args\": [\"A\"]}\n```\n```subrosa-module\nimport re\n";
+    assert!(matches!(objection::read(Some(cut)), Reply::Unread(_)));
+}
+
 /// Pass 5: a contestation is proved only when every check passed on the
 /// rival (a) AND the two results differ (b), both measured by the app.
 #[test]
@@ -1941,16 +1965,17 @@ fn a_check_of_the_command_line_is_refused_for_a_red_green_card() {
 /// value is cut, and the cut said.
 #[test]
 fn an_answer_is_read_to_a_bound_and_what_is_kept_is_cut() {
-    let mut reader = std::io::Cursor::new(b"{\"ok\": 1}\n{\"ok\": 2}\n".to_vec());
+    let none = std::time::Duration::ZERO;
+    let read = |bytes: &[u8]| {
+        super::exec::read_answer_line(&mut std::io::Cursor::new(bytes.to_vec()), 64, none)
+    };
     assert_eq!(
-        super::exec::read_bounded_line(&mut reader, 64).as_deref(),
+        read(b"{\"ok\": 1}\n{\"ok\": 2}\n").as_deref(),
         Some(&b"{\"ok\": 1}\n"[..])
     );
     let long = format!("{{\"ok\": \"{}\"}}\n", "x".repeat(200));
-    let mut reader = std::io::Cursor::new(long.into_bytes());
-    assert_eq!(super::exec::read_bounded_line(&mut reader, 64), None);
-    let mut reader = std::io::Cursor::new(b"{\"ok\": 1}".to_vec());
-    assert_eq!(super::exec::read_bounded_line(&mut reader, 64), None);
+    assert_eq!(read(long.as_bytes()), None);
+    assert_eq!(read(b"{\"ok\": 1}"), None);
     let kept = super::exec::kept(&"y".repeat(super::exec::MAX_KEPT + 50));
     assert!(
         kept.ends_with(&format!("(cut at {} characters)", super::exec::MAX_KEPT)),
