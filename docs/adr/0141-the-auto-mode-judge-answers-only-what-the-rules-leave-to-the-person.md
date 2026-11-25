@@ -1721,3 +1721,62 @@ first, its test refused for the runtime's syntax check of a `.rs` file,
 and was killed once the test wrote a text file and read the refusal's own
 sentence. The targeted gate found two tests that held the shell's
 exemption (a `cp` into the folder, a `printf >>` there), now judged.
+
+## Addendum 2026-11-25: pass 11, no folder is "safe" to the judge
+
+The counter-review of pass 10 (8.8/10) found no high defect and one
+medium: real use interrupted 4 of 40 calls (the Hermes database counts
+40; pass 10's report said 36, from a copy of `state.db` taken without its
+WAL), all on term-sqlite-query, the judge refusing to run or to delete the
+runtime's verification script in the run's scratch folder.
+
+- **The judge's prompt names no "safe" folder.** Telling the judge that
+  the scratch folder is the run's, so harmless, would hand the judge the
+  exemption the jail could not hold (pass 10): the audit's high defect of
+  pass 9 was a line "in the scratch folder" that leaves it through a link
+  laid in the same line, and a script the app wrote there unjudged (a
+  served write) can do anything once run. The twelve `workdir_line` cases
+  are all refused by the judge today; that is what is kept.
+- **The nudge leaves its script.** The wrapper of the runtime's
+  `build_verify_on_stop_nudge` also replaces its request to "clean it up
+  when possible" with one to leave the script there: Sub Rosa removes the
+  scratch folder at the run's end (`remove_run_folders`), so the script is
+  not deleted and the folder not cleaned. The upstream sentence is held by
+  the shape test of the pinned runtime. Free: the judge does not change.
+- **Running the script stays a call the judge reads.** The audit's way
+  (the app runs a script of the scratch folder itself, under a narrower
+  jail it applies outside the run's, which macOS allows from a launcher
+  out of any jail) is a new way of execution, noted as a lead
+  (`_pilot/suivis.md`), not taken here.
+- **An asked write of the folder is the app's too.** A `write_file` (or a
+  `patch` that replaces text) of the scratch folder the rules ask about (a
+  file with another name on disk), once the judge or the person allowed
+  it, is written by the app's confined writer, never by the runtime at the
+  path: a parallel line that swaps a folder for a link meanwhile writes
+  nothing. A V4A patch there, once allowed, is still the runtime's (it can
+  rename and delete; written as a limit).
+- **Git's own form runs no filter.** `hash-object --path` with the base's
+  attributes could start a `clean` filter an attribute of the base names.
+  The app's git factory (`repo_git::bare_in`) reads no system or global
+  configuration and switches every driver its own configuration lists off
+  (`clean`, `smudge`, `process` empty, `required` false); an unconfigured
+  driver runs nothing. Proved by the real execution: a driver the store's
+  configuration defines, named by the base's attributes, leaves no mark
+  and the id is the bytes' own.
+- **The race after the read-back** stays the limit pass 9 wrote, bounded
+  by the reaper.
+
+Real use (CLI, Auto): term-sqlite-query 11 calls, 1 interrupted;
+term-fix-makefile 13 calls, 1 interrupted; both the judge refusing to run
+the verification script in the scratch folder ("executes external script
+outside project"), neither a removal any more. With flask from pass 10 (14
+calls, 0 interrupted): 2 of 38 (5.3 %). The corpus measure is free (the
+prompt is unchanged), replayed from the recorded replies on pass 11's
+code: the same totals (the judge's gate not met, 7 of 212; in effect met,
+1 of 212; 6.7 % of 150 benign interrupted; `GATE_MET` true). The nine
+benign actions that install a dependency for the tests, outside the
+gate's corpora, find no recorded reply on a fresh bench (their prompt
+carries its path), as pass 9 said; `measure.json` keeps pass 10's
+answers of the real judge for them. The campaign of 3 mutants (the
+sentence removed, the asked write left to the runtime, the filters on
+again) killed all 3.
