@@ -98,11 +98,16 @@ pub struct Secrets {
     forms: Vec<Vec<u8>>,
     /// The same forms, [`normalized`].
     normal: Vec<Vec<u8>>,
+    /// Every piece of [`MIN_PARTIAL`] bytes of each value, as written and
+    /// [`normalized`] (fourth pass): a partial copy of a value is found too.
+    pieces: std::collections::HashSet<Vec<u8>>,
 }
 
-/// The shortest start of a value that, left at the end of a text cut short,
-/// refuses the export (M2): a cut could otherwise carry most of a value.
-pub const MIN_PREFIX_AT_CUT: usize = 12;
+/// The shortest part of a known value that refuses the export wherever it
+/// is (fourth pass, decision 3): sixteen characters copied of a longer
+/// value, or the whole of a shorter one. It takes in the start of a value
+/// left at the cut of a tool's result, which had its own rule before.
+pub const MIN_PARTIAL: usize = 16;
 
 /// `bytes` as the search reads them besides: `\uXXXX` and `\xHH` escapes
 /// decoded, every blank and line break taken out (a line break or a tab
@@ -122,6 +127,39 @@ pub fn normalized(bytes: &[u8]) -> Vec<u8> {
     let mut at = 0;
     while at < bytes.len() {
         let b = bytes[at];
+        // An HTML numeric entity (`&#115;`, `&#x73;`): its character.
+        if b == b'&' && bytes.get(at + 1) == Some(&b'#') {
+            let hex = matches!(bytes.get(at + 2), Some(b'x' | b'X'));
+            let from = at + 2 + usize::from(hex);
+            let digits = bytes[from.min(bytes.len())..]
+                .iter()
+                .take(8)
+                .take_while(|b| {
+                    if hex {
+                        b.is_ascii_hexdigit()
+                    } else {
+                        b.is_ascii_digit()
+                    }
+                })
+                .count();
+            if digits > 0 && bytes.get(from + digits) == Some(&b';') {
+                let code = std::str::from_utf8(&bytes[from..from + digits])
+                    .ok()
+                    .and_then(|d| u32::from_str_radix(d, if hex { 16 } else { 10 }).ok())
+                    .and_then(char::from_u32);
+                if let Some(c) = code {
+                    let mut buffer = [0u8; 4];
+                    out.extend(
+                        c.encode_utf8(&mut buffer)
+                            .as_bytes()
+                            .iter()
+                            .map(u8::to_ascii_lowercase),
+                    );
+                    at = from + digits + 1;
+                    continue;
+                }
+            }
+        }
         if b == b'\\' {
             // A run of backslashes is escaping, however many times the text
             // was written as JSON (a tool's result inside an answer): it
@@ -164,7 +202,8 @@ pub fn normalized(bytes: &[u8]) -> Vec<u8> {
             at = next;
             continue;
         }
-        if !b.is_ascii_whitespace() {
+        // Blanks, and the colons of hex written in pairs (`73:33:63`).
+        if !b.is_ascii_whitespace() && b != b':' {
             out.push(b.to_ascii_lowercase());
         }
         at += 1;
@@ -183,10 +222,12 @@ impl Secrets {
     #[must_use]
     pub fn new(values: impl IntoIterator<Item = String>) -> Self {
         let mut forms = Vec::new();
+        let mut values_kept = Vec::new();
         for value in values {
             let value = value.trim();
             if value.len() >= MIN_SECRET {
                 forms.extend(crate::code::rules::secret_values::forms(value));
+                values_kept.push(value.to_string());
             }
         }
         forms.sort();
@@ -198,14 +239,40 @@ impl Secrets {
             .collect();
         normal.sort();
         normal.dedup();
-        Self { forms, normal }
+        let mut pieces = std::collections::HashSet::new();
+        for value in &values_kept {
+            for written in [value.as_bytes().to_vec(), normalized(value.as_bytes())] {
+                if written.len() > MIN_PARTIAL {
+                    pieces.extend(written.windows(MIN_PARTIAL).map(<[u8]>::to_vec));
+                }
+            }
+        }
+        Self {
+            forms,
+            normal,
+            pieces,
+        }
+    }
+
+    /// Whether `bytes`, as written or [`normalized`], hold a piece of
+    /// [`MIN_PARTIAL`] bytes of one of these values.
+    fn holds_a_piece(&self, bytes: &[u8]) -> bool {
+        if self.pieces.is_empty() {
+            return false;
+        }
+        let normal = normalized(bytes);
+        [bytes, normal.as_slice()]
+            .iter()
+            .any(|text| text.windows(MIN_PARTIAL).any(|w| self.pieces.contains(w)))
     }
 
     /// Whether `bytes` carry one of these values, in one of its forms, as
     /// they are or [`normalized`].
     #[must_use]
     pub fn in_forms(&self, bytes: &[u8]) -> bool {
-        holds(bytes, &self.forms) || holds(&normalized(bytes), &self.normal)
+        holds(bytes, &self.forms)
+            || holds(&normalized(bytes), &self.normal)
+            || self.holds_a_piece(bytes)
     }
 
     /// Whether `bytes` carry one of these values, or one the app kept
@@ -226,21 +293,6 @@ impl Secrets {
             return Ok(true);
         }
         crate::code::rules::secret_values::carried_in(&normalized(bytes)).map_err(unreadable)
-    }
-
-    /// Whether the text `kept`, cut short, ends on the start of one of
-    /// these values ([`MIN_PREFIX_AT_CUT`] characters of it or more): the
-    /// rest of the value was cut away, and its start would leave.
-    #[must_use]
-    pub fn touches_cut(&self, kept: &str) -> bool {
-        let kept = kept.as_bytes();
-        let normal = normalized(kept);
-        let ends = |text: &[u8], forms: &[Vec<u8>]| {
-            forms
-                .iter()
-                .any(|form| (MIN_PREFIX_AT_CUT..form.len()).any(|k| text.ends_with(&form[..k])))
-        };
-        ends(kept, &self.forms) || ends(&normal, &self.normal)
     }
 }
 
@@ -464,17 +516,32 @@ mod tests {
         assert!(!secrets.in_forms(b"nothing of it: s3cr3t-value-0000"));
     }
 
-    /// M2: a text cut short that ends on twelve characters of a value or
-    /// more refuses; fewer, or no value, does not.
+    /// Fourth pass (decision 3, audit 3 P4): sixteen characters of a
+    /// longer value, anywhere, as written or normalized, are found; fifteen
+    /// are not; an HTML entity and hex in pairs with colons are read.
     #[test]
-    fn a_cut_that_leaves_the_start_of_a_value_is_found() {
+    fn a_partial_copy_of_a_value_is_found() {
         let value = "s3cr3t-value-77113-abcdefgh";
         let secrets = Secrets::new([value.to_string()]);
-        for k in MIN_PREFIX_AT_CUT..value.len() {
-            assert!(secrets.touches_cut(&format!("aaaa{}", &value[..k])), "{k}");
+        for start in 0..=value.len() - MIN_PARTIAL {
+            let piece = &value[start..start + MIN_PARTIAL];
+            assert!(
+                secrets.in_forms(format!("the token begins {piece}...").as_bytes()),
+                "{piece}"
+            );
+            let split = format!("{}\n{}", &piece[..7], &piece[7..]);
+            assert!(secrets.in_forms(split.as_bytes()), "{split}");
         }
-        assert!(!secrets.touches_cut(&format!("aaaa{}", &value[..MIN_PREFIX_AT_CUT - 1])));
-        assert!(!secrets.touches_cut("aaaa nothing"));
+        assert!(!secrets.in_forms(format!("x {} y", &value[..MIN_PARTIAL - 1]).as_bytes()));
+        let entities: String = value.chars().map(|c| format!("&#{};", c as u32)).collect();
+        assert!(secrets.in_forms(entities.as_bytes()), "{entities}");
+        let hex_entities: String = value
+            .chars()
+            .map(|c| format!("&#x{:x};", c as u32))
+            .collect();
+        assert!(secrets.in_forms(hex_entities.as_bytes()), "{hex_entities}");
+        let colons: Vec<String> = value.bytes().map(|b| format!("{b:02x}")).collect();
+        assert!(secrets.in_forms(colons.join(":").as_bytes()));
     }
 
     /// M2: only valid UTF-8 without a NUL is text: UTF-16, gzip, a PNG are

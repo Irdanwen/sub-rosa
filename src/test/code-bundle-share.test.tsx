@@ -74,7 +74,7 @@ describe("sharing a run", () => {
     });
     render(<RunProvenance sessionId="s1" />);
     fireEvent.click(await screen.findByText("Share the run"));
-    expect(screen.getByText(/only inside a jail: on Windows/)).toBeTruthy();
+    expect(screen.getByText(/only on a Mac, inside a jail: on Windows/)).toBeTruthy();
     fireEvent.click(screen.getByText("Choose where to save it"));
     await screen.findByText("k".repeat(43));
     expect(screen.getByText(/not text: img\.png, value\.gz/)).toBeTruthy();

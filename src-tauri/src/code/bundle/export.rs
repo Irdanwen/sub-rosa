@@ -27,7 +27,7 @@ use crate::code::rules::secret_names;
 
 /// What the export cannot see, told to the person each time (third pass,
 /// M2; ADR-0143, addendum of 2026-11-24, second).
-pub const LIMIT: &str = "Read the list of files that leave before you send the bundle: a secret's value is refused raw, as JSON, percent, hex or base64, and once blanks and escapes are taken out, but a run that encrypts or encodes a secret on purpose in another way cannot be detected.";
+pub const LIMIT: &str = "Read the list of files that leave before you send the bundle: a secret's value is refused raw, as JSON, percent, hex or base64, once blanks, escapes and HTML entities are taken out, and in any piece of 16 characters of it, but a run that encrypts or encodes a secret on purpose in another way (a hex dump, its own cipher, compression) cannot be detected.";
 
 /// The most a base or an expected tree may weigh, in bytes.
 pub const MAX_TREE_BYTES: u64 = 200 * 1024 * 1024;
@@ -428,9 +428,9 @@ pub async fn export(
         .map_err(|e| Refusal::new("failed", e.to_string()))??
     };
     // The answers, as the bundle carries them (M2): each looked through
-    // WHOLE for a secret's value, as written and normalized; only then are
-    // its tool results cut to what explains a divergence, and a cut that
-    // would leave the start of a value refuses too.
+    // WHOLE for a secret's value or a piece of one, as written and
+    // normalized; only then are its tool results cut to what explains a
+    // divergence.
     let mut texts = Vec::with_capacity(completions.len());
     for completion in &completions {
         let scrubbed = completion.scrubbed(&built.scrub);
@@ -445,12 +445,9 @@ pub async fn export(
         if built.secrets.found(whole.as_bytes())? {
             return Err(leak());
         }
+        // A piece of a value left at the cut was found in the whole: the
+        // cut carries nothing the search did not see.
         let cut = scrubbed.cut();
-        if cut.tool_results.iter().any(|r| {
-            r.text.chars().count() >= record::MAX_RESULT_CHARS && built.secrets.touches_cut(&r.text)
-        }) {
-            return Err(leak());
-        }
         let text = serde_json::to_string(&cut)
             .map_err(|_| Refusal::new("malformed", "A completion cannot be written."))?;
         texts.push((cut, text));

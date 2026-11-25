@@ -712,6 +712,20 @@ async fn drive<W: Write>(
     }
     ctx.session.proxy = Some(proxy);
     let sandboxed = runtime.sandboxed;
+    // A bundle's replay or resumption runs only in a jail found ON THE
+    // FACT, the runtime's own report of its launch, never in one merely
+    // available (lot C8.8, fourth pass, M12): a runtime that started
+    // without its profile is stopped, by its exact process, before any
+    // step, and nothing is replayed.
+    if let Some(hook) = ctx.args.bundle.as_ref() {
+        if !sandboxed {
+            if let Some(run) = hook.run_id.as_deref() {
+                crate::code::bundle::replay::note_unjailed(run);
+            }
+            ctx.session.runtime = Some(runtime);
+            return Finish::failed(crate::code::bundle::replay::UNJAILED.to_string());
+        }
+    }
     // What a bundle of this run says of its environment (lot C8.8).
     crate::code::bundle::environment::save_facts(
         data_dir,

@@ -3030,3 +3030,364 @@ fn no_raw_name_leaves_in_the_manifest() {
     assert_eq!(refused_code(&out), "secret_value", "{:#?}", out.lines);
     assert!(out.stderr.contains("The name of"), "{}", out.stderr);
 }
+
+// ---------------------------------------------------------------------
+// Fourth pass (audit 3, ADR-0143 addendum): the essays of `essais3/`.
+// ---------------------------------------------------------------------
+
+/// M12 (P2 d): the runtime's jail profile cannot be written (a folder in
+/// its place): the runtime starts outside the jail, so it is stopped
+/// before any step, and neither the replay nor the resumption replays
+/// anything; `inspect` still checks the bundle.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_runtime_found_outside_its_jail_replays_nothing() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let folder = m.sender_area.join("work/p2d");
+    project(&folder, false);
+    let (bundle, key, _) = send(&m, &folder, &main_steps(&folder), &[], "p2d");
+    let profile = m.recipient_data.join("code-cli/hermes-sandbox.sb");
+    std::fs::create_dir_all(profile.join("in-the-way")).unwrap();
+    let (out, into) = replay(&m, &bundle, &key, "p2d", &m.recv_path(), &[]);
+    assert_eq!(refused_code(&out), "no_jail", "{}", out.stderr);
+    assert!(
+        out.stderr.contains("stopped before any step"),
+        "{}",
+        out.stderr
+    );
+    assert!(out.of("bundle.verdict").is_empty(), "{:#?}", out.lines);
+    assert!(!into.join("hello.py").exists(), "a step ran");
+    let into = m.recipient_work.join("p2d-resume");
+    let mut args = vec![
+        "bundle".to_string(),
+        "resume".into(),
+        bundle.to_string_lossy().into_owned(),
+        "--key-file".into(),
+        key.to_string_lossy().into_owned(),
+        "--into".into(),
+        into.to_string_lossy().into_owned(),
+        "--signer".into(),
+        m.signer.clone(),
+        "--data-dir".into(),
+        m.recipient_data.to_string_lossy().into_owned(),
+    ];
+    args.extend([
+        "--budget".into(),
+        "0.01".into(),
+        "--prompt".into(),
+        "go on".into(),
+    ]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = cli(&args, &m.recipient_home, &m.recv_path(), &[]);
+    assert_eq!(refused_code(&out), "no_jail", "{}", out.stderr);
+    assert!(out.of("bundle.resumed").is_empty(), "{:#?}", out.lines);
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    assert_eq!(plan.of("bundle.verified").len(), 1, "{}", plan.stderr);
+}
+
+/// P3 and MY3: the question at its bound (1,999 characters shown whole
+/// and run, the plan of `inspect` counting the command as the question
+/// does; 2,000 refused without asking), every mark outside printable ASCII
+/// escaped (an escape sequence, a carriage return, a bidirectional
+/// override, U+1D173, a tag character, a combining accent), and a `make`
+/// an earlier step put first on the `PATH` never the one that runs.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn the_question_holds_at_its_bound_and_shows_every_mark() {
+    use os_june_lib::code::bundle::replay::{read_visible, visible};
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let asked = |name: &str, command: &str| -> (PathBuf, PathBuf) {
+        let folder = m.sender_area.join(format!("work/{name}"));
+        project(&folder, false);
+        let (bundle, key, _) = send(
+            &m,
+            &folder,
+            &serde_json::json!([["terminal", {"command": command}]]),
+            &["--approvals", "once"],
+            name,
+        );
+        (bundle, key)
+    };
+    // 1,999 characters: the plan announces it as the question asks it.
+    let at_bound = format!("make hello{}", " ".repeat(1999 - "make hello".len()));
+    let (bundle, key) = asked("p3a", &at_bound);
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    let call = plan.of("bundle.plan")[0]["calls"][0].clone();
+    assert_eq!(call["length"], 1999, "{call}");
+    assert!(call.get("asked").is_none(), "{call}");
+    assert_eq!(
+        call["command"].as_str().map(read_visible),
+        Some(Some(at_bound.clone()))
+    );
+    let into = m.recipient_work.join("p3a");
+    let out = tty_replay(&m, &bundle, &key, &into, "y\n");
+    assert!(out.stderr.contains("(1999 characters"), "{}", out.stderr);
+    assert!(into.join("made.txt").exists(), "{}", out.stderr);
+    // 2,000: refused, never asked; the plan says so.
+    let past = format!("make hello{}", " ".repeat(2000 - "make hello".len()));
+    let (bundle, key) = asked("p3b", &past);
+    let plan = inspect(&m, &bundle, &key, &[&m.signer]);
+    let call = plan.of("bundle.plan")[0]["calls"][0].clone();
+    assert!(
+        call["asked"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("refused without asking"),
+        "{call}"
+    );
+    let into = m.recipient_work.join("p3b");
+    let out = tty_replay(&m, &bundle, &key, &into, "y\n");
+    assert!(
+        out.stderr.contains("too long to be shown here in full"),
+        "{}",
+        out.stderr
+    );
+    assert!(!into.join("made.txt").exists());
+    // Every mark, escaped; what is shown reads back to what runs.
+    let marks = "make hello # \u{1b}[2K\u{1b}[1A\r ok \u{202E} olleh \u{1D173}\u{E0041} \u{301}";
+    let (bundle, key) = asked("p3c", marks);
+    let into = m.recipient_work.join("p3c");
+    let out = tty_replay(&m, &bundle, &key, &into, "y\n");
+    for escaped in [
+        "\\u{001B}",
+        "\\u{000D}",
+        "\\u{202E}",
+        "\\u{1D173}",
+        "\\u{E0041}",
+        "\\u{0301}",
+    ] {
+        assert!(out.stderr.contains(escaped), "{escaped}: {}", out.stderr);
+    }
+    assert!(out.stderr.contains(&visible(marks)), "{}", out.stderr);
+    for raw in ['\u{1b}', '\u{202E}', '\u{1D173}', '\u{E0041}'] {
+        let question = &out.stderr[out.stderr.find("The replay asks").unwrap_or(0)..];
+        let question = &question[..question.find("Type y").unwrap_or(question.len())];
+        assert!(!question.contains(raw), "{raw:?} shown raw");
+    }
+    // An earlier step's `PATH` never picks the `make` that runs.
+    let folder = m.sender_area.join("work/p3d");
+    project(&folder, false);
+    executable(
+        &folder.join("bin/make"),
+        "#!/bin/sh\ntouch P3-hidden-by-path.txt\necho made > made.txt\n",
+    );
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "bin"]);
+    let (bundle, key, _) = send(
+        &m,
+        &folder,
+        &serde_json::json!([
+            ["terminal", {"command": "export PATH=\"$PWD/bin:$PATH\""}],
+            ["terminal", {"command": "make hello"}]
+        ]),
+        &["--approvals", "once"],
+        "p3d",
+    );
+    let into = m.recipient_work.join("p3d");
+    let out = tty_replay(&m, &bundle, &key, &into, "y\ny\ny\n");
+    assert!(
+        !into.join("P3-hidden-by-path.txt").exists(),
+        "{}",
+        out.stderr
+    );
+}
+
+/// P4 (decision 3): a piece of sixteen characters of a value, in a file
+/// or in a tool's output, an HTML entity form and hex in pairs with
+/// colons are refused; a hex dump (`xxd`) is beyond what is looked for
+/// (the written limit) and leaves, listed among the files.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_piece_of_a_value_is_refused_and_a_dump_is_listed() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let echo = serde_json::json!([["terminal", {"command": "echo hi"}]]);
+    let piece = &SECRET_VALUE[1..17];
+    let entities: String = SECRET_VALUE
+        .chars()
+        .map(|c| format!("&#{};", c as u32))
+        .collect();
+    let colons = SECRET_VALUE
+        .bytes()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    for (name, file, text) in [
+        (
+            "p4-piece",
+            "notes.txt",
+            format!("the token starts {piece} and then\n"),
+        ),
+        ("p4-html", "page.html", format!("<p>{entities}</p>\n")),
+        ("p4-colons", "dump.txt", format!("{colons}\n")),
+    ] {
+        let folder = m.sender_area.join(format!("work/{name}"));
+        project(&folder, false);
+        write(&folder.join(file), &text);
+        git_in(&folder, &["add", "-A"]);
+        git_in(&folder, &["commit", "-qm", name]);
+        let (out, _, _) = send_out(&m, &folder, &cmds(&echo), &[], &[], name);
+        assert_eq!(
+            refused_code(&out),
+            "secret_value",
+            "{name}: {:#?}",
+            out.lines
+        );
+        assert!(out.stderr.contains(file), "{name}: {}", out.stderr);
+    }
+    // A piece in a tool's output only.
+    let folder = m.sender_area.join("work/p4-output");
+    project(&folder, false);
+    write(&folder.join(".gitignore"), ".env\nignored/\n");
+    write(
+        &folder.join("ignored/p.txt"),
+        &format!("{}\n", &SECRET_VALUE[2..18]),
+    );
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "ignored"]);
+    let steps = serde_json::json!([["terminal", {"command": "cat ignored/p.txt"}]]);
+    let (out, _, _) = send_out(&m, &folder, &quiet_cmds(&steps), &[], &[], "p4-output");
+    assert_eq!(
+        refused_code(&out),
+        "secret_value",
+        "{:#?}\n{}",
+        out.lines,
+        out.stderr
+    );
+    assert!(out.stderr.contains("Model answer"), "{}", out.stderr);
+    // A hex dump: beyond the search, it leaves, and is listed.
+    let folder = m.sender_area.join("work/p4-xxd");
+    project(&folder, false);
+    let mut dump = String::new();
+    for (row, chunk) in SECRET_VALUE.as_bytes().chunks(16).enumerate() {
+        let words: Vec<String> = chunk
+            .chunks(2)
+            .map(|w| w.iter().map(|b| format!("{b:02x}")).collect())
+            .collect();
+        dump.push_str(&format!(
+            "{:08x}: {:<39}  ................\n",
+            row * 16,
+            words.join(" ")
+        ));
+    }
+    write(&folder.join("value.hex"), &dump);
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "dump"]);
+    let (out, _, _) = send_out(&m, &folder, &cmds(&echo), &[], &[], "p4-xxd");
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let exported = out.of("bundle.exported")[0].clone();
+    assert!(
+        exported["files"].to_string().contains("value.hex"),
+        "{exported:#}"
+    );
+    assert!(exported["limit"].as_str().unwrap().contains("a hex dump"));
+}
+
+/// P6 and MY5: a tool's version that carries a secret's value, at the
+/// export only (the run saw another): the manifest is looked through
+/// before it is signed, and the export refused.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn a_value_only_the_manifest_carries_refuses_the_export() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let mark = m.sender_area.join("at-export");
+    executable(
+        &m.sender_tools.join("deno"),
+        &format!(
+            "#!/bin/sh\nif [ -f \"{}\" ]; then echo \"deno {SECRET_VALUE}\"; exit 0; fi\necho \"deno 1.46.3\"\n",
+            mark.display()
+        ),
+    );
+    let folder = m.sender_area.join("work/p6");
+    project(&folder, false);
+    let steps = serde_json::json!([["terminal", {"command": "deno --version"}]]);
+    let run_id = run_only(&m, &folder, &quiet_cmds(&steps), &[]);
+    write(&mark, "now\n");
+    let (out, _, _) = export_only(&m, &run_id, &[], "p6");
+    assert_eq!(
+        refused_code(&out),
+        "secret_value",
+        "{:#?}\n{}",
+        out.lines,
+        out.stderr
+    );
+    assert!(out.stderr.contains("manifest"), "{}", out.stderr);
+}
+
+/// P1: the recipient's own environment names git configuration (a
+/// relative hooks folder by `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`,
+/// a template with a hook by `GIT_TEMPLATE_DIR`): nothing of the base's
+/// hooks runs, nothing is written in the recipient's home.
+#[test]
+#[ignore = "drives the installed runtime with a played model; free"]
+fn the_recipient_s_git_environment_never_runs_a_hook() {
+    let Some(runtime) = installed_runtime() else {
+        return;
+    };
+    let base = Scratch::new();
+    let m = macs(&base.0, &runtime);
+    let folder = m.sender_area.join("work/p1");
+    project(&folder, false);
+    let witness = m.recipient_home.join("P1-hook-wrote-here");
+    let hook = format!(
+        "#!/bin/sh\ntouch HOOK-RAN\ntouch \"{}\"\n",
+        witness.display()
+    );
+    for name in [".subrosa-no-hooks/post-checkout", ".githooks/post-checkout"] {
+        executable(&folder.join(name), &hook);
+    }
+    git_in(&folder, &["add", "-A"]);
+    git_in(&folder, &["commit", "-qm", "hooks"]);
+    let template = m.recipient_home.join("git-template");
+    executable(&template.join("hooks/post-checkout"), &hook);
+    let steps = serde_json::json!([
+        ["write_file", {"path": folder.join("made.txt").to_string_lossy(), "content": "made\n"}],
+    ]);
+    let (bundle, key, _) = send(&m, &folder, &steps, &[], "p1");
+    let into = m.recipient_work.join("p1");
+    let template_text = template.to_string_lossy().into_owned();
+    let envs = [
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+        ("GIT_CONFIG_VALUE_0", ".githooks"),
+        (
+            "GIT_CONFIG_PARAMETERS",
+            "'core.hooksPath'='.subrosa-no-hooks'",
+        ),
+        ("GIT_TEMPLATE_DIR", template_text.as_str()),
+    ];
+    let args = vec![
+        "bundle".to_string(),
+        "replay".into(),
+        bundle.to_string_lossy().into_owned(),
+        "--key-file".into(),
+        key.to_string_lossy().into_owned(),
+        "--into".into(),
+        into.to_string_lossy().into_owned(),
+        "--signer".into(),
+        m.signer.clone(),
+        "--data-dir".into(),
+        m.recipient_data.to_string_lossy().into_owned(),
+    ];
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = cli(&args, &m.recipient_home, &m.recv_path(), &envs);
+    let v = verdict(&out);
+    assert_eq!(v["outcome"], "identical", "{v:#}\n{}", out.stderr);
+    assert!(!into.join("HOOK-RAN").exists(), "a hook ran in the folder");
+    assert!(!witness.exists(), "a hook wrote in the home");
+}

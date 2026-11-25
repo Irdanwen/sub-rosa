@@ -37,17 +37,21 @@ What leaves, in this order:
    the app kept prints of in `code-secret-values.json`) **refuses the
    export**, which names where, when it is in a file, a file name, an
    answer, a tool's output, the diff or the manifest: raw, as JSON,
-   percent, hex or base64, or once blanks, line breaks and `\u`/`\x`
-   escapes are taken out (a value cut over two lines, a base64 written in
-   lines). A tool's output is looked through **whole**, before it is cut to
-   the 2,000 characters a bundle keeps of it, and a cut that would leave
-   twelve characters of a value or more refuses too. Remove it and share
-   again. A file the run changed that would need scrubbing is refused too
+   percent, hex or base64, or once blanks, line breaks, `\u`/`\x` escapes,
+   HTML numeric entities and the colons of hex in pairs are taken out (a
+   value cut over two lines, a base64 written in lines, `&#115;…`,
+   `73:33:…`); and **any piece of sixteen characters** of a value (the
+   whole of a shorter one), wherever it is. A tool's output is looked
+   through **whole**, before it is cut to the 2,000 characters a bundle
+   keeps of it. Remove it and share again. A file the run changed that would need scrubbing is refused too
    (the journal would no longer verify).
 
 **The limit, said at each export**: a run that encrypts or encodes a
-secret on purpose, in a way none of these forms is (its own cipher, gzip,
-UTF-16, a picture), cannot be detected. That is why only text leaves by
+secret on purpose, in a way none of these forms is (a hex dump such as
+`xxd` writes, its own cipher, gzip, UTF-16, a picture), cannot be
+detected; nor can a value the app only kept the prints of be found in
+pieces (a print matches a whole value). A file you name with `--include`
+leaves as it is: once compressed, its content is not looked through. That is why only text leaves by
 default, and why the export lists every file that leaves (`files`): read
 it before you send the bundle.
 
@@ -111,9 +115,11 @@ run for real under **your** jail and **your** rules; the folder is not
 trusted unless you pass `--trust-folder`.
 
 A question your rules ask is asked of you at your terminal. It shows the
-command the replay will run, **whole**, every character visible (a line
-break as `\n`, a control character as `\u{…}`, two spaces or more as
-`[N spaces]`) and its length. What you read is what runs: it reads back to
+command the replay will run, **whole**, every character visible: printable
+ASCII as it is, two spaces or more as `[N spaces]`, `\` and `[` escaped,
+and **every other character** (a line break, a control, an accent, an
+emoji, an invisible mark) as `\u{XXXX}`; and its length. `inspect`
+shows each call's command the same way, with the same length. What you read is what runs: it reads back to
 the command byte for byte. Only `y` allows it, once; `N`, an empty line,
 `yes`, `Y` or anything else refuses it. A command of 2,000 characters or
 more (past what the rules' question can hold whole) is refused without
@@ -135,6 +141,12 @@ The verdict is one JSON line:
  "files":["greet.txt"],"environment":["deno is missing here (deno 1.46.3 there)"],"sandboxed":true}
 ```
 
+Tool results are compared without what is never the same from one run
+to the next: a clone's `.git`, a count of files that holds it, and the
+name of npm's own debug log (`…/npm/_logs/<time>-debug-0.log`, which a
+failing `npx` names after the time it ran). `differed` lists the steps
+whose results still differ, even when the final diff is identical.
+
 `identical` exits 0, `different` exits 4. A step is one answer of the
 agent's loop, from 1. The causes: `environment` (a tool gave another
 result: its version, its absence, a file left out), `refused` (your rules
@@ -146,11 +158,19 @@ under your `--budget`. Its journal names the bundle (`source:
 bundle-xxxxxxxx-…`). It refuses when the replay differed, unless
 `--accept-divergence`.
 
-**A bundle is replayed or resumed only inside a jail.** On Windows (no
-jail), or with the jail switched off (`JUNE_HERMES_DISABLE_SANDBOX=1`), or
-without `sandbox-exec`, `replay` and `resume` refuse to start (`no_jail`)
-before anything is cloned or run, and there is no flag around it.
-`inspect` still works, and `export` too.
+**A bundle is replayed or resumed only inside a jail, found on the
+fact.** On Windows (no jail), or with the jail switched off
+(`JUNE_HERMES_DISABLE_SANDBOX=1`), or without `sandbox-exec`, `replay` and
+`resume` refuse to start (`no_jail`) before anything is cloned or run. And
+when the jail was available but the runtime still started without it (its
+profile could not be written: a full disk, a data folder it cannot
+write), the runtime's own report of its launch says so: it is stopped, by
+its exact process, before any step, and nothing is replayed (`no_jail`).
+There is no flag around it. Every git on the bundle's data runs only once
+a jailed git has answered; on a system where git cannot be jailed
+(Windows), a received bundle's base is not read at all, so `inspect` stops
+there too: a bundle is checked and replayed on a Mac. `export` works
+everywhere.
 
 ## The trial on another Mac (for Morgan)
 

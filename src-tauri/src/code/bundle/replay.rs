@@ -406,10 +406,24 @@ pub fn asked_of(command: Option<&str>, description: Option<&str>) -> Option<Stri
     command.or(description).map(str::to_string)
 }
 
-/// `text` written so that every character of it can be seen: a backslash
-/// as `\\`, `[` as `\[`, a line break, a tab and a carriage return as
-/// `\n`, `\t`, `\r`, any other control or invisible character as
-/// `\u{XXXX}`, and two spaces or more as `[N spaces]`. It reads back to
+/// What a recorded call's rules question would ask about: its `command`
+/// (a terminal, a process), or its `code` (code to run), from its
+/// arguments. `None` when the arguments name neither.
+#[must_use]
+pub fn subject_of(arguments: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(arguments).ok()?;
+    ["command", "code"]
+        .iter()
+        .find_map(|key| value.get(*key).and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+}
+
+/// `text` written so that every character of it can be seen (fourth
+/// pass): printable ASCII as it is, a backslash as `\\`, `[` as `\[`, two
+/// spaces or more as `[N spaces]`, and every other character (a line break,
+/// a control, anything outside printable ASCII, whether it shows or not)
+/// as `\u{XXXX}`, its code point. No list of "invisible" characters is
+/// kept by hand: what is not printable ASCII is escaped. It reads back to
 /// `text` exactly ([`read_visible`]): what is shown is what runs.
 #[must_use]
 pub fn visible(text: &str) -> String {
@@ -431,28 +445,12 @@ pub fn visible(text: &str) -> String {
         match c {
             '\\' => out.push_str("\\\\"),
             '[' => out.push_str("\\["),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            c if c.is_control() || invisible(c) => {
-                out.push_str(&format!("\\u{{{:04X}}}", c as u32));
-            }
-            c => out.push(c),
+            '!'..='~' => out.push(c),
+            c => out.push_str(&format!("\\u{{{:04X}}}", c as u32)),
         }
         at += 1;
     }
     out
-}
-
-/// A character that shows nothing or moves what follows: the format and
-/// separator characters (bidirectional marks, zero widths, the byte-order
-/// mark), and the other spaces.
-fn invisible(c: char) -> bool {
-    matches!(c as u32,
-        0x00A0 | 0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5
-        | 0x180B..=0x180F | 0x1680 | 0x2000..=0x200F | 0x2028..=0x202F
-        | 0x205F..=0x206F | 0x3000 | 0x3164 | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0
-        | 0xFFF0..=0xFFFB | 0xE0000..=0xE0FFF)
 }
 
 /// [`visible`] read back: `None` when `shown` is not one of its texts.
@@ -465,9 +463,6 @@ pub fn read_visible(shown: &str) -> Option<String> {
             '\\' => match chars.next()? {
                 '\\' => out.push('\\'),
                 '[' => out.push('['),
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
                 'u' => {
                     if chars.next()? != '{' {
                         return None;
@@ -562,6 +557,34 @@ pub fn ask_on_terminal(asked: Option<&str>) -> crate::code::event::ApprovalDecis
         Ok(line) if allows(&line) => ApprovalDecision::Once,
         _ => ApprovalDecision::Deny,
     }
+}
+
+/// What a replay or a resumption says when its runtime started outside its
+/// jail (fourth pass, M12).
+pub const UNJAILED: &str = "The agent's runtime started without its jail here (its jail's profile could not be written: the disk, the data folder), so it was stopped before any step: a bundle is replayed or resumed only inside a jail, and nothing was replayed.";
+
+static UNJAILED_RUNS: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+
+/// The run `run_id`, which a bundle drives, found its runtime outside the
+/// jail and stopped it.
+pub fn note_unjailed(run_id: &str) {
+    UNJAILED_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert_with(Default::default)
+        .insert(run_id.to_string());
+}
+
+fn was_unjailed(run_id: &str) -> bool {
+    UNJAILED_RUNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(|runs| runs.contains(run_id))
+}
+
+fn unjailed_refusal() -> Refusal {
+    Refusal::new("no_jail", UNJAILED)
 }
 
 /// A bundle's replay and resumption run only inside the recipient's jail
@@ -838,6 +861,9 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
         };
         let code = crate::code::cli::run_job(args, None).await;
         player.end_turn(turn);
+        if was_unjailed(&run_id) {
+            return Err(unjailed_refusal());
+        }
         if code == crate::code::cli::EXIT_USAGE {
             return Err(Refusal::new(
                 "replay_refused",
@@ -1079,6 +1105,9 @@ pub async fn resume(
         }),
     };
     let code = crate::code::cli::run_job(args, key).await;
+    if was_unjailed(&run_id) {
+        return Err(unjailed_refusal());
+    }
     Ok((verdict, run_id, code))
 }
 
@@ -1245,12 +1274,8 @@ mod tests {
         }
         for text in samples {
             let shown = visible(&text);
-            assert!(
-                !shown
-                    .chars()
-                    .any(|c| c.is_control() || invisible(c) || c == '\n'),
-                "{shown:?}"
-            );
+            // Printable ASCII only, whatever the text held.
+            assert!(shown.chars().all(|c| (' '..='~').contains(&c)), "{shown:?}");
             assert_eq!(
                 read_visible(&shown).as_deref(),
                 Some(text.as_str()),
@@ -1277,6 +1302,28 @@ mod tests {
         assert!(refused.contains("refused without asking"), "{refused}");
         assert!(question(&"a".repeat(MAX_ASKED - 1)).is_ok());
         assert!(question(&"a".repeat(MAX_ASKED)).is_err());
+    }
+
+    /// Fourth pass (audit 3, P3 c and MY3): the marks a hand-kept list
+    /// missed are escaped like every character outside printable ASCII.
+    #[test]
+    fn every_character_outside_printable_ascii_is_escaped() {
+        let marks =
+            "make hello # \u{1b}[2K\u{1b}[1A\r ok \u{202E} olleh \u{1D173}\u{E0041} \u{301}\u{e9}";
+        let shown = visible(marks);
+        for escaped in [
+            "\\u{001B}",
+            "\\u{000D}",
+            "\\u{202E}",
+            "\\u{1D173}",
+            "\\u{E0041}",
+            "\\u{0301}",
+            "\\u{00E9}",
+        ] {
+            assert!(shown.contains(escaped), "{escaped} in {shown}");
+        }
+        assert!(shown.chars().all(|c| (' '..='~').contains(&c)), "{shown:?}");
+        assert_eq!(read_visible(&shown).as_deref(), Some(marks));
     }
 
     /// M9 and MX1: `y` alone allows; `N`, an empty line, `yes`, `Y`, a `y`

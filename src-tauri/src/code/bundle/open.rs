@@ -351,6 +351,8 @@ pub fn open(file: &[u8], key: &BundleKey, trust: &Trust, work: &Path) -> Result<
                 "The bundle's base is not the one its signed manifest names: it was changed.",
             )
         })?;
+    // A git found jailed on the fact, or no git on the bundle's data (M12).
+    git::jail_holds(work).map_err(|m| Refusal::new("no_jail", m))?;
     let git_bundle = work.join("base.bundle");
     std::fs::write(&git_bundle, &bundle_bytes).map_err(|e| Refusal::new("io", e.to_string()))?;
     let repo = work.join("check");

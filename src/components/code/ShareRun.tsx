@@ -145,7 +145,7 @@ function ShareRunDialog({ runId, onClose }: { runId: string; onClose: () => void
             </p>
             <p className="code-trust-note">
               {t(
-                "The recipient replays it only inside a jail: on Windows, the bundle can be inspected, not replayed.",
+                "The recipient checks and replays it only on a Mac, inside a jail: on Windows, the bundle can be neither checked nor replayed.",
               )}
             </p>
           </>

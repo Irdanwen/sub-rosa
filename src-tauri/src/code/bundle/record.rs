@@ -120,7 +120,8 @@ fn text_of(content: Option<&Value>) -> String {
 
 /// A tool result as its print reads it: without what a replay's clone
 /// always shows differently from the sender's folder (its `.git`, never
-/// the same history, and a count of files that holds it). The result kept
+/// the same history, and a count of files that holds it), nor the name of
+/// npm's timestamped debug log. The result kept
 /// to explain a divergence is left whole.
 #[must_use]
 pub fn quiet(text: &str) -> String {
@@ -129,6 +130,15 @@ pub fn quiet(text: &str) -> String {
     let names = NAMES
         .get_or_init(|| regex::Regex::new(r#""(?:[^"\n]*/)?\.git(?:/[^"\n]*)?"\s*,?\s*"#).ok());
     let counts = COUNTS.get_or_init(|| regex::Regex::new(r#""total_count"\s*:\s*\d+"#).ok());
+    // npm's own debug log, named by its time: the same failure of `npx`
+    // names another file on each side (fourth pass, ts-edit's noise).
+    static NPM_LOG: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let npm_log = NPM_LOG.get_or_init(|| {
+        regex::Regex::new(
+            r"A complete log of this run can be found in:\s*[^\n\x22\\]*?npm/_logs/\d{4}-\d{2}-\d{2}T\d{2}_\d{2}_\d{2}_\d{3}Z-debug-\d+\.log",
+        )
+        .ok()
+    });
     let lines: Vec<&str> = text
         .lines()
         .filter(|line| {
@@ -142,6 +152,14 @@ pub fn quiet(text: &str) -> String {
     }
     if let Some(counts) = counts {
         out = counts.replace_all(&out, "").into_owned();
+    }
+    if let Some(npm_log) = npm_log {
+        out = npm_log
+            .replace_all(
+                &out,
+                "A complete log of this run can be found in: <npm's debug log>",
+            )
+            .into_owned();
     }
     out
 }
@@ -821,5 +839,17 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].content, "ok");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Fourth pass: ts-edit's noise. The same npm failure, its debug log
+    /// under another folder and another time, reads the same; another
+    /// failure does not.
+    #[test]
+    fn npm_s_timestamped_debug_log_is_not_a_difference() {
+        let there = r#"{"lint": "npm error code E403\nnpm error A complete log of this run can be found in: /Users/a/Library/Application Support/x/code-cli/hermes/cache/npm/_logs/2026-11-24T07_09_49_384Z-debug-0.log"}"#;
+        let here = r#"{"lint": "npm error code E403\nnpm error A complete log of this run can be found in: ~/Library/Application Support/y/code-cli/hermes/cache/npm/_logs/2026-11-24T21_30_46_717Z-debug-0.log"}"#;
+        assert_eq!(quiet(there), quiet(here));
+        let other = here.replace("E403", "E404");
+        assert_ne!(quiet(there), quiet(&other));
     }
 }

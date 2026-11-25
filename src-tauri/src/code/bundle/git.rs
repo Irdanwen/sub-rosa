@@ -73,6 +73,37 @@ fn command(repo: Option<&Path>, writes: &Path, reads: Option<&Path>) -> Command 
     command
 }
 
+/// Whether git runs in its jail here, found on the fact (fourth pass,
+/// M12): a jailed `git --version` that wrote only in `dir` and answered.
+/// On a system without Seatbelt, git would run unjailed: it never touches
+/// a received bundle's data there.
+pub fn jail_holds(dir: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Err(
+            "git cannot be jailed on this system, so a received bundle's data is not read here."
+                .into(),
+        );
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut probe = command(None, dir, None);
+    if probe.get_program() != "/usr/bin/sandbox-exec" {
+        return Err(
+            "git would run outside its jail here, so a received bundle's data is not read.".into(),
+        );
+    }
+    probe.arg("--version");
+    let answer = run(probe, None).map_err(|m| {
+        format!("git did not run in its jail here ({m}), so a received bundle's data is not read.")
+    })?;
+    if !text(answer).starts_with("git version") {
+        return Err(
+            "git did not answer from its jail here, so a received bundle's data is not read."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 fn run(mut command: Command, input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     match crate::code::repo_git::output_within(&mut command, input, LIMIT, MAX_OUTPUT) {
         Ok(output) if output.status.success() => Ok(output.stdout),
@@ -385,6 +416,7 @@ pub fn clone_base(file: &Path, into: &Path) -> Result<(), String> {
     // alone.
     if let Some(parent) = into.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        jail_holds(parent)?;
     }
     run(clone_command(file, into), None).map(|_| ())
 }

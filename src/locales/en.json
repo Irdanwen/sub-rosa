@@ -7142,7 +7142,7 @@
   "What was sent ({count} passages)": "What was sent ({count} passages)",
   "What went wrong?": "What went wrong?",
   "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.": "What will differ: the replay runs the code assistant without the app, so the app's own tools (your notes, connectors) are missing there, and each question you approved here is asked of the recipient at their terminal, or refused.",
-  "The recipient replays it only inside a jail: on Windows, the bundle can be inspected, not replayed.": "The recipient replays it only inside a jail: on Windows, the bundle can be inspected, not replayed.",
+  "The recipient checks and replays it only on a Mac, inside a jail: on Windows, the bundle can be neither checked nor replayed.": "The recipient checks and replays it only on a Mac, inside a jail: on Windows, the bundle can be neither checked nor replayed.",
   "{count} files leave in the bundle. A secret's value is refused when it is written as is or in a common encoding, but a run that encrypts or encodes one on purpose another way cannot be detected: check what the run wrote before you send the file.": "{count} files leave in the bundle. A secret's value is refused when it is written as is or in a common encoding, but a run that encrypts or encodes one on purpose another way cannot be detected: check what the run wrote before you send the file.",
   "What would you like to create?": "What would you like to create?",
   "What would you like to do with this note?": "What would you like to do with this note?",

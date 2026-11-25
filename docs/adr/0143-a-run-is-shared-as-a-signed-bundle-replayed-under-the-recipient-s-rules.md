@@ -359,3 +359,42 @@ amends the second addendum's points 1, 3 and 4 and decision 7 (Windows).
 
 Measured: the third report (`_pilot/p8-c88/rapport-pass3.md`) and the
 matrix.
+
+## Addendum 2026-11-25: fourth pass, after the third audit (8.0/10)
+
+The third audit found no high fault and one medium one. This addendum
+amends the third addendum's points 2, 3 and 4.
+
+1. **The jail is found on the fact, never assumed (M12).** A replay or a
+   resumption gives the runtime its turn only when the runtime's own
+   report of its launch says it is in the jail (`sandboxed`), not when a
+   jail is merely available: a runtime that started without its profile
+   (it could not be written: a full disk, a data folder it cannot write)
+   is stopped by its exact process before any step, and the bundle is
+   refused (`no_jail`). Git the same: every git on a received bundle's
+   data runs only once a jailed `git --version` has answered; where git
+   cannot be jailed (Windows), a received bundle's base is not read, so
+   `inspect` stops there too. This supersedes the third addendum's
+   "`inspect` stays available" for Windows.
+2. **What is shown: everything outside printable ASCII is escaped.** No
+   hand-kept list of invisible characters: in the question and the plan
+   of `inspect`, every character outside 0x20 to 0x7E is shown as
+   `\u{XXXX}`, the single space aside, runs of spaces counted. The plan
+   measures the command (the object the question asks about), never the
+   arguments' JSON.
+3. **Partial copies.** Any piece of sixteen characters of a known value
+   (the whole of a shorter one), anywhere in the whole text as written or
+   normalized, refuses the export. This takes in the rule on the start of
+   a value at a cut, which is removed (the audit's MY4 has no object
+   left). Normalization also decodes HTML numeric entities and drops the
+   colons of hex in pairs; a hex dump (`xxd`) is not decoded and stays
+   under the written limit, named in the doc as an example. A value known
+   only by its prints is matched whole.
+4. **The manifest's re-reading is guarded** by a test where only a tool's
+   version, at the export, carries the value.
+5. **npm's timestamped debug log** is left out of the comparison of tool
+   results by a written rule on its exact form (the message, then a path
+   ending `npm/_logs/<time>-debug-<n>.log`).
+
+Measured: the fourth report (`_pilot/p8-c88/rapport-pass4.md`) and the
+matrix.
