@@ -92,6 +92,7 @@ mod tests {
         let player = Arc::new(crate::code::bundle::replay::Player::new(
             &[],
             Path::new("/r"),
+            "",
         ));
         player.begin_turn(1);
         let proxy = super::super::start_tapped_completion_proxy(

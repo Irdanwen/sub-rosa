@@ -432,3 +432,22 @@ equivalent on macOS, where every git of a bundle is built through
 `sandbox-exec` with no fallback.
 
 Measured: `_pilot/merge/rapport-c88.md`.
+
+## Addendum 2026-11-26: merged with the auto mode and its firewall (C8.1, ADR-0141)
+
+What a bundle hands the runtime is text received from a third party. A
+replay's player puts the sender's prompt of each turn and each recorded
+answer (its text, its reasoning, its calls) in the run's Auto context under
+the sources `subrosa_bundle_prompt` and `subrosa_bundle_answer`, which the
+shared table of sources does not name, so `other`. The CLI does not record a
+replay's turn as the person's words (`replay::person_wrote`), so the judge
+has no `<person>` block for it, and an approval claimed in a bundle's text
+taints the run like any untrusted piece. Text never grants
+(`authority::may_grant`). A replay is still never in Auto (`mode_of`: plan
+or build only), and its questions are still asked at the recipient's
+terminal (`y` alone), never by C8.1's card decision. A resumption's prompt
+is the person's, typed on this device.
+
+The provenance journal already knows a replay: its row's and journal's
+`source` names the bundle (`replay-…`, `bundle-…`); the judge's decisions
+(C8.1's lines `permission` of judge `auto`) cannot occur in a replay.

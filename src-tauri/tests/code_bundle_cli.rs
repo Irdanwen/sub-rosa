@@ -2436,7 +2436,11 @@ fn a_turn_is_served_its_own_answers_alone() {
         },
         error: None,
     };
-    let player = Player::new(&[answer(1, 1), answer(2, 1), answer(3, 2)], Path::new("/r"));
+    let player = Player::new(
+        &[answer(1, 1), answer(2, 1), answer(3, 2)],
+        Path::new("/r"),
+        "",
+    );
     let request = br#"{"tools":[{"type":"function"}],"messages":[{"role":"user","content":"go"}]}"#;
     player.begin_turn(1);
     assert!(String::from_utf8(player.answer(request).2)

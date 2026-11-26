@@ -895,7 +895,11 @@ async fn drive<W: Write>(
     // The person's words, from the CLI's own prompt (pass 2, D1): the only
     // source of the judge's `<person>` block, never the turn the runtime
     // delivers back.
-    crate::code::auto::person_said(&ctx.state.run_id, prompt, &text);
+    // A bundle's replay: the turn is the sender's, received in the bundle,
+    // never the person's (C8.1); its player labels it `other`.
+    if crate::code::bundle::replay::person_wrote(ctx.args.bundle.as_ref()) {
+        crate::code::auto::person_said(&ctx.state.run_id, prompt, &text);
+    }
     // The turn opens with the person's message (the runtime's own
     // follow-ups within it are not turns).
     if let Some(recorder) = &recorder {

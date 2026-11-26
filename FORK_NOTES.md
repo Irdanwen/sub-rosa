@@ -7084,3 +7084,16 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
 - **À la re-fusion** : un nouveau littéral de `provenance::journal::Decision` porte `auto: None` ; une
   nouvelle valeur de juge ou un nouveau champ d'un corps est une décision de format (les deux
   vérificateurs, le corpus, l'ADR-0131).
+
+## Fusion de C8.8 avec C8.1 (2026-11-26)
+
+- **Conflits** : `code/cli/run.rs` (un rejeu ne demande aucun modèle, le juge d'Auto s'installe dans la branche qui
+  a une clé ; la demande d'approbation porte la paire de C8.1 et la commande du bundle ; un rejeu demande au
+  terminal, tout autre run passe par `card_decision` de C8.1) ; `timeline/shadow.rs` (`export` de C8.1 et `list` du
+  bundle) ; `provenance/verify.rs` ; `code/mod.rs` ; `lib.rs` (liste triée de C8.1, un commentaire sur une ligne pour
+  le plafond de 2000 lignes).
+- **Branchement** : le joueur d'un rejeu met le prompt de chaque tour et chaque réponse enregistrée dans le contexte
+  d'Auto du run, étiquetés `other` (`subrosa_bundle_prompt`, `subrosa_bundle_answer`, absents de
+  `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
+  `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
+- **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
