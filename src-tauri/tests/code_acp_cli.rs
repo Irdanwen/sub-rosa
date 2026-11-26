@@ -416,7 +416,16 @@ fn a_tool_off_the_list_stops_the_run() {
         &json!({"offer_tool": "CronCreate", "ask": "ls"}),
     );
     let (code, _, seen, err) = run(&case, &["--approvals", "once"]);
-    assert_eq!(seen["offer_status"], 400, "{seen}");
+    // The fake agent records the passthrough's 400 once its answer is
+    // back; the run may stop the agent before (the refusal closes the run,
+    // which cancels the session: the full gate of the merge of C8.1 saw it
+    // once). Then only the cancel is recorded, and the refusal is read on
+    // the run's own account below.
+    assert!(
+        seen["offer_status"] == 400
+            || (seen["offer_status"].is_null() && seen["cancelled"] == true),
+        "{seen}"
+    );
     // P2-B1: the token is closed at the first refusal; the next request,
     // sent at once, is refused (401) or finds the run already stopped,
     // and never reaches the operator; the run ends failed.
