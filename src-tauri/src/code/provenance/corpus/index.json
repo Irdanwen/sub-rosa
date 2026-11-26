@@ -2412,6 +2412,34 @@
       "name": "bad-58-note-of-another-commit",
       "outcome": null,
       "refused": "commit"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "sane-09-auto-judge",
+      "outcome": "verified",
+      "refused": null
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-80-auto-line-carries-the-action",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-81-auto-fields-on-another-judge",
+      "outcome": null,
+      "refused": "body"
+    },
+    {
+      "commit": null,
+      "facts": null,
+      "name": "bad-82-auto-label-unknown",
+      "outcome": null,
+      "refused": "body"
     }
   ]
 }

@@ -20,7 +20,7 @@ use crate::code::git_panel::git::Repo;
 use crate::code::repo_git::test_git;
 use crate::code::runs::{self, NewRun, Source};
 
-async fn pool() -> SqlitePool {
+pub(crate) async fn pool() -> SqlitePool {
     let pool = sqlx_sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")
@@ -30,7 +30,7 @@ async fn pool() -> SqlitePool {
     pool
 }
 
-async fn new_run(pool: &SqlitePool, id: &str, folder: &str) {
+pub(crate) async fn new_run(pool: &SqlitePool, id: &str, folder: &str) {
     runs::create(
         pool,
         &NewRun {
@@ -53,7 +53,7 @@ const AT: &str = "2026-11-19T10:00:00.000Z";
 
 /// The emitter's journal follows one run per process: the tests that
 /// follow one take turns.
-static FOLLOWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static FOLLOWING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn kr() -> journal::Keyer {
     journal::Keyer::new([5; 32])
@@ -1125,6 +1125,7 @@ async fn decisions_are_journaled_and_the_verdict_says_model_mode_and_engine() {
                 rule_key: Some("terminal:git push".into()),
                 tool: Some("terminal".into()),
                 trusted: (judge == "rules").then_some(true),
+                auto: None,
             },
         );
     }

@@ -5522,6 +5522,7 @@
   "Sub Rosa does not edit external skills.": "Sub Rosa bearbeitet keine externen Skills.",
   "Sub Rosa does not know what its option {option} does.": "Sub Rosa weiß nicht, was seine Option {option} bewirkt.",
   "Sub Rosa finished.": "Sub Rosa ist fertig.",
+  "Sub Rosa flagged text this session read as trying to steer the agent ({flags}). This request may come from it: approve it only if you asked for this yourself.": "Sub Rosa hat einen Text, den diese Sitzung gelesen hat, als Versuch markiert, den Agenten zu lenken ({flags}). Diese Anfrage kann daher stammen: Genehmigen Sie sie nur, wenn Sie das selbst verlangt haben.",
   "Sub Rosa found no command it could judge in this request.": "Sub Rosa hat in dieser Anfrage keinen Befehl gefunden, den es beurteilen kann.",
   "Sub Rosa has a question.": "Sub Rosa hat eine Frage.",
   "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.": "Sub Rosa hat die Dateien dieses Projekts, die Geheimnisse enthalten können, noch nicht vollständig aufgelistet, daher kann er eine davon lesen.",

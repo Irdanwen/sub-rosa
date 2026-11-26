@@ -178,7 +178,36 @@ enum Kind {
     /// A string whose form a later step checks (the checkpoint's key and
     /// signature: `bad_key`, `bad_signature`).
     Str,
+    /// A text or null (the auto judge's reason).
+    TextOrNull,
+    /// An array of words, at most 32 (the auto judge's findings).
+    Words,
+    /// An array of these words, at most 32 (the auto judge's labels).
+    WordsOf(&'static [&'static str]),
 }
+
+/// The `permission` line of the auto mode's judge (judge `auto`, lot C8.1,
+/// ADR-0131 addendum 2026-11-26): the fields of any `permission` line, then
+/// what the judge said. Never the action's text nor the context's.
+const AUTO_PERMISSION: &[(&str, Kind)] = &[
+    ("action", Kind::OneOf(&["allow", "deny", "ask"])),
+    ("by", Kind::OneOfOrNull(&[])),
+    ("call_key", Kind::HashOrNull),
+    ("cost_micro_usd", Kind::Int),
+    ("estimated", Kind::Bool),
+    ("findings", Kind::Words),
+    ("judge", Kind::OneOf(&["auto"])),
+    (
+        "labels",
+        Kind::WordsOf(&["user", "repo", "web", "agent", "other"]),
+    ),
+    ("prompt_version", Kind::WordOrNull),
+    ("reason", Kind::TextOrNull),
+    ("rule_key", Kind::HashOrNull),
+    ("tool", Kind::WordOrNull),
+    ("trusted", Kind::BoolOrNull),
+    ("why", Kind::WordOrNull),
+];
 
 /// The git modes a file entry may name.
 pub const MODES: &[&str] = &["100644", "100755", "120000", "160000"];
@@ -441,8 +470,19 @@ fn entries_ok(
     Ok(true)
 }
 
+/// Tests: whether `body` is one a `kind` line of version 1 may carry.
+#[cfg(test)]
+pub(crate) fn body_ok_for_tests(kind: &str, body: &Value) -> Result<(), String> {
+    body_ok(kind, body.as_object().ok_or("not an object")?)
+}
+
 fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
-    let fields = schema(kind);
+    let fields =
+        if kind == "permission" && body.get("judge").and_then(Value::as_str) == Some("auto") {
+            AUTO_PERMISSION
+        } else {
+            schema(kind)
+        };
     if body.len() != fields.len() || !fields.iter().all(|(key, _)| body.contains_key(*key)) {
         let expected: Vec<&str> = fields.iter().map(|(k, _)| *k).collect();
         return Err(format!(
@@ -475,6 +515,16 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
                 value.is_null() || value.as_str().is_some_and(|w| words.contains(&w))
             }
             Kind::Str => value.is_string(),
+            Kind::TextOrNull => value.is_null() || value.as_str().is_some_and(is_text),
+            Kind::Words => value.as_array().is_some_and(|items| {
+                items.len() <= 32 && items.iter().all(|w| w.as_str().is_some_and(is_word))
+            }),
+            Kind::WordsOf(words) => value.as_array().is_some_and(|items| {
+                items.len() <= 32
+                    && items
+                        .iter()
+                        .all(|w| w.as_str().is_some_and(|w| words.contains(&w)))
+            }),
             Kind::Files => match value {
                 Value::Array(items) => {
                     for item in items {

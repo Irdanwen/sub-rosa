@@ -233,3 +233,28 @@ jail with a played model (`_pilot/audit-c87/`). What changes:
   marks its answer to the session's process (`_meta.subrosa.by`), and the
   process takes the mark off before the runtime reads it. An answer without
   a mark is read as Sub Rosa's refusal, never as the person's.
+
+## Addendum 2026-11-26: C8.1's labels in an editor session (merge with C8.1)
+
+- **An editor session has no Auto** (`policy::DEFAULT_MODE`,
+  `auto_mode_is_off_in_acp`): every call the rules ask about is the
+  person's answer in the editor, once or no. No answer of Sub Rosa's ever
+  allows (the deadline, a stop and a request it cannot route or show all
+  refuse), and an editor never writes a rule ("for this session" and
+  "always" are not offered). So no editor answer approves a call without
+  the person's own gesture, whatever text the session read.
+- **What the session read and does not trust is said on the approval
+  itself.** When the run read text the runtime's scanner flagged, or that
+  claims an approval (C8.1's taint, `code::auto::state`, fed by the plugin
+  in Build too), the session's process marks the request
+  (`_meta.subrosa.untrusted`, the findings' words only, a mark the runtime
+  cannot write or take off), and the editor is shown a warning on the
+  request (after the rules' own summary when there is one,
+  `policy::editor_permission`): the request may come from that text,
+  approve it only if you asked for it.
+- **Where Auto would plug in.** If Auto ever comes to editor sessions, the
+  judge answers in the session's process, at `Relay::runtime_line` on a
+  `session/request_permission`, before the request is relayed (as the CLI's
+  arbiter answers before the person's card), with the run's taint already
+  at hand there; the facade's `editor_answer` stays the only way the
+  person's answer reaches the runtime.

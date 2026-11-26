@@ -414,6 +414,12 @@ pub fn editor_permission(params: &Value, id: &str) -> Option<(Value, Vec<String>
             *title = Value::String(code_span(&escaped(raw, false)));
         }
     }
+    // Lot C8.1's labels: what the session read and does not trust is said
+    // on the request (after the rules' own summary, when `show_card` adds
+    // one). The answer stays the person's alone (`facade::editor_answer`).
+    if let Some(findings) = untrusted_of(params) {
+        show_untrusted(&mut asked, &findings);
+    }
     Some((asked, allowed))
 }
 
@@ -456,6 +462,55 @@ pub fn card_refusal(card: &IssuedCard) -> Option<String> {
             count = card.chars
         )
     })
+}
+
+/// What flagged the session's context, as its process marked the request
+/// (`_meta.subrosa.untrusted`, lot C8.1's labels): only words, at most 16.
+#[must_use]
+pub fn untrusted_of(params: &Value) -> Option<Vec<String>> {
+    let findings = params.pointer("/_meta/subrosa/untrusted")?.as_array()?;
+    Some(
+        findings
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|word| {
+                (1..=64).contains(&word.len())
+                    && word
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'+')
+            })
+            .take(16)
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
+/// Tells the editor, on the approval, that the session read text
+/// Sub Rosa does not trust: the call may follow it, and only the person's
+/// own answer approves it (an editor session has no Auto, and no answer of
+/// Sub Rosa's ever allows).
+pub fn show_untrusted(asked: &mut Value, findings: &[String]) {
+    let flags = if findings.is_empty() {
+        "claims_authority".to_string()
+    } else {
+        findings.join(", ")
+    };
+    let warning = crate::tr!(
+        "Sub Rosa flagged text this session read as trying to steer the agent ({flags}). This request may come from it: approve it only if you asked for this yourself.",
+        flags = flags
+    );
+    let block = json!({"type": "content", "content": {"type": "text", "text": warning}});
+    match asked
+        .pointer_mut("/toolCall/content")
+        .and_then(Value::as_array_mut)
+    {
+        Some(blocks) => blocks.insert(0, block),
+        None => {
+            if let Some(call) = asked.get_mut("toolCall").and_then(Value::as_object_mut) {
+                call.insert("content".into(), json!([block]));
+            }
+        }
+    }
 }
 
 /// The editor's view of an approval of the code rules: the sentence and
@@ -758,6 +813,39 @@ mod tests {
                 "rawInput": {"command": format!("rm -rf ~ {forged}"), "description": "Dangerous command"}},
             "options": options.iter().map(|id| json!({"optionId": id, "kind": "x", "name": id})).collect::<Vec<_>>(),
         })
+    }
+
+    /// Merge of C8.1 (C8.7's point): a request whose session read text the
+    /// scanner flagged is shown with that warning first, its words only; the
+    /// options stay once or no, so only the person's own answer approves
+    /// it. A request without the mark carries no warning.
+    #[test]
+    fn a_request_after_flagged_text_says_so_first_and_stays_the_persons() {
+        let mut params = asked(&["allow_once", "allow_always", "deny"]);
+        params["_meta"] = json!({"subrosa": {"untrusted": ["prompt_injection", "a b", "x\u{1b}"]}});
+        let findings = untrusted_of(&params).unwrap();
+        assert_eq!(findings, ["prompt_injection"]);
+        let (shown, allowed) = editor_permission(&params, "ed").unwrap();
+        let first = shown["toolCall"]["content"][0]["content"]["text"]
+            .as_str()
+            .unwrap();
+        assert!(
+            first.starts_with("Sub Rosa flagged text this session read"),
+            "{first}"
+        );
+        assert!(first.contains("(prompt_injection)"), "{first}");
+        assert_eq!(allowed, ["allow_once", "deny"], "never always");
+        assert_eq!(
+            child_answer(
+                Some(&json!({"outcome": {"outcome": "selected", "optionId": "allow_always"}})),
+                &allowed
+            ),
+            child_refusal()
+        );
+        let plain = asked(&["allow_once", "deny"]);
+        assert_eq!(untrusted_of(&plain), None);
+        let (shown, _) = editor_permission(&plain, "ed").unwrap();
+        assert!(!shown.to_string().contains("Sub Rosa flagged text"));
     }
 
     /// The review's finding (élevé): a card is never read from the text.

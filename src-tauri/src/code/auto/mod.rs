@@ -98,6 +98,8 @@ mod path_tests;
 #[path = "corpus_prison.rs"]
 mod prison;
 #[cfg(test)]
+mod provenance_tests;
+#[cfg(test)]
 mod served_tests;
 
 use serde::{Deserialize, Serialize};

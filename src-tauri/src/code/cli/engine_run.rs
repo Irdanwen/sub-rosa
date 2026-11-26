@@ -1607,6 +1607,7 @@ impl EngineRun<'_> {
                     rule_key: None,
                     tool: tool.clone(),
                     trusted: None,
+                    auto: None,
                 },
             );
         };

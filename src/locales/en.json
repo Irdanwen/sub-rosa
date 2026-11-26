@@ -5522,6 +5522,7 @@
   "Sub Rosa does not edit external skills.": "Sub Rosa does not edit external skills.",
   "Sub Rosa does not know what its option {option} does.": "Sub Rosa does not know what its option {option} does.",
   "Sub Rosa finished.": "Sub Rosa finished.",
+  "Sub Rosa flagged text this session read as trying to steer the agent ({flags}). This request may come from it: approve it only if you asked for this yourself.": "Sub Rosa flagged text this session read as trying to steer the agent ({flags}). This request may come from it: approve it only if you asked for this yourself.",
   "Sub Rosa found no command it could judge in this request.": "Sub Rosa found no command it could judge in this request.",
   "Sub Rosa has a question.": "Sub Rosa has a question.",
   "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.": "Sub Rosa has not finished listing this project's files that may hold secrets, so it may read one.",

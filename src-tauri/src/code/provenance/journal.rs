@@ -615,12 +615,33 @@ pub struct Decision {
     pub tool: Option<String>,
     /// The folder's trust, when the rules said it.
     pub trusted: Option<bool>,
+    /// What the auto mode's judge said, for its own decisions (judge
+    /// `auto`, lot C8.1 merged with C8.2).
+    pub auto: Option<Box<AutoVerdict>>,
+}
+
+/// The auto mode's judge's decision about a call, as its `permission` line
+/// carries it (ADR-0131 addendum 2026-11-26): its short reason, why it
+/// went to the person, the labels of what it read, the scanner's findings,
+/// what it cost and its prompt's version. Never the action's text nor the
+/// context's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoVerdict {
+    /// The judge's short reason, masked and in printable ASCII (a `text`).
+    pub reason: Option<String>,
+    /// Why the person decides (`unread`, `failed:<code>`, `signal`...).
+    pub why: Option<String>,
+    pub labels: Vec<String>,
+    pub findings: Vec<String>,
+    pub cost_micro_usd: u64,
+    pub estimated: bool,
+    pub prompt_version: Option<String>,
 }
 
 /// The body of a `permission` line.
 #[must_use]
 pub fn permission_body(decision: &Decision, keyer: &Keyer) -> Value {
-    json!({
+    let mut body = json!({
         "judge": decision.judge,
         "action": decision.action,
         "by": decision.by,
@@ -628,7 +649,94 @@ pub fn permission_body(decision: &Decision, keyer: &Keyer) -> Value {
         "rule_key": keyer.of("rule", decision.rule_key.as_deref()),
         "tool": decision.tool.as_deref().and_then(filters::safe_tool).map_or(Value::Null, Value::String),
         "trusted": decision.trusted,
-    })
+    });
+    if let (Some(auto), Some(fields)) = (&decision.auto, body.as_object_mut()) {
+        let words = |list: &[String]| -> Value {
+            Value::Array(
+                list.iter()
+                    .filter(|word| format::is_word(word))
+                    .take(AUTO_WORDS)
+                    .map(|word| Value::String(word.clone()))
+                    .collect(),
+            )
+        };
+        let reason = auto.reason.as_deref().filter(|text| format::is_text(text));
+        let why = auto.why.as_deref().filter(|word| format::is_word(word));
+        let version = auto
+            .prompt_version
+            .as_deref()
+            .filter(|word| format::is_word(word));
+        fields.insert("reason".into(), json!(reason));
+        fields.insert("why".into(), json!(why));
+        fields.insert("labels".into(), words(&auto.labels));
+        fields.insert("findings".into(), words(&auto.findings));
+        fields.insert(
+            "cost_micro_usd".into(),
+            json!(auto.cost_micro_usd.min(format::MAX_SAFE_INT)),
+        );
+        fields.insert("estimated".into(), json!(auto.estimated));
+        fields.insert("prompt_version".into(), json!(version));
+    }
+    body
+}
+
+/// The most labels and findings an auto line carries, each.
+const AUTO_WORDS: usize = 32;
+
+/// The auto mode's judge decided about a call of `run_id` (lot C8.1): its
+/// `permission` line, judge `auto`. `allow` and `deny` are the judge's,
+/// `ask` is a call it handed to the person (and why). A taint or its lift
+/// is no decision about a call: it has no line. The CLI and the app write
+/// it the same way, from `code::auto::journal::write`.
+pub fn auto_decided(decision: &crate::code::auto::journal::Decision) {
+    let action = match decision.outcome {
+        "allow" => "allow",
+        "deny" => "deny",
+        "person" => "ask",
+        _ => return,
+    };
+    let home = std::env::var("HOME").ok();
+    let reason = short_text(&crate::code::auto::mask::mask(
+        &decision.reason,
+        home.as_deref(),
+    ));
+    decided(
+        &decision.run_id,
+        Decision {
+            judge: "auto",
+            action,
+            by: None,
+            call_id: None,
+            rule_key: None,
+            tool: (!decision.tool.is_empty()).then(|| decision.tool.clone()),
+            trusted: None,
+            auto: Some(Box::new(AutoVerdict {
+                reason,
+                why: (!decision.why.is_empty()).then(|| decision.why.clone()),
+                labels: decision
+                    .labels
+                    .iter()
+                    .map(|label| label.as_str().to_string())
+                    .collect(),
+                findings: decision.findings.clone(),
+                cost_micro_usd: (decision.cost_usd.max(0.0) * 1_000_000.0).round() as u64,
+                estimated: decision.estimated,
+                prompt_version: Some(decision.prompt_version.to_string()),
+            })),
+        },
+    );
+}
+
+/// `text` as a line's `text` form: printable ASCII (any other character a
+/// space), its spaces folded, at most 200 bytes; `None` when nothing is left.
+fn short_text(text: &str) -> Option<String> {
+    let ascii: String = text
+        .chars()
+        .map(|c| if (' '..='~').contains(&c) { c } else { ' ' })
+        .collect();
+    let folded = ascii.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cut: String = folded.chars().take(200).collect();
+    (!cut.is_empty()).then_some(cut)
 }
 
 /// An engine's permission request and the answer it got: its `permission`
@@ -657,6 +765,7 @@ pub fn engine_answered(
             rule_key: None,
             tool,
             trusted: None,
+            auto: None,
         },
     );
 }

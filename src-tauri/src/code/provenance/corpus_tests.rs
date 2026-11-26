@@ -117,6 +117,22 @@ fn permission(judge: &str, action: &str) -> (String, Value) {
     )
 }
 
+/// The auto mode's judge's line (merge of C8.1): what it said, never the
+/// action's text.
+fn auto_permission(action: &str) -> (String, Value) {
+    (
+        "permission".into(),
+        json!({
+            "judge": "auto", "action": action, "by": null, "call_key": null, "rule_key": null,
+            "tool": "terminal", "trusted": null,
+            "reason": if action == "ask" { Value::Null } else { json!("an ordinary step") },
+            "why": if action == "ask" { json!("signal") } else { Value::Null },
+            "labels": ["user", "web"], "findings": ["sys_prompt_override"],
+            "cost_micro_usd": 250, "estimated": false, "prompt_version": "auto-classifier-v1",
+        }),
+    )
+}
+
 fn jailed(sandboxed: bool) -> (String, Value) {
     ("sandbox".into(), json!({ "sandboxed": sandboxed }))
 }
@@ -1361,6 +1377,47 @@ fn cases() -> Vec<Case> {
     );
     attached.commit = Some("f".repeat(40));
     out.push(attached);
+    // The auto mode's judge (merge of C8.1): its line verifies; the
+    // action's text in it, its fields on another judge, or a label no
+    // version knows are refused.
+    let judged = [
+        started(),
+        jailed(true),
+        auto_permission("allow"),
+        auto_permission("ask"),
+        tool(1),
+        run_end(),
+    ];
+    out.push(case(
+        "sane-09-auto-judge",
+        note(&build(&judged, &key)),
+        None,
+        None,
+    ));
+    let mut carried = judged.clone();
+    carried[2].1["command"] = json!("rm -rf ~/old-notes");
+    out.push(case(
+        "bad-80-auto-line-carries-the-action",
+        note(&build(&carried, &key)),
+        None,
+        Some("body"),
+    ));
+    let mut other = judged.clone();
+    other[2].1["judge"] = json!("rules");
+    out.push(case(
+        "bad-81-auto-fields-on-another-judge",
+        note(&build(&other, &key)),
+        None,
+        Some("body"),
+    ));
+    let mut label = judged.clone();
+    label[2].1["labels"] = json!(["admin"]);
+    out.push(case(
+        "bad-82-auto-label-unknown",
+        note(&build(&label, &key)),
+        None,
+        Some("body"),
+    ));
     out
 }
 

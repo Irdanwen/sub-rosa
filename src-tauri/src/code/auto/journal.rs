@@ -6,12 +6,14 @@
 //! scanner's findings, the cost, the prompt's version. Never the action's
 //! text nor the context's: those may hold what masking missed.
 //!
-//! The run's provenance journal (lot C8.2) is not merged yet: [`set_hook`]
-//! is the seam where it will take each decision as a line of its own
-//! (`_pilot/suivis.md`).
+//! Each decision about a call is also a `permission` line of the run's
+//! provenance journal (lot C8.2, merged with C8.1): judge `auto`, with the
+//! same fields but the time and the run (`provenance::journal::
+//! auto_decided`). The CLI and the app write it the same way, from
+//! [`write`]: a direct call, so no entry point can leave it unset.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use serde::Serialize;
 
@@ -34,15 +36,6 @@ pub struct Decision {
     pub cost_usd: f64,
     pub estimated: bool,
     pub prompt_version: &'static str,
-}
-
-type Hook = Box<dyn Fn(&Decision) + Send + Sync>;
-
-static HOOK: OnceLock<Hook> = OnceLock::new();
-
-/// The provenance journal's seam (lot C8.2): called with every decision.
-pub fn set_hook(hook: Hook) {
-    let _ = HOOK.set(hook);
 }
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -89,9 +82,9 @@ fn file_name(run_id: &str) -> Option<String> {
 /// Writes `decision`; a journal that cannot be written is said in the log,
 /// never a reason to allow anything.
 pub fn write(decision: &Decision) {
-    if let Some(hook) = HOOK.get() {
-        hook(decision);
-    }
+    // The run's provenance journal takes it first (a decision about a
+    // call; a taint has no line there).
+    crate::code::provenance::journal::auto_decided(decision);
     let (Some(dir), Some(name)) = (dir(), file_name(&decision.run_id)) else {
         tracing::warn!("the auto mode's journal has no folder; a decision was not kept");
         return;

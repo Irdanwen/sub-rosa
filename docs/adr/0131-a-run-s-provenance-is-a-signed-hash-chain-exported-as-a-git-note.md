@@ -818,3 +818,31 @@ though a database has nothing to do in a synchronised folder.
   lets it pass, complete (`a_follower_that_settles_during_the_wait_lets_the_seal_pass`);
   the app's exit waits, within `EXIT_PATIENCE`, for a writer that still
   has lines in its queue (`the_app_s_exit_waits_for_a_writer_with_lines_in_its_queue`).
+
+## Addendum 2026-11-26: the auto mode's judge writes `permission` lines (merge with C8.1)
+
+- **Each decision of the auto mode's judge about a call is a `permission`
+  line of the run's journal**, judge `auto` (lot C8.1, ADR-0141): `allow`
+  and `deny` are the judge's, `ask` a call it handed to the person. A taint
+  of the run, or the person lifting it, decides no call and has no line.
+  The CLI and the app write it the same way: `code::auto::journal::write`
+  calls `provenance::journal::auto_decided` directly, so no entry point can
+  leave it unset (the seam `set_hook` that waited for C8.2 is gone).
+- **Its body is the `permission` body and what the judge said**, closed
+  like every body: `reason` (a text or null: the judge's short reason,
+  masked as the judge's input is, in printable ASCII, at most 200 bytes),
+  `why` (a word or null: why the person decides), `labels` (at most 32 of
+  `user repo web agent other`), `findings` (at most 32 words: the scanner's
+  pattern ids), `cost_micro_usd` (an integer), `estimated` (a boolean),
+  `prompt_version` (a word or null); `by` is null, `call_key` and
+  `rule_key` null. Never the action's text nor the context's: those may
+  hold what masking missed, and they stay in neither journal.
+- **The format stays version 1.** Version 1 had shipped in no release: no
+  verifier in the wild reads it. A verifier of C8.2's first state refuses a
+  journal with an auto line (a judge it does not know), which is the
+  format's rule (fail closed), not a silent pass. Both verifiers (the
+  app's, and `scripts/provenance_verify.py` written from this ADR) take the
+  auto body only for judge `auto`, and the `permission` body of version 1
+  for the three others; the corpus has a healthy note with two auto lines
+  and three refused ones (the action's text carried, the auto fields on
+  another judge, a label no version knows).

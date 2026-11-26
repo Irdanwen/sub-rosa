@@ -350,6 +350,17 @@ SCHEMA = {
     "permission": {"action": one_of("allow", "deny", "ask"), "by": or_null(one_of("policy", "classifier")),
                    "call_key": HASH_N, "judge": one_of("rules", "hooks", "engine"), "rule_key": HASH_N,
                    "tool": WORD_N, "trusted": or_null(is_bool)},
+    # The auto mode's judge (judge "auto"): the fields of any permission line,
+    # then what the judge said; never the action's text nor the context's.
+    "permission.auto": {"action": one_of("allow", "deny", "ask"), "by": lambda v: v is None,
+                        "call_key": HASH_N, "judge": one_of("auto"), "rule_key": HASH_N,
+                        "tool": WORD_N, "trusted": or_null(is_bool), "reason": or_null(is_text),
+                        "why": WORD_N, "cost_micro_usd": is_int, "estimated": is_bool,
+                        "prompt_version": WORD_N,
+                        "labels": lambda v: isinstance(v, list) and len(v) <= 32
+                        and all(x in ("user", "repo", "web", "agent", "other") for x in v),
+                        "findings": lambda v: isinstance(v, list) and len(v) <= 32
+                        and all(is_word(x) for x in v)},
     "model.usage": {"cached_tokens": is_int, "cost_micro_usd": or_null(is_int), "estimated": is_bool,
                     "input_tokens": is_int, "model": WORD_N, "output_tokens": is_int, "receipt": receipt_ok,
                     "route_declared": WORD_N},
@@ -427,7 +438,8 @@ def verify(note_bytes, trusted, facts=None, attached=None):
         kind, body = line["type"], line["body"]
         if kind not in TYPES:
             raise Refused("type", i, "a type version 1 does not know")
-        schema = SCHEMA[kind]
+        auto = kind == "permission" and isinstance(body, dict) and body.get("judge") == "auto"
+        schema = SCHEMA["permission.auto" if auto else kind]
         if set(body) != set(schema):
             raise Refused("body", i, "other fields")
         for key in sorted(schema):

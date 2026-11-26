@@ -1127,6 +1127,7 @@ fn journal_decision(
                 .map(str::to_string),
             tool,
             trusted,
+            auto: None,
         },
     );
 }

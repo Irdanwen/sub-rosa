@@ -7000,3 +7000,23 @@ Toujours aucun fichier upstream de June modifié.
 - **À la re-fusion** : toute nouvelle réponse de la façade à une approbation
   passe par `policy::answered`, sinon le journal la lit comme un refus de Sub
   Rosa (`classifier`).
+
+## Fusion de C8.1 avec C8.2 et C8.7 (2026-11-26)
+
+- **Le juge d'Auto écrit dans le journal de provenance.** `code/auto/journal.rs::write` appelle
+  directement `code/provenance/journal.rs::auto_decided` (le crochet `set_hook` qui attendait C8.2 est
+  retiré) : chaque décision sur un appel (allow, deny, ask) devient une ligne `permission` de juge `auto`,
+  avec la raison courte (masquée, ASCII imprimable, 200 octets au plus), le pourquoi, les étiquettes, les
+  constats du scanner, le coût, la version du prompt ; jamais le texte de l'action ni le contexte. Les deux
+  vérificateurs (`provenance/verify.rs`, `scripts/provenance_verify.py`) prennent ce corps pour le juge
+  `auto` seulement ; corpus : `sane-09-auto-judge`, `bad-80` à `bad-82` (addendum 2026-11-26 de
+  l'ADR-0131). Test : `code::auto::provenance_tests`.
+- **Une session d'éditeur voit le texte non fiable.** Pas d'Auto en ACP (`policy::DEFAULT_MODE`) : toute
+  approbation est la réponse de la personne dans l'éditeur. Quand le run a lu un texte signalé (la
+  contamination de C8.1), le processus de session marque la demande (`_meta.subrosa.untrusted`) et
+  `policy::editor_permission` y ajoute l'avertissement (addendum 2026-11-26 de l'ADR-0142).
+- **Le dossier temporaire d'une session d'éditeur** (`sr-jacp/<id>`) est maintenant dans la racine des runs
+  de C8.1 (`runs_root_real`), où `prepare_jail_tmp_named` les pose tous ; son ménage aussi.
+- **À la re-fusion** : un nouveau littéral de `provenance::journal::Decision` porte `auto: None` ; une
+  nouvelle valeur de juge ou un nouveau champ d'un corps est une décision de format (les deux
+  vérificateurs, le corpus, l'ADR-0131).
