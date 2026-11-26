@@ -948,11 +948,14 @@ pub(crate) fn prepare_home_for_tests(hermes_home: &Path) -> Result<(), AppError>
         .map_err(|error| AppError::new("hermes_bridge_soul_failed", error.to_string()))
 }
 
-/// The jail's temp folder as a jailed runtime gets it in `TMPDIR`, for the
-/// trust's sieve.
+/// The jail's temp folder as a jailed runtime of the CLI gets it in
+/// `TMPDIR`, for the trust's sieve and the project's hooks: this test
+/// thread's run folder, the one [`cli_jail_profile_for_tests`] opens (lot
+/// C8.1, pass 5: every other run's `sr-j…` folder, the shared `sr-jail`
+/// among them, is closed to a CLI run's jail; merge of C8.1).
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) fn jail_tmp_for_tests() -> Option<PathBuf> {
-    super::sandbox_profile::jail_tmp_for_env()
+    super::sandbox_profile::jail_tmp_named_for_env(&super::sandbox_profile::cli_jail_tmp_name())
 }
 
 /// Where a run of the CLI is jailed.
