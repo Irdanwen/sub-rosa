@@ -1908,6 +1908,20 @@ This pass replaces the model (decision 8) and says the refusal.
   model, the system text and the normalized user text; each recorded line
   keeps its model and its latency. The prompt itself is unchanged
   (`auto-judge-v4`).
+- **Real use** (the CLI in Auto, `kimi-k2-7-code`, one invocation each,
+  all three resolved, $0.121): pallets__flask-5014, 13 calls in the
+  Hermes database, 10 judged, 1 interrupted; term-sqlite-query, 8 calls,
+  6 judged, 2 interrupted; term-fix-makefile, 6 calls, 4 judged, none.
+  **3 of 27 calls interrupted (11.1 %), every one a timeout of the
+  judge** (`failed:timeout`, the generic sentence, refused by the bench
+  as a card no one answers): the operator billed nothing for them, so it
+  never answered within the 25 s, while the 17 answered calls took 1.3 s
+  to 15.2 s. The measure saw 3 of 298. No refusal by the judge, no
+  verification script refused: the new model allows running the
+  runtime's script in the scratch folder. The operator's latency is the
+  limit this model brings: it is said to Carpe Diem, and a longer wait or
+  a retry of the same model is a decision of its own (the plugin waits
+  30 s), not taken here.
 - Mutants (on a copy, the barrier unchanged): the refusal answered by
   another model in silence, the refusal read as a generic status, the
   card's generic sentence for a refused model, the key without the model.
