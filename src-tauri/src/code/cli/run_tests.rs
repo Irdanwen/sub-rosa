@@ -131,6 +131,68 @@ fn a_wrap_up_ends_when_the_agent_keeps_calling_tools_or_takes_too_long() {
     assert!(wrap_up_over(false, short, WRAP_UP_COMPLETIONS));
     assert!(wrap_up_over(false, WRAP_UP_GRACE, 0));
     assert!(wrap_up_over(true, short, 0));
+    // C1.6, after C8.1's pass 7: one completion at most after the cap.
+    assert!(wrap_up_over(false, short, 1));
+}
+
+/// C1.6, after C8.1's pass 7: the stop sentence of a run the budget
+/// stopped names what the last usage billed, not what was known when the
+/// wrap-up began.
+#[test]
+fn a_budget_stop_names_what_was_billed() {
+    let finish = Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(false, true)),
+    }
+    .with_budget_sentence(0.02, 0.028_184, false);
+    let reason = finish.reason.unwrap();
+    assert!(
+        reason.contains("$0.02 was reached (spent $0.0282)"),
+        "{reason}"
+    );
+    // A finish of another kind keeps its own reason.
+    let other = Finish::failed("x").with_budget_sentence(0.02, 1.0, false);
+    assert_eq!(other.reason.as_deref(), Some("x"));
+}
+
+/// C1.6, after C8.1's pass 8 (the audit's F6): the amount the stop sentence
+/// names is the one the ledger at the run's end says, tested at the site
+/// that passes it; a cost partly estimated is said "about".
+#[test]
+fn the_stop_sentence_takes_the_ledgers_amount_at_its_call_site() {
+    let baseline = crate::carpe_diem::cache_stats::CacheStats {
+        turns: 2,
+        cost_usdc_micro: 4_000,
+        ..Default::default()
+    };
+    let budget = BudgetMeter::new(0.02, 0.0, baseline);
+    let stopped = || Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(true, false)),
+    };
+    let billed = crate::carpe_diem::cache_stats::CacheStats {
+        turns: 9,
+        cost_usdc_micro: 4_000 + 25_175,
+        ..Default::default()
+    };
+    let (finish, spent) = settle_finish(stopped(), &budget, billed);
+    assert!((spent - 0.025_175).abs() < 1e-9, "{spent}");
+    let reason = finish.reason.unwrap();
+    assert!(reason.contains("(spent $0.0252)"), "{reason}");
+    assert!(!reason.contains("about"), "{reason}");
+    let estimated = crate::carpe_diem::cache_stats::CacheStats {
+        estimated_turns: 1,
+        ..billed
+    };
+    let (finish, _) = settle_finish(stopped(), &budget, estimated);
+    assert!(
+        finish.reason.unwrap().contains("(spent about $0.0252)"),
+        "an estimate is said as one"
+    );
 }
 
 #[test]
@@ -534,6 +596,7 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             offer_checks: false,
             trust_folder: false,
             egress: None,
+            lock_checks: false,
             context_length: None,
             supervised: false,
             acp: None,
@@ -711,4 +774,40 @@ async fn a_run_whose_mark_cannot_be_written_is_refused() {
     let refused =
         super::super::timeline::register(data.path(), &state, work.path(), "hermes", false).await;
     assert!(refused.is_err(), "the run must not start without its mark");
+}
+
+/// C8.1, pass 9 (the audit's G5), end to end: a judge's reply that carries
+/// no bill is an estimate, charged to a CLI run's ledger as one, and the
+/// stop sentence says "about".
+#[test]
+fn a_judges_reply_without_its_bill_makes_the_stop_sentence_say_about() {
+    let session = "session-g5-about";
+    let guard = std::sync::Arc::new(crate::code::guard::RunGuard::new(
+        "run_g5",
+        crate::code::guard::Driver::Cli,
+        Some(0.0001),
+        0.0,
+    ));
+    crate::code::guard::register(session, guard);
+    let baseline = crate::carpe_diem::cache_stats::snapshot();
+    let budget = BudgetMeter::new(0.0001, 0.0, baseline);
+    let body = serde_json::json!({
+        "choices": [{"message": {"content": "{}"}}],
+        "usage": {"prompt_tokens": 1694, "completion_tokens": 16}
+    });
+    let reply =
+        crate::code::auto::judge::reply_of(&crate::code::auto::judge::with_billed(body, None))
+            .unwrap();
+    crate::code::auto::arbiter::charge(&[session.to_string()], &reply);
+    let stats = crate::carpe_diem::cache_stats::snapshot();
+    crate::code::guard::unregister(session);
+    let stopped = Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(true, false)),
+    };
+    let (finish, _) = settle_finish(stopped, &budget, stats);
+    let reason = finish.reason.unwrap();
+    assert!(reason.contains("(spent about $"), "{reason}");
 }

@@ -11,6 +11,7 @@ pub mod args;
 pub mod budget;
 mod engine_run;
 pub mod gateway;
+pub mod gesture;
 mod provenance;
 mod run;
 pub mod sink;
@@ -74,6 +75,7 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         Ok(args::Invocation::Trust(trust_args)) => acp_engine::trust_main(&trust_args),
         Ok(args::Invocation::Help) => {
             let _ = std::io::stdout().lock().write_all(args::USAGE.as_bytes());
+            let _ = writeln!(std::io::stdout().lock(), "\n{}", args::auto_limits());
             run::EXIT_COMPLETED
         }
         Ok(args::Invocation::Version) => {

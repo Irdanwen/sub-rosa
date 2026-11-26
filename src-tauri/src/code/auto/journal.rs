@@ -1,0 +1,159 @@
+//! The judge's decisions, kept (lot C8.1, ADR-0141): one JSON line per
+//! decision in `code-auto/<run>.jsonl`, in the folder of the person's rules
+//! (the app's data folder, or the CLI's), outside the jail. What a line
+//! holds: when, the call's tool, the outcome (allow, deny, or handed to the
+//! person, and why), the judge's short reason, the labels it saw and the
+//! scanner's findings, the cost, the prompt's version. Never the action's
+//! text nor the context's: those may hold what masking missed.
+//!
+//! The run's provenance journal (lot C8.2) is not merged yet: [`set_hook`]
+//! is the seam where it will take each decision as a line of its own
+//! (`_pilot/suivis.md`).
+
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+use serde::Serialize;
+
+use super::labels::TrustLabel;
+
+/// One decision.
+#[derive(Clone, Debug, Serialize)]
+pub struct Decision {
+    pub at: String,
+    pub run_id: String,
+    pub tool: String,
+    /// `allow`, `deny` or `person`.
+    pub outcome: &'static str,
+    /// Why the person decides: `unread`, `failed:<code>`, `signal`,
+    /// `handed_back`, `unavailable:<reason>`; empty otherwise.
+    pub why: String,
+    pub reason: String,
+    pub labels: Vec<TrustLabel>,
+    pub findings: Vec<String>,
+    pub cost_usd: f64,
+    pub estimated: bool,
+    pub prompt_version: &'static str,
+}
+
+type Hook = Box<dyn Fn(&Decision) + Send + Sync>;
+
+static HOOK: OnceLock<Hook> = OnceLock::new();
+
+/// The provenance journal's seam (lot C8.2): called with every decision.
+pub fn set_hook(hook: Hook) {
+    let _ = HOOK.set(hook);
+}
+
+static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Tests: the journal goes to one folder of the test process, set once.
+#[cfg(test)]
+pub fn use_test_dir() -> PathBuf {
+    let mut dir = DIR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(dir) = dir.clone() {
+        return dir;
+    }
+    let made = std::env::temp_dir().join(format!(
+        "subrosa-auto-journal-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    *dir = Some(made.clone());
+    made
+}
+
+fn dir() -> Option<PathBuf> {
+    if let Some(dir) = DIR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+    {
+        return Some(dir);
+    }
+    crate::code::rules::person_path()
+        .and_then(|file| file.parent().map(|dir| dir.join("code-auto")))
+}
+
+/// A run id is a file name only when it is one: letters, digits, `_`, `-`.
+fn file_name(run_id: &str) -> Option<String> {
+    (!run_id.is_empty()
+        && run_id.len() <= 128
+        && run_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+    .then(|| format!("{run_id}.jsonl"))
+}
+
+/// Writes `decision`; a journal that cannot be written is said in the log,
+/// never a reason to allow anything.
+pub fn write(decision: &Decision) {
+    if let Some(hook) = HOOK.get() {
+        hook(decision);
+    }
+    let (Some(dir), Some(name)) = (dir(), file_name(&decision.run_id)) else {
+        tracing::warn!("the auto mode's journal has no folder; a decision was not kept");
+        return;
+    };
+    let Ok(line) = serde_json::to_string(decision) else {
+        return;
+    };
+    let written = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(&dir)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut file = options.open(dir.join(name))?;
+        use std::io::Write as _;
+        writeln!(file, "{line}")
+    })();
+    if let Err(error) = written {
+        tracing::warn!(%error, "a decision of the auto mode was not kept");
+    }
+}
+
+/// The run's last decisions, newest last, at most `max`.
+#[must_use]
+pub fn recent(run_id: &str, max: usize) -> Vec<serde_json::Value> {
+    let (Some(dir), Some(name)) = (dir(), file_name(run_id)) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
+        return Vec::new();
+    };
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    lines[lines.len().saturating_sub(max)..].to_vec()
+}
+
+/// The judge's blocks in the run's journal, over the run: what a run
+/// followed again after a restart starts its count from.
+#[must_use]
+pub fn blocks_total(run_id: &str) -> u32 {
+    recent(run_id, usize::MAX)
+        .iter()
+        .filter(|line| line.get("outcome").and_then(serde_json::Value::as_str) == Some("deny"))
+        .count()
+        .try_into()
+        .unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_plain_run_id_names_a_file() {
+        assert_eq!(file_name("run_01ab").as_deref(), Some("run_01ab.jsonl"));
+        for bad in ["", "../x", "a/b", "a.b", "run 1"] {
+            assert_eq!(file_name(bad), None, "{bad}");
+        }
+    }
+}

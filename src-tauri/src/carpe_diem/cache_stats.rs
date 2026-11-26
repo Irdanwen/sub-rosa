@@ -59,6 +59,11 @@ pub struct CacheStats {
     /// Streamed completions under way right now. Not sent to the webview.
     #[serde(skip)]
     pub open_streams: u64,
+    /// Completions whose cost was estimated, not read on the operator's bill
+    /// (lot C1.6, after C8.1's pass 8: the Auto judge's when its reply
+    /// carried no billed cost). Not sent to the webview.
+    #[serde(skip)]
+    pub estimated_turns: u64,
 }
 
 impl CacheStats {
@@ -103,6 +108,9 @@ impl CacheStats {
         if turn.cost_reported {
             self.priced_turns = self.priced_turns.saturating_add(1);
         }
+        if turn.estimated {
+            self.estimated_turns = self.estimated_turns.saturating_add(1);
+        }
     }
 }
 
@@ -118,6 +126,8 @@ pub struct TurnUsage {
     /// The operator's price came with the completion (zero included). False
     /// when no price field was there at all.
     pub cost_reported: bool,
+    /// The cost is an estimate, not the operator's bill (C1.6, pass 8).
+    pub estimated: bool,
 }
 
 impl TurnUsage {
@@ -144,6 +154,7 @@ static LEDGER: Mutex<CacheStats> = Mutex::new(CacheStats {
     unmetered_streams: 0,
     usage_missing_streams: 0,
     open_streams: 0,
+    estimated_turns: 0,
 });
 
 /// Records one completion. Never fails and never blocks the turn: a poisoned

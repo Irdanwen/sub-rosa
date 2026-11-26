@@ -74,6 +74,10 @@ struct Finish {
     reason: Option<String>,
     /// What the agent said is left, when the budget stopped the run.
     remaining: Option<String>,
+    /// How the turn ended when the budget stopped the run: the reason is
+    /// written once the last completion is metered, with what was billed
+    /// (C1.6, after C8.1's pass 7).
+    budget_tail: Option<&'static str>,
 }
 
 impl Finish {
@@ -82,7 +86,17 @@ impl Finish {
             status,
             reason,
             remaining: None,
+            budget_tail: None,
         }
+    }
+
+    /// The budget's stop sentence, with `spent` as billed by the last usage
+    /// received, once the run's last completion is metered.
+    fn with_budget_sentence(mut self, limit_usd: f64, spent_usd: f64, estimated: bool) -> Self {
+        if let Some(tail) = self.budget_tail.take() {
+            self.reason = Some(budget_sentence(limit_usd, spent_usd, tail, estimated));
+        }
+        self
     }
 
     fn failed(reason: impl Into<String>) -> Self {
@@ -329,10 +343,12 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     local_session::clear();
     let egress_lost = session.egress_lost;
     let stats = cache_stats::snapshot();
-    state.spent_usd = budget.spent_usd(stats);
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
+    // The budget's stop sentence names what the last usage billed (C1.6).
+    let (finish, spent) = settle_finish(finish, &budget, stats);
+    state.spent_usd = spent;
     // The turn ended on its own, and its last completion, metered after it,
     // crossed the budget: the run did reach it.
     let finish = match finish {
@@ -363,6 +379,9 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
     }
 
+    let verdict_of = timeline
+        .as_ref()
+        .map(super::timeline::CliTimeline::run_timeline);
     if let Some(timeline) = timeline {
         // After the runtime stopped: what its background processes wrote
         // last is a step too.
@@ -372,6 +391,13 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
             .unwrap_or_else(|| "failed".to_string());
         for event in timeline.finish(&status, round_usd(state.spent_usd)).await {
             out.emit(event);
+        }
+    }
+    // A run in Auto: the verdict on the project's tests, taken by the app in
+    // a clean tree (lot C8.1, pass 3), kept beside the run's records.
+    if state.mode == RunMode::Auto {
+        if let Some(run) = verdict_of {
+            clean_verdict_of_run(&data_dir, &state, run).await;
         }
     }
     if let Some(reason) = finish.reason.as_deref() {
@@ -558,6 +584,9 @@ async fn drive<W: Write>(
             "Plan mode keeps the folder read-only with the macOS write jail (Seatbelt), which is not available here. Run in build mode, or on a Mac.",
         );
     }
+    if ctx.state.mode == RunMode::Auto && !jail {
+        return Finish::failed(crate::code::auto::availability::Unavailable::NoSandbox.sentence());
+    }
     if !jail {
         eprintln!("Running WITHOUT an OS sandbox: the agent can write anywhere you can.");
     }
@@ -574,6 +603,22 @@ async fn drive<W: Write>(
             "No Carpe Diem key: set {KEY_ENV}, or store a key in Sub Rosa."
         ));
     };
+    // Auto's judge (lot C8.1): the run's own key and base, on the `/v1`
+    // rail whatever the base names (`code::auto::judge::endpoint`).
+    if ctx.state.mode == RunMode::Auto && crate::code::auto::judge::installed().is_none() {
+        let judged = (
+            base_url.clone(),
+            Redacted::new(key.expose_str().to_string()),
+        );
+        crate::code::auto::judge::install(std::sync::Arc::new(
+            crate::code::auto::judge::CarpeJudge::new(Box::new(move || {
+                Some((
+                    judged.0.clone(),
+                    Redacted::new(judged.1.expose_str().to_string()),
+                ))
+            })),
+        ));
+    }
 
     // The `/v1` rail: the default `/router` rail streams no usage, and the
     // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
@@ -642,6 +687,7 @@ async fn drive<W: Write>(
             }
         }
     }
+
     // Lot C6.4: a run of the code service (`subrosa-code serve`, which
     // installs the approvals desk in its process) may wait on the phone,
     // once the person accepted a phone's key on this machine. A plain
@@ -651,13 +697,14 @@ async fn drive<W: Write>(
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
-        write_grant: ctx.state.mode == RunMode::Build,
+        write_grant: ctx.state.mode != RunMode::Plan,
         model: &ctx.state.model,
         proxy_port: proxy.port,
         proxy_token: &proxy.token,
         offer_checks: ctx.args.approvals.offers_checks(),
         trust_folder: ctx.args.trust_folder,
         egress: ctx.session.egress.as_ref(),
+        lock_checks: ctx.state.mode == RunMode::Auto,
         context_length,
         supervised,
         acp: None,
@@ -684,6 +731,23 @@ async fn drive<W: Write>(
         }
     }
     ctx.session.proxy = Some(proxy);
+    // Auto (lot C8.1) needs the run's proxy, a trusted folder (the trust is
+    // read when the runtime starts, `--trust-folder` included) and a key,
+    // here as in the app: the first one missing refuses the run.
+    if ctx.state.mode == RunMode::Auto {
+        // Its jail locked what acts outside the run (`lock_checks` above);
+        // what the lock found is the run's (its hard links, the lent
+        // dependency folders' print, the files the repository tracks).
+        crate::code::auto::lock::open_run_in(&ctx.state.run_id, &dir, Some(data_dir));
+        crate::code::auto::lock::mark_locked(&ctx.state.run_id, runtime.sandboxed);
+        if let Err(reason) =
+            crate::code::auto::availability::available(&ctx.state.run_id, Some(&dir))
+        {
+            ctx.session.runtime = Some(runtime);
+            return Finish::failed(reason.sentence_for(&ctx.state.run_id));
+        }
+        crate::code::auto::switched_on(&ctx.state.run_id);
+    }
     let sandboxed = runtime.sandboxed;
     let gateway_path = runtime.gateway_path();
     let runtime_port = runtime.port;
@@ -716,7 +780,7 @@ async fn drive<W: Write>(
         ));
     }
     let mut timeline_error = None;
-    if ctx.state.mode == RunMode::Build {
+    if ctx.state.mode != RunMode::Plan {
         let spent = ctx.budget.spent_usd(cache_stats::snapshot());
         match super::timeline::attach(data_dir, &ctx.state, &dir, spent).await {
             Ok(timeline) => ctx.timeline = Some(timeline),
@@ -767,8 +831,12 @@ async fn drive<W: Write>(
     ctx.out.emit(begin);
     let text = match ctx.state.mode {
         RunMode::Plan => format!("{PLAN_PREFIX}{prompt}"),
-        RunMode::Build => prompt.to_string(),
+        RunMode::Build | RunMode::Auto => prompt.to_string(),
     };
+    // The person's words, from the CLI's own prompt (pass 2, D1): the only
+    // source of the judge's `<person>` block, never the turn the runtime
+    // delivers back.
+    crate::code::auto::person_said(&ctx.state.run_id, prompt, &text);
     if let Err(error) = gateway
         .request(
             "prompt.submit",
@@ -801,7 +869,7 @@ async fn drive<W: Write>(
     // runtime's `approval.respond` resolves the session's OLDEST entry, so
     // a policy answer given while a phone's entry waits would land on it.
     let mut phone_waits: Vec<String> = Vec::new();
-    let mut deferred: Vec<(String, ApprovalKind, Option<String>)> = Vec::new();
+    let mut deferred: Vec<(String, ApprovalKind, (Option<String>, String))> = Vec::new();
 
     while ctx.adapter.turn_open() {
         tokio::select! {
@@ -859,8 +927,14 @@ async fn drive<W: Write>(
                             request_id,
                             kind,
                             rule,
+                            command,
+                            description,
                             ..
-                        } => Some((request_id.clone(), *kind, rule.clone())),
+                        } => Some((
+                            request_id.clone(),
+                            *kind,
+                            (rule.clone(), command.clone().or_else(|| description.clone()).unwrap_or_default()),
+                        )),
                         _ => None,
                     };
                     ctx.out.emit(event);
@@ -890,7 +964,7 @@ async fn drive<W: Write>(
                             &runtime_session,
                             &request_id,
                             kind,
-                            ctx.args.approvals.decide(rule.as_deref()),
+                            card_decision(ctx.args, kind, &rule).await,
                         )
                         .await;
                         ctx.out.emit(CodeEvent::ApprovalResolved {
@@ -916,7 +990,7 @@ async fn drive<W: Write>(
                                 &runtime_session,
                                 &request_id,
                                 kind,
-                                ctx.args.approvals.decide(rule.as_deref()),
+                                card_decision(ctx.args, kind, &rule).await,
                             )
                             .await;
                             ctx.out.emit(CodeEvent::ApprovalResolved {
@@ -1035,16 +1109,14 @@ async fn drive<W: Write>(
         stop_requested = Some(RunStatus::Failed);
     }
 
+    let remaining_said = remaining.is_some();
     match stop_requested {
         Some(RunStatus::BudgetExceeded) => Finish {
             status: RunStatus::BudgetExceeded,
-            reason: Some(format!(
-                "The run budget of ${} was reached (spent ${:.4}); {}",
-                dollars(ctx.budget.limit_usd()),
-                ctx.state.spent_usd,
-                wrap_up_outcome(stop_deadline.is_some(), remaining.is_some())
-            )),
+            // Written once the last completion is metered (C1.6).
+            reason: None,
             remaining,
+            budget_tail: Some(wrap_up_outcome(stop_deadline.is_some(), remaining_said)),
         },
         Some(RunStatus::Interrupted) => Finish::interrupted("The run was interrupted."),
         Some(status) if loop_stopped => Finish::new(
@@ -1189,6 +1261,110 @@ async fn phone_resolution(
 }
 
 /// Answers what the runtime waits on, by the run's standing policy.
+/// What a card gets in the command line (lot C8.1, pass 3): the policy's
+/// decision when it allows; else a pattern the person typed at the launch
+/// (`--allow`), else the person's answer on their terminal (`y/N`),
+/// refused without one. Only a command's card is asked: a question or a
+/// secret keeps its own answer.
+async fn card_decision(
+    args: &RunArgs,
+    kind: ApprovalKind,
+    (rule, subject): &(Option<String>, String),
+) -> ApprovalDecision {
+    if kind != ApprovalKind::Command {
+        return args.approvals.decide(rule.as_deref());
+    }
+    let (policy, rule, subject, allow) = (
+        args.approvals,
+        rule.clone(),
+        subject.clone(),
+        args.allow.clone(),
+    );
+    tokio::task::spawn_blocking(move || {
+        super::gesture::decide(
+            policy,
+            rule.as_deref(),
+            &subject,
+            &allow,
+            &super::gesture::Tty,
+        )
+    })
+    .await
+    .unwrap_or(ApprovalDecision::Deny)
+}
+
+/// The clean verdict of a run in Auto (lot C8.1, pass 3,
+/// `code::auto::clean`), written to `<data>/code-cli/verdicts/<run>.json`
+/// and said on standard error. When it failed and the run changed files
+/// the clean tree kept from the base, the person's terminal is asked
+/// whether to judge with them (their gesture; refused without one). With
+/// `SUBROSA_CODE_DIRTY_WITNESS=1` (the measure), the same command is also
+/// run where the run wrote, as the witness of what such a verdict says.
+async fn clean_verdict_of_run(
+    data_dir: &Path,
+    state: &super::state::RunState,
+    run: std::sync::Arc<crate::code::timeline::RunTimeline>,
+) {
+    use crate::code::auto::clean;
+    let cli = data_dir.join(headless::CODE_CLI_DIR);
+    let profile = crate::code::service::profile_of_run(&state.run_id)
+        .unwrap_or_else(|| cli.join("hermes-sandbox.sb"));
+    let work = cli.join("verdicts");
+    let _ = std::fs::create_dir_all(&work);
+    let (folder, run_id) = (state.dir.clone(), state.run_id.clone());
+    let (profile_at, work_at) = (profile.clone(), work.clone());
+    let taken = tokio::task::spawn_blocking(move || {
+        let mut verdict =
+            clean::of_run(&run, &profile_at, &work_at, false, clean::DEFAULT_DEADLINE);
+        if verdict.offers_run_files() {
+            let files = verdict.left_to_base.join(", ");
+            // Pass 9: red at the start, the tests were red before the run,
+            // and the files offered may change them.
+            let question = if verdict.red_at_the_start() {
+                crate::tr!(
+                    "The project's tests were already red before this run. This run changed {files}, which may change those tests; use them to judge?",
+                    files = files
+                )
+            } else {
+                crate::tr!(
+                    "The clean verdict failed. This run changed {files}; use them to judge?",
+                    files = files
+                )
+            };
+            if super::gesture::Terminal::ask(&super::gesture::Tty, &question) == Some(true) {
+                // The person's answer on their terminal: their gesture.
+                let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+                crate::code::auto::authority::judge_with_run_files(&run_id, &gesture);
+                verdict = clean::of_run(&run, &profile_at, &work_at, true, clean::DEFAULT_DEADLINE);
+            }
+        }
+        let dirty = (std::env::var("SUBROSA_CODE_DIRTY_WITNESS").as_deref() == Ok("1"))
+            .then(|| clean::dirty_witness(&folder, &profile_at, &work_at, clean::DEFAULT_DEADLINE));
+        (verdict, dirty)
+    })
+    .await;
+    let Ok((verdict, dirty)) = taken else {
+        eprintln!("The clean verdict could not be taken.");
+        return;
+    };
+    let said = verdict.sentence();
+    eprintln!("{said}");
+    // The files whose types are not verified, and their diff (pass 6, P4).
+    if let Some(diff) = verdict
+        .types_not_verified
+        .as_ref()
+        .and_then(|types| types.diff.as_deref())
+    {
+        eprintln!("{}", crate::tr!("Their diff:"));
+        eprintln!("{diff}");
+    }
+    let record = json!({"run_id": state.run_id, "clean": verdict, "dirty": dirty});
+    let _ = std::fs::write(
+        work.join(format!("{}.json", state.run_id)),
+        serde_json::to_vec_pretty(&record).unwrap_or_default(),
+    );
+}
+
 async fn answer_request(
     gateway: &mut Gateway,
     session_id: &str,
@@ -1262,6 +1438,35 @@ fn wrap_up_outcome(stopped: bool, concluded: bool) -> &'static str {
     } else {
         "the turn ended as the budget was reached."
     }
+}
+
+/// The sentence of a run the budget stopped: the cap, what was billed, how
+/// the turn ended.
+fn budget_sentence(limit_usd: f64, spent_usd: f64, tail: &str, estimated: bool) -> String {
+    // Pass 8: a cost partly estimated (the Auto judge's, when its reply
+    // carried no bill) is said "about".
+    let about = if estimated { "about " } else { "" };
+    format!(
+        "The run budget of ${} was reached (spent {about}${:.4}); {}",
+        dollars(limit_usd),
+        spent_usd,
+        tail
+    )
+}
+
+/// The run's finish once its last completion is metered (C1.6, after C8.1's
+/// pass 8: the amount passed to the stop sentence, tested at this site):
+/// what the ledger at `stats` says was spent, and the sentence with it.
+fn settle_finish(
+    finish: Finish,
+    budget: &BudgetMeter,
+    stats: cache_stats::CacheStats,
+) -> (Finish, f64) {
+    let spent = budget.spent_usd(stats);
+    (
+        finish.with_budget_sentence(budget.limit_usd(), spent, budget.estimated(stats)),
+        spent,
+    )
 }
 
 /// A budget in dollars: cents, or more digits for a budget under a cent.

@@ -79,6 +79,8 @@ beforeEach(() => {
           };
         case "code_review_status":
           return status;
+        case "code_auto_person_said":
+          return undefined;
         case "code_review_start":
           status = ON;
           return status;
@@ -111,6 +113,32 @@ describe("the agent's context", () => {
     expect(calls).toContainEqual([
       "code_review_status",
       { request: { sessionId: "s1", follow: true } },
+    ]);
+    // A turn sent without typed words is nobody's (C8.1 pass 5, N1'): no
+    // `<person>`, never the whole text as the person's.
+    expect(calls).toContainEqual([
+      "code_auto_person_said",
+      { request: { sessionId: "s1", text: "Fix the bug", typed: "" } },
+    ]);
+    // The person's words are recorded by the app before the turn goes
+    // (C8.1 pass 2, D1): the auto mode never reads them from the runtime.
+    await withCodeContext("Fix the bug", "s1", FOLDER, "Fix the bug");
+    expect(calls).toContainEqual([
+      "code_auto_person_said",
+      { request: { sessionId: "s1", text: "Fix the bug", typed: "Fix the bug" } },
+    ]);
+    // What the person typed goes apart from what the window submits (C8.1
+    // pass 3, N1): a command's expansion is never their words.
+    await withCodeContext("Fix the issue below.\n\n@ISSUE.md text", "s1", FOLDER, "/fix-issue");
+    expect(calls).toContainEqual([
+      "code_auto_person_said",
+      {
+        request: {
+          sessionId: "s1",
+          text: "Fix the issue below.\n\n@ISSUE.md text",
+          typed: "/fix-issue",
+        },
+      },
     ]);
     // Asked for the chat's own model: Rust reads it from the session.
     expect(calls).toContainEqual([

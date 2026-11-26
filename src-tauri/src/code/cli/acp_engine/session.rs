@@ -135,8 +135,10 @@ pub(crate) fn sweep_leftovers(data_dir: &Path) -> Vec<String> {
             continue;
         };
         let _ = std::fs::remove_dir_all(headless::acp_home(data_dir, &id));
+        // In the app's root of runs, where the session laid it (lots C8.7
+        // and C8.1).
         let _ = std::fs::remove_dir_all(
-            std::env::temp_dir()
+            crate::hermes_bridge::sandbox_profile::runs_root_real()
                 .join(headless::ACP_JAIL_TMP_PARENT)
                 .join(&id),
         );
@@ -652,7 +654,7 @@ impl Started {
         } else {
             let _ = std::fs::remove_dir_all(headless::acp_home(data_dir, id));
             let _ = std::fs::remove_dir_all(
-                std::env::temp_dir()
+                crate::hermes_bridge::sandbox_profile::runs_root_real()
                     .join(headless::ACP_JAIL_TMP_PARENT)
                     .join(id),
             );
@@ -820,6 +822,8 @@ async fn open_and_relay(
         egress: started.egress.as_ref(),
         context_length,
         supervised: flags.supervised,
+        // An editor session has no Auto (lot C8.7): nothing is locked for it.
+        lock_checks: false,
         acp: Some(AcpLaunch {
             home: &home,
             id: &args.id,

@@ -5,6 +5,7 @@
  * the workspace keeps owning its state.
  */
 
+import { typedForTurn } from "./code-mode";
 import { rememberChatSeams } from "./code/chat-seams";
 import { messageFromError } from "./errors";
 import { createHermesMethods } from "./hermes-control-plane";
@@ -49,6 +50,10 @@ export type TurnRewriteDeps = {
     text: string,
     model?: string,
     images?: QuestionImage[],
+    /** What the person typed for this turn (C8.1 pass 5, N1'): the
+     * original turn's recorded words for a regenerated one, the new text
+     * for an edited one. */
+    typed?: string,
   ) => Promise<unknown>;
   /** Whether every picture can still be read from the workspace. Defaults
    * to reading each one the way the attach does. */
@@ -96,15 +101,12 @@ async function sendAfterRewind(
   deps: TurnRewriteDeps,
   sessionId: string,
   text: string,
-  model?: string,
-  images?: QuestionImage[],
+  model: string | undefined,
+  images: QuestionImage[] | undefined,
+  typed: string,
 ) {
   try {
-    await (images?.length
-      ? deps.send(sessionId, text, model, images)
-      : model
-        ? deps.send(sessionId, text, model)
-        : deps.send(sessionId, text));
+    await deps.send(sessionId, text, model, images, typed);
   } catch (error) {
     deps.restoreDraft(sessionId, text);
     throw new TurnRewriteError(
@@ -212,7 +214,15 @@ export async function regenerateLastReply(deps: TurnRewriteDeps, sessionId: stri
   const text = await undoTurns(deps, sessionId, back);
   const question = text ?? stored;
   if (!question.trim()) throw new TurnRewriteError(t("There is no question to ask again."));
-  await sendAfterRewind(deps, sessionId, question, undefined, images);
+  // The words the person typed for the original turn, never its whole text.
+  await sendAfterRewind(
+    deps,
+    sessionId,
+    question,
+    undefined,
+    images,
+    typedForTurn(sessionId, question),
+  );
 }
 
 type ResentAttachment = ImportedHermesFile & { id: string; attach: HermesAttachmentState };
@@ -227,12 +237,17 @@ export function sendArgs(
   text: string,
   model?: string,
   images?: QuestionImage[],
-): [string, HermesSessionInfo, { attachments: ResentAttachment[] }] {
+  typed?: string,
+): [string, HermesSessionInfo, { attachments: ResentAttachment[]; typedContent: string }] {
   const session = {
     ...(sessions.find((entry) => entry.id === sessionId) ?? { id: sessionId }),
     ...(model ? { model } : {}),
   };
-  return [text, session, { attachments: resentImageAttachments(images) }];
+  return [
+    text,
+    session,
+    { attachments: resentImageAttachments(images), typedContent: typed ?? "" },
+  ];
 }
 
 function resentImageAttachments(images: QuestionImage[] | undefined): ResentAttachment[] {
@@ -262,13 +277,14 @@ export async function editSentMessage(
   const plan = planUserTurnEdit(deps.storedMessages(sessionId), messageId, text, originalText);
   if (!plan) return undefined;
   ensureIdle(deps, sessionId);
+  // The new text is what the person typed now.
   if (plan.kind === "in-place") {
     await undoTurns(deps, sessionId, 1);
-    await sendAfterRewind(deps, sessionId, plan.text);
+    await sendAfterRewind(deps, sessionId, plan.text, undefined, undefined, text);
     return sessionId;
   }
   const branchId = await branchSession(deps, sessionId, plan.undoTurns);
-  await sendAfterRewind(deps, branchId, plan.text, deps.sessionModel(sessionId));
+  await sendAfterRewind(deps, branchId, plan.text, deps.sessionModel(sessionId), undefined, text);
   return branchId;
 }
 

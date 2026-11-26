@@ -269,6 +269,14 @@ fn spawn_facts(request: &http::Request, own: &str) -> (bool, Option<PathBuf>) {
     }
 }
 
+/// The run's own temp folder, from the environment the app launched the
+/// asking runtime with (lot C8.1, pass 4).
+fn spawn_tmp(request: &http::Request, own: &str) -> Option<PathBuf> {
+    let spawn = spawn_of(request, own).flatten()?;
+    let launch = lock(&SPAWNS).get(&spawn)?.launch.clone()?;
+    crate::code::auto::arbiter::run_workdir_of(&launch.envs)
+}
+
 /// The variable that names a spawn (not a secret: a token is needed too).
 pub const SPAWN_ENV: &str = "SUBROSA_CODE_SPAWN";
 /// The variable that names the inherited descriptor the token comes on.
@@ -437,6 +445,43 @@ pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
     let entry = spawns.entry(spawn.to_string()).or_default();
     entry.pid = Some(pid);
     entry.started = started;
+}
+
+/// The jail profile of the runtime that serves `run_id` (its spawn's
+/// launch), if one serves it in this process.
+#[must_use]
+pub fn profile_of_run(run_id: &str) -> Option<PathBuf> {
+    let spawn = lock(&RUN_SPAWNS).get(run_id).cloned()?;
+    lock(&SPAWNS)
+        .get(&spawn)
+        .and_then(|known| known.launch.as_ref())
+        .and_then(|launch| launch.profile.clone())
+}
+
+/// The clean verdict of the run `run_id` (lot C8.1, pass 3,
+/// `code::auto::clean`), built in `work`, a folder of the app's the run
+/// cannot write; kept for the window. Blocking: it runs the project's
+/// tests.
+#[must_use]
+pub fn clean_verdict(
+    run_id: &str,
+    work: &std::path::Path,
+    with_run_files: bool,
+) -> crate::code::auto::clean::Verdict {
+    use crate::code::auto::clean;
+    let verdict = match (run_by_id(run_id), profile_of_run(run_id)) {
+        (Some(timeline), Some(profile)) => clean::of_run(
+            &timeline,
+            &profile,
+            work,
+            with_run_files || crate::code::auto::authority::judges_with_run_files(run_id),
+            clean::DEFAULT_DEADLINE,
+        ),
+        (None, _) => clean::Verdict::unverifiable_now("the run is not followed in this process"),
+        (_, None) => clean::Verdict::unverifiable_now("the run's jail is not known"),
+    };
+    clean::remember(run_id, &verdict);
+    verdict
 }
 
 /// A run's runtime is gone (its calls were closed as orphans): the next
@@ -1295,6 +1340,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 ))
             });
             let asking_session = ask.session_id.clone();
+            // The call an edit of a locked check would be served for (lot
+            // C8.1): its id and the hash of its arguments.
+            let serve_call = subject
+                .as_ref()
+                .map(|(id, subject)| (id.clone(), subject.full_args_sha256.clone()));
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
             let (allowed, folder, run_id) = match lookup(&lineage) {
                 Some(run) => (
@@ -1312,6 +1362,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     None => return (200, json!({"tracked": false})),
                 },
             };
+            // A run the auto mode's net paused answers first (lot C8.1).
+            if let Some(mut held) = crate::code::auto::net::held_answer(&run_id) {
+                held["mode"] = json!(crate::code::surface::modes::mode_of(&run_id).as_str());
+                return (200, held);
+            }
             // A run held by a phone instruction answers first (lot C6.3):
             // nothing changes before the person confirms its intent.
             if let Some(mut refused) = crate::code::phone::desk::hold_gate(&run_id, &ask.tool_name)
@@ -1345,6 +1400,18 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
             let run_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
+            // In Auto, the run's own temp folder is the project's for the
+            // rules and the judge (lot C8.1, pass 4): the one the app gave
+            // this runtime, never one the plugin names.
+            let mut ask = ask;
+            if mode == crate::code::surface::modes::Mode::Auto {
+                ask.run_workdir = spawn_tmp(request, own_token);
+                crate::code::auto::arbiter::note_run_workdir(&run_id, ask.run_workdir.as_deref());
+            }
+            // Auto's judge reads the run's folder for its availability (lot
+            // C8.1): the same folder the rules judged in.
+            let judged_folder = root.clone();
+            let asked = ask.clone();
             // A tool no rule speaks about, asked for the mode alone.
             if ask.mode_only {
                 return (
@@ -1370,6 +1437,42 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     // journal (lot C8.2, second pass, M4).
                     journal_decision(&run_id, "rules", &answer, journaled_tool, journaled_call);
                     answer["mode"] = json!(mode.as_str());
+                    // A question the rules leave to the person, of a run in
+                    // Auto, carries a ticket for the judge (lot C8.1,
+                    // ADR-0141); every other answer stays as it is.
+                    crate::code::auto::arbiter::apply_floor(
+                        &mut answer,
+                        mode,
+                        &asked,
+                        judged_folder.as_deref(),
+                        &run_id,
+                        serve_call
+                            .as_ref()
+                            .map(|(id, hash)| (id.as_str(), hash.as_str())),
+                    );
+                    crate::code::auto::arbiter::tighten(
+                        &mut answer,
+                        mode,
+                        &asked,
+                        judged_folder.as_deref(),
+                    );
+                    // Pass 10: a write the rules let through under the run's
+                    // scratch folder is the app's to write, confined.
+                    crate::code::auto::arbiter::serve_workdir(
+                        &mut answer,
+                        &asked,
+                        &run_id,
+                        serve_call
+                            .as_ref()
+                            .map(|(id, hash)| (id.as_str(), hash.as_str())),
+                    );
+                    crate::code::auto::arbiter::offer(
+                        &mut answer,
+                        mode,
+                        &run_id,
+                        &lineage,
+                        judged_folder,
+                    );
                     // A call the rules ask about may be answered from the
                     // phone once the runtime waits on it (lot C6.2): what
                     // was judged is remembered here, never taken from the
@@ -1396,6 +1499,126 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 }
                 Err(_) => (500, json!({"error": "the rules were not read"})),
             }
+        }
+        // The auto mode (lot C8.1, ADR-0141): the judge's answer for a
+        // ticket the rules' answer carried, and the results the plugin
+        // reports as the judge's context. Behind the same spawn-bound
+        // tokens as a rule's question, for a run the asker may act on.
+        ("POST", path @ ("/auto/judge" | "/auto/observe" | "/auto/serve" | "/auto/runtime")) => {
+            #[derive(serde::Deserialize)]
+            struct Judge {
+                session_id: String,
+                #[serde(default)]
+                lineage: Vec<String>,
+                ticket: String,
+            }
+            let (session_id, lineage) = if path == "/auto/serve" {
+                match serde_json::from_slice::<crate::code::auto::lock::ServeWrite>(&request.body) {
+                    Ok(asked) => (asked.session_id, Vec::new()),
+                    Err(_) => return (400, json!({"error": "a write names its call"})),
+                }
+            } else if path == "/auto/runtime" {
+                match serde_json::from_slice::<RuntimeApproval>(&request.body) {
+                    Ok(asked) => (
+                        asked.question.session_id.clone(),
+                        asked.question.lineage.clone(),
+                    ),
+                    Err(_) => return (400, json!({"error": "an approval names its call"})),
+                }
+            } else if path == "/auto/judge" {
+                match serde_json::from_slice::<Judge>(&request.body) {
+                    Ok(asked) => (asked.session_id, asked.lineage),
+                    Err(_) => return (400, json!({"error": "a judge's question names a ticket"})),
+                }
+            } else {
+                match serde_json::from_slice::<crate::code::auto::Observed>(&request.body) {
+                    Ok(seen) => (seen.session_id, seen.lineage),
+                    Err(_) => return (400, json!({"error": "an observation names its session"})),
+                }
+            };
+            let lineage = lineage_of(&session_id, &lineage);
+            let (allowed, run_id, folder) = match lookup(&lineage) {
+                Some(run) => (
+                    may_act(request, own_token, &run, false).await,
+                    run.run_id.clone(),
+                    Some(run.folder().to_path_buf()),
+                ),
+                None => match crate::code::guard::run_following(&lineage) {
+                    Some(run_id) => (
+                        may_act_on(request, own_token, &run_id, None, false).await,
+                        run_id,
+                        spawn_facts(request, own_token).1,
+                    ),
+                    None => return (200, json!({"tracked": false, "action": "unknown"})),
+                },
+            };
+            if !allowed {
+                return (200, json!({"tracked": false, "action": "unknown"}));
+            }
+            if path == "/auto/serve" {
+                // An approved edit of a locked check, written by the app
+                // (lot C8.1): only the one the floor sent to the person.
+                let (Ok(asked), Some(folder)) = (
+                    serde_json::from_slice::<crate::code::auto::lock::ServeWrite>(&request.body),
+                    folder,
+                ) else {
+                    return (200, json!({"error": "no folder"}));
+                };
+                // Pass 10: a write of the run's scratch folder, first.
+                if let Some(served) = crate::code::auto::lock::serve_workdir_write(&run_id, &asked)
+                {
+                    return match served {
+                        Ok(written) => (200, json!({"written": written})),
+                        Err(error) => (200, json!({"error": error})),
+                    };
+                }
+                return match crate::code::auto::lock::serve_write(&run_id, &folder, &asked) {
+                    Ok(written) => (200, json!({"written": written})),
+                    Err(error) => (200, json!({"error": error})),
+                };
+            }
+            if path == "/auto/observe" {
+                let mut answer = json!({"tracked": true});
+                if let Ok(seen) =
+                    serde_json::from_slice::<crate::code::auto::Observed>(&request.body)
+                {
+                    // The person's message coming back: what the app added
+                    // to what they typed (an inclusion, a skill, the
+                    // project's block) is the plugin's to scan and report as
+                    // a piece of its own (pass 3, N1).
+                    if let Some(rest) = crate::code::auto::observe(&run_id, &seen) {
+                        answer["person"] = json!(true);
+                        answer["rest"] = json!(rest
+                            .chars()
+                            .take(crate::code::auto::MAX_OBSERVED_CHARS)
+                            .collect::<String>());
+                    }
+                }
+                return (200, answer);
+            }
+            if path == "/auto/runtime" {
+                // The runtime's own approval of a call the rules let
+                // through, in Auto (pass 3): the judge answers it.
+                let Ok(asked) = serde_json::from_slice::<RuntimeApproval>(&request.body) else {
+                    return (400, json!({"error": "an approval names its call"}));
+                };
+                let verdict = crate::code::auto::arbiter::judge_runtime(
+                    &run_id,
+                    &lineage,
+                    folder,
+                    &asked.question,
+                    &asked.description.chars().take(400).collect::<String>(),
+                )
+                .await;
+                return (200, json!({"tracked": true, "verdict": verdict}));
+            }
+            let Ok(asked) = serde_json::from_slice::<Judge>(&request.body) else {
+                return (400, json!({"error": "a judge's question names a ticket"}));
+            };
+            (
+                200,
+                crate::code::auto::arbiter::judge(&asked.ticket, &session_id, &lineage).await,
+            )
         }
         // The sessions that received a secret's content (lot C3.5, third
         // and fourth passes, `code::rules::secret_sessions`): marked when a
@@ -1593,6 +1816,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 let granted = canonical.as_deref().and_then(crate::code::trust::granted);
                 let rules = |line: &str| {
                     let question = crate::code::rules::Ask {
+                        run_workdir: None,
                         session_id: session.clone(),
                         lineage: Vec::new(),
                         tool_name: "terminal".to_string(),
@@ -1614,6 +1838,13 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         model: None,
                         target: None,
                         process_command: None,
+                        edit_old: None,
+                        edit_new: None,
+                        edit_patch: None,
+                        edit_old_len: None,
+                        edit_new_len: None,
+                        edit_patch_len: None,
+                        edit_truncated: false,
                     };
                     crate::code::rules::answer(&question, canonical.as_deref(), jailed)
                         .get("action")
@@ -1819,6 +2050,15 @@ pub(crate) fn coords_for_tests(
         .is_some_and(|launch| launch.profile.is_some());
     entry.launch = launch;
     coords
+}
+
+/// The runtime's own approval of a call, in Auto (lot C8.1, pass 3): the
+/// call's rules question as the plugin sent it, and the runtime's reason.
+#[derive(serde::Deserialize)]
+struct RuntimeApproval {
+    question: crate::code::rules::Ask,
+    #[serde(default)]
+    description: String,
 }
 
 #[cfg(test)]

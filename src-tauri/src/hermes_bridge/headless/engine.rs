@@ -151,7 +151,7 @@ pub(crate) fn start_engine(
     }
     cmd.env(super::super::jail_reaper::JAIL_MARK_ENV, &mark);
     let jail_tmp = super::super::sandbox_profile::jail_tmp_named_for_env(
-        super::super::sandbox_profile::CLI_JAIL_TMP_NAME,
+        &super::super::sandbox_profile::cli_jail_tmp_name(),
     );
     super::super::sandbox_profile::apply_jail_env(&mut cmd, jail_tmp.as_deref());
     // Claude Code keeps its shell's files in a temp folder of its own
@@ -238,7 +238,7 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
     }
     let person_home = std::env::var_os("HOME").map(PathBuf::from)?;
     let jail_tmp = super::super::sandbox_profile::prepare_jail_tmp_named(
-        super::super::sandbox_profile::CLI_JAIL_TMP_NAME,
+        &super::super::sandbox_profile::cli_jail_tmp_name(),
     )
     .ok()?;
     let mut loopback = vec![options.egress.port(), options.passthrough_port];

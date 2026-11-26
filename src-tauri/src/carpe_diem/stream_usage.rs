@@ -124,6 +124,7 @@ fn turn_usage_from_value(usage: &serde_json::Value) -> Option<TurnUsage> {
         cost_reported: usage
             .get("carpe_cost_usdc_micro")
             .is_some_and(serde_json::Value::is_number),
+        estimated: false,
     })
 }
 

@@ -106,7 +106,7 @@ mod secrets_tests;
 #[cfg(test)]
 mod semantics_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod trust_audit6_tests;
 #[cfg(test)]
@@ -474,7 +474,11 @@ pub struct Kept {
 /// request it answered as its `match` example: a pattern that no longer
 /// matches it is refused, and nothing is written. Owner only, replaced
 /// atomically.
-pub fn keep(path: &Path, kept: &[Kept]) -> Result<Vec<Rule>, String> {
+pub fn keep(
+    path: &Path,
+    kept: &[Kept],
+    _by: &crate::code::auto::authority::PersonGesture,
+) -> Result<Vec<Rule>, String> {
     let mut written = read_file(path)?;
     let mut added = Vec::new();
     for rule in kept {
@@ -575,6 +579,11 @@ pub struct Ask {
     /// it: the one that would read what the call returns (lot C3.5).
     #[serde(default)]
     pub model: Option<String>,
+    /// The run's own temp folder (lot C8.1, pass 4), canonical: set by the
+    /// app for a run in Auto from the `TMPDIR` it gave the runtime, never
+    /// read from the plugin. A write there is a write in the project.
+    #[serde(skip)]
+    pub run_workdir: Option<PathBuf>,
     /// `search_files`: `files` when it lists names only.
     #[serde(default)]
     pub target: Option<String>,
@@ -582,6 +591,25 @@ pub struct Ask {
     /// registry; what is written to a shell is a command line.
     #[serde(default)]
     pub process_command: Option<String>,
+    /// The file tools' edit (lot C8.1, the floor of Auto): `patch`'s old
+    /// and new text, `write_file`'s content as `edit_new`, a V4A body as
+    /// `edit_patch`. Read only by `code::auto::floor`, never by the rules.
+    #[serde(default)]
+    pub edit_old: Option<String>,
+    #[serde(default)]
+    pub edit_new: Option<String>,
+    #[serde(default)]
+    pub edit_patch: Option<String>,
+    /// Each edit text's full length, in characters, as the plugin read it.
+    #[serde(default)]
+    pub edit_old_len: Option<usize>,
+    #[serde(default)]
+    pub edit_new_len: Option<usize>,
+    #[serde(default)]
+    pub edit_patch_len: Option<usize>,
+    /// The plugin cut an edit text (past 256 KiB).
+    #[serde(default)]
+    pub edit_truncated: bool,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.
@@ -643,7 +671,7 @@ pub fn answer_with(
         ask,
         root,
         sandboxed,
-        crate::code::trust::store_path().as_deref(),
+        crate::code::trust::store_for(root).as_deref(),
         facts,
     )
 }
@@ -715,6 +743,7 @@ pub fn answer_trusting_with(
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         glob_skips_dots: false,
         trusted,
+        run_workdir: ask.run_workdir.clone(),
         env_changed: ask
             .env_unknown
             .then(|| ENV_UNKNOWN.to_string())

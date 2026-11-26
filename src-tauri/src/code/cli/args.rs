@@ -9,6 +9,13 @@ use crate::code::event::{ApprovalDecision, Engine, RunMode};
 /// should fail loudly rather than spend.
 pub const MAX_BUDGET_USD: f64 = 100.0;
 
+/// What Auto does not cover in the command line, printed under the help in
+/// the person's language (lot C8.1, pass 2, D6).
+#[must_use]
+pub fn auto_limits() -> String {
+    crate::tr!("Auto in the command line runs on macOS only. The verdict on the project's tests is taken by Sub Rosa in a clean tree: the run's start, its source code alone, without its caches, its tests or its configuration, its dependency folders read-only. What acts outside the run (git hooks, the CI, the app's rules for the project) stays locked. On a terminal each card is asked of you (y/N); without one it is refused, unless --allow names it. A run its net paused cannot be resumed here: use the app for that.")
+}
+
 pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
@@ -77,8 +84,12 @@ and their fingerprints, to hand to a reviewer.
 Options:
   --dir <folder>        The folder the run works in.
   --model <id>          A Carpe Diem model id, for example kimi-k2-7-code.
-  --mode build|plan     build may change the folder (default); plan reads it
-                        and answers with a plan, the folder stays read-only.
+  --mode build|plan|auto
+                        build may change the folder (default); plan reads it
+                        and answers with a plan, the folder stays read-only;
+                        auto is build with a judge in a TEE answering what
+                        the rules would ask you (needs the jail, a trusted
+                        folder and a key).
   --budget <usd>        The run budget in dollars. The run stops cleanly once
                         what it spent reaches it. Required for a new run.
   --resume <run_id>     Continue a run with a new turn, on the same session.
@@ -102,7 +113,12 @@ Options:
                         What a command the runtime flags gets when no one
                         is there to answer (default: deny). checks allows
                         the folder's detected checks and formatters
-                        (run_checks) once each and denies the rest.
+                        (run_checks) once each and denies the rest. On a
+                        terminal, what the policy would deny is asked of you
+                        instead (y/N); without one, it is denied.
+  --allow <pattern>     A card whose command matches this pattern (`*` for
+                        any text, for example 'python -c *') is allowed once
+                        each, without asking (repeat for more).
   --trust-folder        You trust the folder as it is now (project trust):
                         its code rules count, and its builds, tests and
                         scripts run in the sandbox without asking. Without
@@ -357,6 +373,10 @@ pub struct RunArgs {
     /// `--allow-host <name>` (repeated): exact host names this invocation
     /// of the run may reach through its proxy (lot C4.1).
     pub allow_hosts: Vec<String>,
+    /// `--allow <pattern>` (repeated, lot C8.1 pass 3): what the person
+    /// typed at the launch that a card's command may match (`*` stands for
+    /// any text) to be allowed once each, without the prompt.
+    pub allow: Vec<String>,
     /// `--pass-env <NAME>` (repeated): variables of the person's
     /// environment the run sees as they are (the rest is a closed list).
     pub pass_env: Vec<String>,
@@ -496,6 +516,7 @@ where
     let mut approvals = ApprovalPolicy::Deny;
     let mut trust_folder = false;
     let mut allow_hosts = Vec::new();
+    let mut allow = Vec::new();
     let mut mask_env = Vec::new();
     let mut pass_env = Vec::new();
     let mut engine = None;
@@ -533,7 +554,10 @@ where
                 let parsed = match value()?.as_str() {
                     "build" => RunMode::Build,
                     "plan" => RunMode::Plan,
-                    other => return Err(format!("`--mode` is build or plan, not `{other}`.")),
+                    "auto" => RunMode::Auto,
+                    other => {
+                        return Err(format!("`--mode` is build, plan or auto, not `{other}`."))
+                    }
                 };
                 set_once(&mut mode, parsed, &name)?;
             }
@@ -569,6 +593,13 @@ where
                     );
                 }
                 allow_hosts.push(host);
+            }
+            "--allow" => {
+                let pattern = value()?.trim().to_string();
+                if pattern.is_empty() || pattern == "*" {
+                    return Err("`--allow` takes a pattern of a command, for example 'python -c *'; `*` alone would allow everything.".into());
+                }
+                allow.push(pattern);
             }
             "--pass-env" => {
                 let name = value()?.trim().to_string();
@@ -651,6 +682,7 @@ where
         approvals,
         trust_folder,
         allow_hosts,
+        allow,
         pass_env,
         mask_env,
         engine: engine.unwrap_or(Engine::Hermes),
@@ -822,6 +854,12 @@ mod tests {
         assert_eq!(args.dir, Some(PathBuf::from("/work/repo")));
         assert_eq!(args.model.as_deref(), Some("kimi-k2-7-code"));
         assert_eq!(args.mode, Some(RunMode::Plan));
+        // Auto (lot C8.1) is read too; whether it may run is the run's.
+        let auto = run(&[
+            "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "p", "--mode", "auto",
+        ])
+        .unwrap();
+        assert_eq!(auto.mode, Some(RunMode::Auto));
         assert_eq!(args.budget_usd, Some(0.5));
         assert_eq!(args.prompt, PromptSource::Text("crée hello.py".into()));
         assert_eq!(args.data_dir, Some(PathBuf::from("/data")));
@@ -863,7 +901,7 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
-        assert!(run(&["--resume", "r", "--prompt", "p", "--mode", "auto"]).is_err());
+        assert!(run(&["--resume", "r", "--prompt", "p", "--mode", "yolo"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--budget", "0"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--budget", "250"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--model", "two words"]).is_err());

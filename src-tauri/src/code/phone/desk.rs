@@ -579,6 +579,12 @@ pub async fn perform(pool: &SqlitePool, action: Action) {
             if holds {
                 hold(&run_id, &turn_id, chrono::Utc::now());
             }
+            // The person's words, from an instruction the phone signed and
+            // the desk verified (pass 2, D1): what the judge reads as the
+            // task. A confirmed intent's turn ("Confirmed.") is not a task.
+            if holds {
+                crate::code::auto::person_said(&run_id, &shown, &text);
+            }
             if let Some(app) = APP.get() {
                 deliver(app, pool, &run_id, &turn_id, text, shown, sessions, holds);
             }

@@ -487,6 +487,7 @@ fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
     std::fs::write(toy.root.join(".env"), format!("API_KEY={value}\n")).unwrap();
     let session = format!("ran-{}", uuid::Uuid::new_v4().simple());
     let ask = super::Ask {
+        run_workdir: None,
         session_id: session.clone(),
         lineage: Vec::new(),
         tool_name: "terminal".into(),
@@ -504,6 +505,13 @@ fn a_call_that_ran_keeps_the_values_of_the_files_it_named() {
         model: Some("e2ee-glm-5-2-p".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let tee = |model: &str| super::secrets::ModelFacts {
         model: model.into(),

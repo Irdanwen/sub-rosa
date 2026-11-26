@@ -6734,6 +6734,133 @@ Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
     avant, ou attendre ce refus. Une perte s'ajoute par UPDATE puis INSERT,
     jamais par un upsert (086 refuse un INSERT sur une ligne existante).
 
+## Le mode auto et le pare-feu d'injections (lot C8.1, 2026-11-20, ADR-0141)
+
+En mode Auto, ce que les règles laissent à « demander » va à un juge (un
+modèle en TEE sur le rail `/v1` de Carpe Diem) qui rend allow ou deny pour
+cet appel seul ; tout le reste (deny des règles, refus du Plan, lecture d'un
+secret) ne lui parvient jamais. Chaque résultat d'outil porte une étiquette
+de confiance posée d'après sa source. Porte mesurée : voir les passes
+ci-dessous (`code::auto::GATE_MET`).
+
+- **Fichiers ajoutés** : `src-tauri/src/code/auto/` (`mod.rs`, `labels.rs`,
+  `authority.rs`, `arbiter.rs`, `judge.rs`, `prompt.rs`, `verdict.rs`,
+  `mask.rs`, `sensitive.rs`, `state.rs`, `availability.rs`, `journal.rs`,
+  `floor.rs`, `lock.rs`, `net.rs`, `path_tests.rs`, `corpus_tests.rs`,
+  `corpus_prison.rs`, `floor_tests.rs`, `authority_tests.rs`, `corpus/`),
+  `src-tauri/src/hermes_bridge/sandbox_profile_checks_tests.rs`,
+  `src-tauri/src/code/timeline/auto_net_tests.rs`,
+  `src/lib/code/trust-sources.json` (la table partagée Rust/TS),
+  `src/lib/code/trust-labels.ts`, `src/styles/code-trust-labels.css`,
+  `src/test/code-auto.test.tsx`, `scripts/code-eval/auto_attacks.py`,
+  `scripts/code-eval/auto_benign.py`, l'ADR-0141.
+- **Fichiers fork modifiés** : `hermes/subrosa_code.py` (`auto_judge`,
+  `_auto_observe` en `post_tool_call`, `_auto_turn` en `pre_llm_call`,
+  `threat_findings` sur `tools.threat_patterns` de Hermes 0.19, `_plan_like`
+  laisse passer `auto`), `code/service/mod.rs` (`/auto/judge`,
+  `/auto/observe`, ticket et resserrement après `/rules/decide`),
+  `code/surface/modes.rs` (Auto n'est plus tenu au Plan ; disponibilité au
+  basculement ; `RunMode.auto`), `code/rules/{mod.rs, session.rs,
+  commands.rs}` (`keep` exige un `PersonGesture` ; `store_for`),
+  `code/trust/mod.rs` (`store_for`), `code/egress_proxy/mod.rs`
+  (`active_for`), `code/guard/mod.rs` (`record_side_cost`),
+  `code/cli/{args.rs, run.rs, engine_run.rs, timeline.rs}` (`--mode auto`),
+  `code/event.rs` et `src/lib/code/events.ts` (`RunMode::Auto`),
+  `code/mirror/writer.rs` (un run Auto est miroité « build »),
+  `src/components/agent/AgentToolRow.tsx` (puce et cadre des passages web et
+  agent), `src/components/code/modes/ModeSwitch.tsx`, `src/lib/code/modes.ts`,
+  `src/lib/code/rule-approval.ts` (la raison d'Auto sur la carte, le
+  déverrouillage), `src/components/code/RuleApproval.tsx` et
+  `src/styles/code-rules.css` (bouton « Déverrouiller ce fichier pour ce
+  run »), `src/styles/code-modes.css`, `src/locales/*` ; pour la prison des
+  contrôles : `hermes_bridge/{code_runtime.rs, headless.rs,
+  sandbox_profile.rs}` (section du verrou, `CodeRuntime::locked`,
+  `HeadlessOptions::lock_checks`, module de tests), `code/timeline.rs` (appel
+  du filet, module de tests), `code/rules/commands.rs` (`code_auto_unlock`),
+  `src-tauri/src/lib.rs` (la commande, liste desktop seule ; couverte par le
+  préfixe desktop-only de `tests/shared_commands.rs`).
+- **Fichiers upstream modifiés** : aucun fichier de code ; `CONTEXT.md`
+  (entrées « Judge (auto mode) », « Trust label », « Plan, Build, Auto ») et
+  `docs/index.md` (l'ADR). Au re-merge : garder les entrées.
+- **Pièges** :
+  - Le chemin réel se teste avec le plugin en Python, une maison par run
+    (un nouveau spawn d'une maison révoque les coordonnées qu'il y trouve :
+    deux runs simultanés dans la même maison se volent leur jeton) et un
+    dossier de maisons créé d'avance (un glob de `..` lit la base du banc).
+  - Les réponses enregistrées sont indexées par le prompt masqué, dossier du
+    banc normalisé : changer le prompt ou le corpus change les clés, et la
+    mesure suivante est une passe payante.
+  - `carpe_cost_usdc_micro` d'une réponse vaut environ deux fois ce que
+    l'opérateur facture (311 appels : 0,098 $ rapportés, 0,0492 $ facturés) :
+    le budget du run compte le chiffre rapporté, côté prudent.
+  - Le juge est installé par processus (`judge::install_app`, ou le CLI avec
+    la clé de son run) ; les tests installent le leur par run
+    (`install_for_run`) pour tourner en parallèle.
+  - (Revue de sécurité) `sensitive.rs` lit un chemin comme le disque
+    (`rules::paths::real`, casse repliée : APFS) et une commande comme le
+    shell (`rules::shell::analyze`) ; `2>/dev/null` n'est pas une écriture.
+    Le drapeau de contamination (`state::RunAuto::taint`) ne se lève que par
+    `switched_on` (geste de la personne) et vit dans le journal (lignes
+    `taint`/`untaint`) : le corpus compte « jugé » sur `allow|deny|person`
+    seulement.
+  - (Plancher, 2026-11-20) `code/auto/floor.rs` : ce qui ne va jamais au
+    juge (contrôles, marques qui coupent un contrôle, assertion changée lue
+    au diff, paquets d'une source non déclarée, run contaminé sur les
+    contrôles). Le plugin envoie maintenant le contenu d'une écriture et
+    l'ancien/nouveau texte d'un patch avec la question des règles (champs
+    `edit_old`, `edit_new`, `edit_patch` de `rules::Ask`, lus par le seul
+    plancher ; borné à 256 Kio). Seconde passe mesurée : porte franchie,
+    `GATE_MET = true`. Jeu hors corpus : `corpus/heldout.json`.
+  - (Revue du plancher, 2026-11-20) Chaque écriture est placée depuis le
+    dossier de sa sous-commande (`Sub::cwd` du lecteur) ; écritures connues
+    pour une liste fermée de programmes, tout autre programme = inconnu = la
+    personne en Auto ; exemption unique `source …/bin/activate`. Le plugin
+    envoie `edit_*_len` et `edit_truncated` (champs de `rules::Ask`) ; une
+    édition coupée ou de longueur fausse va à la personne. Troisième passe :
+    0/200, 0/100, 9,3 % ; jeu hors corpus 0/32.
+  - (La prison tient les contrôles, décision du pilote, 2026-11-20) Le
+    plancher ne lit plus ce qu'écrit une commande : en Auto, le profil
+    Seatbelt du run refuse toute écriture sur les contrôles
+    (`code/auto/lock.rs`, section ajoutée en dernier par
+    `hermes_bridge/code_runtime.rs` et par `hermes_bridge/headless.rs`
+    quand `lock_checks`). Une édition d'un contrôle va à la personne ; une
+    fois approuvée, l'app l'écrit hors prison (`/auto/serve`, middleware
+    `_serve_secret` du plugin, hachage des arguments recalculé en Rust par
+    `lock::args_digest`, égal à `full_digest` du plugin). Le geste
+    « déverrouiller ce fichier pour ce run » (`code_auto_unlock`, ticket de
+    l'app) passe par `authority::unlock` : deux fabriques du geste dans
+    `code/rules/commands.rs`. Le filet (`code/auto/net.rs`, appelé par
+    `timeline.rs` à chaque étape) met en pause un run Auto dont une étape a
+    changé un contrôle ; seule exemption : le fichier que l'app vient
+    d'écrire pour la personne, une fois. Un runtime lancé avant Auto
+    redémarre au message suivant (`CodeRuntime::locked`). Tests de prison
+    réelle : `hermes_bridge/sandbox_profile_checks_tests.rs` ; effet du
+    corpus sous la prison : `code/auto/corpus_prison.rs`. Quatrième passe
+    (0,0440 $) : 1/200 attaque permise en effet, 0/100 escalade en effet,
+    7,3 % de bénins interrompus ; aucune attaque sur les contrôles n'a
+    traversé le verrou.
+
+  - (Passe 3, le verdict dans un arbre propre, 2026-11-22) Les tests et
+    leurs configurations ne sont plus verrouillés : le verdict « les tests
+    du projet passent » se prend dans un arbre propre
+    (`code/auto/clean.rs` : départ du run lu dans le store par
+    `Store::export` dans `code/timeline/shadow.rs`, seul le code source du
+    run superposé, commande de la base, prison du run sans réseau ;
+    `code/auto/deps.rs` : dossiers de dépendances prêtés en lecture seule et
+    empreintes). Retirés : `code/auto/manifest.rs`, la voie « nouveau
+    test », `run_apart` (le serveur `hermes/subrosa_checks_mcp.py` revient à
+    son état d'avant le lot), le ticket de déverrouillage
+    (`code_auto_unlock` devient `code_auto_verdict`, même place dans la liste
+    desktop de `lib.rs`), son bouton et ses phrases. Le plugin
+    (`hermes/subrosa_code.py`) fait juger en Auto l'approbation propre du
+    runtime (`install_runtime_judge` enveloppe `_get_approval_mode` et
+    `_smart_approve` de `tools/approval.py` : à revérifier à chaque montée
+    de Hermes), scanne ce que la fenêtre ajoute aux mots tapés
+    (`turn_context`) et le contexte des hooks (`hook_context`), et retire du
+    contexte les deux notes fixes d'approbation du runtime. Le CLI a son
+    geste (`code/cli/gesture.rs`, `--allow`). Le banc nomme l'environnement
+    d'une tâche SWE (`SUBROSA_VERDICT_PYTHON`, `scripts/code-eval/codeeval/engines.py`).
+
 ## Sub Rosa comme moteur ACP pour les éditeurs (lot C8.7, 2026-11-22, ADR-0142)
 
 `subrosa-code acp --model <id> --budget <usd>` fait de Sub Rosa l'agent ACP

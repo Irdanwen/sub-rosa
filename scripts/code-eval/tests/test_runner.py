@@ -88,10 +88,31 @@ def test_total_cap_stops_starting_tasks(bench):
     out = bench / "r.jsonl"
     engine = FakeEngine("m", 1, 10, "k")
     run.main(
-        ["--model", "m", "--out", str(out), "--jobs", "1", "--max-total-usd", "0.4"],
+        ["--model", "m", "--out", str(out), "--jobs", "1", "--max-total-usd", "0.6", "--budget-per-task", "0.25"],
+        engine_factory=lambda *args: engine,
+    )
+    # 0.6 left, then 0.35, then 0.10: a third task's 0.25 is not reserved.
+    assert len(engine.calls) == 2
+    assert run.spent(out) <= 0.6
+
+
+def test_a_task_starts_only_with_its_budget_reserved(bench):
+    """Lot C8.1, pass 6: the series never goes over its total, tasks in
+    flight included (pass 5 went over by one task's overshoot)."""
+    out = bench / "r.jsonl"
+    engine = FakeEngine("m", 1, 10, "k")
+    run.main(
+        ["--model", "m", "--out", str(out), "--jobs", "2", "--max-total-usd", "0.6", "--budget-per-task", "0.25"],
         engine_factory=lambda *args: engine,
     )
     assert len(engine.calls) == 2
+    assert run.spent(out) <= 0.6
+    none = FakeEngine("m", 1, 10, "k")
+    run.main(
+        ["--model", "m", "--out", str(bench / "s.jsonl"), "--jobs", "1", "--max-total-usd", "0.2", "--budget-per-task", "0.25"],
+        engine_factory=lambda *args: none,
+    )
+    assert none.calls == []
 
 
 def test_gate20_is_twenty_known_tasks_from_the_three_suites():

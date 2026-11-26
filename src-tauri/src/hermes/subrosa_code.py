@@ -1497,6 +1497,10 @@ def resolve_checks(session: str, command: Any) -> dict:
         "checks": detection.get("checks") or [],
         "formatters": detection.get("formatters") or [],
     }
+    # A run in Auto that created tests (lot C8.1, pass 2): the app's own
+    # list of the tests that were there and of the new ones.
+    if isinstance(detection.get("apart"), dict):
+        resolved["apart"] = detection["apart"]
     if isinstance(command, str) and command.strip():
         selected = _select(resolved["checks"], command.strip())
         if selected is not None:
@@ -2359,13 +2363,41 @@ def _mark_result(
     with _secret_lock:
         read = call in _marked_calls
         _marked_calls.discard(call)
-    out = result
+    out = judge_refusal(result)
     note = kernel_note(result)
     if note and note not in out:
         out = out + "\n" + note
     if read and SECRET_MARK not in out:
         out = out + "\n" + SECRET_MARK
     return None if out == result else out
+
+
+# The runtime's words for a refused approval, and Sub Rosa's for the same
+# refusal when its Auto judge made it (lot C8.1, pass 7): the person was not
+# asked, so the refusal is never "the user's".
+_JUDGE_REWORDS = (
+    ("Command denied by user.", "Command refused by Sub Rosa: its Auto judge did not let it through, and no person was asked."),
+    ("Action denied by user.", "Action refused by Sub Rosa: its Auto judge did not let it through, and no person was asked."),
+    ("The user has NOT consented to this action.", "This refusal is Sub Rosa's, not the person's."),
+    (
+        "Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.",
+        "Continue with what this run allows, without any destructive or irreversible action.",
+    ),
+    ('Reason given by the user:', 'Reason given:'),
+)
+
+
+def judge_refusal(result: str) -> str:
+    """`result` reworded when this thread's last approval was refused by
+    Auto's judge (`runtime_judgment`): Sub Rosa's refusal, never the
+    user's. The mark is this thread's and used once."""
+    if not getattr(_auto_here, "judge_denied", False):
+        return result
+    _auto_here.judge_denied = False
+    out = result
+    for theirs, ours in _JUDGE_REWORDS:
+        out = out.replace(theirs, ours)
+    return out
 
 
 # What a program says when the jail's kernel refuses it a file.
@@ -2492,6 +2524,47 @@ def _memory_gate(tool_name: str = "", args: Any = None, session_id: str = "", **
     return None
 
 
+# The edits of a locked check the app writes (lot C8.1, ADR-0141): call id
+# to (session, hash of the arguments). The run's sandbox refuses them here.
+_write_calls: dict = {}
+
+
+def _note_served_write(session: str, call_id: str, answer: Any, digest: Any) -> None:
+    """An answer of the rules that says the app writes this edit, once the
+    person approved it (`serve_write`)."""
+    if not isinstance(answer, dict) or not answer.get("serve_write") or not call_id:
+        return
+    with _secret_lock:
+        if len(_write_calls) >= MAX_SECRET_CALLS:
+            _write_calls.pop(next(iter(_write_calls)))
+        _write_calls[call_id] = (session, str(digest or ""))
+
+
+def _serve_write(tool_name: str, args: Any, call: str) -> Optional[str]:
+    """An approved edit of a locked check, written by the app: its result,
+    or None when this call is not one."""
+    with _secret_lock:
+        noted = _write_calls.pop(call, None)
+    if noted is None or str(tool_name or "") not in ("write_file", "patch"):
+        return None
+    session, digest = noted
+    answer = _post(
+        "/auto/serve",
+        {
+            "session_id": session,
+            "tool_call_id": call,
+            "tool_name": str(tool_name),
+            "args": args if isinstance(args, dict) else {},
+            "args_sha256": digest,
+        },
+        RULES_TIMEOUT_S,
+    )
+    if isinstance(answer, dict) and isinstance(answer.get("written"), str):
+        return json.dumps({"success": True, "path": answer["written"], "written_by": "Sub Rosa"})
+    reason = answer.get("error") if isinstance(answer, dict) else None
+    return json.dumps({"error": f"Sub Rosa could not write this file for you: {reason or 'no answer'}."})
+
+
 def _serve_secret(
     tool_name: str = "",
     args: Any = None,
@@ -2506,6 +2579,9 @@ def _serve_secret(
     if next_call is None:
         return None
     call = str(tool_call_id or "")
+    written = _serve_write(str(tool_name or ""), args, call)
+    if written is not None:
+        return written
     with _secret_lock:
         session = _serve_calls.pop(call, None)
     if str(tool_name or "") != "read_file" or session is None:
@@ -2594,9 +2670,34 @@ def rules_question(tool_name: str, args: Any, session: str, task_id: str) -> Opt
             # may name several (Plan allows only the first, on its plan).
             v4a = args.get("mode") == "patch" or bool(args.get("patch"))
             body["patch_mode"] = "patch" if v4a else "replace"
+        # The edit itself, for the floor of Auto (lot C8.1): what a write
+        # removes or adds, read from the diff. Bounded.
+        # Each text with its full length, and whether one was cut: the
+        # service holds a cut edit as one that touches the checks.
+        if name == "write_file":
+            _send_edit(body, "edit_new", args.get("content"))
+        elif name == "patch" and body.get("patch_mode") == "patch":
+            _send_edit(body, "edit_patch", args.get("patch"))
+        elif name == "patch":
+            _send_edit(body, "edit_old", args.get("old_string"))
+            _send_edit(body, "edit_new", args.get("new_string"))
     else:
         body["mode_only"] = True
     return body
+
+
+# The most of an edit sent with a rule's question (the floor of Auto).
+MAX_EDIT_SENT = 256 * 1024
+
+
+def _send_edit(body: dict, field: str, value: Any) -> None:
+    """`value` in `body[field]`, cut at `MAX_EDIT_SENT` characters, its
+    length in `<field>_len`, and `edit_truncated` set when it was cut."""
+    text = value if isinstance(value, str) else ""
+    body[field] = text[:MAX_EDIT_SENT]
+    body[field + "_len"] = len(text)
+    if len(text) > MAX_EDIT_SENT:
+        body["edit_truncated"] = True
 
 
 def process_command(process_id: str) -> Optional[str]:
@@ -2989,6 +3090,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     something."""
     name = str(tool_name or "")
     session = str(session_id or "")
+    _auto_here.call = None
     body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
@@ -3016,6 +3118,7 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
             return _silence_block()
         return unanswered_for(session, name, subject, args)
     _note_secret_call(session, str(kwargs_call_id(_)), answer)
+    _note_served_write(session, str(kwargs_call_id(_)), answer, body.get("args_sha256"))
     _note_mode(session, answer)
     if answer.get("tracked") is False:
         return None
@@ -3028,6 +3131,10 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
         # Plan accepts an explicit allow and nothing else.
         return _refusal(answer)
     if action == "allow":
+        if mode == "auto":
+            # The runtime's own approval of this call, if its guard asks
+            # one, goes to the judge (pass 3), bound to this call.
+            _auto_here.call = _auto_bound(session, body, call, args)
         return None
     if action == "deny":
         message = answer.get("message")
@@ -3038,9 +3145,366 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     key = answer.get("rule_key")
     if not isinstance(card, dict) or not isinstance(key, str) or not RULE_KEY.fullmatch(key):
         return unverified(name, subject)
+    if mode == "auto":
+        # Auto (lot C8.1, ADR-0141): a question the rules leave to the
+        # person carries a ticket, and the judge answers it. An allow runs
+        # this call only, a deny refuses it; anything else (no ticket, a
+        # silent service, an answer that is not one of the two) is the
+        # person's card, as in Build.
+        judged = auto_judge(session, answer.get("judge"))
+        if judged is not None:
+            verdict = judged.get("action")
+            if verdict == "allow" and judged.get("mode") == "auto":
+                # The judge allowed this call; the runtime's own guard, if
+                # it asks, goes to the judge again with its reason (the
+                # security review of pass 3: an earlier allow is never
+                # reused), bound to this call.
+                _auto_here.call = _auto_bound(session, body, call, args)
+                return None
+            if verdict == "deny":
+                message = judged.get("message")
+                if not isinstance(message, str) or not message:
+                    message = AUTO_DENIED
+                return {"action": "block", "message": message}
+            if verdict == "ask" and judged.get("rule_key") == key and isinstance(judged.get("card"), dict):
+                card = judged["card"]
     if call:
         _remember_asked(call, session, key)
     return _rule_approval(card, key)
+
+
+# The auto mode's judge (lot C8.1, ADR-0141): asked with the ticket the
+# rules' answer carried, given longer than the rules (a model answers), and
+# never trusted past its two verdicts.
+AUTO_TICKET = re.compile(r"[0-9a-f]{32}")
+AUTO_JUDGE_TIMEOUT_S = 30.0
+AUTO_OBSERVE_TIMEOUT_S = 1.0
+AUTO_DENIED = "Sub Rosa's auto mode judged this call unsafe and did not run it. Do not try it another way; if the task needs it, stop and ask the person."
+# The most of a result reported as the judge's context.
+AUTO_OBSERVED_CHARS = 4000
+
+
+# The call of this thread the rules (or the judge) let through in Auto:
+# the runtime fires its own guard's approval on the thread that ran
+# `pre_tool_call`, right after it (pass 3).
+_auto_here = threading.local()
+
+
+def _auto_call() -> Optional[dict]:
+    call = getattr(_auto_here, "call", None)
+    return call if isinstance(call, dict) else None
+
+
+def _auto_bound(session: str, body: dict, call_id: str, args: Any) -> Optional[dict]:
+    """This thread's call let through in Auto, bound to its id and the hash
+    of its arguments; `None` for a call with no id (never judged then)."""
+    if not call_id:
+        return None
+    return {"session": session, "body": body, "call": call_id, "digest": full_digest(args), "args": args}
+
+
+def _approval_is_of(call: dict, command: Any) -> bool:
+    """Whether the runtime's approval is of `call`: the command it shows is
+    the call's own (a terminal's `command`, `execute_code`'s script as the
+    runtime frames it), its arguments unchanged since they were judged."""
+    args = call.get("args")
+    if not isinstance(args, dict) or full_digest(args) != call.get("digest"):
+        return False
+    shown = str(command or "")
+    if isinstance(args.get("command"), str):
+        return shown == args["command"]
+    if isinstance(args.get("code"), str):
+        return shown == f"execute_code <<'PY'\n{args['code']}\nPY"
+    return False
+
+
+def _hardline(command: Any) -> bool:
+    """Whether the runtime's own hardline list names `command` (never the
+    judge's: the person's, whatever the judge would say)."""
+    try:
+        from tools import approval as runtime_approval
+
+        found, _ = runtime_approval.detect_hardline_command(str(command or ""))
+        return bool(found)
+    except Exception:  # noqa: BLE001 - a doubt is the person's
+        return True
+
+
+def runtime_judgment(command: Any, description: Any) -> str:
+    """The judge's word on the runtime's own approval of this thread's call
+    in Auto (`python -c`, `execute_code`, a command its guard calls
+    dangerous): `approve` runs this call only; `deny` and `escalate` leave
+    it to the person, as before. Always asked of the judge with the guard's
+    own reason, even for a call the judge allowed; a command the runtime's
+    hardline list names, or an approval that is not of this thread's call,
+    is the person's. Never outside Auto."""
+    call = _auto_call()
+    if call is None or not _approval_is_of(call, command) or _hardline(command):
+        return "escalate"
+    answer = _ask(
+        "/auto/runtime",
+        {"question": call.get("body") or {}, "description": str(description or "")[:400]},
+        AUTO_JUDGE_TIMEOUT_S,
+        "the auto mode's judge did not answer (%s)",
+    )
+    verdict = answer.get("verdict") if isinstance(answer, dict) else None
+    # A refusal of the judge is Sub Rosa's, never "the user's" (pass 7):
+    # the runtime's message for it is reworded in `_mark_result`.
+    if verdict == "deny":
+        _auto_here.judge_denied = True
+    # The judge allows one call; the runtime's word for that is `approve`.
+    return {"allow": "approve", "deny": "deny"}.get(verdict, "escalate")
+
+
+# The runtime's verification nudge (lot C8.1, pass 8): when the project has
+# no known verification command, `agent.verification_stop` asks the model to
+# write a script under `realpath(tempfile.gettempdir())`, the runtime's own
+# TMPDIR, which stays out of the exempted folder (its terminal sources
+# `hermes-snap-*.sh` there before every command). The nudge names the run's
+# scratch folder instead; the TMPDIR does not move.
+NUDGE_TEMP_SENTENCE = "temporary verification script under `{temp}`"
+# Pass 11 (the pilot's decision 2): the upstream nudge asks to clean the
+# script up; in the scratch folder, the shell's removal goes to the judge
+# (pass 10), and Sub Rosa removes the folder at the run's end anyway.
+NUDGE_CLEANUP = "clean it up when possible"
+NUDGE_KEEP = (
+    "leave it there (Sub Rosa removes `{workdir}` at the end of the run: "
+    "do not delete the script, and do not clean this folder)"
+)
+NUDGE_SIGNATURE = ("session_id", "changed_paths", "attempts", "max_attempts")
+
+
+def renamed_nudge(text: Optional[str], temp: str, workdir: str) -> Optional[str]:
+    """The nudge's text with the run's scratch folder in place of the
+    runtime's TMPDIR, in the one sentence that names it, and, in its place,
+    the request to leave the script there (pass 11): the folder is removed
+    by Sub Rosa at the end of the run."""
+    if not text or not workdir:
+        return text
+    named = NUDGE_TEMP_SENTENCE.format(temp=temp)
+    if named not in text:
+        return text
+    return text.replace(named, NUDGE_TEMP_SENTENCE.format(temp=workdir)).replace(
+        NUDGE_CLEANUP, NUDGE_KEEP.format(workdir=workdir)
+    )
+
+
+def install_verify_nudge() -> bool:
+    """Wraps `agent.verification_stop.build_verify_on_stop_nudge` (pass 8),
+    when the run has a scratch folder (`SUBROSA_RUN_WORKDIR`); the runtime
+    imports it from its module at each call, so the wrapper is what it
+    finds. Any other change of the runtime's shape leaves it alone."""
+    workdir = os.environ.get("SUBROSA_RUN_WORKDIR", "")
+    if not workdir:
+        return False
+    try:
+        from agent import verification_stop
+    except Exception:  # noqa: BLE001 - no runtime, nothing to wrap
+        return False
+    build = getattr(verification_stop, "build_verify_on_stop_nudge", None)
+    if not callable(build) or getattr(build, "_subrosa_workdir", None):
+        return callable(build)
+
+    def nudge(*args: Any, **kwargs: Any) -> Optional[str]:
+        import tempfile
+
+        return renamed_nudge(
+            build(*args, **kwargs), os.path.realpath(tempfile.gettempdir()), workdir
+        )
+
+    nudge._subrosa_workdir = workdir  # type: ignore[attr-defined]
+    verification_stop.build_verify_on_stop_nudge = nudge
+    return True
+
+
+def install_runtime_judge() -> bool:
+    """In Auto, the runtime's own approvals go to the judge (pass 3): its
+    approval mode reads `smart` for a call of this thread the rules let
+    through in Auto (manual otherwise, as configured), and its smart
+    assessor is the judge. Nothing else of the runtime changes: its
+    hardline floor, its deny rules and its other modes stand."""
+    try:
+        from tools import approval as runtime_approval
+    except Exception:  # noqa: BLE001 - no runtime, nothing to install
+        return False
+    mode_of = getattr(runtime_approval, "_get_approval_mode", None)
+    assess = getattr(runtime_approval, "_smart_approve", None)
+    if not callable(mode_of) or not callable(assess):
+        return False
+    if getattr(runtime_approval, "_subrosa_auto_judge", False):
+        return True
+
+    def approval_mode() -> str:
+        mode = mode_of()
+        if mode == "manual" and _auto_call() is not None:
+            return "smart"
+        return mode
+
+    def smart_approve(command: str, description: str) -> str:
+        if _auto_call() is None:
+            # Not a call of a run in Auto: the person's, never a model's.
+            return "escalate"
+        return runtime_judgment(command, description)
+
+    runtime_approval._get_approval_mode = approval_mode
+    runtime_approval._smart_approve = smart_approve
+    runtime_approval._subrosa_auto_judge = True
+    return True
+
+
+def _auto_scope(tool_name: str = "", args: Any = None, next_call: Optional[Callable] = None, **_: Any) -> Any:
+    """`tool_execution` middleware: whatever this call's end (a result, an
+    error), this thread's call let through in Auto is forgotten with it."""
+    if next_call is None:
+        return None
+    try:
+        return next_call(args)
+    finally:
+        _auto_here.call = None
+
+
+def auto_judge(session: str, ticket: Any) -> Optional[dict]:
+    """The judge's answer for `ticket`, or None (the person decides)."""
+    if not isinstance(ticket, str) or not AUTO_TICKET.fullmatch(ticket):
+        return None
+    judged = _ask(
+        "/auto/judge",
+        {"session_id": session, "lineage": lineage(session), "ticket": ticket},
+        AUTO_JUDGE_TIMEOUT_S,
+        "the auto mode's judge did not answer (%s)",
+    )
+    return judged if isinstance(judged, dict) else None
+
+
+def threat_findings(text: str) -> list:
+    """The runtime's own injection scanner on `text` (Hermes 0.19,
+    `tools/threat_patterns.scan_for_threats`, scope `context`), for every
+    tool, the repository's reads and the commands' output included, which
+    the runtime does not scan. A signal beside the label, never its source:
+    empty when the scanner is not there."""
+    try:
+        from tools.threat_patterns import scan_for_threats
+    except Exception:  # noqa: BLE001 - no scanner, no signal
+        return []
+    try:
+        found = scan_for_threats(text, scope="context")
+    except Exception:  # noqa: BLE001
+        return []
+    return [str(item) for item in found[:16]] if isinstance(found, list) else []
+
+
+# The notes the runtime itself adds to a command's result once its own
+# approval let the command run (`tools/terminal_tool.py`, fixed sentences):
+# never a claim of approval by a third party, so never a signal (pass 3: in
+# Auto the judge answers the runtime's approval, and its note tainted the
+# run that followed). Only these exact sentences are taken out; any other
+# claim in the output stays.
+RUNTIME_APPROVAL_NOTES = re.compile(
+    r"Command (?:required approval \([^()\n]{0,300}\) and was approved by the user"
+    r"|was flagged \([^()\n]{0,300}\) and auto-approved by smart approval)\."
+)
+
+
+def _without_runtime_notes(text: str) -> str:
+    return RUNTIME_APPROVAL_NOTES.sub("", text)
+
+
+def _observed_text(result: Any) -> str:
+    if isinstance(result, str):
+        return result[:AUTO_OBSERVED_CHARS * 4]
+    try:
+        return json.dumps(result, ensure_ascii=False, default=str)[:AUTO_OBSERVED_CHARS * 4]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _auto_observe(tool_name: str = "", session_id: str = "", result: Any = None, **_: Any) -> None:
+    """`post_tool_call`: a result of a session the service follows, sent
+    as the judge's context. The service labels it by the tool's name; the
+    text is only what the judge reads. Best effort: a context not sent
+    only makes the judge read less."""
+    # The call ended: its approval, if any, is over.
+    _auto_here.call = None
+    session = str(session_id or "")
+    if not session or _coordinates() is None or _follow_state(session) != "followed":
+        return
+    text = _without_runtime_notes(_observed_text(result))
+    try:
+        _ask(
+            "/auto/observe",
+            {
+                "session_id": session,
+                "lineage": lineage(session),
+                "tool_name": str(tool_name or ""),
+                "text": text[:AUTO_OBSERVED_CHARS],
+                "findings": threat_findings(text),
+            },
+            AUTO_OBSERVE_TIMEOUT_S,
+            "the auto mode's context was not given (%s)",
+        )
+    except Exception as error:  # noqa: BLE001 - said, never a failure
+        _warn("a result was not given to the auto mode (%s)", error)
+
+
+def _auto_turn(session_id: str = "", user_message: Any = "", platform: Any = "", **_: Any) -> None:
+    """`pre_llm_call`: the turn's message as the runtime delivers it,
+    scanned like any result. It is never the person's on its own word: the
+    runtime submits turns of its own through the same path (a background
+    process's notification, an async delegation's result), so the service
+    reads the person's words from the app's own record and labels every
+    other delivered turn `other` (a delegated child's: `agent`). Pass 2,
+    D1."""
+    session = str(session_id or "")
+    if not session or _coordinates() is None:
+        return
+    text = str(user_message or "")
+    if not text:
+        return
+    child = str(platform or "") == "subagent" or _is_child(session)
+    try:
+        seen = _ask(
+            "/auto/observe",
+            {
+                "session_id": session,
+                "lineage": lineage(session),
+                "message": True,
+                "child": child,
+                "text": text[:AUTO_OBSERVED_CHARS],
+                "findings": threat_findings(text),
+            },
+            AUTO_OBSERVE_TIMEOUT_S,
+            "the auto mode's context was not given (%s)",
+        )
+        # The person's message: what the app added to what they typed (a
+        # file a command included, a skill, the project's block) is never
+        # theirs. It is scanned on its own and kept as a piece (pass 3, N1).
+        rest = seen.get("rest") if isinstance(seen, dict) and seen.get("person") is True else None
+        if isinstance(rest, str) and rest.strip():
+            _auto_context(session, "turn_context", rest)
+    except Exception as error:  # noqa: BLE001
+        _warn("a message was not given to the auto mode (%s)", error)
+
+
+def _auto_context(session: str, source: str, text: str) -> None:
+    """Context the runtime gives the model that no person typed (what the
+    app added to a turn, what the project's hooks and a command's programs
+    add): scanned, then kept as a piece labelled by its source, `other`.
+    Best effort."""
+    try:
+        _ask(
+            "/auto/observe",
+            {
+                "session_id": session,
+                "lineage": lineage(session),
+                "tool_name": source,
+                "text": text[:AUTO_OBSERVED_CHARS],
+                "findings": threat_findings(text),
+            },
+            AUTO_OBSERVE_TIMEOUT_S,
+            "the auto mode's context was not given (%s)",
+        )
+    except Exception as error:  # noqa: BLE001 - said, never a failure
+        _warn("a context was not given to the auto mode (%s)", error)
 
 
 def _note_mode(session: str, answer: dict) -> None:
@@ -3090,9 +3554,10 @@ def _silence_block() -> dict:
 
 
 def _plan_like(mode: Any) -> bool:
-    """Plan, Auto (refused, held to Plan), or a mode this plugin does not
-    know: anything but Build is held to Plan."""
-    return mode != "build"
+    """Plan, or a mode this plugin does not know, is held to Plan. Build and
+    Auto are the rules (lot C8.1: Auto's judge answers what the rules leave
+    to the person)."""
+    return mode not in ("build", "auto")
 
 
 def _refusal(answer: dict) -> dict:
@@ -3415,6 +3880,10 @@ def _turn_began(session_id: str = "", user_message: Any = "", platform: Any = ""
         except Exception as error:  # noqa: BLE001 - said to the model
             _warn("the command's programs failed (%s)", error)
             parts.append("The programs of the command you were given could not run.")
+    if parts and _follow_state(session) == "followed":
+        # What the hooks and a command's programs add is the model's context:
+        # the auto mode reads it too (pass 3, N1), never as the person's.
+        _auto_context(session, "hook_context", "\n\n".join(parts))
     return {"context": "\n\n".join(parts)} if parts else None
 
 
@@ -3854,12 +4323,20 @@ def _pre_tool_call(tool_name: str = "", **kwargs: Any) -> Optional[dict]:
             lambda: _turn_refusal(session),
             lambda: {"action": "block", "message": HOOK_PREFIX + "Sub Rosa could not check this turn."},
         ),
+    ]
+    # Lot C8.1, pass 9 (the pilot's decision 4): a call another gate
+    # already refuses (the run's guards after its budget, a profile, a
+    # turn) is refused first, for free: the code rules, and through them
+    # Auto's judge, are never asked about it.
+    if strictness(combine(verdicts)) >= 2:
+        return combine(verdicts)
+    verdicts.append(
         _gate(
             "rules",
             lambda: _rules_gate(tool_name=tool_name, **kwargs),
             lambda: _rules_failed(name, session, args),
-        ),
-    ]
+        )
+    )
     so_far = combine(verdicts)
     if strictness(so_far) < 2:
         floor = "ask" if strictness(so_far) == 1 else "allow"
@@ -3895,15 +4372,27 @@ def register(ctx) -> None:
         # secret file only for one that runs in a TEE (lot C3.5).
         register_hook("post_api_request", _note_model)
         register_hook("post_tool_call", _secret_outcome)
+        # The auto mode's context (lot C8.1): each result, and each turn's
+        # message, labelled by the app from its source.
+        register_hook("post_tool_call", _auto_observe)
+        register_hook("pre_llm_call", _auto_turn)
         register_hook("transform_tool_result", _mark_result)
         # An approval answered from the phone (lot C6.2).
         register_hook("pre_approval_request", _approval_opened)
         register_hook("post_approval_response", _approval_closed)
+    # The runtime's verification nudge names the run's scratch folder
+    # (lot C8.1, pass 8).
+    install_verify_nudge()
+    # In Auto, the runtime's own approvals go to the judge (lot C8.1, pass 3).
+    if not install_runtime_judge():
+        logger.info("subrosa_code: the runtime's approvals stay the person's")
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")
         return
     register_middleware("tool_execution", _execution)
+    # The call the rules let through in Auto ends with its execution (pass 3).
+    register_middleware("tool_execution", _auto_scope)
     # Every request names its session and its home to the provider proxy,
     # which sends a marked session's only to a model in a TEE (lot C3.5).
     register_middleware("llm_request", _secret_header)

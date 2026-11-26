@@ -56,6 +56,9 @@
 //! - `egress_proxy` (desktop): a run's own proxy on the loopback, the one
 //!   way out of its jail, opening only the run's list of hosts (lot C4.1,
 //!   ADR-0127).
+//! - `auto` (desktop): the auto mode's judge and the injection firewall:
+//!   trust labels by source, who may grant, the judge in a TEE answering
+//!   what the rules leave to the person (lot C8.1, ADR-0141).
 //! - `provenance` (desktop): the run's journal appended to only, chained
 //!   by hash and signed by this device's key, exported as a git note and
 //!   verified offline (lot C8.2, ADR-0131).
@@ -70,6 +73,8 @@ pub mod phone;
 pub mod acp;
 #[cfg(desktop)]
 pub mod anthropic_passthrough;
+#[cfg(desktop)]
+pub mod auto;
 #[cfg(desktop)]
 pub mod checks;
 #[cfg(desktop)]

@@ -115,6 +115,7 @@ pub(super) async fn register(
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
+        RunMode::Auto => "auto",
     };
     runs::create(
         &pool,
@@ -158,6 +159,7 @@ pub(super) async fn attach_engine(
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
+        RunMode::Auto => "auto",
     };
     runs::create(
         &pool,
@@ -382,6 +384,12 @@ impl CliTimeline {
             left_out_as,
             repeats,
         }
+    }
+
+    /// The run's timeline itself (the clean verdict reads its start and
+    /// its store, lot C8.1 pass 3).
+    pub(super) fn run_timeline(&self) -> Arc<RunTimeline> {
+        self.run.clone()
     }
 
     /// The end of an invocation: what background processes wrote after the

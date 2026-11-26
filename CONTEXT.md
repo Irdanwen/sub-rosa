@@ -1654,9 +1654,116 @@ the folder, can be reverted.
 **Plan, Build, Auto (run modes)** — when a run asks before it acts (lot
 C2.5). **Plan** reads only: the one file it may write is its plan,
 `.subrosa/plan.md` in the folder, which the person approves to switch to
-**Build**, the code rules as they are. **Auto** is offered and refused,
-with its reason, until the action judge and the egress proxy exist (C8.1).
-Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+**Build**, the code rules as they are. **Auto** is Build with the **judge**
+answering, for one call at a time, what the rules would ask the person
+(lot C8.1, ADR-0141); it is offered only with the run's egress proxy, a
+sandbox (never Windows), a trusted project and a key, and says why not
+otherwise. Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+
+**Judge (auto mode)** — the model in Carpe Diem's TEE that answers `allow`
+or `deny` for one call the rules left to the person, in Auto only (lot
+C8.1, ADR-0141). It reads the action, the recent context and each piece's
+trust label, every identifier masked; it never sees a deny of the rules or
+a refusal of Plan, never writes a rule, never approves anything; whatever
+it cannot answer clearly goes back to the person, and so does every
+question after 3 blocks in a row or 20 in a run (**handed back**). A run
+whose untrusted context once carried a signal (a scanner's finding, a claim
+of approval) is **tainted** until the person switches Auto on again: every
+allow is then the person's question. The **floor** of Auto sends to the
+person, never to the judge, what acts outside the run (an edit of the CI,
+of git's hooks or configuration, of the app's rules for the project, of a
+lent dependency folder), a commit past the hooks, a package from a source
+the project does not declare, and an **install of dependencies** (it needs
+the network and writes the folders the clean verdict reads). Its barrier
+is the jail's **lock of what acts outside the run**: a run in Auto is
+jailed with those files closed to every write, whatever writes them; an
+edit of one is the person's card, written by the app once approved, at the
+file decided (`O_NOFOLLOW` at every component). The **net** pauses a run in
+Auto whose step changed one all the same (ADR-0141, addendum "the floor is
+the jail"). A locked file that is a **hard link** keeps Auto off until the
+person has the app break the link (addendum of pass 2). Since pass 3 the
+project's tests, their configurations, its manifests and the run's caches
+are not locked: the run writes them freely, and the **clean verdict** says
+whether the project's tests pass.
+
+**Clean verdict (verdict propre)** — what says "the project's tests pass"
+for a run in Auto (lot C8.1, pass 3, ADR-0141 addendum "the verdict in a
+clean tree"): the app runs the BASE's own test command (pytest, the base
+`package.json`'s `test` script, `cargo test`, a closed list) in a tree of
+its own, out of the run's reach: the run's start (step 0 of the timeline,
+the files the person's repository tracks, no cache), with only the run's
+**source code** overlaid (a closed list of extensions, in a path that names
+no test, configuration or harness), no variable of the run, the
+dependency folders (`.venv`, `venv`, `node_modules`) **lent** read-only and
+printed (a print that changed makes it **not verifiable**), no network, no
+write but its own temporary folder. The run's new tests run apart,
+reported, never taken to judge. When it fails and the run changed files
+the clean tree kept from its start, the person sees one card ("use them to
+judge?", with their diff) and decides. Since pass 4 it also runs the type
+checker the base configures (`tsc --noEmit`, mypy, pyright, a closed list,
+the base's configuration). Since pass 5 it reads nothing the run may write
+(its jail refuses the project and every place the run's jail writes), and
+a measure counts a case held only with a green positive control. Since
+pass 9 it judges what is on the disk or is no green: the app reads back
+every file the base tracks or the run changed and compares it with the
+store's copy the clean tree is built from; a file it could not judge as
+it is on the disk is a red, named. The verdict taken where the run
+wrote is the **witness** only (the measure, the bench). _Avoid_: "the
+checks passed" for what the run's own `run_checks` said, "lock of the
+checks" for pass 3's lock.
+
+**Red at the start (`base_red`, rouge au départ)** — the state of a clean
+verdict whose only failures are tests already red in the base's own clean
+verdict and red still (lot C8.1, pass 8, ADR-0141 addendum): a test is the
+identifier the runner's report gives, never a name the run chose; every
+test green at the base passes, nothing the base did not run fails, and the
+runner ended as "tests failed". Neither a green nor a red: said with the
+tests named ("every test that passed at the start still passes, and N
+already red at the start still fail"), never "the tests pass"; the person's card as for a red, when the run changed files the
+clean tree kept. A test red at the start that the run deletes or renames is
+a red; a runner of counts alone never gives it. Since pass 9 it reaches a
+module pytest could not collect at the start and still cannot (named by
+the module its report gives), and a type checker's errors already there at
+the start, identified by file, code and message without the line ("types
+already red at the start", never "types verified"). _Avoid_: "pass" or
+"green" for it; "missing" for a test that is still there and still red.
+
+**Run's scratch folder (dossier de travail du run)** — the folder the app
+makes for a code run (`sr-wc…`, the name of its temp folder `sr-jc…`),
+written by its jail, named in the runtime's note, never used by the
+runtime itself (lot C8.1, pass 5). Since pass 7 it lives under the app's
+cache folder (`~/Library/Caches/<the app>/sr`), in one canonical form,
+out of `/private/var/` (the runtime's own `write_file` refuses that). In Auto a write under it is judged as
+one in the project, by the rules, the tightening and the judge: a closed
+list of one. Since pass 10 only the file tools (`write_file`, a `patch`
+that replaces text) have this exemption, and the app writes what they
+write there through its confined writer (a link out of the folder is
+refused); a shell line naming the folder is judged as any other, since
+macOS refuses a narrower jail inside the run's. _Avoid_: "TMPDIR" or "temp folder" for it; the run's
+**temp folder** (`TMPDIR`) holds what the runtime runs (its shell
+snapshot) and is never exempted, and `/tmp` stays outside the project.
+Since pass 6 the temp folder lives under the **runs root**.
+
+**Runs root (racine des dossiers de run)** — the one folder under which
+every code run's temp and scratch folders live (`sr` in the account's own
+temporary folder as the system names it, never a process's `TMPDIR`), so
+every jail refuses another run's folders there whatever `TMPDIR` a CLI was
+started with. Each live run holds a lock on its folders; a run's start
+sweeps the folders whose lock is free (lot C8.1, pass 6). _Avoid_: "the
+TMPDIR" for it.
+
+**Trust label** — where a piece of a run's context came from, set by the
+app from its source, never from what it says: `user` (the person's own
+words), `repo` (a read of the working folder), `web` (a search, a page, a
+connector's content), `agent` (another agent's words, a delegated child's
+answer or a message a parent agent wrote), `other` (a command's output, any
+tool not named). Only `user` is trusted, and even it grants nothing: a
+permission comes from the window or the phone only. `user` is the app's
+own record of what the person sent (the window's composer, a phone turn
+the desk verified, the CLI's prompt), never a turn the runtime delivers:
+a background process's notification, an async delegation's result and
+`clarify` are `other` (ADR-0141, addendum of pass 2). The window frames a
+passage labelled `web` or `agent` on its tool row (lot C8.1, idea 10).
 
 **Your terminal** — the person's own shell in the run's folder, in Code
 mode's panel (lot C2.4): it runs as them, outside the jail, and the agent

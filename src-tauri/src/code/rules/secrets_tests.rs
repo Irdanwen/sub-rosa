@@ -86,6 +86,7 @@ fn rule(tool: &str, pattern: &str, action: Action, source: Source) -> Rule {
 
 fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
     Ask {
+        run_workdir: None,
         session_id: format!("secrets-{}", uuid::Uuid::new_v4().simple()),
         lineage: Vec::new(),
         tool_name: tool.to_string(),
@@ -106,6 +107,13 @@ fn ask(toy: &Toy, tool: &str, command: Option<&str>, paths: &[&Path]) -> Ask {
         model: Some("e2ee-glm-5-2-p@reasoning-effort=high".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     }
 }
 
@@ -484,6 +492,7 @@ fn a_persons_rule_about_secrets_is_written_with_its_tool() {
             pattern: ".env".into(),
             subject: ".env".into(),
         }],
+        &crate::code::auto::authority::PersonGesture::for_tests(),
     );
     assert!(kept.is_err());
 }

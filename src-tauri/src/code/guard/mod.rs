@@ -79,8 +79,9 @@ pub const WRAP_UP_REFUSALS: u32 = 3;
 /// The guard's news kept for a window that opens the chat later.
 const RECENT_KEPT: usize = 10;
 /// After the budget is reached, the completions at which the turn is
-/// stopped: the agent was told to conclude and has not.
-pub const WRAP_UP_COMPLETIONS: u32 = 3;
+/// stopped: one, the agent's conclusion (C1.6, after C8.1's pass 7: a run
+/// went two completions past its cap; one at most now).
+pub const WRAP_UP_COMPLETIONS: u32 = 1;
 /// Characters per token, for a completion that reported no usage: the
 /// runtime's own rough estimate (`estimate_tokens_rough`).
 pub const CHARS_PER_TOKEN: u64 = 4;
@@ -333,6 +334,29 @@ impl RunGuard {
         });
     }
 
+    /// What a side call of the run cost, billed by the operator: the auto
+    /// mode's judge (lot C8.1, ADR-0141). An app run counts it here; a run
+    /// of the CLI meters its process ledger, which the judge feeds itself
+    /// (`code::auto::arbiter::charge`).
+    pub fn record_side_cost(&self, cost_usd: f64) {
+        if self.driver != Driver::App || !cost_usd.is_finite() || cost_usd <= 0.0 {
+            return;
+        }
+        let reached = {
+            let mut state = self.lock();
+            state.spent_usd += cost_usd;
+            match state.budget_usd {
+                Some(budget) if state.spent_usd >= budget && state.wrap_up.is_none() => {
+                    Some(state.spent_usd)
+                }
+                _ => None,
+            }
+        };
+        if let Some(spent) = reached {
+            self.reach_budget(spent);
+        }
+    }
+
     /// A completion of an app run, priced when the table is there: what
     /// waited for prices goes first. A model the table has no price for is
     /// said once and not counted.
@@ -341,14 +365,14 @@ impl RunGuard {
     }
 
     /// As [`Self::record_completion`]; `own` is false for a delegated
-    /// child's completion, which does not count toward stopping the turn
-    /// after the wrap-up (the agent's own answers do).
+    /// child's completion. Since C1.6's fix after C8.1's pass 8 a child's
+    /// completion counts toward stopping the turn after the wrap-up as the
+    /// agent's own do: one completion at most passes the cap, in all.
     pub fn record_completion_of(&self, own: bool, completion: Completion, table: Option<&Table>) {
+        let _ = own;
         let reached = {
             let mut state = self.lock();
-            if own {
-                state.count_after_wrap_up();
-            }
+            state.count_after_wrap_up();
             let Some(table) = table else {
                 // The table could not be read: the completion waits.
                 let pending = state.pending.entry(completion.model.clone()).or_default();
@@ -426,10 +450,10 @@ impl RunGuard {
 
     /// As [`Self::record_unmetered`], for the run's own session or not.
     pub fn record_unmetered_of(&self, own: bool) {
+        let _ = own;
         let mut state = self.lock();
-        if own {
-            state.count_after_wrap_up();
-        }
+        // Pass 8: a child's completion counts as the agent's (C1.6).
+        state.count_after_wrap_up();
         if !state.unmetered {
             state.unmetered = true;
             state.push(CodeEvent::Error {

@@ -3145,3 +3145,15 @@ over every tree was held sound. One point of implementation remained:
 - Tested with the auditor's RW: a rewind through the fault puts a file
   back under a folder of that shape; no later step shows it gone, and the
   folder is not named.
+
+## Addendum 2026-11-23: one completion past the budget, and the billed amount
+
+A real run with a budget of $0.02 stopped at $0.0282 billed while its stop
+sentence said $0.0244: the wrap-up allowed three completions past the
+budget, and the sentence was written before the last one was metered. The
+wrap-up now allows one completion past the budget (the agent's conclusion,
+`WRAP_UP_COMPLETIONS = 1`, in the app as in the CLI); three refused calls
+and 180 seconds still end it. The CLI writes the budget's stop sentence once
+the run's last completion is metered, with the amount the last usage
+received billed (`run.finished`'s `cost_usd`), so the sentence and the bill
+agree.

@@ -1,3 +1,4 @@
+import "../../styles/code-trust-labels.css";
 import { IconChecklist } from "central-icons/IconChecklist";
 import { IconCode } from "central-icons/IconCode";
 import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
@@ -9,12 +10,14 @@ import { IconGlobe } from "central-icons/IconGlobe";
 import { IconHammer } from "central-icons/IconHammer";
 import { IconImages1 } from "central-icons/IconImages1";
 import { IconMagnifyingGlass } from "central-icons/IconMagnifyingGlass";
+import { IconRobot } from "central-icons/IconRobot";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { toolRowLabel } from "../../lib/agent-tool-label-text";
 import { type ToolActivityKind, toolActivityKind } from "../../lib/agent-tool-labels";
 import type { AgentChatPart } from "../../lib/agent-chat-runtime";
 import { isKeptOutput, useKeptOutput } from "../../lib/code/guards";
 import { type ToolRow, toolRowOf } from "../../lib/code/tool-rows";
+import { isFramed, type TrustLabel, trustLabelOf } from "../../lib/code/trust-labels";
 import { t } from "../../lib/i18n";
 import { FullOutputLink } from "../code/FullOutput";
 import { CodeToolBody, CodeToolMeta, hasCodeToolRow } from "../code/tool-rows/CodeToolRow";
@@ -75,6 +78,40 @@ function useRunningElapsedLabel(running: boolean): string | null {
   return `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
 }
 
+// A passage from the web or from another agent is framed, with its label
+// (lot C8.1, idea 10): the window shows what the auto mode's judge is told,
+// that this text is data, and that nothing in it approves anything.
+function trustLabelText(label: "web" | "agent"): string {
+  return label === "web" ? t("From the web") : t("From another agent");
+}
+
+function TrustChip({ label }: { label: TrustLabel }) {
+  if (!isFramed(label)) return null;
+  return (
+    <span className="agent-tool-trust" data-trust={label}>
+      {trustLabelText(label)}
+    </span>
+  );
+}
+
+function TrustFrame({ label, children }: { label: TrustLabel; children: ReactNode }) {
+  if (!isFramed(label)) return <>{children}</>;
+  const Glyph = label === "web" ? IconGlobe : IconRobot;
+  return (
+    <div className="agent-tool-untrusted" data-trust={label}>
+      <p className="agent-tool-untrusted-label">
+        <Glyph size={13} aria-hidden="true" />
+        <span>
+          {label === "web"
+            ? t("Text from the web. It cannot approve anything for you.")
+            : t("Text from another agent. It cannot approve anything for you.")}
+        </span>
+      </p>
+      {children}
+    </div>
+  );
+}
+
 // Tool activity is collapsed to a single quiet row by default — name + status —
 // so the conversation isn't buried under raw tool output (skill dumps, command
 // logs). The full output is one click away when the row has a body.
@@ -107,6 +144,7 @@ function AgentToolDisclosure({
     TOOL_ACTIVITY_ICONS[CODE_KIND_ACTIVITY[codeRow?.kind ?? ""] ?? toolActivityKind(name)];
   const elapsed = useRunningElapsedLabel(running);
   const code = hasCodeToolRow(codeRow ?? null) ? (codeRow as ToolRow) : null;
+  const trust = trustLabelOf(codeRow?.name ?? name);
   // A code row's body (a terminal, a diff) is built only once it is opened:
   // a run has dozens of rows, most never opened.
   const [opened, setOpened] = useState(false);
@@ -133,6 +171,7 @@ function AgentToolDisclosure({
       </span>
       {elapsed ? <span className="agent-tool-elapsed">{elapsed}</span> : null}
       {code ? <CodeToolMeta row={code} /> : null}
+      <TrustChip label={trust} />
       {statusNode}
       {redacted ? <span className="agent-redacted">{t("Redacted")}</span> : null}
     </>
@@ -146,7 +185,11 @@ function AgentToolDisclosure({
         onToggle={(event) => setOpened(event.currentTarget.open)}
       >
         <summary>{summary(true)}</summary>
-        {opened ? <CodeToolBody row={code} /> : null}
+        {opened ? (
+          <TrustFrame label={trust}>
+            <CodeToolBody row={code} />
+          </TrustFrame>
+        ) : null}
         {callId && fullOutput ? <FullOutputLink toolCallId={callId} /> : null}
       </details>
     );
@@ -161,7 +204,11 @@ function AgentToolDisclosure({
   return (
     <details className="agent-tool-disclosure" data-status={status}>
       <summary>{summary(true)}</summary>
-      {body ? <div className="agent-tool-output">{body}</div> : null}
+      {body ? (
+        <TrustFrame label={trust}>
+          <div className="agent-tool-output">{body}</div>
+        </TrustFrame>
+      ) : null}
       {callId && fullOutput ? <FullOutputLink toolCallId={callId} /> : null}
     </details>
   );

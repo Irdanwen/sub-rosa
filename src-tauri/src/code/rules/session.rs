@@ -177,7 +177,11 @@ pub fn issued(
 /// edited, or its exact request with the reasons it showed. The card is
 /// used once. A rule that no longer matches the request it answers is
 /// refused, and nothing is kept.
-pub fn keep(card: &str, kept: &[Kept]) -> Result<usize, String> {
+pub fn keep(
+    card: &str,
+    kept: &[Kept],
+    _by: &crate::code::auto::authority::PersonGesture,
+) -> Result<usize, String> {
     let mut held = held();
     let Some(at) = held.issued.iter().position(|issued| issued.card == card) else {
         return Err("no card of this process has this identifier".to_string());

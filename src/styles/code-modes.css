@@ -50,6 +50,21 @@
   color: var(--destructive);
 }
 
+.code-modes-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.code-modes-link:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
 .code-plan {
   display: flex;
   flex-direction: column;
@@ -78,4 +93,31 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--sp-2);
+}
+
+/* Auto (lot C8.1): an experiment until its measured gate, and the hand
+ * back to the person after the judge blocked too often. */
+.code-modes-chip {
+  border-radius: var(--r-sm);
+  padding: 0 var(--sp-2);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.code-modes-note[data-tone="warning"] {
+  color: var(--warning);
+}
+
+/* The clean verdict's card (lot C8.1, pass 3). */
+.code-modes-card {
+  display: block;
+  margin-top: var(--sp-1);
+}
+
+.code-modes-diff {
+  max-height: 16rem;
+  overflow: auto;
+  font-size: var(--fs-xs);
+  white-space: pre;
 }

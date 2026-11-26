@@ -2,7 +2,7 @@
 //! code service and a run registered on a toy folder: the way the runtime
 //! calls its one `pre_tool_call`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
@@ -937,4 +937,120 @@ fn plan_mode_fails_closed_in_the_plugin() {
         "run_rules-plugin-plan",
         crate::code::surface::modes::Mode::Build,
     );
+}
+
+/// Lot C8.1, pass 7: a refusal of the runtime's approval by Auto's judge
+/// reads as Sub Rosa's, never "the user's"; the same words after a refusal
+/// the judge did not make stay as the runtime wrote them; the mark is used
+/// once.
+#[test]
+fn a_refusal_of_the_judge_is_sub_rosas_never_the_users() {
+    let toy = Toy::new("rules-plugin-judge-refusal").expect("python3 and the plugin");
+    let blocked = "BLOCKED: Command denied by user. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.";
+    let out = toy.script(&format!(
+        "blocked = {blocked:?}\n\
+         plugin._auto_here.judge_denied = True\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=blocked, tool_call_id='j1', session_id=SESSION)))\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=blocked, tool_call_id='j2', session_id=SESSION)))"
+    ));
+    let reworded = out[0].as_str().expect("reworded");
+    assert!(
+        !reworded.contains("by user") && !reworded.contains("The user"),
+        "{reworded}"
+    );
+    assert!(
+        reworded.contains("refused by Sub Rosa") && reworded.contains("not the person's"),
+        "{reworded}"
+    );
+    // Not the judge's refusal (the mark used once): left as it was.
+    assert_eq!(out[1], Value::Null);
+}
+
+/// C8.1, pass 8 (the pilot's decision 4): the runtime's verification nudge
+/// names the run's scratch folder, never its TMPDIR, by the plugin's
+/// wrapper; the TMPDIR does not move. The upstream shape the wrapper relies
+/// on is read from the pinned runtime (`tests/fixtures/hermes-pinned`,
+/// checked against the installed runtime by its manifest): a change of the
+/// function's signature or of its sentence fails here, so a Hermes update
+/// sees it.
+#[test]
+fn the_runtimes_verify_nudge_names_the_runs_scratch_folder() {
+    let pinned = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/hermes-pinned/agent/verification_stop.py"),
+    )
+    .expect("the pinned verification_stop.py");
+    assert!(
+        pinned.contains(
+            "def build_verify_on_stop_nudge(\n    *,\n    session_id: str | None,\n    changed_paths: Iterable[str],\n    attempts: int = 0,\n    max_attempts: int = 2,\n) -> str | None:"
+        ),
+        "the nudge's signature changed upstream"
+    );
+    assert!(pinned.contains("temp_dir = os.path.realpath(tempfile.gettempdir())"));
+    assert!(
+        pinned.contains("f\"temporary verification script under `{temp_dir}` using an OS-safe \""),
+        "the nudge's sentence changed upstream"
+    );
+    let toy = Toy::new("rules-plugin-verify-nudge").expect("python3 and the plugin");
+    let temp = "/private/var/folders/x/T/sr/sr-jc0123";
+    let workdir = "/Users/someone/Library/Caches/xyz.carpediem.subrosa/sr/sr-wc0123";
+    assert!(
+        pinned.contains("\"against the changed behavior, clean it up when possible, and \""),
+        "the nudge's request to clean up changed upstream"
+    );
+    let upstream = format!(
+        "No canonical test/lint/build command was detected. Create a focused temporary verification script under `{temp}` using an OS-safe `tempfile` path with a `hermes-verify-` filename prefix, run it against the changed behavior, clean it up when possible, and summarize it"
+    );
+    let out = toy.script(&format!(
+        "print(json.dumps(plugin.renamed_nudge({upstream:?}, {temp:?}, {workdir:?})))\n\
+         print(json.dumps(list(plugin.NUDGE_SIGNATURE)))\n\
+         print(json.dumps(plugin.renamed_nudge(None, {temp:?}, {workdir:?})))"
+    ));
+    let renamed = out[0].as_str().expect("the nudge");
+    assert!(renamed.contains(&format!("under `{workdir}`")), "{renamed}");
+    assert!(!renamed.contains(temp), "{renamed}");
+    // Pass 11: never asked to delete the script, nor to clean the folder.
+    assert!(!renamed.contains("clean it up"), "{renamed}");
+    assert!(
+        renamed.contains(&format!(
+            "leave it there (Sub Rosa removes `{workdir}` at the end of the run: do not delete the script, and do not clean this folder)"
+        )),
+        "{renamed}"
+    );
+    assert_eq!(
+        out[1],
+        serde_json::json!(["session_id", "changed_paths", "attempts", "max_attempts"])
+    );
+    for name in ["session_id", "changed_paths", "attempts", "max_attempts"] {
+        assert!(pinned.contains(&format!("    {name}:")), "{name}");
+    }
+    assert_eq!(out[2], Value::Null);
+}
+
+/// C8.1, pass 9 (the pilot's decision 4): a call the run's guards refuse
+/// (after its budget) is refused first, for free: the code rules, and
+/// through them Auto's judge, are never asked about it.
+#[test]
+fn a_call_the_guards_refuse_never_reaches_the_rules_nor_the_judge() {
+    let toy = Toy::new("rules-plugin-guards-first").expect("python3 and the plugin");
+    let out = toy.script(
+        "asked = []\n\
+         class Guards:\n    def check_call(self, **kwargs):\n        return {'action': 'block', 'message': 'the run budget is reached'}\n\
+         plugin._guards = Guards()\n\
+         plugin._rules_gate = lambda **kwargs: asked.append(kwargs.get('tool_name')) or None\n\
+         answer = plugin._pre_tool_call(tool_name='terminal', session_id=SESSION, args={'command': 'rm -f x'})\n\
+         print(json.dumps(answer))\n\
+         print(json.dumps(asked))\n\
+         plugin._guards = None\n\
+         plugin._pre_tool_call(tool_name='terminal', session_id=SESSION, args={'command': 'ls'})\n\
+         print(json.dumps(asked))",
+    );
+    assert_eq!(out[0]["action"], "block", "{out:?}");
+    assert_eq!(
+        out[1],
+        serde_json::json!([]),
+        "the rules were asked: {out:?}"
+    );
+    // Without a refusal before them, the rules are asked as ever.
+    assert_eq!(out[2], serde_json::json!(["terminal"]), "{out:?}");
 }
