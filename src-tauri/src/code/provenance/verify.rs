@@ -184,6 +184,9 @@ enum Kind {
     Words,
     /// An array of these words, at most 32 (the auto judge's labels).
     WordsOf(&'static [&'static str]),
+    /// A completion's tool calls (ADR-0143 addendum): each exactly its
+    /// `tool` (a word), `args` (SHA-256) and `call_key` (keyed print).
+    Calls,
 }
 
 /// The `permission` line of the auto mode's judge (judge `auto`, lot C8.1,
@@ -216,8 +219,9 @@ pub const MODES: &[&str] = &["100644", "100755", "120000", "160000"];
 /// "Bodies"). A v1 verifier refuses a field or a type it does not know.
 fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
     use Kind::{
-        BeforeRun, Bool, BoolOrNull, Exact, Files, Hash, HashOrNull, Int, IntOrNull, OidOrNull,
-        OneOf, OneOfOrNull, Opened, PathOrNull, Prefix, Receipt, Seqs, Str, Text, WordOrNull,
+        BeforeRun, Bool, BoolOrNull, Calls, Exact, Files, Hash, HashOrNull, Int, IntOrNull,
+        OidOrNull, OneOf, OneOfOrNull, Opened, PathOrNull, Prefix, Receipt, Seqs, Str, Text,
+        WordOrNull,
     };
     match kind {
         "run.started" => &[
@@ -288,6 +292,15 @@ fn schema(kind: &str) -> &'static [(&'static str, Kind)] {
             ("output_tokens", Int),
             ("receipt", Receipt),
             ("route_declared", WordOrNull),
+        ],
+        // A model's answer a bundle carries (ADR-0143 addendum): its place,
+        // the SHA-256 of the answer as the bundle holds it, its calls.
+        "completion" => &[
+            ("answer", Hash),
+            ("calls", Calls),
+            ("kind", OneOf(&["main", "aux"])),
+            ("n", Int),
+            ("turn", Int),
         ],
         "error" => &[
             ("code", WordOrNull),
@@ -534,6 +547,25 @@ fn body_ok(kind: &str, body: &Map<String, Value>) -> Result<(), String> {
                 }
                 _ => false,
             },
+            Kind::Calls => value.as_array().is_some_and(|calls| {
+                calls.iter().all(|call| {
+                    call.as_object().is_some_and(|call| {
+                        exactly(call, &["args", "call_key", "tool"])
+                            && call
+                                .get("args")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_hash)
+                            && call
+                                .get("call_key")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_hash)
+                            && call
+                                .get("tool")
+                                .and_then(Value::as_str)
+                                .is_some_and(is_word)
+                    })
+                })
+            }),
             Kind::BeforeRun => entries_ok(value, before_ok).map_err(str::to_string)?,
             Kind::Opened => entries_ok(value, opened_ok).map_err(str::to_string)?,
             Kind::Receipt => {
@@ -607,7 +639,7 @@ struct Records {
 /// (third pass, N4: a weak key is refused as a key, `bad_key`, before any
 /// signature is looked at). With `verify_strict` (an `R` of small order
 /// refused, `S` under the group's order), what ADR-0131 calls strict.
-fn canonical_point(public: &[u8; 32]) -> Option<VerifyingKey> {
+pub(crate) fn canonical_point(public: &[u8; 32]) -> Option<VerifyingKey> {
     let key = VerifyingKey::from_bytes(public).ok()?;
     (key.to_edwards().compress().to_bytes() == *public && !key.is_weak()).then_some(key)
 }

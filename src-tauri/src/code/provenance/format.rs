@@ -44,6 +44,7 @@ pub const TYPES: &[&str] = &[
     "approval",
     "permission",
     "model.usage",
+    "completion",
     "error",
     "sandbox",
     "condensation",

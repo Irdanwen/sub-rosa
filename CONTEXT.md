@@ -1827,6 +1827,40 @@ _Avoid:_ "audit log" (the egress ledger is the run's network record),
 "attestation" for anything the device signs (a TEE attests the inference,
 not what ran on the Mac), "proof that the model wrote it".
 
+**Bundle** (of a run; French *bundle*) — a finished run as one encrypted
+file another person replays: its provenance journal closed on the
+**expected commit**, its **base** (the run's step 0) as a git bundle, the
+**recorded answers** (the model's completions, one by one), the print of its
+**environment** and the **expected diff**, named by a **manifest** signed by
+the device's provenance key, sealed with the account's envelope under a
+**bundle key** (256 random bits, 43 characters) given out of band (lot C8.8,
+ADR-0143). Secret files are **withheld**, texts **scrubbed** (the run's
+folder written `${SUBROSA_RUN_ROOT}`, the home `~`, tokens and secret values
+`[redacted]`; a secret's value in any form refuses the export). The
+**recording** is what the run's completion proxy keeps of each completion
+on the device; at export each answer is bound to the signed journal by a
+**completion line** (its place and the SHA-256 of its text). The **print**
+of the environment is data: each side takes its own from its closed list
+of tools, and nothing a bundle names is ever run.
+_Avoid:_ "share link", "session link" (there is no link and no server),
+"export" alone (the git panel exports notes), "archive" (the account's).
+
+**Replay** (French *rejeu*) — a bundle run again on the recipient's machine:
+the base cloned into a new folder, never trusted by itself, the recorded
+answers served in place of a model, the tools run for real under the
+recipient's rules and jail, every question refused. Its **verdict** is
+**identical** or **different**, with the first **step** (a completion of the
+agent's loop) that diverged and its **cause**: the environment, a refusal
+here, a **missing response**, an agent that stopped early. It never asks a
+model.
+_Avoid:_ "re-run" (a re-run asks the model again), "simulation".
+
+**Resumption** (of a bundle; French *reprise*) — a replay followed by a new
+run on its result with a real model and the recipient's budget, whose
+journal names the bundle (`source: bundle-…`).
+_Avoid:_ "resume" for it in prose (`run --resume` continues a run of one's
+own, on its session).
+
 **Phase** (of a run) — where a running run is, for a person following it
 from elsewhere: **working** (a turn under way), **waiting** (on the person's
 decision), **idle** (the turn ended, ready to read or to take another),

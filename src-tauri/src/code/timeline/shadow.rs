@@ -1471,6 +1471,29 @@ impl Store {
         Ok(())
     }
 
+    /// Every entry `tree` holds, at any depth, by its path (a code bundle's
+    /// base and expected trees, lot C8.8).
+    pub fn list(&self, tree: &str) -> Result<BTreeMap<String, TreeEntry>, AppError> {
+        let out = self.git(&["ls-tree", "-r", "-z", "--full-tree", tree])?;
+        let mut found = BTreeMap::new();
+        for line in split_nul(&out) {
+            let Some((meta, name)) = line.split_once('\t') else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            if let (Some(mode), Some(_kind), Some(sha)) = (meta.next(), meta.next(), meta.next()) {
+                found.insert(
+                    name.to_string(),
+                    TreeEntry {
+                        mode: mode.to_string(),
+                        sha: sha.to_string(),
+                    },
+                );
+            }
+        }
+        Ok(found)
+    }
+
     pub fn blob(&self, sha: &str) -> Result<Vec<u8>, AppError> {
         self.git(&["cat-file", "blob", sha])
     }

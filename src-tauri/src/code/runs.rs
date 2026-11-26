@@ -79,6 +79,9 @@ fn now() -> String {
 /// (a `BEFORE INSERT` trigger fires before `ON CONFLICT` is resolved).
 pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError> {
     let now = now();
+    // A run a bundle drives names it as its source (lot C8.8, ADR-0143).
+    let origin = crate::code::bundle::replay::origin_of(run.id);
+    let source = origin.as_deref().unwrap_or(run.source.as_str());
     let inserted = query(
         "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd,
                                 spent_usd, status, source, created_at, updated_at, temporary)
@@ -94,7 +97,7 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .bind(run.mode)
     .bind(run.model)
     .bind(run.budget_usd)
-    .bind(run.source.as_str())
+    .bind(source)
     .bind(&now)
     .execute(pool)
     .await
@@ -104,12 +107,8 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     // A new run opens its provenance journal (lot C8.2, ADR-0131); a
     // resumed one goes on with its own.
     if inserted {
-        let body = crate::code::provenance::journal::start_body(
-            run.engine,
-            run.mode,
-            run.model,
-            run.source.as_str(),
-        );
+        let body =
+            crate::code::provenance::journal::start_body(run.engine, run.mode, run.model, source);
         crate::code::provenance::journal::append_or_count(pool, run.id, "run.started", body).await;
     }
     // The code service learns the run's mode from its row (lot C2.5): a run

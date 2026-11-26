@@ -216,7 +216,7 @@ AT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{
 MODES = ("100644", "100755", "120000", "160000")
 ATTESTATION = "inference only, by the operator; this device's signature covers the rest"
 TYPES = ("run.started", "invocation", "run.status", "tool.call", "write", "approval", "permission",
-         "model.usage", "error", "sandbox", "condensation", "checkpoint")
+         "model.usage", "completion", "error", "sandbox", "condensation", "checkpoint")
 FORGETTABLE = ("tool.call", "model.usage", "error")
 
 
@@ -331,6 +331,14 @@ def seqs_ok(v):
             and all(a < b for a, b in zip(v, v[1:])))
 
 
+def calls_ok(v):
+    # A completion's tool calls (ADR-0143 addendum): each its tool, the
+    # SHA-256 of its arguments and the keyed print of its id.
+    return isinstance(v, list) and all(
+        isinstance(c, dict) and set(c) == {"args", "call_key", "tool"} and is_hash(c["args"])
+        and is_hash(c["call_key"]) and is_word(c["tool"]) for c in v)
+
+
 WORD_N = or_null(is_word)
 HASH_N = or_null(is_hash)
 SCHEMA = {
@@ -364,6 +372,8 @@ SCHEMA = {
     "model.usage": {"cached_tokens": is_int, "cost_micro_usd": or_null(is_int), "estimated": is_bool,
                     "input_tokens": is_int, "model": WORD_N, "output_tokens": is_int, "receipt": receipt_ok,
                     "route_declared": WORD_N},
+    "completion": {"answer": is_hash, "calls": calls_ok, "kind": one_of("main", "aux"), "n": is_int,
+                   "turn": is_int},
     "error": {"code": WORD_N, "message_key": HASH_N, "recoverable": is_bool},
     "sandbox": {"sandboxed": is_bool},
     "condensation": {"forgotten": seqs_ok, "reason": is_text},

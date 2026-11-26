@@ -753,6 +753,7 @@ pub fn run() {
             code::guard::commands::code_run_set_budget,
             code::egress_proxy::commands::code_run_network,
             code::provenance::code_run_provenance,
+            code::bundle::commands::code_bundle_share,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
@@ -1461,8 +1462,7 @@ pub fn run() {
             {
                 setup_app_menu(app)?;
                 menu_bar::setup(app)?;
-                // The conversations that received a secret's content, read
-                // from the start, before any runtime (lot C3.5).
+                // Chats that received a secret's content, read before any runtime (C3.5).
                 if let Ok(dir) = app_paths::app_data_dir(app.handle()) {
                     code::rules::secret_sessions::use_dir(&dir);
                 }

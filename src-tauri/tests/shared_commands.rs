@@ -112,6 +112,9 @@ fn platform_specific(name: &str) -> bool {
         // ADR-0131): its journal, its key and its repository are the
         // desktop's; the phone follows a run through its mirror only.
         "code::provenance::code_run_provenance",
+        // A run shared as a bundle (lot C8.8, ADR-0143): the run, its
+        // shadow store, its recording and the save dialog are the desktop's.
+        "code::bundle::commands::code_bundle_share",
         // The Shortcuts app is an iPhone app; the command only exists in the
         // phone's list.
         "open_url::open_shortcuts_app",

@@ -7548,7 +7548,7 @@ fn constant_time_eq(left: &str, right: &str) -> bool {
 }
 
 async fn write_json_response(
-    stream: &mut tokio::net::TcpStream,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
     status: u16,
     body: serde_json::Value,
 ) -> io::Result<()> {
@@ -7908,7 +7908,7 @@ async fn write_media_proxy_error(
 }
 
 async fn write_raw_response(
-    stream: &mut tokio::net::TcpStream,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
     status: u16,
     content_type: &str,
     body: &[u8],
@@ -7929,7 +7929,7 @@ async fn write_raw_response(
 /// body is delimited by closing the connection, so a stream that breaks ends
 /// on an error frame instead ([`crate::stream_relay`]).
 async fn write_streaming_response(
-    stream: &mut tokio::net::TcpStream,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
     mut response: crate::june_api::AgentChatCompletionsResponse,
 ) -> io::Result<()> {
     let headers = format!(

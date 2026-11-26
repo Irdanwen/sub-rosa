@@ -74,6 +74,7 @@ fn the_clis_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
                 session,
                 "not-a-tee-model".into(),
                 None,
+                None,
             ))
             .unwrap();
         assert_eq!(

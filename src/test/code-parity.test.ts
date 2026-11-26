@@ -13,8 +13,9 @@ const COMPETITOR = new Set(["yes", "partial", "no"]);
 // Lower this as lots ship; the plan is finished at zero. 37 since lot C8.2
 // added a row the plan's fifty did not have (a run's signed provenance,
 // idea 1), open for what it does not cover yet: a new row, not a reopened
-// one.
-const OPEN_CEILING = 37;
+// one. 38 since lot C8.8 did the same (a run shared and replayed, idea 11):
+// open for the trial on a second Mac and what it does not record yet.
+const OPEN_CEILING = 38;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 

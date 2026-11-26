@@ -322,6 +322,50 @@ pub async fn export_commit(
     })
     .await
     .map_err(|e| failed(e.to_string()))??;
+    let lines = seal_commit(pool, run_id, &repo_facts, &prefix, key, start).await?;
+    let note = format::render_note(&lines);
+    let folder_for_check = toplevel.join(&prefix);
+    checked(&note, &folder_for_check, &toplevel)?;
+    let commit = repo_facts.commit.clone();
+    let checkpoint_seq = lines.last().map_or(0, |line| line.seq);
+    let bytes = note.len();
+    let data = data_dir.to_path_buf();
+    let target = folder_for_check.clone();
+    let commit_for_git = commit.clone();
+    tokio::task::spawn_blocking(move || {
+        let repo = Repo::open(&target, Some(&data))?;
+        let reference = format!("--ref={NOTES_REF}");
+        repo.run_input(
+            &["notes", &reference, "add", "-f", "-F", "-", &commit_for_git],
+            note.as_bytes(),
+        )
+        .map(|_| ())
+    })
+    .await
+    .map_err(|e| failed(e.to_string()))??;
+    Ok(Exported {
+        commit,
+        checkpoint_seq,
+        bytes,
+    })
+}
+
+/// Closes `run_id`'s journal by a `commit` checkpoint on the commit
+/// `repo_facts` describe (its folder `prefix` in the repository), opening
+/// the commitments of the files its diff changes, and returns the journal's
+/// lines up to that checkpoint. `start` reads what the run's step 0 held of
+/// the files the journal never wrote (changed before the run). The note of
+/// a commit (above) and a code bundle's journal (C8.8, ADR-0143) are both
+/// sealed here.
+pub async fn seal_commit(
+    pool: &SqlitePool,
+    run_id: &str,
+    repo_facts: &CommitFacts,
+    prefix: &str,
+    key: &dyn DeviceKey,
+    start: impl FnOnce(Vec<String>) -> Option<HashMap<String, (String, String)>> + Send + 'static,
+) -> Result<Vec<Line>, AppError> {
+    let prefix = prefix.to_string();
     let lines = journal::lines(pool, run_id).await?;
     let keyer = journal::keyer(pool, run_id).await?;
     let (by_path, by_print) = recorded(&lines);
@@ -397,33 +441,9 @@ pub async fn export_commit(
         },
     )
     .await?;
-    let lines: Vec<Line> = journal::lines(pool, run_id)
+    Ok(journal::lines(pool, run_id)
         .await?
         .into_iter()
         .take_while(|line| line.seq <= checkpoint.seq)
-        .collect();
-    let note = format::render_note(&lines);
-    let folder_for_check = toplevel.join(&prefix);
-    checked(&note, &folder_for_check, &toplevel)?;
-    let commit = repo_facts.commit.clone();
-    let bytes = note.len();
-    let data = data_dir.to_path_buf();
-    let target = folder_for_check.clone();
-    let commit_for_git = commit.clone();
-    tokio::task::spawn_blocking(move || {
-        let repo = Repo::open(&target, Some(&data))?;
-        let reference = format!("--ref={NOTES_REF}");
-        repo.run_input(
-            &["notes", &reference, "add", "-f", "-F", "-", &commit_for_git],
-            note.as_bytes(),
-        )
-        .map(|_| ())
-    })
-    .await
-    .map_err(|e| failed(e.to_string()))??;
-    Ok(Exported {
-        commit,
-        checkpoint_seq: checkpoint.seq,
-        bytes,
-    })
+        .collect())
 }
