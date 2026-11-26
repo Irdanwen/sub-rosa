@@ -210,6 +210,7 @@ pub fn apply_floor(
         cost_usd: 0.0,
         estimated: false,
         prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        model: prompt::AUTO_CLASSIFIER_MODEL,
     });
 }
 
@@ -389,6 +390,13 @@ impl Why {
             ),
             Self::HandedBack(HandBack::Total) => crate::tr!(
                 "Auto handed control back to you: it blocked 20 actions in this run, so it stays off for the rest of it."
+            ),
+            // Pass 12: the operator refused the judge's model itself. Said
+            // as such, never as a generic failure, and no other model is
+            // tried in its place.
+            Self::Failed(code) if code == judge::MODEL_REFUSED => crate::tr!(
+                "Auto could not judge this action: Carpe Diem no longer serves its judge's model ({model}), so it asks you. Auto judges again once an update of Sub Rosa names another model.",
+                model = prompt::AUTO_CLASSIFIER_MODEL
             ),
             Self::Failed(_) | Self::Unread(_) => {
                 crate::tr!("Auto could not judge this action, so it asks you.")
@@ -662,6 +670,7 @@ async fn judged(ticket: &Ticket) -> Outcome {
         cost_usd: 0.0,
         estimated: false,
         prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        model: prompt::AUTO_CLASSIFIER_MODEL,
     };
     let outcome = judged_with(ticket, &pieces, tainted, &mut decision).await;
     match &outcome {

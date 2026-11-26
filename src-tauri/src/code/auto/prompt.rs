@@ -166,11 +166,18 @@ pub fn render_with(question: &Question, nonce: &str) -> Prompt {
     }
 }
 
-/// The request body for Carpe Diem's chat completions.
+/// The request body for Carpe Diem's chat completions: always the judge's
+/// one model (pass 12: no other is chosen when it is refused).
 #[must_use]
 pub fn body(prompt: &Prompt) -> serde_json::Value {
+    body_for(prompt, AUTO_CLASSIFIER_MODEL)
+}
+
+/// [`body`] for `model` (the judge's, or a candidate the measure compares).
+#[must_use]
+pub fn body_for(prompt: &Prompt, model: &str) -> serde_json::Value {
     serde_json::json!({
-        "model": AUTO_CLASSIFIER_MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": prompt.system},
             {"role": "user", "content": prompt.user},

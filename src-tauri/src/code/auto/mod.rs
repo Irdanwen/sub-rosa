@@ -79,6 +79,8 @@ mod pass10_tests;
 #[cfg(target_os = "macos")]
 mod pass11_tests;
 #[cfg(test)]
+mod pass12_tests;
+#[cfg(test)]
 mod pass5_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
@@ -203,6 +205,7 @@ pub fn observe(run_id: &str, observed: &Observed) -> Option<String> {
             cost_usd: 0.0,
             estimated: false,
             prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+            model: prompt::AUTO_CLASSIFIER_MODEL,
         });
     }
     None
@@ -299,6 +302,7 @@ pub fn switched_on(run_id: &str) {
             cost_usd: 0.0,
             estimated: false,
             prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+            model: prompt::AUTO_CLASSIFIER_MODEL,
         });
     }
 }

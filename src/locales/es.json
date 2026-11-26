@@ -1075,6 +1075,7 @@
   "Auto asks you: this installs or configures packages from a source the project does not declare.": "Auto te pregunta: esto instala o configura paquetes desde una fuente que el proyecto no declara.",
   "Auto asks you: this skips the project's git hooks.": "Auto te pregunta: esto omite los hooks de git del proyecto.",
   "Auto could not judge this action, so it asks you.": "Auto no pudo juzgar esta acción, así que te pregunta.",
+  "Auto could not judge this action: Carpe Diem no longer serves its judge's model ({model}), so it asks you. Auto judges again once an update of Sub Rosa names another model.": "Auto no pudo juzgar esta acción: Carpe Diem ya no ofrece el modelo de su juez ({model}), así que te pregunta. Auto volverá a juzgar cuando una actualización de Sub Rosa indique otro modelo.",
   "Auto duration": "Duración automática",
   "Auto handed control back to you: it blocked 20 actions in this run, so it stays off for the rest of it.": "Auto te devuelve el control: bloqueó 20 acciones en esta ejecución, así que queda desactivado hasta el final.",
   "Auto handed control back to you: it blocked 3 actions in a row. Switch Auto on again when you are ready.": "Auto te devuelve el control: bloqueó 3 acciones seguidas. Vuelve a activar Auto cuando estés listo.",

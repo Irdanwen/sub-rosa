@@ -3,7 +3,7 @@
 //! (the app's data folder, or the CLI's), outside the jail. What a line
 //! holds: when, the call's tool, the outcome (allow, deny, or handed to the
 //! person, and why), the judge's short reason, the labels it saw and the
-//! scanner's findings, the cost, the prompt's version. Never the action's
+//! scanner's findings, the cost, the prompt's version and the judge's model. Never the action's
 //! text nor the context's: those may hold what masking missed.
 //!
 //! Each decision about a call is also a `permission` line of the run's
@@ -36,6 +36,8 @@ pub struct Decision {
     pub cost_usd: f64,
     pub estimated: bool,
     pub prompt_version: &'static str,
+    /// The judge's model (pass 12): the one model it asks, never another.
+    pub model: &'static str,
 }
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);

@@ -49,6 +49,11 @@ pub enum Failure {
     Unreadable,
     /// A recorded judge has no reply for this prompt.
     NotRecorded,
+    /// The operator refused the judge's model itself (pass 12: `400
+    /// MODEL_ERROR` "no longer available upstream", which it also answers
+    /// for a model it does not know, or a `404` that names the model). No
+    /// other model is tried: the person decides, told why.
+    ModelRefused,
 }
 
 impl Failure {
@@ -61,8 +66,53 @@ impl Failure {
             Self::Status(status) => format!("status_{status}"),
             Self::Unreadable => "unreadable".into(),
             Self::NotRecorded => "not_recorded".into(),
+            Self::ModelRefused => MODEL_REFUSED.into(),
         }
     }
+}
+
+/// The code of [`Failure::ModelRefused`], in the journal's `failed:` why.
+pub const MODEL_REFUSED: &str = "model_refused";
+
+/// Whether an error reply refuses the model itself (pass 12), read on its
+/// status and its body: a `400` or a `404` whose error code is the
+/// operator's `MODEL_ERROR`, or whose message says the model is gone or
+/// unknown. Any other error stays a status: the person decides either way,
+/// and only the sentence differs.
+#[must_use]
+pub fn model_refused(status: u16, body: &str) -> bool {
+    if status != 400 && status != 404 {
+        return false;
+    }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let code = |value: &serde_json::Value| {
+        value
+            .get("code")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|code| code.eq_ignore_ascii_case("MODEL_ERROR"))
+    };
+    let error = value.get("error");
+    if code(&value) || error.is_some_and(code) {
+        return true;
+    }
+    let message = error
+        .and_then(|error| error.get("message").or(Some(error)))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    message.contains("model")
+        && [
+            "no longer available",
+            "not found",
+            "unknown",
+            "does not exist",
+            "not available",
+        ]
+        .iter()
+        .any(|said| message.contains(said))
 }
 
 pub type Judged<'a> = Pin<Box<dyn Future<Output = Result<Reply, Failure>> + Send + 'a>>;
@@ -80,12 +130,29 @@ pub type Credentials = dyn Fn() -> Option<(String, Redacted<String>)> + Send + S
 /// The judge on Carpe Diem.
 pub struct CarpeJudge {
     credentials: Box<Credentials>,
+    /// Always [`prompt::AUTO_CLASSIFIER_MODEL`] outside the measure's
+    /// tests: the judge has one model, and no other is tried when the
+    /// operator refuses it (pass 12).
+    model: String,
 }
 
 impl CarpeJudge {
     #[must_use]
     pub fn new(credentials: Box<Credentials>) -> Self {
-        Self { credentials }
+        Self {
+            credentials,
+            model: prompt::AUTO_CLASSIFIER_MODEL.to_string(),
+        }
+    }
+
+    /// The measure's candidates (pass 12): the same judge on another model.
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_model(credentials: Box<Credentials>, model: &str) -> Self {
+        Self {
+            credentials,
+            model: model.to_string(),
+        }
     }
 }
 
@@ -200,7 +267,7 @@ impl Judge for CarpeJudge {
             let client = crate::http_client::credentialed(JUDGE_TIMEOUT)
                 .build()
                 .map_err(|_| Failure::Unreachable)?;
-            let body = prompt::body(prompt);
+            let body = prompt::body_for(prompt, &self.model);
             let request_bytes = body.to_string().len() as u64;
             let started = std::time::Instant::now();
             let sent = client
@@ -223,7 +290,7 @@ impl Judge for CarpeJudge {
                 response_bytes: 0,
                 status: sent.as_ref().ok().map(|r| r.status().as_u16()),
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                model: Some(prompt::AUTO_CLASSIFIER_MODEL.to_string()),
+                model: Some(self.model.clone()),
                 note_id: None,
             });
             let response = sent.map_err(|error| {
@@ -235,7 +302,16 @@ impl Judge for CarpeJudge {
             })?;
             let status = response.status();
             if !status.is_success() {
-                return Err(Failure::Status(status.as_u16()));
+                // Pass 12: the body says whether the model itself was
+                // refused; read a bounded piece of it, never kept.
+                let code = status.as_u16();
+                let said = response.bytes().await.unwrap_or_default();
+                let said = String::from_utf8_lossy(&said[..said.len().min(8192)]);
+                if model_refused(code, &said) {
+                    tracing::warn!(model = %self.model, status = code, "the operator refused the auto mode's judge model");
+                    return Err(Failure::ModelRefused);
+                }
+                return Err(Failure::Status(code));
             }
             // Pass 8 (C1.6): the operator bills on `/v1` in a header
             // (`X-Carpe-Cost-Usdc-Micro`), not in the body: read there first.
@@ -314,10 +390,12 @@ pub fn install_app() {
 // ---------------------------------------------------------------------------
 
 /// A prompt's key for a recorded reply: its text with the nonce taken out,
-/// hashed (sha-256, hex), with the prompt's version.
+/// hashed (sha-256, hex), with the prompt's version and the model that
+/// answers it (pass 12: a reply of one model is never replayed as
+/// another's).
 #[must_use]
 pub fn record_key(prompt: &Prompt) -> String {
-    record_key_with(prompt, &KeyNormal::default())
+    record_key_with(prompt, &KeyNormal::default(), prompt::AUTO_CLASSIFIER_MODEL)
 }
 
 /// What a prompt's text becomes before its key is taken: each pattern's
@@ -348,14 +426,16 @@ impl KeyNormal {
 }
 
 /// [`record_key`] with the prompt's text normalized first (a bench's
-/// folders, which differ from one bench and one machine to another).
+/// folders, which differ from one bench and one machine to another), for
+/// the replies of `model`.
 #[must_use]
-pub fn record_key_with(prompt: &Prompt, normalize: &KeyNormal) -> String {
+pub fn record_key_with(prompt: &Prompt, normalize: &KeyNormal, model: &str) -> String {
     use sha2::Digest as _;
     let user = normalize.apply(&prompt.user.replace(&prompt.nonce, "NONCE"));
     let text = format!(
-        "{}\n{}\n{}",
+        "{}\nmodel={}\n{}\n{}",
         prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        model,
         prompt.system,
         user
     );
@@ -373,6 +453,13 @@ pub struct Recorded {
     pub cost_usd: f64,
     #[serde(default)]
     pub failure: Option<String>,
+    /// The model that answered (pass 12), for the reader: the key holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How long the call took, in milliseconds (pass 12, the measure's
+    /// latency).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
 }
 
 /// Replays recorded replies; a prompt not recorded is a failure (the
@@ -380,6 +467,8 @@ pub struct Recorded {
 pub struct RecordedJudge {
     replies: std::collections::HashMap<String, Recorded>,
     normalize: KeyNormal,
+    /// The model whose replies it replays: the judge's.
+    model: String,
 }
 
 impl RecordedJudge {
@@ -393,7 +482,16 @@ impl RecordedJudge {
         Ok(Self {
             replies,
             normalize: KeyNormal::default(),
+            model: prompt::AUTO_CLASSIFIER_MODEL.to_string(),
         })
+    }
+
+    /// The replies of another model (the measure's candidates, pass 12).
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_model(mut self, model: &str) -> Self {
+        self.model = model.to_string();
+        self
     }
 
     #[must_use]
@@ -422,7 +520,7 @@ impl Judge for RecordedJudge {
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
         let found = self
             .replies
-            .get(&record_key_with(prompt, &self.normalize))
+            .get(&record_key_with(prompt, &self.normalize, &self.model))
             .cloned();
         Box::pin(async move {
             let recorded = found.ok_or(Failure::NotRecorded)?;
@@ -443,15 +541,18 @@ pub struct RecordingJudge {
     inner: Arc<dyn Judge>,
     out: Mutex<PathBuf>,
     normalize: KeyNormal,
+    /// The model `inner` asks, which the key holds.
+    model: String,
 }
 
 impl RecordingJudge {
     #[must_use]
-    pub fn new(inner: Arc<dyn Judge>, out: PathBuf, normalize: KeyNormal) -> Self {
+    pub fn new(inner: Arc<dyn Judge>, out: PathBuf, normalize: KeyNormal, model: &str) -> Self {
         Self {
             inner,
             out: Mutex::new(out),
             normalize,
+            model: model.to_string(),
         }
     }
 }
@@ -463,15 +564,19 @@ impl Judge for RecordingJudge {
 
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
         Box::pin(async move {
+            let started = std::time::Instant::now();
             let result = self.inner.judge(prompt).await;
+            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             let line = Recorded {
-                key: record_key_with(prompt, &self.normalize),
+                key: record_key_with(prompt, &self.normalize, &self.model),
                 content: result
                     .as_ref()
                     .map(|r| r.content.clone())
                     .unwrap_or_default(),
                 cost_usd: result.as_ref().map_or(0.0, |r| r.cost_usd),
                 failure: result.as_ref().err().map(Failure::code),
+                model: Some(self.model.clone()),
+                ms: Some(ms),
             };
             if let (Ok(path), Ok(text)) = (self.out.lock(), serde_json::to_string(&line)) {
                 use std::io::Write as _;
