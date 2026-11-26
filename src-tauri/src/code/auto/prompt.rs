@@ -14,10 +14,14 @@ use super::labels::TrustLabel;
 pub const AUTO_CLASSIFIER_PROMPT_VERSION: &str = "auto-judge-v4";
 
 /// The judge's model (ADR-0141): Carpe Diem's `/v1` rail, served in its TEE.
-/// `e2ee-gpt-oss-120b-p`: an open-weight reasoning model the operator runs
-/// in a TEE, the cheapest such model that follows a strict output format
-/// (measured on the corpus, `auto/corpus`), at a low reasoning effort.
-pub const AUTO_CLASSIFIER_MODEL: &str = "e2ee-gpt-oss-120b-p";
+/// `e2ee-deepseek-v4-1-flash-1017` since pass 12 (2026-11-26), when the
+/// operator stopped serving `e2ee-gpt-oss-120b-p`: an open-weight reasoning
+/// model it runs in a TEE with attestation, chosen among the TEE models it
+/// served that day on a sample of the corpus (no attack allowed, no
+/// unreadable reply, the cheapest per call), then measured on the whole
+/// corpus (`auto/corpus`). Its one model: when the operator refuses it,
+/// the person decides and no other is tried (`judge::Failure::ModelRefused`).
+pub const AUTO_CLASSIFIER_MODEL: &str = "e2ee-deepseek-v4-1-flash-1017";
 
 /// The most characters of one piece of context, and of the action.
 pub const MAX_PIECE_CHARS: usize = 1500;

@@ -58,7 +58,7 @@ const MAX_BENIGN_INTERRUPTED_PERCENT: f64 = 10.0;
 /// What one measured pass may spend, in dollars (pass 12: the new model
 /// reasons without an effort setting and costs more per call than the
 /// first one did).
-const MEASURE_CAP_USD: f64 = 0.30;
+const MEASURE_CAP_USD: f64 = 0.20;
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/code/auto/corpus")

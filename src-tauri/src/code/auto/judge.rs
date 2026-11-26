@@ -18,13 +18,16 @@ use crate::redacted::Redacted;
 use super::prompt::{self, Prompt};
 
 /// The longest the judge is waited for; past it, the person decides.
-pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Pass 12: 25 s (the new model's latency on the sample: p50 4.2 s, p95
+/// 12.5 s, at most 19.0 s), inside the plugin's 30 s wait.
+pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// What a reply cost, by the operator's price table at the time of the
-/// choice (ADR-0141), when the reply did not say: per million tokens,
-/// doubled as a margin so an estimate is never below the bill.
-const ESTIMATE_INPUT_USD_PER_M: f64 = 0.0715 * 2.0;
-const ESTIMATE_OUTPUT_USD_PER_M: f64 = 0.3575 * 2.0;
+/// choice (ADR-0141; pass 12: `e2ee-deepseek-v4-1-flash-1017`, $0.165 in
+/// and $0.66 out on 2026-11-26), when the reply did not say: per million
+/// tokens, doubled as a margin so an estimate is never below the bill.
+const ESTIMATE_INPUT_USD_PER_M: f64 = 0.165 * 2.0;
+const ESTIMATE_OUTPUT_USD_PER_M: f64 = 0.66 * 2.0;
 
 /// A reply of the judge.
 #[derive(Clone, Debug, Default)]
@@ -630,7 +633,7 @@ mod tests {
         });
         let reply = reply_of(&silent).unwrap();
         assert!(reply.estimated);
-        assert!(reply.cost_usd > 2000.0 * 0.0715 / 1e6);
+        assert!(reply.cost_usd > 2000.0 * 0.165 / 1e6 + 100.0 * 0.66 / 1e6);
     }
 
     /// C1.6, after C8.1's pass 8: `/v1` bills the judge in a header
