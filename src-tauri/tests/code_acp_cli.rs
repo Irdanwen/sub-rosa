@@ -527,14 +527,23 @@ fn nothing_of_the_engine_survives_the_cli() {
     assert!(alive.is_empty(), "alive after the CLI died: {alive:?}");
 }
 
-/// The answer `sqlite3` gives to `sql` on the case's database.
+/// The answer `sqlite3` gives to `sql` on the case's database. It waits
+/// for a write of the CLI in flight (`.timeout`), and a failure is said,
+/// never read as an empty answer (the full gate of the merge of C8.1 read
+/// "" once, the database locked by the run's own journal).
 fn sql(case: &Case, sql: &str) -> String {
     let out = Command::new("/usr/bin/sqlite3")
+        .args(["-cmd", ".timeout 10000"])
         .arg(case.data.join("notes.sqlite3"))
         .arg(sql)
         .stdin(Stdio::null())
         .output()
         .unwrap();
+    assert!(
+        out.status.success(),
+        "sqlite3 failed on {sql}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
