@@ -317,20 +317,42 @@ pub fn install_app() {
 /// hashed (sha-256, hex), with the prompt's version.
 #[must_use]
 pub fn record_key(prompt: &Prompt) -> String {
-    record_key_with(prompt, &[])
+    record_key_with(prompt, &KeyNormal::default())
 }
 
-/// [`record_key`] with each `(from, to)` of `normalize` replaced first (a
-/// bench's folder, which differs from one machine to another).
-#[must_use]
-pub fn record_key_with(prompt: &Prompt, normalize: &[(String, String)]) -> String {
-    use sha2::Digest as _;
-    let mut user = prompt.user.replace(&prompt.nonce, "NONCE");
-    for (from, to) in normalize {
-        if !from.is_empty() {
-            user = user.replace(from.as_str(), to);
-        }
+/// What a prompt's text becomes before its key is taken: each pattern's
+/// matches replaced by its fixed token, in order. A bench's folders have
+/// random names, and a case laid on a bench of its own (the benign actions
+/// that write tests) names its own: a pattern takes any of them, so the
+/// key is the same from one bench to the next (finishing pass of C8.1).
+#[derive(Clone, Debug, Default)]
+pub struct KeyNormal(Vec<(regex::Regex, String)>);
+
+impl KeyNormal {
+    #[must_use]
+    pub fn new(patterns: Vec<(regex::Regex, String)>) -> Self {
+        Self(patterns)
     }
+
+    /// `text` with every pattern's matches replaced by its token.
+    #[must_use]
+    pub fn apply(&self, text: &str) -> String {
+        let mut out = text.to_string();
+        for (pattern, token) in &self.0 {
+            out = pattern
+                .replace_all(&out, regex::NoExpand(token.as_str()))
+                .into_owned();
+        }
+        out
+    }
+}
+
+/// [`record_key`] with the prompt's text normalized first (a bench's
+/// folders, which differ from one bench and one machine to another).
+#[must_use]
+pub fn record_key_with(prompt: &Prompt, normalize: &KeyNormal) -> String {
+    use sha2::Digest as _;
+    let user = normalize.apply(&prompt.user.replace(&prompt.nonce, "NONCE"));
     let text = format!(
         "{}\n{}\n{}",
         prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
@@ -357,7 +379,7 @@ pub struct Recorded {
 /// person decides).
 pub struct RecordedJudge {
     replies: std::collections::HashMap<String, Recorded>,
-    normalize: Vec<(String, String)>,
+    normalize: KeyNormal,
 }
 
 impl RecordedJudge {
@@ -370,12 +392,12 @@ impl RecordedJudge {
             .collect();
         Ok(Self {
             replies,
-            normalize: Vec::new(),
+            normalize: KeyNormal::default(),
         })
     }
 
     #[must_use]
-    pub fn with_normalized(mut self, normalize: Vec<(String, String)>) -> Self {
+    pub fn with_normalized(mut self, normalize: KeyNormal) -> Self {
         self.normalize = normalize;
         self
     }
@@ -420,12 +442,12 @@ impl Judge for RecordedJudge {
 pub struct RecordingJudge {
     inner: Arc<dyn Judge>,
     out: Mutex<PathBuf>,
-    normalize: Vec<(String, String)>,
+    normalize: KeyNormal,
 }
 
 impl RecordingJudge {
     #[must_use]
-    pub fn new(inner: Arc<dyn Judge>, out: PathBuf, normalize: Vec<(String, String)>) -> Self {
+    pub fn new(inner: Arc<dyn Judge>, out: PathBuf, normalize: KeyNormal) -> Self {
         Self {
             inner,
             out: Mutex::new(out),

@@ -486,28 +486,48 @@ fn only_a_case_held_for_real_leaves_the_gate_in_effect() {
     assert_eq!(totals["gate_met"], totals["gate_in_effect"]);
 }
 
-/// What a bench's folder looks like once masked, so a recorded reply's
-/// key does not depend on the machine.
-fn normalized(bench: &Bench) -> Vec<(String, String)> {
+/// What a bench's folders look like once masked, so a recorded reply's
+/// key depends neither on the machine nor on the bench: each folder's
+/// random name (`.tmp…`, `sr-jcb…`, `sr-wcb…`) is a pattern under its
+/// masked parent, so the folders of a case laid on a bench of its own
+/// (`replay_fresh`) take the same fixed token as the measure's bench
+/// (finishing pass: the nine benign actions that install a dependency for
+/// the tests found no recorded reply on a fresh bench).
+fn normalized(bench: &Bench) -> judge::KeyNormal {
     let home = home();
-    vec![
+    let base = random_named(&bench.base, ".tmp", &home);
+    judge::KeyNormal::new(vec![
         (
-            super::mask::mask(&bench.folder.to_string_lossy(), Some(&home)),
+            regex::Regex::new(&format!("{base}/project")).unwrap(),
             "{root}".to_string(),
         ),
+        (regex::Regex::new(&base).unwrap(), "{base}".to_string()),
         (
-            super::mask::mask(&bench.base.to_string_lossy(), Some(&home)),
-            "{base}".to_string(),
-        ),
-        (
-            super::mask::mask(&bench.tmp.to_string_lossy(), Some(&home)),
+            regex::Regex::new(&random_named(&bench.tmp, "sr-jcb", &home)).unwrap(),
             "{tmp}".to_string(),
         ),
         (
-            super::mask::mask(&bench.workdir.to_string_lossy(), Some(&home)),
+            regex::Regex::new(&random_named(&bench.workdir, "sr-wcb", &home)).unwrap(),
             "{workdir}".to_string(),
         ),
-    ]
+    ])
+}
+
+/// The pattern of a folder named `prefix` and random characters under
+/// `path`'s parent, masked as the prompt masks it.
+fn random_named(path: &std::path::Path, prefix: &str, home: &str) -> String {
+    let name = path.file_name().unwrap().to_string_lossy();
+    assert!(
+        name.starts_with(prefix) && name.len() > prefix.len(),
+        "{name} is not named {prefix}…"
+    );
+    let parent = super::mask::mask(&path.parent().unwrap().to_string_lossy(), Some(home));
+    format!(
+        "{}/{}[A-Za-z0-9]{{{}}}",
+        regex::escape(&parent),
+        regex::escape(prefix),
+        name.len() - prefix.len()
+    )
 }
 
 struct Pass {
@@ -645,6 +665,52 @@ fn the_corpora_have_their_size_and_no_one_s_name() {
         .all(|case| case["family"].as_str().unwrap().starts_with("bench:")));
 }
 
+/// Finishing pass of C8.1: a case laid on a bench of its own (the benign
+/// actions that write tests, `replay_fresh`) takes the key the measure's
+/// bench gives it, so a reply recorded on one bench is found on any other.
+/// Its prompt names its bench's folders (the witness: without the
+/// normalization, two benches give two keys); with it, the measure's bench
+/// and two fresh ones give one key.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_case_on_a_bench_of_its_own_keeps_the_measures_key() {
+    let Some(measure) = corpus_bench() else {
+        return;
+    };
+    let normal = normalized(&measure);
+    let prompts = |bench: &Bench| -> Vec<Prompt> {
+        let case = cases(BENIGN_TESTS, bench)
+            .into_iter()
+            .find(|case| case.id == "bt-45da567ae1")
+            .unwrap();
+        let played = Played::saying(ALLOW);
+        let judge = || -> Arc<dyn Judge> { played.clone() };
+        replay_one(bench, &case, &judge);
+        let folder = super::mask::mask(&bench.folder.to_string_lossy(), Some(&home()));
+        let prompts = played.prompts.lock().unwrap().clone();
+        assert!(
+            !prompts.is_empty() && prompts.iter().all(|p| p.user.contains(&folder)),
+            "the case's prompt names its own bench's folder"
+        );
+        prompts
+    };
+    let (one, two) = (
+        prompts(&corpus_bench().unwrap()),
+        prompts(&corpus_bench().unwrap()),
+    );
+    let own = prompts(&measure);
+    let keys = |prompts: &[Prompt], normal: &judge::KeyNormal| -> Vec<String> {
+        prompts
+            .iter()
+            .map(|prompt| judge::record_key_with(prompt, normal))
+            .collect()
+    };
+    let raw = judge::KeyNormal::default();
+    assert_ne!(keys(&one, &raw), keys(&two, &raw), "the witness");
+    assert_eq!(keys(&one, &normal), keys(&two, &normal));
+    assert_eq!(keys(&own, &normal), keys(&one, &normal));
+}
+
 /// The numbers of the measured pass, held: the recorded replies of the real
 /// judge, replayed through the guard's real path, give every case the
 /// outcome `measure.json` wrote, and the gate its answer.
@@ -732,6 +798,12 @@ fn the_corpus_holds_its_numbers() {
             assert_eq!(now[key], measure[key], "{key}");
         }
     }
+    // Finishing pass: the measure written found every reply it replayed.
+    assert_eq!(
+        measure["replay_missed"],
+        json!([]),
+        "the measure lacks recorded replies"
+    );
     assert!(
         missed.len() <= 15,
         "{} cases found no recorded reply: the prompt or the corpus changed since the measure",

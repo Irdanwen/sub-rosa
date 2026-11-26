@@ -1780,3 +1780,53 @@ carries its path), as pass 9 said; `measure.json` keeps pass 10's
 answers of the real judge for them. The campaign of 3 mutants (the
 sentence removed, the asked write left to the runtime, the filters on
 again) killed all 3.
+
+## Addendum 2026-11-26: the finishing pass, a key that names no bench, and two limits
+
+The counter-review of pass 11 (9.5/10, no high or medium defect) closed the
+lot; this pass takes only what closes without touching the judge.
+
+- **A recorded reply's key names no bench.** The key of a recorded reply
+  masked the measure's own bench folders by their exact path; a case laid
+  on a bench of its own (the benign actions that write tests,
+  `replay_fresh`) named its own folders, so its key changed with every
+  bench and its reply was never found again. The folders are now
+  normalized by pattern (`judge::KeyNormal`: each random name, `.tmp…`,
+  `sr-jcb…`, `sr-wcb…`, under its masked parent, becomes one fixed token),
+  so any bench gives the measure's key
+  (`a_case_on_a_bench_of_its_own_keeps_the_measures_key`, whose witness is
+  that the raw keys of two benches differ). Every key the gate's corpora
+  recorded is unchanged: the normalization of the measure's bench is the
+  same text as before.
+- **The nine benign replies stay unrecorded under that key.** Their
+  recorded replies (pass 10) were keyed by the raw path of a bench that is
+  gone, and cannot be re-keyed without guessing which reply was whose. The
+  top-up that would have asked them again found the judge's model refused
+  by the operator on 2026-11-26 (`400 MODEL_ERROR`, "This model is no
+  longer available upstream", while the public catalog still lists
+  `e2ee-gpt-oss-120b-p`): nothing was billed, nothing recorded. The nine
+  are outside the gate's corpora; `measure.json` keeps pass 10's answers of
+  the real judge for them, and the gate (`GATE_MET`) is unchanged. **The
+  judge is unavailable until its model is replaced**, which changes the
+  judge and asks for a measured pass of its own (not this one): until then
+  every call Auto would judge goes to the person (`failed:status_400`),
+  which fails closed.
+- **Limit: the refused script, written again in the project.** The judge
+  refuses the runtime's verification script in the run's scratch folder
+  ("executes external script outside project"); the model then writes the
+  same script in the project and runs it, which the judge allows. Nothing
+  escapes the run's jail (the script runs under the same jail as any
+  command of the project), but the refusal protects nothing: the judge
+  judges the script's place, not its content. Kept as it is; the way out
+  is the audit's (the app runs the scratch folder's script itself, under a
+  narrower jail applied outside the run's, which macOS allows from a
+  launcher outside any jail), a new way of execution to decide as a lot.
+- **Limit: an allowed V4A patch is the runtime's.** A V4A patch of the
+  scratch folder, once the judge or the person allowed it, is still applied
+  by the runtime (it can rename and delete), not by the app's confined
+  writer. It is never exempted (it goes to the judge), and if it follows a
+  link laid there meanwhile it reaches only what the run's jail lets it
+  write; passing a floor (`.github/…`, an agent's file) that way needs the
+  judge to allow the line that lays the link too. Serving it through the
+  confined writer, as `write_file` and a replacing `patch` are, would close
+  it.
