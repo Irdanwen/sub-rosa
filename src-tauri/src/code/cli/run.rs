@@ -375,7 +375,11 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         }
     }
     if let Some(reason) = finish.reason.as_deref() {
-        eprintln!("{reason}");
+        // A bundle's replay found outside its jail is refused by its
+        // caller, which says why once (finishing pass of C8.8).
+        if !(args.bundle.is_some() && reason == crate::code::bundle::replay::UNJAILED) {
+            eprintln!("{reason}");
+        }
     }
     state.status = Some(finish.status);
     state.spent_usd = round_usd(state.spent_usd);

@@ -41,14 +41,31 @@ What leaves, in this order:
    HTML numeric entities and the colons of hex in pairs are taken out (a
    value cut over two lines, a base64 written in lines, `&#115;…`,
    `73:33:…`); and **any piece of sixteen characters** of a value (the
-   whole of a shorter one), wherever it is. A tool's output is looked
+   whole of a shorter one), or of its hex or base64, wherever it is. A tool's output is looked
    through **whole**, before it is cut to the 2,000 characters a bundle
-   keeps of it. Remove it and share again. A file the run changed that would need scrubbing is refused too
+   keeps of it. A file is named with its line (where the copy ends when
+   it runs over lines). Remove it and share again. A file the run changed that would need scrubbing is refused too
    (the journal would no longer verify).
 
+**A development value your project documents.** The export does not know
+a default from a real secret: a README that repeats sixteen characters of
+a value of your `.env` refuses it, and you see
+
+```text
+"README.md" (line 12) holds the value of a secret (as written or encoded), so the run cannot be shared: remove it and share again.
+```
+
+The run cannot be shared as it was recorded: its files are the ones its
+signed journal binds, so editing the README now changes nothing. Write a
+placeholder in the README instead of the value (`DB_PASSWORD=<see .env>`),
+or keep the documented default only in a template, which is not read as a
+secret (`.env.example`, `.env.sample`), and not in `.env`. Then run the
+work again and share that run.
+
 **The limit, said at each export**: a run that encrypts or encodes a
-secret on purpose, in a way none of these forms is (a hex dump such as
-`xxd` writes, its own cipher, gzip, UTF-16, a picture), cannot be
+secret on purpose, in a way none of these forms is (a hex dump in another
+byte order, as `od -x` writes it, its own cipher, gzip, UTF-16, a
+picture), cannot be
 detected; nor can a value the app only kept the prints of be found in
 pieces (a print matches a whole value). A file you name with `--include`
 leaves as it is: once compressed, its content is not looked through. That is why only text leaves by
@@ -167,8 +184,9 @@ fact.** On Windows (no jail), or with the jail switched off
 when the jail was available but the runtime still started without it (its
 profile could not be written: a full disk, a data folder it cannot
 write), the runtime's own report of its launch says so: it is stopped, by
-its exact process, before any step, and nothing is replayed (`no_jail`).
-There is no flag around it. Every git on the bundle's data runs only once
+its exact process, before any step, and nothing is replayed (`no_jail`,
+said once); the clone of the base the jailed git made just before is
+removed. There is no flag around it. Every git on the bundle's data runs only once
 a jailed git has answered; on a system where git cannot be jailed
 (Windows), a received bundle's base is not read at all, so `inspect` stops
 there too: a bundle is checked and replayed on a Mac. `export` works

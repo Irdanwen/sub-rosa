@@ -211,6 +211,36 @@ pub fn normalized(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The encodings of `bytes` whose pieces are looked for (finishing pass of
+/// C8.8, audit 4): hex in lower and upper case, and base64, standard and
+/// URL-safe, at each of the three byte alignments, kept to the characters
+/// that depend on the value's bytes alone (C3.5's way, so a piece is the
+/// same wherever the value sits in what was encoded).
+#[must_use]
+pub fn encodings(bytes: &[u8]) -> Vec<Vec<u8>> {
+    use base64::Engine as _;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let mut out = vec![hex.to_uppercase().into_bytes(), hex.into_bytes()];
+    for engine in [
+        &base64::engine::general_purpose::STANDARD_NO_PAD,
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+    ] {
+        for lead in 0..3usize {
+            let mut padded = vec![0u8; lead];
+            padded.extend_from_slice(bytes);
+            let encoded = engine.encode(&padded);
+            let from = (8 * lead).div_ceil(6);
+            let to = (8 * (lead + bytes.len())) / 6;
+            if to > from {
+                out.push(encoded.as_bytes()[from..to].to_vec());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn holds(haystack: &[u8], needles: &[Vec<u8>]) -> bool {
     needles
         .iter()
@@ -241,9 +271,17 @@ impl Secrets {
         normal.dedup();
         let mut pieces = std::collections::HashSet::new();
         for value in &values_kept {
-            for written in [value.as_bytes().to_vec(), normalized(value.as_bytes())] {
-                if written.len() > MIN_PARTIAL {
-                    pieces.extend(written.windows(MIN_PARTIAL).map(<[u8]>::to_vec));
+            // The value as written, and each of its encodings (finishing
+            // pass, audit 4): a piece of its hex or of its base64 is a
+            // piece of it too. Nothing is decoded: the known values are
+            // encoded, and the same rule of sixteen characters applies.
+            let mut written_forms = vec![value.as_bytes().to_vec()];
+            written_forms.extend(encodings(value.as_bytes()));
+            for form in written_forms {
+                for written in [normalized(&form), form] {
+                    if written.len() > MIN_PARTIAL {
+                        pieces.extend(written.windows(MIN_PARTIAL).map(<[u8]>::to_vec));
+                    }
                 }
             }
         }
@@ -293,6 +331,45 @@ impl Secrets {
             return Ok(true);
         }
         crate::code::rules::secret_values::carried_in(&normalized(bytes)).map_err(unreadable)
+    }
+}
+
+impl Secrets {
+    /// The line of `bytes` (from 1) where a value [`Self::found`] in them
+    /// is: the first line whose text up to its end holds one, so the line
+    /// where a copy ends when it runs over lines. `None` when the text holds
+    /// none. Found by halving, a dozen searches for a file of thousands of
+    /// lines; asked only once the export is refused.
+    #[must_use]
+    pub fn line_of(&self, bytes: &[u8]) -> Option<usize> {
+        let mut ends: Vec<usize> = bytes
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| **b == b'\n')
+            .map(|(at, _)| at + 1)
+            .collect();
+        if ends.last() != Some(&bytes.len()) {
+            ends.push(bytes.len());
+        }
+        // Only a finding names a line: prints that cannot be read are not
+        // one (the refusal already stands; the line is then left unsaid).
+        let hit = |end: usize| {
+            let prefix = &bytes[..end];
+            self.in_forms(prefix) || matches!(self.found(prefix), Ok(true))
+        };
+        if !hit(bytes.len()) {
+            return None;
+        }
+        let (mut low, mut high) = (0usize, ends.len() - 1);
+        while low < high {
+            let middle = (low + high) / 2;
+            if hit(ends[middle]) {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        Some(low + 1)
     }
 }
 
@@ -542,6 +619,68 @@ mod tests {
         assert!(secrets.in_forms(hex_entities.as_bytes()), "{hex_entities}");
         let colons: Vec<String> = value.bytes().map(|b| format!("{b:02x}")).collect();
         assert!(secrets.in_forms(colons.join(":").as_bytes()));
+    }
+
+    /// Finishing pass (audit 4, Q4): sixteen characters of a value's hex
+    /// (lower or upper case) or of its base64 (standard or URL-safe, at
+    /// each alignment) are found, cut over lines too; fifteen are not.
+    /// Nothing is decoded: the known value is encoded.
+    #[test]
+    fn a_piece_of_a_value_s_hex_or_base64_is_found() {
+        use base64::Engine as _;
+        let value = "s3cr3t-value-77113-abcdefgh";
+        let secrets = Secrets::new([value.to_string()]);
+        let hex: String = value.bytes().map(|b| format!("{b:02x}")).collect();
+        for start in 0..=hex.len() - MIN_PARTIAL {
+            for piece in [
+                hex[start..start + MIN_PARTIAL].to_string(),
+                hex[start..start + MIN_PARTIAL].to_uppercase(),
+            ] {
+                assert!(
+                    secrets.in_forms(format!("id {piece};").as_bytes()),
+                    "{piece}"
+                );
+            }
+        }
+        assert!(!secrets.in_forms(format!("id {};", &hex[..MIN_PARTIAL - 1]).as_bytes()));
+        for engine in [
+            &base64::engine::general_purpose::STANDARD,
+            &base64::engine::general_purpose::URL_SAFE,
+        ] {
+            // Eighteen characters of the value, from each place: their
+            // base64 holds sixteen characters of one of the value's.
+            for start in 0..=value.len() - 18 {
+                let encoded = engine.encode(&value[start..start + 18]);
+                assert!(
+                    secrets.in_forms(format!("blob: {encoded}\n").as_bytes()),
+                    "{start}: {encoded}"
+                );
+                let cut = format!("{}\n{}", &encoded[..9], &encoded[9..]);
+                assert!(secrets.in_forms(cut.as_bytes()), "{cut}");
+            }
+            let whole = engine.encode(value);
+            assert!(secrets.in_forms(&whole.as_bytes()[2..2 + MIN_PARTIAL]));
+            assert!(!secrets.in_forms(&whole.as_bytes()[2..2 + MIN_PARTIAL - 1]));
+        }
+        assert!(!secrets.in_forms(b"blob: QUJDREVGR0hJSktMTU5PUFFSU1RVVldY"));
+    }
+
+    /// Finishing pass (audit 4): the refusal names the line of the copy,
+    /// the one where it ends when it runs over lines.
+    #[test]
+    fn the_line_of_a_copy_is_named() {
+        let value = "s3cr3t-value-77113-abcdefgh";
+        let secrets = Secrets::new([value.to_string()]);
+        let mut readme: Vec<String> = (1..=40)
+            .map(|n| format!("line {n} of the readme"))
+            .collect();
+        readme[11] = format!("DB_PASSWORD={}", &value[..26]);
+        assert_eq!(secrets.line_of(readme.join("\n").as_bytes()), Some(12));
+        readme[11] = format!("DB_PASSWORD={}", &value[..8]);
+        readme[12] = value[8..20].to_string();
+        assert_eq!(secrets.line_of(readme.join("\n").as_bytes()), Some(13));
+        assert_eq!(secrets.line_of(value.as_bytes()), Some(1));
+        assert_eq!(secrets.line_of(b"nothing\nhere\n"), None);
     }
 
     /// M2: only valid UTF-8 without a NUL is text: UTF-16, gzip, a PNG are

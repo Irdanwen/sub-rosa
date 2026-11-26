@@ -412,32 +412,9 @@ async fn reading_command(
             .completions
             .iter()
             .flat_map(|c| {
-                c.tool_calls.iter().map(move |call| {
-                    // Whole, every character visible, as the replay's
-                    // question shows it (M9): never cut. Its length is the
-                    // command's, the object the question asks about
-                    // (fourth pass), never the arguments' JSON.
-                    let asked = replay::subject_of(&call.arguments);
-                    let length = asked.as_deref().map_or_else(
-                        || call.arguments.chars().count(),
-                        |a| a.chars().count(),
-                    );
-                    let mut shown = serde_json::json!({
-                        "step": c.n,
-                        "tool": replay::visible(&call.name),
-                        "arguments": replay::visible(&call.arguments),
-                        "length": length,
-                    });
-                    if let Some(asked) = &asked {
-                        shown["command"] = serde_json::json!(replay::visible(asked));
-                    }
-                    if length >= replay::MAX_ASKED {
-                        shown["asked"] = serde_json::json!(format!(
-                            "too long to be shown in full at a question ({length} characters): refused without asking if your rules ask about it"
-                        ));
-                    }
-                    shown
-                })
+                c.tool_calls
+                    .iter()
+                    .map(move |call| replay::planned_call(c.n, &call.name, &call.arguments))
             })
             .collect();
         line(&serde_json::json!({

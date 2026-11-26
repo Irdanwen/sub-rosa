@@ -418,6 +418,122 @@ pub fn subject_of(arguments: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The first code point of the stand-ins [`subject_shown`] puts for lone
+/// surrogates (Unicode's plane 16, private use).
+const STAND_IN: u32 = 0x10_0000;
+
+/// `arguments` with each lone surrogate escape (`\ud800` with no pair,
+/// which no Rust string holds) replaced by a stand-in of plane 16, and the
+/// surrogates replaced, in order. `None` when there is none, or when the
+/// text already holds a character of plane 16 (literally, or as the high
+/// surrogate of its pair), which a stand-in could be taken for.
+fn stand_ins(arguments: &str) -> Option<(String, Vec<u32>)> {
+    fn unit(chars: &[char], at: usize) -> Option<u32> {
+        if chars.get(at) != Some(&'\\') || chars.get(at + 1) != Some(&'u') {
+            return None;
+        }
+        let hex: String = chars.get(at + 2..at + 6)?.iter().collect();
+        u32::from_str_radix(&hex, 16).ok()
+    }
+    let chars: Vec<char> = arguments.chars().collect();
+    if chars.iter().any(|c| (*c as u32) >= STAND_IN) {
+        return None;
+    }
+    let mut out = String::with_capacity(arguments.len());
+    let mut lone = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at] == '\\' {
+            match unit(&chars, at) {
+                Some(high @ 0xD800..=0xDBFF)
+                    if unit(&chars, at + 6).is_some_and(|low| (0xDC00..=0xDFFF).contains(&low)) =>
+                {
+                    if high >= 0xDBC0 {
+                        return None;
+                    }
+                    out.extend(&chars[at..at + 12]);
+                    at += 12;
+                }
+                Some(surrogate @ 0xD800..=0xDFFF) => {
+                    let index = u32::try_from(lone.len()).ok()?;
+                    out.push(char::from_u32(STAND_IN + index)?);
+                    lone.push(surrogate);
+                    at += 6;
+                }
+                _ => {
+                    // Any other escape, kept whole (`\\` among them).
+                    out.extend(chars.get(at..(at + 2).min(chars.len()))?);
+                    at += 2;
+                }
+            }
+            continue;
+        }
+        out.push(chars[at]);
+        at += 1;
+    }
+    (!lone.is_empty()).then_some((out, lone))
+}
+
+/// What a recorded call's question would ask about, as the question shows
+/// it (every character visible, [`visible`]), with its length in
+/// characters: the command's, never the arguments' JSON (finishing pass,
+/// audit 4). A lone surrogate in the JSON (`\ud800`) is shown `\u{D800}`
+/// and counted as one character, as the runtime reads it. `None` when the
+/// arguments name no command and no code.
+#[must_use]
+pub fn subject_shown(arguments: &str) -> Option<(String, usize)> {
+    if let Some(subject) = subject_of(arguments) {
+        let length = subject.chars().count();
+        return Some((visible(&subject), length));
+    }
+    let (text, lone) = stand_ins(arguments)?;
+    let subject = subject_of(&text)?;
+    let (mut shown, mut run, mut length) = (String::new(), String::new(), 0usize);
+    for c in subject.chars() {
+        length += 1;
+        let surrogate = (c as u32)
+            .checked_sub(STAND_IN)
+            .and_then(|i| lone.get(usize::try_from(i).ok()?));
+        match surrogate {
+            Some(unit) => {
+                shown.push_str(&visible(&run));
+                run.clear();
+                shown.push_str(&format!("\\u{{{unit:04X}}}"));
+            }
+            None => run.push(c),
+        }
+    }
+    shown.push_str(&visible(&run));
+    Some((shown, length))
+}
+
+/// One call of the plan `bundle inspect` shows: whole, every character
+/// visible, as the replay's question shows it (M9), never cut; its length
+/// the command's (fourth pass and finishing pass), the object the question
+/// asks about, never the arguments' JSON.
+#[must_use]
+pub fn planned_call(step: u32, name: &str, arguments: &str) -> serde_json::Value {
+    let asked = subject_shown(arguments);
+    let length = asked
+        .as_ref()
+        .map_or_else(|| arguments.chars().count(), |(_, n)| *n);
+    let mut shown = serde_json::json!({
+        "step": step,
+        "tool": visible(name),
+        "arguments": visible(arguments),
+        "length": length,
+    });
+    if let Some((command, _)) = &asked {
+        shown["command"] = serde_json::json!(command);
+    }
+    if length >= MAX_ASKED {
+        shown["asked"] = serde_json::json!(format!(
+            "too long to be shown in full at a question ({length} characters): refused without asking if your rules ask about it"
+        ));
+    }
+    shown
+}
+
 /// `text` written so that every character of it can be seen (fourth
 /// pass): printable ASCII as it is, a backslash as `\\`, `[` as `\[`, two
 /// spaces or more as `[N spaces]`, and every other character (a line break,
@@ -585,6 +701,25 @@ fn was_unjailed(run_id: &str) -> bool {
 
 fn unjailed_refusal() -> Refusal {
     Refusal::new("no_jail", UNJAILED)
+}
+
+/// What a replay refused for its runtime's jail says: [`UNJAILED`], and
+/// that the clone it made is gone.
+pub const UNJAILED_CLONE_REMOVED: &str = "The replay's clone of the base was removed.";
+
+/// The clone of a replay whose runtime started outside its jail is taken
+/// away (finishing pass of C8.8, audit 4): the decision is that a bundle's
+/// content is used only once the runtime IS in its jail, and that clone was
+/// made just before, by the app's jailed git, in a folder that did not
+/// exist. It is removed by the app without following a link: a link in its
+/// place is left alone, and `remove_dir_all` removes a link inside it as a
+/// link, never what it points to. Whether it is gone is returned.
+fn discard_clone(into: &Path) -> bool {
+    match std::fs::symlink_metadata(into) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(into).is_ok(),
+        Ok(_) => false,
+        Err(_) => true,
+    }
 }
 
 /// A bundle's replay and resumption run only inside the recipient's jail
@@ -862,7 +997,11 @@ pub async fn replay(opened: &Opened, options: &Options, work: &Path) -> Result<V
         let code = crate::code::cli::run_job(args, None).await;
         player.end_turn(turn);
         if was_unjailed(&run_id) {
-            return Err(unjailed_refusal());
+            let mut refusal = unjailed_refusal();
+            if discard_clone(&into) {
+                refusal.message = format!("{UNJAILED} {UNJAILED_CLONE_REMOVED}");
+            }
+            return Err(refusal);
         }
         if code == crate::code::cli::EXIT_USAGE {
             return Err(Refusal::new(
@@ -1338,6 +1477,73 @@ mod tests {
         ] {
             assert!(!allows(line), "{line:?}");
         }
+    }
+
+    /// Finishing pass (audit 4): the clone of a replay refused for its
+    /// jail is removed, a link inside it as a link (what it points to is
+    /// left), and a link in its place is never followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_replay_s_clone_is_removed_without_following_a_link() {
+        let root = std::env::temp_dir().join(format!(
+            "subrosa-discard-{}-{}",
+            std::process::id(),
+            crate::code::cli::state::new_run_id()
+        ));
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("keep.txt"), "kept").unwrap();
+        let clone = root.join("clone");
+        std::fs::create_dir_all(clone.join("src")).unwrap();
+        std::fs::write(clone.join("src/hello.py"), "print(1)").unwrap();
+        std::os::unix::fs::symlink(&outside, clone.join("link")).unwrap();
+        assert!(discard_clone(&clone));
+        assert!(!clone.exists());
+        assert_eq!(
+            std::fs::read_to_string(outside.join("keep.txt")).unwrap(),
+            "kept"
+        );
+        // A link where the clone was: left alone, and so is its target.
+        let link = root.join("in-place");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        assert!(!discard_clone(&link));
+        assert!(std::fs::symlink_metadata(&link).is_ok());
+        assert!(outside.join("keep.txt").exists());
+        // Nothing there: nothing to remove.
+        assert!(discard_clone(&root.join("never-made")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Finishing pass (audit 4): a lone surrogate in a call's arguments
+    /// (`\ud800`, the JSON no Rust string reads) leaves the plan counting
+    /// the command, as everywhere else, and showing it, the surrogate as
+    /// `\u{D800}`; a pair stays its character.
+    #[test]
+    fn a_lone_surrogate_leaves_the_plan_counting_the_command() {
+        let arguments = r#"{"command": "make hello # \ud800"}"#;
+        assert_eq!(arguments.chars().count(), 34);
+        let plan = planned_call(1, "terminal", arguments);
+        assert_eq!(plan["length"], 14, "{plan}");
+        assert_eq!(plan["command"], r"make hello # \u{D800}", "{plan}");
+        let mixed = r#"{"command": "a\udc00\ud83d\ude00b\\ud800 \ud800"}"#;
+        let plan = planned_call(2, "terminal", mixed);
+        // a, the lone low, the pair's one character, b, then `\ud800` as
+        // text (its backslash escaped), a space, the lone high.
+        assert_eq!(plan["length"], 12, "{plan}");
+        assert_eq!(
+            plan["command"], r"a\u{DC00}\u{1F600}b\\ud800 \u{D800}",
+            "{plan}"
+        );
+        // A plane-16 character already there: no stand-in, the JSON counted.
+        let taken = "{\"command\": \"\u{100000} \\ud800\"}";
+        assert!(planned_call(3, "terminal", taken).get("command").is_none());
+        // Valid arguments: the command, as before.
+        let plain = planned_call(4, "terminal", r#"{"command": "ls -la"}"#);
+        assert_eq!(
+            (plain["length"].clone(), plain["command"].clone()),
+            (6.into(), "ls -la".into())
+        );
+        assert!(planned_call(5, "terminal", "{}").get("command").is_none());
     }
 
     /// M9: the command asked is the card's, never the runtime's label.

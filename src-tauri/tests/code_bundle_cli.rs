@@ -3061,6 +3061,20 @@ fn a_runtime_found_outside_its_jail_replays_nothing() {
     );
     assert!(out.of("bundle.verdict").is_empty(), "{:#?}", out.lines);
     assert!(!into.join("hello.py").exists(), "a step ran");
+    // Finishing pass (audit 4): the refusal is said once, and the clone
+    // made before the runtime's jail was found is gone.
+    assert_eq!(
+        out.stderr.matches("stopped before any step").count(),
+        1,
+        "{}",
+        out.stderr
+    );
+    assert!(
+        out.stderr.contains("clone of the base was removed"),
+        "{}",
+        out.stderr
+    );
+    assert!(!into.exists(), "the refused replay's clone is left");
     let into = m.recipient_work.join("p2d-resume");
     let mut args = vec![
         "bundle".to_string(),
@@ -3085,6 +3099,13 @@ fn a_runtime_found_outside_its_jail_replays_nothing() {
     let out = cli(&args, &m.recipient_home, &m.recv_path(), &[]);
     assert_eq!(refused_code(&out), "no_jail", "{}", out.stderr);
     assert!(out.of("bundle.resumed").is_empty(), "{:#?}", out.lines);
+    assert_eq!(
+        out.stderr.matches("stopped before any step").count(),
+        1,
+        "{}",
+        out.stderr
+    );
+    assert!(!into.exists(), "the refused resumption's clone is left");
     let plan = inspect(&m, &bundle, &key, &[&m.signer]);
     assert_eq!(plan.of("bundle.verified").len(), 1, "{}", plan.stderr);
 }
@@ -3202,7 +3223,10 @@ fn the_question_holds_at_its_bound_and_shows_every_mark() {
 
 /// P4 (decision 3): a piece of sixteen characters of a value, in a file
 /// or in a tool's output, an HTML entity form and hex in pairs with
-/// colons are refused; a hex dump (`xxd`) is beyond what is looked for
+/// colons are refused; and (finishing pass, audit 4 Q4) sixteen characters
+/// of its hex or eighteen of its base64, and so an `xxd` dump of it, whose
+/// hex reads as the value's once its blanks are taken out. A dump in
+/// another byte order (`od -x`, words swapped) is beyond what is looked for
 /// (the written limit) and leaves, listed among the files.
 #[test]
 #[ignore = "drives the installed runtime with a played model; free"]
@@ -3223,6 +3247,23 @@ fn a_piece_of_a_value_is_refused_and_a_dump_is_listed() {
         .map(|b| format!("{b:02x}"))
         .collect::<Vec<_>>()
         .join(":");
+    let b64 = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(SECRET_VALUE)
+    };
+    let hex: String = SECRET_VALUE.bytes().map(|b| format!("{b:02x}")).collect();
+    let mut xxd = String::new();
+    for (row, chunk) in SECRET_VALUE.as_bytes().chunks(16).enumerate() {
+        let words: Vec<String> = chunk
+            .chunks(2)
+            .map(|w| w.iter().map(|b| format!("{b:02x}")).collect())
+            .collect();
+        xxd.push_str(&format!(
+            "{:08x}: {:<39}  ................\n",
+            row * 16,
+            words.join(" ")
+        ));
+    }
     for (name, file, text) in [
         (
             "p4-piece",
@@ -3231,6 +3272,19 @@ fn a_piece_of_a_value_is_refused_and_a_dump_is_listed() {
         ),
         ("p4-html", "page.html", format!("<p>{entities}</p>\n")),
         ("p4-colons", "dump.txt", format!("{colons}\n")),
+        ("p4-base64", "note.txt", format!("blob: {}\n", &b64[3..21])),
+        ("p4-hex", "note.txt", format!("id {}\n", &hex[4..20])),
+        ("p4-xxd-sorted", "value.hex", xxd.clone()),
+        // A development value the README repeats (audit 4): refused, the
+        // file and the line named, as the doc says.
+        (
+            "p4-readme",
+            "README.md",
+            format!(
+                "# Dev\n\nRun it with\n\n    DB_PASSWORD={}\n",
+                &SECRET_VALUE[..17]
+            ),
+        ),
     ] {
         let folder = m.sender_area.join(format!("work/{name}"));
         project(&folder, false);
@@ -3245,6 +3299,14 @@ fn a_piece_of_a_value_is_refused_and_a_dump_is_listed() {
             out.lines
         );
         assert!(out.stderr.contains(file), "{name}: {}", out.stderr);
+        if name == "p4-readme" {
+            assert!(
+                out.stderr
+                    .contains("\"README.md\" (line 5) holds the value of a secret"),
+                "{}",
+                out.stderr
+            );
+        }
     }
     // A piece in a tool's output only.
     let folder = m.sender_area.join("work/p4-output");
@@ -3266,20 +3328,17 @@ fn a_piece_of_a_value_is_refused_and_a_dump_is_listed() {
         out.stderr
     );
     assert!(out.stderr.contains("Model answer"), "{}", out.stderr);
-    // A hex dump: beyond the search, it leaves, and is listed.
+    // A dump in another byte order (`od -x`: each word's two bytes
+    // swapped): beyond the search, it leaves, and is listed.
     let folder = m.sender_area.join("work/p4-xxd");
     project(&folder, false);
     let mut dump = String::new();
     for (row, chunk) in SECRET_VALUE.as_bytes().chunks(16).enumerate() {
         let words: Vec<String> = chunk
             .chunks(2)
-            .map(|w| w.iter().map(|b| format!("{b:02x}")).collect())
+            .map(|w| w.iter().rev().map(|b| format!("{b:02x}")).collect())
             .collect();
-        dump.push_str(&format!(
-            "{:08x}: {:<39}  ................\n",
-            row * 16,
-            words.join(" ")
-        ));
+        dump.push_str(&format!("{:07o} {}\n", row * 16, words.join(" ")));
     }
     write(&folder.join("value.hex"), &dump);
     git_in(&folder, &["add", "-A"]);

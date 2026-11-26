@@ -398,3 +398,37 @@ amends the third addendum's points 2, 3 and 4.
 
 Measured: the fourth report (`_pilot/p8-c88/rapport-pass4.md`) and the
 matrix.
+
+## Addendum 2026-11-26: finishing pass, after the fourth audit (9.5/10)
+
+The fourth audit found no high and no medium fault. This pass closes four of
+its low ones and amends the fourth addendum's points 1, 2 and 3.
+
+1. **A replay refused for its runtime's jail leaves no clone.** The base is
+   cloned, by the jailed git, before the runtime reports its jail; when the
+   runtime then reports none, the clone is removed by the app (a link in its
+   place is never followed, a link inside it is removed as a link), and the
+   refusal is said once, on the bundle's own line and stderr: the run under
+   it no longer writes it a second time.
+2. **The pieces of a value's encodings.** Nothing is decoded: each known
+   value is encoded (hex in lower and upper case, base64 standard and
+   URL-safe at the three byte alignments) and the rule of sixteen
+   characters applies to those encodings as to the value, as written and
+   normalized. A consequence: an `xxd` dump of a value is now found (its
+   hex column reads as the value's hex once its blanks are taken out). What
+   stays under the written limit: a dump in another byte order (`od -x`),
+   the run's own cipher, compression.
+3. **A refused file is named with its line** (where the copy ends when it
+   runs over lines), and the doc says what a person who documents a
+   development value sees and how to share such work.
+4. **The plan counts the command when its JSON holds a lone surrogate**
+   (`\ud800`), shown `\u{D800}` and counted as one character, as the
+   question does elsewhere.
+5. **npm's rule is held to its exact form by a test** (another path after
+   the same words, or a log of another name, stays a difference).
+
+The audit's MZ3 (the jailed `git --version` probe) stays as a belt: it is
+equivalent on macOS, where every git of a bundle is built through
+`sandbox-exec` with no fallback.
+
+Measured: `_pilot/merge/rapport-c88.md`.

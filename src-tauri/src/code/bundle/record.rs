@@ -851,5 +851,20 @@ mod tests {
         assert_eq!(quiet(there), quiet(here));
         let other = here.replace("E403", "E404");
         assert_ne!(quiet(there), quiet(&other));
+        // Only npm's own log, in its exact form (finishing pass, audit 4,
+        // MZ6): another path after the same words stays a difference, and
+        // so does a log of another name.
+        for elsewhere in [
+            r#"{"lint": "npm error code E403\nnpm error A complete log of this run can be found in: /Users/a/project/notes.txt"}"#,
+            r#"{"lint": "npm error code E403\nnpm error A complete log of this run can be found in: ~/Library/Application Support/y/code-cli/hermes/cache/npm/_logs/latest.log"}"#,
+            r#"{"lint": "npm error code E403\nnpm error A complete log of this run can be found in: /tmp/other/_logs/2026-11-24T21_30_46_717Z-debug-0.log"}"#,
+        ] {
+            assert_ne!(quiet(there), quiet(elsewhere), "{elsewhere}");
+            assert!(
+                quiet(elsewhere).contains("found in: /")
+                    || quiet(elsewhere).contains("found in: ~"),
+                "{elsewhere}"
+            );
+        }
     }
 }

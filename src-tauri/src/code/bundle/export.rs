@@ -27,7 +27,7 @@ use crate::code::rules::secret_names;
 
 /// What the export cannot see, told to the person each time (third pass,
 /// M2; ADR-0143, addendum of 2026-11-24, second).
-pub const LIMIT: &str = "Read the list of files that leave before you send the bundle: a secret's value is refused raw, as JSON, percent, hex or base64, once blanks, escapes and HTML entities are taken out, and in any piece of 16 characters of it, but a run that encrypts or encodes a secret on purpose in another way (a hex dump, its own cipher, compression) cannot be detected.";
+pub const LIMIT: &str = "Read the list of files that leave before you send the bundle: a secret's value is refused raw, as JSON, percent, hex or base64, once blanks, escapes and HTML entities are taken out, and in any piece of 16 characters of it, of its hex or of its base64, but a run that encrypts or encodes a secret on purpose in another way (a hex dump in another byte order, its own cipher, compression) cannot be detected.";
 
 /// The most a base or an expected tree may weigh, in bytes.
 pub const MAX_TREE_BYTES: u64 = 200 * 1024 * 1024;
@@ -139,7 +139,13 @@ fn carried(
             continue;
         }
         if secrets.found(&bytes)? {
-            return Err(leaked(format::quoted(&shown)));
+            // The file and the line where the copy is (where it ends, when
+            // it runs over lines): what the person goes to (finishing pass,
+            // audit 4).
+            let at = secrets
+                .line_of(&bytes)
+                .map_or_else(String::new, |line| format!(" (line {line})"));
+            return Err(leaked(format!("{}{at}", format::quoted(&shown))));
         }
         weight += bytes.len() as u64;
         if weight > MAX_TREE_BYTES {
