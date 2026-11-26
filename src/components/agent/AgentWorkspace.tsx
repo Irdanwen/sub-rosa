@@ -116,7 +116,7 @@ import { VerdictPanel } from "./council/VerdictPanel";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
-import { HoverTip } from "../ui/HoverTip";
+import { UnrestrictedBadge } from "./UnrestrictedBadge";
 import { InlineNotice } from "../ui/InlineNotice";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Spinner } from "../ui/Spinner";
@@ -4423,9 +4423,8 @@ export function AgentWorkspace({
       issueReport?: PendingIssueReport;
       displayContent?: string;
       titleContent?: string;
-      /** What the person typed, alone: the only words Auto's judge reads as
-       * theirs (C8.1 pass 3, N1). A command's expansion, an included file or
-       * a skill's document is not. Defaults to the displayed content. */
+      /** What the person typed, alone: the only words Auto's judge reads as theirs
+       * (C8.1 pass 3, N1), never an expansion, a file or a skill. */
       typedContent?: string;
       /** Imported attachments for this turn. Image attachments are sent to the
        * session via the structured image attach flow (feature 19) once the
@@ -7302,23 +7301,6 @@ export function AgentWorkspace({
         </>
       )}
     </section>
-  );
-}
-
-function UnrestrictedBadge() {
-  const description = t(
-    "This session runs without the file sandbox: Sub Rosa can change any file your account can. Sandboxed sessions keep their jail and run alongside on a separate, jailed runtime.",
-  );
-  return (
-    <HoverTip
-      tip={description}
-      className="agent-safety-badge agent-sandbox-badge"
-      tabIndex={0}
-      aria-label={t("Unrestricted - {description}", { description: description })}
-    >
-      <IconShieldCrossed size={13} aria-hidden />
-      {t("Unrestricted")}
-    </HoverTip>
   );
 }
 

@@ -815,7 +815,7 @@ pub(crate) fn prepare_command(
     jail_tmp_for_env: Option<&Path>,
     person: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) {
-    let hint = super::with_workdir_hint(
+    let hint = super::sandbox_profile::with_workdir_hint(
         super::environment_hint_for_spawn(false, true, Some(folder)),
         jail_tmp_for_env
             .and_then(super::sandbox_profile::run_workdir_for)

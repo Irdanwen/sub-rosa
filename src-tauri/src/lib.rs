@@ -23,6 +23,7 @@ pub mod assignments;
 pub mod assistants;
 pub mod audio;
 pub mod background;
+pub mod bible;
 #[cfg(desktop)]
 pub mod browser_extension;
 pub mod calendar;
@@ -107,39 +108,36 @@ pub mod research;
 pub mod rewrite_stream;
 pub mod saved_items;
 pub mod scan;
+pub mod score;
+#[cfg(desktop)]
+pub mod screen_awareness;
 pub mod share_inbox;
 #[cfg(target_os = "ios")]
 pub mod share_ios;
 pub mod shareable;
+pub mod shotlist;
 pub mod skill_packs;
 pub mod spotlight;
 pub mod sse_lines;
 pub mod storefront;
 #[cfg(desktop)]
 pub mod stream_relay;
+pub mod studio_actions;
+pub mod studio_ai;
+pub mod studio_library;
+pub mod studio_project;
+pub mod studio_workflows;
 pub mod study;
 pub mod temporary_chat;
 #[cfg(test)]
 mod test_python;
 #[cfg(desktop)]
 pub mod theme_icon;
+pub mod timeline; // a bundle's file work builds everywhere; the desktop alone picks its folder
 #[cfg(desktop)]
 pub mod updates;
 pub mod voice;
 pub mod watch_relay;
-// Writing a timeline bundle to disk: plain file work, so it builds everywhere
-// even though only the desktop offers a folder picker to reach it.
-pub mod bible;
-pub mod score;
-#[cfg(desktop)]
-pub mod screen_awareness;
-pub mod shotlist;
-pub mod studio_actions;
-pub mod studio_ai;
-pub mod studio_library;
-pub mod studio_project;
-pub mod studio_workflows;
-pub mod timeline;
 pub mod win_console;
 pub mod workflow_actions;
 

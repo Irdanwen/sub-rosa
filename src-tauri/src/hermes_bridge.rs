@@ -317,25 +317,6 @@ fn environment_hint_for_spawn(
     }
 }
 
-/// The run's own scratch folder, told to a code run (lot C8.1, pass 5): a
-/// folder the app made for this run, apart from the `TMPDIR` where the
-/// runtime keeps what it runs itself (its shell snapshot).
-pub(crate) fn workdir_hint(workdir: &Path) -> String {
-    format!(
-        "Your own scratch folder for this session: {}. Put scratch files and helper scripts there or in the working folder, never in $TMPDIR (the runtime keeps its own files there) nor /tmp: a write anywhere else outside the working folder is asked or refused.",
-        workdir.display()
-    )
-}
-
-/// Joins `hint` and the run's scratch folder line.
-pub(crate) fn with_workdir_hint(hint: Option<String>, workdir: Option<&Path>) -> Option<String> {
-    match (hint, workdir) {
-        (Some(hint), Some(workdir)) => Some(format!("{hint} {}", workdir_hint(workdir))),
-        (None, Some(workdir)) => Some(workdir_hint(workdir)),
-        (hint, None) => hint,
-    }
-}
-
 /// Flag file in the app data dir that records the "Agent CLI access"
 /// opt-in. A file rather than a DB row so the synchronous spawn path can
 /// read it without async storage plumbing.
