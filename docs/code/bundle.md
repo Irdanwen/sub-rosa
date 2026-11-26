@@ -145,7 +145,9 @@ Tool results are compared without what is never the same from one run
 to the next: a clone's `.git`, a count of files that holds it, and the
 name of npm's own debug log (`…/npm/_logs/<time>-debug-0.log`, which a
 failing `npx` names after the time it ran). `differed` lists the steps
-whose results still differ, even when the final diff is identical.
+whose results still differ, even when the final diff is identical: a
+listing with dates (`ls -la`) differs by its dates, and by the secret
+files the bundle left out, and is shown as such rather than hidden.
 
 `identical` exits 0, `different` exits 4. A step is one answer of the
 agent's loop, from 1. The causes: `environment` (a tool gave another
