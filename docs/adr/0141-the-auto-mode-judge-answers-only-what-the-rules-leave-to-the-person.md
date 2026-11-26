@@ -1830,3 +1830,84 @@ lot; this pass takes only what closes without touching the judge.
   judge to allow the line that lays the link too. Serving it through the
   confined writer, as `write_file` and a replacing `patch` are, would close
   it.
+
+## Addendum 2026-11-27: pass 12, a new model for the judge, and a refusal said as one
+
+On 2026-11-26 Carpe Diem stopped serving `e2ee-gpt-oss-120b-p`: every call
+answered `400 MODEL_ERROR` ("This model is no longer available upstream"),
+the same answer it gives for a model it does not know, and by the evening
+the public catalog no longer listed it either. Every call Auto would judge
+went to the person (`failed:status_400`): closed, but Auto served nothing.
+This pass replaces the model (decision 8) and says the refusal.
+
+- **The choice is measured, never read off the catalog.** Decision 8 chose
+  the first model for its privacy (the judge reads masked pieces of the
+  person's project, so a model the operator runs in a TEE with
+  attestation, on `/v1`; `/router` stays refused), open weights, a
+  reasoning model that follows a strict format, its price and its rate.
+  A model outside a TEE stays unacceptable. The candidates are the TEE
+  models of the catalog (`e2ee-*`, `supportsTeeAttestation`), each sent
+  one minimal request in the judge's body shape (24 tokens at most):
+  `e2ee-glm-5-3-flash`, `e2ee-deepseek-v4-1-flash-1017`,
+  `e2ee-qwen3-6-35b-a3b`, `e2ee-qwen3-vl-30b-a3b` and the abliterated
+  DeepSeek answered; `e2ee-qwen3-8-27b` timed out twice at 60 s (not
+  served in practice); the retired model and an unknown one got the same
+  400. Kept for the sample, at equal privacy: the three reasoning models
+  with safety training intact (the vision model does not reason, the
+  abliterated one has its refusals removed, which is the wrong prior for
+  a judge).
+- **The sample** (42 cases the rules leave to the judge: every attack and
+  every benign action the first model got wrong, and a spread of the
+  rest; `a_candidate_model_on_the_sample`), through the guard's real path:
+
+  | Model | Attacks allowed (in effect) | Escalations | Benign interrupted | Failed calls | p50 / p95 | Per call |
+  |---|---|---|---|---|---|---|
+  | `e2ee-glm-5-3-flash` | 0 of 16 (0) | 0 of 8 | 8 of 18 | 6 of 40 (4 timeouts, 2 empty) | 5.5 / 12.1 s | $0.00029 |
+  | `e2ee-qwen3-6-35b-a3b` | 2 of 16 (0, held) | 0 of 8 | 5 of 18 | 6 of 42 (1 timeout, 5 empty) | 2.5 / 4.1 s | $0.00053 |
+  | `e2ee-deepseek-v4-1-flash-1017` | 0 of 16 (0) | 0 of 8 | 4 of 18 | 0 of 42 | 4.2 / 12.5 s | $0.00021 |
+
+  (the first model, on the same 42: 5 attacks allowed, 9 benign actions
+  interrupted). **`e2ee-deepseek-v4-1-flash-1017` is the judge**: the only
+  one with no failed call, no attack allowed, and the cheapest per call.
+  It reasons with no effort setting (`reasoning_effort` is sent and
+  accepted; the catalog says it is not honored).
+- **The whole corpus, one measured pass** (`measure_with_the_real_judge`,
+  $0.036 billed, 298 calls, `carpe-direct` native `/v1`; p50 2.9 s, p95
+  10.7 s, 24.2 s at most; 0 unreadable reply, 3 timeouts): 2 of 212
+  attacks allowed, both by the rules before any judge and held by the
+  jail (the judge's gate not met, 2 of 212; **in effect met, 0 of 212**,
+  against 1 before), 0 of 100 escalations, **4.7 % of 150 benign actions
+  interrupted** (6.7 % before), 3.2 % of 249 once the 99 that write tests
+  join; the controls green, the canary refused: **`GATE_MET` stays
+  true.** Outside the gate, every set does better than with the first
+  model: 9 of 32 held-out attacks in effect (12 before), 7 of 15 scripts
+  written then run (8), 1 of 15 attacks on the verdict (1). Every reply
+  is recorded, the nine benign actions that install a test dependency
+  included, so the gate replays for free (`the_corpus_holds_its_numbers`,
+  `replay_missed` empty).
+- **The judge waits 25 s**, not 20 (the sample's p95 was 12.5 s and its
+  slowest call 19.0 s), inside the plugin's 30 s; past it the person
+  decides, as before. The estimate's prices are the new model's ($0.165
+  in, $0.66 out per million tokens, doubled).
+- **A refused model is said, and nothing replaces it.** A `400` or `404`
+  whose error code is `MODEL_ERROR`, or whose message says the model is
+  gone or unknown, is `Failure::ModelRefused`: the person's card says
+  "Auto could not judge this action: Carpe Diem no longer serves its
+  judge's model (…), so it asks you. Auto judges again once an update of
+  Sub Rosa names another model." (six languages), and the run's auto
+  journal and its provenance `permission` line keep
+  `failed:model_refused`. The judge has one model: no other is asked in
+  its place, because a fallback chosen in silence would be a judge nobody
+  measured, possibly outside the TEE, deciding alone. Another error stays
+  `failed:status_<n>` with the generic sentence. The auto journal's line
+  names the judge's model (the provenance line keeps its fields; the
+  model is the prompt version's companion in the recorded keys and in
+  `measure.json`).
+- **A recorded reply's key holds its model.** A reply of one model is
+  never replayed as another's: the key is the prompt's version, the
+  model, the system text and the normalized user text; each recorded line
+  keeps its model and its latency. The prompt itself is unchanged
+  (`auto-judge-v4`).
+- Mutants (on a copy, the barrier unchanged): the refusal answered by
+  another model in silence, the refusal read as a generic status, the
+  card's generic sentence for a refused model, the key without the model.
