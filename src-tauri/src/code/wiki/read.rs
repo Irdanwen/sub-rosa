@@ -24,7 +24,7 @@ use super::index;
 use super::model::{Embedder, Reader};
 use super::prompts;
 use super::source;
-use super::store::{Claim, Cite, FileState, Page, PageKind, Wiki};
+use super::store::{Cite, Claim, Page, PageKind, Wiki};
 use crate::code::structure::{lang::Lang, symbols};
 
 /// Largest part of a file one map call reads, in characters.
@@ -96,7 +96,7 @@ pub fn update_index(wiki: &mut Wiki, snapshot: &Snapshot) -> Changes {
     }
     for (path, text) in snapshot {
         let hash = source::hash(text.as_bytes());
-        let state = wiki.files.entry(path.clone()).or_insert_with(FileState::default);
+        let state = wiki.files.entry(path.clone()).or_default();
         state.hash.clone_from(&hash);
         state.lines = text.lines().count();
         if state.indexed.as_deref() == Some(hash.as_str()) {
@@ -104,8 +104,11 @@ pub fn update_index(wiki: &mut Wiki, snapshot: &Snapshot) -> Changes {
         }
         state.indexed = Some(hash);
         wiki.passages.retain(|passage| &passage.path != path);
-        wiki.passages
-            .extend(index::passages_of(path, text, &definition_starts(path, text)));
+        wiki.passages.extend(index::passages_of(
+            path,
+            text,
+            &definition_starts(path, text),
+        ));
         changes.cut.push(path.clone());
     }
     changes
@@ -130,7 +133,11 @@ pub fn stale(wiki: &Wiki, snapshot: &Snapshot) -> Vec<String> {
         })
         .map(|(path, _)| path.clone())
         .collect();
-    for path in wiki.files.keys().filter(|path| !snapshot.contains_key(*path)) {
+    for path in wiki
+        .files
+        .keys()
+        .filter(|path| !snapshot.contains_key(*path))
+    {
         out.push(path.clone());
     }
     out.sort();
@@ -229,7 +236,10 @@ pub async fn embed_missing(
 /// fact kept only when `resolve` turns one of its citations into a line
 /// the model was shown.
 #[must_use]
-pub fn parse_page(content: &str, resolve: &dyn Fn(&Written) -> Option<Cite>) -> (String, Vec<Claim>) {
+pub fn parse_page(
+    content: &str,
+    resolve: &dyn Fn(&Written) -> Option<Cite>,
+) -> (String, Vec<Claim>) {
     let mut summary = String::new();
     let mut claims = Vec::new();
     let mut in_summary = false;
@@ -374,7 +384,10 @@ fn reduce_input(title: &str, pages: &[&Page]) -> (String, HashMap<(String, usize
         out.push_str(&page_text(page, &mut budget, facts));
         if facts {
             for claim in &page.claims {
-                allowed.insert((claim.cite.path.clone(), claim.cite.line), claim.cite.clone());
+                allowed.insert(
+                    (claim.cite.path.clone(), claim.cite.line),
+                    claim.cite.clone(),
+                );
             }
         }
         out.push('\n');
@@ -406,7 +419,9 @@ async fn reduce(
     from: String,
 ) -> Result<(Page, f64), String> {
     let (user, allowed) = reduce_input(&title, pages);
-    let reply = reader.complete(system, &outgoing(&user), MAX_TOKENS).await?;
+    let reply = reader
+        .complete(system, &outgoing(&user), MAX_TOKENS)
+        .await?;
     let resolve = |written: &Written| {
         let path = written.path.as_ref()?;
         allowed.get(&(path.clone(), written.line)).cloned()
@@ -448,7 +463,10 @@ pub fn to_read(wiki: &Wiki, snapshot: &Snapshot) -> Vec<(String, usize)> {
         .iter()
         .filter(|(path, text)| {
             needs_page(text)
-                && wiki.files.get(*path).and_then(|state| state.read.as_deref())
+                && wiki
+                    .files
+                    .get(*path)
+                    .and_then(|state| state.read.as_deref())
                     != Some(source::hash(text.as_bytes()).as_str())
         })
         .map(|(path, text)| (path.clone(), text.len()))
@@ -480,13 +498,19 @@ pub async fn read(
     let mut since_save = 0;
     loop {
         while running.len() < CONCURRENCY {
-            let Some((path, tries)) = queue.pop_front() else { break };
+            let Some((path, tries)) = queue.pop_front() else {
+                break;
+            };
             let text = snapshot.get(&path).cloned().unwrap_or_default();
             let reader = reader.clone();
             running.spawn(async move { (path.clone(), tries, map_file(reader, path, text).await) });
         }
-        let Some(done) = running.join_next().await else { break };
-        let Ok((path, tries, outcome)) = done else { continue };
+        let Some(done) = running.join_next().await else {
+            break;
+        };
+        let Ok((path, tries, outcome)) = done else {
+            continue;
+        };
         match outcome {
             Ok((page, cost)) => {
                 reading.cost_usd += cost;
@@ -543,7 +567,11 @@ pub async fn read(
         let from = digest_of(&pages);
         let id = format!("module:{module}");
         kept_modules.insert(id.clone());
-        if wiki.pages.iter().any(|page| page.id == id && page.from == from) {
+        if wiki
+            .pages
+            .iter()
+            .any(|page| page.id == id && page.from == from)
+        {
             continue;
         }
         match reduce(
@@ -582,7 +610,9 @@ pub async fn read(
         .filter(|page| {
             page.kind == PageKind::Module
                 || (page.kind == PageKind::File
-                    && modules.get(&module_of(&page.title)).is_some_and(|m| m.len() < 2))
+                    && modules
+                        .get(&module_of(&page.title))
+                        .is_some_and(|m| m.len() < 2))
         })
         .collect();
     if !tops.is_empty() {
@@ -607,7 +637,8 @@ pub async fn read(
                     reading.cost_usd += cost;
                     wiki.spent_usd += cost;
                     reading.reduced.push("architecture".to_string());
-                    wiki.pages.retain(|kept| kept.kind != PageKind::Architecture);
+                    wiki.pages
+                        .retain(|kept| kept.kind != PageKind::Architecture);
                     wiki.pages.push(page);
                 }
                 Err(error) => {

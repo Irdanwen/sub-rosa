@@ -131,16 +131,20 @@ pub fn name_of(relative: &Path) -> String {
 /// Whether a file is text the wiki reads, by its name.
 #[must_use]
 pub fn readable_name(relative: &Path) -> bool {
-    let Some(name) = relative.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+    let Some(name) = relative
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+    else {
         return false;
     };
     if GENERATED.contains(&name.as_str()) || name.contains(".min.") {
         return false;
     }
     if NAMES.contains(&name.as_str())
-        || NAMES
-            .iter()
-            .any(|known| name.strip_prefix(known).is_some_and(|rest| rest.starts_with('.')))
+        || NAMES.iter().any(|known| {
+            name.strip_prefix(known)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
     {
         return true;
     }

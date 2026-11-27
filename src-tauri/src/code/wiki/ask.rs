@@ -186,7 +186,11 @@ pub fn context(
     let mut modules: Vec<(&String, &usize)> = by_module.iter().collect();
     modules.sort_by(|a, b| b.1.cmp(a.1));
     for (module, _) in modules {
-        if let Some(page) = wiki.pages.iter().find(|page| page.id == format!("module:{module}")) {
+        if let Some(page) = wiki
+            .pages
+            .iter()
+            .find(|page| page.id == format!("module:{module}"))
+        {
             summaries.push(page);
         }
     }
@@ -226,7 +230,11 @@ pub fn context(
     user.push_str("Passages:\n");
     for passage in &passages {
         user.push_str(&format!("<passage path=\"{}\">\n", passage.path));
-        user.push_str(&prompts::numbered(&read::outgoing(&passage.text), passage.start, Some(&passage.path)));
+        user.push_str(&prompts::numbered(
+            &read::outgoing(&passage.text),
+            passage.start,
+            Some(&passage.path),
+        ));
         user.push_str("</passage>\n");
         for line in passage.start..=passage.end {
             shown.insert((passage.path.clone(), line));
@@ -237,7 +245,11 @@ pub fn context(
 
 /// The sources of an answer's text, each checked against the files now.
 #[must_use]
-pub fn sources_of(text: &str, shown: &BTreeSet<(String, usize)>, snapshot: &Snapshot) -> Vec<Source> {
+pub fn sources_of(
+    text: &str,
+    shown: &BTreeSet<(String, usize)>,
+    snapshot: &Snapshot,
+) -> Vec<Source> {
     let lines = current(snapshot);
     let mut out: Vec<Source> = Vec::new();
     for written in cite::written(text) {

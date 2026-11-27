@@ -89,7 +89,9 @@ about code is worse than none.
    plugin's token) and the call: one runtime's call ids never reach
    another's, an open key is never reopened nor overwritten, a spawn holds
    at most 32 open at once (its bound blocks no other), and a spawn whose
-   runtime ended holds none. A question is charged to the one run of its
+   runtime ended holds none: its process is looked at when a window opens
+   and again when the question acts, outside the service's locks, on a
+   blocking thread (`ps` blocks), and a look that does not finish refuses. A question is charged to the one run of its
    spawn's open windows: no window, windows of two runs at once, or a run without a
    guard, and the question is refused, never charged to a folder's last
    run nor let through under a per-question cap alone. Before any paid

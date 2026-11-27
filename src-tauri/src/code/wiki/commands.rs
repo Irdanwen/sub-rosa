@@ -38,18 +38,25 @@ pub struct WikiRequest {
 /// it: absolute, a folder, not a whole disk, not a guarded system folder,
 /// not the app's own data.
 pub fn granted(run_folder: &str, app_data_dir: Option<&Path>) -> Result<PathBuf, AppError> {
-    crate::hermes_working_dir::validate_working_dir_at(run_folder, app_data_dir).map(|valid| valid.path)
+    crate::hermes_working_dir::validate_working_dir_at(run_folder, app_data_dir)
+        .map(|valid| valid.path)
 }
 
 /// Answers the dock: the reply's shape follows the action (`Status`, a
 /// reading, an answer, or whether a wiki was forgotten).
 #[tauri::command]
-pub async fn code_wiki(app: AppHandle, request: WikiRequest) -> Result<serde_json::Value, AppError> {
+pub async fn code_wiki(
+    app: AppHandle,
+    request: WikiRequest,
+) -> Result<serde_json::Value, AppError> {
     let data_dir = crate::app_paths::app_data_dir(&app)
         .map_err(|error| AppError::new("code_wiki_store", error.to_string()))?;
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     let Some(run) = crate::code::runs::latest_for_session(&pool, &request.session_id).await? else {
-        return Err(AppError::new("code_wiki_no_run", "This chat has no code run."));
+        return Err(AppError::new(
+            "code_wiki_no_run",
+            "This chat has no code run.",
+        ));
     };
     let folder = granted(&run.folder, Some(&data_dir))?;
     super::install_app(&data_dir);

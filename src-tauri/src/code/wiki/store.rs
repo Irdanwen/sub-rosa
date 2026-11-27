@@ -237,7 +237,12 @@ pub fn load(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> Option<Wiki> {
 }
 
 /// Writes the wiki of `folder`, sealed, owner only, replacing the last.
-pub fn save(data_dir: &Path, folder: &Path, wiki: &Wiki, key: &dyn WikiKey) -> Result<(), AppError> {
+pub fn save(
+    data_dir: &Path,
+    folder: &Path,
+    wiki: &Wiki,
+    key: &dyn WikiKey,
+) -> Result<(), AppError> {
     let bytes = seal(wiki, folder, key)?;
     let path = path_of(data_dir, folder);
     let dir = path.parent().ok_or_else(|| failed("no folder"))?;

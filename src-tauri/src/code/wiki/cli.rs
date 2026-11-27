@@ -31,7 +31,8 @@ pub struct WikiArgs {
     pub out: Option<PathBuf>,
 }
 
-pub const USAGE: &str = "usage: subrosa-code wiki status|read|ask|forget --dir DIR [--data-dir DIR] \
+pub const USAGE: &str =
+    "usage: subrosa-code wiki status|read|ask|forget --dir DIR [--data-dir DIR] \
 [--model ID] [--read] [--map off|on|both] [--question TEXT | --questions FILE [--out FILE]]";
 
 /// Parses what follows `wiki`.
@@ -93,14 +94,21 @@ fn questions_of(path: &PathBuf) -> Result<Vec<serde_json::Value>, String> {
 
 /// Runs `wiki`; returns the exit code.
 pub fn main(args: WikiArgs, key: Option<crate::redacted::Redacted<String>>) -> i32 {
-    let Some(data_dir) = args.data_dir.clone().or_else(crate::code::cli::default_data_dir) else {
+    let Some(data_dir) = args
+        .data_dir
+        .clone()
+        .or_else(crate::code::cli::default_data_dir)
+    else {
         eprintln!("The app's data folder cannot be found here; pass --data-dir.");
         return crate::code::cli::EXIT_USAGE;
     };
     // Only a reading or a question asks a model: `status` and `forget`
     // never look for a key (no keychain is read for them).
     let needs_key = args.action == "read" || args.action == "ask";
-    match needs_key.then(|| crate::code::cli::resolve_key(key)).flatten() {
+    match needs_key
+        .then(|| crate::code::cli::resolve_key(key))
+        .flatten()
+    {
         Some((base, key)) => super::install_cli(
             &data_dir,
             &base,
@@ -111,12 +119,20 @@ pub fn main(args: WikiArgs, key: Option<crate::redacted::Redacted<String>>) -> i
             eprintln!("No Carpe Diem key: set SUBROSA_DEV_API_KEY, or store a key in Sub Rosa.");
             return crate::code::cli::EXIT_FAILED;
         }
-        None => super::install_cli(&data_dir, "", &crate::redacted::Redacted::new(String::new()), super::model::WIKI_MODEL),
+        None => super::install_cli(
+            &data_dir,
+            "",
+            &crate::redacted::Redacted::new(String::new()),
+            super::model::WIKI_MODEL,
+        ),
     }
     let Some(context) = super::installed() else {
         return crate::code::cli::EXIT_FAILED;
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("The async runtime could not start: {error}");
@@ -141,7 +157,10 @@ async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
     let mut stdout = std::io::stdout();
     match args.action.as_str() {
         "status" => match super::status_with(context, &args.dir).await {
-            Ok(status) => print(&serde_json::to_value(status).unwrap_or_default(), &mut stdout),
+            Ok(status) => print(
+                &serde_json::to_value(status).unwrap_or_default(),
+                &mut stdout,
+            ),
             Err(error) => return failed(error),
         },
         "forget" => match super::forget_with(context, &args.dir).await {
@@ -149,7 +168,10 @@ async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
             Err(error) => return failed(error),
         },
         "read" => match super::read_with(context, &args.dir).await {
-            Ok(reading) => print(&serde_json::to_value(reading).unwrap_or_default(), &mut stdout),
+            Ok(reading) => print(
+                &serde_json::to_value(reading).unwrap_or_default(),
+                &mut stdout,
+            ),
             Err(error) => return failed(error),
         },
         _ => {
@@ -192,10 +214,21 @@ async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
                 _ => &[false],
             };
             for question in questions {
-                let text = question.get("question").and_then(|q| q.as_str()).unwrap_or_default();
+                let text = question
+                    .get("question")
+                    .and_then(|q| q.as_str())
+                    .unwrap_or_default();
                 for &repo_map in maps {
                     let mut line = question.clone();
-                    match super::ask_with(context, &args.dir, text, super::ask::Options { repo_map }, super::Asker::Person).await {
+                    match super::ask_with(
+                        context,
+                        &args.dir,
+                        text,
+                        super::ask::Options { repo_map },
+                        super::Asker::Person,
+                    )
+                    .await
+                    {
                         Ok(answer) => {
                             line["map"] = repo_map.into();
                             line["answer"] = serde_json::to_value(&answer).unwrap_or_default();

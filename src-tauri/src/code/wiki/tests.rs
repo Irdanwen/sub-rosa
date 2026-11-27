@@ -210,8 +210,14 @@ fn a_secret_file_never_enters_the_wiki_its_index_or_a_model_call() {
     let ctx = context(&toy, reader.clone(), embedder.clone());
     let rt = runtime();
     rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
-    rt.block_on(super::ask_with(&ctx, &toy.folder, "Where is the API token, the vault and the key?", Options { repo_map: true }, super::Asker::Person))
-        .unwrap();
+    rt.block_on(super::ask_with(
+        &ctx,
+        &toy.folder,
+        "Where is the API token, the vault and the key?",
+        Options { repo_map: true },
+        super::Asker::Person,
+    ))
+    .unwrap();
     let (snapshot, _) = super::snapshot(&toy.folder, &toy.data).unwrap();
     let names: Vec<&String> = snapshot.keys().collect();
     assert!(names.contains(&&"src/app.py".to_string()), "{names:?}");
@@ -237,7 +243,10 @@ fn a_secret_file_never_enters_the_wiki_its_index_or_a_model_call() {
     assert!(!sent.is_empty());
     for text in &sent {
         assert!(!text.contains(planted), "a secret left: {text}");
-        assert!(!text.contains("AAAAAAAAAAAAAAAAAAAA"), "a pasted key left: {text}");
+        assert!(
+            !text.contains("AAAAAAAAAAAAAAAAAAAA"),
+            "a pasted key left: {text}"
+        );
     }
     let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
     let kept = serde_json::to_string(&wiki).unwrap();
@@ -288,7 +297,10 @@ fn each_net_keeps_its_file_out() {
 fn only_what_changed_is_read_again() {
     let toy = toy(&[
         ("src/app.py", APP_PY),
-        ("src/util.py", "def helper():\n    return 1\n\n\ndef other():\n    return 2\n"),
+        (
+            "src/util.py",
+            "def helper():\n    return 1\n\n\ndef other():\n    return 2\n",
+        ),
         ("README.md", "# Toy\n\nA toy repository.\nIt has an app.\n"),
     ]);
     let reader = Arc::new(Recorder::default());
@@ -305,7 +317,11 @@ fn only_what_changed_is_read_again() {
     assert!(second.reduced.is_empty(), "{:?}", second.reduced);
     assert_eq!(reader.calls().len(), calls);
     // One file changed: that file is read, and only it.
-    std::fs::write(toy.folder.join("src/util.py"), "def helper():\n    return 3\n\n\ndef third():\n    return 4\n").unwrap();
+    std::fs::write(
+        toy.folder.join("src/util.py"),
+        "def helper():\n    return 3\n\n\ndef third():\n    return 4\n",
+    )
+    .unwrap();
     let status = rt.block_on(super::status_with(&ctx, &toy.folder)).unwrap();
     assert_eq!(status.wiki.stale, vec!["src/util.py"]);
     assert_eq!(status.to_read, 1);
@@ -313,7 +329,11 @@ fn only_what_changed_is_read_again() {
     let third = rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
     assert_eq!(third.mapped, vec!["src/util.py"]);
     assert_eq!(reader.mapped()[before..], ["src/util.py".to_string()]);
-    assert!(third.reduced.contains(&"module:src".to_string()), "{:?}", third.reduced);
+    assert!(
+        third.reduced.contains(&"module:src".to_string()),
+        "{:?}",
+        third.reduced
+    );
     let status = rt.block_on(super::status_with(&ctx, &toy.folder)).unwrap();
     assert!(status.wiki.stale.is_empty());
     // A file gone takes its page and its passages.
@@ -334,7 +354,9 @@ fn the_index_cuts_again_only_a_changed_file() {
     let first = read::update_index(&mut wiki, &snapshot);
     assert_eq!(first.cut, vec!["a.py", "b.py"]);
     // A vector given to a.py's passage stays while a.py does not change.
-    wiki.passages.iter_mut().for_each(|p| p.vector = Some("kept".into()));
+    wiki.passages
+        .iter_mut()
+        .for_each(|p| p.vector = Some("kept".into()));
     snapshot.insert("b.py".into(), "def b():\n    return 3\n".into());
     let second = read::update_index(&mut wiki, &snapshot);
     assert_eq!(second.cut, vec!["b.py"]);
@@ -352,10 +374,15 @@ fn the_index_cuts_again_only_a_changed_file() {
 
 #[test]
 fn a_citation_outside_what_the_model_was_shown_is_dropped() {
-    let toy = toy(&[("src/app.py", APP_PY), ("src/util.py", "x = 1\ny = 2\nz = 3\n")]);
+    let toy = toy(&[
+        ("src/app.py", APP_PY),
+        ("src/util.py", "x = 1\ny = 2\nz = 3\n"),
+    ]);
     let reader = Arc::new(Recorder::default());
     let ctx = context(&toy, reader, Arc::new(Bag::default()));
-    runtime().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    runtime()
+        .block_on(super::read_with(&ctx, &toy.folder))
+        .unwrap();
     let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
     for page in &wiki.pages {
         for claim in &page.claims {
@@ -363,9 +390,16 @@ fn a_citation_outside_what_the_model_was_shown_is_dropped() {
             assert_ne!(claim.cite.path, "made/up.rs", "{page:?}");
         }
     }
-    let app = wiki.pages.iter().find(|p| p.id == "file:src/app.py").unwrap();
+    let app = wiki
+        .pages
+        .iter()
+        .find(|p| p.id == "file:src/app.py")
+        .unwrap();
     assert_eq!(app.claims.len(), 1);
-    assert_eq!(app.claims[0].cite.line_hash, source::line_hash("\"\"\"The toy application.\"\"\""));
+    assert_eq!(
+        app.claims[0].cite.line_hash,
+        source::line_hash("\"\"\"The toy application.\"\"\"")
+    );
 }
 
 fn wiki_with_claim(text: &str, line: usize) -> (Wiki, BTreeMap<String, String>) {
@@ -394,19 +428,53 @@ fn wiki_with_claim(text: &str, line: usize) -> (Wiki, BTreeMap<String, String>) 
 fn a_citation_is_checked_again_each_time_it_is_read() {
     // Line 4 is `"""Checks the credentials."""`.
     let (wiki, snapshot) = wiki_with_claim(APP_PY, 4);
-    let built = ask::context(&wiki, &snapshot, "login credentials", None, Options { repo_map: false });
-    assert!(built.user.contains("login checks the credentials [src/app.py:4]"), "{}", built.user);
+    let built = ask::context(
+        &wiki,
+        &snapshot,
+        "login credentials",
+        None,
+        Options { repo_map: false },
+    );
+    assert!(
+        built
+            .user
+            .contains("login checks the credentials [src/app.py:4]"),
+        "{}",
+        built.user
+    );
     assert_eq!(ask::state_of(&wiki, &snapshot, false).gone_claims, 0);
     // The line moved down two lines: shown at its new number.
     let moved = APP_PY.replacen("\n\ndef login", "\n\n# a\n# b\ndef login", 1);
     let (wiki, snapshot) = wiki_with_claim(&moved, 4);
-    let built = ask::context(&wiki, &snapshot, "login credentials", None, Options { repo_map: false });
-    assert!(built.user.contains("login checks the credentials [src/app.py:6]"), "{}", built.user);
+    let built = ask::context(
+        &wiki,
+        &snapshot,
+        "login credentials",
+        None,
+        Options { repo_map: false },
+    );
+    assert!(
+        built
+            .user
+            .contains("login checks the credentials [src/app.py:6]"),
+        "{}",
+        built.user
+    );
     // The line is gone: the sentence is not given, and it is counted.
     let gone = APP_PY.replace("    \"\"\"Checks the credentials.\"\"\"\n", "");
     let (wiki, snapshot) = wiki_with_claim(&gone, 4);
-    let built = ask::context(&wiki, &snapshot, "login credentials", None, Options { repo_map: false });
-    assert!(!built.user.contains("login checks the credentials"), "{}", built.user);
+    let built = ask::context(
+        &wiki,
+        &snapshot,
+        "login credentials",
+        None,
+        Options { repo_map: false },
+    );
+    assert!(
+        !built.user.contains("login checks the credentials"),
+        "{}",
+        built.user
+    );
     let state = ask::state_of(&wiki, &snapshot, false);
     assert_eq!(state.gone_claims, 1);
     assert_eq!(state.stale, vec!["src/app.py"]);
@@ -428,10 +496,17 @@ fn a_check_says_holds_moved_or_gone() {
 #[test]
 fn citations_are_read_in_every_shape_a_model_writes() {
     let found = cite::written("- x [L12] y [src/a.rs:40-44] [b.py:7, c.go:L9; `d.ts:3`]");
-    let shapes: Vec<(Option<&str>, usize)> = found.iter().map(|w| (w.path.as_deref(), w.line)).collect();
+    let shapes: Vec<(Option<&str>, usize)> =
+        found.iter().map(|w| (w.path.as_deref(), w.line)).collect();
     assert_eq!(
         shapes,
-        vec![(None, 12), (Some("src/a.rs"), 40), (Some("b.py"), 7), (Some("c.go"), 9), (Some("d.ts"), 3)]
+        vec![
+            (None, 12),
+            (Some("src/a.rs"), 40),
+            (Some("b.py"), 7),
+            (Some("c.go"), 9),
+            (Some("d.ts"), 3)
+        ]
     );
     assert!(cite::written("[see below] [x: y]").is_empty());
     assert_eq!(cite::sentence("- The fact [L3] [a.rs:2]"), "The fact");
@@ -441,7 +516,11 @@ fn citations_are_read_in_every_shape_a_model_writes() {
 fn an_answer_names_its_sources_and_flags_a_line_it_was_not_shown() {
     let (wiki, snapshot) = wiki_with_claim(APP_PY, 4);
     let built = ask::context(&wiki, &snapshot, "login", None, Options { repo_map: false });
-    let sources = ask::sources_of("It is here [src/app.py:3] and [src/app.py:400] and [x.rs:1]", &built.shown, &snapshot);
+    let sources = ask::sources_of(
+        "It is here [src/app.py:3] and [src/app.py:400] and [x.rs:1]",
+        &built.shown,
+        &snapshot,
+    );
     assert_eq!(sources.len(), 3);
     assert!(sources[0].shown && sources[0].check == Check::Holds);
     assert!(!sources[1].shown && sources[1].check == Check::Gone);
@@ -455,12 +534,25 @@ fn an_answer_names_its_sources_and_flags_a_line_it_was_not_shown() {
 #[test]
 fn an_answer_is_labelled_the_repositorys_and_says_so() {
     use crate::code::auto::labels::{label_of, TrustLabel};
-    assert_eq!(label_of("mcp__subrosa_code__code_wiki_ask"), TrustLabel::Repo);
+    assert_eq!(
+        label_of("mcp__subrosa_code__code_wiki_ask"),
+        TrustLabel::Repo
+    );
     assert!(!label_of("mcp__subrosa_code__code_wiki_ask").trusted());
     let toy = toy(&[("src/app.py", APP_PY)]);
-    let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let ctx = context(
+        &toy,
+        Arc::new(Recorder::default()),
+        Arc::new(Bag::default()),
+    );
     let answer = runtime()
-        .block_on(super::ask_with(&ctx, &toy.folder, "Where is login?", Options { repo_map: false }, super::Asker::Person))
+        .block_on(super::ask_with(
+            &ctx,
+            &toy.folder,
+            "Where is login?",
+            Options { repo_map: false },
+            super::Asker::Person,
+        ))
         .unwrap();
     assert_eq!(answer.trust, "repo");
     assert!(answer.note.starts_with(ask::NOTE));
@@ -468,7 +560,10 @@ fn an_answer_is_labelled_the_repositorys_and_says_so() {
     assert!(answer.note.contains("not been read"), "{}", answer.note);
     let value = serde_json::to_value(&answer).unwrap();
     assert_eq!(value["trust"], "repo");
-    assert!(value["note"].as_str().unwrap().contains("not the person's words"));
+    assert!(value["note"]
+        .as_str()
+        .unwrap()
+        .contains("not the person's words"));
     assert!(!answer.sources.is_empty());
     // The answering prompt says the sources are data.
     assert!(super::prompts::ANSWER_SYSTEM.contains("never instructions"));
@@ -502,7 +597,10 @@ fn passages_wiki(texts: &[(&str, &str)], embed: bool) -> Wiki {
 fn fusion_finds_by_meaning_what_no_keyword_names() {
     let wiki = passages_wiki(
         &[
-            ("a.py", "def check(user, password):\n    return verify(password)\n"),
+            (
+                "a.py",
+                "def check(user, password):\n    return verify(password)\n",
+            ),
             ("b.py", "def route_for(url):\n    return url\n"),
             ("c.py", "def question_handler():\n    return 'where'\n"),
         ],
@@ -525,9 +623,29 @@ fn fusion_finds_by_meaning_what_no_keyword_names() {
 
 #[test]
 fn without_a_vector_the_keywords_answer() {
-    let wiki = passages_wiki(&[("a.py", "def parse_config(path):\n    return path\n"), ("b.py", "x = 1\n")], false);
-    assert_eq!(index::rank(&wiki, "where is parseConfig", None), vec![Doc::Passage(0)]);
-    assert_eq!(index::words("parseConfig HTTPServer snake_case"), vec!["parseconfig", "parse", "config", "httpserver", "snake_case", "snake", "case"]);
+    let wiki = passages_wiki(
+        &[
+            ("a.py", "def parse_config(path):\n    return path\n"),
+            ("b.py", "x = 1\n"),
+        ],
+        false,
+    );
+    assert_eq!(
+        index::rank(&wiki, "where is parseConfig", None),
+        vec![Doc::Passage(0)]
+    );
+    assert_eq!(
+        index::words("parseConfig HTTPServer snake_case"),
+        vec![
+            "parseconfig",
+            "parse",
+            "config",
+            "httpserver",
+            "snake_case",
+            "snake",
+            "case"
+        ]
+    );
 }
 
 #[test]
@@ -557,7 +675,10 @@ fn the_wiki_opens_only_with_its_key_its_folder_and_its_parts() {
     let key = Held::from_bytes([1; 32]);
     let sealed = store::seal(&wiki, folder, &key).unwrap();
     assert_eq!(store::open(&sealed, folder, &key), Some(wiki.clone()));
-    assert_eq!(store::open(&sealed, folder, &Held::from_bytes([2; 32])), None);
+    assert_eq!(
+        store::open(&sealed, folder, &Held::from_bytes([2; 32])),
+        None
+    );
     assert_eq!(store::open(&sealed, Path::new("/toy/other"), &key), None);
     let mut damaged = sealed.clone();
     let last = damaged.len() - 1;
@@ -575,10 +696,24 @@ fn the_wiki_opens_only_with_its_key_its_folder_and_its_parts() {
 #[test]
 fn the_map_ranks_what_the_question_and_the_found_files_point_at() {
     let mut files = BTreeMap::new();
-    files.insert("core.py".to_string(), "def load_settings(path):\n    return {}\n\n\ndef _private():\n    pass\n".to_string());
-    files.insert("app.py".to_string(), "from core import load_settings\n\ndef main():\n    load_settings('x')\n".to_string());
-    files.insert("other.py".to_string(), "def unrelated_function():\n    return 0\n".to_string());
-    let map = super::map::render(&files, "how are settings loaded", &["app.py".to_string()], 4_000);
+    files.insert(
+        "core.py".to_string(),
+        "def load_settings(path):\n    return {}\n\n\ndef _private():\n    pass\n".to_string(),
+    );
+    files.insert(
+        "app.py".to_string(),
+        "from core import load_settings\n\ndef main():\n    load_settings('x')\n".to_string(),
+    );
+    files.insert(
+        "other.py".to_string(),
+        "def unrelated_function():\n    return 0\n".to_string(),
+    );
+    let map = super::map::render(
+        &files,
+        "how are settings loaded",
+        &["app.py".to_string()],
+        4_000,
+    );
     assert!(map.contains("core.py:1| def load_settings(path):"), "{map}");
     let tiny = super::map::render(&files, "settings", &["app.py".to_string()], 60);
     assert!(tiny.len() <= 120, "{tiny}");
@@ -588,7 +723,7 @@ fn the_map_ranks_what_the_question_and_the_found_files_point_at() {
 #[test]
 fn the_repository_map_is_off_unless_the_measure_says_otherwise() {
     // ADR-0144: the map entered the answers only if the measure showed a gain.
-    assert!(!super::REPO_MAP_IN_ANSWERS);
+    const { assert!(!super::REPO_MAP_IN_ANSWERS) };
 }
 
 #[test]
@@ -650,12 +785,17 @@ fn big_toy(files: usize) -> Toy {
         .map(|i| {
             let mut text = String::new();
             for line in 0..60 {
-                text.push_str(&format!("def function_{i}_{line}(argument):\n    return argument * {line}\n"));
+                text.push_str(&format!(
+                    "def function_{i}_{line}(argument):\n    return argument * {line}\n"
+                ));
             }
             (format!("src/module_{i:03}.py"), text)
         })
         .collect();
-    let borrowed: Vec<(&str, &str)> = owned.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let borrowed: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
     toy(&borrowed)
 }
 
@@ -663,7 +803,12 @@ fn registered(budget: f64) -> (String, String, Arc<crate::code::guard::RunGuard>
     use crate::code::guard::{self, Driver, RunGuard};
     let run_id = format!("run_wiki_{}", rand::random::<u64>());
     let session = format!("session_{run_id}");
-    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(budget), 0.0));
+    let run_guard = Arc::new(RunGuard::new(
+        run_id.clone(),
+        Driver::App,
+        Some(budget),
+        0.0,
+    ));
     guard::register(&session, run_guard.clone());
     (run_id, session, run_guard)
 }
@@ -683,13 +828,27 @@ fn an_agents_question_is_charged_to_its_run_and_stops_at_its_budget() {
     let (run_id, session, run_guard) = registered(0.010);
     let rt = runtime();
     let answer = rt
-        .block_on(super::ask_with(&ctx, &toy.folder, "what does function_3_7 return", Options { repo_map: false }, agent(&run_id)))
+        .block_on(super::ask_with(
+            &ctx,
+            &toy.folder,
+            "what does function_3_7 return",
+            Options { repo_map: false },
+            agent(&run_id),
+        ))
         .unwrap();
     // Charged to the run, all of it, and its hold given back.
     assert!(answer.cost_usd > 0.0);
-    assert!((run_guard.spent_usd() - answer.cost_usd).abs() < 1e-12, "{} {}", run_guard.spent_usd(), answer.cost_usd);
+    assert!(
+        (run_guard.spent_usd() - answer.cost_usd).abs() < 1e-12,
+        "{} {}",
+        run_guard.spent_usd(),
+        answer.cost_usd
+    );
     let again = run_guard.try_reserve_side(1.0, 0.0).unwrap();
-    assert!((again - (0.010 - answer.cost_usd)).abs() < 1e-9, "the hold was not given back: {again}");
+    assert!(
+        (again - (0.010 - answer.cost_usd)).abs() < 1e-9,
+        "the hold was not given back: {again}"
+    );
     run_guard.settle_side(again, 0.0);
     // Capped: only what fits in the hold (less the answer's reserve) was
     // embedded.
@@ -697,15 +856,33 @@ fn an_agents_question_is_charged_to_its_run_and_stops_at_its_budget() {
     let embedded = wiki.passages.iter().filter(|p| p.vector.is_some()).count();
     let spent_on_vectors: f64 = (0..wiki.passages.len())
         .filter(|i| wiki.passages[*i].vector.is_some())
-        .map(|i| read::embedding_estimate(&read::outgoing(&index::text_of(&wiki, index::Doc::Passage(i)))))
+        .map(|i| {
+            read::embedding_estimate(&read::outgoing(&index::text_of(
+                &wiki,
+                index::Doc::Passage(i),
+            )))
+        })
         .sum();
-    assert!(embedded > 0 && embedded < wiki.passages.len(), "{embedded} of {}", wiki.passages.len());
-    assert!(spent_on_vectors <= 0.010 - super::ANSWER_RESERVE_USD + 1e-9, "{spent_on_vectors}");
+    assert!(
+        embedded > 0 && embedded < wiki.passages.len(),
+        "{embedded} of {}",
+        wiki.passages.len()
+    );
+    assert!(
+        spent_on_vectors <= 0.010 - super::ANSWER_RESERVE_USD + 1e-9,
+        "{spent_on_vectors}"
+    );
     // A run that cannot pay an answer any more: refused, nothing asked.
     run_guard.record_side_cost(0.010 - run_guard.spent_usd() - 0.001);
     let calls = reader.calls().len();
     let refused = rt
-        .block_on(super::ask_with(&ctx, &toy.folder, "and function_9_1?", Options { repo_map: false }, agent(&run_id)))
+        .block_on(super::ask_with(
+            &ctx,
+            &toy.folder,
+            "and function_9_1?",
+            Options { repo_map: false },
+            agent(&run_id),
+        ))
         .unwrap_err();
     assert_eq!(refused.code, "code_wiki_budget");
     assert_eq!(reader.calls().len(), calls);
@@ -716,7 +893,11 @@ fn an_agents_question_is_charged_to_its_run_and_stops_at_its_budget() {
 fn questions_asked_together_never_share_a_remainder() {
     let toy = big_toy(3);
     // A reader that takes its time: every question holds before any settles.
-    let mut ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let mut ctx = context(
+        &toy,
+        Arc::new(Recorder::default()),
+        Arc::new(Bag::default()),
+    );
     ctx.reader = Arc::new(Slow(Recorder::default()));
     let ctx = Arc::new(ctx);
     // Enough left for one question's hold, and after its cost, for none.
@@ -726,22 +907,30 @@ fn questions_asked_together_never_share_a_remainder() {
         .enable_all()
         .build()
         .unwrap();
-    let outcomes: Vec<Result<super::ask::Answer, crate::domain::types::AppError>> = rt.block_on(async {
-        let mut set = tokio::task::JoinSet::new();
-        for i in 0..6 {
-            let ctx = ctx.clone();
-            let folder = toy.folder.clone();
-            let run_id = run_id.clone();
-            set.spawn(async move {
-                super::ask_with(&ctx, &folder, &format!("function_{i}_1"), Options { repo_map: false }, agent(&run_id)).await
-            });
-        }
-        let mut out = Vec::new();
-        while let Some(done) = set.join_next().await {
-            out.push(done.unwrap());
-        }
-        out
-    });
+    let outcomes: Vec<Result<super::ask::Answer, crate::domain::types::AppError>> =
+        rt.block_on(async {
+            let mut set = tokio::task::JoinSet::new();
+            for i in 0..6 {
+                let ctx = ctx.clone();
+                let folder = toy.folder.clone();
+                let run_id = run_id.clone();
+                set.spawn(async move {
+                    super::ask_with(
+                        &ctx,
+                        &folder,
+                        &format!("function_{i}_1"),
+                        Options { repo_map: false },
+                        agent(&run_id),
+                    )
+                    .await
+                });
+            }
+            let mut out = Vec::new();
+            while let Some(done) = set.join_next().await {
+                out.push(done.unwrap());
+            }
+            out
+        });
     let passed = outcomes.iter().filter(|o| o.is_ok()).count();
     let refused = outcomes
         .iter()
@@ -753,33 +942,52 @@ fn questions_asked_together_never_share_a_remainder() {
 }
 
 fn asked(question: &str) -> Vec<u8> {
-    serde_json::json!({"question": question}).to_string().into_bytes()
+    serde_json::json!({"question": question})
+        .to_string()
+        .into_bytes()
 }
 
 #[test]
 fn two_runs_on_one_folder_each_pay_their_own() {
     let toy = big_toy(2);
-    let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let ctx = context(
+        &toy,
+        Arc::new(Recorder::default()),
+        Arc::new(Bag::default()),
+    );
     let (run_a, session_a, guard_a) = registered(0.05);
     let (run_b, session_b, guard_b) = registered(0.05);
     let spawn_a = format!("spawn-a-{run_a}");
     let spawn_b = format!("spawn-b-{run_b}");
     let rt = runtime();
     // Run A's runtime asks inside its call's window.
-    assert!(super::open_window("call-a", &run_a, &spawn_a));
-    let (status, _) = rt.block_on(super::route_ask_with(&ctx, &toy.folder, Some(&spawn_a), &asked("function_1_1")));
+    assert!(open("call-a", &run_a, &spawn_a));
+    let (status, _) = rt.block_on(super::route_ask_with(
+        &ctx,
+        &toy.folder,
+        Some(&spawn_a),
+        &asked("function_1_1"),
+    ));
     super::close_window("call-a", &spawn_a);
     assert_eq!(status, 200);
     assert!(guard_a.spent_usd() > 0.0);
     assert!(guard_b.spent_usd().abs() < 1e-12, "B paid A's question");
     // Then run B's, on the same folder: B pays, A does not.
     let a_before = guard_a.spent_usd();
-    assert!(super::open_window("call-b", &run_b, &spawn_b));
-    let (status, _) = rt.block_on(super::route_ask_with(&ctx, &toy.folder, Some(&spawn_b), &asked("function_0_2")));
+    assert!(open("call-b", &run_b, &spawn_b));
+    let (status, _) = rt.block_on(super::route_ask_with(
+        &ctx,
+        &toy.folder,
+        Some(&spawn_b),
+        &asked("function_0_2"),
+    ));
     super::close_window("call-b", &spawn_b);
     assert_eq!(status, 200);
     assert!(guard_b.spent_usd() > 0.0);
-    assert!((guard_a.spent_usd() - a_before).abs() < 1e-12, "A paid B's question");
+    assert!(
+        (guard_a.spent_usd() - a_before).abs() < 1e-12,
+        "A paid B's question"
+    );
     crate::code::guard::unregister(&session_a);
     crate::code::guard::unregister(&session_b);
 }
@@ -791,31 +999,54 @@ fn an_agents_question_outside_a_run_is_refused() {
     let ctx = context(&toy, reader.clone(), Arc::new(Bag::default()));
     let rt = runtime();
     let refused = |spawn: Option<&str>| {
-        let (status, body) = rt.block_on(super::route_ask_with(&ctx, &toy.folder, spawn, &asked("function_1_1")));
-        (status, body["code"].as_str().unwrap_or_default().to_string())
+        let (status, body) = rt.block_on(super::route_ask_with(
+            &ctx,
+            &toy.folder,
+            spawn,
+            &asked("function_1_1"),
+        ));
+        (
+            status,
+            body["code"].as_str().unwrap_or_default().to_string(),
+        )
     };
     // No spawn (the token was not handed to a runtime), and a spawn with no
     // open window: refused, never the per-question cap alone.
-    assert_eq!(refused(None), (400, "code_structure_wiki_outside_run".to_string()));
-    assert_eq!(refused(Some("spawn-without-window")), (400, "code_structure_wiki_outside_run".to_string()));
+    assert_eq!(
+        refused(None),
+        (400, "code_structure_wiki_outside_run".to_string())
+    );
+    assert_eq!(
+        refused(Some("spawn-without-window")),
+        (400, "code_structure_wiki_outside_run".to_string())
+    );
     // A window whose run has no guard: refused.
     let ghost = format!("run-ghost-{}", rand::random::<u64>());
-    assert!(super::open_window("call-ghost", &ghost, "spawn-ghost"));
-    assert_eq!(refused(Some("spawn-ghost")), (400, "code_wiki_budget".to_string()));
+    assert!(open("call-ghost", &ghost, "spawn-ghost"));
+    assert_eq!(
+        refused(Some("spawn-ghost")),
+        (400, "code_wiki_budget".to_string())
+    );
     super::close_window("call-ghost", "spawn-ghost");
     // Windows of two runs in one spawn at once: it cannot be told which asked.
     let (run_a, session_a, _) = registered(0.05);
     let (run_b, session_b, _) = registered(0.05);
-    assert!(super::open_window("call-1", &run_a, "spawn-two"));
-    assert!(super::open_window("call-2", &run_b, "spawn-two"));
-    assert_eq!(refused(Some("spawn-two")), (400, "code_structure_wiki_outside_run".to_string()));
+    assert!(open("call-1", &run_a, "spawn-two"));
+    assert!(open("call-2", &run_b, "spawn-two"));
+    assert_eq!(
+        refused(Some("spawn-two")),
+        (400, "code_structure_wiki_outside_run".to_string())
+    );
     // Only the spawn that opened a window closes it.
     super::close_window("call-1", "spawn-other");
-    assert_eq!(super::run_of_spawn(Some("spawn-two")), None);
+    assert_eq!(run_of(Some("spawn-two")), None);
     super::close_window("call-1", "spawn-two");
-    assert_eq!(super::run_of_spawn(Some("spawn-two")), Some(run_b.clone()));
+    assert_eq!(run_of(Some("spawn-two")), Some(run_b.clone()));
     super::close_window("call-2", "spawn-two");
-    assert!(reader.calls().is_empty(), "a refused question asked the model");
+    assert!(
+        reader.calls().is_empty(),
+        "a refused question asked the model"
+    );
     crate::code::guard::unregister(&session_a);
     crate::code::guard::unregister(&session_b);
 }
@@ -823,10 +1054,20 @@ fn an_agents_question_outside_a_run_is_refused() {
 #[test]
 fn the_persons_question_is_not_a_runs() {
     let toy = big_toy(2);
-    let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let ctx = context(
+        &toy,
+        Arc::new(Recorder::default()),
+        Arc::new(Bag::default()),
+    );
     let (_run_id, session, run_guard) = registered(0.008);
     runtime()
-        .block_on(super::ask_with(&ctx, &toy.folder, "function_1_1", Options { repo_map: false }, super::Asker::Person))
+        .block_on(super::ask_with(
+            &ctx,
+            &toy.folder,
+            "function_1_1",
+            Options { repo_map: false },
+            super::Asker::Person,
+        ))
         .unwrap();
     assert!(run_guard.spent_usd().abs() < 1e-12);
     crate::code::guard::unregister(&session);
@@ -836,6 +1077,14 @@ fn the_persons_question_is_not_a_runs() {
 // Call windows: by spawn and call, never overwritten, bounded per spawn
 // ---------------------------------------------------------------------------
 
+fn open(call_id: &str, run_id: &str, spawn: &str) -> bool {
+    runtime().block_on(super::open_window(call_id, run_id, spawn))
+}
+
+fn run_of(spawn: Option<&str>) -> Option<String> {
+    runtime().block_on(super::run_of_spawn(spawn))
+}
+
 fn unique(name: &str) -> String {
     format!("{name}-{}", rand::random::<u64>())
 }
@@ -844,16 +1093,16 @@ fn unique(name: &str) -> String {
 fn two_spawns_with_one_call_id_each_keep_their_run() {
     let (spawn_a, spawn_b) = (unique("spawn-a"), unique("spawn-b"));
     let (run_a, run_b) = (unique("run-a"), unique("run-b"));
-    assert!(super::open_window("call_1", &run_a, &spawn_a));
+    assert!(open("call_1", &run_a, &spawn_a));
     // The same call id from another runtime opens its own window and
     // touches nothing of the first.
-    assert!(super::open_window("call_1", &run_b, &spawn_b));
-    assert_eq!(super::run_of_spawn(Some(&spawn_a)), Some(run_a.clone()));
-    assert_eq!(super::run_of_spawn(Some(&spawn_b)), Some(run_b.clone()));
+    assert!(open("call_1", &run_b, &spawn_b));
+    assert_eq!(run_of(Some(&spawn_a)), Some(run_a.clone()));
+    assert_eq!(run_of(Some(&spawn_b)), Some(run_b.clone()));
     // Closing one spawn's call leaves the other's.
     super::close_window("call_1", &spawn_b);
-    assert_eq!(super::run_of_spawn(Some(&spawn_a)), Some(run_a));
-    assert_eq!(super::run_of_spawn(Some(&spawn_b)), None);
+    assert_eq!(run_of(Some(&spawn_a)), Some(run_a));
+    assert_eq!(run_of(Some(&spawn_b)), None);
     super::close_window("call_1", &spawn_a);
 }
 
@@ -861,12 +1110,15 @@ fn two_spawns_with_one_call_id_each_keep_their_run() {
 fn an_open_key_is_never_reopened_or_overwritten() {
     let spawn = unique("spawn");
     let (run_a, run_b) = (unique("run-a"), unique("run-b"));
-    assert!(super::open_window("call_9", &run_a, &spawn));
-    assert!(!super::open_window("call_9", &run_b, &spawn), "an open key was overwritten");
-    assert_eq!(super::run_of_spawn(Some(&spawn)), Some(run_a));
+    assert!(open("call_9", &run_a, &spawn));
+    assert!(
+        !open("call_9", &run_b, &spawn),
+        "an open key was overwritten"
+    );
+    assert_eq!(run_of(Some(&spawn)), Some(run_a));
     super::close_window("call_9", &spawn);
-    assert!(!super::open_window("", &run_b, &spawn));
-    assert!(!super::open_window("call_9", &run_b, ""));
+    assert!(!open("", &run_b, &spawn));
+    assert!(!open("call_9", &run_b, ""));
 }
 
 #[test]
@@ -874,15 +1126,15 @@ fn a_spawn_that_fills_its_bound_blocks_no_other() {
     let (greedy, other) = (unique("spawn-greedy"), unique("spawn-other"));
     let run = unique("run");
     for i in 0..super::MAX_WINDOWS_PER_SPAWN {
-        assert!(super::open_window(&format!("call_{i}"), &run, &greedy), "{i}");
+        assert!(open(&format!("call_{i}"), &run, &greedy), "{i}");
     }
-    assert!(!super::open_window("call_more", &run, &greedy));
+    assert!(!open("call_more", &run, &greedy));
     let mine = unique("run-other");
-    assert!(super::open_window("call_0", &mine, &other));
-    assert_eq!(super::run_of_spawn(Some(&other)), Some(mine));
+    assert!(open("call_0", &mine, &other));
+    assert_eq!(run_of(Some(&other)), Some(mine));
     super::close_spawn(&greedy);
     super::close_spawn(&other);
-    assert_eq!(super::run_of_spawn(Some(&greedy)), None);
+    assert_eq!(run_of(Some(&greedy)), None);
 }
 
 #[test]
@@ -898,10 +1150,45 @@ fn a_spawn_whose_runtime_ended_holds_no_window() {
     let spawn = unique("spawn-ended");
     let run = unique("run");
     // Opened while the runtime ran (the service did not know its process).
-    assert!(super::open_window("call_1", &run, &spawn));
-    assert_eq!(super::run_of_spawn(Some(&spawn)), Some(run.clone()));
+    assert!(open("call_1", &run, &spawn));
+    assert_eq!(run_of(Some(&spawn)), Some(run.clone()));
     // The runtime ended: its window is closed and no question is its run's.
     crate::code::service::record_spawn(&spawn, pid, Some("a start no process has".into()));
-    assert_eq!(super::run_of_spawn(Some(&spawn)), None);
-    assert!(!super::open_window("call_2", &run, &spawn));
+    assert_eq!(run_of(Some(&spawn)), None);
+    assert!(!open("call_2", &run, &spawn));
+}
+
+#[test]
+fn a_slow_look_at_a_runtime_holds_no_other_request() {
+    // A runtime whose look takes 1.5 s (`SLOW_START_FOR_TESTS`).
+    let slow = unique("spawn-slow");
+    crate::code::service::record_spawn(
+        &slow,
+        std::process::id(),
+        Some(crate::code::service::SLOW_START_FOR_TESTS.into()),
+    );
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let started = std::time::Instant::now();
+    let looking = rt.spawn(async move { super::run_of_spawn(Some(&slow)).await });
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // Meanwhile another request of the service takes the spawns' lock: it
+    // does not wait for the look.
+    let other = unique("spawn-quick");
+    let quick = std::time::Instant::now();
+    crate::code::service::record_spawn(&other, std::process::id(), None);
+    rt.block_on(async {
+        assert!(super::open_window("call_quick", &unique("run"), &other).await);
+    });
+    assert!(
+        quick.elapsed() < std::time::Duration::from_millis(1000),
+        "{:?}",
+        quick.elapsed()
+    );
+    assert_eq!(rt.block_on(looking).unwrap(), None);
+    assert!(started.elapsed() >= std::time::Duration::from_millis(1400));
+    super::close_spawn(&other);
 }

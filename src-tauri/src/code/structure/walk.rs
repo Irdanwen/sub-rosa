@@ -236,7 +236,7 @@ impl Folder {
                 return false;
             };
             (langs.is_empty() || langs.contains(&lang))
-                && !glob.is_some_and(|glob| !glob.is_match(child))
+                && glob.is_none_or(|glob| glob.is_match(child))
         });
         let files = found
             .into_iter()
@@ -261,7 +261,11 @@ impl Folder {
         self.walk(deadline, keep)
     }
 
-    fn walk(&self, deadline: Deadline, keep: &mut dyn FnMut(&Path) -> bool) -> (Vec<PathBuf>, bool) {
+    fn walk(
+        &self,
+        deadline: Deadline,
+        keep: &mut dyn FnMut(&Path) -> bool,
+    ) -> (Vec<PathBuf>, bool) {
         let mut files = Vec::new();
         let mut truncated = false;
         // Folders still to list, by name, with the rules of the levels

@@ -56,7 +56,14 @@ fn host_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
-fn ledger(url: &str, purpose: &str, model: &str, request_bytes: u64, status: Option<u16>, started: std::time::Instant) {
+fn ledger(
+    url: &str,
+    purpose: &str,
+    model: &str,
+    request_bytes: u64,
+    status: Option<u16>,
+    started: std::time::Instant,
+) {
     crate::egress_ledger::record(crate::egress_ledger::EgressEntry {
         at: chrono::Utc::now().to_rfc3339(),
         host: host_of(url),

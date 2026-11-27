@@ -56,14 +56,18 @@ pub fn cut(text: &str, starts: &[usize]) -> Vec<(usize, usize)> {
             let low = start + MIN_LINES - 1;
             if let Some(at) = (low..end).rev().find(|line| starts.contains(&(line + 1))) {
                 end = at;
-            } else if let Some(at) = (low..end)
-                .rev()
-                .find(|line| lines.get(*line - 1).is_some_and(|text| text.trim().is_empty()))
-            {
+            } else if let Some(at) = (low..end).rev().find(|line| {
+                lines
+                    .get(*line - 1)
+                    .is_some_and(|text| text.trim().is_empty())
+            }) {
                 end = at;
             }
         }
-        if lines[start - 1..end].iter().any(|line| !line.trim().is_empty()) {
+        if lines[start - 1..end]
+            .iter()
+            .any(|line| !line.trim().is_empty())
+        {
             out.push((start, end));
         }
         start = end + 1;
@@ -102,7 +106,11 @@ pub fn words(text: &str) -> Vec<String> {
             out.push(whole.clone());
         }
         if parts.len() > 1 {
-            out.extend(parts.into_iter().filter(|part| keep(part) && *part != whole));
+            out.extend(
+                parts
+                    .into_iter()
+                    .filter(|part| keep(part) && *part != whole),
+            );
         }
     }
     out
@@ -166,7 +174,10 @@ pub fn keyword_ranking(wiki: &Wiki, query: &str) -> Vec<Doc> {
         })
         .collect();
     let count = bags.len().max(1) as f64;
-    let lengths: Vec<f64> = bags.iter().map(|bag| bag.values().sum::<usize>() as f64).collect();
+    let lengths: Vec<f64> = bags
+        .iter()
+        .map(|bag| bag.values().sum::<usize>() as f64)
+        .collect();
     let average = (lengths.iter().sum::<f64>() / count).max(1.0);
     let mut frequency: HashMap<&str, usize> = HashMap::new();
     for bag in &bags {
@@ -190,7 +201,11 @@ pub fn keyword_ranking(wiki: &Wiki, query: &str) -> Vec<Doc> {
             (score > 0.0).then_some((score, *doc))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
     scored.into_iter().map(|(_, doc)| doc).collect()
 }
 
@@ -200,16 +215,27 @@ pub fn quantize(vector: &[f32]) -> String {
     let max = vector.iter().fold(0.0f32, |max, v| max.max(v.abs()));
     let scale = if max > 0.0 { max / 127.0 } else { 1.0 };
     let mut bytes = scale.to_le_bytes().to_vec();
-    bytes.extend(vector.iter().map(|v| (v / scale).round().clamp(-127.0, 127.0) as i8 as u8));
+    bytes.extend(
+        vector
+            .iter()
+            .map(|v| (v / scale).round().clamp(-127.0, 127.0) as i8 as u8),
+    );
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 /// The vector [`quantize`] kept.
 #[must_use]
 pub fn dequantize(text: &str) -> Option<Vec<f32>> {
-    let bytes = base64::engine::general_purpose::STANDARD.decode(text).ok()?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .ok()?;
     let scale = f32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
-    Some(bytes[4..].iter().map(|b| f32::from(*b as i8) * scale).collect())
+    Some(
+        bytes[4..]
+            .iter()
+            .map(|b| f32::from(*b as i8) * scale)
+            .collect(),
+    )
 }
 
 fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
@@ -242,7 +268,11 @@ pub fn vector_ranking(wiki: &Wiki, query: &[f32], limit: usize) -> Vec<Doc> {
             Some((cosine(query, &vector)?, doc))
         })
         .collect();
-    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    scored.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
     scored.into_iter().take(limit).map(|(_, doc)| doc).collect()
 }
 
@@ -256,8 +286,15 @@ pub fn fuse(rankings: &[Vec<Doc>]) -> Vec<Doc> {
             *scores.entry(*doc).or_insert(0.0) += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
     }
-    let mut fused: Vec<(f64, Doc)> = scores.into_iter().map(|(doc, score)| (score, doc)).collect();
-    fused.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then(a.1.cmp(&b.1)));
+    let mut fused: Vec<(f64, Doc)> = scores
+        .into_iter()
+        .map(|(doc, score)| (score, doc))
+        .collect();
+    fused.sort_by(|a, b| {
+        b.0.partial_cmp(&a.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.1.cmp(&b.1))
+    });
     fused.into_iter().map(|(_, doc)| doc).collect()
 }
 

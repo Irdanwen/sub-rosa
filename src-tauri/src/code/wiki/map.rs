@@ -75,7 +75,10 @@ pub fn render(
             if symbol.name.len() < 3 {
                 continue;
             }
-            defines.entry(symbol.name.clone()).or_default().insert(path.clone());
+            defines
+                .entry(symbol.name.clone())
+                .or_default()
+                .insert(path.clone());
             lines_of
                 .entry((path.clone(), symbol.name))
                 .or_default()
@@ -85,15 +88,26 @@ pub fn render(
     if defines.is_empty() {
         return String::new();
     }
-    let mentioned: BTreeSet<String> = identifiers(question).into_keys().map(str::to_string).collect();
+    let mentioned: BTreeSet<String> = identifiers(question)
+        .into_keys()
+        .map(str::to_string)
+        .collect();
     let nodes: Vec<&String> = files.keys().collect();
-    let index: HashMap<&str, usize> = nodes.iter().enumerate().map(|(i, p)| (p.as_str(), i)).collect();
+    let index: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_str(), i))
+        .collect();
     // Edges: referencer -> (definer, name, weight).
     let mut edges: Vec<Vec<(usize, String, f64)>> = vec![Vec::new(); nodes.len()];
     for (path, text) in files {
-        let Some(&from) = index.get(path.as_str()) else { continue };
+        let Some(&from) = index.get(path.as_str()) else {
+            continue;
+        };
         for (name, count) in identifiers(text) {
-            let Some(definers) = defines.get(name) else { continue };
+            let Some(definers) = defines.get(name) else {
+                continue;
+            };
             let weight = weight_of(name, &mentioned, definers.len()) * (count as f64).sqrt();
             for definer in definers {
                 if let Some(&to) = index.get(definer.as_str()) {
@@ -117,9 +131,14 @@ pub fn render(
     if total > 0.0 {
         personal.iter_mut().for_each(|p| *p /= total);
     } else {
-        personal.iter_mut().for_each(|p| *p = 1.0 / nodes.len() as f64);
+        personal
+            .iter_mut()
+            .for_each(|p| *p = 1.0 / nodes.len() as f64);
     }
-    let out_weight: Vec<f64> = edges.iter().map(|e| e.iter().map(|(_, _, w)| w).sum()).collect();
+    let out_weight: Vec<f64> = edges
+        .iter()
+        .map(|e| e.iter().map(|(_, _, w)| w).sum())
+        .collect();
     let mut rank = personal.clone();
     for _ in 0..ITERATIONS {
         let mut next: Vec<f64> = personal.iter().map(|p| (1.0 - DAMPING) * p).collect();
@@ -145,18 +164,27 @@ pub fn render(
             continue;
         }
         for (to, name, weight) in list {
-            *ranked.entry((*to, name.clone())).or_insert(0.0) += rank[from] * weight / out_weight[from];
+            *ranked.entry((*to, name.clone())).or_insert(0.0) +=
+                rank[from] * weight / out_weight[from];
         }
     }
     let mut order: Vec<((usize, String), f64)> = ranked.into_iter().collect();
-    order.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+    order.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
     // The best definitions, grouped by file, within the budget.
     let mut chosen: BTreeMap<String, BTreeSet<(usize, String)>> = BTreeMap::new();
     let mut spent = 0;
     for ((file, name), _) in order {
         let path = nodes[file].clone();
-        let Some(text) = files.get(&path) else { continue };
-        let Some(lines) = lines_of.get(&(path.clone(), name.clone())) else { continue };
+        let Some(text) = files.get(&path) else {
+            continue;
+        };
+        let Some(lines) = lines_of.get(&(path.clone(), name.clone())) else {
+            continue;
+        };
         for line in lines {
             let shown: String = text
                 .lines()
@@ -166,12 +194,21 @@ pub fn render(
                 .chars()
                 .take(100)
                 .collect();
-            let cost = shown.len() + 12 + if chosen.contains_key(&path) { 0 } else { path.len() + 2 };
+            let cost = shown.len()
+                + 12
+                + if chosen.contains_key(&path) {
+                    0
+                } else {
+                    path.len() + 2
+                };
             if spent + cost > budget {
                 return write(&chosen);
             }
             spent += cost;
-            chosen.entry(path.clone()).or_default().insert((*line, shown));
+            chosen
+                .entry(path.clone())
+                .or_default()
+                .insert((*line, shown));
         }
     }
     write(&chosen)

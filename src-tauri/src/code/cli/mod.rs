@@ -217,9 +217,7 @@ pub(crate) fn take_env_key() -> Option<Redacted<String>> {
 }
 
 /// The run's key and base: the environment's key, else the app's.
-pub(crate) fn resolve_key(
-    env_key: Option<Redacted<String>>,
-) -> Option<(String, Redacted<String>)> {
+pub(crate) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, Redacted<String>)> {
     run::resolve_key(env_key)
 }
 

@@ -74,7 +74,11 @@ fn one(piece: &str) -> Option<Written> {
 /// citations.
 #[must_use]
 pub fn sentence(line: &str) -> String {
-    let mut text = line.trim().trim_start_matches(['-', '*', '•']).trim().to_string();
+    let mut text = line
+        .trim()
+        .trim_start_matches(['-', '*', '•'])
+        .trim()
+        .to_string();
     while let Some(open) = text.rfind('[') {
         if text[open..].contains(']') && text[open..].trim_end().ends_with(']') {
             text.truncate(open);

@@ -133,14 +133,17 @@ const WINDOW_LIFE: std::time::Duration = std::time::Duration::from_secs(600);
 pub const MAX_WINDOWS_PER_SPAWN: usize = 32;
 
 fn windows() -> std::sync::MutexGuard<'static, HashMap<(String, String), Window>> {
-    WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    WINDOWS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The plugin of `spawn` began the `code_wiki_ask` call `call_id` of run
 /// `run_id`. Refused (false), never overwriting: a key already open, the
 /// spawn's bound reached, a runtime that no longer runs.
-pub fn open_window(call_id: &str, run_id: &str, spawn: &str) -> bool {
-    if call_id.is_empty() || spawn.is_empty() || !crate::code::service::spawn_alive(spawn) {
+pub async fn open_window(call_id: &str, run_id: &str, spawn: &str) -> bool {
+    // The look at the runtime's process first, holding no lock.
+    if call_id.is_empty() || spawn.is_empty() || !crate::code::service::spawn_alive(spawn).await {
         return false;
     }
     let mut open = windows();
@@ -176,9 +179,11 @@ pub fn close_spawn(spawn: &str) {
 /// runs at once (it cannot be told which asked), or when the spawn's
 /// runtime no longer runs (its windows are then closed): never a guess.
 #[must_use]
-pub fn run_of_spawn(spawn: Option<&str>) -> Option<String> {
+pub async fn run_of_spawn(spawn: Option<&str>) -> Option<String> {
     let spawn = spawn?;
-    if !crate::code::service::spawn_alive(spawn) {
+    // Looked at again when the question acts, holding no lock: a runtime
+    // that ended since its window opened is refused.
+    if !crate::code::service::spawn_alive(spawn).await {
         close_spawn(spawn);
         return None;
     }
@@ -237,9 +242,17 @@ pub const EPHEMERAL_ENV: &str = "SUBROSA_CODE_WIKI_EPHEMERAL";
 /// The CLI's context: its data folder, the run's key and base, `model`.
 pub fn install_cli(data_dir: &Path, base: &str, key: &Redacted<String>, model: &str) {
     let credentials = move |pair: (String, Redacted<String>)| {
-        move || Some((pair.0.clone(), Redacted::new(pair.1.expose_str().to_string())))
+        move || {
+            Some((
+                pair.0.clone(),
+                Redacted::new(pair.1.expose_str().to_string()),
+            ))
+        }
     };
-    let pair = (base.to_string(), Redacted::new(key.expose_str().to_string()));
+    let pair = (
+        base.to_string(),
+        Redacted::new(key.expose_str().to_string()),
+    );
     let sealing: Arc<dyn WikiKey> = if std::env::var_os(EPHEMERAL_ENV).is_some_and(|v| v == "1") {
         Arc::new(key::Held::random())
     } else {
@@ -325,7 +338,8 @@ fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
 }
 
 fn load_or_new(context: &Context, folder: &Path) -> Wiki {
-    store::load(&context.data_dir, folder, context.key.as_ref()).unwrap_or_else(|| Wiki::new(folder))
+    store::load(&context.data_dir, folder, context.key.as_ref())
+        .unwrap_or_else(|| Wiki::new(folder))
 }
 
 fn save(context: &Context, folder: &Path, wiki: &Wiki) {
@@ -411,12 +425,26 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
     let (snapshot, _) = snapshot(&folder, &context.data_dir)?;
     let mut wiki = load_or_new(context, &folder);
     let before = wiki.spent_usd;
-    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_READ, None).await;
+    indexed(
+        context,
+        &mut wiki,
+        &snapshot,
+        read::MAX_EMBEDDED_PER_READ,
+        None,
+    )
+    .await;
     save(context, &folder, &wiki);
     let mut keep = |wiki: &Wiki| save(context, &folder, wiki);
     let mut reading = read::read(&mut wiki, &snapshot, context.reader.clone(), &mut keep).await;
     // The new pages' sentences, embedded.
-    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_READ, None).await;
+    indexed(
+        context,
+        &mut wiki,
+        &snapshot,
+        read::MAX_EMBEDDED_PER_READ,
+        None,
+    )
+    .await;
     save(context, &folder, &wiki);
     reading.cost_usd = wiki.spent_usd - before;
     charge(context, reading.cost_usd);
@@ -450,7 +478,10 @@ pub async fn ask_with(
 ) -> Result<ask::Answer, AppError> {
     let question = question.trim();
     if question.is_empty() {
-        return Err(AppError::new("code_wiki_no_question", "Ask a question about the repository."));
+        return Err(AppError::new(
+            "code_wiki_no_question",
+            "Ask a question about the repository.",
+        ));
     }
     let folder = canonical(folder)?;
     // The agent's question holds its cost on its run's budget before any
@@ -472,7 +503,14 @@ pub async fn ask_with(
         Ok((snapshot, truncated)) => {
             let mut wiki = load_or_new(context, &folder);
             let before = wiki.spent_usd;
-            indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_ASK, max_usd).await;
+            indexed(
+                context,
+                &mut wiki,
+                &snapshot,
+                read::MAX_EMBEDDED_PER_ASK,
+                max_usd,
+            )
+            .await;
             let outcome = ask::answer(
                 &mut wiki,
                 &snapshot,
@@ -528,7 +566,12 @@ pub async fn route_ask(root: &Path, spawn: Option<&str>, raw: &[u8]) -> (u16, Va
 }
 
 /// [`route_ask`] with `context`.
-pub async fn route_ask_with(context: &Context, root: &Path, spawn: Option<&str>, raw: &[u8]) -> (u16, Value) {
+pub async fn route_ask_with(
+    context: &Context,
+    root: &Path,
+    spawn: Option<&str>,
+    raw: &[u8],
+) -> (u16, Value) {
     #[derive(serde::Deserialize)]
     struct Body {
         question: String,
@@ -538,8 +581,11 @@ pub async fn route_ask_with(context: &Context, root: &Path, spawn: Option<&str>,
     };
     // Charged to the run whose session made this call, as its plugin
     // reported it; without one, refused (never a folder's last run).
-    let Some(run_id) = run_of_spawn(spawn) else {
-        return (400, json!({"error": outside_run().message, "code": outside_run().code}));
+    let Some(run_id) = run_of_spawn(spawn).await else {
+        return (
+            400,
+            json!({"error": outside_run().message, "code": outside_run().code}),
+        );
     };
     match ask_with(
         context,
@@ -552,7 +598,10 @@ pub async fn route_ask_with(context: &Context, root: &Path, spawn: Option<&str>,
     )
     .await
     {
-        Ok(answer) => (200, serde_json::to_value(&answer).unwrap_or_else(|_| json!({}))),
+        Ok(answer) => (
+            200,
+            serde_json::to_value(&answer).unwrap_or_else(|_| json!({})),
+        ),
         Err(error) => (400, json!({"error": error.message, "code": error.code})),
     }
 }

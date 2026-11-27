@@ -308,6 +308,11 @@ impl Spawn {
     /// Whether this spawn's runtime still runs. Unknown (never told of its
     /// process): taken as running, so its run is not taken from it.
     fn alive(&self) -> bool {
+        #[cfg(test)]
+        if self.started.as_deref() == Some(SLOW_START_FOR_TESTS) {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return true;
+        }
         let Some(pid) = self.pid else {
             return true;
         };
@@ -440,12 +445,26 @@ pub fn spawned(command: &std::process::Command, pid: u32) {
     lock(&PIPES).retain(|(_, kept, _)| *kept != spawn);
 }
 
-/// Whether the runtime of `spawn` still runs (unknown: taken as running),
-/// for the code wiki's call windows (lot C8.3).
-#[must_use]
-pub fn spawn_alive(spawn: &str) -> bool {
-    lock(&SPAWNS).get(spawn).is_none_or(Spawn::alive)
+/// Whether the runtime of `spawn` still runs (never told of its process:
+/// taken as running), for the code wiki's call windows (lot C8.3). As
+/// `may_act_on` does it: the entry copied under the lock, the lock let go,
+/// the look at the process (`ps`, which blocks) on a blocking thread, so a
+/// slow look holds no other request. A look that does not finish is a
+/// runtime that does not run (fail closed); the caller looks again when it
+/// acts.
+pub async fn spawn_alive(spawn: &str) -> bool {
+    let known = lock(&SPAWNS).get(spawn).cloned();
+    match known {
+        None => true,
+        Some(known) => tokio::task::spawn_blocking(move || known.alive())
+            .await
+            .unwrap_or(false),
+    }
 }
+
+/// A process start that makes [`Spawn::alive`] take its time (tests).
+#[cfg(test)]
+pub(crate) const SLOW_START_FOR_TESTS: &str = "a start that takes its time";
 
 /// Records the process of `spawn` (and, for tests, a start of their choice).
 pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
@@ -1202,7 +1221,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
         // run its cost goes to, from the session the plugin reports.
         ("POST", "/wiki/open") | ("POST", "/wiki/close") => {
             let Some(spawn) = spawn_of(request, own_token).flatten() else {
-                return (403, json!({"error": "only a runtime's plugin opens a question"}));
+                return (
+                    403,
+                    json!({"error": "only a runtime's plugin opens a question"}),
+                );
             };
             let Ok(body) = serde_json::from_slice::<WikiWindow>(&request.body) else {
                 return (400, json!({"error": "a question names its call"}));
@@ -1211,8 +1233,12 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 crate::code::wiki::close_window(&body.tool_call_id, &spawn);
                 return (200, json!({"closed": true}));
             }
-            let run = crate::code::guard::run_following(&lineage_of(&body.session_id, &body.lineage));
-            let opened = run.is_some_and(|run| crate::code::wiki::open_window(&body.tool_call_id, &run, &spawn));
+            let run =
+                crate::code::guard::run_following(&lineage_of(&body.session_id, &body.lineage));
+            let opened = match run {
+                Some(run) => crate::code::wiki::open_window(&body.tool_call_id, &run, &spawn).await,
+                None => false,
+            };
             (200, json!({"opened": opened}))
         }
         ("POST", "/step/end") => {
