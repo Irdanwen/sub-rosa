@@ -13,12 +13,15 @@
 //! (a) every check passes on the rival and (b) the two give different
 //! results on the input (a value, or an exception by its name): the checks
 //! then admit two behaviours for that input, a fact and not a judgement
-//! ([`judge`]). A proved contestation goes back to the check author with
-//! the input and both results, once; after that, a new one proved labels
-//! the card "the checks accept two behaviours for <input>". One not proved
-//! (red on the rival, the same result, a rival that does not load, a reply
-//! the app cannot read) is set aside: it goes nowhere and counts only in
-//! the measure. An unreadable reply is never a contestation.
+//! ([`judge`]). Pass 6: an input out of the card's domain ([`in_domain`])
+//! is no proof. A proved contestation goes back to the check author with
+//! the input and both results, once, never which is the builder's; the
+//! author answers with an executed check or "the card does not decide"
+//! (`super::answer`). There is no label: a rival proved after that round
+//! is counted, never acted on. One not proved (red on the rival, the same
+//! result, a rival that does not load, a reply the app cannot read) is set
+//! aside: it goes nowhere and counts only in the measure. An unreadable
+//! reply is never a contestation.
 //!
 //! The seat sees the card's interface and the checks' text: never what the
 //! checks printed, never the builder's code beyond the interface. It must
