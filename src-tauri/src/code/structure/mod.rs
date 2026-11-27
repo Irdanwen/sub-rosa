@@ -61,15 +61,25 @@ const MAX_TICKETS: usize = 64;
 
 struct Ticket {
     root: PathBuf,
+    /// The runtime spawn the ticket was handed to (`code::service`'s
+    /// name): who asks, as the app knows it, never as a request says.
+    spawn: Option<String>,
     /// The token its last claim bought.
     token: Option<String>,
     at: Instant,
 }
 
+/// What a token was granted: the folder, and the spawn it was handed to.
+#[derive(Clone, Debug)]
+pub struct Grant {
+    pub root: PathBuf,
+    pub spawn: Option<String>,
+}
+
 static TICKETS: LazyLock<Mutex<HashMap<String, Ticket>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Live tokens and their folder.
-static TOKENS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+/// Live tokens and what they were granted.
+static TOKENS: LazyLock<Mutex<HashMap<String, Grant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
@@ -87,6 +97,11 @@ fn random() -> String {
 
 /// A ticket for `folder` (canonical), for one runtime.
 pub fn issue_ticket(folder: &Path) -> String {
+    issue_ticket_for(folder, None)
+}
+
+/// [`issue_ticket`] for the runtime spawn `spawn`.
+pub fn issue_ticket_for(folder: &Path, spawn: Option<String>) -> String {
     let ticket = random();
     let mut tickets = lock(&TICKETS);
     while tickets.len() >= MAX_TICKETS {
@@ -105,6 +120,7 @@ pub fn issue_ticket(folder: &Path) -> String {
         ticket.clone(),
         Ticket {
             root: folder.to_path_buf(),
+            spawn,
             token: None,
             at: Instant::now(),
         },
@@ -122,22 +138,33 @@ fn claim(ticket: &str) -> Option<(String, PathBuf)> {
     if let Some(previous) = kept.token.replace(token.clone()) {
         tokens.remove(&previous);
     }
-    tokens.insert(token.clone(), kept.root.clone());
+    tokens.insert(
+        token.clone(),
+        Grant {
+            root: kept.root.clone(),
+            spawn: kept.spawn.clone(),
+        },
+    );
     Some((token, kept.root.clone()))
 }
 
-/// The folder a bearer token was granted.
-fn folder_of(authorization: Option<&str>) -> Option<PathBuf> {
+/// What a bearer token was granted.
+fn grant_of(authorization: Option<&str>) -> Option<Grant> {
     use subtle::ConstantTimeEq as _;
     let given = authorization?.strip_prefix("Bearer ")?.as_bytes();
     let tokens = lock(&TOKENS);
     let mut found = None;
-    for (token, root) in tokens.iter() {
+    for (token, grant) in tokens.iter() {
         if bool::from(given.ct_eq(token.as_bytes())) {
-            found = Some(root.clone());
+            found = Some(grant.clone());
         }
     }
     found
+}
+
+/// The folder a bearer token was granted.
+fn folder_of(authorization: Option<&str>) -> Option<PathBuf> {
+    grant_of(authorization).map(|grant| grant.root)
 }
 
 /// Whether a request to `path` carries a folder token: checked on the
@@ -185,16 +212,17 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
     };
     // This spawn (named just before, by the code service) runs in this
     // folder: its plugin's token acts only on runs of it.
-    if let Some(spawn) = command
+    let spawn = command
         .get_envs()
         .find(|(key, _)| *key == crate::code::service::SPAWN_ENV)
         .and_then(|(_, value)| value)
-    {
-        crate::code::service::bind_spawn_folder(&spawn.to_string_lossy(), &folder);
+        .map(|spawn| spawn.to_string_lossy().into_owned());
+    if let Some(spawn) = &spawn {
+        crate::code::service::bind_spawn_folder(spawn, &folder);
     }
     command
         .env(URL_ENV, coordinates.tools_url())
-        .env(TICKET_ENV, issue_ticket(&folder));
+        .env(TICKET_ENV, issue_ticket_for(&folder, spawn));
 }
 
 /// The open step of a `structural_rewrite_apply` call: the run that
@@ -338,7 +366,8 @@ pub async fn route(
             Err(answer) => answer,
         });
     }
-    let folder = folder_of(authorization);
+    let grant = grant_of(authorization);
+    let folder = grant.as_ref().map(|grant| grant.root.clone());
     if path == "/structure/parse" {
         if !(plugin || folder.is_some()) {
             return Some((401, json!({"error": "unauthorized"})));
@@ -365,7 +394,8 @@ pub async fn route(
     };
     // The code wiki (lot C8.3): a question about the token's folder.
     if path == "/structure/wiki/ask" {
-        return Some(crate::code::wiki::route_ask(&root, raw).await);
+        let spawn = grant.and_then(|grant| grant.spawn);
+        return Some(crate::code::wiki::route_ask(&root, spawn.as_deref(), raw).await);
     }
     let deadline = walk::Deadline::after(walk::REQUEST_BUDGET);
     Some(match path {

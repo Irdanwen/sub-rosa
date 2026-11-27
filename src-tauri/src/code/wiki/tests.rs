@@ -83,6 +83,21 @@ impl Reader for Recorder {
     }
 }
 
+/// A [`Recorder`] that answers after 300 ms.
+struct Slow(Recorder);
+
+impl Reader for Slow {
+    fn model(&self) -> String {
+        self.0.model()
+    }
+    fn complete<'a>(&'a self, system: &'a str, user: &'a str, max: u32) -> Answered<'a> {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            self.0.complete(system, user, max).await
+        })
+    }
+}
+
 /// An embedder whose vector is a bag of the words of a small vocabulary,
 /// with synonyms sharing a component; it keeps every text.
 #[derive(Default)]
@@ -644,28 +659,40 @@ fn big_toy(files: usize) -> Toy {
     toy(&borrowed)
 }
 
+fn registered(budget: f64) -> (String, String, Arc<crate::code::guard::RunGuard>) {
+    use crate::code::guard::{self, Driver, RunGuard};
+    let run_id = format!("run_wiki_{}", rand::random::<u64>());
+    let session = format!("session_{run_id}");
+    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(budget), 0.0));
+    guard::register(&session, run_guard.clone());
+    (run_id, session, run_guard)
+}
+
+fn agent(run_id: &str) -> super::Asker {
+    super::Asker::Agent {
+        run_id: run_id.to_string(),
+    }
+}
+
 #[test]
 fn an_agents_question_is_charged_to_its_run_and_stops_at_its_budget() {
-    use crate::code::guard::{self, Driver, RunGuard};
     let toy = big_toy(40);
     let reader = Arc::new(Recorder::default());
-    let embedder = Arc::new(Bag::default());
-    let ctx = context(&toy, reader.clone(), embedder.clone());
-    // The run of the folder, as the app follows it: budget $0.008.
-    let run_id = format!("run_wiki_{}", rand::random::<u32>());
-    let session = format!("session_{run_id}");
-    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(0.008), 0.0));
-    guard::register(&session, run_guard.clone());
-    super::bind_run(&toy.folder, &run_id);
+    let ctx = context(&toy, reader.clone(), Arc::new(Bag::default()));
+    // The run, as the app follows it: budget $0.010.
+    let (run_id, session, run_guard) = registered(0.010);
     let rt = runtime();
     let answer = rt
-        .block_on(super::ask_with(&ctx, &toy.folder, "what does function_3_7 return", Options { repo_map: false }, super::Asker::Agent))
+        .block_on(super::ask_with(&ctx, &toy.folder, "what does function_3_7 return", Options { repo_map: false }, agent(&run_id)))
         .unwrap();
-    // Charged to the run, all of it.
+    // Charged to the run, all of it, and its hold given back.
     assert!(answer.cost_usd > 0.0);
     assert!((run_guard.spent_usd() - answer.cost_usd).abs() < 1e-12, "{} {}", run_guard.spent_usd(), answer.cost_usd);
-    // Capped: of the folder's passages only what fits in the budget left
-    // (less the answer's reserve) was embedded.
+    let again = run_guard.try_reserve_side(1.0, 0.0).unwrap();
+    assert!((again - (0.010 - answer.cost_usd)).abs() < 1e-9, "the hold was not given back: {again}");
+    run_guard.settle_side(again, 0.0);
+    // Capped: only what fits in the hold (less the answer's reserve) was
+    // embedded.
     let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
     let embedded = wiki.passages.iter().filter(|p| p.vector.is_some()).count();
     let spent_on_vectors: f64 = (0..wiki.passages.len())
@@ -673,38 +700,134 @@ fn an_agents_question_is_charged_to_its_run_and_stops_at_its_budget() {
         .map(|i| read::embedding_estimate(&read::outgoing(&index::text_of(&wiki, index::Doc::Passage(i)))))
         .sum();
     assert!(embedded > 0 && embedded < wiki.passages.len(), "{embedded} of {}", wiki.passages.len());
-    assert!(spent_on_vectors <= 0.008 - super::ANSWER_RESERVE_USD + 1e-9, "{spent_on_vectors}");
+    assert!(spent_on_vectors <= 0.010 - super::ANSWER_RESERVE_USD + 1e-9, "{spent_on_vectors}");
     // A run that cannot pay an answer any more: refused, nothing asked.
-    run_guard.record_side_cost(0.008 - run_guard.spent_usd() - 0.001);
+    run_guard.record_side_cost(0.010 - run_guard.spent_usd() - 0.001);
     let calls = reader.calls().len();
     let refused = rt
-        .block_on(super::ask_with(&ctx, &toy.folder, "and function_9_1?", Options { repo_map: false }, super::Asker::Agent))
+        .block_on(super::ask_with(&ctx, &toy.folder, "and function_9_1?", Options { repo_map: false }, agent(&run_id)))
         .unwrap_err();
     assert_eq!(refused.code, "code_wiki_budget");
     assert_eq!(reader.calls().len(), calls);
-    // Without a known run, the written cap alone bounds a question.
-    let other = big_toy(3);
-    let ctx = context(&other, Arc::new(Recorder::default()), Arc::new(Bag::default()));
-    let free = rt
-        .block_on(super::ask_with(&ctx, &other.folder, "function_1_1", Options { repo_map: false }, super::Asker::Agent))
+    crate::code::guard::unregister(&session);
+}
+
+#[test]
+fn questions_asked_together_never_share_a_remainder() {
+    let toy = big_toy(3);
+    // A reader that takes its time: every question holds before any settles.
+    let mut ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    ctx.reader = Arc::new(Slow(Recorder::default()));
+    let ctx = Arc::new(ctx);
+    // Enough left for one question's hold, and after its cost, for none.
+    let (run_id, session, run_guard) = registered(super::ANSWER_RESERVE_USD + 0.0005);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
         .unwrap();
-    assert!(free.cost_usd <= super::AGENT_QUESTION_CAP_USD);
-    guard::unregister(&session);
+    let outcomes: Vec<Result<super::ask::Answer, crate::domain::types::AppError>> = rt.block_on(async {
+        let mut set = tokio::task::JoinSet::new();
+        for i in 0..6 {
+            let ctx = ctx.clone();
+            let folder = toy.folder.clone();
+            let run_id = run_id.clone();
+            set.spawn(async move {
+                super::ask_with(&ctx, &folder, &format!("function_{i}_1"), Options { repo_map: false }, agent(&run_id)).await
+            });
+        }
+        let mut out = Vec::new();
+        while let Some(done) = set.join_next().await {
+            out.push(done.unwrap());
+        }
+        out
+    });
+    let passed = outcomes.iter().filter(|o| o.is_ok()).count();
+    let refused = outcomes
+        .iter()
+        .filter(|o| o.as_ref().is_err_and(|e| e.code == "code_wiki_budget"))
+        .count();
+    assert_eq!((passed, refused), (1, 5), "{outcomes:?}");
+    assert!(run_guard.spent_usd() > 0.0);
+    crate::code::guard::unregister(&session);
+}
+
+fn asked(question: &str) -> Vec<u8> {
+    serde_json::json!({"question": question}).to_string().into_bytes()
+}
+
+#[test]
+fn two_runs_on_one_folder_each_pay_their_own() {
+    let toy = big_toy(2);
+    let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let (run_a, session_a, guard_a) = registered(0.05);
+    let (run_b, session_b, guard_b) = registered(0.05);
+    let spawn_a = format!("spawn-a-{run_a}");
+    let spawn_b = format!("spawn-b-{run_b}");
+    let rt = runtime();
+    // Run A's runtime asks inside its call's window.
+    assert!(super::open_window("call-a", &run_a, &spawn_a));
+    let (status, _) = rt.block_on(super::route_ask_with(&ctx, &toy.folder, Some(&spawn_a), &asked("function_1_1")));
+    super::close_window("call-a", &spawn_a);
+    assert_eq!(status, 200);
+    assert!(guard_a.spent_usd() > 0.0);
+    assert!(guard_b.spent_usd().abs() < 1e-12, "B paid A's question");
+    // Then run B's, on the same folder: B pays, A does not.
+    let a_before = guard_a.spent_usd();
+    assert!(super::open_window("call-b", &run_b, &spawn_b));
+    let (status, _) = rt.block_on(super::route_ask_with(&ctx, &toy.folder, Some(&spawn_b), &asked("function_0_2")));
+    super::close_window("call-b", &spawn_b);
+    assert_eq!(status, 200);
+    assert!(guard_b.spent_usd() > 0.0);
+    assert!((guard_a.spent_usd() - a_before).abs() < 1e-12, "A paid B's question");
+    crate::code::guard::unregister(&session_a);
+    crate::code::guard::unregister(&session_b);
+}
+
+#[test]
+fn an_agents_question_outside_a_run_is_refused() {
+    let toy = big_toy(2);
+    let reader = Arc::new(Recorder::default());
+    let ctx = context(&toy, reader.clone(), Arc::new(Bag::default()));
+    let rt = runtime();
+    let refused = |spawn: Option<&str>| {
+        let (status, body) = rt.block_on(super::route_ask_with(&ctx, &toy.folder, spawn, &asked("function_1_1")));
+        (status, body["code"].as_str().unwrap_or_default().to_string())
+    };
+    // No spawn (the token was not handed to a runtime), and a spawn with no
+    // open window: refused, never the per-question cap alone.
+    assert_eq!(refused(None), (400, "code_structure_wiki_outside_run".to_string()));
+    assert_eq!(refused(Some("spawn-without-window")), (400, "code_structure_wiki_outside_run".to_string()));
+    // A window whose run has no guard: refused.
+    let ghost = format!("run-ghost-{}", rand::random::<u64>());
+    assert!(super::open_window("call-ghost", &ghost, "spawn-ghost"));
+    assert_eq!(refused(Some("spawn-ghost")), (400, "code_wiki_budget".to_string()));
+    super::close_window("call-ghost", "spawn-ghost");
+    // Windows of two runs in one spawn at once: it cannot be told which asked.
+    let (run_a, session_a, _) = registered(0.05);
+    let (run_b, session_b, _) = registered(0.05);
+    assert!(super::open_window("call-1", &run_a, "spawn-two"));
+    assert!(super::open_window("call-2", &run_b, "spawn-two"));
+    assert_eq!(refused(Some("spawn-two")), (400, "code_structure_wiki_outside_run".to_string()));
+    // Only the spawn that opened a window closes it.
+    super::close_window("call-1", "spawn-other");
+    assert_eq!(super::run_of_spawn(Some("spawn-two")), None);
+    super::close_window("call-1", "spawn-two");
+    assert_eq!(super::run_of_spawn(Some("spawn-two")), Some(run_b.clone()));
+    super::close_window("call-2", "spawn-two");
+    assert!(reader.calls().is_empty(), "a refused question asked the model");
+    crate::code::guard::unregister(&session_a);
+    crate::code::guard::unregister(&session_b);
 }
 
 #[test]
 fn the_persons_question_is_not_a_runs() {
-    use crate::code::guard::{self, Driver, RunGuard};
     let toy = big_toy(2);
     let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
-    let run_id = format!("run_person_{}", rand::random::<u32>());
-    let session = format!("session_{run_id}");
-    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(0.008), 0.0));
-    guard::register(&session, run_guard.clone());
-    super::bind_run(&toy.folder, &run_id);
+    let (_run_id, session, run_guard) = registered(0.008);
     runtime()
         .block_on(super::ask_with(&ctx, &toy.folder, "function_1_1", Options { repo_map: false }, super::Asker::Person))
         .unwrap();
     assert!(run_guard.spent_usd().abs() < 1e-12);
-    guard::unregister(&session);
+    crate::code::guard::unregister(&session);
 }

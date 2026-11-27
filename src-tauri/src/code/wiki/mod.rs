@@ -69,66 +69,108 @@ pub struct Context {
     pub meter: Arc<dyn Meter>,
 }
 
-/// Who asks: the person (the dock, the CLI's `wiki`), whose gesture is the
-/// spending, or the agent of a run (`code_wiki_ask`), whose question is
-/// charged to its run and capped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Who asks. The person (the dock, the CLI's `wiki`): the spending is
+/// their gesture, under [`PERSON_QUESTION_CAP_USD`]. The agent of the run
+/// `run_id` (`code_wiki_ask`): the question is charged to that run, the
+/// run named by the call's window ([`open_window`]), never guessed.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asker {
     Person,
-    Agent,
+    Agent { run_id: String },
 }
 
 /// The most one agent's question may cost, written: its vectors and its
 /// answer (a reading is never the agent's, ADR-0144). Under it, what does
 /// not fit is not embedded (the keywords still find it).
 pub const AGENT_QUESTION_CAP_USD: f64 = 0.03;
+/// The most the vectors of one of the person's questions may cost.
+pub const PERSON_QUESTION_CAP_USD: f64 = 0.05;
 /// What an answer is reserved before the vectors are bought: two tries at
 /// the most a reply may write (`read::MAX_TOKENS`) and a full context, so
 /// the cap holds.
 pub const ANSWER_RESERVE_USD: f64 = 0.006;
 
-/// The budget of the run a folder's questions belong to.
+/// The budget of the run a question is charged to.
 pub trait Meter: Send + Sync {
-    /// What the run of `folder` has left, when a run is known.
-    fn remaining(&self, folder: &Path) -> Option<f64>;
-    /// Counts `usd` to the run of `folder`.
-    fn charge(&self, folder: &Path, usd: f64);
+    /// Holds up to `wanted` of run `run_id`'s budget, at least `floor`,
+    /// atomically: `None` when the run has no guard or cannot pay.
+    fn reserve(&self, run_id: &str, wanted: f64, floor: f64) -> Option<f64>;
+    /// The question that held `held` cost `cost`.
+    fn settle(&self, run_id: &str, held: f64, cost: f64);
 }
 
-/// Folders and the run they belong to (the last bound wins): the app binds
-/// a chat's run when its run bar or the dock asks, the CLI its own run.
-static RUNS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
-
-/// The run `run_id` works in `folder`: an agent's question there is its.
-pub fn bind_run(folder: &Path, run_id: &str) {
-    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
-    RUNS.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(folder, run_id.to_string());
-}
-
-fn run_of(folder: &Path) -> Option<String> {
-    RUNS.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(folder)
-        .cloned()
-}
-
-/// The run guards' meter (lot C1.6): the guard of the folder's run counts
-/// the cost (an app run's spending; a CLI run meters its ledger, fed by
-/// `on_cost`) and says what is left of its budget.
+/// The run guards' meter (lot C1.6): the guard of the run itself holds and
+/// counts (an app run's spending; a CLI run's ledger, fed by `on_cost`,
+/// which its guard reads).
 pub struct GuardMeter;
 
 impl Meter for GuardMeter {
-    fn remaining(&self, folder: &Path) -> Option<f64> {
-        let guard = crate::code::guard::guard_of_run(&run_of(folder)?)?;
-        Some(guard.budget_usd()? - guard.spent_usd())
+    fn reserve(&self, run_id: &str, wanted: f64, floor: f64) -> Option<f64> {
+        crate::code::guard::guard_of_run(run_id)?.try_reserve_side(wanted, floor)
     }
-    fn charge(&self, folder: &Path, usd: f64) {
-        if let Some(guard) = run_of(folder).and_then(|run| crate::code::guard::guard_of_run(&run)) {
-            guard.record_side_cost(usd);
+    fn settle(&self, run_id: &str, held: f64, cost: f64) {
+        if let Some(guard) = crate::code::guard::guard_of_run(run_id) {
+            guard.settle_side(held, cost);
         }
     }
+}
+
+/// An agent's question under way: its call, the run of the session that
+/// made it (as the runtime's plugin reported it through its own token), and
+/// the runtime spawn whose MCP server will ask.
+struct Window {
+    run_id: String,
+    spawn: String,
+    at: std::time::Instant,
+}
+
+/// Open windows, by call. Bounded and aged: a window the plugin never
+/// closed (a runtime killed mid-call) goes after [`WINDOW_LIFE`].
+static WINDOWS: LazyLock<Mutex<HashMap<String, Window>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const WINDOW_LIFE: std::time::Duration = std::time::Duration::from_secs(600);
+const MAX_WINDOWS: usize = 256;
+
+fn windows() -> std::sync::MutexGuard<'static, HashMap<String, Window>> {
+    WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The plugin of `spawn` began the `code_wiki_ask` call `call_id` of run
+/// `run_id`. Refused (false) past the bound.
+pub fn open_window(call_id: &str, run_id: &str, spawn: &str) -> bool {
+    let mut open = windows();
+    open.retain(|_, window| window.at.elapsed() < WINDOW_LIFE);
+    if call_id.is_empty() || open.len() >= MAX_WINDOWS {
+        return false;
+    }
+    open.insert(
+        call_id.to_string(),
+        Window {
+            run_id: run_id.to_string(),
+            spawn: spawn.to_string(),
+            at: std::time::Instant::now(),
+        },
+    );
+    true
+}
+
+/// The call ended: its window goes (only its own spawn closes it).
+pub fn close_window(call_id: &str, spawn: &str) {
+    windows().retain(|id, window| id != call_id || window.spawn != spawn);
+}
+
+/// The run a question from `spawn`'s MCP server belongs to: the one run of
+/// its open windows. None (refused) without a window, or with windows of
+/// two runs at once (it cannot be told which asked): never a guess.
+#[must_use]
+pub fn run_of_spawn(spawn: Option<&str>) -> Option<String> {
+    let spawn = spawn?;
+    let open = windows();
+    let mut runs = open
+        .values()
+        .filter(|window| window.spawn == spawn && window.at.elapsed() < WINDOW_LIFE)
+        .map(|window| window.run_id.clone());
+    let first = runs.next()?;
+    runs.all(|run| run == first).then_some(first)
 }
 
 static CONTEXT: LazyLock<RwLock<Option<Arc<Context>>>> = LazyLock::new(|| RwLock::new(None));
@@ -363,6 +405,13 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
     Ok(reading)
 }
 
+fn outside_run() -> AppError {
+    AppError::new(
+        "code_structure_wiki_outside_run",
+        "The agent's questions to the code wiki are answered only in a code run Sub Rosa follows.",
+    )
+}
+
 fn spent_out() -> AppError {
     AppError::new(
         "code_wiki_budget",
@@ -386,41 +435,49 @@ pub async fn ask_with(
         return Err(AppError::new("code_wiki_no_question", "Ask a question about the repository."));
     }
     let folder = canonical(folder)?;
-    let max_usd = match asker {
+    // The agent's question holds its cost on its run's budget before any
+    // paid work, atomically: questions asked together never share a
+    // remainder. No run guard, or not enough left: refused.
+    let held = match &asker {
         Asker::Person => None,
-        Asker::Agent => {
-            let left = context
+        Asker::Agent { run_id } => Some(
+            context
                 .meter
-                .remaining(&folder)
-                .map_or(AGENT_QUESTION_CAP_USD, |left| left.min(AGENT_QUESTION_CAP_USD));
-            if left < ANSWER_RESERVE_USD {
-                return Err(spent_out());
-            }
-            Some(left - ANSWER_RESERVE_USD)
-        }
+                .reserve(run_id, AGENT_QUESTION_CAP_USD, ANSWER_RESERVE_USD)
+                .ok_or_else(spent_out)?,
+        ),
     };
+    let max_usd = Some(held.map_or(PERSON_QUESTION_CAP_USD, |held| held - ANSWER_RESERVE_USD));
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let (snapshot, truncated) = snapshot(&folder, &context.data_dir)?;
-    let mut wiki = load_or_new(context, &folder);
-    let before = wiki.spent_usd;
-    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_ASK, max_usd).await;
-    let outcome = ask::answer(
-        &mut wiki,
-        &snapshot,
-        truncated,
-        question,
-        context.reader.as_ref(),
-        context.embedder.as_deref(),
-        options,
-    )
-    .await;
-    save(context, &folder, &wiki);
-    let cost = wiki.spent_usd - before;
+    let worked = match snapshot(&folder, &context.data_dir) {
+        Ok((snapshot, truncated)) => {
+            let mut wiki = load_or_new(context, &folder);
+            let before = wiki.spent_usd;
+            indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_ASK, max_usd).await;
+            let outcome = ask::answer(
+                &mut wiki,
+                &snapshot,
+                truncated,
+                question,
+                context.reader.as_ref(),
+                context.embedder.as_deref(),
+                options,
+            )
+            .await;
+            save(context, &folder, &wiki);
+            Ok((outcome, wiki.spent_usd - before))
+        }
+        Err(error) => Err(error),
+    };
+    let cost = worked.as_ref().map_or(0.0, |(_, cost)| *cost);
+    // Always settled, a failure included: the cost first (the CLI's
+    // ledger), then the hold given back on the run.
     charge(context, cost);
-    if asker == Asker::Agent {
-        context.meter.charge(&folder, cost);
+    if let (Asker::Agent { run_id }, Some(held)) = (&asker, held) {
+        context.meter.settle(run_id, held, cost);
     }
+    let (outcome, cost) = worked?;
     let mut answer = outcome.map_err(|_| {
         AppError::new(
             "code_wiki_no_answer",
@@ -445,7 +502,15 @@ pub const REPO_MAP_IN_ANSWERS: bool = false;
 /// The `/structure/wiki/ask` route of the code service, for the
 /// `subrosa_code` MCP server: the folder is the token's, never one the
 /// request names.
-pub async fn route_ask(root: &Path, raw: &[u8]) -> (u16, Value) {
+pub async fn route_ask(root: &Path, spawn: Option<&str>, raw: &[u8]) -> (u16, Value) {
+    let Some(context) = installed() else {
+        return (400, json!({"error": unavailable().message}));
+    };
+    route_ask_with(&context, root, spawn, raw).await
+}
+
+/// [`route_ask`] with `context`.
+pub async fn route_ask_with(context: &Context, root: &Path, spawn: Option<&str>, raw: &[u8]) -> (u16, Value) {
     #[derive(serde::Deserialize)]
     struct Body {
         question: String,
@@ -453,17 +518,19 @@ pub async fn route_ask(root: &Path, raw: &[u8]) -> (u16, Value) {
     let Ok(body) = serde_json::from_slice::<Body>(raw) else {
         return (400, json!({"error": "bad request: a question is needed"}));
     };
-    let Some(context) = installed() else {
-        return (400, json!({"error": unavailable().message}));
+    // Charged to the run whose session made this call, as its plugin
+    // reported it; without one, refused (never a folder's last run).
+    let Some(run_id) = run_of_spawn(spawn) else {
+        return (400, json!({"error": outside_run().message, "code": outside_run().code}));
     };
     match ask_with(
-        &context,
+        context,
         root,
         &body.question,
         ask::Options {
             repo_map: REPO_MAP_IN_ANSWERS,
         },
-        Asker::Agent,
+        Asker::Agent { run_id },
     )
     .await
     {

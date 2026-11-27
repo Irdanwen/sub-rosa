@@ -882,10 +882,12 @@ async fn drive<W: Write>(
             ctx.state.spent_usd,
         ));
         crate::code::guard::register(&stored, guard.clone());
-        // An agent's question to the code wiki is charged to this run.
-        if let Some(folder) = ctx.args.dir.as_deref() {
-            crate::code::wiki::bind_run(folder, &guard.run_id);
-        }
+        // A side call's hold (the code wiki, lot C8.3) reads what the run
+        // spent where its budget is metered: the process ledger.
+        let (before, baseline) = (ctx.state.spent_usd, ctx.budget.report_baseline());
+        guard.read_spent_with(crate::code::guard::SpentReader(Arc::new(move || {
+            BudgetMeter::new(0.0, before, baseline).spent_usd(cache_stats::snapshot())
+        })));
         ctx.guard = Some(guard);
     }
     ctx.adapter.watch_session(runtime_session.clone());

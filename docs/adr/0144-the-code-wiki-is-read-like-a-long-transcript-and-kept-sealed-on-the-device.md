@@ -79,15 +79,24 @@ about code is worse than none.
    (`hermes_working_dir::validate_working_dir_at`: absolute, not a whole
    disk, no system folder, no credential store, not the app's data).
 
-   **An agent's question is its run's.** `code_wiki_ask` is charged to the
-   run working in the token's folder (bound when the app follows the chat's
-   run, or by the CLI's run): an app run's guard counts it as a side cost,
-   a CLI run meters it in its process ledger, both against the run budget
-   (lot C1.6). One question costs at most $0.03 or what the run has left,
-   whichever is less: refused when that cannot pay an answer ($0.006 kept
-   for it), its vectors bought only while their estimate fits. The person's
-   questions and readings in the dock are the person's gesture, never a
-   run's.
+   **An agent's question is its run's, named by the caller, never guessed.**
+   The MCP server knows its folder, not its session, so the runtime's
+   plugin opens the call's **window** before the call (`/wiki/open`, with
+   its own token: the spawn, and the session lineage the runtime reports)
+   and closes it after; the service names the run following that session
+   (`guard::run_following`), and the ticket of the MCP server carries the
+   same spawn. A question is charged to the one run of its spawn's open
+   windows: no window, windows of two runs at once, or a run without a
+   guard, and the question is refused, never charged to a folder's last
+   run nor let through under a per-question cap alone. Before any paid
+   work the question **holds** its cost on that run's guard, atomically
+   (`RunGuard::try_reserve_side`: at most $0.03 or what is left, at least
+   the $0.006 an answer may cost, else refused), so questions asked
+   together never pass on one remainder; then it **settles**: the real cost
+   counted first (an app run's spending, a CLI run's process ledger, which
+   its guard reads), the hold given back after, a failure included. The
+   person's questions in the dock are the person's gesture, on their own
+   path, without a run, under a written $0.05 for their vectors.
 
 5. **An answer is the repository's text.** Its tool is labelled `repo` in
    the one table of trust labels (`src/lib/code/trust-sources.json`), so the

@@ -405,12 +405,9 @@ fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
 pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMode, AppError> {
     let run = run_of(&app, &request.session_id).await?;
     // The code wiki's tool answers the agent of this app's runs, each
-    // question charged to the run of its folder (lot C8.3).
+    // question charged to the run of the session that asks (lot C8.3).
     if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
         crate::code::wiki::install_app(&dir);
-    }
-    if let Some(run) = &run {
-        crate::code::wiki::bind_run(Path::new(&run.folder), &run.id);
     }
     let mode = run
         .as_ref()

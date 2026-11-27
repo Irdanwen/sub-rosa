@@ -1025,6 +1025,15 @@ async fn handle(
 }
 
 #[derive(Deserialize)]
+struct WikiWindow {
+    #[serde(default)]
+    session_id: String,
+    #[serde(default)]
+    lineage: Vec<String>,
+    tool_call_id: String,
+}
+
+#[derive(Deserialize)]
 struct Begin {
     session_id: String,
     #[serde(default)]
@@ -1181,6 +1190,23 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
             }
+        }
+        // The code wiki's question (lot C8.3): its call's window names the
+        // run its cost goes to, from the session the plugin reports.
+        ("POST", "/wiki/open") | ("POST", "/wiki/close") => {
+            let Some(spawn) = spawn_of(request, own_token).flatten() else {
+                return (403, json!({"error": "only a runtime's plugin opens a question"}));
+            };
+            let Ok(body) = serde_json::from_slice::<WikiWindow>(&request.body) else {
+                return (400, json!({"error": "a question names its call"}));
+            };
+            if request.path == "/wiki/close" {
+                crate::code::wiki::close_window(&body.tool_call_id, &spawn);
+                return (200, json!({"closed": true}));
+            }
+            let run = crate::code::guard::run_following(&lineage_of(&body.session_id, &body.lineage));
+            let opened = run.is_some_and(|run| crate::code::wiki::open_window(&body.tool_call_id, &run, &spawn));
+            (200, json!({"opened": opened}))
         }
         ("POST", "/step/end") => {
             let Ok(body) = serde_json::from_slice::<End>(&request.body) else {

@@ -849,6 +849,20 @@ def _veto(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any)
 # rewrite its arguments name, and the app applies that rewrite only inside
 # it (ADR-0125 addendum).
 APPLY_TOOL = "mcp__subrosa_code__structural_rewrite_apply"
+# The code wiki's question (lot C8.3): the app charges it to the run of the
+# session that asks, which only this plugin can name (the MCP server knows
+# its folder, not its session). The call's window opens before it and
+# closes after; a question outside a window is refused by the app.
+WIKI_TOOL = "mcp__subrosa_code__code_wiki_ask"
+
+
+def _wiki_call(args: Any, call_id: str, session: str, next_call: Callable) -> Any:
+    body = {"session_id": session, "lineage": lineage(session), "tool_call_id": call_id}
+    _post("/wiki/open", body, BEGIN_TIMEOUT_S)
+    try:
+        return next_call(args)
+    finally:
+        _post("/wiki/close", {"tool_call_id": call_id}, END_TIMEOUT_S)
 
 
 def rewrite_id_of(tool_name: str, args: Any) -> Optional[str]:
@@ -939,6 +953,8 @@ def _execution(
     _forget_mcp_ticket()
     name = str(tool_name or "")
     call_id = str(tool_call_id or "")
+    if name == WIKI_TOOL and call_id and _coordinates() is not None:
+        return _wiki_call(args, call_id, str(session_id or ""), next_call)
     if name in UNFRAMED_TOOLS or not call_id or _coordinates() is None:
         return next_call(args)
     # The runtime wraps some calls twice (the agent loop, then the

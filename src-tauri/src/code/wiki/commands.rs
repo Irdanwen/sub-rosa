@@ -53,7 +53,6 @@ pub async fn code_wiki(app: AppHandle, request: WikiRequest) -> Result<serde_jso
     };
     let folder = granted(&run.folder, Some(&data_dir))?;
     super::install_app(&data_dir);
-    super::bind_run(&folder, &run.id);
     let context = super::installed().ok_or_else(super::unavailable)?;
     let value = match request.action {
         WikiAction::Status => serde_json::to_value(super::status_with(&context, &folder).await?),
