@@ -126,9 +126,98 @@ about code is worse than none.
    provenance key, ADR-0131). It never syncs, so the vault's key is not
    used. A file that does not open is no wiki and is read again.
 
-## Measure
+8. **The model is `e2ee-glm-5-3-flash`, in Carpe Diem's TEE, on `/v1`**
+   (`code::auto::judge::endpoint` derives the rail from any base and never
+   names `/router`), chosen by the short measure below. Its calls may
+   write 6,000 tokens: these models reason before they write, and at 2,000
+   a reply could hold no content at all (the gate's first attempt, below).
 
-(Filled below by the measured pass.)
+9. **The repository map does not enter the answers**
+   (`REPO_MAP_IN_ANSWERS = false`, `code/wiki/map.rs`): its measured gain is
+   inside the measure's own noise, and it was not measured on the bench.
+   It stays as the measure's option (`subrosa-code wiki ask --map on|both`).
+
+## Measure (2026-11-27, one paid pass, $0.88 of a $1.00 cap)
+
+**The model, a short measure.** Three TEE candidates read
+`pallets/itsdangerous` into a wiki and answered six calibration questions
+that are not the gate's (`scripts/code-eval/wiki/calibration.jsonl`), read
+by me:
+
+| Candidate | Right | Reading | Billed (reading and answers) |
+|---|---|---|---|
+| `e2ee-glm-5-3-flash` | 6/6, every source a line it was shown | 358 s | $0.0325 |
+| `e2ee-deepseek-v4-1-flash-1017` | 6/6 | 568 s | $0.0538 |
+| `e2ee-qwen3-6-35b-a3b` | 1/6 (48 of 48 map passes and 5 answers held no content) | 139 s | $0.0582 |
+
+GLM: as right, the fastest and the cheapest. (BGE-M3, shared: $0.0135.)
+
+**The gate.** Three repositories in three languages, pinned by commit
+(`go-chi/chi` v5.2.1 in Go, `pmndrs/zustand` v5.0.3 in TypeScript,
+`pallets/itsdangerous` 2.2.0 in Python), twenty questions each, written
+with their expected answer and the file that proves it before any measure
+and committed first (`scripts/code-eval/wiki/questions.jsonl`, commit
+e0935a2c7). Each repository read into its wiki by `subrosa-code wiki ask
+--read`, then each question answered twice, the map off then on, through
+the real path (`scripts/code-eval/wiki_gate.py`). The judge is a model of
+another family, `e2ee-deepseek-v4-1-flash-1017`, strictly: right only when
+the answer states the expected answer's essential facts and contradicts
+none; a reply off its JSON shape is a wrong answer.
+
+| | chi | zustand | itsdangerous | All |
+|---|---|---|---|---|
+| Judge, map off | 19/20 | 16/20 | 18/20 | **53/60 (88.3 %)** |
+| Judge, map on | 20/20 | 17/20 | 20/20 | 57/60 (95.0 %) |
+| After my reading of every contested answer, map off | 19/20 | 18/20 | 19/20 | 56/60 (93.3 %) |
+| After my reading, map on | 20/20 | 18/20 | 20/20 | 58/60 (96.7 %) |
+
+**The gate is met: 88.3 % right by the judge (the threshold is 80 %),
+without the map.** The judge's replies held no verdict five times (four
+map off, one map on), each counted wrong; I read those five and the five
+answers it judged wrong: of the ten, four are right (`itsdangerous-11`,
+`zustand-08` twice, `zustand-11`; on `zustand-08` the answer follows the
+code more closely than the expected answer, which put a `Set` with the
+ordered iterables when it has `entries()`), six wrong as judged (a
+missing essential: `chi-10` calls the group's middleware stack fresh where
+it is a copy; `itsdangerous-15` names two classes of the hierarchy without
+their parents; `zustand-04` leaves out the server snapshot; `zustand-06`
+the API on the hook; `zustand-17`, twice, that the extension must exist).
+Of the judge's 110 right answers I read twelve, four a repository: all
+right. Every answer cited lines it was shown; the wiki was read whole for
+chi and zustand, with one folder page whose reply held no content on
+itsdangerous.
+
+**The map:** +4 answers by the judge, +2 after my reading, three of the
+judge's four coming from its own unreadable replies on the map-off side:
+not separable from the measure's noise on 60 questions, and the bench was
+not run with it. It does not enter.
+
+**The bench** (ADR-0122, `kimi-k2-7-code`, build mode, the tool available,
+the wiki sealed with a key of the process alone): one task only before the
+cap came near. `pytest-dev__pytest-7432` failed at its $0.25 budget
+($0.2595, 58 tool calls) **without calling `code_wiki_ask`**; its earlier
+runs in the lot C8.1 passes: 4 of 6 right, $0.016 to $0.12. One run does
+not establish that the pass@1 does not fall: **that half of the gate is
+not shown** (three more tasks, about $0.15, were not run under the cap).
+
+**A real run of the agent's path** (the security review's point 2):
+`subrosa-code run` with `kimi-k2-7-code` asked `code_wiki_ask` once on a
+copy of itsdangerous; the call's window named the run, the run's metered
+spending rose during the call by exactly the wiki's two ledger rows (GLM
+$0.000855, BGE-M3 $0.002776), and the run ended at $0.014249, the ledger's
+total for its models.
+
+**What failed on the way, and why.** The gate's first attempt was stopped
+after ten answers: at 2,000 tokens GLM's reasoning could use the whole
+reply and leave no content (a probe at 2,000 and 6,000 tokens on the same
+file: cut at 2,000, ended alone at 1,318), so map passes and answers came
+back empty; fixed (6,000, a second try, the cost of a failed pass counted).
+The judge's first run read no reply: curl's head is split on `\n\n` in
+text mode, not `\r\n\r\n`.
+
+Spend, by the ledger lines of my models in my windows: the model choice
+$0.1580, the first attempt and the probe $0.0747, the answers $0.3578, the
+judge $0.0193, the real run $0.0142, the bench $0.2595: **$0.8835**.
 
 ## Consequences
 

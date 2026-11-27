@@ -77,7 +77,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | AGENTS.md and CLAUDE.md | yes | yes | yes | done | ADR-0014 |
 | Compaction | yes | yes | yes | done | ADR-0006 |
 | Large outputs kept out of context | yes | yes | yes | partial | C1.6, C2.4 |
-| Repository map or index | no | no | no | todo | C8.3 |
+| Repository map or index | no | no | no | partial | C8.3, ADR-0144 (the private code wiki: pages per file, folder and architecture citing their lines, a hybrid index fused by RRF, refreshed by fingerprints, sealed on the device; `code_wiki_ask` for the agent, the dock's Wiki tab; 53 of 60 answers right by a judge of another family over three repositories in Go, TypeScript and Python, 88.3 % against a gate of 80 %; Aider's repository map measured and left out. Open: the bench's pass@1 with the tool was not shown, one task run before the lot's cap) |
 | Memory across sessions | yes | no | partial | done | ADR-0009 |
 | Other repositories as references | partial | yes | no | partial | C3.3, ADR-0126 (addendum of the same name: `references` of a trusted folder's `opencode.json`, a path or an `https` repository copied read-only into the app's cache, `@alias/file` passing `external_directory`. Open: no button to copy again or remove a copy) |
 
