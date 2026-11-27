@@ -147,6 +147,7 @@ fn context(toy: &Toy, reader: Arc<Recorder>, embedder: Arc<Bag>) -> Context {
         reader,
         embedder: Some(embedder),
         on_cost: None,
+        meter: Arc::new(super::GuardMeter),
     }
 }
 
@@ -194,7 +195,7 @@ fn a_secret_file_never_enters_the_wiki_its_index_or_a_model_call() {
     let ctx = context(&toy, reader.clone(), embedder.clone());
     let rt = runtime();
     rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
-    rt.block_on(super::ask_with(&ctx, &toy.folder, "Where is the API token, the vault and the key?", Options { repo_map: true }))
+    rt.block_on(super::ask_with(&ctx, &toy.folder, "Where is the API token, the vault and the key?", Options { repo_map: true }, super::Asker::Person))
         .unwrap();
     let (snapshot, _) = super::snapshot(&toy.folder, &toy.data).unwrap();
     let names: Vec<&String> = snapshot.keys().collect();
@@ -247,7 +248,9 @@ fn each_net_keeps_its_file_out() {
         ("home/.ssh/config", true),
         ("deploy/anything.txt", true),
         ("x/y.vault", true),
-        ("src/secrets.rs", false),
+        // The council's list is by name: a source file named like a secret
+        // stays out too (a false positive that sends nothing).
+        ("src/secrets.rs", true),
         ("src/main.rs", false),
         (".git/config", true),
         // The agent's precise list, beyond the council's.
@@ -442,7 +445,7 @@ fn an_answer_is_labelled_the_repositorys_and_says_so() {
     let toy = toy(&[("src/app.py", APP_PY)]);
     let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
     let answer = runtime()
-        .block_on(super::ask_with(&ctx, &toy.folder, "Where is login?", Options { repo_map: false }))
+        .block_on(super::ask_with(&ctx, &toy.folder, "Where is login?", Options { repo_map: false }, super::Asker::Person))
         .unwrap();
     assert_eq!(answer.trust, "repo");
     assert!(answer.note.starts_with(ask::NOTE));
@@ -581,4 +584,127 @@ fn a_cite_keeps_the_hash_of_its_trimmed_line() {
         line_hash: source::line_hash("  x  "),
     };
     assert_eq!(cite::check(&cite, Some(&["x"])), Check::Holds);
+}
+
+// ---------------------------------------------------------------------------
+// The dock names its chat; an agent's question is its run's
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_dock_names_a_chat_never_a_folder() {
+    use super::commands::{WikiAction, WikiRequest};
+    let asked: WikiRequest = serde_json::from_value(
+        serde_json::json!({"action": "ask", "sessionId": "s1", "question": "where?"}),
+    )
+    .unwrap();
+    assert_eq!(asked.action, WikiAction::Ask);
+    assert_eq!(asked.session_id, "s1");
+    // A request that names a folder is refused before anything reads it.
+    for folder in ["/etc", "/Users/someone/elsewhere"] {
+        let named = serde_json::from_value::<WikiRequest>(
+            serde_json::json!({"action": "read", "sessionId": "s1", "folder": folder}),
+        );
+        assert!(named.is_err(), "{folder}");
+    }
+}
+
+#[test]
+fn a_run_folder_is_validated_as_every_command_of_the_mode_validates_it() {
+    use super::commands::granted;
+    let data = tempfile::tempdir().unwrap();
+    for refused in ["/", "relative/path", "/etc", "/usr/lib", "/System"] {
+        assert!(granted(refused, Some(data.path())).is_err(), "{refused}");
+    }
+    // The app's own data folder, and a folder inside it.
+    let inside = data.path().join("inside");
+    std::fs::create_dir_all(&inside).unwrap();
+    assert!(granted(&data.path().to_string_lossy(), Some(data.path())).is_err());
+    assert!(granted(&inside.to_string_lossy(), Some(data.path())).is_err());
+    // The person's home holds credential stores: refused.
+    if let Some(home) = std::env::var_os("HOME") {
+        assert!(granted(&home.to_string_lossy(), Some(data.path())).is_err());
+    }
+    // A project folder is granted, canonical.
+    let project = env!("CARGO_MANIFEST_DIR");
+    let granted_path = granted(project, Some(data.path())).unwrap();
+    assert_eq!(granted_path, Path::new(project).canonicalize().unwrap());
+}
+
+fn big_toy(files: usize) -> Toy {
+    let owned: Vec<(String, String)> = (0..files)
+        .map(|i| {
+            let mut text = String::new();
+            for line in 0..60 {
+                text.push_str(&format!("def function_{i}_{line}(argument):\n    return argument * {line}\n"));
+            }
+            (format!("src/module_{i:03}.py"), text)
+        })
+        .collect();
+    let borrowed: Vec<(&str, &str)> = owned.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    toy(&borrowed)
+}
+
+#[test]
+fn an_agents_question_is_charged_to_its_run_and_stops_at_its_budget() {
+    use crate::code::guard::{self, Driver, RunGuard};
+    let toy = big_toy(40);
+    let reader = Arc::new(Recorder::default());
+    let embedder = Arc::new(Bag::default());
+    let ctx = context(&toy, reader.clone(), embedder.clone());
+    // The run of the folder, as the app follows it: budget $0.008.
+    let run_id = format!("run_wiki_{}", rand::random::<u32>());
+    let session = format!("session_{run_id}");
+    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(0.008), 0.0));
+    guard::register(&session, run_guard.clone());
+    super::bind_run(&toy.folder, &run_id);
+    let rt = runtime();
+    let answer = rt
+        .block_on(super::ask_with(&ctx, &toy.folder, "what does function_3_7 return", Options { repo_map: false }, super::Asker::Agent))
+        .unwrap();
+    // Charged to the run, all of it.
+    assert!(answer.cost_usd > 0.0);
+    assert!((run_guard.spent_usd() - answer.cost_usd).abs() < 1e-12, "{} {}", run_guard.spent_usd(), answer.cost_usd);
+    // Capped: of the folder's passages only what fits in the budget left
+    // (less the answer's reserve) was embedded.
+    let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
+    let embedded = wiki.passages.iter().filter(|p| p.vector.is_some()).count();
+    let spent_on_vectors: f64 = (0..wiki.passages.len())
+        .filter(|i| wiki.passages[*i].vector.is_some())
+        .map(|i| read::embedding_estimate(&read::outgoing(&index::text_of(&wiki, index::Doc::Passage(i)))))
+        .sum();
+    assert!(embedded > 0 && embedded < wiki.passages.len(), "{embedded} of {}", wiki.passages.len());
+    assert!(spent_on_vectors <= 0.008 - super::ANSWER_RESERVE_USD + 1e-9, "{spent_on_vectors}");
+    // A run that cannot pay an answer any more: refused, nothing asked.
+    run_guard.record_side_cost(0.008 - run_guard.spent_usd() - 0.001);
+    let calls = reader.calls().len();
+    let refused = rt
+        .block_on(super::ask_with(&ctx, &toy.folder, "and function_9_1?", Options { repo_map: false }, super::Asker::Agent))
+        .unwrap_err();
+    assert_eq!(refused.code, "code_wiki_budget");
+    assert_eq!(reader.calls().len(), calls);
+    // Without a known run, the written cap alone bounds a question.
+    let other = big_toy(3);
+    let ctx = context(&other, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let free = rt
+        .block_on(super::ask_with(&ctx, &other.folder, "function_1_1", Options { repo_map: false }, super::Asker::Agent))
+        .unwrap();
+    assert!(free.cost_usd <= super::AGENT_QUESTION_CAP_USD);
+    guard::unregister(&session);
+}
+
+#[test]
+fn the_persons_question_is_not_a_runs() {
+    use crate::code::guard::{self, Driver, RunGuard};
+    let toy = big_toy(2);
+    let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let run_id = format!("run_person_{}", rand::random::<u32>());
+    let session = format!("session_{run_id}");
+    let run_guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(0.008), 0.0));
+    guard::register(&session, run_guard.clone());
+    super::bind_run(&toy.folder, &run_id);
+    runtime()
+        .block_on(super::ask_with(&ctx, &toy.folder, "function_1_1", Options { repo_map: false }, super::Asker::Person))
+        .unwrap();
+    assert!(run_guard.spent_usd().abs() < 1e-12);
+    guard::unregister(&session);
 }

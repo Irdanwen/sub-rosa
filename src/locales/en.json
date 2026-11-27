@@ -6667,6 +6667,7 @@
   "This run shares the network of the app's assistant: the sandbox limits what it writes, not where it connects. A runtime of its own for Code mode comes in a later lot.": "This run shares the network of the app's assistant: the sandbox limits what it writes, not where it connects. A runtime of its own for Code mode comes in a later lot.",
   "This run spent {spent} of its {budget} budget. Change the budget.": "This run spent {spent} of its {budget} budget. Change the budget.",
   "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped. Raise the budget to go on.": "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped. Raise the budget to go on.",
+  "This run's budget is spent: the wiki answers no more of its questions.": "This run's budget is spent: the wiki answers no more of its questions.",
   "This run's engine takes instructions only on your Mac.": "This run's engine takes instructions only on your Mac.",
   "This run's graph is unreadable. Dismiss it and start a new run.": "This run's graph is unreadable. Dismiss it and start a new run.",
   "This run's journal has no line to sign yet.": "This run's journal has no line to sign yet.",

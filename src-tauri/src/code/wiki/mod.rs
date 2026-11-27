@@ -65,6 +65,70 @@ pub struct Context {
     pub embedder: Option<Arc<dyn Embedder>>,
     /// Told what each call cost (the CLI's run budget meters it).
     pub on_cost: Option<Arc<dyn Fn(f64) + Send + Sync>>,
+    /// The run an agent's question is charged to, and what it has left.
+    pub meter: Arc<dyn Meter>,
+}
+
+/// Who asks: the person (the dock, the CLI's `wiki`), whose gesture is the
+/// spending, or the agent of a run (`code_wiki_ask`), whose question is
+/// charged to its run and capped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    Person,
+    Agent,
+}
+
+/// The most one agent's question may cost, written: its vectors and its
+/// answer (a reading is never the agent's, ADR-0144). Under it, what does
+/// not fit is not embedded (the keywords still find it).
+pub const AGENT_QUESTION_CAP_USD: f64 = 0.03;
+/// What an answer is reserved before the vectors are bought: two tries at
+/// the most a reply may write (`read::MAX_TOKENS`) and a full context, so
+/// the cap holds.
+pub const ANSWER_RESERVE_USD: f64 = 0.006;
+
+/// The budget of the run a folder's questions belong to.
+pub trait Meter: Send + Sync {
+    /// What the run of `folder` has left, when a run is known.
+    fn remaining(&self, folder: &Path) -> Option<f64>;
+    /// Counts `usd` to the run of `folder`.
+    fn charge(&self, folder: &Path, usd: f64);
+}
+
+/// Folders and the run they belong to (the last bound wins): the app binds
+/// a chat's run when its run bar or the dock asks, the CLI its own run.
+static RUNS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The run `run_id` works in `folder`: an agent's question there is its.
+pub fn bind_run(folder: &Path, run_id: &str) {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    RUNS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(folder, run_id.to_string());
+}
+
+fn run_of(folder: &Path) -> Option<String> {
+    RUNS.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(folder)
+        .cloned()
+}
+
+/// The run guards' meter (lot C1.6): the guard of the folder's run counts
+/// the cost (an app run's spending; a CLI run meters its ledger, fed by
+/// `on_cost`) and says what is left of its budget.
+pub struct GuardMeter;
+
+impl Meter for GuardMeter {
+    fn remaining(&self, folder: &Path) -> Option<f64> {
+        let guard = crate::code::guard::guard_of_run(&run_of(folder)?)?;
+        Some(guard.budget_usd()? - guard.spent_usd())
+    }
+    fn charge(&self, folder: &Path, usd: f64) {
+        if let Some(guard) = run_of(folder).and_then(|run| crate::code::guard::guard_of_run(&run)) {
+            guard.record_side_cost(usd);
+        }
+    }
 }
 
 static CONTEXT: LazyLock<RwLock<Option<Arc<Context>>>> = LazyLock::new(|| RwLock::new(None));
@@ -102,6 +166,7 @@ pub fn install_app(data_dir: &Path) {
             credentials: Box::new(crate::carpe_diem::settings::credentials),
         })),
         on_cost: None,
+        meter: Arc::new(GuardMeter),
     });
 }
 
@@ -141,6 +206,7 @@ pub fn install_cli(data_dir: &Path, base: &str, key: &Redacted<String>, model: &
                 });
             }
         })),
+        meter: Arc::new(GuardMeter),
     });
 }
 
@@ -215,11 +281,17 @@ fn charge(context: &Context, usd: f64) {
 }
 
 /// The index brought up to `snapshot`, embedded where it lacks vectors.
-async fn indexed(context: &Context, wiki: &mut Wiki, snapshot: &Snapshot, limit: usize) -> f64 {
+async fn indexed(
+    context: &Context,
+    wiki: &mut Wiki,
+    snapshot: &Snapshot,
+    limit: usize,
+    max_usd: Option<f64>,
+) -> f64 {
     read::update_index(wiki, snapshot);
     match &context.embedder {
         Some(embedder) => {
-            read::embed_missing(wiki, embedder.as_ref(), limit)
+            read::embed_missing(wiki, embedder.as_ref(), limit, max_usd)
                 .await
                 .1
         }
@@ -279,36 +351,60 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
     let (snapshot, _) = snapshot(&folder, &context.data_dir)?;
     let mut wiki = load_or_new(context, &folder);
     let before = wiki.spent_usd;
-    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_READ).await;
+    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_READ, None).await;
     save(context, &folder, &wiki);
     let mut keep = |wiki: &Wiki| save(context, &folder, wiki);
     let mut reading = read::read(&mut wiki, &snapshot, context.reader.clone(), &mut keep).await;
     // The new pages' sentences, embedded.
-    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_READ).await;
+    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_READ, None).await;
     save(context, &folder, &wiki);
     reading.cost_usd = wiki.spent_usd - before;
     charge(context, reading.cost_usd);
     Ok(reading)
 }
 
-/// Answers `question` about `folder`.
+fn spent_out() -> AppError {
+    AppError::new(
+        "code_wiki_budget",
+        "This run's budget is spent: the wiki answers no more of its questions.",
+    )
+}
+
+/// Answers `question` about `folder`, for `asker`. An agent's question is
+/// charged to the folder's run and costs at most [`AGENT_QUESTION_CAP_USD`]
+/// (or what the run has left): it is refused when the run cannot pay an
+/// answer, and embeds only what fits.
 pub async fn ask_with(
     context: &Context,
     folder: &Path,
     question: &str,
     options: ask::Options,
+    asker: Asker,
 ) -> Result<ask::Answer, AppError> {
     let question = question.trim();
     if question.is_empty() {
         return Err(AppError::new("code_wiki_no_question", "Ask a question about the repository."));
     }
     let folder = canonical(folder)?;
+    let max_usd = match asker {
+        Asker::Person => None,
+        Asker::Agent => {
+            let left = context
+                .meter
+                .remaining(&folder)
+                .map_or(AGENT_QUESTION_CAP_USD, |left| left.min(AGENT_QUESTION_CAP_USD));
+            if left < ANSWER_RESERVE_USD {
+                return Err(spent_out());
+            }
+            Some(left - ANSWER_RESERVE_USD)
+        }
+    };
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
     let (snapshot, truncated) = snapshot(&folder, &context.data_dir)?;
     let mut wiki = load_or_new(context, &folder);
     let before = wiki.spent_usd;
-    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_ASK).await;
+    indexed(context, &mut wiki, &snapshot, read::MAX_EMBEDDED_PER_ASK, max_usd).await;
     let outcome = ask::answer(
         &mut wiki,
         &snapshot,
@@ -320,14 +416,18 @@ pub async fn ask_with(
     )
     .await;
     save(context, &folder, &wiki);
-    charge(context, wiki.spent_usd - before);
+    let cost = wiki.spent_usd - before;
+    charge(context, cost);
+    if asker == Asker::Agent {
+        context.meter.charge(&folder, cost);
+    }
     let mut answer = outcome.map_err(|_| {
         AppError::new(
             "code_wiki_no_answer",
             "The model did not answer. Try again in a moment.",
         )
     })?;
-    answer.cost_usd = wiki.spent_usd - before;
+    answer.cost_usd = cost;
     Ok(answer)
 }
 
@@ -363,6 +463,7 @@ pub async fn route_ask(root: &Path, raw: &[u8]) -> (u16, Value) {
         ask::Options {
             repo_map: REPO_MAP_IN_ANSWERS,
         },
+        Asker::Agent,
     )
     .await
     {

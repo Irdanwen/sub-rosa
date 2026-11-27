@@ -849,6 +849,7 @@
   "This run is not running on another device.",
   "This run is over: Code mode stopped it.",
   "This run must keep the folder read-only, and the macOS write jail could not be set up, so it was not started.",
+  "This run's budget is spent: the wiki answers no more of its questions.",
   "This run's engine takes instructions only on your Mac.",
   "This run's journal has no line to sign yet.",
   "This run's network filter opens with its next message. Send a message in Code mode, then allow the host.",

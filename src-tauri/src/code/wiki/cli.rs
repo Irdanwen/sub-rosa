@@ -97,8 +97,10 @@ pub fn main(args: WikiArgs, key: Option<crate::redacted::Redacted<String>>) -> i
         eprintln!("The app's data folder cannot be found here; pass --data-dir.");
         return crate::code::cli::EXIT_USAGE;
     };
+    // Only a reading or a question asks a model: `status` and `forget`
+    // never look for a key (no keychain is read for them).
     let needs_key = args.action == "read" || args.action == "ask";
-    match crate::code::cli::resolve_key(key) {
+    match needs_key.then(|| crate::code::cli::resolve_key(key)).flatten() {
         Some((base, key)) => super::install_cli(
             &data_dir,
             &base,
@@ -193,7 +195,7 @@ async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
                 let text = question.get("question").and_then(|q| q.as_str()).unwrap_or_default();
                 for &repo_map in maps {
                     let mut line = question.clone();
-                    match super::ask_with(context, &args.dir, text, super::ask::Options { repo_map }).await {
+                    match super::ask_with(context, &args.dir, text, super::ask::Options { repo_map }, super::Asker::Person).await {
                         Ok(answer) => {
                             line["map"] = repo_map.into();
                             line["answer"] = serde_json::to_value(&answer).unwrap_or_default();

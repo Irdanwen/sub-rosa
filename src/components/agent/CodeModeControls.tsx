@@ -173,7 +173,7 @@ export function CodeModeControls({
             { id: "files", label: t("Files"), content: <FilesPanel folder={workingDir} /> },
             { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
             { id: "git", label: t("Git"), content: <GitPanel sessionId={sessionId} /> },
-            { id: "wiki", label: t("Wiki"), content: <WikiPanel folder={workingDir} /> },
+            { id: "wiki", label: t("Wiki"), content: <WikiPanel sessionId={sessionId} /> },
           ]}
         />
       ) : null}

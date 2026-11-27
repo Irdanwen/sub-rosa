@@ -16,7 +16,7 @@ pub use crate::code::auto::judge::{Credentials, Reply};
 pub const WIKI_MODEL: &str = "e2ee-glm-5-3-flash";
 /// The embedding model (the one memory and the notes use).
 pub const EMBEDDING_MODEL: &str = "text-embedding-bge-m3";
-const CHAT_TIMEOUT: Duration = Duration::from_secs(90);
+const CHAT_TIMEOUT: Duration = Duration::from_secs(120);
 const EMBED_TIMEOUT: Duration = Duration::from_secs(45);
 /// Embedding price per million tokens on 2026-11-27, doubled as a margin,
 /// for the cost a reply does not report.

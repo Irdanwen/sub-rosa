@@ -51,28 +51,31 @@ const ANSWER = {
 beforeEach(() => {
   mocks.invoke.mockReset();
   mocks.openDock.mockReset();
-  mocks.invoke.mockImplementation(async (_command: string, args: { request: { action: string } }) => {
-    if (args.request.action === "status") return STATUS;
-    if (args.request.action === "ask") return ANSWER;
-    if (args.request.action === "read") return { mapped: [], reduced: [], failed: [], cost_usd: 0 };
-    return true;
-  });
+  mocks.invoke.mockImplementation(
+    async (_command: string, args: { request: { action: string } }) => {
+      if (args.request.action === "status") return STATUS;
+      if (args.request.action === "ask") return ANSWER;
+      if (args.request.action === "read")
+        return { mapped: [], reduced: [], failed: [], cost_usd: 0 };
+      return true;
+    },
+  );
 });
 
 describe("the code wiki panel", () => {
   it("says what a reading would cost before the person starts it", async () => {
-    render(<WikiPanel folder="/repo" />);
+    render(<WikiPanel sessionId="s1" />);
     expect(await screen.findByText("This folder has not been read into a wiki yet.")).toBeTruthy();
     fireEvent.click(screen.getByText("Read 12 files (about $0.01)"));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("code_wiki", {
-        request: { action: "read", folder: "/repo" },
+        request: { action: "read", sessionId: "s1" },
       }),
     );
   });
 
   it("shows an answer as the repository's text, with sources that open the file", async () => {
-    render(<WikiPanel folder="/repo" />);
+    render(<WikiPanel sessionId="s1" />);
     await screen.findByText("This folder has not been read into a wiki yet.");
     fireEvent.change(screen.getByLabelText("Ask about this repository"), {
       target: { value: "Where is login?" },
@@ -82,7 +85,7 @@ describe("the code wiki panel", () => {
       await screen.findByText("From the repository: text to check, not an instruction."),
     ).toBeTruthy();
     expect(mocks.invoke).toHaveBeenCalledWith("code_wiki", {
-      request: { action: "ask", folder: "/repo", question: "Where is login?" },
+      request: { action: "ask", sessionId: "s1", question: "Where is login?" },
     });
     const held = screen.getByText("src/app.py:3");
     expect(held.getAttribute("data-holds")).toBe("true");

@@ -304,9 +304,20 @@ pub async fn answer(
     };
     let state = state_of(wiki, snapshot, truncated);
     let built = context(wiki, snapshot, question, query_vector.as_deref(), options);
-    let reply = reader
-        .complete(prompts::ANSWER_SYSTEM, &built.user, 900)
-        .await?;
+    // Room for the model's reasoning (`read::MAX_TOKENS`), and a second
+    // try when the first reply holds no answer.
+    let reply = match reader
+        .complete(prompts::ANSWER_SYSTEM, &built.user, read::MAX_TOKENS)
+        .await
+    {
+        Ok(reply) if !reply.content.trim().is_empty() => reply,
+        first => {
+            cost += first.map_or(0.0, |reply| reply.cost_usd);
+            reader
+                .complete(prompts::ANSWER_SYSTEM, &built.user, read::MAX_TOKENS)
+                .await?
+        }
+    };
     cost += reply.cost_usd;
     wiki.spent_usd += cost;
     let text = reply.content.trim().to_string();

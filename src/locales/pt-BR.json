@@ -6667,6 +6667,7 @@
   "This run shares the network of the app's assistant: the sandbox limits what it writes, not where it connects. A runtime of its own for Code mode comes in a later lot.": "Esta execução compartilha a rede do assistente do app: a sandbox limita o que ele escreve, não onde se conecta. Um runtime próprio para o modo Code virá em um lote posterior.",
   "This run spent {spent} of its {budget} budget. Change the budget.": "Esta execução gastou {spent} do orçamento de {budget}. Alterar o orçamento.",
   "This run spent {spent} of its {budget} budget. The assistant can no longer use tools and was asked to say what is left to do; if it keeps going, the turn is stopped. Raise the budget to go on.": "Esta execução gastou {spent} do orçamento de {budget}. O assistente não pode mais usar ferramentas e foi orientado a dizer o que falta fazer; se continuar, a vez é interrompida. Aumente o orçamento para continuar.",
+  "This run's budget is spent: the wiki answers no more of its questions.": "O orçamento desta execução acabou: o wiki não responde mais às suas perguntas.",
   "This run's engine takes instructions only on your Mac.": "O motor deste run só aceita instruções no seu Mac.",
   "This run's graph is unreadable. Dismiss it and start a new run.": "O grafo desta execução está ilegível. Descarte-o e comece outra.",
   "This run's journal has no line to sign yet.": "O registro desta execução ainda não tem linhas para assinar.",

@@ -57,20 +57,22 @@ export type WikiAnswer = {
   cost_usd: number;
 };
 
-export function codeWikiStatus(folder: string): Promise<WikiStatus> {
-  return invoke<WikiStatus>("code_wiki", { request: { action: "status", folder } });
+/** The window names its chat, never a folder: Rust reads the folder its
+ * code run was granted, validated again. */
+export function codeWikiStatus(sessionId: string): Promise<WikiStatus> {
+  return invoke<WikiStatus>("code_wiki", { request: { action: "status", sessionId } });
 }
 
-export function codeWikiRead(folder: string): Promise<WikiReading> {
-  return invoke<WikiReading>("code_wiki", { request: { action: "read", folder } });
+export function codeWikiRead(sessionId: string): Promise<WikiReading> {
+  return invoke<WikiReading>("code_wiki", { request: { action: "read", sessionId } });
 }
 
-export function codeWikiAsk(folder: string, question: string): Promise<WikiAnswer> {
-  return invoke<WikiAnswer>("code_wiki", { request: { action: "ask", folder, question } });
+export function codeWikiAsk(sessionId: string, question: string): Promise<WikiAnswer> {
+  return invoke<WikiAnswer>("code_wiki", { request: { action: "ask", sessionId, question } });
 }
 
-export function codeWikiForget(folder: string): Promise<boolean> {
-  return invoke<boolean>("code_wiki", { request: { action: "forget", folder } });
+export function codeWikiForget(sessionId: string): Promise<boolean> {
+  return invoke<boolean>("code_wiki", { request: { action: "forget", sessionId } });
 }
 
 /** A source is shown as trustworthy only when the answer was shown its

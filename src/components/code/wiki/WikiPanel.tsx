@@ -31,7 +31,7 @@ function sourceLabel(source: WikiSource): string {
  * line. An answer is text from the repository: the panel says so above it.
  * No motion: a tool read many times a day.
  */
-export function WikiPanel({ folder }: { folder: string }) {
+export function WikiPanel({ sessionId }: { sessionId: string }) {
   const [status, setStatus] = useState<WikiStatus | null>(null);
   const [busy, setBusy] = useState<"read" | "ask" | null>(null);
   const [question, setQuestion] = useState("");
@@ -39,16 +39,16 @@ export function WikiPanel({ folder }: { folder: string }) {
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    codeWikiStatus(folder)
+    codeWikiStatus(sessionId)
       .then(setStatus)
       .catch((cause) => setError(messageFromError(cause)));
-  }, [folder]);
+  }, [sessionId]);
   useEffect(load, [load]);
 
   const read = () => {
     setBusy("read");
     setError(null);
-    codeWikiRead(folder)
+    codeWikiRead(sessionId)
       .then(load)
       .catch((cause) => setError(messageFromError(cause)))
       .finally(() => setBusy(null));
@@ -59,7 +59,7 @@ export function WikiPanel({ folder }: { folder: string }) {
     if (!question.trim()) return;
     setBusy("ask");
     setError(null);
-    codeWikiAsk(folder, question)
+    codeWikiAsk(sessionId, question)
       .then((answered) => {
         setAnswer(answered);
         load();
@@ -70,7 +70,7 @@ export function WikiPanel({ folder }: { folder: string }) {
 
   const forget = () => {
     setError(null);
-    codeWikiForget(folder)
+    codeWikiForget(sessionId)
       .then(() => {
         setAnswer(null);
         load();

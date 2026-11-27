@@ -31,6 +31,12 @@ use crate::code::structure::{lang::Lang, symbols};
 const PART_CHARS: usize = 16_000;
 /// Fewest non-blank lines a file needs to get a page of its own.
 const MIN_LINES_FOR_PAGE: usize = 3;
+/// Most tokens a reading's call may write: the TEE models reason before
+/// they write, and on a file of a few hundred lines the reasoning alone can
+/// take 1 500 tokens (measured on 2026-11-27: at 2 000 the reply was cut,
+/// at 6 000 it ended by itself at 1 318). A reply is billed by what it
+/// writes, not by this bound.
+pub const MAX_TOKENS: u32 = 6_000;
 /// Map calls in flight at once.
 const CONCURRENCY: usize = 6;
 /// Pages written between two saves.
@@ -149,13 +155,25 @@ pub fn outgoing(text: &str) -> String {
     }
 }
 
+/// What embedding `text` is estimated to cost: a token per 3.5
+/// characters, at the embedding price doubled (as `model` estimates it).
+#[must_use]
+pub fn embedding_estimate(text: &str) -> f64 {
+    (text.len() as f64 / 3.5 + 8.0) * 0.0825 * 2.0 / 1_000_000.0
+}
+
 /// Embeds what has no vector yet, at most `limit` texts, the pages'
 /// sentences first, then the passages spread over the files (every file's
 /// first passage before any file's second), so a bounded pass covers the
 /// whole folder thinly rather than its first folders fully; returns what
 /// it cost. Stops at the first failure: what is not embedded is still
 /// found by its words.
-pub async fn embed_missing(wiki: &mut Wiki, embedder: &dyn Embedder, limit: usize) -> (usize, f64) {
+pub async fn embed_missing(
+    wiki: &mut Wiki,
+    embedder: &dyn Embedder,
+    limit: usize,
+    max_usd: Option<f64>,
+) -> (usize, f64) {
     let mut order: Vec<(usize, index::Doc)> = Vec::new();
     let mut seen_in_file: HashMap<&str, usize> = HashMap::new();
     for doc in index::docs(wiki) {
@@ -176,10 +194,15 @@ pub async fn embed_missing(wiki: &mut Wiki, embedder: &dyn Embedder, limit: usiz
         }
     }
     order.sort();
+    let mut estimate = 0.0;
     let wanted: Vec<(index::Doc, String)> = order
         .into_iter()
         .take(limit)
         .map(|(_, doc)| (doc, outgoing(&index::text_of(wiki, doc))))
+        .take_while(|(_, text)| {
+            estimate += embedding_estimate(text);
+            max_usd.is_none_or(|max| estimate <= max)
+        })
         .collect();
     let mut done = 0;
     let mut cost = 0.0;
@@ -267,7 +290,11 @@ pub fn parts_of(path: &str, text: &str) -> Vec<(usize, usize, String)> {
 }
 
 /// One map pass: the page of `path`, or why not.
-async fn map_file(reader: Arc<dyn Reader>, path: String, text: String) -> Result<(Page, f64), String> {
+async fn map_file(
+    reader: Arc<dyn Reader>,
+    path: String,
+    text: String,
+) -> Result<(Page, f64), (String, f64)> {
     let lines: Vec<&str> = text.lines().collect();
     let parts = parts_of(&path, &text);
     let count = parts.len();
@@ -277,7 +304,10 @@ async fn map_file(reader: Arc<dyn Reader>, path: String, text: String) -> Result
     for (index, (start, end, body)) in parts.iter().enumerate() {
         let part = (count > 1).then_some((index + 1, count));
         let user = prompts::map_user(&path, &outgoing(body), *start, part);
-        let reply = reader.complete(prompts::MAP_SYSTEM, &user, 1_400).await?;
+        let reply = reader
+            .complete(prompts::MAP_SYSTEM, &user, MAX_TOKENS)
+            .await
+            .map_err(|error| (error, cost))?;
         cost += reply.cost_usd;
         let resolve = |written: &Written| {
             if written.path.as_deref().is_some_and(|given| given != path) {
@@ -294,7 +324,7 @@ async fn map_file(reader: Arc<dyn Reader>, path: String, text: String) -> Result
         claims.extend(found);
     }
     if summaries.is_empty() && claims.is_empty() {
-        return Err("the reply held no page".to_string());
+        return Err(("the reply held no page".to_string(), cost));
     }
     Ok((
         Page {
@@ -376,7 +406,7 @@ async fn reduce(
     from: String,
 ) -> Result<(Page, f64), String> {
     let (user, allowed) = reduce_input(&title, pages);
-    let reply = reader.complete(system, &outgoing(&user), 1_800).await?;
+    let reply = reader.complete(system, &outgoing(&user), MAX_TOKENS).await?;
     let resolve = |written: &Written| {
         let path = written.path.as_ref()?;
         allowed.get(&(path.clone(), written.line)).cloned()
@@ -443,18 +473,20 @@ pub async fn read(
         wiki.prompt_version = prompts::CODE_WIKI_PROMPT_VERSION.to_string();
     }
     let wanted = to_read(wiki, snapshot);
-    let mut queue = wanted.into_iter().map(|(path, _)| path);
+    // A map pass that fails is tried once more, at the end of the queue.
+    let mut queue: std::collections::VecDeque<(String, u8)> =
+        wanted.into_iter().map(|(path, _)| (path, 0)).collect();
     let mut running = tokio::task::JoinSet::new();
     let mut since_save = 0;
     loop {
         while running.len() < CONCURRENCY {
-            let Some(path) = queue.next() else { break };
+            let Some((path, tries)) = queue.pop_front() else { break };
             let text = snapshot.get(&path).cloned().unwrap_or_default();
             let reader = reader.clone();
-            running.spawn(async move { (path.clone(), map_file(reader, path, text).await) });
+            running.spawn(async move { (path.clone(), tries, map_file(reader, path, text).await) });
         }
         let Some(done) = running.join_next().await else { break };
-        let Ok((path, outcome)) = done else { continue };
+        let Ok((path, tries, outcome)) = done else { continue };
         match outcome {
             Ok((page, cost)) => {
                 reading.cost_usd += cost;
@@ -472,7 +504,17 @@ pub async fn read(
                     since_save = 0;
                 }
             }
-            Err(_) => reading.failed.push(path),
+            Err((error, cost)) => {
+                reading.cost_usd += cost;
+                wiki.spent_usd += cost;
+                // The kind of failure, never the file's name or its text.
+                eprintln!("code wiki: a map pass failed ({error})");
+                if tries == 0 {
+                    queue.push_back((path, 1));
+                } else {
+                    reading.failed.push(path);
+                }
+            }
         }
     }
     // Pages of files that no longer need one (emptied, gone).
@@ -521,7 +563,10 @@ pub async fn read(
                 reading.reduced.push(id);
                 module_pages.push(page);
             }
-            Err(_) => reading.failed.push(id),
+            Err(error) => {
+                eprintln!("code wiki: a folder's page failed ({error})");
+                reading.failed.push(id);
+            }
         }
     }
     for page in module_pages {
@@ -565,7 +610,10 @@ pub async fn read(
                     wiki.pages.retain(|kept| kept.kind != PageKind::Architecture);
                     wiki.pages.push(page);
                 }
-                Err(_) => reading.failed.push("architecture".to_string()),
+                Err(error) => {
+                    eprintln!("code wiki: the architecture page failed ({error})");
+                    reading.failed.push("architecture".to_string());
+                }
             }
         }
     }

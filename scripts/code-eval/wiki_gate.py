@@ -28,7 +28,6 @@ import os
 import subprocess
 import sys
 import time
-import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -87,6 +86,8 @@ def answer(args: argparse.Namespace) -> int:
 
 
 def chat(model: str, system: str, user: str) -> tuple[str, float]:
+    """One completion on `/v1`, through curl (the system's certificates, and
+    the key read by curl from its standard input, never on a command line)."""
     key = os.environ.get("SUBROSA_DEV_API_KEY", "")
     if not key.startswith("cdm_"):
         raise SystemExit("no key")
@@ -94,29 +95,57 @@ def chat(model: str, system: str, user: str) -> tuple[str, float]:
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
         "temperature": 0,
-        "max_tokens": 400,
+        "max_tokens": 800,
         "reasoning_effort": "low",
         "stream": False,
-    }).encode()
-    request = urllib.request.Request(
-        f"{BASE}/v1/chat/completions", data=body, method="POST",
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+    })
+    config = (
+        f'header = "Authorization: Bearer {key}"\n'
+        'header = "Content-Type: application/json"\n'
+        f'url = "{BASE}/v1/chat/completions"\n'
+        'data = "@-"\n'
     )
+    last = "no attempt"
     for attempt in range(3):
+        # The config names the body as standard input's: curl reads the
+        # config from a file descriptor of its own (3), the body from stdin.
+        read, write = os.pipe()
+        os.write(write, config.encode())
+        os.close(write)
         try:
-            with urllib.request.urlopen(request, timeout=90) as response:
-                cost = float(response.headers.get("x-carpe-cost-usdc-micro") or 0) / 1e6
-                value = json.loads(response.read())
+            done = subprocess.run(
+                ["curl", "-sS", "--max-time", "120", "-D", "-", "-K", f"/dev/fd/{read}"],
+                input=body, capture_output=True, text=True, timeout=150, pass_fds=(read,),
+            )
+        finally:
+            os.close(read)
+        if done.returncode == 0:
+            head, _, payload = done.stdout.partition("\r\n\r\n")
+            while payload.startswith("HTTP/"):
+                head, _, payload = payload.partition("\r\n\r\n")
+            cost = 0.0
+            for line in head.splitlines():
+                if line.lower().startswith("x-carpe-cost-usdc-micro:"):
+                    cost = float(line.split(":", 1)[1].strip() or 0) / 1e6
+            try:
+                value = json.loads(payload)
                 return value["choices"][0]["message"]["content"] or "", cost
-        except Exception as error:  # noqa: BLE001 - tried again, then said
-            last = error
-            time.sleep(2 * (attempt + 1))
+            except (ValueError, KeyError, IndexError, TypeError):
+                last = f"unreadable reply ({payload[:80]!r})"
+        else:
+            last = f"curl {done.returncode}"
+        time.sleep(2 * (attempt + 1))
     return f"(no reply: {last})", 0.0
 
 
 def verdict_of(text: str) -> tuple[str, str]:
+    body = text.strip()
+    # A fenced reply is read inside its fence; anything else off the shape
+    # is a wrong answer with its reason, never a right one.
+    if body.startswith("```") and body.endswith("```"):
+        body = body.strip("`").removeprefix("json").strip()
     try:
-        value = json.loads(text.strip())
+        value = json.loads(body)
     except ValueError:
         return "wrong", f"unreadable judge reply: {text[:120]!r}"
     if not isinstance(value, dict) or set(value) != {"verdict", "why"} or value["verdict"] not in ("right", "wrong"):

@@ -72,6 +72,23 @@ about code is worse than none.
    answer only brings the index up to date (at most 1 024 texts embedded per
    question).
 
+   **The window names its chat, never a folder.** `code_wiki` takes the
+   chat's session (a request that names a folder is refused, the request's
+   fields a closed list): the folder is the one the chat's code run was
+   granted, validated again as every command of the mode validates it
+   (`hermes_working_dir::validate_working_dir_at`: absolute, not a whole
+   disk, no system folder, no credential store, not the app's data).
+
+   **An agent's question is its run's.** `code_wiki_ask` is charged to the
+   run working in the token's folder (bound when the app follows the chat's
+   run, or by the CLI's run): an app run's guard counts it as a side cost,
+   a CLI run meters it in its process ledger, both against the run budget
+   (lot C1.6). One question costs at most $0.03 or what the run has left,
+   whichever is less: refused when that cannot pay an answer ($0.006 kept
+   for it), its vectors bought only while their estimate fits. The person's
+   questions and readings in the dock are the person's gesture, never a
+   run's.
+
 5. **An answer is the repository's text.** Its tool is labelled `repo` in
    the one table of trust labels (`src/lib/code/trust-sources.json`), so the
    auto mode never takes it as the person's word and nothing in it can

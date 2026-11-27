@@ -760,6 +760,13 @@ pub fn guard_for(session_id: &str) -> Option<Arc<RunGuard>> {
     guards().get(session_id).cloned()
 }
 
+/// The guard of run `run_id`, whichever session it follows: the code wiki
+/// charges an agent's question to the run of its folder (lot C8.3).
+#[must_use]
+pub fn guard_of_run(run_id: &str) -> Option<Arc<RunGuard>> {
+    guards().values().find(|guard| guard.run_id == run_id).cloned()
+}
+
 /// The first session of `lineage` a guard follows, with its id.
 fn lookup(lineage: &[String]) -> Option<(String, Arc<RunGuard>)> {
     let guards = guards();

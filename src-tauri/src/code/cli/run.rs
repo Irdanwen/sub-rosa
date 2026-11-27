@@ -882,6 +882,10 @@ async fn drive<W: Write>(
             ctx.state.spent_usd,
         ));
         crate::code::guard::register(&stored, guard.clone());
+        // An agent's question to the code wiki is charged to this run.
+        if let Some(folder) = ctx.args.dir.as_deref() {
+            crate::code::wiki::bind_run(folder, &guard.run_id);
+        }
         ctx.guard = Some(guard);
     }
     ctx.adapter.watch_session(runtime_session.clone());

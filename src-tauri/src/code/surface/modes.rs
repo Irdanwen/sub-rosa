@@ -403,11 +403,15 @@ fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
 /// The chat's run mode, read from its row and told to the service.
 #[tauri::command]
 pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMode, AppError> {
-    // The code wiki's tool answers the agent of this app's runs (lot C8.3).
-    if let Ok(dir) = tauri::Manager::path(&app).app_data_dir() {
+    let run = run_of(&app, &request.session_id).await?;
+    // The code wiki's tool answers the agent of this app's runs, each
+    // question charged to the run of its folder (lot C8.3).
+    if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
         crate::code::wiki::install_app(&dir);
     }
-    let run = run_of(&app, &request.session_id).await?;
+    if let Some(run) = &run {
+        crate::code::wiki::bind_run(Path::new(&run.folder), &run.id);
+    }
     let mode = run
         .as_ref()
         .map_or(Mode::Build, |run| Mode::parse(&run.mode));
