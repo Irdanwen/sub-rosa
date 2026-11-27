@@ -751,12 +751,23 @@ _Avoid_: check quality, coverage.
 
 **Proved contestation** (contestation prouvée):
 A rival implementation of the card's module, written by the objection seat
-with one input, that the app runs: every adopted check passes on it, and on
-that input it answers otherwise than the builder's code. The checks then
-admit two behaviours there, a fact the app measured. It sends the batch back
-to its author once, then labels the card. A contestation not proved, or a
-reply the app cannot read, is set aside.
-_Avoid_: objection, the seat's opinion, contested checks.
+with one input in the card's domain, that the app runs: every adopted check
+passes on it, and on that input it answers otherwise than the builder's
+code. It opens one **answer round**. A contestation not proved, an input out
+of the card's domain, or a reply the app cannot read, is set aside and
+counted.
+_Avoid_: objection, the seat's opinion, contested checks, two behaviours.
+
+**Answer round** (tour de réponse):
+The one round a proved contestation opens. The check author is given the
+input and the two results, never which is the builder's, and answers with a
+check that pins what the card says that input must return, or with "the
+card does not decide it". The app runs the check: it must fail on the
+rival, then it is adopted like any other and run on the builder's code.
+Green closes the hole, red sends the card back to the builder, an undecided
+card leaves saying which input the card does not decide. One round per
+card: a rival proved after it is counted, never acted on. No label.
+_Avoid_: second contestation, review question.
 
 **Unverifiable green** (vert non vérifiable):
 A control whose checks passed under a runner that shares the process of the

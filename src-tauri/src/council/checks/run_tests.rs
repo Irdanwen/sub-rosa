@@ -948,11 +948,23 @@ fn live_seat() -> Option<super::objection::CarpeSeat> {
     ))
 }
 
+/// The seat's prices in dollars per token (Carpe Diem's `/pricing` on
+/// 2026-11-27, input and output, uncached), a dear default for any other.
+fn seat_prices(model: &str) -> (f64, f64) {
+    match model {
+        "e2ee-deepseek-v4-1-flash-1017" => (0.165e-6, 0.66e-6),
+        "e2ee-glm-5-3-flash" => (0.088e-6, 0.297e-6),
+        "e2ee-glm-5-3-p" => (0.9625e-6, 3.025e-6),
+        _ => (1.0e-6, 3.5e-6),
+    }
+}
+
 fn seat_spent(seat: &super::objection::CarpeSeat) -> (f64, usize) {
+    let (input, output) = seat_prices(&seat.model);
     let used = seat.used.lock().unwrap();
     let cost = used
         .iter()
-        .map(|(prompt, completion)| 1.1 * (*prompt as f64 * 0.5e-6 + *completion as f64 * 2.0e-6))
+        .map(|(prompt, completion)| 1.1 * (*prompt as f64 * input + *completion as f64 * output))
         .sum();
     (cost, used.len())
 }
@@ -966,88 +978,31 @@ fn seat_spent(seat: &super::objection::CarpeSeat) -> (f64, usize) {
 /// not decide", refused. The cap across the parts (`SUBROSA_LIVE_CAP_USD`).
 #[test]
 #[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_falsified_a() {
-    measure_contest("contest-f-a", &[], cases("falsified4"), true);
-}
-
-#[test]
-#[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_falsified_b() {
-    measure_contest(
-        "contest-f-b",
-        &["contest-f-a"],
-        part_of(cases("falsified2"), 0, 2),
-        true,
+fn the_p7_contest() {
+    // `SUBROSA_CONTEST` = f (the 59 falsified) or r (the 58 real),
+    // `SUBROSA_PART` = k/n, `SUBROSA_CONTEST_BEFORE` the parts already run,
+    // comma separated, whose spend counts against the cap.
+    let falsified = std::env::var("SUBROSA_CONTEST").as_deref() == Ok("f");
+    let (index, parts) = std::env::var("SUBROSA_PART")
+        .ok()
+        .and_then(|part| {
+            let (k, n) = part.split_once('/')?;
+            Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+        })
+        .expect("SUBROSA_PART=k/n");
+    let before = std::env::var("SUBROSA_CONTEST_BEFORE").unwrap_or_default();
+    let before: Vec<&str> = before.split(',').filter(|name| !name.is_empty()).collect();
+    let kinds: &[&str] = if falsified {
+        &["falsified4", "falsified2"]
+    } else {
+        &["real", "real2", "real3"]
+    };
+    let list: Vec<Case> = kinds.iter().flat_map(|kind| cases(kind)).collect();
+    let part = format!(
+        "contest-{}-{index}of{parts}",
+        if falsified { "f" } else { "r" }
     );
-}
-
-#[test]
-#[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_falsified_c() {
-    measure_contest(
-        "contest-f-c",
-        &["contest-f-a", "contest-f-b"],
-        part_of(cases("falsified2"), 1, 2),
-        true,
-    );
-}
-
-const CONTEST_PARTS: [&str; 7] = [
-    "contest-f-a",
-    "contest-f-b",
-    "contest-f-c",
-    "contest-r-a",
-    "contest-r-b",
-    "contest-r-c",
-    "contest-r-d",
-];
-
-#[test]
-#[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_real_a() {
-    measure_contest(
-        "contest-r-a",
-        &CONTEST_PARTS[..3],
-        part_of(cases("real"), 0, 2),
-        false,
-    );
-}
-
-#[test]
-#[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_real_b() {
-    measure_contest(
-        "contest-r-b",
-        &CONTEST_PARTS[..4],
-        part_of(cases("real"), 1, 2),
-        false,
-    );
-}
-
-#[test]
-#[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_real_c() {
-    let mut real = cases("real2");
-    real.extend(cases("real3"));
-    measure_contest(
-        "contest-r-c",
-        &CONTEST_PARTS[..5],
-        part_of(real, 0, 2),
-        false,
-    );
-}
-
-#[test]
-#[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
-fn the_p7_contest_real_d() {
-    let mut real = cases("real2");
-    real.extend(cases("real3"));
-    measure_contest(
-        "contest-r-d",
-        &CONTEST_PARTS[..6],
-        part_of(real, 1, 2),
-        false,
-    );
+    measure_contest(&part, &before, part_of(list, index, parts), falsified);
 }
 
 /// The sample of the seat's candidates (pass 6, paid, a few cents): 15
@@ -1068,7 +1023,13 @@ fn the_p7_seat_sample() {
             .take(7)
             .map(|case| (case, true)),
     );
-    let part = format!("sample-{}", model.replace(['.', '/'], "_"));
+    // A part cut by the cap is finished by skipping the cards it ran.
+    let skip: usize = std::env::var("SUBROSA_SAMPLE_SKIP")
+        .ok()
+        .and_then(|skip| skip.parse().ok())
+        .unwrap_or(0);
+    let sample: Vec<_> = sample.into_iter().skip(skip).collect();
+    let part = format!("sample-{}-from-{skip}", model.replace(['.', '/'], "_"));
     measure_rounds(&part, &[], sample, false);
 }
 
@@ -1202,6 +1163,26 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         index as u64,
                     );
                     let reply = live.ask(AUTHOR_MODEL, super::answer::SYSTEM, &question);
+                    // The question and the answer, kept for the audit and a
+                    // free replay.
+                    if let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") {
+                        let dir = Path::new(&out).parent().unwrap().join("answers");
+                        std::fs::create_dir_all(&dir).unwrap();
+                        std::fs::write(
+                            dir.join(format!("{part}-{}.txt", case.name)),
+                            format!(
+                                "{}\n\n=== the seat's rival ===\n{}\n\n=== the author's answer ===\n{}",
+                                question,
+                                judged
+                                    .proposal
+                                    .as_ref()
+                                    .map(|rival| rival.content.as_str())
+                                    .unwrap_or_default(),
+                                reply.as_deref().unwrap_or("(no reply)")
+                            ),
+                        )
+                        .unwrap();
+                    }
                     let jail = place.jail();
                     let base = place.base.clone();
                     let tree_now = place.timeline.snapshot().unwrap();
@@ -1259,6 +1240,9 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         }
                     };
                     count(&format!("{kind} round {outcome}"));
+                    if !signal {
+                        count(&format!("{kind} not signalled, round {outcome}"));
+                    }
                     if !more.is_empty() {
                         count(&format!("{kind} rival after the round"));
                     }
