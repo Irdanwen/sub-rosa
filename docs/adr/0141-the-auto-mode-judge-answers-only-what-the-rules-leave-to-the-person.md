@@ -2004,3 +2004,123 @@ answers it, so asking it again is safe. The pilot's decision:
 - Mutants (on a copy, the barrier unchanged): the second request to
   another model, the second reply replacing a first that already came,
   the second request's cost not counted.
+
+## Addendum 2026-11-27: the finishing pass of passes 12 and 13, causes said as they are
+
+The audit of passes 12 and 13 (9.5/10, no medium or high defect) left
+low defects, each fixed here with its test and its mutant.
+
+- **A refused model is a closed list of the operator's words.** Pass 12
+  read any `400 MODEL_ERROR`, and any message saying "not found",
+  "unknown" or "not available" near "model", as a refusal of the model,
+  so an upstream overloaded for a minute told the person an update of
+  Sub Rosa was needed. Now (`judge::error_of`) only two forms refuse the
+  model: a `400 MODEL_ERROR` whose message is exactly the operator's
+  sentence of 2026-11-26 (`MODEL_GONE`, "This model is no longer
+  available upstream. Try a newer version of the same model.", the one it
+  answered both for the retired model and for a model it does not know),
+  and a `404` whose message names the judge's model. Any other
+  `400 MODEL_ERROR` is passing (`failed:overloaded`): the card says the
+  operator is overloaded and that Auto asks its judge again on the next
+  action. Anything else stays its status. No reading of the words for a
+  meaning: a message near the sentence is not the sentence.
+- **The card says the cause the person can act on.** A `401` says
+  Carpe Diem refused the person's key and to check it in Settings (they
+  alone can fix it); a `429` says the rate limit was reached; a `503` that
+  Carpe Diem is unavailable for now; the last two, and the overload, that
+  Auto asks its judge again on the next action. Six languages. Any other
+  failure keeps the generic sentence.
+- **An approval no person gave is never "denied by user" to the model.**
+  The runtime words every refused or unanswered approval as the user's
+  (`tools/approval.py` of the pinned Hermes, `_run_approval_gate` and
+  `check_all_command_guards`: "BLOCKED: Action denied by user. The user
+  has NOT consented to this action…"). In the command line with no
+  terminal, a card the policy refuses was refused by Sub Rosa with no one
+  to ask; a supervised run nobody answered timed out. The model was told a
+  person refused, which is false, and the passes that reworded the
+  judge's refusal (pass 7) never covered these. Now:
+  - the CLI notes, for each command card it answers `deny`, whether a
+    person answered it on their terminal (`gesture::decide_by`,
+    `run::noted`), before the runtime is told; a run's notes are an
+    ordered list, bounded (`code::service::unattended`);
+  - the plugin, meeting the runtime's refusal in its exact words, asks
+    `/approvals/unattended` (the run's oldest note, used once) and, for a
+    refusal no person made, says instead that Sub Rosa did not run the
+    action, that it waits for a person's approval and no person is here,
+    that this is not the person's refusal, and that the model must not
+    retry, rephrase or reach the same outcome another way but leave it
+    for the person and say so in its final answer; a request no one
+    answered in time is said the same way, without asking;
+  - the runtime's words are a closed list of its four exact sentences,
+    replaced whole: a refusal with a reason the person gave, or any other
+    wording, stays the runtime's; any doubt (no service, no answer, no
+    note) leaves the runtime's words, since the person may have refused;
+  - a plugin's approval never reaches `transform_tool_result` (the runtime
+    returns a blocked call before it), so the plugin wraps the runtime's
+    `request_tool_approval`, which `resolve_pre_tool_block` imports at each
+    call; the runtime's own guard's refusal is reworded in
+    `transform_tool_result` as before. The source is named in
+    `FORK_NOTES.md`, and a test reads the sentences in the installed
+    pinned runtime, so an update of Hermes that rewords them fails.
+  Limits: the notes are matched in order, not by call; a refusal the
+  runtime words otherwise leaves its note for the next one; the bundle
+  replay's own terminal question (lot C8.8) notes nothing.
+- **The judge asks for no web search.** Its model announces
+  `supportsWebSearch`; the operator's default is off, but nothing said
+  so. The body now carries `venice_parameters: {"enable_web_search":
+  "off"}`, verified on 2026-11-27 by a real request in the judge's shape
+  (accepted, $0.000198 on the ledger) and one with an unknown value
+  (refused `400 VENICE_BAD_REQUEST`, not billed): the operator reads the
+  field. The recorded replies' keys hold the prompt, not the body, so the
+  corpus replay is unchanged.
+- **The race keeps the first complete reply, whatever its verdict.** The
+  second request is the first's, byte for byte, to the same model at
+  temperature 0: the two replies are two draws of one question, and the
+  rule keeps one draw, the first that is whole. Keeping an `allow` only
+  when both agree, or a `deny` when either says so, would turn the
+  latency into a policy and wait for the slower request every time, which
+  is what the second request exists to avoid. The one way this could leak
+  is a link between how fast a reply comes and what it says (a short
+  `allow` written faster than a reasoned `deny`); no such link is
+  measured, and it is not claimed absent.
+- **A double timeout may pass the run's cap, once.** The cost of a
+  decision is counted after its race. A decision whose two requests both
+  stay unanswered is counted at twice the estimate of its request (its
+  bytes and its `max_tokens` at the doubled prices): $0.0066 for the
+  measured body of 3,937 bytes, the bound in practice. The estimate grows
+  with the body's bytes, never below what the request could cost: at the
+  prompt's caps (seven pieces of context and the action, every character
+  written as the longest JSON escape, 96,541 bytes) it reaches $0.068 for
+  the decision (`a_double_timeout_is_counted_at_twice_its_request_within_a_bound`).
+  So a run's cap may be passed by $0.0066 for an ordinary decision and by
+  $0.068 at most, once: the run's guard refuses the next call, as a
+  completion may pass the cap once (C1.6). Counting before the race (a
+  reservation) was not chosen: it would refuse a judge call a run can
+  still afford most of the time, for a bound no measured run came near.
+- **The threshold's mutant is killed by behaviour, not only by its
+  constant.** On the app's own clock (11 s), a reply in 1.5 s sends one
+  request, counted on the loopback operator; a threshold at zero sends the
+  second at once. A first reply after the threshold is kept when the
+  second never answers, which a race where the second always wins would
+  wait out.
+- Tests: `pass12_tests` (`an_overloaded_model_is_passing_never_refused`,
+  `the_card_says_the_cause_of_a_refused_key_a_limit_and_an_unavailable_operator`),
+  `path_tests::every_failure_of_the_judge_is_the_persons` (a `503` on the
+  guard's real path), `pass13_tests` (`no_second_request_under_the_apps_own_threshold`,
+  `a_late_first_reply_is_kept_when_the_second_never_answers`,
+  `a_double_timeout_is_counted_at_twice_its_request_within_a_bound`),
+  `prompt::tests::the_judges_body_turns_the_web_search_off`,
+  `plugin_tests` (`an_approval_no_person_gave_is_never_the_users`,
+  `the_runtimes_words_for_an_unanswered_approval_are_the_pinned_ones`),
+  `gesture::tests::a_refusal_is_the_persons_only_when_they_answered`,
+  `service::unattended::tests`.
+- Mutants (on a copy, its own target without debug information, the
+  barrier compared before and after each, the witnesses green): 10 of 10
+  killed. The overload read as a refusal, and a wide reading of the
+  message ("available") in place of the exact sentence; three ways of
+  rendering "denied by user" (the plugin's rewording off, the plugin's
+  approval not wrapped, the CLI's note dropped) and a refusal with no
+  terminal counted as the person's; the `401` without its cause; the web
+  search left to the operator's default; the hedge's threshold at zero,
+  killed by the behaviour test alone; the second reply always winning,
+  killed by the new test alone.
