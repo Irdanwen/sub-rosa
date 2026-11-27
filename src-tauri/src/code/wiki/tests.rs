@@ -831,3 +831,77 @@ fn the_persons_question_is_not_a_runs() {
     assert!(run_guard.spent_usd().abs() < 1e-12);
     crate::code::guard::unregister(&session);
 }
+
+// ---------------------------------------------------------------------------
+// Call windows: by spawn and call, never overwritten, bounded per spawn
+// ---------------------------------------------------------------------------
+
+fn unique(name: &str) -> String {
+    format!("{name}-{}", rand::random::<u64>())
+}
+
+#[test]
+fn two_spawns_with_one_call_id_each_keep_their_run() {
+    let (spawn_a, spawn_b) = (unique("spawn-a"), unique("spawn-b"));
+    let (run_a, run_b) = (unique("run-a"), unique("run-b"));
+    assert!(super::open_window("call_1", &run_a, &spawn_a));
+    // The same call id from another runtime opens its own window and
+    // touches nothing of the first.
+    assert!(super::open_window("call_1", &run_b, &spawn_b));
+    assert_eq!(super::run_of_spawn(Some(&spawn_a)), Some(run_a.clone()));
+    assert_eq!(super::run_of_spawn(Some(&spawn_b)), Some(run_b.clone()));
+    // Closing one spawn's call leaves the other's.
+    super::close_window("call_1", &spawn_b);
+    assert_eq!(super::run_of_spawn(Some(&spawn_a)), Some(run_a));
+    assert_eq!(super::run_of_spawn(Some(&spawn_b)), None);
+    super::close_window("call_1", &spawn_a);
+}
+
+#[test]
+fn an_open_key_is_never_reopened_or_overwritten() {
+    let spawn = unique("spawn");
+    let (run_a, run_b) = (unique("run-a"), unique("run-b"));
+    assert!(super::open_window("call_9", &run_a, &spawn));
+    assert!(!super::open_window("call_9", &run_b, &spawn), "an open key was overwritten");
+    assert_eq!(super::run_of_spawn(Some(&spawn)), Some(run_a));
+    super::close_window("call_9", &spawn);
+    assert!(!super::open_window("", &run_b, &spawn));
+    assert!(!super::open_window("call_9", &run_b, ""));
+}
+
+#[test]
+fn a_spawn_that_fills_its_bound_blocks_no_other() {
+    let (greedy, other) = (unique("spawn-greedy"), unique("spawn-other"));
+    let run = unique("run");
+    for i in 0..super::MAX_WINDOWS_PER_SPAWN {
+        assert!(super::open_window(&format!("call_{i}"), &run, &greedy), "{i}");
+    }
+    assert!(!super::open_window("call_more", &run, &greedy));
+    let mine = unique("run-other");
+    assert!(super::open_window("call_0", &mine, &other));
+    assert_eq!(super::run_of_spawn(Some(&other)), Some(mine));
+    super::close_spawn(&greedy);
+    super::close_spawn(&other);
+    assert_eq!(super::run_of_spawn(Some(&greedy)), None);
+}
+
+#[test]
+fn a_spawn_whose_runtime_ended_holds_no_window() {
+    // A process that ran and ended: its pid is the spawn's, recorded with
+    // a start that no live process has.
+    let mut child = std::process::Command::new("/usr/bin/true")
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    let spawn = unique("spawn-ended");
+    let run = unique("run");
+    // Opened while the runtime ran (the service did not know its process).
+    assert!(super::open_window("call_1", &run, &spawn));
+    assert_eq!(super::run_of_spawn(Some(&spawn)), Some(run.clone()));
+    // The runtime ended: its window is closed and no question is its run's.
+    crate::code::service::record_spawn(&spawn, pid, Some("a start no process has".into()));
+    assert_eq!(super::run_of_spawn(Some(&spawn)), None);
+    assert!(!super::open_window("call_2", &run, &spawn));
+}

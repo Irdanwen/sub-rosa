@@ -115,60 +115,78 @@ impl Meter for GuardMeter {
     }
 }
 
-/// An agent's question under way: its call, the run of the session that
-/// made it (as the runtime's plugin reported it through its own token), and
-/// the runtime spawn whose MCP server will ask.
+/// An agent's question under way: the run of the session that made it, as
+/// the runtime's plugin reported it through its own token.
 struct Window {
     run_id: String,
-    spawn: String,
     at: std::time::Instant,
 }
 
-/// Open windows, by call. Bounded and aged: a window the plugin never
-/// closed (a runtime killed mid-call) goes after [`WINDOW_LIFE`].
-static WINDOWS: LazyLock<Mutex<HashMap<String, Window>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Open windows, by the spawn the plugin's token names (read by the
+/// service, never from the request) and the call: one runtime's call ids
+/// never reach another's. Aged, and bounded per spawn, so a runtime that
+/// fills its own bound blocks no other.
+static WINDOWS: LazyLock<Mutex<HashMap<(String, String), Window>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 const WINDOW_LIFE: std::time::Duration = std::time::Duration::from_secs(600);
-const MAX_WINDOWS: usize = 256;
+/// Most windows one spawn holds open at once.
+pub const MAX_WINDOWS_PER_SPAWN: usize = 32;
 
-fn windows() -> std::sync::MutexGuard<'static, HashMap<String, Window>> {
+fn windows() -> std::sync::MutexGuard<'static, HashMap<(String, String), Window>> {
     WINDOWS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The plugin of `spawn` began the `code_wiki_ask` call `call_id` of run
-/// `run_id`. Refused (false) past the bound.
+/// `run_id`. Refused (false), never overwriting: a key already open, the
+/// spawn's bound reached, a runtime that no longer runs.
 pub fn open_window(call_id: &str, run_id: &str, spawn: &str) -> bool {
+    if call_id.is_empty() || spawn.is_empty() || !crate::code::service::spawn_alive(spawn) {
+        return false;
+    }
     let mut open = windows();
     open.retain(|_, window| window.at.elapsed() < WINDOW_LIFE);
-    if call_id.is_empty() || open.len() >= MAX_WINDOWS {
+    let key = (spawn.to_string(), call_id.to_string());
+    if open.contains_key(&key)
+        || open.keys().filter(|(owner, _)| owner == spawn).count() >= MAX_WINDOWS_PER_SPAWN
+    {
         return false;
     }
     open.insert(
-        call_id.to_string(),
+        key,
         Window {
             run_id: run_id.to_string(),
-            spawn: spawn.to_string(),
             at: std::time::Instant::now(),
         },
     );
     true
 }
 
-/// The call ended: its window goes (only its own spawn closes it).
+/// The call `call_id` of `spawn` ended: its window goes.
 pub fn close_window(call_id: &str, spawn: &str) {
-    windows().retain(|id, window| id != call_id || window.spawn != spawn);
+    windows().remove(&(spawn.to_string(), call_id.to_string()));
+}
+
+/// Every window of `spawn` goes (its runtime ended).
+pub fn close_spawn(spawn: &str) {
+    windows().retain(|(owner, _), _| owner != spawn);
 }
 
 /// The run a question from `spawn`'s MCP server belongs to: the one run of
-/// its open windows. None (refused) without a window, or with windows of
-/// two runs at once (it cannot be told which asked): never a guess.
+/// its open windows. None (refused) without a window, with windows of two
+/// runs at once (it cannot be told which asked), or when the spawn's
+/// runtime no longer runs (its windows are then closed): never a guess.
 #[must_use]
 pub fn run_of_spawn(spawn: Option<&str>) -> Option<String> {
     let spawn = spawn?;
+    if !crate::code::service::spawn_alive(spawn) {
+        close_spawn(spawn);
+        return None;
+    }
     let open = windows();
     let mut runs = open
-        .values()
-        .filter(|window| window.spawn == spawn && window.at.elapsed() < WINDOW_LIFE)
-        .map(|window| window.run_id.clone());
+        .iter()
+        .filter(|((owner, _), window)| owner == spawn && window.at.elapsed() < WINDOW_LIFE)
+        .map(|(_, window)| window.run_id.clone());
     let first = runs.next()?;
     runs.all(|run| run == first).then_some(first)
 }

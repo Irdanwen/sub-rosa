@@ -85,8 +85,12 @@ about code is worse than none.
    its own token: the spawn, and the session lineage the runtime reports)
    and closes it after; the service names the run following that session
    (`guard::run_following`), and the ticket of the MCP server carries the
-   same spawn. A question is charged to the one run of its spawn's open
-   windows: no window, windows of two runs at once, or a run without a
+   same spawn. A window is keyed by the spawn (read by the service from the
+   plugin's token) and the call: one runtime's call ids never reach
+   another's, an open key is never reopened nor overwritten, a spawn holds
+   at most 32 open at once (its bound blocks no other), and a spawn whose
+   runtime ended holds none. A question is charged to the one run of its
+   spawn's open windows: no window, windows of two runs at once, or a run without a
    guard, and the question is refused, never charged to a folder's last
    run nor let through under a per-question cap alone. Before any paid
    work the question **holds** its cost on that run's guard, atomically

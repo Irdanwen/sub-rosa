@@ -440,6 +440,13 @@ pub fn spawned(command: &std::process::Command, pid: u32) {
     lock(&PIPES).retain(|(_, kept, _)| *kept != spawn);
 }
 
+/// Whether the runtime of `spawn` still runs (unknown: taken as running),
+/// for the code wiki's call windows (lot C8.3).
+#[must_use]
+pub fn spawn_alive(spawn: &str) -> bool {
+    lock(&SPAWNS).get(spawn).is_none_or(Spawn::alive)
+}
+
 /// Records the process of `spawn` (and, for tests, a start of their choice).
 pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
     let mut spawns = lock(&SPAWNS);
