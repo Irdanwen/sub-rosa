@@ -872,9 +872,29 @@ fn the_server_offers_the_wiki_only_where_it_is() {
         std::thread::spawn(move || {
             for stream in listener.incoming().take(4) {
                 let Ok(mut stream) = stream else { continue };
-                let mut buffer = [0u8; 8192];
-                let read = stream.read(&mut buffer).unwrap_or(0);
-                let head = String::from_utf8_lossy(&buffer[..read]).to_string();
+                // The whole request (head and body) before answering: a
+                // reply sent while the client still writes resets it.
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 8192];
+                let head = loop {
+                    let read = stream.read(&mut chunk).unwrap_or(0);
+                    if read == 0 {
+                        break String::from_utf8_lossy(&request).to_string();
+                    }
+                    request.extend_from_slice(&chunk[..read]);
+                    let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") else {
+                        continue;
+                    };
+                    let head = String::from_utf8_lossy(&request[..end]).to_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if request.len() >= end + 4 + length {
+                        break head;
+                    }
+                };
                 let reply = if head.contains("/structure/claim") {
                     serde_json::json!({"token": "t", "folder": "/x", "wiki": wiki}).to_string()
                 } else {
