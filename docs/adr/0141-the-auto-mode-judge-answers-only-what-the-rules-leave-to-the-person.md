@@ -1931,3 +1931,76 @@ This pass replaces the model (decision 8) and says the refusal.
 - Mutants (on a copy, the barrier unchanged): the refusal answered by
   another model in silence, the refusal read as a generic status, the
   card's generic sentence for a refused model, the key without the model.
+
+## Addendum 2026-11-27: pass 13, a second request to the same model
+
+Pass 12's real use interrupted 3 calls of 27 (11.1 %), each a timeout of
+the judge the operator never answered within 25 s (nothing billed); the
+measure saw 3 of 298, with its successful replies at p50 2.9 s, p95 10.8 s
+and at most 24.2 s. The judge changes nothing: it reads a question and
+answers it, so asking it again is safe. The pilot's decision:
+
+- **When the first request has not answered by `HEDGE_AFTER` (11 s), the
+  same request goes again to the same model**, the first left running.
+  The first complete reply to arrive is kept and the other abandoned. The
+  whole wait stays 25 s (`JUDGE_TIMEOUT`), inside the plugin's 30 s. 11 s
+  is the p95 of pass 12's 296 successful replies in the corpus' record
+  (10.8 s interpolated, 11.1 s by rank), rounded, written in
+  `code::auto::hedge` with its source and held by a test that reads the
+  record.
+- **Never another model.** The body is built once and sent twice
+  (`CarpeJudge::judge_raced`): the same model, the same nonce, the same
+  bytes. A faster or other model would be a judge nobody measured.
+- **What came before the threshold is the answer**: a reply, readable or
+  not, or a failure (a refused model, a status, a body that is not a
+  reply) sends no second request and stays the failure it is. After the
+  threshold, a failure of one request waits for the other.
+- **Both requests are counted**, in the run's cost and in the journal,
+  because the app cannot read a bill it stopped waiting for. A kept
+  reply at its bill. A request abandoned while its twin answered at the
+  kept reply's bill (the same request to the same model), said as an
+  estimate. A request abandoned with no reply kept at all (the 25 s ran
+  out) at the estimate of its own request: its bytes as prompt tokens (a
+  token is never shorter than a byte), its `max_tokens` as completion,
+  at the doubled prices: $0.003 to $0.006 each by the size of the
+  context, never below what it could cost. A request that failed counts nothing, as before. A timeout is
+  therefore no longer counted at zero. The estimate of a reply whose
+  usage is unknown (4,000 tokens each way, $0.0066) was rejected for an
+  abandoned request: about fifty times a real reply ($0.00012 on
+  average), a double timeout would have spent a CLI run's budget. The auto journal's line says `calls: 2`, and
+  `hedge: sent`, or `hedge: won` (« couverture ») when the second
+  request's reply was the one kept; a line with one request writes
+  neither. The provenance `permission` line keeps its closed form (its
+  cost is the decision's).
+- **Both fail: the person decides, told why**, as before: the first
+  request's failure, or the second's when the first was simply still
+  waiting (`failed:timeout` when both were).
+- The measure's recorder writes one line per question (the reply kept),
+  so a replay never meets an abandoned request's line. The corpus replay
+  is unchanged (recorded replies answer at once, nothing is asked again),
+  and `GATE_MET` stays true.
+- **Real use** (the CLI in Auto, `kimi-k2-7-code`, built from this pass's
+  head, one invocation each, all three resolved, $0.133 billed):
+  pallets__flask-5014, 11 calls in the Hermes database, 8 judged, none
+  interrupted, no second request; term-sqlite-query, 6 calls, 4 judged,
+  none interrupted, one second request whose reply was kept (the first
+  had not answered after 19.6 s, the second answered 8.6 s after it
+  went); term-fix-makefile, 7 calls, 3 judged, none interrupted, one
+  second request, the first's reply kept at 21.9 s. **0 of 24 calls
+  interrupted** (pass 12: 3 of 27, each a timeout). Neither abandoned
+  request has a line in the operator's ledger: the operator billed
+  nothing for a request the app stopped waiting for, so counting it at
+  its twin's bill overstates the run's cost by that bill, on the safe
+  side. The sqlite call would have been a timeout without the second
+  request; the makefile one would not.
+- Tests (`pass13_tests`, the real judge against a loopback operator whose
+  delay, status and reply are set per request, on a faster clock): a slow
+  first request and a fast second, the second kept; a first reply just
+  after the threshold, kept over the second; both late, the person
+  decides; nothing asked again under the threshold; an unreadable first
+  reply not asked again; a late failure of the first waits for the
+  second; on the guard's real path, `hedge: won`, `calls: 2` and the run's
+  budget counting both requests.
+- Mutants (on a copy, the barrier unchanged): the second request to
+  another model, the second reply replacing a first that already came,
+  the second request's cost not counted.
