@@ -120,9 +120,10 @@ def chat(model: str, system: str, user: str) -> tuple[str, float]:
         finally:
             os.close(read)
         if done.returncode == 0:
-            head, _, payload = done.stdout.partition("\r\n\r\n")
+            # Text mode reads `\r\n` as `\n`: the head ends at a blank line.
+            head, _, payload = done.stdout.partition("\n\n")
             while payload.startswith("HTTP/"):
-                head, _, payload = payload.partition("\r\n\r\n")
+                head, _, payload = payload.partition("\n\n")
             cost = 0.0
             for line in head.splitlines():
                 if line.lower().startswith("x-carpe-cost-usdc-micro:"):
