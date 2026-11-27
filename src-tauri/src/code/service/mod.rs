@@ -50,6 +50,7 @@
 
 mod auto_routes;
 mod http;
+pub mod unattended;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1509,6 +1510,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
         ("POST", path @ ("/auto/judge" | "/auto/observe" | "/auto/serve" | "/auto/runtime")) => {
             auto_routes::route(path, request, own_token).await
         }
+        // Whether a refusal was made with no person to ask (C8.1, finishing pass).
+        ("POST", "/approvals/unattended") => unattended::route(request, own_token).await,
         // The sessions that received a secret's content (lot C3.5, third
         // and fourth passes, `code::rules::secret_sessions`): marked when a
         // call that may send one ran, and an approved `read_file` of a

@@ -1040,8 +1040,13 @@ async fn drive<W: Write>(
                             (answer, if answer == ApprovalDecision::Deny { Resolver::Policy } else { Resolver::User })
                         } else {
                             // Any other run: the policy, then the person's
-                            // gesture at the terminal (C8.1, pass 3).
-                            (card_decision(ctx.args, kind, &rule).await, Resolver::Policy)
+                            // gesture at the terminal (C8.1, pass 3), a
+                            // refusal noted with who made it (C8.1, the
+                            // finishing pass of passes 12 and 13).
+                            (
+                                card_decision(ctx.args, kind, &rule, &ctx.state.run_id).await,
+                                Resolver::Policy,
+                            )
                         };
                         let decision = answer_request(
                             gateway,
@@ -1079,7 +1084,7 @@ async fn drive<W: Write>(
                                 &runtime_session,
                                 &request_id,
                                 kind,
-                                card_decision(ctx.args, kind, &rule).await,
+                                card_decision(ctx.args, kind, &rule, &ctx.state.run_id).await,
                             )
                             .await;
                             ctx.out.emit(CodeEvent::ApprovalResolved {
@@ -1371,6 +1376,7 @@ async fn card_decision(
     args: &RunArgs,
     kind: ApprovalKind,
     (rule, subject): &(Option<String>, String),
+    run_id: &str,
 ) -> ApprovalDecision {
     if kind != ApprovalKind::Command {
         return args.approvals.decide(rule.as_deref());
@@ -1381,8 +1387,8 @@ async fn card_decision(
         subject.clone(),
         args.allow.clone(),
     );
-    tokio::task::spawn_blocking(move || {
-        super::gesture::decide(
+    let decided = tokio::task::spawn_blocking(move || {
+        super::gesture::decide_by(
             policy,
             rule.as_deref(),
             &subject,
@@ -1391,7 +1397,22 @@ async fn card_decision(
         )
     })
     .await
-    .unwrap_or(ApprovalDecision::Deny)
+    .unwrap_or((ApprovalDecision::Deny, false));
+    noted(run_id, decided)
+}
+
+/// A command card's answer, a refusal noted with who made it before the
+/// runtime is told (finishing pass of C8.1's passes 12 and 13): the
+/// runtime words every refusal as the user's, and the plugin says one no
+/// person made as such (`code::service::unattended`).
+pub(super) fn noted(
+    run_id: &str,
+    (decision, by_person): (ApprovalDecision, bool),
+) -> ApprovalDecision {
+    if decision == ApprovalDecision::Deny {
+        crate::code::service::unattended::note_refusal(run_id, by_person);
+    }
+    decision
 }
 
 /// The clean verdict of a run in Auto (lot C8.1, pass 3,
