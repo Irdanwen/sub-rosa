@@ -351,9 +351,9 @@ pub fn snapshot(folder: &Path, person: &source::Person) -> Result<(Snapshot, boo
     let rules = person.rules.as_deref().ok_or_else(no_rules)?;
     let opened = crate::code::structure::walk::Folder::open(folder)?;
     let marks = source::Marks::read(Some(rules), folder);
-    let mut names = source::OtherNames::new(folder, person.home.as_deref());
+    let names = source::OtherNames::new(folder, person.home.as_deref(), &marks);
     let deadline = crate::code::structure::walk::Deadline::after(WALK_BUDGET);
-    let (files, mut truncated) = source::list(&opened, &marks, &mut names, deadline);
+    let (files, mut truncated) = source::list(&opened, &marks, deadline);
     let mut out = Snapshot::new();
     for relative in files {
         if deadline.passed() {

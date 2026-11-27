@@ -20,9 +20,10 @@
 //! M2): a file with more than one name is kept out when it is another name
 //! of a secret, by lot C3.5's own rule (`secret_index::secret_named_by`:
 //! a secret of the folder, a file of the home's credential folders), or of
-//! a file the nets above keep out; and when that cannot be told (the
-//! folder's index of secrets unfinished). A link is never followed (the
-//! walk's). The marks are asked of the process that carries the wiki
+//! a file the nets above keep out, found by a walk of its own that skips
+//! nothing (no ignore file, no depth cut); and when that cannot be told
+//! (that walk or the folder's index of secrets unfinished). A link is
+//! never followed. The marks are asked of the process that carries the wiki
 //! ([`Person`]): the wiki knows no rules file of its own (M1).
 //!
 //! What remains is text the wiki can read: a closed list of extensions and
@@ -186,31 +187,95 @@ pub fn readable_name(relative: &Path) -> bool {
         .is_some_and(|(_, extension)| EXTENSIONS.contains(&extension))
 }
 
+/// How long the walk of a folder's sensitive files may take, and how many
+/// entries it may meet: past either, it did not see everything.
+const SENSITIVE_WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+const SENSITIVE_WALK_ENTRIES: usize = 200_000;
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller entry bound for this test thread's walks.
+    pub static TEST_SENSITIVE_ENTRIES: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The identities of the folder's sensitive files of more than one name (a
+/// mark, C3.5's names, the council's list), found by a walk of its own that
+/// skips nothing: no ignore file, no depth cut, `.git` included, links never
+/// followed. `false` with them when it did not see everything (cut by its
+/// bounds, a folder or an entry it could not read).
+fn sensitive_ids(root: &Path, marks: &Marks) -> (HashSet<(u64, u64)>, bool) {
+    #[cfg(test)]
+    let limit = TEST_SENSITIVE_ENTRIES
+        .with(std::cell::Cell::get)
+        .unwrap_or(SENSITIVE_WALK_ENTRIES);
+    #[cfg(not(test))]
+    let limit = SENSITIVE_WALK_ENTRIES;
+    let started = std::time::Instant::now();
+    let mut ids = HashSet::new();
+    let mut met = 0usize;
+    let mut stack = vec![PathBuf::new()];
+    while let Some(relative) = stack.pop() {
+        let Ok(listing) = std::fs::read_dir(root.join(&relative)) else {
+            return (ids, false);
+        };
+        for entry in listing {
+            met += 1;
+            if met > limit || started.elapsed() > SENSITIVE_WALK_BUDGET {
+                return (ids, false);
+            }
+            let Ok(entry) = entry else {
+                return (ids, false);
+            };
+            let Ok(kind) = entry.file_type() else {
+                return (ids, false);
+            };
+            let child = relative.join(entry.file_name());
+            if kind.is_dir() {
+                stack.push(child);
+                continue;
+            }
+            // A link is never followed; what it names is judged by its own
+            // name where it is.
+            if !kind.is_file() || !excluded(&child, marks) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                return (ids, false);
+            };
+            if let Some(id) = secret_index::shared_id_of(&meta) {
+                ids.insert(id);
+            }
+        }
+    }
+    (ids, true)
+}
+
 /// The other names of a folder's secrets, judged when a file with more
 /// than one name is met (a folder without one pays nothing).
 pub struct OtherNames {
     root: PathBuf,
     home: Option<PathBuf>,
-    /// The files the nets keep out that the walk met, by name.
-    kept_out: Vec<PathBuf>,
+    marks: Marks,
     index: OnceLock<Arc<secret_index::Index>>,
-    kept_out_ids: OnceLock<HashSet<(u64, u64)>>,
+    sensitive: OnceLock<(HashSet<(u64, u64)>, bool)>,
 }
 
 impl OtherNames {
     #[must_use]
-    pub fn new(root: &Path, home: Option<&Path>) -> Self {
+    pub fn new(root: &Path, home: Option<&Path>, marks: &Marks) -> Self {
         Self {
             root: root.to_path_buf(),
             home: home.map(Path::to_path_buf),
-            kept_out: Vec::new(),
+            marks: marks.clone(),
             index: OnceLock::new(),
-            kept_out_ids: OnceLock::new(),
+            sensitive: OnceLock::new(),
         }
     }
 
     /// Whether the open file `meta` describes is another name of a secret,
-    /// or may be one: never read when it is.
+    /// or may be one: never read when it is. Fail closed: what cannot be
+    /// told (a walk that did not see everything, no home) is one.
     #[must_use]
     pub fn is_another_name(&self, meta: &std::fs::Metadata) -> bool {
         let Some(id) = secret_index::shared_id_of(meta) else {
@@ -220,42 +285,24 @@ impl OtherNames {
             // The home's credential folders cannot be looked at: not known.
             return true;
         };
+        let (ids, complete) = self
+            .sensitive
+            .get_or_init(|| sensitive_ids(&self.root, &self.marks));
+        if !*complete || ids.contains(&id) {
+            return true;
+        }
         let index = self
             .index
             .get_or_init(|| secret_index::for_root(&self.root));
-        if !index.complete {
-            return true;
-        }
-        if secret_index::secret_named_by(id, Some(index), home).is_some() {
-            return true;
-        }
-        self.kept_out_ids
-            .get_or_init(|| {
-                self.kept_out
-                    .iter()
-                    .filter_map(|relative| secret_index::shared_id(&self.root.join(relative)))
-                    .collect()
-            })
-            .contains(&id)
+        !index.complete || secret_index::secret_named_by(id, Some(index), home).is_some()
     }
 }
 
-/// The files of the folder the wiki takes, and whether the list was cut;
-/// `names` learns the files the nets kept out.
+/// The files of the folder the wiki takes, and whether the list was cut.
 #[must_use]
-pub fn list(
-    folder: &Folder,
-    marks: &Marks,
-    names: &mut OtherNames,
-    deadline: Deadline,
-) -> (Vec<PathBuf>, bool) {
-    let kept_out = &mut names.kept_out;
+pub fn list(folder: &Folder, marks: &Marks, deadline: Deadline) -> (Vec<PathBuf>, bool) {
     let (mut files, mut truncated) = folder.every_file(deadline, &mut |relative| {
-        if excluded(relative, marks) {
-            kept_out.push(relative.to_path_buf());
-            return false;
-        }
-        readable_name(relative)
+        readable_name(relative) && !excluded(relative, marks)
     });
     if files.len() > MAX_FILES {
         files.truncate(MAX_FILES);

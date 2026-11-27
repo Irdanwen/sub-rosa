@@ -365,6 +365,87 @@ fn another_name_of_a_secret_never_enters() {
     assert!(!wiki.files.contains_key("docs/notes.txt"));
 }
 
+/// The walk of the sensitive files skips nothing the folder's walk skips:
+/// a marked file in a folder `.gitignore` names, and one deeper than the
+/// folder's walk goes, are found, and another name of each stays out.
+#[test]
+fn another_name_of_a_marked_file_the_folders_walk_never_sees_stays_out() {
+    let deep: String = (0..crate::code::structure::walk::MAX_DEPTH + 2)
+        .map(|_| "d/")
+        .collect::<String>();
+    let deep_file = format!("{deep}vault-deep.txt");
+    let toy = toy(&[
+        ("src/app.py", PY),
+        (".gitignore", "private/\n"),
+        (
+            "private/vault.txt",
+            "CANARY-IGNORED-51 line\nline two\nline three\n",
+        ),
+        (&deep_file, "CANARY-DEEP-52 line\nline two\nline three\n"),
+    ]);
+    std::fs::write(
+        toy.data.join(crate::code::rules::FILE_NAME),
+        serde_json::json!({"rules": [
+            {"tool": "secret_file", "pattern": "private/vault.txt", "action": "deny"},
+            {"tool": "secret_file", "pattern": "vault-deep.txt", "action": "deny"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let folder = &toy.folder;
+    std::fs::create_dir_all(folder.join("docs")).unwrap();
+    std::fs::hard_link(
+        folder.join("private/vault.txt"),
+        folder.join("docs/ignored-copy.txt"),
+    )
+    .unwrap();
+    std::fs::hard_link(folder.join(&deep_file), folder.join("docs/deep-copy.txt")).unwrap();
+    let (snapshot, _) = super::snapshot(folder, &toy.person()).unwrap();
+    assert!(snapshot.contains_key("src/app.py"));
+    for out in [
+        "docs/ignored-copy.txt",
+        "docs/deep-copy.txt",
+        "private/vault.txt",
+    ] {
+        assert!(!snapshot.contains_key(out), "{out} was read");
+    }
+    assert!(snapshot
+        .values()
+        .all(|text| !text.contains("CANARY-IGNORED-51") && !text.contains("CANARY-DEEP-52")));
+}
+
+/// A walk of the sensitive files that does not see everything: any file of
+/// more than one name is not known, so it stays out (fail closed).
+#[test]
+fn when_the_sensitive_walk_is_cut_a_file_of_two_names_stays_out() {
+    let toy = toy(&[
+        ("src/app.py", PY),
+        (
+            "src/shared.py",
+            "def shared():\n    return 7\n\n\ndef other():\n    return 8\n",
+        ),
+    ]);
+    std::fs::hard_link(
+        toy.folder.join("src/shared.py"),
+        toy.folder.join("src/twin.py"),
+    )
+    .unwrap();
+    let (whole, _) = super::snapshot(&toy.folder, &toy.person()).unwrap();
+    assert!(
+        whole.contains_key("src/twin.py"),
+        "a walk that saw everything lets it in"
+    );
+    super::source::TEST_SENSITIVE_ENTRIES.with(|limit| limit.set(Some(1)));
+    let cut = super::snapshot(&toy.folder, &toy.person());
+    super::source::TEST_SENSITIVE_ENTRIES.with(|limit| limit.set(None));
+    let (cut, _) = cut.unwrap();
+    assert!(
+        cut.contains_key("src/app.py"),
+        "a file of one name is still read"
+    );
+    assert!(!cut.contains_key("src/twin.py") && !cut.contains_key("src/shared.py"));
+}
+
 // ---------------------------------------------------------------------------
 // M3: a citation is never moved by a guess
 // ---------------------------------------------------------------------------

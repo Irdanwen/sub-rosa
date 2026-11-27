@@ -36,7 +36,7 @@ pub const MAX_FILES: usize = 20_000;
 /// Longest a request's walk and parsing run together.
 pub const REQUEST_BUDGET: Duration = Duration::from_secs(20);
 /// Deepest folder a walk enters.
-const MAX_DEPTH: usize = 64;
+pub(crate) const MAX_DEPTH: usize = 64;
 
 /// When a request must stop: shared by its walk and its parsing, checked
 /// file by file.
