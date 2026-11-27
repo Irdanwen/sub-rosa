@@ -212,6 +212,11 @@ pub enum SetAside {
     NoRoom,
     /// The rival is not the card's module.
     NotTheModule,
+    /// The input is out of the card's domain (pass 6): not of the types,
+    /// or not of the number, the signature writes.
+    OutOfDomain,
+    /// The operator refused the seat's model: said, no other model asked.
+    SeatRefused,
     /// A check failed on the rival, or could not run on it: condition (a).
     ChecksRed,
     /// The rival and the builder's code give the same result: condition (b).
@@ -233,6 +238,9 @@ pub struct Contestation {
     pub rival: Option<Outcome>,
     pub why: String,
     pub detail: String,
+    /// The rival and its input, as the seat wrote them: what the check
+    /// author's round runs again (`answer`).
+    pub proposal: Option<Rival>,
 }
 
 /// The judgement: proved only when every check passed on the rival (a)
@@ -260,4 +268,269 @@ pub fn judge(
 pub fn input_text(rival: &Rival) -> String {
     let args: Vec<String> = rival.args.iter().map(ToString::to_string).collect();
     super::exec::kept(&format!("{}({})", rival.call, args.join(", ")))
+}
+
+// --- Pass 6: the seat's model, its failures, the card's domain -------------
+
+/// The seat's model (pass 6): served by Carpe Diem on `/v1` in a TEE
+/// (attested, end to end encrypted), of the deepseek family, neither the
+/// check author's (kimi) nor the builder's (qwen), C7.1's rule. Chosen on a
+/// sample of 15 cards against the other models served that day (ADR-0132,
+/// the addendum of pass 6). One model: a refusal of it is said, never
+/// answered by asking another.
+pub const SEAT_MODEL: &str = "e2ee-deepseek-v4-1-flash-1017";
+
+/// Why the seat gave no reply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeatFailure {
+    /// The operator refused the seat's model (gone upstream, unknown): said
+    /// with its cause, no other model asked.
+    ModelRefused(String),
+    /// Anything else: no key, the network, a status, a body not read.
+    Unavailable(String),
+}
+
+/// Where a key and a base come from (the app's settings, or a test's).
+pub type Credentials = dyn Fn() -> Option<(String, String)> + Send + Sync;
+
+/// The objection seat on Carpe Diem: one request to `/v1/chat/completions`
+/// with [`SEAT_MODEL`], [`SYSTEM`] and the message, bounded in tokens and
+/// in time.
+pub struct CarpeSeat {
+    pub(crate) model: String,
+    credentials: Box<Credentials>,
+    /// What the replies used, for the caller's accounting: (prompt,
+    /// completion) tokens.
+    pub(crate) used: std::sync::Mutex<Vec<(u64, u64)>>,
+}
+
+impl CarpeSeat {
+    #[must_use]
+    pub fn new(credentials: Box<Credentials>) -> Self {
+        Self::on(SEAT_MODEL, credentials)
+    }
+
+    /// The same seat on another model: the choice of the seat's model is
+    /// measured on a sample before it is written in [`SEAT_MODEL`].
+    #[must_use]
+    pub(crate) fn on(model: &str, credentials: Box<Credentials>) -> Self {
+        Self {
+            model: model.to_string(),
+            credentials,
+            used: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+/// Whether a refused call refused the MODEL: a 400 or a 404 whose code is
+/// `MODEL_ERROR`, or whose message says the model is gone or unknown.
+#[must_use]
+pub fn refused_the_model(status: u16, body: &str) -> bool {
+    if !matches!(status, 400 | 404) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    lower.contains("model_error")
+        || lower.contains("no longer available")
+        || lower.contains("unknown model")
+        || lower.contains("model not found")
+}
+
+impl super::ObjectionSeat for CarpeSeat {
+    fn contest(&self, message: &str) -> Result<String, SeatFailure> {
+        let Some((base, key)) = (self.credentials)() else {
+            return Err(SeatFailure::Unavailable("no Carpe Diem key".into()));
+        };
+        let root = crate::carpe_diem::settings::operator_root_of(base.trim());
+        let secure = root.starts_with("https://") || root.starts_with("http://127.0.0.1:");
+        if !secure {
+            return Err(SeatFailure::Unavailable(
+                "the operator's address is not HTTPS".into(),
+            ));
+        }
+        let url = format!("{root}/v1/chat/completions");
+        let body = serde_json::json!({
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": SYSTEM},
+                {"role": "user", "content": message},
+            ],
+            "max_tokens": 12000,
+            "temperature": 0,
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| SeatFailure::Unavailable(error.to_string()))?;
+        let answered: Result<(u16, String), String> = runtime.block_on(async move {
+            let client = crate::http_client::credentialed(std::time::Duration::from_secs(240))
+                .build()
+                .map_err(|error| error.to_string())?;
+            let response = client
+                .post(&url)
+                .bearer_auth(key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            let text = response.text().await.map_err(|error| error.to_string())?;
+            Ok((status, text))
+        });
+        let (status, text) = answered.map_err(SeatFailure::Unavailable)?;
+        if refused_the_model(status, &text) {
+            return Err(SeatFailure::ModelRefused(format!(
+                "Carpe Diem refused the seat's model {} ({status}): {}",
+                self.model,
+                text.chars().take(200).collect::<String>()
+            )));
+        }
+        if status != 200 {
+            return Err(SeatFailure::Unavailable(format!("status {status}")));
+        }
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|_| SeatFailure::Unavailable("a body the app does not read".into()))?;
+        if let Ok(mut used) = self.used.lock() {
+            used.push((
+                value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+                value["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+            ));
+        }
+        value["choices"][0]["message"]["content"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| SeatFailure::Unavailable("no content".into()))
+    }
+}
+
+/// Whether `args` call `call` within the card's domain (pass 6): the
+/// number of arguments the signature takes, and each argument of the type
+/// the interface writes (`str`/`string`, `int`, `float`/`number`,
+/// `bool`/`boolean`, a list or `T[]`, a `dict`/`object`, `None`/`null` only
+/// where the type allows it). Checked by the app on the form received,
+/// never by the seat. A type the app does not read constrains nothing.
+pub fn in_domain(interface: &str, call: &str, args: &[serde_json::Value]) -> Result<(), String> {
+    let Some(params) = signature(interface, call) else {
+        return Err(format!("the card writes no signature for {call}"));
+    };
+    let starred = params.iter().any(|param| param.starred);
+    let required = params
+        .iter()
+        .filter(|param| !param.starred && !param.defaulted)
+        .count();
+    let total = params.iter().filter(|param| !param.starred).count();
+    if args.len() < required || (!starred && args.len() > total) {
+        return Err(format!(
+            "{call} takes {required} to {total} arguments, the input gives {}",
+            args.len()
+        ));
+    }
+    for (param, arg) in params.iter().filter(|param| !param.starred).zip(args) {
+        if let Some(kind) = &param.kind {
+            if !fits(kind, arg) {
+                return Err(format!(
+                    "{} is {kind} by the card, the input gives {}",
+                    param.name,
+                    super::exec::kept(&arg.to_string())
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Typed {
+    name: String,
+    kind: Option<String>,
+    defaulted: bool,
+    starred: bool,
+}
+
+fn signature(interface: &str, call: &str) -> Option<Vec<Typed>> {
+    let pattern = regex::Regex::new(&format!(r"\b{}\s*\(", regex::escape(call))).ok()?;
+    let found = pattern.find(interface)?;
+    let open = found.end() - 1;
+    let close = super::vet::closing(interface, open)?;
+    let inside = &interface[open + 1..close];
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut current = String::new();
+    let mut parts = Vec::new();
+    for c in inside.chars() {
+        match c {
+            '[' | '(' | '{' | '<' => depth += 1,
+            ']' | ')' | '}' | '>' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(std::mem::take(&mut current));
+                continue;
+            }
+            _ => {}
+        }
+        current.push(c);
+    }
+    parts.push(current);
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() || matches!(part, "self" | "&self" | "/" | "*") {
+            continue;
+        }
+        let starred = part.starts_with('*') || part.starts_with("...");
+        let (head, defaulted) = match part.split_once('=') {
+            Some((head, _)) => (head, true),
+            None => (part, part.ends_with('?')),
+        };
+        let (name, kind) = match head.split_once(':') {
+            Some((name, kind)) => (name.trim(), Some(kind.trim().to_string())),
+            None => (head.trim(), None),
+        };
+        out.push(Typed {
+            name: name
+                .trim_start_matches(['*', '.'])
+                .trim_end_matches('?')
+                .to_string(),
+            kind: kind.filter(|kind| !kind.is_empty()),
+            defaulted,
+            starred,
+        });
+    }
+    Some(out)
+}
+
+/// Whether `value` fits the written type `kind`.
+fn fits(kind: &str, value: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    let kind = kind.trim();
+    // A union: any branch.
+    if kind.contains('|') {
+        return kind.split('|').any(|branch| fits(branch, value));
+    }
+    if let Some(inner) = kind
+        .strip_prefix("Optional[")
+        .and_then(|rest| rest.strip_suffix(']'))
+    {
+        return value.is_null() || fits(inner, value);
+    }
+    let element = |inner: &str| -> bool {
+        value
+            .as_array()
+            .is_some_and(|items| items.iter().all(|item| fits(inner, item)))
+    };
+    if let Some(inner) = kind.strip_suffix("[]") {
+        return element(inner);
+    }
+    for prefix in ["list[", "List[", "Sequence[", "Array<"] {
+        if let Some(inner) = kind.strip_prefix(prefix) {
+            return element(inner.trim_end_matches([']', '>']));
+        }
+    }
+    match kind {
+        "str" | "string" | "&str" | "String" => matches!(value, Value::String(_)),
+        "int" | "usize" | "i64" | "u64" | "i32" | "u32" => value.is_i64() || value.is_u64(),
+        "float" | "number" | "f64" | "f32" => value.is_number(),
+        "bool" | "boolean" => value.is_boolean(),
+        "list" | "tuple" | "Array" => value.is_array(),
+        "dict" | "object" | "Record<string, unknown>" => value.is_object(),
+        "None" | "null" | "undefined" => value.is_null(),
+        _ => true,
+    }
 }

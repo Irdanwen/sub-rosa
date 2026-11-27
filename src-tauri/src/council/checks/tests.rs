@@ -1983,3 +1983,204 @@ fn an_answer_is_read_to_a_bound_and_what_is_kept_is_cut() {
     );
     assert_eq!(super::exec::kept("short"), "short");
 }
+
+// --- Pass 6: the author's round, the domain, the seat's model ----------------
+
+fn proved_on(input: &str, builder: &str, rival: &str) -> objection::Contestation {
+    objection::Contestation {
+        proved: true,
+        set_aside: None,
+        input: input.into(),
+        builder: Some(objection::Outcome::Value(builder.into())),
+        rival: Some(objection::Outcome::Value(rival.into())),
+        why: String::new(),
+        detail: String::new(),
+        proposal: None,
+    }
+}
+
+/// The author is told the input and both results, never which is the
+/// builder's: the order is the seed's, and no word names a side.
+#[test]
+fn the_author_never_learns_which_result_is_the_builders() {
+    let files = vec![CheckFile {
+        path: "tests/test_a.py".into(),
+        content: "def test_a():\n    assert slugify('A') == 'a'\n".into(),
+    }];
+    let judged = proved_on("slugify(\"a_b\")", "\"a-b\"", "\"a_b\"");
+    let even = super::answer::question(
+        "slugify(text: str) -> str",
+        &files,
+        Ecosystem::Pytest,
+        &judged,
+        2,
+    );
+    let odd = super::answer::question(
+        "slugify(text: str) -> str",
+        &files,
+        Ecosystem::Pytest,
+        &judged,
+        3,
+    );
+    for message in [&even, &odd] {
+        assert!(
+            message.contains("\"a-b\"") && message.contains("\"a_b\""),
+            "{message}"
+        );
+        let lower = message.to_ascii_lowercase();
+        assert!(
+            !lower.contains("builder") && !lower.contains("rival") && !lower.contains("coder"),
+            "{message}"
+        );
+    }
+    let first = |message: &str| {
+        message
+            .split("One implementation gives: ")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert_ne!(first(&even), first(&odd), "the order is the seed's");
+    assert!(super::answer::SYSTEM.contains("you are not told which"));
+}
+
+/// The author's reply: a checks block, or one undecided block; anything
+/// else unread.
+#[test]
+fn the_authors_answer_is_a_check_or_the_card_does_not_decide() {
+    use super::answer::{read, Answer};
+    match read(Some(
+        "```subrosa-undecided\n{\"why\": \"the card says nothing of underscores\"}\n```",
+    )) {
+        Answer::Undecided(why) => assert!(why.contains("underscores")),
+        other => panic!("{other:?}"),
+    }
+    let checks = "```subrosa-checks\n{\"ecosystem\": \"pytest\", \"files\": [{\"path\": \"tests/test_e.py\", \"content\": \"def test_e():\\n    assert slugify('a_b') == 'a-b'\\n\"}]}\n```";
+    assert!(matches!(read(Some(checks)), Answer::Check(files) if files.len() == 1));
+    assert!(matches!(read(Some("I think so.")), Answer::Unread(_)));
+    assert!(matches!(read(None), Answer::Unread(_)));
+}
+
+/// Point 2: the input must be in the card's domain, checked by the app on
+/// the form received.
+#[test]
+fn an_input_out_of_the_cards_domain_is_no_proof() {
+    use objection::in_domain;
+    let py = "slugify(text: str) -> str, in slug.py";
+    assert!(in_domain(py, "slugify", &[serde_json::json!("a_b")]).is_ok());
+    assert!(in_domain(py, "slugify", &[serde_json::json!(null)]).is_err());
+    assert!(in_domain(py, "slugify", &[serde_json::json!(3)]).is_err());
+    assert!(in_domain(py, "slugify", &[]).is_err());
+    assert!(in_domain(
+        py,
+        "slugify",
+        &[serde_json::json!("a"), serde_json::json!("b")]
+    )
+    .is_err());
+    let js = "export function process(lines: string[]): string[], in src/pipeline.mjs";
+    assert!(in_domain(js, "process", &[serde_json::json!(["a", "b"])]).is_ok());
+    assert!(in_domain(js, "process", &[serde_json::json!(["a", 1])]).is_err());
+    assert!(in_domain(js, "process", &[serde_json::json!("a")]).is_err());
+    let optional = "find(name: Optional[str], limit: int = 3)";
+    assert!(in_domain(optional, "find", &[serde_json::json!(null)]).is_ok());
+    assert!(in_domain(
+        optional,
+        "find",
+        &[serde_json::json!("x"), serde_json::json!(2)]
+    )
+    .is_ok());
+    assert!(in_domain(
+        optional,
+        "find",
+        &[serde_json::json!("x"), serde_json::json!(2.5)]
+    )
+    .is_err());
+    // A name the card writes no signature for: no proof.
+    assert!(in_domain(py, "other", &[serde_json::json!("a")]).is_err());
+    // A type the app does not read constrains nothing.
+    assert!(in_domain("parse(text: Doc)", "parse", &[serde_json::json!({"a": 1})]).is_ok());
+}
+
+/// Point 3: a refusal of the seat's model by the operator is said with its
+/// cause, and no other model is asked: one request, with the seat's model.
+#[test]
+fn a_refused_seat_model_is_said_and_no_other_model_is_asked() {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(4) {
+            let Ok(mut stream) = stream else { break };
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut buffer = vec![0u8; 65536];
+            let mut read = 0;
+            // The headers, then the body by its length.
+            loop {
+                let n = stream.read(&mut buffer[read..]).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                read += n;
+                let text = String::from_utf8_lossy(&buffer[..read]).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if read >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            kept.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&buffer[..read]).to_string());
+            let body = "{\"code\": \"MODEL_ERROR\", \"error\": {\"message\": \"This model is no longer available upstream.\"}}";
+            let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    let seat = objection::CarpeSeat::new(Box::new(move || {
+        Some((
+            format!("http://127.0.0.1:{port}"),
+            "cdm_test_only".to_string(),
+        ))
+    }));
+    let answered = super::ObjectionSeat::contest(&seat, "the message");
+    match answered {
+        Err(objection::SeatFailure::ModelRefused(cause)) => {
+            assert!(
+                cause.contains(objection::SEAT_MODEL) && cause.contains("400"),
+                "{cause}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one request, no other model asked: {seen:?}");
+    assert!(
+        seen[0].contains(&format!("\"model\":\"{}\"", objection::SEAT_MODEL)),
+        "{}",
+        seen[0]
+    );
+    assert!(objection::refused_the_model(
+        400,
+        "{\"code\": \"MODEL_ERROR\"}"
+    ));
+    assert!(!objection::refused_the_model(500, "MODEL_ERROR"));
+    assert!(!objection::refused_the_model(
+        400,
+        "{\"error\": \"bad input\"}"
+    ));
+}

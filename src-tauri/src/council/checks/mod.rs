@@ -78,6 +78,7 @@
 //!   contested". The person is never asked about a stub or a mutant.
 
 pub mod adopt;
+pub mod answer;
 pub mod deps;
 pub mod exec;
 pub mod framework;

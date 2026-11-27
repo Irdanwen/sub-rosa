@@ -111,18 +111,20 @@ pub fn read(data_dir: &Path, folder: &Path, cards: &[CardChecks]) -> Option<Team
             (other, ..) => other,
         };
         let mut line = format!("{}: {}", card.title, status_phrase(standing_of));
-        // The label (pass 5): a contestation proved on the author's second
-        // batch, the checks accepting two behaviours for one input, in
-        // sight of the review; never a green taken away.
-        let contested = report
+        // Pass 6: no label on the checks. A card whose author said the
+        // card does not decide an input goes on with that sentence, for the
+        // pilot to read.
+        if let Some(input) = report
             .as_ref()
-            .and_then(|report| report.get("contested"))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|items| !items.is_empty());
-        if contested {
+            .and_then(|report| report.get("undecided"))
+            .and_then(serde_json::Value::as_str)
+        {
             line.push_str(&format!(
                 " ({})",
-                crate::tr!("the checks accept two behaviours for one input: a rival proved it")
+                crate::tr!(
+                    "the card does not say what {input} must return",
+                    input = input
+                )
             ));
         }
         match standing_of {

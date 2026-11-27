@@ -152,7 +152,9 @@ impl probe::Runner for Probing<'_> {
 /// [`super::objection::SYSTEM`]),
 /// `None` when it failed. Asked at the control (`exec::Control::seat`).
 pub trait ObjectionSeat: Sync {
-    fn contest(&self, message: &str) -> Option<String>;
+    /// The seat's reply, or why there is none (pass 6: a refusal of the
+    /// seat's model is said with its cause, never answered by another).
+    fn contest(&self, message: &str) -> Result<String, super::objection::SeatFailure>;
 }
 
 /// What adoption ended with. Made once per batch, read at once: the size

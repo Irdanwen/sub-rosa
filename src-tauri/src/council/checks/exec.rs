@@ -1513,15 +1513,15 @@ pub struct Report {
     /// The builder's diff holds code, but no mutant of it was drawn, or
     /// none could run: said as such, never read as a probe passed.
     pub no_mutant_drawn: bool,
-    /// The objection seat's contestations (the adoption's, and this
-    /// control's when it was asked): the label "checks contested".
-    pub contested: Vec<super::Note>,
     /// A proved contestation on a batch never sent back: back to its
     /// author, once, with the input and both results.
     pub back_to_author: bool,
     /// The seat's rival, judged by the app (pass 5): proved, or set aside
     /// and why. `None`: no seat, or not a verified green.
     pub contestation: Option<super::objection::Contestation>,
+    /// The input the check author said the card does not decide (pass 6,
+    /// `answer`): the card goes on with that sentence, for the pilot.
+    pub undecided: Option<String>,
     pub at: String,
 }
 
@@ -1564,9 +1564,9 @@ fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report
         mutants: Vec::new(),
         mutation_seed: None,
         no_mutant_drawn: false,
-        contested: Vec::new(),
         back_to_author: false,
         contestation: None,
+        undecided: None,
         at: chrono::Utc::now().to_rfc3339(),
     }
 }
@@ -1782,23 +1782,11 @@ fn decide(control: &Control<'_>) -> Report {
     if done.status == Status::Green {
         if let Some(seat) = control.seat {
             let judged = contest(control, &loaded, seat);
-            if judged.proved {
-                let note = super::Note {
-                    rule: "two_behaviours".into(),
-                    path: String::new(),
-                    detail: format!(
-                        "The checks accept two behaviours for {}: the builder's code gives {}, a rival that passes every check gives {}.",
-                        judged.input,
-                        outcome_text(judged.builder.as_ref()),
-                        outcome_text(judged.rival.as_ref())
-                    ),
-                };
-                if loaded.manifest.sufficiency.returned {
-                    done.contested.push(note);
-                } else {
-                    done.back_to_author = true;
-                    done.contested.push(note);
-                }
+            // Proved: the check author is asked to fix the input, once
+            // (pass 6, `answer`). After that round a new rival is counted
+            // only: it labels nothing and blocks nothing.
+            if judged.proved && !loaded.manifest.sufficiency.returned {
+                done.back_to_author = true;
             }
             done.contestation = Some(judged);
         }
@@ -1947,8 +1935,19 @@ fn contest(
         rival: None,
         why: String::new(),
         detail,
+        proposal: None,
     };
-    let rival = match objection::read(seat.contest(&message).as_deref()) {
+    let reply = match seat.contest(&message) {
+        Ok(reply) => reply,
+        // The seat's model refused: said, with its cause; no other model.
+        Err(objection::SeatFailure::ModelRefused(cause)) => {
+            return set_aside(SetAside::SeatRefused, String::new(), cause)
+        }
+        Err(objection::SeatFailure::Unavailable(cause)) => {
+            return set_aside(SetAside::Unread, String::new(), cause)
+        }
+    };
+    let rival = match objection::read(Some(&reply)) {
         Reply::Rival(rival) => rival,
         Reply::None => return set_aside(SetAside::NoRoom, String::new(), String::new()),
         Reply::Unread(why) => return set_aside(SetAside::Unread, String::new(), why),
@@ -1964,6 +1963,12 @@ fn contest(
                 rival.path
             ),
         );
+    }
+    // The input must be in the card's domain (pass 6), checked by the app
+    // on the form received: not of the types or the number the signature
+    // writes, no proof.
+    if let Err(why) = objection::in_domain(&loaded.manifest.interface, &rival.call, &rival.args) {
+        return set_aside(SetAside::OutOfDomain, input, why);
     }
     let overlay = [CheckFile {
         path: rival.path.clone(),
@@ -1999,16 +2004,7 @@ fn contest(
         rival: Some(rival_outcome),
         why: rival.why.clone(),
         detail: String::new(),
-    }
-}
-
-fn outcome_text(outcome: Option<&super::objection::Outcome>) -> String {
-    use super::objection::Outcome;
-    match outcome {
-        Some(Outcome::Value(value)) => value.clone(),
-        Some(Outcome::Raised(name)) => format!("an exception {name}"),
-        Some(Outcome::Unknown(why)) => format!("nothing comparable ({why})"),
-        None => "nothing".into(),
+        proposal: Some(rival),
     }
 }
 
