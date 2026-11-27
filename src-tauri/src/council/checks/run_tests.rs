@@ -878,7 +878,11 @@ impl Live {
             let mut spent = self.spent.lock().unwrap();
             spent.0 += cost;
             spent.1 += 1;
-            spent.2.push(format!("{model} {cost:.6}"));
+            spent.2.push(format!(
+                "{model} {cost:.6} {} {}",
+                usage["prompt_tokens"].as_u64().unwrap_or(0),
+                usage["completion_tokens"].as_u64().unwrap_or(0)
+            ));
         }
         value["choices"][0]["message"]["content"]
             .as_str()
@@ -1267,7 +1271,8 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
         lines.push(line);
     }
     let (seat_usd, seat_calls) = seat_spent(&seat);
-    let (author_usd, author_calls, _) = live.spent.lock().unwrap().clone();
+    let (author_usd, author_calls, author_each) = live.spent.lock().unwrap().clone();
+    let seat_each: Vec<(u64, u64)> = seat.used.lock().unwrap().clone();
     let mut sorted = times.clone();
     sorted.sort_unstable();
     record(&format!(
@@ -1282,6 +1287,7 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
         &serde_json::json!({
             "cases": list.len(), "counts": counts, "of_note": cases_of_note, "times": times,
             "costs": costs, "seat_calls": seat_calls, "author_calls": author_calls,
+            "author_each": author_each, "seat_each": seat_each,
             "usd": seat_usd + author_usd, "lines": lines,
         }),
     );
