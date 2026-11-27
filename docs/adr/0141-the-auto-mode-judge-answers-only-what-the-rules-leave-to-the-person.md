@@ -2064,7 +2064,21 @@ low defects, each fixed here with its test and its mutant.
     pinned runtime, so an update of Hermes that rewords them fails.
   Limits: the notes are matched in order, not by call; a refusal the
   runtime words otherwise leaves its note for the next one; the bundle
-  replay's own terminal question (lot C8.8) notes nothing.
+  replay's own terminal question (lot C8.8) notes nothing: a replay serves
+  recorded answers, so no model reads its refusal's words. At the merge
+  with C8.8 the full gate found the one place the words do count: a
+  replay compares each tool result with the recorded one, so a bundle
+  recorded with the new words diverged from its replay (the
+  `an_honest_divergence_names_its_step_and_its_cause` end to end), and a
+  bundle recorded before them would diverge if the replay used them.
+  The bundle's reading of a result (`bundle::record::quiet`, which
+  already drops what a clone always shows otherwise) reads the plugin's
+  four sentences as the runtime's four they replace: one refusal either
+  way, the runtime's words kept as the form, so the digests of bundles
+  recorded before stay valid. Whether a step was refused stays the
+  player's own note. Tests: `bundle::record`'s, and
+  `plugin_tests::a_bundle_reads_the_plugins_words_for_no_person_as_the_runtimes`
+  (the plugin's very output).
 - **The judge asks for no web search.** Its model announces
   `supportsWebSearch`; the operator's default is off, but nothing said
   so. The body now carries `venice_parameters: {"enable_web_search":

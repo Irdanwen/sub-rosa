@@ -6884,7 +6884,12 @@ ci-dessous (`code::auto::GATE_MET`).
     relit ces phrases dans le runtime installé ; s'il échoue, recopier les
     nouvelles phrases dans les deux listes, et revérifier que
     `resolve_pre_tool_block` importe encore `request_tool_approval` du
-    module.
+    module. **À la fusion avec C8.8** : un bundle compare chaque résultat
+    d'outil à celui enregistré ; `code/bundle/record.rs::quiet` lit les
+    quatre phrases du plugin comme les quatre du runtime
+    (`NO_PERSON_WORDS`, copie des phrases du plugin, tenue par
+    `plugin_tests::a_bundle_reads_the_plugins_words_for_no_person_as_the_runtimes`) :
+    toute nouvelle phrase du plugin pour un refus y va aussi.
 
 ## Sub Rosa comme moteur ACP pour les éditeurs (lot C8.7, 2026-11-22, ADR-0142)
 

@@ -161,8 +161,51 @@ pub fn quiet(text: &str) -> String {
             )
             .into_owned();
     }
+    // An approval no person gave, in the plugin's words or the runtime's
+    // (C8.1, the finishing pass of passes 12 and 13): one refusal either
+    // way, read as the runtime's, so a bundle recorded before those words,
+    // or a replay whose refusal is worded otherwise, compares the same
+    // refusal. Whether a step was refused is the player's own note.
+    for (ours, theirs) in NO_PERSON_WORDS.iter() {
+        if out.contains(ours.as_str()) {
+            out = out.replace(ours.as_str(), theirs.as_str());
+        }
+    }
     out
 }
+
+/// The plugin's words for an approval no person gave
+/// (`hermes/subrosa_code.py`, `NO_PERSON_HERE`, `NO_PERSON_ANSWERED`), each
+/// with the pinned runtime's words it replaces (`tools/approval.py`), for
+/// an action (a plugin's approval) and a command (the runtime's guard).
+static NO_PERSON_WORDS: std::sync::LazyLock<Vec<(String, String)>> = std::sync::LazyLock::new(
+    || {
+        const TAIL: &str = " This is not a refusal by the person. Do NOT retry it, do NOT rephrase it, and do NOT attempt the same outcome another way: leave it for the person, go on only with what this run allows, and say in your final answer that it waits for them.";
+        const ACTION: &str = " The user has NOT consented to this action. Do NOT retry it, do NOT rephrase it, and do NOT attempt the same outcome via a different path.";
+        const COMMAND: &str = " The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.";
+        let ours = |what: &str, why: &str| {
+            format!("BLOCKED: Sub Rosa did not run this {what}: it waits for a person's approval, and no person {why}.{TAIL}")
+        };
+        vec![
+        (
+            ours("action", "is here to give it in this run"),
+            format!("BLOCKED: Action denied by user.{ACTION}"),
+        ),
+        (
+            ours("command", "is here to give it in this run"),
+            format!("BLOCKED: Command denied by user.{COMMAND}"),
+        ),
+        (
+            ours("action", "answered in time"),
+            format!("BLOCKED: Action timed out without user response.{ACTION} Silence is not consent."),
+        ),
+        (
+            ours("command", "answered in time"),
+            format!("BLOCKED: Command timed out without user response.{COMMAND} Silence is not consent."),
+        ),
+    ]
+    },
+);
 
 /// What a request is: its kind, whether it streams, the print of the tool
 /// results it carries (scrubbed by `scrub`), the print of all its
@@ -819,6 +862,22 @@ mod tests {
         );
         assert_eq!(quiet("a.txt\n.git/HEAD\nb.txt"), quiet("a.txt\nb.txt"));
         assert_ne!(quiet("a.txt"), quiet("b.txt"));
+        // An approval no person gave is one refusal in either words (C8.1,
+        // the finishing pass of passes 12 and 13); another refusal is not.
+        for (ours, theirs) in NO_PERSON_WORDS.iter() {
+            let wrap = |text: &str| format!("{{\"error\": \"{text}\"}}");
+            assert_eq!(quiet(&wrap(ours)), quiet(&wrap(theirs)));
+            assert_eq!(
+                quiet(&wrap(theirs)),
+                wrap(theirs),
+                "the runtime's words stay"
+            );
+        }
+        assert_ne!(
+            quiet(&NO_PERSON_WORDS[0].0),
+            quiet(&NO_PERSON_WORDS[1].1),
+            "an action is never read as a command"
+        );
         let aux = recorder.begin(br#"{"messages":[{"role":"user","content":"title"}]}"#);
         assert_eq!(aux.asked.kind, Kind::Aux);
         // The folder is scrubbed out of the tool results' print.

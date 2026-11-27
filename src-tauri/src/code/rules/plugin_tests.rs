@@ -1095,6 +1095,30 @@ fn an_approval_no_person_gave_is_never_the_users() {
     );
 }
 
+/// The merge of C8.1's finishing pass with C8.8: a bundle reads the
+/// plugin's words for an approval no person gave as the runtime's words
+/// they replace (`bundle::record::quiet`), the plugin's very output read
+/// here, so a refusal compares the same in a bundle recorded before them
+/// and in a replay worded otherwise.
+#[test]
+fn a_bundle_reads_the_plugins_words_for_no_person_as_the_runtimes() {
+    let Some(toy) = Toy::new("rules-plugin-no-person-bundle") else {
+        return;
+    };
+    let out = toy.script(
+        "for theirs, _ in list(plugin.RUNTIME_DENIED) + list(plugin.RUNTIME_UNANSWERED):\n    \
+         print(json.dumps([theirs, plugin.no_person_wording(theirs, True)]))",
+    );
+    assert_eq!(out.len(), 4, "{out:?}");
+    use crate::code::bundle::record::quiet;
+    for pair in &out {
+        let (theirs, ours) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+        assert_ne!(theirs, ours, "the plugin rewords {theirs}");
+        let wrap = |text: &str| format!("{{\"error\": \"{text}\"}}");
+        assert_eq!(quiet(&wrap(ours)), quiet(&wrap(theirs)), "{ours}");
+    }
+}
+
 /// C8.1, pass 8 (the pilot's decision 4): the runtime's verification nudge
 /// names the run's scratch folder, never its TMPDIR, by the plugin's
 /// wrapper; the TMPDIR does not move. The upstream shape the wrapper relies
