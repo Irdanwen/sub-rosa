@@ -36,6 +36,8 @@ pub mod source;
 pub mod store;
 
 #[cfg(test)]
+mod pass2_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -58,8 +60,12 @@ const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What the wiki of this process works with.
 pub struct Context {
-    /// Where the wikis are kept (`<data>/code-wiki/`) and the person's rules.
+    /// Where the wikis are kept (`<data>/code-wiki/`).
     pub data_dir: PathBuf,
+    /// Whom the wiki reads for, asked of the process each time: the file of
+    /// the person's rules (its `secret_file` marks) is the one this
+    /// process's rules read, never a path the wiki knows (second pass, M1).
+    pub person: Arc<dyn Fn() -> source::Person + Send + Sync>,
     pub key: Arc<dyn WikiKey>,
     pub reader: Arc<dyn Reader>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -214,14 +220,25 @@ pub fn installed() -> Option<Arc<Context>> {
         .clone()
 }
 
+/// The process's person: the rules file its runtime's rules read.
+fn process_person() -> Arc<dyn Fn() -> source::Person + Send + Sync> {
+    Arc::new(source::Person::of_process)
+}
+
 /// The app's context: its data folder, its keychain key, the person's key
-/// and base read at each call. Installed once.
+/// and base read at each call. Installed once. The person's rules are the
+/// app's (`<data>/code-rules.json`, as a runtime's spawn names them), named
+/// now if no runtime of this process named them yet.
 pub fn install_app(data_dir: &Path) {
+    if crate::code::rules::person_path().is_none() {
+        crate::code::rules::use_person_dir(data_dir);
+    }
     if installed().is_some() {
         return;
     }
     install(Context {
         data_dir: data_dir.to_path_buf(),
+        person: process_person(),
         key: Arc::new(&key::APP),
         reader: Arc::new(model::CarpeReader {
             credentials: Box::new(crate::carpe_diem::settings::credentials),
@@ -241,6 +258,12 @@ pub const EPHEMERAL_ENV: &str = "SUBROSA_CODE_WIKI_EPHEMERAL";
 
 /// The CLI's context: its data folder, the run's key and base, `model`.
 pub fn install_cli(data_dir: &Path, base: &str, key: &Redacted<String>, model: &str) {
+    install(cli_context(data_dir, base, key, model));
+}
+
+/// The context [`install_cli`] installs.
+#[must_use]
+pub fn cli_context(data_dir: &Path, base: &str, key: &Redacted<String>, model: &str) -> Context {
     let credentials = move |pair: (String, Redacted<String>)| {
         move || {
             Some((
@@ -258,8 +281,9 @@ pub fn install_cli(data_dir: &Path, base: &str, key: &Redacted<String>, model: &
     } else {
         Arc::new(&key::CLI)
     };
-    install(Context {
+    Context {
         data_dir: data_dir.to_path_buf(),
+        person: process_person(),
         key: sealing,
         reader: Arc::new(model::CarpeReader {
             credentials: Box::new(credentials(pair.clone())),
@@ -280,12 +304,15 @@ pub fn install_cli(data_dir: &Path, base: &str, key: &Redacted<String>, model: &
             }
         })),
         meter: Arc::new(GuardMeter),
-    });
+    }
 }
 
 impl WikiKey for &'static key::Keychain {
     fn key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, AppError> {
         (**self).key()
+    }
+    fn held(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        (**self).held()
     }
 }
 
@@ -310,23 +337,39 @@ fn unavailable() -> AppError {
     )
 }
 
-/// The folder's files the wiki takes, as text, and whether the list was cut.
-pub fn snapshot(folder: &Path, data_dir: &Path) -> Result<(Snapshot, bool), AppError> {
+fn no_rules() -> AppError {
+    AppError::new(
+        "code_wiki_no_rules",
+        "The code wiki cannot tell which files your rules mark as secret here, so it reads nothing.",
+    )
+}
+
+/// The folder's files the wiki takes for `person`, as text, and whether
+/// the list was cut. Without the file of the person's rules, nothing: the
+/// marks it holds are never guessed (fail closed).
+pub fn snapshot(folder: &Path, person: &source::Person) -> Result<(Snapshot, bool), AppError> {
+    let rules = person.rules.as_deref().ok_or_else(no_rules)?;
     let opened = crate::code::structure::walk::Folder::open(folder)?;
-    let marks = source::Marks::read(Some(&data_dir.join(crate::code::rules::FILE_NAME)), folder);
+    let marks = source::Marks::read(Some(rules), folder);
+    let mut names = source::OtherNames::new(folder, person.home.as_deref());
     let deadline = crate::code::structure::walk::Deadline::after(WALK_BUDGET);
-    let (files, mut truncated) = source::list(&opened, &marks, deadline);
+    let (files, mut truncated) = source::list(&opened, &marks, &mut names, deadline);
     let mut out = Snapshot::new();
     for relative in files {
         if deadline.passed() {
             truncated = true;
             break;
         }
-        if let Ok(Some(text)) = source::read(&opened, &relative, &marks) {
+        if let Ok(Some(text)) = source::read(&opened, &relative, &marks, &names) {
             out.insert(source::name_of(&relative), text);
         }
     }
     Ok((out, truncated))
+}
+
+/// The snapshot of `folder` for the context's person.
+fn snapshot_for(context: &Context, folder: &Path) -> Result<(Snapshot, bool), AppError> {
+    snapshot(folder, &(context.person)())
 }
 
 fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
@@ -337,13 +380,18 @@ fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
         .ok_or_else(|| AppError::new("code_wiki_no_folder", "That folder cannot be read."))
 }
 
-fn load_or_new(context: &Context, folder: &Path) -> Wiki {
-    store::load(&context.data_dir, folder, context.key.as_ref())
-        .unwrap_or_else(|| Wiki::new(folder))
+/// The key that seals the folder's wiki, asked once, before anything is
+/// paid: a keychain that refuses it costs nothing (second pass, B2).
+fn sealing(context: &Context) -> Result<key::Held, AppError> {
+    Ok(key::Held::from_bytes(*context.key.key()?))
 }
 
-fn save(context: &Context, folder: &Path, wiki: &Wiki) {
-    if let Err(error) = store::save(&context.data_dir, folder, wiki, context.key.as_ref()) {
+fn load_or_new(context: &Context, folder: &Path, key: &key::Held) -> Wiki {
+    store::load(&context.data_dir, folder, key).unwrap_or_else(|| Wiki::new(folder))
+}
+
+fn save(context: &Context, folder: &Path, wiki: &Wiki, key: &key::Held) {
+    if let Err(error) = store::save(&context.data_dir, folder, wiki, key) {
         eprintln!("code wiki: not saved: {}", error.code);
     }
 }
@@ -388,42 +436,65 @@ pub struct Status {
     pub model: String,
 }
 
-/// The folder's wiki as it stands.
+/// The folder's wiki as it stands. It never reads or writes a keychain
+/// (second pass, B3): with the key this process already holds, the wiki
+/// itself, its citations checked; without, what the last kept reading
+/// left beside it (`store::Manifest`: digests, no name, no text).
 pub async fn status_with(context: &Context, folder: &Path) -> Result<Status, AppError> {
     let folder = canonical(folder)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let (snapshot, truncated) = snapshot(&folder, &context.data_dir)?;
-    let wiki = load_or_new(context, &folder);
-    let pending = read::to_read(&wiki, &snapshot);
+    let (snapshot, truncated) = snapshot_for(context, &folder)?;
+    let (state, pending, spent_usd) = match context.key.held() {
+        Some(bytes) => {
+            let wiki = load_or_new(context, &folder, &key::Held::from_bytes(*bytes));
+            let pending = read::to_read(&wiki, &snapshot);
+            (
+                ask::state_of(&wiki, &snapshot, truncated),
+                pending,
+                wiki.spent_usd,
+            )
+        }
+        None => {
+            let manifest = store::load_manifest(&context.data_dir, &folder).unwrap_or_default();
+            let (state, pending) = ask::state_of_manifest(&manifest, &folder, &snapshot, truncated);
+            (state, pending, manifest.spent_usd)
+        }
+    };
     let chars: usize = pending.iter().map(|(_, chars)| chars).sum();
     Ok(Status {
-        wiki: ask::state_of(&wiki, &snapshot, truncated),
+        wiki: state,
         to_read: pending.len(),
         to_read_chars: chars,
         estimate_usd: estimate(chars, pending.len()),
-        spent_usd: wiki.spent_usd,
+        spent_usd,
         model: context.reader.model(),
     })
 }
 
+/// Tokens a map pass writes, reasoning included, on average: measured on
+/// the gate's readings of 2026-11-27 (ADR-0144, second pass, B6).
+pub const ESTIMATE_OUT_TOKENS_PER_FILE: f64 = 900.0;
+
 /// About what reading `chars` characters in `files` map passes costs: a
-/// token per 3.5 characters in, 400 tokens out a file, at the wiki
-/// model's price doubled, plus the embeddings.
+/// token per 3.5 characters in, [`ESTIMATE_OUT_TOKENS_PER_FILE`] out a
+/// file (the model reasons before it writes, and its reasoning is billed
+/// as output), at the wiki model's price doubled, plus the embeddings.
 #[must_use]
 pub fn estimate(chars: usize, files: usize) -> f64 {
     let tokens_in = chars as f64 / 3.5 + files as f64 * 350.0;
-    let tokens_out = files as f64 * 400.0;
+    let tokens_out = files as f64 * ESTIMATE_OUT_TOKENS_PER_FILE;
     (tokens_in * 0.088 + tokens_out * 0.297) * 2.0 / 1_000_000.0 + tokens_in * 0.165 / 1_000_000.0
 }
 
 /// Reads the folder into its wiki: what changed since the last reading.
 pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading, AppError> {
     let folder = canonical(folder)?;
+    let key = sealing(context)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let (snapshot, _) = snapshot(&folder, &context.data_dir)?;
-    let mut wiki = load_or_new(context, &folder);
+    let (snapshot, _) = snapshot_for(context, &folder)?;
+    let mut wiki = load_or_new(context, &folder, &key);
     let before = wiki.spent_usd;
     indexed(
         context,
@@ -433,8 +504,8 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
         None,
     )
     .await;
-    save(context, &folder, &wiki);
-    let mut keep = |wiki: &Wiki| save(context, &folder, wiki);
+    save(context, &folder, &wiki, &key);
+    let mut keep = |wiki: &Wiki| save(context, &folder, wiki, &key);
     let mut reading = read::read(&mut wiki, &snapshot, context.reader.clone(), &mut keep).await;
     // The new pages' sentences, embedded.
     indexed(
@@ -445,7 +516,7 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
         None,
     )
     .await;
-    save(context, &folder, &wiki);
+    save(context, &folder, &wiki, &key);
     reading.cost_usd = wiki.spent_usd - before;
     charge(context, reading.cost_usd);
     Ok(reading)
@@ -484,6 +555,8 @@ pub async fn ask_with(
         ));
     }
     let folder = canonical(folder)?;
+    // The key first: a keychain that refuses it costs nothing (B2).
+    let key = sealing(context)?;
     // The agent's question holds its cost on its run's budget before any
     // paid work, atomically: questions asked together never share a
     // remainder. No run guard, or not enough left: refused.
@@ -499,9 +572,9 @@ pub async fn ask_with(
     let max_usd = Some(held.map_or(PERSON_QUESTION_CAP_USD, |held| held - ANSWER_RESERVE_USD));
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let worked = match snapshot(&folder, &context.data_dir) {
+    let worked = match snapshot_for(context, &folder) {
         Ok((snapshot, truncated)) => {
-            let mut wiki = load_or_new(context, &folder);
+            let mut wiki = load_or_new(context, &folder, &key);
             let before = wiki.spent_usd;
             indexed(
                 context,
@@ -521,7 +594,7 @@ pub async fn ask_with(
                 options,
             )
             .await;
-            save(context, &folder, &wiki);
+            save(context, &folder, &wiki, &key);
             Ok((outcome, wiki.spent_usd - before))
         }
         Err(error) => Err(error),

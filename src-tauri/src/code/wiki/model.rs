@@ -132,10 +132,20 @@ impl Reader for CarpeReader {
             let billed = crate::code::auto::judge::billed_micro(response.headers());
             let value: serde_json::Value =
                 response.json().await.map_err(|error| error.to_string())?;
-            crate::code::auto::judge::reply_of(&crate::code::auto::judge::with_billed(
-                value, billed,
-            ))
-            .ok_or_else(|| "no reply".to_string())
+            let value = crate::code::auto::judge::with_billed(value, billed);
+            // A reply billed with no message (its reasoning took every
+            // token) is an empty reply that cost what it cost, never a
+            // failure that cost nothing (second pass, B1).
+            Ok(
+                crate::code::auto::judge::reply_of(&value).unwrap_or_else(|| {
+                    let (cost_usd, estimated) = crate::code::auto::judge::usd_of(&value);
+                    Reply {
+                        cost_usd,
+                        estimated,
+                        ..Reply::default()
+                    }
+                }),
+            )
         })
     }
 }

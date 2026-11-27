@@ -102,8 +102,10 @@ pub fn main(args: WikiArgs, key: Option<crate::redacted::Redacted<String>>) -> i
         eprintln!("The app's data folder cannot be found here; pass --data-dir.");
         return crate::code::cli::EXIT_USAGE;
     };
+    prepare(&data_dir, &crate::code::cli::config_dir_of(&data_dir));
     // Only a reading or a question asks a model: `status` and `forget`
-    // never look for a key (no keychain is read for them).
+    // look for no key of the API, and never ask the keychain for the
+    // wiki's (`status` reads the manifest beside the sealed wiki).
     let needs_key = args.action == "read" || args.action == "ask";
     match needs_key
         .then(|| crate::code::cli::resolve_key(key))
@@ -142,6 +144,17 @@ pub fn main(args: WikiArgs, key: Option<crate::redacted::Redacted<String>>) -> i
     let code = runtime.block_on(async move { work(&args, &context).await });
     crate::code::cli::shut(runtime);
     code
+}
+
+/// What `wiki` reads before it acts, as a run does: the person's settings
+/// (their base, B5), and the file of their rules a run of the CLI names
+/// (`<data>/code-cli/code-rules.json`, as its runtime's spawn would), so
+/// the wiki asks the marks where every rule of the CLI reads them (M1).
+pub fn prepare(data_dir: &std::path::Path, config_dir: &std::path::Path) {
+    crate::code::cli::load_settings(config_dir);
+    if let Some(dir) = crate::hermes_bridge::headless::code_hermes_home(data_dir).parent() {
+        crate::code::rules::use_person_dir(dir);
+    }
 }
 
 fn print(value: &serde_json::Value, out: &mut dyn std::io::Write) {

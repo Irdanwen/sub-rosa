@@ -599,9 +599,7 @@ async fn drive<W: Write>(
     // protected-mode switches that the guard ledger, the rendered config and
     // the chat proxy (`protected_mode::check_chat`) enforce. Without the
     // second load they all read protected mode as off.
-    let config_dir = default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
-    settings::load_from_config_dir(&config_dir);
-    crate::protected_mode::load_from_config_dir(&config_dir);
+    load_settings(&config_dir_of(data_dir));
     // A bundle's replay (lot C8.8, ADR-0143) asks no model: no key, no
     // backend, the recorded answers served by its player.
     let player = ctx
@@ -1711,6 +1709,19 @@ pub(super) fn read_prompt(source: &PromptSource) -> Result<String, String> {
 /// The key from the environment first (taken out of it by `main`, see
 /// [`take_env_key`]; the keychain is not touched, it could prompt with no one
 /// to answer), else the app's own.
+/// The app's settings, read without an app handle, as a run reads them:
+/// the base URL and the protected-mode switches (`subrosa-code wiki` too,
+/// lot C8.3 second pass, B5).
+pub(super) fn load_settings(config_dir: &Path) {
+    settings::load_from_config_dir(config_dir);
+    crate::protected_mode::load_from_config_dir(config_dir);
+}
+
+/// The folder of the app's settings, `data_dir` when none is known.
+pub(super) fn config_dir_of(data_dir: &Path) -> PathBuf {
+    default_config_dir().unwrap_or_else(|| data_dir.to_path_buf())
+}
+
 pub(super) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, Redacted<String>)> {
     match env_key {
         Some(key) => Some((settings::file_base_url(), key)),

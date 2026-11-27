@@ -21,6 +21,9 @@ const STATE = {
   files: 12,
   stale: [],
   stale_count: 0,
+  claims_checked: false,
+  moved_claims: 0,
+  ambiguous_claims: 0,
   gone_claims: 0,
   truncated: false,
 };
@@ -99,5 +102,43 @@ describe("the code wiki panel", () => {
     expect(mocks.openDock).toHaveBeenCalledWith("files", {
       file: { path: "src/app.py", line: 3 },
     });
+  });
+
+  it("says what checking the wiki's citations found (second pass, M3)", async () => {
+    const checked = {
+      ...ANSWER,
+      wiki: {
+        ...ANSWER.wiki,
+        claims_checked: true,
+        moved_claims: 2,
+        ambiguous_claims: 1,
+        gone_claims: 3,
+      },
+    };
+    mocks.invoke.mockImplementation(
+      async (_command: string, args: { request: { action: string } }) =>
+        args.request.action === "ask" ? checked : STATUS,
+    );
+    render(<WikiPanel sessionId="s1" />);
+    await screen.findByText("This folder has not been read into a wiki yet.");
+    fireEvent.change(screen.getByLabelText("Ask about this repository"), {
+      target: { value: "Where is login?" },
+    });
+    fireEvent.click(screen.getByText("Ask"));
+    expect(
+      await screen.findByText(
+        "1 sentences of the wiki cite a line that now reads the same in several places, and were left out.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "3 sentences of the wiki cite a line that is no longer there, and were left out.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "2 sentences of the wiki cite a line that moved, and are shown at its new number.",
+      ),
+    ).toBeTruthy();
   });
 });

@@ -145,21 +145,17 @@ pub fn stale(wiki: &Wiki, snapshot: &Snapshot) -> Vec<String> {
     out
 }
 
-fn needs_page(text: &str) -> bool {
+pub(super) fn needs_page(text: &str) -> bool {
     text.lines().filter(|line| !line.trim().is_empty()).count() >= MIN_LINES_FOR_PAGE
 }
 
-/// What a text sent to a model or an embedder may carry: the key shapes a
-/// diagnostic bundle strips, masked (a key pasted in a plain file), line
-/// for line, so the numbers stay true.
+/// What a text sent to a model or an embedder may carry: masked by the
+/// one masker of the code mode, Auto's judge's (`code::auto::mask`, lot
+/// C8.1: key shapes, private key blocks, `AKIA…`, passwords by where they
+/// stand, words of high entropy), line for line, so the numbers stay true.
 #[must_use]
 pub fn outgoing(text: &str) -> String {
-    let redacted = crate::diagnostics::redact(text);
-    if text.ends_with('\n') {
-        redacted
-    } else {
-        redacted.trim_end_matches('\n').to_string()
-    }
+    crate::code::auto::mask::mask_lines(text)
 }
 
 /// What embedding `text` is estimated to cost: a token per 3.5
@@ -305,7 +301,7 @@ async fn map_file(
     path: String,
     text: String,
 ) -> Result<(Page, f64), (String, f64)> {
-    let lines: Vec<&str> = text.lines().collect();
+    let file = cite::File::new(&path, text.lines().collect());
     let parts = parts_of(&path, &text);
     let count = parts.len();
     let mut summaries = Vec::new();
@@ -324,7 +320,7 @@ async fn map_file(
                 return None;
             }
             (written.line >= *start && written.line <= *end)
-                .then(|| cite::of_line(&path, written.line, &lines))
+                .then(|| cite::of_line_in(&file, written.line))
                 .flatten()
         };
         let (summary, found) = parse_page(&reply.content, &resolve);
@@ -417,18 +413,20 @@ async fn reduce(
     title: String,
     pages: &[&Page],
     from: String,
-) -> Result<(Page, f64), String> {
+) -> Result<(Page, f64), (String, f64)> {
     let (user, allowed) = reduce_input(&title, pages);
     let reply = reader
         .complete(system, &outgoing(&user), MAX_TOKENS)
-        .await?;
+        .await
+        .map_err(|error| (error, 0.0))?;
     let resolve = |written: &Written| {
         let path = written.path.as_ref()?;
         allowed.get(&(path.clone(), written.line)).cloned()
     };
     let (summary, claims) = parse_page(&reply.content, &resolve);
     if summary.is_empty() && claims.is_empty() {
-        return Err("the reply held no page".to_string());
+        // Billed all the same: counted (second pass, B1).
+        return Err(("the reply held no page".to_string(), reply.cost_usd));
     }
     Ok((
         Page {
@@ -591,7 +589,9 @@ pub async fn read(
                 reading.reduced.push(id);
                 module_pages.push(page);
             }
-            Err(error) => {
+            Err((error, cost)) => {
+                reading.cost_usd += cost;
+                wiki.spent_usd += cost;
                 eprintln!("code wiki: a folder's page failed ({error})");
                 reading.failed.push(id);
             }
@@ -641,7 +641,9 @@ pub async fn read(
                         .retain(|kept| kept.kind != PageKind::Architecture);
                     wiki.pages.push(page);
                 }
-                Err(error) => {
+                Err((error, cost)) => {
+                    reading.cost_usd += cost;
+                    wiki.spent_usd += cost;
                     eprintln!("code wiki: the architecture page failed ({error})");
                     reading.failed.push("architecture".to_string());
                 }

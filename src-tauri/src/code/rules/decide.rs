@@ -1134,12 +1134,16 @@ fn secret_path(verdict: &mut Verdict, set: &RuleSet, ctx: &Context, raw: &str, c
     }
     // Another name of a secret on disk (a hard link), whatever its name.
     if let Some(id) = secret_index::shared_id(&real) {
-        if let Some(entry) = project_index(ctx).and_then(|index| index.by_id(id).cloned()) {
-            verdict.secret(set, ctx.sandboxed, entry.relative);
-        } else if secret_index::names_a_home_secret(&real, &ctx.home) {
+        match secret_index::secret_named_by(id, project_index(ctx).as_deref(), &ctx.home) {
+            Some(secret_index::OtherName::Project(relative)) => {
+                verdict.secret(set, ctx.sandboxed, relative);
+            }
             // Another name of a file of the home's credential folders.
-            let subject = secrets::subject(&real, ctx.root.as_deref(), &ctx.home);
-            verdict.secret(set, ctx.sandboxed, subject);
+            Some(secret_index::OtherName::Home) => {
+                let subject = secrets::subject(&real, ctx.root.as_deref(), &ctx.home);
+                verdict.secret(set, ctx.sandboxed, subject);
+            }
+            None => {}
         }
     }
 }

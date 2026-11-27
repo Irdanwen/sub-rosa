@@ -15,6 +15,12 @@ export type WikiState = {
   /** Files changed since their page was written (at most 20 named). */
   stale: string[];
   stale_count: number;
+  /** The citations were checked (an answer); a status read without the key checks none. */
+  claims_checked: boolean;
+  /** Sentences shown at the new number of the line they cite. */
+  moved_claims: number;
+  /** Sentences left out because several lines now read as theirs did. */
+  ambiguous_claims: number;
   /** Sentences left out because the line they cite is gone. */
   gone_claims: number;
   truncated: boolean;
@@ -36,7 +42,11 @@ export type WikiReading = {
   cost_usd: number;
 };
 
-export type WikiCheck = { state: "holds" } | { state: "moved"; line: number } | { state: "gone" };
+export type WikiCheck =
+  | { state: "holds" }
+  | { state: "moved"; line: number }
+  | { state: "ambiguous" }
+  | { state: "gone" };
 
 export type WikiSource = {
   path: string;

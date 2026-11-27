@@ -136,7 +136,8 @@ pub fn with_billed(mut value: serde_json::Value, billed: Option<u64>) -> serde_j
     value
 }
 
-fn usd_of(value: &serde_json::Value) -> (f64, bool) {
+/// What a reply cost, in dollars, and whether it was estimated.
+pub(crate) fn usd_of(value: &serde_json::Value) -> (f64, bool) {
     let usage = value.get("usage");
     let micro = usage
         .and_then(|usage| usage.get("carpe_cost_usdc_micro"))

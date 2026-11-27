@@ -165,18 +165,49 @@ fn file_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
 }
 
 /// The identity of the file `path` names, when it has more than one name.
-#[cfg(unix)]
 #[must_use]
 pub fn shared_id(path: &Path) -> Option<(u64, u64)> {
+    shared_id_of(&std::fs::metadata(path).ok()?)
+}
+
+/// The identity of the file `meta` describes, when it is a regular file
+/// with more than one name (`fstat` of an open file: no name raced).
+#[cfg(unix)]
+#[must_use]
+pub fn shared_id_of(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::metadata(path).ok()?;
     (meta.is_file() && meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
 }
 
 #[cfg(not(unix))]
 #[must_use]
-pub fn shared_id(_: &Path) -> Option<(u64, u64)> {
+pub fn shared_id_of(_: &std::fs::Metadata) -> Option<(u64, u64)> {
     None
+}
+
+/// What a file of more than one name is another name of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OtherName {
+    /// A secret of the project, by its name there.
+    Project(String),
+    /// A file of the home's credential folders.
+    Home,
+}
+
+/// The secret the file of identity `id` (one of more than one name, from
+/// [`shared_id`]) is another name of, whatever its own name (lot C3.5,
+/// fourth pass): a secret of the project `index` lists, else a file of the
+/// home's credential folders. The one rule the decision and the code wiki
+/// (lot C8.3) both apply.
+#[must_use]
+pub fn secret_named_by(id: (u64, u64), index: Option<&Index>, home: &Path) -> Option<OtherName> {
+    if let Some(entry) = index.and_then(|index| index.by_id(id)) {
+        return Some(OtherName::Project(entry.relative.clone()));
+    }
+    home_secret_ids(home)
+        .iter()
+        .any(|(each, _)| *each == id)
+        .then_some(OtherName::Home)
 }
 
 #[cfg(unix)]
@@ -346,7 +377,7 @@ fn home_secret_ids(home: &Path) -> Vec<((u64, u64), u64)> {
 /// credential folders (a hard link to `~/.ssh/id_work`).
 #[must_use]
 pub fn names_a_home_secret(path: &Path, home: &Path) -> bool {
-    shared_id(path).is_some_and(|id| home_secret_ids(home).iter().any(|(each, _)| *each == id))
+    shared_id(path).is_some_and(|id| secret_named_by(id, None, home) == Some(OtherName::Home))
 }
 
 /// Walks `root` for its secret files, within `deadline`. A link is never

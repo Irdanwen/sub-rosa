@@ -66,6 +66,14 @@ pub struct State {
     /// Files changed since their page was written (at most 20 named).
     pub stale: Vec<String>,
     pub stale_count: usize,
+    /// The wiki's citations were checked against the files (an answer's
+    /// state; a `status` read without the key checks none).
+    pub claims_checked: bool,
+    /// Sentences of the wiki shown at the new line of the line they cite.
+    pub moved_claims: usize,
+    /// Sentences left out because several lines now read as theirs did,
+    /// in the same context, and nothing tells which.
+    pub ambiguous_claims: usize,
     /// Sentences of the wiki left out because their line is gone.
     pub gone_claims: usize,
     /// The folder held more files than the wiki takes.
@@ -87,38 +95,89 @@ pub struct Answer {
     pub cost_usd: f64,
 }
 
-/// The files' lines, by path.
-fn current(snapshot: &Snapshot) -> HashMap<String, Vec<&str>> {
+/// The files' lines, by path, each parsed once.
+fn current(snapshot: &Snapshot) -> cite::Current<'_> {
     snapshot
         .iter()
-        .map(|(path, text)| (path.clone(), text.lines().collect()))
+        .map(|(path, text)| (path.clone(), cite::File::new(path, text.lines().collect())))
         .collect()
 }
 
-fn checked(cite: &Cite, lines: &HashMap<String, Vec<&str>>) -> Check {
-    cite::check(cite, lines.get(&cite.path).map(Vec::as_slice))
+fn checked(cite: &Cite, files: &cite::Current<'_>) -> Check {
+    cite::check_in(cite, files.get(&cite.path))
 }
 
-/// The wiki's state against `snapshot`.
+/// The wiki's state against `snapshot`, its citations checked.
 #[must_use]
 pub fn state_of(wiki: &Wiki, snapshot: &Snapshot, truncated: bool) -> State {
     let stale = read::stale(wiki, snapshot);
-    let lines = current(snapshot);
-    let gone_claims = wiki
-        .pages
-        .iter()
-        .flat_map(|page| &page.claims)
-        .filter(|claim| checked(&claim.cite, &lines) == Check::Gone)
-        .count();
-    State {
+    let files = current(snapshot);
+    let mut state = State {
         read: !wiki.pages.is_empty(),
         pages: wiki.pages.len(),
         files: snapshot.len(),
         stale_count: stale.len(),
         stale: stale.into_iter().take(20).collect(),
-        gone_claims,
+        claims_checked: true,
         truncated,
+        ..State::default()
+    };
+    for claim in wiki.pages.iter().flat_map(|page| &page.claims) {
+        match checked(&claim.cite, &files) {
+            Check::Holds => {}
+            Check::Moved(_) => state.moved_claims += 1,
+            Check::Ambiguous => state.ambiguous_claims += 1,
+            Check::Gone => state.gone_claims += 1,
+        }
     }
+    state
+}
+
+/// The state `status` tells without the key, from the manifest the last
+/// kept reading left, and the files a reading would read: no citation is
+/// checked (that needs the wiki), the files changed are named, those gone
+/// only counted.
+#[must_use]
+pub fn state_of_manifest(
+    manifest: &super::store::Manifest,
+    folder: &std::path::Path,
+    snapshot: &Snapshot,
+    truncated: bool,
+) -> (State, Vec<(String, usize)>) {
+    use super::store::digest;
+    let pending: Vec<(String, usize)> = snapshot
+        .iter()
+        .filter(|(path, text)| {
+            read::needs_page(text)
+                && !manifest.read.contains(&digest(
+                    folder,
+                    path,
+                    Some(&super::source::hash(text.as_bytes())),
+                ))
+        })
+        .map(|(path, text)| (path.clone(), text.len()))
+        .collect();
+    let mut state = State {
+        read: manifest.pages > 0,
+        pages: manifest.pages,
+        files: snapshot.len(),
+        truncated,
+        ..State::default()
+    };
+    if state.read {
+        let here: BTreeSet<String> = snapshot
+            .keys()
+            .map(|path| digest(folder, path, None))
+            .collect();
+        let gone = manifest.known.difference(&here).count();
+        state.stale = pending
+            .iter()
+            .take(20)
+            .map(|(path, _)| path.clone())
+            .collect();
+        state.stale_count = pending.len() + gone;
+    }
+    (state, pending)
 }
 
 /// What the answer is given, and the lines it was shown.
@@ -162,8 +221,9 @@ pub fn context(
                         cite.line = line;
                         claims.push((claim.text.clone(), cite));
                     }
-                    // A sentence whose line is gone is not given.
-                    Check::Gone => {}
+                    // A sentence whose line is gone, or not known among
+                    // several, is not given.
+                    Check::Ambiguous | Check::Gone => {}
                 }
             }
             _ => {}
@@ -258,7 +318,7 @@ pub fn sources_of(
             continue;
         }
         let check = match lines.get(&path) {
-            Some(file) if written.line >= 1 && written.line <= file.len() => Check::Holds,
+            Some(file) if written.line >= 1 && written.line <= file.lines().len() => Check::Holds,
             _ => Check::Gone,
         };
         out.push(Source {
@@ -288,6 +348,18 @@ pub fn note_of(state: &State) -> String {
         note.push_str(&format!(
             " {} sentence(s) of the wiki cite a line that is no longer there and were left out.",
             state.gone_claims
+        ));
+    }
+    if state.ambiguous_claims > 0 {
+        note.push_str(&format!(
+            " {} sentence(s) of the wiki cite a line that now reads the same in several places, so which one is not known, and were left out.",
+            state.ambiguous_claims
+        ));
+    }
+    if state.moved_claims > 0 {
+        note.push_str(&format!(
+            " {} sentence(s) of the wiki cite a line that moved, and are shown at its new number.",
+            state.moved_claims
         ));
     }
     note
@@ -325,9 +397,18 @@ pub async fn answer(
         Ok(reply) if !reply.content.trim().is_empty() => reply,
         first => {
             cost += first.map_or(0.0, |reply| reply.cost_usd);
-            reader
+            match reader
                 .complete(prompts::ANSWER_SYSTEM, &built.user, read::MAX_TOKENS)
-                .await?
+                .await
+            {
+                Ok(reply) => reply,
+                Err(error) => {
+                    // What the question spent is counted, its failure
+                    // included: the run pays it, as the ledger bills it.
+                    wiki.spent_usd += cost;
+                    return Err(error);
+                }
+            }
         }
     };
     cost += reply.cost_usd;

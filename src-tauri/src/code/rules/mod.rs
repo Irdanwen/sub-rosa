@@ -450,9 +450,17 @@ pub fn use_home(hermes_home: &Path) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hermes_home.to_path_buf());
     if let Some(dir) = hermes_home.parent() {
-        *person_file() = Some(dir.join(FILE_NAME));
+        use_person_dir(dir);
         secret_sessions::use_dir(dir);
     }
+}
+
+/// Makes `dir`'s file the person's for this process, the one [`use_home`]
+/// names for a runtime whose home is in `dir`: a process that reads the
+/// person's rules before (or without) spawning a runtime, such as the code
+/// wiki (lot C8.3), asks [`person_path`] the same file.
+pub fn use_person_dir(dir: &Path) {
+    *person_file() = Some(dir.join(FILE_NAME));
 }
 
 /// The person's file for this process, if a runtime was spawned.
@@ -640,7 +648,8 @@ pub fn sed_is_bsd(path: Option<&str>) -> bool {
 }
 
 /// The person's home folder, where `~` points.
-fn home_dir() -> Option<PathBuf> {
+/// The person's home, as every decision of the rules reads it.
+pub(crate) fn home_dir() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
         .map(PathBuf::from)

@@ -130,18 +130,32 @@ impl Embedder for Bag {
     }
 }
 
-struct Toy {
+pub(super) struct Toy {
     _dir: tempfile::TempDir,
-    folder: PathBuf,
-    data: PathBuf,
+    pub(super) folder: PathBuf,
+    pub(super) data: PathBuf,
+    /// A home of the test's own (never the person's).
+    pub(super) home: PathBuf,
 }
 
-fn toy(files: &[(&str, &str)]) -> Toy {
+impl Toy {
+    /// The person of the app's layout: their rules in `<data>/code-rules.json`.
+    pub(super) fn person(&self) -> source::Person {
+        source::Person {
+            rules: Some(self.data.join(crate::code::rules::FILE_NAME)),
+            home: Some(self.home.clone()),
+        }
+    }
+}
+
+pub(super) fn toy(files: &[(&str, &str)]) -> Toy {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("repo");
     let data = dir.path().join("data");
+    let home = dir.path().join("home");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
     for (path, text) in files {
         let at = folder.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -152,12 +166,15 @@ fn toy(files: &[(&str, &str)]) -> Toy {
         _dir: dir,
         folder,
         data,
+        home,
     }
 }
 
 fn context(toy: &Toy, reader: Arc<Recorder>, embedder: Arc<Bag>) -> Context {
+    let person = toy.person();
     Context {
         data_dir: toy.data.clone(),
+        person: Arc::new(move || person.clone()),
         key: Arc::new(Held::from_bytes([7; 32])),
         reader,
         embedder: Some(embedder),
@@ -218,7 +235,7 @@ fn a_secret_file_never_enters_the_wiki_its_index_or_a_model_call() {
         super::Asker::Person,
     ))
     .unwrap();
-    let (snapshot, _) = super::snapshot(&toy.folder, &toy.data).unwrap();
+    let (snapshot, _) = super::snapshot(&toy.folder, &toy.person()).unwrap();
     let names: Vec<&String> = snapshot.keys().collect();
     assert!(names.contains(&&"src/app.py".to_string()), "{names:?}");
     for secret in [
@@ -488,7 +505,14 @@ fn a_check_says_holds_moved_or_gone() {
     let lines = ["a", "b", "c"];
     let cite = cite::of_line("f", 2, &lines).unwrap();
     assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
-    assert_eq!(cite::check(&cite, Some(&["x", "a", "b"])), Check::Moved(3));
+    // Moved with its context (a file without definitions: the lines
+    // around it).
+    assert_eq!(
+        cite::check(&cite, Some(&["x", "a", "b", "c"])),
+        Check::Moved(3)
+    );
+    // The same text without its context is another line (second pass, M3).
+    assert_eq!(cite::check(&cite, Some(&["x", "a", "b"])), Check::Gone);
     assert_eq!(cite::check(&cite, Some(&["a", "c"])), Check::Gone);
     assert_eq!(cite::check(&cite, None), Check::Gone);
 }
@@ -728,12 +752,10 @@ fn the_repository_map_is_off_unless_the_measure_says_otherwise() {
 
 #[test]
 fn a_cite_keeps_the_hash_of_its_trimmed_line() {
-    let cite = Cite {
-        path: "a".into(),
-        line: 1,
-        line_hash: source::line_hash("  x  "),
-    };
+    let cite = cite::of_line("a", 1, &["  x  "]).unwrap();
+    assert_eq!(cite.line_hash, source::line_hash("x"));
     assert_eq!(cite::check(&cite, Some(&["x"])), Check::Holds);
+    let _: &Cite = &cite;
 }
 
 // ---------------------------------------------------------------------------

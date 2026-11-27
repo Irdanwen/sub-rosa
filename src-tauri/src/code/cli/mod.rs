@@ -221,6 +221,17 @@ pub(crate) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, 
     run::resolve_key(env_key)
 }
 
+/// Reads the person's settings in `config_dir` as a run reads them (their
+/// base URL, the protected-mode switches).
+pub(crate) fn load_settings(config_dir: &std::path::Path) {
+    run::load_settings(config_dir);
+}
+
+/// The folder of the app's settings, as a run finds it.
+pub(crate) fn config_dir_of(data_dir: &std::path::Path) -> std::path::PathBuf {
+    run::config_dir_of(data_dir)
+}
+
 /// What to do, read as `run` reads it (a file, stdin or the text).
 pub(crate) fn read_prompt_of(source: &args::PromptSource) -> Result<String, String> {
     run::read_prompt(source)

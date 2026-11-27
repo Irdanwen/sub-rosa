@@ -507,6 +507,7 @@
   "the clean verdict needs the jail, on macOS",
   "The CLI's folder is unknown.",
   "The clipboard rejected the file.",
+  "The code wiki cannot tell which files your rules mark as secret here, so it reads nothing.",
   "The code wiki is not available here: no key, or no data folder.",
   "The command /{command} is not offered in an editor: the model, the conversation and its settings are chosen when the engine starts.",
   "The command could not be prepared.",

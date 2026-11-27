@@ -1868,9 +1868,11 @@ and the **index** that answers a question about the folder from those pages
 and its **passages** (pieces of its files): keywords and BGE-M3 vectors fused
 by RRF (lot C8.3, ADR-0144). It stays on the device, sealed; secret files
 never enter it. A **reading** reads again only what changed (by fingerprint);
-a wiki older than its files is **stale** and says so; a **citation** is
-checked against its line every time it is read: it **holds**, **moved** or is
-**gone**. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
+a wiki older than its files is **stale** and says so; a **citation** keeps
+its line's text and **context** (the definition around it, the lines with
+text around it) and is checked every time it is read: it **holds**, **moved**
+(to the one line that keeps both), is **ambiguous** (several lines do: read as
+gone) or is **gone**. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
 dock's Wiki tab the person's. An answer is the repository's text (trust label
 `repo`), never the person's word.
 _Avoid:_ "documentation" (the repository's own), "summary" (the long-form

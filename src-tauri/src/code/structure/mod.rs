@@ -357,9 +357,16 @@ pub async fn route(
     if path == "/structure/claim" {
         return Some(match body::<ClaimBody>(raw) {
             Ok(request) => match claim(&request.ticket) {
+                // `wiki`: whether this process answers the code wiki's
+                // questions (lot C8.3, second pass, B7): its server offers
+                // `code_wiki_ask` only then (an ACP session has no wiki).
                 Some((token, root)) => (
                     200,
-                    json!({"token": token, "folder": root.to_string_lossy()}),
+                    json!({
+                        "token": token,
+                        "folder": root.to_string_lossy(),
+                        "wiki": crate::code::wiki::installed().is_some(),
+                    }),
                 ),
                 None => (401, json!({"error": "this ticket is unknown"})),
             },

@@ -1021,7 +1021,13 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, mcp::TOOLS);
+    // The wiki's question only where the wiki is (no test installs it).
+    let offered: Vec<&str> = mcp::TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| *tool != "code_wiki_ask" || crate::code::wiki::installed().is_some())
+        .collect();
+    assert_eq!(tools, offered);
     let search = &replies[2]["result"]["structuredContent"];
     assert_eq!(search["matches"][0]["file"], "src/a.py");
     assert_eq!(search["matches"][0]["variables"]["$$$A"], "\"hi\", name");
@@ -1056,7 +1062,7 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
     );
     assert_eq!(
         replies[0]["result"]["tools"].as_array().unwrap().len(),
-        mcp::TOOLS.len()
+        offered.len()
     );
     assert_eq!(
         replies[1]["result"]["structuredContent"]["symbols"][0]["name"],

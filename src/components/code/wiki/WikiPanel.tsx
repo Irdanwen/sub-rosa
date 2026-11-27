@@ -9,6 +9,7 @@ import {
   sourceHolds,
   type WikiAnswer,
   type WikiSource,
+  type WikiState,
   type WikiStatus,
 } from "../../../lib/code/wiki";
 import { messageFromError } from "../../../lib/errors";
@@ -21,7 +22,37 @@ function dollars(usd: number): string {
 function sourceLabel(source: WikiSource): string {
   if (!source.shown) return t("not among the lines it was given");
   if (source.check.state === "gone") return t("this line is no longer there");
+  if (source.check.state === "ambiguous") return t("this line now reads the same in several places");
   return "";
+}
+
+/** What the answer's check of the wiki's citations found, one sentence each. */
+function citationNotes(wiki: WikiState): string[] {
+  if (!wiki.claims_checked) return [];
+  const notes: string[] = [];
+  if (wiki.gone_claims > 0) {
+    notes.push(
+      t("{count} sentences of the wiki cite a line that is no longer there, and were left out.", {
+        count: wiki.gone_claims,
+      }),
+    );
+  }
+  if (wiki.ambiguous_claims > 0) {
+    notes.push(
+      t(
+        "{count} sentences of the wiki cite a line that now reads the same in several places, and were left out.",
+        { count: wiki.ambiguous_claims },
+      ),
+    );
+  }
+  if (wiki.moved_claims > 0) {
+    notes.push(
+      t("{count} sentences of the wiki cite a line that moved, and are shown at its new number.", {
+        count: wiki.moved_claims,
+      }),
+    );
+  }
+  return notes;
 }
 
 /**
@@ -165,6 +196,11 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
               ))}
             </ul>
           ) : null}
+          {citationNotes(answer.wiki).map((note) => (
+            <p key={note} className="code-wiki-muted">
+              {note}
+            </p>
+          ))}
           {answer.wiki.stale_count > 0 || !answer.wiki.read ? (
             <p className="code-wiki-muted">
               {!answer.wiki.read

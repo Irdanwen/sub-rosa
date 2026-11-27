@@ -12,8 +12,13 @@
 //!
 //! A file that does not open (another key, a damaged file, an older
 //! shape) is a wiki that is not there: it is read again, never trusted.
+//!
+//! Beside it, `<id>.state` ([`Manifest`]) says what `status` needs without
+//! the key (second pass, B3): how many pages, what reading cost, and a
+//! digest of each file's path and content, never a name or a line. Who
+//! holds a file of the folder can confirm it was read; nothing else.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -22,7 +27,8 @@ use super::key::WikiKey;
 use crate::domain::types::AppError;
 
 /// The shape of the stored wiki; another is read as no wiki.
-pub const STORE_VERSION: u32 = 1;
+/// 2 (second pass): a citation keeps its context.
+pub const STORE_VERSION: u32 = 2;
 /// The folder of the data that holds the wikis.
 pub const DIR_NAME: &str = "code-wiki";
 /// The most one sealed part holds (the envelope opens up to 8 MiB).
@@ -54,6 +60,14 @@ pub struct Cite {
     /// SHA-256 of the line, trimmed, hex: the citation is checked against
     /// it each time it is read.
     pub line_hash: String,
+    /// The hash of the innermost definition around the line, when one is
+    /// (`cite::File::scope_at`).
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// The hash of the nearest lines with text around it
+    /// (`cite::File::around`).
+    #[serde(default)]
+    pub around: String,
 }
 
 /// One sentence of a page, with its citation.
@@ -236,7 +250,8 @@ pub fn load(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> Option<Wiki> {
     open(&bytes, folder, key)
 }
 
-/// Writes the wiki of `folder`, sealed, owner only, replacing the last.
+/// Writes the wiki of `folder`, sealed, owner only, replacing the last;
+/// then its [`Manifest`].
 pub fn save(
     data_dir: &Path,
     folder: &Path,
@@ -244,7 +259,13 @@ pub fn save(
     key: &dyn WikiKey,
 ) -> Result<(), AppError> {
     let bytes = seal(wiki, folder, key)?;
-    let path = path_of(data_dir, folder);
+    replace(&path_of(data_dir, folder), folder, &bytes)?;
+    let manifest = serde_json::to_vec(&Manifest::of(wiki, folder)).map_err(failed)?;
+    replace(&manifest_path(data_dir, folder), folder, &manifest)
+}
+
+/// Puts `bytes` at `path`, written beside it and renamed over it.
+fn replace(path: &Path, folder: &Path, bytes: &[u8]) -> Result<(), AppError> {
     let dir = path.parent().ok_or_else(|| failed("no folder"))?;
     create_private_dir(dir)?;
     let temporary = dir.join(format!(
@@ -252,20 +273,91 @@ pub fn save(
         folder_id(folder),
         rand::random::<u32>()
     ));
-    write_private(&temporary, &bytes)?;
-    std::fs::rename(&temporary, &path).map_err(|error| {
+    write_private(&temporary, bytes)?;
+    std::fs::rename(&temporary, path).map_err(|error| {
         let _ = std::fs::remove_file(&temporary);
         failed(error)
     })
 }
 
-/// Forgets the wiki of `folder`.
+/// Forgets the wiki of `folder`, and its manifest.
 pub fn forget(data_dir: &Path, folder: &Path) -> Result<bool, AppError> {
+    let _ = std::fs::remove_file(manifest_path(data_dir, folder));
     match std::fs::remove_file(path_of(data_dir, folder)) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(failed(error)),
     }
+}
+
+/// What `status` knows of a wiki without its key.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub version: u32,
+    pub pages: usize,
+    pub spent_usd: f64,
+    /// [`digest`] of each file read into a page, with the content read.
+    pub read: BTreeSet<String>,
+    /// [`digest`] of each file the wiki knows, without content.
+    pub known: BTreeSet<String>,
+}
+
+/// A digest of a file of `folder`: its path, and the hash of its content
+/// when one is given.
+#[must_use]
+pub fn digest(folder: &Path, path: &str, content: Option<&str>) -> String {
+    super::source::hash(
+        format!(
+            "subrosa-code-wiki-state\0{}\0{path}\0{}",
+            folder_id(folder),
+            content.unwrap_or("")
+        )
+        .as_bytes(),
+    )
+}
+
+impl Manifest {
+    /// The manifest of `wiki`.
+    #[must_use]
+    pub fn of(wiki: &Wiki, folder: &Path) -> Self {
+        Self {
+            version: STORE_VERSION,
+            pages: wiki.pages.len(),
+            spent_usd: wiki.spent_usd,
+            read: wiki
+                .files
+                .iter()
+                .filter_map(|(path, state)| {
+                    state
+                        .read
+                        .as_deref()
+                        .map(|hash| digest(folder, path, Some(hash)))
+                })
+                .collect(),
+            known: wiki
+                .files
+                .keys()
+                .map(|path| digest(folder, path, None))
+                .collect(),
+        }
+    }
+}
+
+/// Where the manifest of `folder` lives under `data_dir`.
+#[must_use]
+pub fn manifest_path(data_dir: &Path, folder: &Path) -> PathBuf {
+    data_dir
+        .join(DIR_NAME)
+        .join(format!("{}.state", folder_id(folder)))
+}
+
+/// The manifest of `folder`, if one of this shape is kept.
+#[must_use]
+pub fn load_manifest(data_dir: &Path, folder: &Path) -> Option<Manifest> {
+    let bytes = std::fs::read(manifest_path(data_dir, folder)).ok()?;
+    serde_json::from_slice::<Manifest>(&bytes)
+        .ok()
+        .filter(|manifest| manifest.version == STORE_VERSION)
 }
 
 #[cfg(unix)]

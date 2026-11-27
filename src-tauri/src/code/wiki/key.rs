@@ -31,7 +31,13 @@ fn unavailable(detail: &str) -> AppError {
 
 /// Something that hands the wiki's key.
 pub trait WikiKey: Send + Sync {
+    /// The key, from wherever it is kept (a keychain is asked).
     fn key(&self) -> Result<Zeroizing<[u8; 32]>, AppError>;
+    /// The key when this process already holds it, asking nothing: what
+    /// `status` may use (it never reads or writes a keychain).
+    fn held(&self) -> Option<Zeroizing<[u8; 32]>> {
+        None
+    }
 }
 
 /// A key held in memory: a test's, or an ephemeral one.
@@ -54,6 +60,9 @@ impl WikiKey for Held {
     fn key(&self) -> Result<Zeroizing<[u8; 32]>, AppError> {
         Ok(Zeroizing::new(*self.0))
     }
+    fn held(&self) -> Option<Zeroizing<[u8; 32]>> {
+        Some(Zeroizing::new(*self.0))
+    }
 }
 
 /// The keychain key `account` (`app` or `cli`), made on first use, read
@@ -61,6 +70,9 @@ impl WikiKey for Held {
 pub struct Keychain {
     account: &'static str,
     held: Mutex<Option<Zeroizing<[u8; 32]>>>,
+    /// How often this key asked the keychain (tests).
+    #[cfg(test)]
+    pub asks: std::sync::atomic::AtomicUsize,
 }
 
 /// The app's key.
@@ -69,26 +81,37 @@ pub static APP: Keychain = Keychain::new("app");
 pub static CLI: Keychain = Keychain::new("cli");
 
 impl Keychain {
-    const fn new(account: &'static str) -> Self {
+    pub(crate) const fn new(account: &'static str) -> Self {
         Self {
             account,
             held: Mutex::new(None),
+            #[cfg(test)]
+            asks: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Zeroizing<[u8; 32]>>> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
 impl WikiKey for Keychain {
     fn key(&self) -> Result<Zeroizing<[u8; 32]>, AppError> {
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = self.slot();
         if held.is_none() {
+            #[cfg(test)]
+            self.asks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *held = Some(read_or_make(self.account)?);
         }
         held.as_ref()
             .map(|key| Zeroizing::new(**key))
             .ok_or_else(|| unavailable("no key"))
+    }
+
+    fn held(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.slot().as_ref().map(|key| Zeroizing::new(**key))
     }
 }
 
