@@ -22,7 +22,8 @@ function dollars(usd: number): string {
 function sourceLabel(source: WikiSource): string {
   if (!source.shown) return t("not among the lines it was given");
   if (source.check.state === "gone") return t("this line is no longer there");
-  if (source.check.state === "ambiguous") return t("this line now reads the same in several places");
+  if (source.check.state === "ambiguous")
+    return t("this line now reads the same in several places");
   return "";
 }
 

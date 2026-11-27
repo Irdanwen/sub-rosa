@@ -543,9 +543,11 @@ fn the_mcp_server_tries_its_claim_again() {
         answered.len()
     );
     let reply: Value = serde_json::from_str(out.trim()).unwrap();
+    // This claim says nothing of the code wiki: its question is not
+    // offered (lot C8.3, second pass, B7).
     assert_eq!(
         reply["result"]["tools"].as_array().unwrap().len(),
-        super::mcp::TOOLS.len()
+        super::mcp::TOOLS.len() - 1
     );
     // The waits grow: about 0.2 s, then about 0.4 s.
     let first = answered[1] - answered[0];
