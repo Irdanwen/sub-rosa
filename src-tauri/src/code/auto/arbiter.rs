@@ -400,6 +400,21 @@ impl Why {
                 "Auto could not judge this action: Carpe Diem no longer serves its judge's model ({model}), so it asks you. Auto judges again once an update of Sub Rosa names another model.",
                 model = prompt::AUTO_CLASSIFIER_MODEL
             ),
+            // Finishing pass of passes 12 and 13: a cause the person can
+            // read, for what they alone can fix (their key) and for what
+            // passes (an operator overloaded, limited or down).
+            Self::Failed(code) if code == judge::OVERLOADED => crate::tr!(
+                "Auto could not judge this action: Carpe Diem is overloaded for now, so it asks you. Auto asks its judge again on the next action."
+            ),
+            Self::Failed(code) if code == "status_401" => crate::tr!(
+                "Auto could not judge this action: Carpe Diem refused your key, so it asks you. Check your Carpe Diem key in Settings."
+            ),
+            Self::Failed(code) if code == "status_429" => crate::tr!(
+                "Auto could not judge this action: Carpe Diem's rate limit was reached, so it asks you. Auto asks its judge again on the next action."
+            ),
+            Self::Failed(code) if code == "status_503" => crate::tr!(
+                "Auto could not judge this action: Carpe Diem is unavailable for now, so it asks you. Auto asks its judge again on the next action."
+            ),
             Self::Failed(_) | Self::Unread(_) => {
                 crate::tr!("Auto could not judge this action, so it asks you.")
             }

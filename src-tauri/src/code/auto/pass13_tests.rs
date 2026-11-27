@@ -383,3 +383,85 @@ fn the_threshold_is_the_measured_p95() {
         "p95 {p95} ms"
     );
 }
+
+/// Finishing pass of passes 12 and 13: on the app's own clock (the
+/// threshold of 11 s, not the tests' faster one), a reply well under the
+/// threshold is the answer, and the operator sees one request only, counted
+/// on the operator. A threshold at zero would send the second at once.
+#[test]
+fn no_second_request_under_the_apps_own_threshold() {
+    let operator = Operator::start(vec![says(ALLOW, 1500, 150), says(DENY, 30, 210)]);
+    let judge = operator.judge(Timings::default());
+    let raced = raced(&judge);
+    let bodies = operator.asked();
+    assert_eq!(
+        bodies.len(),
+        1,
+        "one request under the threshold: {bodies:#?}"
+    );
+    assert_eq!(raced.result.as_ref().unwrap().content, ALLOW, "{raced:?}");
+    assert_eq!((raced.calls, raced.hedge), (1, Hedge::None));
+}
+
+/// Finishing pass of passes 12 and 13: the first complete reply is kept,
+/// whatever its verdict and whichever request gave it. A first reply that
+/// comes after the threshold, while the second request never answers, is
+/// the answer (never waited past for a second that does not come), counted
+/// with its abandoned twin at its bill.
+#[test]
+fn a_late_first_reply_is_kept_when_the_second_never_answers() {
+    let operator = Operator::start(vec![says(DENY, 800, 150), says(ALLOW, 6000, 210)]);
+    let started = std::time::Instant::now();
+    let raced = raced(&operator.judge(FAST));
+    let waited = started.elapsed();
+    same_request_to_the_judges_model(&operator.asked());
+    assert_eq!(raced.result.as_ref().unwrap().content, DENY, "{raced:?}");
+    assert_eq!((raced.calls, raced.hedge), (2, Hedge::Sent));
+    assert!(near(raced.cost_usd, 2.0 * 0.000_150), "{raced:?}");
+    assert!(
+        waited < FAST.budget,
+        "kept at once, never waited out: {waited:?}"
+    );
+}
+
+/// Finishing pass of passes 12 and 13: a decision whose two requests both
+/// stay unanswered is counted after its race at twice the estimate of its
+/// request, which is what a run's cap may be passed by, once. For the
+/// measured body (3,937 bytes) that is $0.0066; at the prompt's caps,
+/// every character written as the longest JSON escape, $0.068 (the bound
+/// the ADR writes).
+#[test]
+fn a_double_timeout_is_counted_at_twice_its_request_within_a_bound() {
+    use super::labels::TrustLabel;
+    use super::prompt::Piece;
+    let body = prompt::body(&prompt::render(&question()));
+    let measured = 2.0 * judge::estimate_request_usd(&body);
+    assert!(
+        (0.0060..=0.0070).contains(&measured),
+        "{measured} for {} bytes",
+        body.to_string().len()
+    );
+    let wide = "\u{1}";
+    let piece = || Piece {
+        label: TrustLabel::Other,
+        tool: wide.repeat(128),
+        text: wide.repeat(prompt::MAX_PIECE_CHARS),
+        findings: vec!["f".repeat(32); 16],
+    };
+    let worst = Question {
+        tool: "terminal".into(),
+        action: wide.repeat(prompt::MAX_ACTION_CHARS),
+        folder: "~/p".into(),
+        reasons: vec!["r".repeat(200); 8],
+        temp: String::new(),
+        context: (0..=super::state::MAX_CONTEXT).map(|_| piece()).collect(),
+    };
+    let body = prompt::body(&prompt::render(&worst));
+    let bound = 2.0 * judge::estimate_request_usd(&body);
+    eprintln!(
+        "double timeout: measured ${measured:.4}, at the caps ${bound:.4} ({} bytes)",
+        body.to_string().len()
+    );
+    // Measured on 2026-11-27: $0.0677 for a body of 96,541 bytes.
+    assert!(bound > measured && bound < 0.07, "{bound}");
+}

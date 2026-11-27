@@ -190,6 +190,12 @@ pub fn body_for(prompt: &Prompt, model: &str) -> serde_json::Value {
         "max_tokens": 1500,
         "reasoning_effort": "low",
         "stream": false,
+        // Finishing pass of passes 12 and 13: the judge's model can search
+        // the web (`supportsWebSearch`); the judge reads only its question,
+        // so the search is asked off, never left to the operator's default.
+        // The operator forwards `venice_parameters` as is (a real request,
+        // 2026-11-27: accepted, and an unknown value refused).
+        "venice_parameters": {"enable_web_search": "off"},
     })
 }
 
@@ -205,6 +211,26 @@ mod tests {
             reasons: vec!["git push asks".into()],
             temp: String::new(),
             context,
+        }
+    }
+
+    /// The judge's body asks the operator to search nothing (finishing
+    /// pass of passes 12 and 13), for the judge's model and any other.
+    #[test]
+    fn the_judges_body_turns_the_web_search_off() {
+        let prompt = render(&question(Vec::new()));
+        for body in [body(&prompt), body_for(&prompt, "e2ee-other-model")] {
+            assert_eq!(
+                body["venice_parameters"]["enable_web_search"], "off",
+                "{body}"
+            );
+            assert_eq!(
+                body["venice_parameters"]
+                    .as_object()
+                    .map(serde_json::Map::len),
+                Some(1),
+                "{body}"
+            );
         }
     }
 

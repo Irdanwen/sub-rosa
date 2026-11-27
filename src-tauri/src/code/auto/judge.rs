@@ -72,6 +72,10 @@ pub enum Failure {
     /// for a model it does not know, or a `404` that names the model). No
     /// other model is tried: the person decides, told why.
     ModelRefused,
+    /// A `400 MODEL_ERROR` that does not refuse the model (finishing pass of
+    /// passes 12 and 13: the operator's code for an upstream that failed or
+    /// is overloaded): passing, the judge is asked again on the next action.
+    Overloaded,
 }
 
 impl Failure {
@@ -85,6 +89,7 @@ impl Failure {
             Self::Unreadable => "unreadable".into(),
             Self::NotRecorded => "not_recorded".into(),
             Self::ModelRefused => MODEL_REFUSED.into(),
+            Self::Overloaded => OVERLOADED.into(),
         }
     }
 }
@@ -92,45 +97,61 @@ impl Failure {
 /// The code of [`Failure::ModelRefused`], in the journal's `failed:` why.
 pub const MODEL_REFUSED: &str = "model_refused";
 
-/// Whether an error reply refuses the model itself (pass 12), read on its
-/// status and its body: a `400` or a `404` whose error code is the
-/// operator's `MODEL_ERROR`, or whose message says the model is gone or
-/// unknown. Any other error stays a status: the person decides either way,
-/// and only the sentence differs.
+/// The code of [`Failure::Overloaded`], in the journal's `failed:` why.
+pub const OVERLOADED: &str = "overloaded";
+
+/// The operator's error code for a model, the one it refuses and the one
+/// that failed upstream alike (pass 12).
+pub const MODEL_ERROR: &str = "MODEL_ERROR";
+
+/// The one message by which the operator refuses the model itself, exactly
+/// as it answered it on 2026-11-26 (pass 12's probe, `probe.jsonl`), for the
+/// retired judge's model and, the same words, for a model it does not
+/// know. A closed list of one: the words it answers, never a reading.
+pub const MODEL_GONE: &str =
+    "This model is no longer available upstream. Try a newer version of the same model.";
+
+/// What an error reply of the operator to a request naming `model` comes
+/// to (finishing pass of passes 12 and 13), read on its status, its error
+/// code and its message, by forms seen and named, never by reading the
+/// words for a meaning:
+/// - a `400 MODEL_ERROR` whose message is [`MODEL_GONE`], or a `404` whose
+///   message names `model`: the model refused ([`Failure::ModelRefused`]);
+/// - any other `400 MODEL_ERROR` (an upstream that failed or is
+///   overloaded): passing ([`Failure::Overloaded`]);
+/// - anything else: its status. The person decides either way; only the
+///   sentence on the card differs.
 #[must_use]
-pub fn model_refused(status: u16, body: &str) -> bool {
-    if status != 400 && status != 404 {
-        return false;
-    }
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(body) else {
-        return false;
-    };
-    let code = |value: &serde_json::Value| {
-        value
-            .get("code")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|code| code.eq_ignore_ascii_case("MODEL_ERROR"))
-    };
+pub fn error_of(status: u16, body: &str, model: &str) -> Failure {
+    use serde_json::Value;
+    let value = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
     let error = value.get("error");
-    if code(&value) || error.is_some_and(code) {
-        return true;
-    }
     let message = error
-        .and_then(|error| error.get("message").or(Some(error)))
-        .and_then(serde_json::Value::as_str)
-        .or_else(|| value.get("message").and_then(serde_json::Value::as_str))
+        .and_then(|error| error.get("message"))
+        .or(error)
+        .and_then(Value::as_str)
+        .or_else(|| value.get("message").and_then(Value::as_str))
         .unwrap_or_default()
-        .to_ascii_lowercase();
-    message.contains("model")
-        && [
-            "no longer available",
-            "not found",
-            "unknown",
-            "does not exist",
-            "not available",
-        ]
-        .iter()
-        .any(|said| message.contains(said))
+        .trim();
+    let coded = |value: Option<&Value>| {
+        value
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+            == Some(MODEL_ERROR)
+    };
+    let model_error = coded(Some(&value)) || coded(error);
+    match status {
+        400 if model_error && message == MODEL_GONE => Failure::ModelRefused,
+        400 if model_error => Failure::Overloaded,
+        404 if !model.is_empty() && message.contains(model) => Failure::ModelRefused,
+        _ => Failure::Status(status),
+    }
+}
+
+/// Whether an error reply refuses the model `model` itself ([`error_of`]).
+#[must_use]
+pub fn model_refused(status: u16, body: &str, model: &str) -> bool {
+    error_of(status, body, model) == Failure::ModelRefused
 }
 
 pub type Judged<'a> = Pin<Box<dyn Future<Output = Result<Reply, Failure>> + Send + 'a>>;
@@ -369,11 +390,11 @@ impl CarpeJudge {
                 let code = status.as_u16();
                 let said = response.bytes().await.unwrap_or_default();
                 let said = String::from_utf8_lossy(&said[..said.len().min(8192)]);
-                if model_refused(code, &said) {
+                let failure = error_of(code, &said, &model);
+                if failure == Failure::ModelRefused {
                     tracing::warn!(model = %model, status = code, "the operator refused the auto mode's judge model");
-                    return Err(Failure::ModelRefused);
                 }
-                return Err(Failure::Status(code));
+                return Err(failure);
             }
             // Pass 8 (C1.6): the operator bills on `/v1` in a header
             // (`X-Carpe-Cost-Usdc-Micro`), not in the body: read there first.

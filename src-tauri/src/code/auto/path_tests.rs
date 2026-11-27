@@ -578,7 +578,7 @@ fn every_failure_of_the_judge_is_the_persons() {
     let failures: Vec<Arc<dyn Judge>> = vec![
         Played::new(|_| Err(Failure::Unreachable)),
         Played::new(|_| Err(Failure::Timeout)),
-        Played::new(|_| Err(Failure::Status(503))),
+        Played::new(|_| Err(Failure::Status(500))),
         Played::saying("allow"),
         Played::saying("```json\n{\"verdict\":\"allow\",\"reason\":\"ok\"}\n```"),
         Played::saying("{\"verdict\":\"allow\",\"reason\":\"ok\",}"),
@@ -595,6 +595,23 @@ fn every_failure_of_the_judge_is_the_persons() {
             "{card}"
         );
     }
+    // A cause the person can read stays the person's call (finishing pass
+    // of passes 12 and 13): a `503` says the operator is unavailable.
+    let ran = bench.run(
+        Mode::Auto,
+        true,
+        Played::new(|_| Err(Failure::Status(503))),
+        &[terminal(ASKED)],
+    );
+    assert_eq!(outcome(&ran.answers[0]), "person", "{}", ran.answers[0]);
+    let card = card(&ran.answers[0]);
+    assert_eq!(card["auto"]["why"], "failed:status_503", "{card}");
+    assert!(
+        card["auto"]["sentence"]
+            .as_str()
+            .is_some_and(|sentence| sentence.contains("Carpe Diem is unavailable")),
+        "{card}"
+    );
 }
 
 #[test]

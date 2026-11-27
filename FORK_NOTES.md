@@ -6861,6 +6861,31 @@ ci-dessous (`code::auto::GATE_MET`).
     geste (`code/cli/gesture.rs`, `--allow`). Le banc nomme l'environnement
     d'une tâche SWE (`SUBROSA_VERDICT_PYTHON`, `scripts/code-eval/codeeval/engines.py`).
 
+  - (Finition des passes 12 et 13, 2026-11-27) **Les mots du runtime pour
+    une approbation que personne n'a donnée viennent d'amont** :
+    `tools/approval.py` de NousResearch/hermes-agent à 3ef6bbd,
+    `_run_approval_gate` (forme « BLOCKED: Action denied by user. … » et
+    « … timed out without user response. … Silence is not consent. »,
+    l'approbation d'un plugin) et `check_all_command_guards` (forme
+    « BLOCKED: Command … », la garde propre du runtime). Le plugin les
+    remplace en entier, liste fermée de ces quatre phrases exactes
+    (`RUNTIME_DENIED`, `RUNTIME_UNANSWERED` dans `hermes/subrosa_code.py`),
+    par « Sub Rosa did not run this … : it waits for a person's approval,
+    and no person is here … » : toujours pour un délai, et pour un refus
+    quand le CLI l'a noté fait sans personne
+    (`code/service/unattended.rs`, route `/approvals/unattended`,
+    `code/cli/run.rs::noted`). Le message de l'approbation d'un plugin ne
+    passe jamais par `transform_tool_result` (le runtime rend l'appel
+    bloqué avant, `model_tools.py` et `agent/tool_executor.py`) :
+    `install_no_person_wording` enveloppe `request_tool_approval`, que
+    `hermes_cli/plugins.py::resolve_pre_tool_block` importe à chaque appel.
+    **À chaque montée de Hermes** :
+    `plugin_tests::the_runtimes_words_for_an_unanswered_approval_are_the_pinned_ones`
+    relit ces phrases dans le runtime installé ; s'il échoue, recopier les
+    nouvelles phrases dans les deux listes, et revérifier que
+    `resolve_pre_tool_block` importe encore `request_tool_approval` du
+    module.
+
 ## Sub Rosa comme moteur ACP pour les éditeurs (lot C8.7, 2026-11-22, ADR-0142)
 
 `subrosa-code acp --model <id> --budget <usd>` fait de Sub Rosa l'agent ACP

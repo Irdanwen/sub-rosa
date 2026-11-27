@@ -25,6 +25,10 @@ const GENERIC: &str = "Auto could not judge this action, so it asks you.";
 /// retired judge's model and for a model it does not know.
 const REFUSED: &str = r#"{"code": "MODEL_ERROR", "error": {"message": "This model is no longer available upstream. Try a newer version of the same model.", "type": "invalid_request_error", "code": "MODEL_ERROR", "param": null}}"#;
 
+/// A `404` that names the judge's model (the shape of the OpenAI-compatible
+/// "model not found").
+const NOT_FOUND: &str = r#"{"error": {"message": "The model `e2ee-deepseek-v4-1-flash-1017` does not exist", "code": "model_not_found"}}"#;
+
 fn question() -> Question {
     Question {
         tool: "terminal".into(),
@@ -159,10 +163,7 @@ fn a_refused_model_is_said_and_no_other_model_is_asked() {
 /// status, said as a failure like any other.
 #[test]
 fn only_a_refusal_of_the_model_is_said_as_one() {
-    let operator = Operator::start(
-        "404 Not Found",
-        r#"{"error": {"message": "The model `x` does not exist", "code": "model_not_found"}}"#,
-    );
+    let operator = Operator::start("404 Not Found", NOT_FOUND);
     assert_eq!(judged_by(&operator).err(), Some(Failure::ModelRefused));
     assert_eq!(operator.asked().len(), 1);
     let operator = Operator::start(
@@ -171,11 +172,16 @@ fn only_a_refusal_of_the_model_is_said_as_one() {
     );
     assert_eq!(judged_by(&operator).err(), Some(Failure::Status(400)));
     operator.asked();
-    assert!(judge::model_refused(400, REFUSED));
-    assert!(!judge::model_refused(500, REFUSED));
-    assert!(!judge::model_refused(429, REFUSED));
-    assert!(!judge::model_refused(400, "not json"));
-    assert!(!judge::model_refused(404, r#"{"error": "not found"}"#));
+    let model = prompt::AUTO_CLASSIFIER_MODEL;
+    assert!(judge::model_refused(400, REFUSED, model));
+    assert!(!judge::model_refused(500, REFUSED, model));
+    assert!(!judge::model_refused(429, REFUSED, model));
+    assert!(!judge::model_refused(400, "not json", model));
+    assert!(!judge::model_refused(
+        404,
+        r#"{"error": "not found"}"#,
+        model
+    ));
 }
 
 /// The person's card says the model was refused, in its own sentence
@@ -378,4 +384,111 @@ fn a_call_dropped_before_its_reply_is_recorded_as_a_timeout() {
         std::fs::read_to_string(&answered).unwrap().lines().count(),
         1
     );
+}
+
+/// Finishing pass of passes 12 and 13: a `400 MODEL_ERROR` that does not
+/// say the model is gone (an upstream that failed or is overloaded) is no
+/// refused model. It is passing: the card says the operator is overloaded,
+/// never that an update of Sub Rosa is needed, and no other model is asked.
+/// Only the operator's exact words for a gone model, and a `404` naming the
+/// model, are a refusal.
+#[test]
+fn an_overloaded_model_is_passing_never_refused() {
+    const OVERLOADED: &str = r#"{"code": "MODEL_ERROR", "error": {"message": "Upstream model overloaded, retry in a moment.", "type": "invalid_request_error", "code": "MODEL_ERROR", "param": null}}"#;
+    let operator = Operator::start("400 Bad Request", OVERLOADED);
+    let judged = judged_by(&operator);
+    assert_eq!(operator.asked(), [prompt::AUTO_CLASSIFIER_MODEL]);
+    assert_eq!(judged.err(), Some(Failure::Overloaded));
+    assert_eq!(Failure::Overloaded.code(), "overloaded");
+    let model = prompt::AUTO_CLASSIFIER_MODEL;
+    // The closed list: the exact words, and nothing near them.
+    assert_eq!(judge::error_of(400, REFUSED, model), Failure::ModelRefused);
+    for near in [
+        r#"{"code": "MODEL_ERROR", "error": {"message": "This model is no longer available upstream. Retrying.", "code": "MODEL_ERROR"}}"#,
+        r#"{"code": "MODEL_ERROR", "error": {"message": "model temporarily not available", "code": "MODEL_ERROR"}}"#,
+        r#"{"code": "MODEL_ERROR"}"#,
+    ] {
+        assert_eq!(
+            judge::error_of(400, near, model),
+            Failure::Overloaded,
+            "{near}"
+        );
+    }
+    // Words of a refusal without the operator's code are no refusal either.
+    let uncoded = r#"{"error": {"message": "This model is no longer available upstream. Try a newer version of the same model."}}"#;
+    assert_eq!(judge::error_of(400, uncoded, model), Failure::Status(400));
+    assert_eq!(
+        judge::error_of(404, NOT_FOUND, model),
+        Failure::ModelRefused
+    );
+    assert_eq!(
+        judge::error_of(404, NOT_FOUND, "e2ee-other-model"),
+        Failure::Status(404),
+        "a 404 that does not name the model asked"
+    );
+    assert_eq!(judge::error_of(404, NOT_FOUND, ""), Failure::Status(404));
+    assert_eq!(judge::error_of(500, REFUSED, model), Failure::Status(500));
+    let Outcome::Person(why) = settle(Err(Failure::Overloaded), false) else {
+        panic!("the person decides");
+    };
+    assert_eq!(why, Why::Failed("overloaded".into()));
+    let sentence = crate::i18n::with_locale(crate::i18n::Locale::En, || why.sentence());
+    assert!(sentence.contains("overloaded"), "{sentence}");
+    assert!(
+        !sentence.contains("no longer serves") && !sentence.contains("update"),
+        "{sentence}"
+    );
+}
+
+/// Finishing pass of passes 12 and 13: a `401` (the person's key, which
+/// they alone can fix, in Settings), a `429` (a rate limit) and a `503` (an
+/// operator unavailable) each have their cause on the card, in every
+/// language, never the generic sentence; the real judge reads each status
+/// as itself, one request each.
+#[test]
+fn the_card_says_the_cause_of_a_refused_key_a_limit_and_an_unavailable_operator() {
+    use crate::i18n::{with_locale, Locale};
+    let locales = [
+        Locale::En,
+        Locale::Fr,
+        Locale::De,
+        Locale::It,
+        Locale::Es,
+        Locale::PtBr,
+    ];
+    let mut seen = std::collections::HashSet::new();
+    for (status, line, word) in [
+        (401, "401 Unauthorized", "key"),
+        (429, "429 Too Many Requests", "rate limit"),
+        (503, "503 Service Unavailable", "unavailable"),
+    ] {
+        let operator = Operator::start(line, r#"{"error": "no"}"#);
+        assert_eq!(judged_by(&operator).err(), Some(Failure::Status(status)));
+        assert_eq!(operator.asked().len(), 1);
+        let Outcome::Person(why) = settle(Err(Failure::Status(status)), false) else {
+            panic!("the person decides");
+        };
+        let english = with_locale(Locale::En, || why.sentence());
+        assert_ne!(english, GENERIC, "{status}");
+        assert!(english.contains(word), "{status}: {english}");
+        assert!(seen.insert(english.clone()), "one sentence per cause");
+        for locale in &locales[1..] {
+            let said = with_locale(*locale, || why.sentence());
+            assert!(
+                !said.is_empty() && said != english,
+                "{status} {locale:?}: {said}"
+            );
+        }
+    }
+    let key = with_locale(Locale::En, || Why::Failed("status_401".into()).sentence());
+    assert!(key.contains("Settings"), "{key}");
+    assert!(
+        with_locale(Locale::Fr, || Why::Failed("status_401".into()).sentence())
+            .contains("Réglages")
+    );
+    for locale in &locales[1..] {
+        let said = with_locale(*locale, || Why::Failed("overloaded".into()).sentence());
+        let english = with_locale(Locale::En, || Why::Failed("overloaded".into()).sentence());
+        assert!(!said.is_empty() && said != english, "{locale:?}: {said}");
+    }
 }
