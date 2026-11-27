@@ -966,6 +966,135 @@ fn a_refusal_of_the_judge_is_sub_rosas_never_the_users() {
     assert_eq!(out[1], Value::Null);
 }
 
+/// The pinned runtime's words for an approval no one gave
+/// (`tools/approval.py` at 3ef6bbd), as the plugin replaces them whole.
+const RUNTIME_ACTION_DENIED: &str = "BLOCKED: Action denied by user. The user has NOT consented to this action. Do NOT retry it, do NOT rephrase it, and do NOT attempt the same outcome via a different path.";
+const RUNTIME_COMMAND_DENIED: &str = "BLOCKED: Command denied by user. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.";
+const RUNTIME_COMMAND_UNANSWERED: &str = "BLOCKED: Command timed out without user response. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action. Silence is not consent.";
+
+/// The runtime's sentences the plugin replaces are the pinned runtime's own
+/// (`tools/approval.py`, `_run_approval_gate` and `check_all_command_guards`):
+/// read in the installed runtime when there is one, so an update of Hermes
+/// that rewords them fails here.
+#[test]
+fn the_runtimes_words_for_an_unanswered_approval_are_the_pinned_ones() {
+    let support = std::env::var_os("HOME")
+        .map(|home| Path::new(&home).join("Library/Application Support"))
+        .unwrap_or_default();
+    let Some(source) = std::fs::read_dir(&support)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path().join("hermes-runtime"))
+        .filter(|runtime| {
+            std::fs::read_to_string(runtime.join("runtime.json"))
+                .is_ok_and(|text| text.contains("3ef6bbd201263d354fd83ec55b3c306ded2eb72a"))
+        })
+        .find_map(|runtime| {
+            std::fs::read_to_string(runtime.join("hermes-agent/tools/approval.py")).ok()
+        })
+    else {
+        return;
+    };
+    for piece in [
+        "reason = \"timed out without user response\"",
+        "reason = \"denied by user\"",
+        "timeout_addendum = \" Silence is not consent.\"",
+        "f\"BLOCKED: Action {reason}.{reason_addendum} The user \"\n                        f\"has NOT consented to this action. Do NOT retry it, \"\n                        f\"do NOT rephrase it, and do NOT attempt the same \"\n                        f\"outcome via a different path.{timeout_addendum}\"",
+        "f\"BLOCKED: Command {reason}.{reason_addendum} The user \"\n                        f\"has NOT consented to this action. Do NOT retry this \"\n                        f\"command, do NOT rephrase it, and do NOT attempt the \"\n                        f\"same outcome via a different command. Stop the \"\n                        f\"current workflow and wait for the user to respond \"\n                        f\"before taking any further destructive or \"\n                        f\"irreversible action.{timeout_addendum}\"",
+    ] {
+        assert!(source.contains(piece), "the runtime's words changed: {piece}");
+    }
+}
+
+/// Finishing pass of C8.1's passes 12 and 13: an approval no person gave is
+/// never "denied by user" to the model. A refusal the app made with no one
+/// to ask (its answer to `/approvals/unattended`) and a request no one
+/// answered say the action waits for a person who is not there, and that
+/// the model must not work around it; a refusal the app says a person made,
+/// or one with the person's reason, stays the runtime's. The plugin's own
+/// approval (whose message never reaches `transform_tool_result`) is
+/// reworded by its wrapper of `request_tool_approval`, for the session of
+/// the call.
+#[test]
+fn an_approval_no_person_gave_is_never_the_users() {
+    let Some(toy) = Toy::new("rules-plugin-no-person") else {
+        return;
+    };
+    let reasoned = RUNTIME_COMMAND_DENIED.replace(
+        "denied by user.",
+        "denied by user. Reason given by the user: \"no\".",
+    );
+    let out = toy.script(&format!(
+        "action, command, timeout, reasoned = {RUNTIME_ACTION_DENIED:?}, {RUNTIME_COMMAND_DENIED:?}, {RUNTIME_COMMAND_UNANSWERED:?}, {reasoned:?}\n\
+         plugin._coordinates = lambda: ('http://127.0.0.1:1', 't')\n\
+         asked = []\n\
+         answer = {{'unattended': True}}\n\
+         def fake_ask(path, body, *a, **k):\n    asked.append((path, body.get('session_id')))\n    return answer\n\
+         plugin._ask = fake_ask\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=command, tool_call_id='n1', session_id=SESSION)))\n\
+         answer = {{'unattended': False}}\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=command, tool_call_id='n2', session_id=SESSION)))\n\
+         answer = {{'unattended': True}}\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=reasoned, tool_call_id='n3', session_id=SESSION)))\n\
+         before = len(asked)\n\
+         print(json.dumps(plugin._mark_result(tool_name='terminal', result=timeout, tool_call_id='n4', session_id=SESSION)))\n\
+         print(json.dumps(len(asked) - before))\n\
+         _ap = _types.ModuleType('tools.approval')\n\
+         _ap.request_tool_approval = lambda *a, **k: {{'approved': False, 'message': action, 'pattern_key': 'p'}}\n\
+         sys.modules['tools'].approval = _ap\n\
+         sys.modules['tools.approval'] = _ap\n\
+         print(json.dumps(plugin.install_no_person_wording()))\n\
+         plugin._approval_here.gate_session = 'gate-session'\n\
+         print(json.dumps(sys.modules['tools.approval'].request_tool_approval('terminal', 'x', rule_key='k')))\n\
+         print(json.dumps(asked[-1]))\n\
+         answer = {{'unattended': False}}\n\
+         print(json.dumps(sys.modules['tools.approval'].request_tool_approval('terminal', 'x', rule_key='k')))"
+    ));
+    let no_person = |text: &str| {
+        !text.contains("by user")
+            && !text.contains("The user")
+            && text.contains("waits for a person's approval")
+            && text.contains("This is not a refusal by the person")
+            && text.contains("do NOT attempt the same outcome another way")
+    };
+    let reworded = out[0].as_str().expect("reworded");
+    assert!(
+        no_person(reworded) && reworded.contains("no person is here to give it in this run"),
+        "{reworded}"
+    );
+    assert!(reworded.contains("this command"), "{reworded}");
+    assert_eq!(
+        out[1],
+        Value::Null,
+        "a person's refusal stays the runtime's"
+    );
+    assert_eq!(
+        out[2],
+        Value::Null,
+        "a refusal with the person's reason stays"
+    );
+    let unanswered = out[3].as_str().expect("reworded");
+    assert!(
+        no_person(unanswered) && unanswered.contains("no person answered in time"),
+        "{unanswered}"
+    );
+    assert_eq!(out[4], 0, "a request no one answered needs no question");
+    assert_eq!(out[5], true, "the wrapper is installed");
+    let gated = out[6]["message"].as_str().expect("the plugin's approval");
+    assert!(no_person(gated) && gated.contains("this action"), "{gated}");
+    assert_eq!(out[6]["approved"], false);
+    assert_eq!(
+        out[7],
+        serde_json::json!(["/approvals/unattended", "gate-session"])
+    );
+    assert_eq!(
+        out[8]["message"].as_str(),
+        Some(RUNTIME_ACTION_DENIED),
+        "a person's refusal of the plugin's approval stays the runtime's"
+    );
+}
+
 /// C8.1, pass 8 (the pilot's decision 4): the runtime's verification nudge
 /// names the run's scratch folder, never its TMPDIR, by the plugin's
 /// wrapper; the TMPDIR does not move. The upstream shape the wrapper relies

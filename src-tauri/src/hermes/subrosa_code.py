@@ -2381,7 +2381,7 @@ def _mark_result(
     with _secret_lock:
         read = call in _marked_calls
         _marked_calls.discard(call)
-    out = judge_refusal(result)
+    out = refusal_of_no_person(judge_refusal(result), str(session_id or ""))
     note = kernel_note(result)
     if note and note not in out:
         out = out + "\n" + note
@@ -2416,6 +2416,88 @@ def judge_refusal(result: str) -> str:
     for theirs, ours in _JUDGE_REWORDS:
         out = out.replace(theirs, ours)
     return out
+
+
+# The runtime's whole words for an approval no one gave, exactly as the
+# pinned runtime writes them (`tools/approval.py` of NousResearch/hermes-agent
+# at 3ef6bbd: `_run_approval_gate` for a plugin's approval, the "Action"
+# form; `check_all_command_guards` for its own guard's, the "Command" form;
+# a refusal with no reason given, since the gateway's `approval.respond`
+# relays none). Finishing pass of C8.1's passes 12 and 13: when no person
+# made the decision (a command line with no terminal, a policy that refuses
+# for them, a supervised run nobody answered), the model is told so, never
+# that "the user" refused. A closed list of the runtime's exact sentences,
+# replaced whole: any other wording, a reason a person gave among them, is
+# left as the runtime wrote it.
+_RUNTIME_ACTION_TAIL = (
+    " The user has NOT consented to this action. Do NOT retry it, do NOT rephrase it,"
+    " and do NOT attempt the same outcome via a different path."
+)
+_RUNTIME_COMMAND_TAIL = (
+    " The user has NOT consented to this action. Do NOT retry this command, do NOT"
+    " rephrase it, and do NOT attempt the same outcome via a different command. Stop the"
+    " current workflow and wait for the user to respond before taking any further"
+    " destructive or irreversible action."
+)
+# (the runtime's words, what they are about)
+RUNTIME_DENIED = (
+    ("BLOCKED: Action denied by user." + _RUNTIME_ACTION_TAIL, "action"),
+    ("BLOCKED: Command denied by user." + _RUNTIME_COMMAND_TAIL, "command"),
+)
+RUNTIME_UNANSWERED = (
+    ("BLOCKED: Action timed out without user response." + _RUNTIME_ACTION_TAIL + " Silence is not consent.", "action"),
+    ("BLOCKED: Command timed out without user response." + _RUNTIME_COMMAND_TAIL + " Silence is not consent.", "command"),
+)
+_NO_PERSON_TAIL = (
+    " This is not a refusal by the person. Do NOT retry it, do NOT rephrase it, and do NOT"
+    " attempt the same outcome another way: leave it for the person, go on only with what"
+    " this run allows, and say in your final answer that it waits for them."
+)
+NO_PERSON_HERE = (
+    "BLOCKED: Sub Rosa did not run this {what}: it waits for a person's approval, and no"
+    " person is here to give it in this run." + _NO_PERSON_TAIL
+)
+NO_PERSON_ANSWERED = (
+    "BLOCKED: Sub Rosa did not run this {what}: it waits for a person's approval, and no"
+    " person answered in time." + _NO_PERSON_TAIL
+)
+UNATTENDED_TIMEOUT_S = 2.0
+
+
+def no_person_wording(text: str, unattended: bool) -> str:
+    """`text` with the runtime's words for an approval no one gave said as
+    Sub Rosa's: a timeout always (no person answered); a refusal when
+    `unattended` (the app refused it with no person to ask)."""
+    out = text
+    for theirs, what in RUNTIME_UNANSWERED:
+        out = out.replace(theirs, NO_PERSON_ANSWERED.format(what=what))
+    if unattended:
+        for theirs, what in RUNTIME_DENIED:
+            out = out.replace(theirs, NO_PERSON_HERE.format(what=what))
+    return out
+
+
+def unattended_refusal(session: str) -> bool:
+    """Whether the app refused this session's last approval with no person
+    to ask (`/approvals/unattended`, used once). Any doubt (no service, no
+    answer) leaves the runtime's words: the person may have refused."""
+    if not session or _coordinates() is None:
+        return False
+    answer = _ask(
+        "/approvals/unattended",
+        {"session_id": session, "lineage": lineage(session)},
+        UNATTENDED_TIMEOUT_S,
+        "the app did not say who refused an approval (%s)",
+    )
+    return isinstance(answer, dict) and answer.get("unattended") is True
+
+
+def refusal_of_no_person(text: str, session: str) -> str:
+    """`text` reworded when it is the runtime's refusal of an approval no
+    person gave; the app is asked only for a refusal in the runtime's exact
+    words."""
+    denied = any(theirs in text for theirs, _ in RUNTIME_DENIED)
+    return no_person_wording(text, denied and unattended_refusal(session))
 
 
 # What a program says when the jail's kernel refuses it a file.
@@ -3109,6 +3191,9 @@ def _rules_gate(tool_name: str = "", args: Any = None, session_id: str = "", tas
     name = str(tool_name or "")
     session = str(session_id or "")
     _auto_here.call = None
+    # The session a plugin's approval that follows on this thread is of
+    # (the runtime's `request_tool_approval` names none).
+    _approval_here.gate_session = session
     body = rules_question(name, args, session, str(task_id or ""))
     if body is None:
         return None
@@ -3367,6 +3452,43 @@ def install_runtime_judge() -> bool:
     runtime_approval._get_approval_mode = approval_mode
     runtime_approval._smart_approve = smart_approve
     runtime_approval._subrosa_auto_judge = True
+    return True
+
+
+def install_no_person_wording() -> bool:
+    """Wraps the runtime's `tools.approval.request_tool_approval` (finishing
+    pass of C8.1's passes 12 and 13): a plugin's approval no person gave is
+    said as such ([`refusal_of_no_person`]). Its message is the call's
+    whole result and never goes through `transform_tool_result` (the
+    runtime returns a blocked call before it), so it is reworded here; the
+    runtime imports the function from its module at each call, so the
+    wrapper is what it finds. Any other change of the runtime's shape
+    leaves it alone."""
+    try:
+        from tools import approval as runtime_approval
+    except Exception:  # noqa: BLE001 - no runtime, nothing to wrap
+        return False
+    ask = getattr(runtime_approval, "request_tool_approval", None)
+    if not callable(ask):
+        return False
+    if getattr(ask, "_subrosa_no_person", False):
+        return True
+
+    def request_tool_approval(*args: Any, **kwargs: Any) -> Any:
+        result = ask(*args, **kwargs)
+        try:
+            message = result.get("message") if isinstance(result, dict) else None
+            if isinstance(message, str) and not result.get("approved"):
+                session = str(getattr(_approval_here, "gate_session", "") or "")
+                worded = refusal_of_no_person(message, session)
+                if worded != message:
+                    result = dict(result, message=worded)
+        except Exception:  # noqa: BLE001 - the runtime's words stand
+            pass
+        return result
+
+    request_tool_approval._subrosa_no_person = True  # type: ignore[attr-defined]
+    runtime_approval.request_tool_approval = request_tool_approval
     return True
 
 
@@ -4404,6 +4526,9 @@ def register(ctx) -> None:
     # In Auto, the runtime's own approvals go to the judge (lot C8.1, pass 3).
     if not install_runtime_judge():
         logger.info("subrosa_code: the runtime's approvals stay the person's")
+    # An approval no person gave is said as such to the model (finishing
+    # pass of C8.1's passes 12 and 13).
+    install_no_person_wording()
     register_middleware = getattr(ctx, "register_middleware", None)
     if register_middleware is None:
         logger.warning("subrosa_code: this runtime has no middleware; the step timeline is off")

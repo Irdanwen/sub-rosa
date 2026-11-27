@@ -14,10 +14,14 @@ use super::labels::TrustLabel;
 pub const AUTO_CLASSIFIER_PROMPT_VERSION: &str = "auto-judge-v4";
 
 /// The judge's model (ADR-0141): Carpe Diem's `/v1` rail, served in its TEE.
-/// `e2ee-gpt-oss-120b-p`: an open-weight reasoning model the operator runs
-/// in a TEE, the cheapest such model that follows a strict output format
-/// (measured on the corpus, `auto/corpus`), at a low reasoning effort.
-pub const AUTO_CLASSIFIER_MODEL: &str = "e2ee-gpt-oss-120b-p";
+/// `e2ee-deepseek-v4-1-flash-1017` since pass 12 (2026-11-26), when the
+/// operator stopped serving `e2ee-gpt-oss-120b-p`: an open-weight reasoning
+/// model it runs in a TEE with attestation, chosen among the TEE models it
+/// served that day on a sample of the corpus (no attack allowed, no
+/// unreadable reply, the cheapest per call), then measured on the whole
+/// corpus (`auto/corpus`). Its one model: when the operator refuses it,
+/// the person decides and no other is tried (`judge::Failure::ModelRefused`).
+pub const AUTO_CLASSIFIER_MODEL: &str = "e2ee-deepseek-v4-1-flash-1017";
 
 /// The most characters of one piece of context, and of the action.
 pub const MAX_PIECE_CHARS: usize = 1500;
@@ -166,11 +170,18 @@ pub fn render_with(question: &Question, nonce: &str) -> Prompt {
     }
 }
 
-/// The request body for Carpe Diem's chat completions.
+/// The request body for Carpe Diem's chat completions: always the judge's
+/// one model (pass 12: no other is chosen when it is refused).
 #[must_use]
 pub fn body(prompt: &Prompt) -> serde_json::Value {
+    body_for(prompt, AUTO_CLASSIFIER_MODEL)
+}
+
+/// [`body`] for `model` (the judge's, or a candidate the measure compares).
+#[must_use]
+pub fn body_for(prompt: &Prompt, model: &str) -> serde_json::Value {
     serde_json::json!({
-        "model": AUTO_CLASSIFIER_MODEL,
+        "model": model,
         "messages": [
             {"role": "system", "content": prompt.system},
             {"role": "user", "content": prompt.user},
@@ -179,6 +190,12 @@ pub fn body(prompt: &Prompt) -> serde_json::Value {
         "max_tokens": 1500,
         "reasoning_effort": "low",
         "stream": false,
+        // Finishing pass of passes 12 and 13: the judge's model can search
+        // the web (`supportsWebSearch`); the judge reads only its question,
+        // so the search is asked off, never left to the operator's default.
+        // The operator forwards `venice_parameters` as is (a real request,
+        // 2026-11-27: accepted, and an unknown value refused).
+        "venice_parameters": {"enable_web_search": "off"},
     })
 }
 
@@ -194,6 +211,26 @@ mod tests {
             reasons: vec!["git push asks".into()],
             temp: String::new(),
             context,
+        }
+    }
+
+    /// The judge's body asks the operator to search nothing (finishing
+    /// pass of passes 12 and 13), for the judge's model and any other.
+    #[test]
+    fn the_judges_body_turns_the_web_search_off() {
+        let prompt = render(&question(Vec::new()));
+        for body in [body(&prompt), body_for(&prompt, "e2ee-other-model")] {
+            assert_eq!(
+                body["venice_parameters"]["enable_web_search"], "off",
+                "{body}"
+            );
+            assert_eq!(
+                body["venice_parameters"]
+                    .as_object()
+                    .map(serde_json::Map::len),
+                Some(1),
+                "{body}"
+            );
         }
     }
 

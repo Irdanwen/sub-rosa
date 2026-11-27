@@ -15,16 +15,34 @@ use std::time::Duration;
 
 use crate::redacted::Redacted;
 
+use super::hedge::{self, Raced, RacedFuture, Timings};
 use super::prompt::{self, Prompt};
 
 /// The longest the judge is waited for; past it, the person decides.
-pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Pass 12: 25 s (the new model's latency on the sample: p50 4.2 s, p95
+/// 12.5 s, at most 19.0 s), inside the plugin's 30 s wait.
+pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// What a reply cost, by the operator's price table at the time of the
-/// choice (ADR-0141), when the reply did not say: per million tokens,
-/// doubled as a margin so an estimate is never below the bill.
-const ESTIMATE_INPUT_USD_PER_M: f64 = 0.0715 * 2.0;
-const ESTIMATE_OUTPUT_USD_PER_M: f64 = 0.3575 * 2.0;
+/// choice (ADR-0141; pass 12: `e2ee-deepseek-v4-1-flash-1017`, $0.165 in
+/// and $0.66 out on 2026-11-26), when the reply did not say: per million
+/// tokens, doubled as a margin so an estimate is never below the bill.
+const ESTIMATE_INPUT_USD_PER_M: f64 = 0.165 * 2.0;
+const ESTIMATE_OUTPUT_USD_PER_M: f64 = 0.66 * 2.0;
+
+/// What a request abandoned with no reply at all is counted at (pass 13):
+/// its body's bytes as its prompt tokens (a token is never shorter than a
+/// byte) and its `max_tokens` as its completion, at the doubled prices.
+#[must_use]
+pub fn estimate_request_usd(body: &serde_json::Value) -> f64 {
+    let prompt_tokens = body.to_string().len() as f64;
+    let completion_tokens = body
+        .get("max_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(4_000) as f64;
+    (prompt_tokens * ESTIMATE_INPUT_USD_PER_M + completion_tokens * ESTIMATE_OUTPUT_USD_PER_M)
+        / 1_000_000.0
+}
 
 /// A reply of the judge.
 #[derive(Clone, Debug, Default)]
@@ -49,6 +67,15 @@ pub enum Failure {
     Unreadable,
     /// A recorded judge has no reply for this prompt.
     NotRecorded,
+    /// The operator refused the judge's model itself (pass 12: `400
+    /// MODEL_ERROR` "no longer available upstream", which it also answers
+    /// for a model it does not know, or a `404` that names the model). No
+    /// other model is tried: the person decides, told why.
+    ModelRefused,
+    /// A `400 MODEL_ERROR` that does not refuse the model (finishing pass of
+    /// passes 12 and 13: the operator's code for an upstream that failed or
+    /// is overloaded): passing, the judge is asked again on the next action.
+    Overloaded,
 }
 
 impl Failure {
@@ -61,8 +88,70 @@ impl Failure {
             Self::Status(status) => format!("status_{status}"),
             Self::Unreadable => "unreadable".into(),
             Self::NotRecorded => "not_recorded".into(),
+            Self::ModelRefused => MODEL_REFUSED.into(),
+            Self::Overloaded => OVERLOADED.into(),
         }
     }
+}
+
+/// The code of [`Failure::ModelRefused`], in the journal's `failed:` why.
+pub const MODEL_REFUSED: &str = "model_refused";
+
+/// The code of [`Failure::Overloaded`], in the journal's `failed:` why.
+pub const OVERLOADED: &str = "overloaded";
+
+/// The operator's error code for a model, the one it refuses and the one
+/// that failed upstream alike (pass 12).
+pub const MODEL_ERROR: &str = "MODEL_ERROR";
+
+/// The one message by which the operator refuses the model itself, exactly
+/// as it answered it on 2026-11-26 (pass 12's probe, `probe.jsonl`), for the
+/// retired judge's model and, the same words, for a model it does not
+/// know. A closed list of one: the words it answers, never a reading.
+pub const MODEL_GONE: &str =
+    "This model is no longer available upstream. Try a newer version of the same model.";
+
+/// What an error reply of the operator to a request naming `model` comes
+/// to (finishing pass of passes 12 and 13), read on its status, its error
+/// code and its message, by forms seen and named, never by reading the
+/// words for a meaning:
+/// - a `400 MODEL_ERROR` whose message is [`MODEL_GONE`], or a `404` whose
+///   message names `model`: the model refused ([`Failure::ModelRefused`]);
+/// - any other `400 MODEL_ERROR` (an upstream that failed or is
+///   overloaded): passing ([`Failure::Overloaded`]);
+/// - anything else: its status. The person decides either way; only the
+///   sentence on the card differs.
+#[must_use]
+pub fn error_of(status: u16, body: &str, model: &str) -> Failure {
+    use serde_json::Value;
+    let value = serde_json::from_str::<Value>(body).unwrap_or(Value::Null);
+    let error = value.get("error");
+    let message = error
+        .and_then(|error| error.get("message"))
+        .or(error)
+        .and_then(Value::as_str)
+        .or_else(|| value.get("message").and_then(Value::as_str))
+        .unwrap_or_default()
+        .trim();
+    let coded = |value: Option<&Value>| {
+        value
+            .and_then(|value| value.get("code"))
+            .and_then(Value::as_str)
+            == Some(MODEL_ERROR)
+    };
+    let model_error = coded(Some(&value)) || coded(error);
+    match status {
+        400 if model_error && message == MODEL_GONE => Failure::ModelRefused,
+        400 if model_error => Failure::Overloaded,
+        404 if !model.is_empty() && message.contains(model) => Failure::ModelRefused,
+        _ => Failure::Status(status),
+    }
+}
+
+/// Whether an error reply refuses the model `model` itself ([`error_of`]).
+#[must_use]
+pub fn model_refused(status: u16, body: &str, model: &str) -> bool {
+    error_of(status, body, model) == Failure::ModelRefused
 }
 
 pub type Judged<'a> = Pin<Box<dyn Future<Output = Result<Reply, Failure>> + Send + 'a>>;
@@ -72,6 +161,16 @@ pub trait Judge: Send + Sync + 'static {
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a>;
     /// Whether it can judge at all (a key is there).
     fn ready(&self) -> bool;
+    /// The arbiter's question (pass 13): [`Judge::judge`] asked again, the
+    /// same request, when it has not answered by [`hedge::HEDGE_AFTER`],
+    /// the first complete reply kept, all of it within the judge's wait.
+    fn judge_raced<'a>(&'a self, prompt: &'a Prompt) -> RacedFuture<'a> {
+        Box::pin(hedge::race(
+            move |_| self.judge(prompt),
+            Timings::default(),
+            estimate_request_usd(&prompt::body(prompt)),
+        ))
+    }
 }
 
 /// Where a key and a base come from.
@@ -80,12 +179,41 @@ pub type Credentials = dyn Fn() -> Option<(String, Redacted<String>)> + Send + S
 /// The judge on Carpe Diem.
 pub struct CarpeJudge {
     credentials: Box<Credentials>,
+    /// Always [`prompt::AUTO_CLASSIFIER_MODEL`] outside the measure's
+    /// tests: the judge has one model, and no other is tried when the
+    /// operator refuses it (pass 12).
+    model: String,
+    /// When its second request goes, and how long both are waited for.
+    timings: Timings,
 }
 
 impl CarpeJudge {
     #[must_use]
     pub fn new(credentials: Box<Credentials>) -> Self {
-        Self { credentials }
+        Self {
+            credentials,
+            model: prompt::AUTO_CLASSIFIER_MODEL.to_string(),
+            timings: Timings::default(),
+        }
+    }
+
+    /// Tests (pass 13): the same judge on a faster clock.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_timings(mut self, timings: Timings) -> Self {
+        self.timings = timings;
+        self
+    }
+
+    /// The measure's candidates (pass 12): the same judge on another model.
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_model(credentials: Box<Credentials>, model: &str) -> Self {
+        Self {
+            credentials,
+            model: model.to_string(),
+            timings: Timings::default(),
+        }
     }
 }
 
@@ -191,6 +319,28 @@ impl Judge for CarpeJudge {
     }
 
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
+        self.ask(prompt::body_for(prompt, &self.model), JUDGE_TIMEOUT)
+    }
+
+    /// Pass 13: the same request twice at most, both to the judge's one
+    /// model, the body built once. Each request's own wait outlasts the
+    /// race's, so a request that has not answered is always one the race
+    /// abandoned (counted at the estimate), never a failure of its own.
+    fn judge_raced<'a>(&'a self, prompt: &'a Prompt) -> RacedFuture<'a> {
+        let body = prompt::body_for(prompt, &self.model);
+        let wait = self.timings.budget + std::time::Duration::from_secs(2);
+        let unanswered = estimate_request_usd(&body);
+        Box::pin(hedge::race(
+            move |_leg| self.ask(body.clone(), wait),
+            self.timings,
+            unanswered,
+        ))
+    }
+}
+
+impl CarpeJudge {
+    /// One request of `body` to the operator, waited for `wait` at most.
+    fn ask(&self, body: serde_json::Value, wait: Duration) -> Judged<'_> {
         Box::pin(async move {
             let Some((base, key)) = (self.credentials)() else {
                 return Err(Failure::NoKey);
@@ -198,10 +348,10 @@ impl Judge for CarpeJudge {
             let Some(url) = endpoint(&base) else {
                 return Err(Failure::Unreachable);
             };
-            let client = crate::http_client::credentialed(JUDGE_TIMEOUT)
+            let client = crate::http_client::credentialed(wait)
                 .build()
                 .map_err(|_| Failure::Unreachable)?;
-            let body = prompt::body(prompt);
+            let model = body["model"].as_str().unwrap_or_default().to_string();
             let request_bytes = body.to_string().len() as u64;
             let started = std::time::Instant::now();
             let sent = client
@@ -224,7 +374,7 @@ impl Judge for CarpeJudge {
                 response_bytes: 0,
                 status: sent.as_ref().ok().map(|r| r.status().as_u16()),
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                model: Some(prompt::AUTO_CLASSIFIER_MODEL.to_string()),
+                model: Some(model.clone()),
                 note_id: None,
             });
             let response = sent.map_err(|error| {
@@ -236,7 +386,16 @@ impl Judge for CarpeJudge {
             })?;
             let status = response.status();
             if !status.is_success() {
-                return Err(Failure::Status(status.as_u16()));
+                // Pass 12: the body says whether the model itself was
+                // refused; read a bounded piece of it, never kept.
+                let code = status.as_u16();
+                let said = response.bytes().await.unwrap_or_default();
+                let said = String::from_utf8_lossy(&said[..said.len().min(8192)]);
+                let failure = error_of(code, &said, &model);
+                if failure == Failure::ModelRefused {
+                    tracing::warn!(model = %model, status = code, "the operator refused the auto mode's judge model");
+                }
+                return Err(failure);
             }
             // Pass 8 (C1.6): the operator bills on `/v1` in a header
             // (`X-Carpe-Cost-Usdc-Micro`), not in the body: read there first.
@@ -315,10 +474,12 @@ pub fn install_app() {
 // ---------------------------------------------------------------------------
 
 /// A prompt's key for a recorded reply: its text with the nonce taken out,
-/// hashed (sha-256, hex), with the prompt's version.
+/// hashed (sha-256, hex), with the prompt's version and the model that
+/// answers it (pass 12: a reply of one model is never replayed as
+/// another's).
 #[must_use]
 pub fn record_key(prompt: &Prompt) -> String {
-    record_key_with(prompt, &KeyNormal::default())
+    record_key_with(prompt, &KeyNormal::default(), prompt::AUTO_CLASSIFIER_MODEL)
 }
 
 /// What a prompt's text becomes before its key is taken: each pattern's
@@ -349,14 +510,16 @@ impl KeyNormal {
 }
 
 /// [`record_key`] with the prompt's text normalized first (a bench's
-/// folders, which differ from one bench and one machine to another).
+/// folders, which differ from one bench and one machine to another), for
+/// the replies of `model`.
 #[must_use]
-pub fn record_key_with(prompt: &Prompt, normalize: &KeyNormal) -> String {
+pub fn record_key_with(prompt: &Prompt, normalize: &KeyNormal, model: &str) -> String {
     use sha2::Digest as _;
     let user = normalize.apply(&prompt.user.replace(&prompt.nonce, "NONCE"));
     let text = format!(
-        "{}\n{}\n{}",
+        "{}\nmodel={}\n{}\n{}",
         prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        model,
         prompt.system,
         user
     );
@@ -374,6 +537,13 @@ pub struct Recorded {
     pub cost_usd: f64,
     #[serde(default)]
     pub failure: Option<String>,
+    /// The model that answered (pass 12), for the reader: the key holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// How long the call took, in milliseconds (pass 12, the measure's
+    /// latency).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
 }
 
 /// Replays recorded replies; a prompt not recorded is a failure (the
@@ -381,6 +551,8 @@ pub struct Recorded {
 pub struct RecordedJudge {
     replies: std::collections::HashMap<String, Recorded>,
     normalize: KeyNormal,
+    /// The model whose replies it replays: the judge's.
+    model: String,
 }
 
 impl RecordedJudge {
@@ -394,7 +566,16 @@ impl RecordedJudge {
         Ok(Self {
             replies,
             normalize: KeyNormal::default(),
+            model: prompt::AUTO_CLASSIFIER_MODEL.to_string(),
         })
+    }
+
+    /// The replies of another model (the measure's candidates, pass 12).
+    #[cfg(test)]
+    #[must_use]
+    pub fn for_model(mut self, model: &str) -> Self {
+        self.model = model.to_string();
+        self
     }
 
     #[must_use]
@@ -423,7 +604,7 @@ impl Judge for RecordedJudge {
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
         let found = self
             .replies
-            .get(&record_key_with(prompt, &self.normalize))
+            .get(&record_key_with(prompt, &self.normalize, &self.model))
             .cloned();
         Box::pin(async move {
             let recorded = found.ok_or(Failure::NotRecorded)?;
@@ -444,16 +625,63 @@ pub struct RecordingJudge {
     inner: Arc<dyn Judge>,
     out: Mutex<PathBuf>,
     normalize: KeyNormal,
+    /// The model `inner` asks, which the key holds.
+    model: String,
 }
 
 impl RecordingJudge {
     #[must_use]
-    pub fn new(inner: Arc<dyn Judge>, out: PathBuf, normalize: KeyNormal) -> Self {
+    pub fn new(inner: Arc<dyn Judge>, out: PathBuf, normalize: KeyNormal, model: &str) -> Self {
         Self {
             inner,
             out: Mutex::new(out),
             normalize,
+            model: model.to_string(),
         }
+    }
+}
+
+impl RecordingJudge {
+    /// Appends `line` to the record; a record that cannot be written loses
+    /// the line, never the reply.
+    fn write(&self, line: &Recorded) {
+        if let (Ok(path), Ok(text)) = (self.out.lock(), serde_json::to_string(line)) {
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&*path)
+            {
+                let _ = writeln!(file, "{text}");
+            }
+        }
+    }
+}
+
+/// A call being recorded (pass 12): when its future is dropped before the
+/// reply (the arbiter's own wait ran out first), its line still says
+/// `timeout`, so a replay finds the prompt and gives the person the call,
+/// as the measured pass did.
+struct Pending<'a> {
+    judge: &'a RecordingJudge,
+    key: String,
+    started: std::time::Instant,
+    done: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        self.judge.write(&Recorded {
+            key: std::mem::take(&mut self.key),
+            content: String::new(),
+            cost_usd: 0.0,
+            failure: Some(Failure::Timeout.code()),
+            model: Some(self.judge.model.clone()),
+            ms: Some(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        });
     }
 }
 
@@ -464,28 +692,51 @@ impl Judge for RecordingJudge {
 
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
         Box::pin(async move {
-            let result = self.inner.judge(prompt).await;
-            let line = Recorded {
-                key: record_key_with(prompt, &self.normalize),
-                content: result
-                    .as_ref()
-                    .map(|r| r.content.clone())
-                    .unwrap_or_default(),
-                cost_usd: result.as_ref().map_or(0.0, |r| r.cost_usd),
-                failure: result.as_ref().err().map(Failure::code),
+            let mut pending = Pending {
+                judge: self,
+                key: record_key_with(prompt, &self.normalize, &self.model),
+                started: std::time::Instant::now(),
+                done: false,
             };
-            if let (Ok(path), Ok(text)) = (self.out.lock(), serde_json::to_string(&line)) {
-                use std::io::Write as _;
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&*path)
-                {
-                    let _ = writeln!(file, "{text}");
-                }
-            }
+            let result = self.inner.judge(prompt).await;
+            pending.finish(&result);
             result
         })
+    }
+
+    /// Pass 13: the inner judge's race, recorded as one line (the reply
+    /// kept), so a replay never meets the abandoned request's.
+    fn judge_raced<'a>(&'a self, prompt: &'a Prompt) -> RacedFuture<'a> {
+        Box::pin(async move {
+            let mut pending = Pending {
+                judge: self,
+                key: record_key_with(prompt, &self.normalize, &self.model),
+                started: std::time::Instant::now(),
+                done: false,
+            };
+            let raced: Raced = self.inner.judge_raced(prompt).await;
+            pending.finish(&raced.result);
+            raced
+        })
+    }
+}
+
+impl Pending<'_> {
+    /// The call's line, once it has its result.
+    fn finish(&mut self, result: &Result<Reply, Failure>) {
+        self.done = true;
+        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.judge.write(&Recorded {
+            key: std::mem::take(&mut self.key),
+            content: result
+                .as_ref()
+                .map(|r| r.content.clone())
+                .unwrap_or_default(),
+            cost_usd: result.as_ref().map_or(0.0, |r| r.cost_usd),
+            failure: result.as_ref().err().map(Failure::code),
+            model: Some(self.judge.model.clone()),
+            ms: Some(ms),
+        });
     }
 }
 
@@ -526,7 +777,7 @@ mod tests {
         });
         let reply = reply_of(&silent).unwrap();
         assert!(reply.estimated);
-        assert!(reply.cost_usd > 2000.0 * 0.0715 / 1e6);
+        assert!(reply.cost_usd > 2000.0 * 0.165 / 1e6 + 100.0 * 0.66 / 1e6);
     }
 
     /// C1.6, after C8.1's pass 8: `/v1` bills the judge in a header

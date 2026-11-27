@@ -167,11 +167,26 @@ pub fn decide(
     allow: &[String],
     terminal: &dyn Terminal,
 ) -> ApprovalDecision {
+    decide_by(policy, rule, subject, allow, terminal).0
+}
+
+/// [`decide`], and whether a person gave the answer (finishing pass of
+/// C8.1's passes 12 and 13): only an answer read on their terminal is
+/// theirs; a refusal with no terminal, or of a command too long to show,
+/// is Sub Rosa's, made with no person to ask.
+#[must_use]
+pub fn decide_by(
+    policy: ApprovalPolicy,
+    rule: Option<&str>,
+    subject: &str,
+    allow: &[String],
+    terminal: &dyn Terminal,
+) -> (ApprovalDecision, bool) {
     if policy.decide(rule) == ApprovalDecision::Once {
-        return ApprovalDecision::Once;
+        return (ApprovalDecision::Once, false);
     }
     if allowed_by(subject, allow) {
-        return ApprovalDecision::Once;
+        return (ApprovalDecision::Once, false);
     }
     let whole = shown(subject);
     if whole.chars().count() > MAX_SHOWN {
@@ -181,14 +196,15 @@ pub fn decide(
                 "Sub Rosa refused a command too long to show you whole: allow it from the app, or with --allow."
             )
         );
-        return ApprovalDecision::Deny;
+        return (ApprovalDecision::Deny, false);
     }
     match terminal.ask(&crate::tr!(
         "Sub Rosa asks you: run this? {command}",
         command = whole
     )) {
-        Some(true) => ApprovalDecision::Once,
-        Some(false) | None => ApprovalDecision::Deny,
+        Some(true) => (ApprovalDecision::Once, true),
+        Some(false) => (ApprovalDecision::Deny, true),
+        None => (ApprovalDecision::Deny, false),
     }
 }
 
@@ -250,6 +266,43 @@ mod tests {
             decide(ApprovalPolicy::Once, rule, "", &[], &Answers(None)),
             ApprovalDecision::Once
         );
+    }
+
+    /// Finishing pass of C8.1's passes 12 and 13: a refusal is the person's
+    /// only when they answered on their terminal; with no terminal, or for
+    /// a command too long to show, it is Sub Rosa's, made with no person to
+    /// ask. The CLI notes it so before the runtime is told (`run::noted`),
+    /// and the plugin's question takes the note once.
+    #[test]
+    fn a_refusal_is_the_persons_only_when_they_answered() {
+        let rule = Some("plugin_rule:subrosa_rule:abc");
+        let deny = ApprovalPolicy::Deny;
+        let by = |answer| decide_by(deny, rule, "python -c 'x'", &[], &Answers(answer));
+        assert_eq!(by(None), (ApprovalDecision::Deny, false));
+        assert_eq!(by(Some(false)), (ApprovalDecision::Deny, true));
+        assert_eq!(by(Some(true)), (ApprovalDecision::Once, true));
+        let long = format!("echo {}", "a".repeat(MAX_SHOWN + 1));
+        assert_eq!(
+            decide_by(deny, rule, &long, &[], &Answers(Some(false))),
+            (ApprovalDecision::Deny, false)
+        );
+        use crate::code::service::unattended::take_unattended;
+        let run = "run_gesture-noted";
+        assert_eq!(
+            crate::code::cli::run::noted(run, by(None)),
+            ApprovalDecision::Deny
+        );
+        assert_eq!(
+            crate::code::cli::run::noted(run, by(Some(false))),
+            ApprovalDecision::Deny
+        );
+        assert_eq!(
+            crate::code::cli::run::noted(run, by(Some(true))),
+            ApprovalDecision::Once
+        );
+        assert!(take_unattended(run), "no person was there to refuse it");
+        assert!(!take_unattended(run), "the person refused it");
+        assert!(!take_unattended(run), "an allow is never noted");
     }
 
     /// The person sees the command whole; what a terminal would interpret

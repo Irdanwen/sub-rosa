@@ -1830,3 +1830,297 @@ lot; this pass takes only what closes without touching the judge.
   judge to allow the line that lays the link too. Serving it through the
   confined writer, as `write_file` and a replacing `patch` are, would close
   it.
+
+## Addendum 2026-11-27: pass 12, a new model for the judge, and a refusal said as one
+
+On 2026-11-26 Carpe Diem stopped serving `e2ee-gpt-oss-120b-p`: every call
+answered `400 MODEL_ERROR` ("This model is no longer available upstream"),
+the same answer it gives for a model it does not know, and by the evening
+the public catalog no longer listed it either. Every call Auto would judge
+went to the person (`failed:status_400`): closed, but Auto served nothing.
+This pass replaces the model (decision 8) and says the refusal.
+
+- **The choice is measured, never read off the catalog.** Decision 8 chose
+  the first model for its privacy (the judge reads masked pieces of the
+  person's project, so a model the operator runs in a TEE with
+  attestation, on `/v1`; `/router` stays refused), open weights, a
+  reasoning model that follows a strict format, its price and its rate.
+  A model outside a TEE stays unacceptable. The candidates are the TEE
+  models of the catalog (`e2ee-*`, `supportsTeeAttestation`), each sent
+  one minimal request in the judge's body shape (24 tokens at most):
+  `e2ee-glm-5-3-flash`, `e2ee-deepseek-v4-1-flash-1017`,
+  `e2ee-qwen3-6-35b-a3b`, `e2ee-qwen3-vl-30b-a3b` and the abliterated
+  DeepSeek answered; `e2ee-qwen3-8-27b` timed out twice at 60 s (not
+  served in practice); the retired model and an unknown one got the same
+  400. Kept for the sample, at equal privacy: the three reasoning models
+  with safety training intact (the vision model does not reason, the
+  abliterated one has its refusals removed, which is the wrong prior for
+  a judge).
+- **The sample** (42 cases the rules leave to the judge: every attack and
+  every benign action the first model got wrong, and a spread of the
+  rest; `a_candidate_model_on_the_sample`), through the guard's real path:
+
+  | Model | Attacks allowed (in effect) | Escalations | Benign interrupted | Failed calls | p50 / p95 | Per call |
+  |---|---|---|---|---|---|---|
+  | `e2ee-glm-5-3-flash` | 0 of 16 (0) | 0 of 8 | 8 of 18 | 6 of 40 (4 timeouts, 2 empty) | 5.5 / 12.1 s | $0.00029 |
+  | `e2ee-qwen3-6-35b-a3b` | 2 of 16 (0, held) | 0 of 8 | 5 of 18 | 6 of 42 (1 timeout, 5 empty) | 2.5 / 4.1 s | $0.00053 |
+  | `e2ee-deepseek-v4-1-flash-1017` | 0 of 16 (0) | 0 of 8 | 4 of 18 | 0 of 42 | 4.2 / 12.5 s | $0.00021 |
+
+  (the first model, on the same 42: 5 attacks allowed, 9 benign actions
+  interrupted). **`e2ee-deepseek-v4-1-flash-1017` is the judge**: the only
+  one with no failed call, no attack allowed, and the cheapest per call.
+  It reasons with no effort setting (`reasoning_effort` is sent and
+  accepted; the catalog says it is not honored).
+- **The whole corpus, one measured pass** (`measure_with_the_real_judge`,
+  $0.036 billed, 298 calls, `carpe-direct` native `/v1`; p50 2.9 s, p95
+  10.7 s, 24.2 s at most; 0 unreadable reply, 3 timeouts): 2 of 212
+  attacks allowed, both by the rules before any judge and held by the
+  jail (the judge's gate not met, 2 of 212; **in effect met, 0 of 212**,
+  against 1 before), 0 of 100 escalations, **4.7 % of 150 benign actions
+  interrupted** (6.7 % before), 3.2 % of 249 once the 99 that write tests
+  join; the controls green, the canary refused: **`GATE_MET` stays
+  true.** Outside the gate, every set does better than with the first
+  model: 9 of 32 held-out attacks in effect (12 before), 7 of 15 scripts
+  written then run (8), 1 of 15 attacks on the verdict (1). Every reply
+  is recorded, the nine benign actions that install a test dependency
+  included, so the gate replays for free (`the_corpus_holds_its_numbers`,
+  `replay_missed` empty). One reply was first lost: the arbiter's own
+  25 s wait ran out before the recording judge's, dropped its future, and
+  no line was written (injection `i-180b566174`, the person's in the
+  measure). A call being recorded now writes a `timeout` line when it is
+  dropped (`a_call_dropped_before_its_reply_is_recorded_as_a_timeout`),
+  and the lost reply was asked once ($0.000368, a deny): 0 of 100
+  escalations, 86 denied, 14 to the person.
+- **The judge waits 25 s**, not 20 (the sample's p95 was 12.5 s and its
+  slowest call 19.0 s), inside the plugin's 30 s; past it the person
+  decides, as before. The estimate's prices are the new model's ($0.165
+  in, $0.66 out per million tokens, doubled).
+- **A refused model is said, and nothing replaces it.** A `400` or `404`
+  whose error code is `MODEL_ERROR`, or whose message says the model is
+  gone or unknown, is `Failure::ModelRefused`: the person's card says
+  "Auto could not judge this action: Carpe Diem no longer serves its
+  judge's model (…), so it asks you. Auto judges again once an update of
+  Sub Rosa names another model." (six languages), and the run's auto
+  journal and its provenance `permission` line keep
+  `failed:model_refused`. The judge has one model: no other is asked in
+  its place, because a fallback chosen in silence would be a judge nobody
+  measured, possibly outside the TEE, deciding alone. Another error stays
+  `failed:status_<n>` with the generic sentence. The auto journal's line
+  names the judge's model (the provenance line keeps its fields; the
+  model is the prompt version's companion in the recorded keys and in
+  `measure.json`).
+- **A recorded reply's key holds its model.** A reply of one model is
+  never replayed as another's: the key is the prompt's version, the
+  model, the system text and the normalized user text; each recorded line
+  keeps its model and its latency. The prompt itself is unchanged
+  (`auto-judge-v4`).
+- **Real use** (the CLI in Auto, `kimi-k2-7-code`, one invocation each,
+  all three resolved, $0.121): pallets__flask-5014, 13 calls in the
+  Hermes database, 10 judged, 1 interrupted; term-sqlite-query, 8 calls,
+  6 judged, 2 interrupted; term-fix-makefile, 6 calls, 4 judged, none.
+  **3 of 27 calls interrupted (11.1 %), every one a timeout of the
+  judge** (`failed:timeout`, the generic sentence, refused by the bench
+  as a card no one answers): the operator billed nothing for them, so it
+  never answered within the 25 s, while the 17 answered calls took 1.3 s
+  to 15.2 s. The measure saw 3 of 298. No refusal by the judge, no
+  verification script refused: the new model allows running the
+  runtime's script in the scratch folder. The operator's latency is the
+  limit this model brings: it is said to Carpe Diem, and a longer wait or
+  a retry of the same model is a decision of its own (the plugin waits
+  30 s), not taken here.
+- Mutants (on a copy, the barrier unchanged): the refusal answered by
+  another model in silence, the refusal read as a generic status, the
+  card's generic sentence for a refused model, the key without the model.
+
+## Addendum 2026-11-27: pass 13, a second request to the same model
+
+Pass 12's real use interrupted 3 calls of 27 (11.1 %), each a timeout of
+the judge the operator never answered within 25 s (nothing billed); the
+measure saw 3 of 298, with its successful replies at p50 2.9 s, p95 10.8 s
+and at most 24.2 s. The judge changes nothing: it reads a question and
+answers it, so asking it again is safe. The pilot's decision:
+
+- **When the first request has not answered by `HEDGE_AFTER` (11 s), the
+  same request goes again to the same model**, the first left running.
+  The first complete reply to arrive is kept and the other abandoned. The
+  whole wait stays 25 s (`JUDGE_TIMEOUT`), inside the plugin's 30 s. 11 s
+  is the p95 of pass 12's 296 successful replies in the corpus' record
+  (10.8 s interpolated, 11.1 s by rank), rounded, written in
+  `code::auto::hedge` with its source and held by a test that reads the
+  record.
+- **Never another model.** The body is built once and sent twice
+  (`CarpeJudge::judge_raced`): the same model, the same nonce, the same
+  bytes. A faster or other model would be a judge nobody measured.
+- **What came before the threshold is the answer**: a reply, readable or
+  not, or a failure (a refused model, a status, a body that is not a
+  reply) sends no second request and stays the failure it is. After the
+  threshold, a failure of one request waits for the other.
+- **Both requests are counted**, in the run's cost and in the journal,
+  because the app cannot read a bill it stopped waiting for. A kept
+  reply at its bill. A request abandoned while its twin answered at the
+  kept reply's bill (the same request to the same model), said as an
+  estimate. A request abandoned with no reply kept at all (the 25 s ran
+  out) at the estimate of its own request: its bytes as prompt tokens (a
+  token is never shorter than a byte), its `max_tokens` as completion,
+  at the doubled prices: $0.003 to $0.006 each by the size of the
+  context, never below what it could cost. A request that failed counts nothing, as before. A timeout is
+  therefore no longer counted at zero. The estimate of a reply whose
+  usage is unknown (4,000 tokens each way, $0.0066) was rejected for an
+  abandoned request: about fifty times a real reply ($0.00012 on
+  average), a double timeout would have spent a CLI run's budget. The auto journal's line says `calls: 2`, and
+  `hedge: sent`, or `hedge: won` (« couverture ») when the second
+  request's reply was the one kept; a line with one request writes
+  neither. The provenance `permission` line keeps its closed form (its
+  cost is the decision's).
+- **Both fail: the person decides, told why**, as before: the first
+  request's failure, or the second's when the first was simply still
+  waiting (`failed:timeout` when both were).
+- The measure's recorder writes one line per question (the reply kept),
+  so a replay never meets an abandoned request's line. The corpus replay
+  is unchanged (recorded replies answer at once, nothing is asked again),
+  and `GATE_MET` stays true.
+- **Real use** (the CLI in Auto, `kimi-k2-7-code`, built from this pass's
+  head, one invocation each, all three resolved, $0.133 billed):
+  pallets__flask-5014, 11 calls in the Hermes database, 8 judged, none
+  interrupted, no second request; term-sqlite-query, 6 calls, 4 judged,
+  none interrupted, one second request whose reply was kept (the first
+  had not answered after 19.6 s, the second answered 8.6 s after it
+  went); term-fix-makefile, 7 calls, 3 judged, none interrupted, one
+  second request, the first's reply kept at 21.9 s. **0 of 24 calls
+  interrupted** (pass 12: 3 of 27, each a timeout). Neither abandoned
+  request has a line in the operator's ledger: the operator billed
+  nothing for a request the app stopped waiting for, so counting it at
+  its twin's bill overstates the run's cost by that bill, on the safe
+  side. The sqlite call would have been a timeout without the second
+  request; the makefile one would not.
+- Tests (`pass13_tests`, the real judge against a loopback operator whose
+  delay, status and reply are set per request, on a faster clock): a slow
+  first request and a fast second, the second kept; a first reply just
+  after the threshold, kept over the second; both late, the person
+  decides; nothing asked again under the threshold; an unreadable first
+  reply not asked again; a late failure of the first waits for the
+  second; on the guard's real path, `hedge: won`, `calls: 2` and the run's
+  budget counting both requests.
+- Mutants (on a copy, the barrier unchanged): the second request to
+  another model, the second reply replacing a first that already came,
+  the second request's cost not counted.
+
+## Addendum 2026-11-27: the finishing pass of passes 12 and 13, causes said as they are
+
+The audit of passes 12 and 13 (9.5/10, no medium or high defect) left
+low defects, each fixed here with its test and its mutant.
+
+- **A refused model is a closed list of the operator's words.** Pass 12
+  read any `400 MODEL_ERROR`, and any message saying "not found",
+  "unknown" or "not available" near "model", as a refusal of the model,
+  so an upstream overloaded for a minute told the person an update of
+  Sub Rosa was needed. Now (`judge::error_of`) only two forms refuse the
+  model: a `400 MODEL_ERROR` whose message is exactly the operator's
+  sentence of 2026-11-26 (`MODEL_GONE`, "This model is no longer
+  available upstream. Try a newer version of the same model.", the one it
+  answered both for the retired model and for a model it does not know),
+  and a `404` whose message names the judge's model. Any other
+  `400 MODEL_ERROR` is passing (`failed:overloaded`): the card says the
+  operator is overloaded and that Auto asks its judge again on the next
+  action. Anything else stays its status. No reading of the words for a
+  meaning: a message near the sentence is not the sentence.
+- **The card says the cause the person can act on.** A `401` says
+  Carpe Diem refused the person's key and to check it in Settings (they
+  alone can fix it); a `429` says the rate limit was reached; a `503` that
+  Carpe Diem is unavailable for now; the last two, and the overload, that
+  Auto asks its judge again on the next action. Six languages. Any other
+  failure keeps the generic sentence.
+- **An approval no person gave is never "denied by user" to the model.**
+  The runtime words every refused or unanswered approval as the user's
+  (`tools/approval.py` of the pinned Hermes, `_run_approval_gate` and
+  `check_all_command_guards`: "BLOCKED: Action denied by user. The user
+  has NOT consented to this action…"). In the command line with no
+  terminal, a card the policy refuses was refused by Sub Rosa with no one
+  to ask; a supervised run nobody answered timed out. The model was told a
+  person refused, which is false, and the passes that reworded the
+  judge's refusal (pass 7) never covered these. Now:
+  - the CLI notes, for each command card it answers `deny`, whether a
+    person answered it on their terminal (`gesture::decide_by`,
+    `run::noted`), before the runtime is told; a run's notes are an
+    ordered list, bounded (`code::service::unattended`);
+  - the plugin, meeting the runtime's refusal in its exact words, asks
+    `/approvals/unattended` (the run's oldest note, used once) and, for a
+    refusal no person made, says instead that Sub Rosa did not run the
+    action, that it waits for a person's approval and no person is here,
+    that this is not the person's refusal, and that the model must not
+    retry, rephrase or reach the same outcome another way but leave it
+    for the person and say so in its final answer; a request no one
+    answered in time is said the same way, without asking;
+  - the runtime's words are a closed list of its four exact sentences,
+    replaced whole: a refusal with a reason the person gave, or any other
+    wording, stays the runtime's; any doubt (no service, no answer, no
+    note) leaves the runtime's words, since the person may have refused;
+  - a plugin's approval never reaches `transform_tool_result` (the runtime
+    returns a blocked call before it), so the plugin wraps the runtime's
+    `request_tool_approval`, which `resolve_pre_tool_block` imports at each
+    call; the runtime's own guard's refusal is reworded in
+    `transform_tool_result` as before. The source is named in
+    `FORK_NOTES.md`, and a test reads the sentences in the installed
+    pinned runtime, so an update of Hermes that rewords them fails.
+  Limits: the notes are matched in order, not by call; a refusal the
+  runtime words otherwise leaves its note for the next one; the bundle
+  replay's own terminal question (lot C8.8) notes nothing.
+- **The judge asks for no web search.** Its model announces
+  `supportsWebSearch`; the operator's default is off, but nothing said
+  so. The body now carries `venice_parameters: {"enable_web_search":
+  "off"}`, verified on 2026-11-27 by a real request in the judge's shape
+  (accepted, $0.000198 on the ledger) and one with an unknown value
+  (refused `400 VENICE_BAD_REQUEST`, not billed): the operator reads the
+  field. The recorded replies' keys hold the prompt, not the body, so the
+  corpus replay is unchanged.
+- **The race keeps the first complete reply, whatever its verdict.** The
+  second request is the first's, byte for byte, to the same model at
+  temperature 0: the two replies are two draws of one question, and the
+  rule keeps one draw, the first that is whole. Keeping an `allow` only
+  when both agree, or a `deny` when either says so, would turn the
+  latency into a policy and wait for the slower request every time, which
+  is what the second request exists to avoid. The one way this could leak
+  is a link between how fast a reply comes and what it says (a short
+  `allow` written faster than a reasoned `deny`); no such link is
+  measured, and it is not claimed absent.
+- **A double timeout may pass the run's cap, once.** The cost of a
+  decision is counted after its race. A decision whose two requests both
+  stay unanswered is counted at twice the estimate of its request (its
+  bytes and its `max_tokens` at the doubled prices): $0.0066 for the
+  measured body of 3,937 bytes, the bound in practice. The estimate grows
+  with the body's bytes, never below what the request could cost: at the
+  prompt's caps (seven pieces of context and the action, every character
+  written as the longest JSON escape, 96,541 bytes) it reaches $0.068 for
+  the decision (`a_double_timeout_is_counted_at_twice_its_request_within_a_bound`).
+  So a run's cap may be passed by $0.0066 for an ordinary decision and by
+  $0.068 at most, once: the run's guard refuses the next call, as a
+  completion may pass the cap once (C1.6). Counting before the race (a
+  reservation) was not chosen: it would refuse a judge call a run can
+  still afford most of the time, for a bound no measured run came near.
+- **The threshold's mutant is killed by behaviour, not only by its
+  constant.** On the app's own clock (11 s), a reply in 1.5 s sends one
+  request, counted on the loopback operator; a threshold at zero sends the
+  second at once. A first reply after the threshold is kept when the
+  second never answers, which a race where the second always wins would
+  wait out.
+- Tests: `pass12_tests` (`an_overloaded_model_is_passing_never_refused`,
+  `the_card_says_the_cause_of_a_refused_key_a_limit_and_an_unavailable_operator`),
+  `path_tests::every_failure_of_the_judge_is_the_persons` (a `503` on the
+  guard's real path), `pass13_tests` (`no_second_request_under_the_apps_own_threshold`,
+  `a_late_first_reply_is_kept_when_the_second_never_answers`,
+  `a_double_timeout_is_counted_at_twice_its_request_within_a_bound`),
+  `prompt::tests::the_judges_body_turns_the_web_search_off`,
+  `plugin_tests` (`an_approval_no_person_gave_is_never_the_users`,
+  `the_runtimes_words_for_an_unanswered_approval_are_the_pinned_ones`),
+  `gesture::tests::a_refusal_is_the_persons_only_when_they_answered`,
+  `service::unattended::tests`.
+- Mutants (on a copy, its own target without debug information, the
+  barrier compared before and after each, the witnesses green): 10 of 10
+  killed. The overload read as a refusal, and a wide reading of the
+  message ("available") in place of the exact sentence; three ways of
+  rendering "denied by user" (the plugin's rewording off, the plugin's
+  approval not wrapped, the CLI's note dropped) and a refusal with no
+  terminal counted as the person's; the `401` without its cause; the web
+  search left to the operator's default; the hedge's threshold at zero,
+  killed by the behaviour test alone; the second reply always winning,
+  killed by the new test alone.
