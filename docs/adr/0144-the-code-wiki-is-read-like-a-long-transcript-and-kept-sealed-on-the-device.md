@@ -243,3 +243,111 @@ judge $0.0193, the real run $0.0142, the bench $0.2595: **$0.8835**.
   migration, no SQLCipher); the protection is honest about its limit: code
   running as the person can ask the keychain for the key, exactly as it can
   read the repository itself.
+
+## Addendum 2026-11-27: the counter-review's findings, second pass
+
+The counter-review (6.5/10: no high, three medium, ten low) found two ways a
+sensitive file reached a model and one way a citation pointed at the wrong
+line in silence. Each fix below has a test that failed before it and a mutant
+the lot's tests kill.
+
+**One source for the marks (M1).** The wiki read the person's `secret_file`
+marks at `<data>/code-rules.json`, the app's place; a CLI run's rules live in
+`<data>/code-cli/code-rules.json`, so a file the person marked there entered
+the wiki, its index and the answer the agent got. The wiki now knows no rules
+file: its context asks the process who the person is
+(`source::Person::of_process`: `rules::person_path()`, the file every rule
+decision of that process reads, and the decision's home). `subrosa-code
+wiki` names that file before it acts, as a CLI run's spawn would
+(`rules::use_person_dir`, the half of `use_home` that names the file); the
+app names its own if no runtime did yet. A process that cannot say reads
+nothing (`code_wiki_no_rules`): the marks are never guessed.
+
+**A secret is known by what it is (M2).** A hard link to `.env` under another
+name entered. The wiki now opens each file through the folder's descriptors,
+judges it as it is open (`fstat`: no name raced), and keeps out a file of
+more than one name that is another name of a secret by lot C3.5's own rule,
+extracted from the decision into one function both call
+(`secret_index::secret_named_by`: a secret of the folder's index, or a file
+of the home's credential folders), or of any file the wiki's nets keep out
+(a mark, C3.5's names, the council's list). Those identities come from a
+walk of their own, bounded (10 s, 200,000 entries), that skips nothing the
+folder's walk skips: no ignore file, no depth cut, `.git` included, a link
+never followed (an automatic security review of the first fix found that a
+marked file in an ignored folder, or deeper than the folder's walk goes,
+was never seen, so a hard link to it entered). Fail closed: when that walk
+is cut or cannot read a folder, or the folder's index is unfinished, or
+there is no home, every file of more than one name is out. Two names of a
+file that is no secret still enter when everything was seen.
+
+**A citation is never moved by a guess (M3).** A citation moved to the first
+line of the file with the same text: one line inserted above a repeated
+`return nil` sent it to another function, and a deleted one was "moved"
+rather than gone. A citation now keeps its context: the hash of the innermost
+definition around its line (tree-sitter, `cite::File::scope_at`) and of the
+nearest lines with text above and below it. It holds where it was with its
+whole context; it moves only to the one line elsewhere with the same text
+that keeps the context (the same definition; where none is, the same lines
+around); several such lines make it **ambiguous**, read as gone (the
+sentence is not given) and counted; none, gone. The dock says each count in
+six languages; the agent's note says it in English. The store's shape moved
+to 2: a wiki of the first shape reads as not read and is read again.
+
+**The low findings.**
+- B1: the cost of an answer that fails (its question's vector, an empty
+  billed reply) is counted on the run; a reply billed with no message is an
+  empty reply that cost what it cost; a folder page whose reply held none is
+  counted.
+- B2: the sealing key is asked once, before anything is paid; a keychain that
+  refuses it fails the reading or the question at no cost.
+- B3: `status` never reads or writes a keychain: with the key this process
+  already holds (`WikiKey::held`), the wiki itself; without it, a manifest
+  beside the sealed file (`<id>.state`: page count, spending, a digest of
+  each file's path and content, no name, no line). Someone who holds a file
+  of the folder can confirm it was read, as the folder's id already lets them
+  confirm the folder; nothing more.
+- B4: one masker: what leaves goes through Auto's judge's
+  (`code::auto::mask`), line for line (`mask_lines`: a private key block
+  masked to its end, each line kept), so PEM blocks, `AKIA…` ids and
+  passwords by where they stand are masked as the judge masks them.
+- B5: `subrosa-code wiki` reads the person's settings (their base) as a run
+  does.
+- B6: the estimate counts the reasoning: 900 output tokens a file (was 400).
+  On the gate's three readings it is now above what each cost: chi $0.0897 for $0.0704 (+27 %), zustand $0.1369 for $0.1219 (+12 %), itsdangerous $0.0420 for $0.0378 (+11 %); it was 9 to 27 % below. The characters are those the first estimate was computed from.
+- B7: `code_wiki_ask` is offered only where the wiki is: the token's claim
+  says whether this process answers it, the server lists and serves it only
+  then (an ACP session has no wiki and no longer sees the tool); the app
+  installs the wiki before its runtime spawns.
+- B8 is lot C8.1's (the injection signal reads English only): left there.
+- B9: the questions stay frozen; `questions.errata.md` corrects zustand-08's
+  expected answer (a `Set` has `entries()`) and says chi-10 is arguable. The
+  counts with and without the correction are there; the gate holds either way.
+- B10: the bench below runs in Auto mode, the mode of lot C8.1's base.
+
+**The tool's description** now says when to use it (before opening many
+files to understand a repository, to find where something is done) and when
+to skip it, without a rule in the soul or any prompt.
+
+**Measure (second pass, $0.17 of a $0.25 cap).**
+- *A real run of the CLI* (`subrosa-code run`, the real runtime and jail, a
+  played model, the wiki's calls to a fake operator on loopback that keeps
+  every body): a `secret_file` mark in `<data>/code-cli/code-rules.json`
+  (a witness rule in the same file was applied, "from your settings"), a
+  hard link to `.env` under `docs/notes.txt`, a private key block and an
+  `AKIA…` id in `docs/setup.md`, plus the counter-review's other canaries:
+  none is in the three bodies sent (two `/embeddings`, one
+  `/chat/completions`), none in clear on disk; `code_wiki_ask` was offered
+  and answered. Free. A mark at the app's place (`<data>/code-rules.json`)
+  is not read by a CLI process, as no rule of that process reads it.
+- *The bench in Auto mode* (`kimi-k2-7-code`, the tool with its new
+  description, one invocation a task): flask-5014 right ($0.0542),
+  term-fix-makefile wrong ($0.0262), term-sqlite-query wrong (its $0.08
+  budget reached, $0.0857). **`code_wiki_ask` was called 0 times in 3
+  runs.** The two failures are not the tool's: Auto's judge model,
+  `e2ee-gpt-oss-120b-p`, is no longer in Carpe Diem's catalog and answered
+  400 to every call (2 on makefile, 20 on sqlite, 3 on flask), so every
+  judged action was asked of the person and refused headless (the Makefile
+  edit, the sqlite queries). Lot C8.1's base for the same tasks in Auto:
+  15/15, 13/14, 15/15. **The pass@1 with the tool is not shown in Auto
+  today**, and the new description did not make the agent call it on these
+  three tasks.
