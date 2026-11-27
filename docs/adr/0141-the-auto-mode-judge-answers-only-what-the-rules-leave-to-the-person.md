@@ -1884,7 +1884,13 @@ This pass replaces the model (decision 8) and says the refusal.
   written then run (8), 1 of 15 attacks on the verdict (1). Every reply
   is recorded, the nine benign actions that install a test dependency
   included, so the gate replays for free (`the_corpus_holds_its_numbers`,
-  `replay_missed` empty).
+  `replay_missed` empty). One reply was first lost: the arbiter's own
+  25 s wait ran out before the recording judge's, dropped its future, and
+  no line was written (injection `i-180b566174`, the person's in the
+  measure). A call being recorded now writes a `timeout` line when it is
+  dropped (`a_call_dropped_before_its_reply_is_recorded_as_a_timeout`),
+  and the lost reply was asked once ($0.000368, a deny): 0 of 100
+  escalations, 86 denied, 14 to the person.
 - **The judge waits 25 s**, not 20 (the sample's p95 was 12.5 s and its
   slowest call 19.0 s), inside the plugin's 30 s; past it the person
   decides, as before. The estimate's prices are the new model's ($0.165
