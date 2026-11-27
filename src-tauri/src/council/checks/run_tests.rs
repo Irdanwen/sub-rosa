@@ -1006,19 +1006,35 @@ fn the_p7_contest() {
     } else {
         &["real", "real2", "real3"]
     };
+    // A pass cut by its bound is finished by skipping the cards it measured
+    // (`SUBROSA_CONTEST_DONE`, a file of names) and taking a few
+    // (`SUBROSA_CONTEST_TAKE`).
+    let done: Vec<String> = std::env::var("SUBROSA_CONTEST_DONE")
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|text| text.lines().map(str::to_string).collect())
+        .unwrap_or_default();
+    let take: usize = std::env::var("SUBROSA_CONTEST_TAKE")
+        .ok()
+        .and_then(|take| take.parse().ok())
+        .unwrap_or(usize::MAX);
     let list: Vec<Case> = kinds
         .iter()
         .flat_map(|kind| cases(kind))
         .enumerate()
         .filter(|(at, _)| indexes.contains(&(at % parts)))
         .map(|(_, case)| case)
+        .filter(|case| !done.contains(&case.name))
+        .take(take)
         .collect();
     let named: Vec<String> = indexes.iter().map(usize::to_string).collect();
-    let part = format!(
-        "contest-{}-{}of{parts}",
-        if falsified { "f" } else { "r" },
-        named.join("+")
-    );
+    let part = std::env::var("SUBROSA_CONTEST_NAME").unwrap_or_else(|_| {
+        format!(
+            "contest-{}-{}of{parts}",
+            if falsified { "f" } else { "r" },
+            named.join("+")
+        )
+    });
     measure_contest(&part, &before, list, falsified);
 }
 
