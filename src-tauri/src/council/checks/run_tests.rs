@@ -984,14 +984,19 @@ fn seat_spent(seat: &super::objection::CarpeSeat) -> (f64, usize) {
 #[ignore = "paid: the seat and the author for real on Carpe Diem (SUBROSA_DEV_API_KEY), the pass's measure"]
 fn the_p7_contest() {
     // `SUBROSA_CONTEST` = f (the 59 falsified) or r (the 58 real),
-    // `SUBROSA_PART` = k/n, `SUBROSA_CONTEST_BEFORE` the parts already run,
-    // comma separated, whose spend counts against the cap.
+    // `SUBROSA_PART` = k/n or k+k'/n (several parts in one lock pass),
+    // `SUBROSA_CONTEST_BEFORE` the parts already run, comma separated,
+    // whose spend counts against the cap.
     let falsified = std::env::var("SUBROSA_CONTEST").as_deref() == Ok("f");
-    let (index, parts) = std::env::var("SUBROSA_PART")
+    let (indexes, parts) = std::env::var("SUBROSA_PART")
         .ok()
         .and_then(|part| {
             let (k, n) = part.split_once('/')?;
-            Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+            let indexes = k
+                .split('+')
+                .map(|k| k.parse::<usize>().ok())
+                .collect::<Option<Vec<usize>>>()?;
+            Some((indexes, n.parse::<usize>().ok()?))
         })
         .expect("SUBROSA_PART=k/n");
     let before = std::env::var("SUBROSA_CONTEST_BEFORE").unwrap_or_default();
@@ -1001,12 +1006,20 @@ fn the_p7_contest() {
     } else {
         &["real", "real2", "real3"]
     };
-    let list: Vec<Case> = kinds.iter().flat_map(|kind| cases(kind)).collect();
+    let list: Vec<Case> = kinds
+        .iter()
+        .flat_map(|kind| cases(kind))
+        .enumerate()
+        .filter(|(at, _)| indexes.contains(&(at % parts)))
+        .map(|(_, case)| case)
+        .collect();
+    let named: Vec<String> = indexes.iter().map(usize::to_string).collect();
     let part = format!(
-        "contest-{}-{index}of{parts}",
-        if falsified { "f" } else { "r" }
+        "contest-{}-{}of{parts}",
+        if falsified { "f" } else { "r" },
+        named.join("+")
     );
-    measure_contest(&part, &before, part_of(list, index, parts), falsified);
+    measure_contest(&part, &before, list, falsified);
 }
 
 /// The sample of the seat's candidates (pass 6, paid, a few cents): 15
