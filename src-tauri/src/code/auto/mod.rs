@@ -43,6 +43,7 @@ pub mod barrier;
 pub mod clean;
 pub mod deps;
 pub mod floor;
+pub mod hedge;
 pub mod journal;
 pub mod judge;
 pub mod labels;
@@ -80,6 +81,8 @@ mod pass10_tests;
 mod pass11_tests;
 #[cfg(test)]
 mod pass12_tests;
+#[cfg(test)]
+mod pass13_tests;
 #[cfg(test)]
 mod pass5_tests;
 #[cfg(test)]
@@ -206,6 +209,8 @@ pub fn observe(run_id: &str, observed: &Observed) -> Option<String> {
             estimated: false,
             prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
             model: prompt::AUTO_CLASSIFIER_MODEL,
+            calls: 0,
+            hedge: None,
         });
     }
     None
@@ -303,6 +308,8 @@ pub fn switched_on(run_id: &str) {
             estimated: false,
             prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
             model: prompt::AUTO_CLASSIFIER_MODEL,
+            calls: 0,
+            hedge: None,
         });
     }
 }

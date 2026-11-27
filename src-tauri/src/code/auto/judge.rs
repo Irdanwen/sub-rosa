@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use crate::redacted::Redacted;
 
+use super::hedge::{self, Raced, RacedFuture, Timings};
 use super::prompt::{self, Prompt};
 
 /// The longest the judge is waited for; past it, the person decides.
@@ -28,6 +29,20 @@ pub const JUDGE_TIMEOUT: Duration = Duration::from_secs(25);
 /// tokens, doubled as a margin so an estimate is never below the bill.
 const ESTIMATE_INPUT_USD_PER_M: f64 = 0.165 * 2.0;
 const ESTIMATE_OUTPUT_USD_PER_M: f64 = 0.66 * 2.0;
+
+/// What a request abandoned with no reply at all is counted at (pass 13):
+/// its body's bytes as its prompt tokens (a token is never shorter than a
+/// byte) and its `max_tokens` as its completion, at the doubled prices.
+#[must_use]
+pub fn estimate_request_usd(body: &serde_json::Value) -> f64 {
+    let prompt_tokens = body.to_string().len() as f64;
+    let completion_tokens = body
+        .get("max_tokens")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(4_000) as f64;
+    (prompt_tokens * ESTIMATE_INPUT_USD_PER_M + completion_tokens * ESTIMATE_OUTPUT_USD_PER_M)
+        / 1_000_000.0
+}
 
 /// A reply of the judge.
 #[derive(Clone, Debug, Default)]
@@ -125,6 +140,16 @@ pub trait Judge: Send + Sync + 'static {
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a>;
     /// Whether it can judge at all (a key is there).
     fn ready(&self) -> bool;
+    /// The arbiter's question (pass 13): [`Judge::judge`] asked again, the
+    /// same request, when it has not answered by [`hedge::HEDGE_AFTER`],
+    /// the first complete reply kept, all of it within the judge's wait.
+    fn judge_raced<'a>(&'a self, prompt: &'a Prompt) -> RacedFuture<'a> {
+        Box::pin(hedge::race(
+            move |_| self.judge(prompt),
+            Timings::default(),
+            estimate_request_usd(&prompt::body(prompt)),
+        ))
+    }
 }
 
 /// Where a key and a base come from.
@@ -137,6 +162,8 @@ pub struct CarpeJudge {
     /// tests: the judge has one model, and no other is tried when the
     /// operator refuses it (pass 12).
     model: String,
+    /// When its second request goes, and how long both are waited for.
+    timings: Timings,
 }
 
 impl CarpeJudge {
@@ -145,7 +172,16 @@ impl CarpeJudge {
         Self {
             credentials,
             model: prompt::AUTO_CLASSIFIER_MODEL.to_string(),
+            timings: Timings::default(),
         }
+    }
+
+    /// Tests (pass 13): the same judge on a faster clock.
+    #[cfg(test)]
+    #[must_use]
+    pub fn with_timings(mut self, timings: Timings) -> Self {
+        self.timings = timings;
+        self
     }
 
     /// The measure's candidates (pass 12): the same judge on another model.
@@ -155,6 +191,7 @@ impl CarpeJudge {
         Self {
             credentials,
             model: model.to_string(),
+            timings: Timings::default(),
         }
     }
 }
@@ -260,6 +297,28 @@ impl Judge for CarpeJudge {
     }
 
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
+        self.ask(prompt::body_for(prompt, &self.model), JUDGE_TIMEOUT)
+    }
+
+    /// Pass 13: the same request twice at most, both to the judge's one
+    /// model, the body built once. Each request's own wait outlasts the
+    /// race's, so a request that has not answered is always one the race
+    /// abandoned (counted at the estimate), never a failure of its own.
+    fn judge_raced<'a>(&'a self, prompt: &'a Prompt) -> RacedFuture<'a> {
+        let body = prompt::body_for(prompt, &self.model);
+        let wait = self.timings.budget + std::time::Duration::from_secs(2);
+        let unanswered = estimate_request_usd(&body);
+        Box::pin(hedge::race(
+            move |_leg| self.ask(body.clone(), wait),
+            self.timings,
+            unanswered,
+        ))
+    }
+}
+
+impl CarpeJudge {
+    /// One request of `body` to the operator, waited for `wait` at most.
+    fn ask(&self, body: serde_json::Value, wait: Duration) -> Judged<'_> {
         Box::pin(async move {
             let Some((base, key)) = (self.credentials)() else {
                 return Err(Failure::NoKey);
@@ -267,10 +326,10 @@ impl Judge for CarpeJudge {
             let Some(url) = endpoint(&base) else {
                 return Err(Failure::Unreachable);
             };
-            let client = crate::http_client::credentialed(JUDGE_TIMEOUT)
+            let client = crate::http_client::credentialed(wait)
                 .build()
                 .map_err(|_| Failure::Unreachable)?;
-            let body = prompt::body_for(prompt, &self.model);
+            let model = body["model"].as_str().unwrap_or_default().to_string();
             let request_bytes = body.to_string().len() as u64;
             let started = std::time::Instant::now();
             let sent = client
@@ -293,7 +352,7 @@ impl Judge for CarpeJudge {
                 response_bytes: 0,
                 status: sent.as_ref().ok().map(|r| r.status().as_u16()),
                 duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                model: Some(self.model.clone()),
+                model: Some(model.clone()),
                 note_id: None,
             });
             let response = sent.map_err(|error| {
@@ -311,7 +370,7 @@ impl Judge for CarpeJudge {
                 let said = response.bytes().await.unwrap_or_default();
                 let said = String::from_utf8_lossy(&said[..said.len().min(8192)]);
                 if model_refused(code, &said) {
-                    tracing::warn!(model = %self.model, status = code, "the operator refused the auto mode's judge model");
+                    tracing::warn!(model = %model, status = code, "the operator refused the auto mode's judge model");
                     return Err(Failure::ModelRefused);
                 }
                 return Err(Failure::Status(code));
@@ -618,21 +677,44 @@ impl Judge for RecordingJudge {
                 done: false,
             };
             let result = self.inner.judge(prompt).await;
-            pending.done = true;
-            let ms = u64::try_from(pending.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            self.write(&Recorded {
-                key: std::mem::take(&mut pending.key),
-                content: result
-                    .as_ref()
-                    .map(|r| r.content.clone())
-                    .unwrap_or_default(),
-                cost_usd: result.as_ref().map_or(0.0, |r| r.cost_usd),
-                failure: result.as_ref().err().map(Failure::code),
-                model: Some(self.model.clone()),
-                ms: Some(ms),
-            });
+            pending.finish(&result);
             result
         })
+    }
+
+    /// Pass 13: the inner judge's race, recorded as one line (the reply
+    /// kept), so a replay never meets the abandoned request's.
+    fn judge_raced<'a>(&'a self, prompt: &'a Prompt) -> RacedFuture<'a> {
+        Box::pin(async move {
+            let mut pending = Pending {
+                judge: self,
+                key: record_key_with(prompt, &self.normalize, &self.model),
+                started: std::time::Instant::now(),
+                done: false,
+            };
+            let raced: Raced = self.inner.judge_raced(prompt).await;
+            pending.finish(&raced.result);
+            raced
+        })
+    }
+}
+
+impl Pending<'_> {
+    /// The call's line, once it has its result.
+    fn finish(&mut self, result: &Result<Reply, Failure>) {
+        self.done = true;
+        let ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.judge.write(&Recorded {
+            key: std::mem::take(&mut self.key),
+            content: result
+                .as_ref()
+                .map(|r| r.content.clone())
+                .unwrap_or_default(),
+            cost_usd: result.as_ref().map_or(0.0, |r| r.cost_usd),
+            failure: result.as_ref().err().map(Failure::code),
+            model: Some(self.judge.model.clone()),
+            ms: Some(ms),
+        });
     }
 }
 

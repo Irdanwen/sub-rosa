@@ -38,6 +38,20 @@ pub struct Decision {
     pub prompt_version: &'static str,
     /// The judge's model (pass 12): the one model it asks, never another.
     pub model: &'static str,
+    /// How many requests the judge was sent for it (pass 13: 2 when the
+    /// first was late and the same question went again); 0, unwritten,
+    /// when the judge was not asked.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub calls: u8,
+    /// The second request (pass 13): `sent`, or `won` when its reply was
+    /// the one kept (« couverture »); unwritten with one request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hedge: Option<&'static str>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(calls: &u8) -> bool {
+    *calls == 0
 }
 
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);

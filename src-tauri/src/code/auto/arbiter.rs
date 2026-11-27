@@ -211,6 +211,8 @@ pub fn apply_floor(
         estimated: false,
         prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
         model: prompt::AUTO_CLASSIFIER_MODEL,
+        calls: 0,
+        hedge: None,
     });
 }
 
@@ -671,6 +673,8 @@ async fn judged(ticket: &Ticket) -> Outcome {
         estimated: false,
         prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
         model: prompt::AUTO_CLASSIFIER_MODEL,
+        calls: 0,
+        hedge: None,
     };
     let outcome = judged_with(ticket, &pieces, tainted, &mut decision).await;
     match &outcome {
@@ -704,15 +708,31 @@ async fn judged_with(
         return Outcome::Person(Why::Unavailable(Unavailable::NoKey));
     };
     let prompt = prompt::render(&question(ticket, pieces));
-    let reply = match tokio::time::timeout(judge::JUDGE_TIMEOUT, judge.judge(&prompt)).await {
-        Ok(reply) => reply,
-        Err(_) => Err(Failure::Timeout),
+    // Pass 13: the judge's race (a second request to its one model when
+    // the first is late) keeps its own wait; this one only backs it up.
+    let backstop = judge::JUDGE_TIMEOUT + std::time::Duration::from_secs(1);
+    let raced = match tokio::time::timeout(backstop, judge.judge_raced(&prompt)).await {
+        Ok(raced) => raced,
+        Err(_) => super::hedge::Raced::single(Err(Failure::Timeout)),
     };
-    if let Ok(reply) = &reply {
-        decision.cost_usd = reply.cost_usd;
-        decision.estimated = reply.estimated;
-        charge(&ticket.lineage, reply);
-    }
+    decision.calls = raced.calls;
+    decision.hedge = raced.hedge.code();
+    // Every request is counted: the kept reply's bill, and each abandoned
+    // one at its estimate (pass 13), even when no reply was kept.
+    decision.cost_usd = raced.cost_usd;
+    decision.estimated = raced.estimated;
+    let kept = raced.result.as_ref().ok();
+    charge(
+        &ticket.lineage,
+        &Reply {
+            cost_usd: raced.cost_usd,
+            estimated: raced.estimated,
+            content: String::new(),
+            prompt_tokens: kept.map_or(0, |reply| reply.prompt_tokens),
+            completion_tokens: kept.map_or(0, |reply| reply.completion_tokens),
+        },
+    );
+    let reply = raced.result;
     let outcome = settle(
         reply.map(|reply| verdict::read(&reply.content)),
         tainted || signal_in(pieces),
