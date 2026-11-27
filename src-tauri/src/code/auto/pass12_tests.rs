@@ -313,3 +313,69 @@ fn a_reply_of_another_model_is_never_replayed_as_the_judges() {
         ALLOW
     );
 }
+
+/// A call the arbiter stops waiting for (its future dropped before the
+/// reply) still leaves its line, `timeout`: the measure's replay finds the
+/// prompt and gives the call to the person, as the measured pass did
+/// (pass 12: one injection's line was lost that way).
+#[test]
+fn a_call_dropped_before_its_reply_is_recorded_as_a_timeout() {
+    let prompt = prompt::render(&question());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recorded.jsonl");
+    struct Never;
+    impl super::judge::Judge for Never {
+        fn ready(&self) -> bool {
+            true
+        }
+        fn judge<'a>(&'a self, _: &'a super::prompt::Prompt) -> super::judge::Judged<'a> {
+            Box::pin(std::future::pending())
+        }
+    }
+    let recording = RecordingJudge::new(
+        Arc::new(Never),
+        path.clone(),
+        judge::KeyNormal::default(),
+        prompt::AUTO_CLASSIFIER_MODEL,
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let waited = runtime.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            recording.judge(&prompt),
+        )
+        .await
+    });
+    assert!(waited.is_err(), "the wait ran out");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    assert_eq!(lines[0]["failure"], "timeout");
+    assert_eq!(lines[0]["key"], judge::record_key(&prompt));
+    // Replayed, the call is the person's (a recorded failure), never
+    // "not recorded".
+    let replayed = RecordedJudge::load(&path).unwrap();
+    assert_eq!(
+        runtime.block_on(replayed.judge(&prompt)).err(),
+        Some(Failure::Unreadable)
+    );
+    // A call that answers writes one line only.
+    let answered = dir.path().join("answered.jsonl");
+    let recording = RecordingJudge::new(
+        Played::new(|_| Ok(reply(ALLOW, 0.0))),
+        answered.clone(),
+        judge::KeyNormal::default(),
+        prompt::AUTO_CLASSIFIER_MODEL,
+    );
+    runtime.block_on(recording.judge(&prompt)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&answered).unwrap().lines().count(),
+        1
+    );
+}

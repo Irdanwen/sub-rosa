@@ -1626,6 +1626,7 @@ fn the_measure_with_the_missing_replies_asked() {
             "measured_on": before["measured_on"],
             "replayed_on": chrono::Utc::now().to_rfc3339(),
             "topped_up_usd": (spent * 1e6).round() / 1e6,
+            "judge_calls": before["judge_calls"],
             "replay_missed": missed,
         }),
     );

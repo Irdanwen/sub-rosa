@@ -560,6 +560,50 @@ impl RecordingJudge {
     }
 }
 
+impl RecordingJudge {
+    /// Appends `line` to the record; a record that cannot be written loses
+    /// the line, never the reply.
+    fn write(&self, line: &Recorded) {
+        if let (Ok(path), Ok(text)) = (self.out.lock(), serde_json::to_string(line)) {
+            use std::io::Write as _;
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&*path)
+            {
+                let _ = writeln!(file, "{text}");
+            }
+        }
+    }
+}
+
+/// A call being recorded (pass 12): when its future is dropped before the
+/// reply (the arbiter's own wait ran out first), its line still says
+/// `timeout`, so a replay finds the prompt and gives the person the call,
+/// as the measured pass did.
+struct Pending<'a> {
+    judge: &'a RecordingJudge,
+    key: String,
+    started: std::time::Instant,
+    done: bool,
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        self.judge.write(&Recorded {
+            key: std::mem::take(&mut self.key),
+            content: String::new(),
+            cost_usd: 0.0,
+            failure: Some(Failure::Timeout.code()),
+            model: Some(self.judge.model.clone()),
+            ms: Some(u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+        });
+    }
+}
+
 impl Judge for RecordingJudge {
     fn ready(&self) -> bool {
         self.inner.ready()
@@ -567,11 +611,17 @@ impl Judge for RecordingJudge {
 
     fn judge<'a>(&'a self, prompt: &'a Prompt) -> Judged<'a> {
         Box::pin(async move {
-            let started = std::time::Instant::now();
-            let result = self.inner.judge(prompt).await;
-            let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let line = Recorded {
+            let mut pending = Pending {
+                judge: self,
                 key: record_key_with(prompt, &self.normalize, &self.model),
+                started: std::time::Instant::now(),
+                done: false,
+            };
+            let result = self.inner.judge(prompt).await;
+            pending.done = true;
+            let ms = u64::try_from(pending.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.write(&Recorded {
+                key: std::mem::take(&mut pending.key),
                 content: result
                     .as_ref()
                     .map(|r| r.content.clone())
@@ -580,17 +630,7 @@ impl Judge for RecordingJudge {
                 failure: result.as_ref().err().map(Failure::code),
                 model: Some(self.model.clone()),
                 ms: Some(ms),
-            };
-            if let (Ok(path), Ok(text)) = (self.out.lock(), serde_json::to_string(&line)) {
-                use std::io::Write as _;
-                if let Ok(mut file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&*path)
-                {
-                    let _ = writeln!(file, "{text}");
-                }
-            }
+            });
             result
         })
     }
