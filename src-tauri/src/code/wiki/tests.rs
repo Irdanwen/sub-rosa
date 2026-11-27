@@ -774,10 +774,22 @@ fn a_run_folder_is_validated_as_every_command_of_the_mode_validates_it() {
     if let Some(home) = std::env::var_os("HOME") {
         assert!(granted(&home.to_string_lossy(), Some(data.path())).is_err());
     }
-    // A project folder is granted, canonical.
-    let project = env!("CARGO_MANIFEST_DIR");
-    let granted_path = granted(project, Some(data.path())).unwrap();
-    assert_eq!(granted_path, Path::new(project).canonicalize().unwrap());
+    // A project folder is granted, canonical: one made for the test in the
+    // caches of the home (temporary folders are guarded themselves, and the
+    // tree this test runs from may be one), removed after.
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let caches = Path::new(&home).join("Library/Caches");
+    if !caches.is_dir() {
+        return;
+    }
+    let project = tempfile::Builder::new()
+        .prefix("subrosa-wiki-grant-")
+        .tempdir_in(&caches)
+        .unwrap();
+    let granted_path = granted(&project.path().to_string_lossy(), Some(data.path())).unwrap();
+    assert_eq!(granted_path, project.path().canonicalize().unwrap());
 }
 
 fn big_toy(files: usize) -> Toy {
