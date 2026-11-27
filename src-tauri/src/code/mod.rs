@@ -127,3 +127,5 @@ pub mod timeline;
 pub mod toolchain;
 #[cfg(desktop)]
 pub mod trust;
+#[cfg(desktop)]
+pub mod wiki;

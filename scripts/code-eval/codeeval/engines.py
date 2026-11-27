@@ -148,6 +148,9 @@ class SubrosaEngine:
         events_path = logs / "events.jsonl"
         env = dict(os.environ)
         env["SUBROSA_DEV_API_KEY"] = self.key
+        # The code wiki of a task's folder dies with its run (lot C8.3):
+        # sealed with a key of the process alone, never the keychain's.
+        env["SUBROSA_CODE_WIKI_EPHEMERAL"] = "1"
         # A SWE task's environment lives outside its working copy: the
         # person's choice of the interpreter of Auto's clean verdict (lot
         # C8.1, pass 3), lent read-only and printed like a `.venv`.

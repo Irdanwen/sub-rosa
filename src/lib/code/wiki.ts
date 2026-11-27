@@ -1,0 +1,80 @@
+/**
+ * The private code wiki (lot C8.3, ADR-0144): the working folder read into
+ * pages that cite their lines, and a question answered from it with its
+ * sources. Rust reads, indexes and answers (`src-tauri/src/code/wiki/`);
+ * this module asks. An answer is the repository's text, labelled `repo`:
+ * the dock shows it as such.
+ */
+
+import { invoke } from "@tauri-apps/api/core";
+
+export type WikiState = {
+  read: boolean;
+  pages: number;
+  files: number;
+  /** Files changed since their page was written (at most 20 named). */
+  stale: string[];
+  stale_count: number;
+  /** Sentences left out because the line they cite is gone. */
+  gone_claims: number;
+  truncated: boolean;
+};
+
+export type WikiStatus = {
+  wiki: WikiState;
+  to_read: number;
+  to_read_chars: number;
+  estimate_usd: number;
+  spent_usd: number;
+  model: string;
+};
+
+export type WikiReading = {
+  mapped: string[];
+  reduced: string[];
+  failed: string[];
+  cost_usd: number;
+};
+
+export type WikiCheck = { state: "holds" } | { state: "moved"; line: number } | { state: "gone" };
+
+export type WikiSource = {
+  path: string;
+  line: number;
+  /** The answer cited a line it was shown. */
+  shown: boolean;
+  check: WikiCheck;
+};
+
+export type WikiAnswer = {
+  question: string;
+  answer: string;
+  sources: WikiSource[];
+  wiki: WikiState;
+  trust: "repo";
+  note: string;
+  model: string;
+  cost_usd: number;
+};
+
+export function codeWikiStatus(folder: string): Promise<WikiStatus> {
+  return invoke<WikiStatus>("code_wiki", { request: { action: "status", folder } });
+}
+
+export function codeWikiRead(folder: string): Promise<WikiReading> {
+  return invoke<WikiReading>("code_wiki", { request: { action: "read", folder } });
+}
+
+export function codeWikiAsk(folder: string, question: string): Promise<WikiAnswer> {
+  return invoke<WikiAnswer>("code_wiki", { request: { action: "ask", folder, question } });
+}
+
+export function codeWikiForget(folder: string): Promise<boolean> {
+  return invoke<boolean>("code_wiki", { request: { action: "forget", folder } });
+}
+
+/** A source is shown as trustworthy only when the answer was shown its
+ * line and the line still says what it said. */
+export function sourceHolds(source: WikiSource): boolean {
+  return source.shown && source.check.state === "holds";
+}

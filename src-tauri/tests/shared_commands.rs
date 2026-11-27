@@ -52,6 +52,9 @@ fn platform_specific(name: &str) -> bool {
         // and `code_timeline_set_aside_discard` (a record of that gesture
         // that cannot be read, set aside) included.
         "code::commands::",
+        // The code wiki reads a working folder only the desktop's code mode
+        // opens, and keeps it on that device (lot C8.3, ADR-0144).
+        "code::wiki::",
         // Accepting a phone's approval key is the desk's own gesture, after
         // comparing fingerprints on both screens (lot C6.2, pass 2): a phone
         // accepts nothing, and the trust it writes never travels.

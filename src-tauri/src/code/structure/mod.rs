@@ -363,6 +363,10 @@ pub async fn route(
     let Some(root) = folder else {
         return Some((401, json!({"error": "unauthorized"})));
     };
+    // The code wiki (lot C8.3): a question about the token's folder.
+    if path == "/structure/wiki/ask" {
+        return Some(crate::code::wiki::route_ask(&root, raw).await);
+    }
     let deadline = walk::Deadline::after(walk::REQUEST_BUDGET);
     Some(match path {
         "/structure/search" => match body::<SearchBody>(raw) {

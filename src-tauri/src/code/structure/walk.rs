@@ -231,6 +231,37 @@ impl Folder {
     /// empty) that `glob` matches.
     #[must_use]
     pub fn files(&self, langs: &[Lang], glob: Option<&GlobMatcher>, deadline: Deadline) -> Listing {
+        let (found, truncated) = self.walk(deadline, &mut |child| {
+            let Some(lang) = Lang::from_path(child) else {
+                return false;
+            };
+            (langs.is_empty() || langs.contains(&lang))
+                && !glob.is_some_and(|glob| !glob.is_match(child))
+        });
+        let files = found
+            .into_iter()
+            .filter_map(|relative| {
+                let lang = Lang::from_path(&relative)?;
+                Some(Entry { relative, lang })
+            })
+            .collect();
+        Listing { files, truncated }
+    }
+
+    /// Every file of the folder `keep` takes (any language, or none),
+    /// sorted, and whether the walk was cut: the code wiki's reading (lot
+    /// C8.3) goes through the same descriptors and ignore rules as the
+    /// structural tools.
+    #[must_use]
+    pub fn every_file(
+        &self,
+        deadline: Deadline,
+        keep: &mut dyn FnMut(&Path) -> bool,
+    ) -> (Vec<PathBuf>, bool) {
+        self.walk(deadline, keep)
+    }
+
+    fn walk(&self, deadline: Deadline, keep: &mut dyn FnMut(&Path) -> bool) -> (Vec<PathBuf>, bool) {
         let mut files = Vec::new();
         let mut truncated = false;
         // Folders still to list, by name, with the rules of the levels
@@ -290,26 +321,17 @@ impl Folder {
                         stack.push((child, levels.clone()));
                     }
                     Kind::File => {
-                        let Some(lang) = Lang::from_path(&child) else {
-                            continue;
-                        };
-                        if !(langs.is_empty() || langs.contains(&lang))
-                            || glob.is_some_and(|glob| !glob.is_match(&child))
-                            || self.ignored_by(&levels, &child, false)
-                        {
+                        if !keep(&child) || self.ignored_by(&levels, &child, false) {
                             continue;
                         }
-                        files.push(Entry {
-                            relative: child,
-                            lang,
-                        });
+                        files.push(child);
                     }
                     _ => {}
                 }
             }
         }
-        files.sort_by(|a, b| a.relative.cmp(&b.relative));
-        Listing { files, truncated }
+        files.sort();
+        (files, truncated)
     }
 
     /// The bytes of a file of the folder, through descriptors. `None` for a

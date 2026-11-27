@@ -635,6 +635,12 @@ async fn drive<W: Write>(
             ));
         }
 
+        // The code wiki of the run's folder (lot C8.3): the run's key, its
+        // cost metered by the run's ledger.
+        if crate::code::wiki::installed().is_none() {
+            crate::code::wiki::install_cli(data_dir, &base_url, &key, crate::code::wiki::model::WIKI_MODEL);
+        }
+
         // The `/v1` rail: the default `/router` rail streams no usage, and the
         // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
         // router's choice of the cheapest market is lost for this run.

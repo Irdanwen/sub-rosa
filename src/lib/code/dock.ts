@@ -7,7 +7,7 @@
 
 import { useSyncExternalStore } from "react";
 
-export type DockTab = "steps" | "terminal" | "files" | "plan" | "git";
+export type DockTab = "steps" | "terminal" | "files" | "plan" | "git" | "wiki";
 
 type DockState = {
   open: boolean;

@@ -2,6 +2,7 @@ import "../../styles/code-review.css";
 import { IconCode } from "central-icons/IconCode";
 import { IconFiles } from "central-icons/IconFiles";
 import { IconFolderOpen } from "central-icons/IconFolderOpen";
+import { IconBookSimple } from "central-icons/IconBookSimple";
 import { IconBranch } from "central-icons/IconBranch";
 import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
 import { IconHistory } from "central-icons/IconHistory";
@@ -28,6 +29,7 @@ import { FilesPanel } from "../code/files/FilesPanel";
 import { GitPanel } from "../code/git/GitPanel";
 import { ModeSwitch } from "../code/modes/ModeSwitch";
 import { PlanPanel } from "../code/modes/PlanPanel";
+import { WikiPanel } from "../code/wiki/WikiPanel";
 import { useCodeShortcuts } from "../code/shortcuts/useCodeShortcuts";
 import { CodeReviewPanel } from "./CodeReviewPanel";
 
@@ -146,6 +148,17 @@ export function CodeModeControls({
           {t("Git")}
         </button>
       ) : null}
+      {on ? (
+        <button
+          type="button"
+          className="code-mode-toggle"
+          title={t("Ask about this repository: its private wiki, with sources")}
+          onClick={() => toggleDock("wiki")}
+        >
+          <IconBookSimple size={13} aria-hidden />
+          {t("Wiki")}
+        </button>
+      ) : null}
       {/* The run bar (lot C2.5): its mode, its budget, its network (C4.1), its provenance (C8.2). */}
       {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
@@ -160,6 +173,7 @@ export function CodeModeControls({
             { id: "files", label: t("Files"), content: <FilesPanel folder={workingDir} /> },
             { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
             { id: "git", label: t("Git"), content: <GitPanel sessionId={sessionId} /> },
+            { id: "wiki", label: t("Wiki"), content: <WikiPanel folder={workingDir} /> },
           ]}
         />
       ) : null}

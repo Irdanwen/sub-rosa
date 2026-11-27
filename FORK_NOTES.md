@@ -7097,3 +7097,21 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
   `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
 - **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
+
+## Le wiki privé du code (lot C8.3, 2026-11-27, ADR-0144)
+
+- **Tout est côté fork**, rien dans `june-api/` : `src-tauri/src/code/wiki/` (lecture map-reduce, index hybride,
+  empreintes, citations revérifiées, magasin scellé, clé de l'appareil, commande `code_wiki`, sous-commande
+  `subrosa-code wiki`), l'outil `code_wiki_ask` de `hermes/subrosa_code_mcp.py` (route `/structure/wiki/ask` dans
+  `code/structure/mod.rs`), l'étiquette `repo` dans `src/lib/code/trust-sources.json`, l'onglet Wiki du dock
+  (`src/components/code/wiki/WikiPanel.tsx`, `src/lib/code/wiki.ts`, `src/styles/code-wiki.css`).
+- **Fichiers amont touchés** : `src-tauri/src/lib.rs` (une ligne `code::wiki::commands::code_wiki` dans la liste
+  desktop, déjà propre au fork ; deux lignes de commentaire du plugin autostart réunies en une pour le plafond de
+  2000 lignes). Aucun autre.
+- **`structure::walk`** : le parcours confiné est factorisé (`walk`), `files` (les langages connus) et
+  `every_file` (tout fichier qu'un prédicat garde, pour le wiki) le partagent. Même ordre, mêmes refus.
+- **Le banc** (`scripts/code-eval/codeeval/engines.py`) lance chaque run avec `SUBROSA_CODE_WIKI_EPHEMERAL=1` :
+  le wiki d'une tâche est scellé par une clé du seul processus, jamais par le trousseau.
+- **À la re-fusion** : un nouvel outil de `subrosa_code` va dans `structure::mcp::TOOLS`, dans le script et dans
+  la table des étiquettes ; `code::wiki::` est dans la liste des préfixes propres au bureau de
+  `tests/shared_commands.rs`.

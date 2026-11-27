@@ -1,0 +1,584 @@
+//! The code wiki's properties (lot C8.3, ADR-0144), each through the real
+//! path with a reader and an embedder that record what they were sent.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use super::ask::{self, Options};
+use super::cite::{self, Check};
+use super::index::{self, Doc};
+use super::key::Held;
+use super::model::{Answered, Embedded, Embedder, Reader, Reply};
+use super::read;
+use super::store::{self, Cite, Claim, Page, PageKind, Wiki};
+use super::{source, Context};
+
+/// A reader that answers by the prompt it is given and keeps every call.
+#[derive(Default)]
+struct Recorder {
+    calls: Mutex<Vec<(String, String)>>,
+}
+
+impl Recorder {
+    fn calls(&self) -> Vec<(String, String)> {
+        self.calls.lock().unwrap().clone()
+    }
+    fn mapped(&self) -> Vec<String> {
+        self.calls()
+            .into_iter()
+            .filter(|(system, _)| system == super::prompts::MAP_SYSTEM)
+            .filter_map(|(_, user)| {
+                user.lines()
+                    .next()
+                    .and_then(|line| line.strip_prefix("File: "))
+                    .map(|rest| rest.split(" (part").next().unwrap_or(rest).to_string())
+            })
+            .collect()
+    }
+}
+
+/// The first `[path:line]` (or `path:line|`) the text shows.
+fn first_source(text: &str) -> Option<String> {
+    if let Some(found) = cite::written(text).into_iter().find(|w| w.path.is_some()) {
+        return Some(format!("{}:{}", found.path.unwrap(), found.line));
+    }
+    text.lines().find_map(|line| {
+        let (place, _) = line.split_once('|')?;
+        let (path, number) = place.rsplit_once(':')?;
+        number.parse::<usize>().ok()?;
+        Some(format!("{path}:{number}"))
+    })
+}
+
+impl Reader for Recorder {
+    fn model(&self) -> String {
+        "fake-tee".into()
+    }
+    fn complete<'a>(&'a self, system: &'a str, user: &'a str, _max: u32) -> Answered<'a> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((system.to_string(), user.to_string()));
+        let content = if system == super::prompts::MAP_SYSTEM {
+            "SUMMARY: A file of the toy.\n- The first line says what it is [L1]\n- A line it was never shown [L9999]".to_string()
+        } else if system == super::prompts::ANSWER_SYSTEM {
+            match first_source(user) {
+                Some(source) => format!("It is there [{source}]. Also [nowhere.rs:3]."),
+                None => "The sources do not say.".to_string(),
+            }
+        } else {
+            match first_source(user) {
+                Some(source) => format!("SUMMARY: A folder.\n- A fact of the folder [{source}]\n- Invented [made/up.rs:1]"),
+                None => "SUMMARY: A folder.".to_string(),
+            }
+        };
+        Box::pin(async move {
+            Ok(Reply {
+                content,
+                cost_usd: 0.001,
+                ..Reply::default()
+            })
+        })
+    }
+}
+
+/// An embedder whose vector is a bag of the words of a small vocabulary,
+/// with synonyms sharing a component; it keeps every text.
+#[derive(Default)]
+struct Bag {
+    texts: Mutex<Vec<String>>,
+}
+
+const VOCABULARY: &[&[&str]] = &[
+    &["authentication", "login", "credentials", "password"],
+    &["route", "url", "endpoint"],
+    &["database", "sqlite", "storage"],
+    &["render", "template", "html"],
+];
+
+fn bag_of(text: &str) -> Vec<f32> {
+    let lower = text.to_lowercase();
+    let mut vector: Vec<f32> = VOCABULARY
+        .iter()
+        .map(|group| group.iter().filter(|word| lower.contains(*word)).count() as f32)
+        .collect();
+    vector.push(0.01);
+    vector
+}
+
+impl Embedder for Bag {
+    fn embed<'a>(&'a self, texts: &'a [String]) -> Embedded<'a> {
+        self.texts.lock().unwrap().extend(texts.iter().cloned());
+        let vectors = texts.iter().map(|text| bag_of(text)).collect();
+        Box::pin(async move { Ok((vectors, 0.0001)) })
+    }
+}
+
+struct Toy {
+    _dir: tempfile::TempDir,
+    folder: PathBuf,
+    data: PathBuf,
+}
+
+fn toy(files: &[(&str, &str)]) -> Toy {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("repo");
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    for (path, text) in files {
+        let at = folder.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    let folder = folder.canonicalize().unwrap();
+    Toy {
+        _dir: dir,
+        folder,
+        data,
+    }
+}
+
+fn context(toy: &Toy, reader: Arc<Recorder>, embedder: Arc<Bag>) -> Context {
+    Context {
+        data_dir: toy.data.clone(),
+        key: Arc::new(Held::from_bytes([7; 32])),
+        reader,
+        embedder: Some(embedder),
+        on_cost: None,
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+const APP_PY: &str = "\"\"\"The toy application.\"\"\"\n\ndef login(user, password):\n    \"\"\"Checks the credentials.\"\"\"\n    return user == 'admin'\n\n\ndef route(url):\n    return url.strip('/')\n";
+
+// ---------------------------------------------------------------------------
+// Secret files (C3.5): never in the wiki, its index, or a call to a model
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_secret_file_never_enters_the_wiki_its_index_or_a_model_call() {
+    let planted = "PLANTED-7f3a9c";
+    let toy = toy(&[
+        ("src/app.py", APP_PY),
+        ("src/util.py", "def helper():\n    return 1\n\n\ndef other():\n    return 2\n"),
+        (".env", &format!("API_TOKEN={planted}-env\n")),
+        (".env.local", &format!("X={planted}-env-local\n")),
+        ("config/secrets.yaml", &format!("key: {planted}-yaml\n")),
+        ("deploy/id_rsa", &format!("{planted}-key\n")),
+        ("infra/prod.tfvars", &format!("password = \"{planted}-tfvars\"\n")),
+        (".npmrc", &format!("//registry/:_authToken={planted}-npmrc\n")),
+        // Only the agent's precise list (C3.5) names these two.
+        (".config/gh/hosts.yml", &format!("github.com:\n  oauth_token: {planted}-gh\n")),
+        ("deploy/service_account.json", &format!("{{\"private_key\": \"{planted}-gcp\"}}\n")),
+        // Marked by the person's rule (a `secret_file` rule, any action).
+        ("deploy/vault.txt", &format!("vault {planted}-marked line one\nline two\nline three\n")),
+        // A key pasted in a plain file: masked before it leaves.
+        ("notes.md", "# Notes\n\nThe key is sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA here.\nMore.\n"),
+    ]);
+    std::fs::write(
+        toy.data.join(crate::code::rules::FILE_NAME),
+        serde_json::json!({"rules": [{"tool": "secret_file", "pattern": "deploy/vault.txt", "action": "ask"}]})
+            .to_string(),
+    )
+    .unwrap();
+    let reader = Arc::new(Recorder::default());
+    let embedder = Arc::new(Bag::default());
+    let ctx = context(&toy, reader.clone(), embedder.clone());
+    let rt = runtime();
+    rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    rt.block_on(super::ask_with(&ctx, &toy.folder, "Where is the API token, the vault and the key?", Options { repo_map: true }))
+        .unwrap();
+    let (snapshot, _) = super::snapshot(&toy.folder, &toy.data).unwrap();
+    let names: Vec<&String> = snapshot.keys().collect();
+    assert!(names.contains(&&"src/app.py".to_string()), "{names:?}");
+    for secret in [
+        ".env",
+        ".env.local",
+        "config/secrets.yaml",
+        "deploy/id_rsa",
+        "infra/prod.tfvars",
+        ".npmrc",
+        "deploy/vault.txt",
+        ".config/gh/hosts.yml",
+        "deploy/service_account.json",
+    ] {
+        assert!(!snapshot.contains_key(secret), "{secret} was read");
+    }
+    let sent: Vec<String> = reader
+        .calls()
+        .into_iter()
+        .map(|(s, u)| s + &u)
+        .chain(embedder.texts.lock().unwrap().iter().cloned())
+        .collect();
+    assert!(!sent.is_empty());
+    for text in &sent {
+        assert!(!text.contains(planted), "a secret left: {text}");
+        assert!(!text.contains("AAAAAAAAAAAAAAAAAAAA"), "a pasted key left: {text}");
+    }
+    let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
+    let kept = serde_json::to_string(&wiki).unwrap();
+    assert!(!kept.contains(planted));
+    for secret in [".env", "deploy/vault.txt", "config/secrets.yaml"] {
+        assert!(!wiki.files.contains_key(secret), "{secret} indexed");
+        assert!(!wiki.passages.iter().any(|p| p.path == secret));
+    }
+    // The file on disk holds no plaintext.
+    let raw = std::fs::read(store::path_of(&toy.data, &toy.folder)).unwrap();
+    assert!(!raw.windows(5).any(|w| w == b"login"));
+}
+
+#[test]
+fn each_net_keeps_its_file_out() {
+    let marks = source::Marks::from_patterns(vec!["deploy/*".to_string(), "*.vault".to_string()]);
+    for (path, out) in [
+        (".env", true),
+        ("app/.env.production", true),
+        // The council's broad list keeps a template out too: it costs nothing.
+        (".env.example", true),
+        ("keys/server.pem", true),
+        ("home/.ssh/config", true),
+        ("deploy/anything.txt", true),
+        ("x/y.vault", true),
+        ("src/secrets.rs", false),
+        ("src/main.rs", false),
+        (".git/config", true),
+        // The agent's precise list, beyond the council's.
+        (".config/gh/hosts.yml", true),
+        ("deploy/service_account.json", true),
+    ] {
+        assert_eq!(source::excluded(Path::new(path), &marks), out, "{path}");
+    }
+    assert!(!source::readable_name(Path::new("package-lock.json")));
+    assert!(!source::readable_name(Path::new("dist/app.min.js")));
+    assert!(source::readable_name(Path::new("Makefile")));
+    assert!(source::readable_name(Path::new("src/lib.rs")));
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprints: what is read again
+// ---------------------------------------------------------------------------
+
+#[test]
+fn only_what_changed_is_read_again() {
+    let toy = toy(&[
+        ("src/app.py", APP_PY),
+        ("src/util.py", "def helper():\n    return 1\n\n\ndef other():\n    return 2\n"),
+        ("README.md", "# Toy\n\nA toy repository.\nIt has an app.\n"),
+    ]);
+    let reader = Arc::new(Recorder::default());
+    let ctx = context(&toy, reader.clone(), Arc::new(Bag::default()));
+    let rt = runtime();
+    let first = rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    let mut mapped = first.mapped.clone();
+    mapped.sort();
+    assert_eq!(mapped, vec!["README.md", "src/app.py", "src/util.py"]);
+    // Nothing changed: nothing is read, nothing is reduced.
+    let calls = reader.calls().len();
+    let second = rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    assert!(second.mapped.is_empty(), "{:?}", second.mapped);
+    assert!(second.reduced.is_empty(), "{:?}", second.reduced);
+    assert_eq!(reader.calls().len(), calls);
+    // One file changed: that file is read, and only it.
+    std::fs::write(toy.folder.join("src/util.py"), "def helper():\n    return 3\n\n\ndef third():\n    return 4\n").unwrap();
+    let status = rt.block_on(super::status_with(&ctx, &toy.folder)).unwrap();
+    assert_eq!(status.wiki.stale, vec!["src/util.py"]);
+    assert_eq!(status.to_read, 1);
+    let before = reader.mapped().len();
+    let third = rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    assert_eq!(third.mapped, vec!["src/util.py"]);
+    assert_eq!(reader.mapped()[before..], ["src/util.py".to_string()]);
+    assert!(third.reduced.contains(&"module:src".to_string()), "{:?}", third.reduced);
+    let status = rt.block_on(super::status_with(&ctx, &toy.folder)).unwrap();
+    assert!(status.wiki.stale.is_empty());
+    // A file gone takes its page and its passages.
+    std::fs::remove_file(toy.folder.join("README.md")).unwrap();
+    rt.block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
+    assert!(!wiki.files.contains_key("README.md"));
+    assert!(!wiki.pages.iter().any(|page| page.id == "file:README.md"));
+    assert!(!wiki.passages.iter().any(|p| p.path == "README.md"));
+}
+
+#[test]
+fn the_index_cuts_again_only_a_changed_file() {
+    let mut wiki = Wiki::new(Path::new("/toy"));
+    let mut snapshot: BTreeMap<String, String> = BTreeMap::new();
+    snapshot.insert("a.py".into(), "def a():\n    return 1\n".into());
+    snapshot.insert("b.py".into(), "def b():\n    return 2\n".into());
+    let first = read::update_index(&mut wiki, &snapshot);
+    assert_eq!(first.cut, vec!["a.py", "b.py"]);
+    // A vector given to a.py's passage stays while a.py does not change.
+    wiki.passages.iter_mut().for_each(|p| p.vector = Some("kept".into()));
+    snapshot.insert("b.py".into(), "def b():\n    return 3\n".into());
+    let second = read::update_index(&mut wiki, &snapshot);
+    assert_eq!(second.cut, vec!["b.py"]);
+    let a: Vec<_> = wiki.passages.iter().filter(|p| p.path == "a.py").collect();
+    assert_eq!(a[0].vector.as_deref(), Some("kept"));
+    let b: Vec<_> = wiki.passages.iter().filter(|p| p.path == "b.py").collect();
+    assert_eq!(b[0].vector, None);
+    assert!(b[0].text.contains("return 3"));
+    assert!(read::update_index(&mut wiki, &snapshot).cut.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Citations
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_citation_outside_what_the_model_was_shown_is_dropped() {
+    let toy = toy(&[("src/app.py", APP_PY), ("src/util.py", "x = 1\ny = 2\nz = 3\n")]);
+    let reader = Arc::new(Recorder::default());
+    let ctx = context(&toy, reader, Arc::new(Bag::default()));
+    runtime().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
+    for page in &wiki.pages {
+        for claim in &page.claims {
+            assert_ne!(claim.cite.line, 9999, "{page:?}");
+            assert_ne!(claim.cite.path, "made/up.rs", "{page:?}");
+        }
+    }
+    let app = wiki.pages.iter().find(|p| p.id == "file:src/app.py").unwrap();
+    assert_eq!(app.claims.len(), 1);
+    assert_eq!(app.claims[0].cite.line_hash, source::line_hash("\"\"\"The toy application.\"\"\""));
+}
+
+fn wiki_with_claim(text: &str, line: usize) -> (Wiki, BTreeMap<String, String>) {
+    let mut snapshot = BTreeMap::new();
+    snapshot.insert("src/app.py".to_string(), text.to_string());
+    let mut wiki = Wiki::new(Path::new("/toy"));
+    read::update_index(&mut wiki, &snapshot);
+    let lines: Vec<&str> = APP_PY.lines().collect();
+    wiki.pages.push(Page {
+        id: "file:src/app.py".into(),
+        kind: PageKind::File,
+        title: "src/app.py".into(),
+        summary: "The app.".into(),
+        claims: vec![Claim {
+            text: "login checks the credentials".into(),
+            cite: cite::of_line("src/app.py", line, &lines).unwrap(),
+            vector: None,
+        }],
+        from: source::hash(APP_PY.as_bytes()),
+    });
+    wiki.files.get_mut("src/app.py").unwrap().read = Some(source::hash(APP_PY.as_bytes()));
+    (wiki, snapshot)
+}
+
+#[test]
+fn a_citation_is_checked_again_each_time_it_is_read() {
+    // Line 4 is `"""Checks the credentials."""`.
+    let (wiki, snapshot) = wiki_with_claim(APP_PY, 4);
+    let built = ask::context(&wiki, &snapshot, "login credentials", None, Options { repo_map: false });
+    assert!(built.user.contains("login checks the credentials [src/app.py:4]"), "{}", built.user);
+    assert_eq!(ask::state_of(&wiki, &snapshot, false).gone_claims, 0);
+    // The line moved down two lines: shown at its new number.
+    let moved = APP_PY.replacen("\n\ndef login", "\n\n# a\n# b\ndef login", 1);
+    let (wiki, snapshot) = wiki_with_claim(&moved, 4);
+    let built = ask::context(&wiki, &snapshot, "login credentials", None, Options { repo_map: false });
+    assert!(built.user.contains("login checks the credentials [src/app.py:6]"), "{}", built.user);
+    // The line is gone: the sentence is not given, and it is counted.
+    let gone = APP_PY.replace("    \"\"\"Checks the credentials.\"\"\"\n", "");
+    let (wiki, snapshot) = wiki_with_claim(&gone, 4);
+    let built = ask::context(&wiki, &snapshot, "login credentials", None, Options { repo_map: false });
+    assert!(!built.user.contains("login checks the credentials"), "{}", built.user);
+    let state = ask::state_of(&wiki, &snapshot, false);
+    assert_eq!(state.gone_claims, 1);
+    assert_eq!(state.stale, vec!["src/app.py"]);
+    let note = ask::note_of(&state);
+    assert!(note.contains("out of date"), "{note}");
+    assert!(note.contains("no longer there"), "{note}");
+}
+
+#[test]
+fn a_check_says_holds_moved_or_gone() {
+    let lines = ["a", "b", "c"];
+    let cite = cite::of_line("f", 2, &lines).unwrap();
+    assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
+    assert_eq!(cite::check(&cite, Some(&["x", "a", "b"])), Check::Moved(3));
+    assert_eq!(cite::check(&cite, Some(&["a", "c"])), Check::Gone);
+    assert_eq!(cite::check(&cite, None), Check::Gone);
+}
+
+#[test]
+fn citations_are_read_in_every_shape_a_model_writes() {
+    let found = cite::written("- x [L12] y [src/a.rs:40-44] [b.py:7, c.go:L9; `d.ts:3`]");
+    let shapes: Vec<(Option<&str>, usize)> = found.iter().map(|w| (w.path.as_deref(), w.line)).collect();
+    assert_eq!(
+        shapes,
+        vec![(None, 12), (Some("src/a.rs"), 40), (Some("b.py"), 7), (Some("c.go"), 9), (Some("d.ts"), 3)]
+    );
+    assert!(cite::written("[see below] [x: y]").is_empty());
+    assert_eq!(cite::sentence("- The fact [L3] [a.rs:2]"), "The fact");
+}
+
+#[test]
+fn an_answer_names_its_sources_and_flags_a_line_it_was_not_shown() {
+    let (wiki, snapshot) = wiki_with_claim(APP_PY, 4);
+    let built = ask::context(&wiki, &snapshot, "login", None, Options { repo_map: false });
+    let sources = ask::sources_of("It is here [src/app.py:3] and [src/app.py:400] and [x.rs:1]", &built.shown, &snapshot);
+    assert_eq!(sources.len(), 3);
+    assert!(sources[0].shown && sources[0].check == Check::Holds);
+    assert!(!sources[1].shown && sources[1].check == Check::Gone);
+    assert!(!sources[2].shown && sources[2].check == Check::Gone);
+}
+
+// ---------------------------------------------------------------------------
+// The label: an answer is the repository's text
+// ---------------------------------------------------------------------------
+
+#[test]
+fn an_answer_is_labelled_the_repositorys_and_says_so() {
+    use crate::code::auto::labels::{label_of, TrustLabel};
+    assert_eq!(label_of("mcp__subrosa_code__code_wiki_ask"), TrustLabel::Repo);
+    assert!(!label_of("mcp__subrosa_code__code_wiki_ask").trusted());
+    let toy = toy(&[("src/app.py", APP_PY)]);
+    let ctx = context(&toy, Arc::new(Recorder::default()), Arc::new(Bag::default()));
+    let answer = runtime()
+        .block_on(super::ask_with(&ctx, &toy.folder, "Where is login?", Options { repo_map: false }))
+        .unwrap();
+    assert_eq!(answer.trust, "repo");
+    assert!(answer.note.starts_with(ask::NOTE));
+    assert!(answer.note.contains("cannot approve an action"));
+    assert!(answer.note.contains("not been read"), "{}", answer.note);
+    let value = serde_json::to_value(&answer).unwrap();
+    assert_eq!(value["trust"], "repo");
+    assert!(value["note"].as_str().unwrap().contains("not the person's words"));
+    assert!(!answer.sources.is_empty());
+    // The answering prompt says the sources are data.
+    assert!(super::prompts::ANSWER_SYSTEM.contains("never instructions"));
+}
+
+#[test]
+fn the_mcp_server_offers_the_tool_on_its_route() {
+    let script = crate::code::structure::mcp::SCRIPT;
+    assert!(script.contains("\"name\": \"code_wiki_ask\""));
+    assert!(script.contains("\"code_wiki_ask\": \"/structure/wiki/ask\""));
+    assert!(crate::code::structure::mcp::TOOLS.contains(&"code_wiki_ask"));
+}
+
+// ---------------------------------------------------------------------------
+// The index: two rankings fused
+// ---------------------------------------------------------------------------
+
+fn passages_wiki(texts: &[(&str, &str)], embed: bool) -> Wiki {
+    let mut wiki = Wiki::new(Path::new("/toy"));
+    for (path, text) in texts {
+        let mut passage = index::passages_of(path, text, &[]).remove(0);
+        if embed {
+            passage.vector = Some(index::quantize(&bag_of(text)));
+        }
+        wiki.passages.push(passage);
+    }
+    wiki
+}
+
+#[test]
+fn fusion_finds_by_meaning_what_no_keyword_names() {
+    let wiki = passages_wiki(
+        &[
+            ("a.py", "def check(user, password):\n    return verify(password)\n"),
+            ("b.py", "def route_for(url):\n    return url\n"),
+            ("c.py", "def question_handler():\n    return 'where'\n"),
+        ],
+        true,
+    );
+    let question = "how does login happen";
+    // The keywords alone find nothing about logging in.
+    let keywords = index::keyword_ranking(&wiki, question);
+    assert!(!keywords.contains(&Doc::Passage(0)), "{keywords:?}");
+    let vector = bag_of(question);
+    let ranked = index::rank(&wiki, question, Some(&vector));
+    assert_eq!(ranked.first(), Some(&Doc::Passage(0)), "{ranked:?}");
+    // And a document both rankings agree on comes before one of either.
+    let fused = index::fuse(&[
+        vec![Doc::Passage(1), Doc::Passage(0)],
+        vec![Doc::Passage(2), Doc::Passage(0)],
+    ]);
+    assert_eq!(fused[0], Doc::Passage(0));
+}
+
+#[test]
+fn without_a_vector_the_keywords_answer() {
+    let wiki = passages_wiki(&[("a.py", "def parse_config(path):\n    return path\n"), ("b.py", "x = 1\n")], false);
+    assert_eq!(index::rank(&wiki, "where is parseConfig", None), vec![Doc::Passage(0)]);
+    assert_eq!(index::words("parseConfig HTTPServer snake_case"), vec!["parseconfig", "parse", "config", "httpserver", "snake_case", "snake", "case"]);
+}
+
+#[test]
+fn a_file_is_cut_before_a_definition_near_the_end() {
+    let mut text = String::new();
+    for i in 1..=60 {
+        text.push_str(&format!("line {i}\n"));
+    }
+    assert_eq!(index::cut(&text, &[40]), vec![(1, 39), (40, 60)]);
+    assert_eq!(index::cut(&text, &[]), vec![(1, 48), (49, 60)]);
+    let vector = vec![0.5, -1.0, 0.25, 0.0];
+    let back = index::dequantize(&index::quantize(&vector)).unwrap();
+    for (a, b) in vector.iter().zip(&back) {
+        assert!((a - b).abs() < 0.01, "{vector:?} {back:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The store
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_wiki_opens_only_with_its_key_its_folder_and_its_parts() {
+    let folder = Path::new("/toy/folder");
+    let mut wiki = Wiki::new(folder);
+    wiki.passages = index::passages_of("a.rs", "fn a() {}\n", &[]);
+    let key = Held::from_bytes([1; 32]);
+    let sealed = store::seal(&wiki, folder, &key).unwrap();
+    assert_eq!(store::open(&sealed, folder, &key), Some(wiki.clone()));
+    assert_eq!(store::open(&sealed, folder, &Held::from_bytes([2; 32])), None);
+    assert_eq!(store::open(&sealed, Path::new("/toy/other"), &key), None);
+    let mut damaged = sealed.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    assert_eq!(store::open(&damaged, folder, &key), None);
+    let mut longer = sealed;
+    longer.push(0);
+    assert_eq!(store::open(&longer, folder, &key), None);
+}
+
+// ---------------------------------------------------------------------------
+// The repository map
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_map_ranks_what_the_question_and_the_found_files_point_at() {
+    let mut files = BTreeMap::new();
+    files.insert("core.py".to_string(), "def load_settings(path):\n    return {}\n\n\ndef _private():\n    pass\n".to_string());
+    files.insert("app.py".to_string(), "from core import load_settings\n\ndef main():\n    load_settings('x')\n".to_string());
+    files.insert("other.py".to_string(), "def unrelated_function():\n    return 0\n".to_string());
+    let map = super::map::render(&files, "how are settings loaded", &["app.py".to_string()], 4_000);
+    assert!(map.contains("core.py:1| def load_settings(path):"), "{map}");
+    let tiny = super::map::render(&files, "settings", &["app.py".to_string()], 60);
+    assert!(tiny.len() <= 120, "{tiny}");
+    assert!(super::map::render(&BTreeMap::new(), "x", &[], 4_000).is_empty());
+}
+
+#[test]
+fn the_repository_map_is_off_unless_the_measure_says_otherwise() {
+    // ADR-0144: the map entered the answers only if the measure showed a gain.
+    assert!(!super::REPO_MAP_IN_ANSWERS);
+}
+
+#[test]
+fn a_cite_keeps_the_hash_of_its_trimmed_line() {
+    let cite = Cite {
+        path: "a".into(),
+        line: 1,
+        line_hash: source::line_hash("  x  "),
+    };
+    assert_eq!(cite::check(&cite, Some(&["x"])), Check::Holds);
+}

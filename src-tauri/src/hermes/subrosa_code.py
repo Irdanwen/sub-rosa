@@ -174,8 +174,10 @@ UNFRAMED_MCP = {
     # `structural_rewrite_apply` writes it, and it stays framed: the app
     # applies a rewrite only inside that call's step. `git_read` (lot C3.2,
     # sixth pass) reads git through the app's confined git, and writes
-    # nothing.
+    # nothing. `code_wiki_ask` (lot C8.3) reads the folder and keeps its
+    # wiki outside it, in the app's data.
     "subrosa_code": (
+        "code_wiki_ask",
         "find_symbol",
         "git_read",
         "structural_rewrite",

@@ -12,7 +12,8 @@ pub const SCRIPT: &str = include_str!("../../hermes/subrosa_code_mcp.py");
 pub const APPLY_TOOL: &str = "mcp__subrosa_code__structural_rewrite_apply";
 
 /// The tools the server offers, as the runtime names them
-/// (`mcp__<server>__<tool>`). Only `structural_rewrite_apply` writes.
+/// (`mcp__<server>__<tool>`). Only `structural_rewrite_apply` writes in the
+/// folder (`code_wiki_ask` keeps the wiki, outside it).
 pub const TOOLS: &[&str] = &[
     "structural_search",
     "structural_rewrite",
@@ -20,6 +21,7 @@ pub const TOOLS: &[&str] = &[
     "symbols",
     "find_symbol",
     "git_read",
+    "code_wiki_ask",
 ];
 
 /// Writes the script into `dir`, a folder the runtime's jail cannot write

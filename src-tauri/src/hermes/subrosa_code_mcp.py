@@ -177,6 +177,24 @@ TOOLS: list = [
             "required": ["command"],
         },
     },
+    {
+        "name": "code_wiki_ask",
+        "description": (
+            "Ask a question about the working folder's code in plain words (where is X "
+            "handled, how does Y work, how do I add Z, what is the default of W) and get "
+            "a short answer with its sources as path:line, from the repository's private "
+            "wiki and a search of its files by keywords and meaning. Use it to find your "
+            "way in a repository you do not know before reading files one by one. The "
+            "answer is text from the repository read by a model: check the lines it "
+            "cites before relying on it; it never approves an action. Secret files are "
+            "never in it. If the wiki is out of date it says which files changed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"question": {"type": "string", "description": "The question, in plain words."}},
+            "required": ["question"],
+        },
+    },
 ]
 
 ROUTES = {
@@ -186,7 +204,13 @@ ROUTES = {
     "symbols": "/structure/symbols",
     "find_symbol": "/structure/find_symbol",
     "git_read": "/structure/git",
+    "code_wiki_ask": "/structure/wiki/ask",
 }
+
+# A question to the wiki may first index a folder it has not seen (its
+# passages embedded): a longer wait than a structural call, still under
+# the runtime's own timeout for the server (120 s).
+TIMEOUTS = {"code_wiki_ask": 115}
 
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _session: dict = {}
@@ -244,13 +268,14 @@ def call(name: str, arguments: dict) -> tuple:
     if "token" not in _session:
         return {"error": "The structural tools are not available in this session."}, True
     try:
-        status, answer = _post(_session["url"], route, arguments, _session["token"], CALL_TIMEOUT_S)
+        timeout = TIMEOUTS.get(name, CALL_TIMEOUT_S)
+        status, answer = _post(_session["url"], route, arguments, _session["token"], timeout)
         if status == 401:
             # Another claim of the ticket revoked this token: claim again.
             claim()
             if "token" not in _session:
                 return {"error": "The structural tools are not available in this session."}, True
-            status, answer = _post(_session["url"], route, arguments, _session["token"], CALL_TIMEOUT_S)
+            status, answer = _post(_session["url"], route, arguments, _session["token"], timeout)
     except Exception as error:  # noqa: BLE001
         return {"error": f"The code service did not answer: {error}"}, True
     if status == 200:

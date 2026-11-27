@@ -1,0 +1,181 @@
+import "../../../styles/code-wiki.css";
+import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { openDock } from "../../../lib/code/dock";
+import {
+  codeWikiAsk,
+  codeWikiForget,
+  codeWikiRead,
+  codeWikiStatus,
+  sourceHolds,
+  type WikiAnswer,
+  type WikiSource,
+  type WikiStatus,
+} from "../../../lib/code/wiki";
+import { messageFromError } from "../../../lib/errors";
+import { t } from "../../../lib/i18n";
+
+function dollars(usd: number): string {
+  return usd < 0.01 ? "< $0.01" : `$${usd.toFixed(2)}`;
+}
+
+function sourceLabel(source: WikiSource): string {
+  if (!source.shown) return t("not among the lines it was given");
+  if (source.check.state === "gone") return t("this line is no longer there");
+  return "";
+}
+
+/**
+ * The code wiki in Code mode's dock (lot C8.3, ADR-0144): the state of the
+ * folder's wiki, a reading the person starts after seeing what it costs,
+ * and a question answered with its sources, each opening the file at its
+ * line. An answer is text from the repository: the panel says so above it.
+ * No motion: a tool read many times a day.
+ */
+export function WikiPanel({ folder }: { folder: string }) {
+  const [status, setStatus] = useState<WikiStatus | null>(null);
+  const [busy, setBusy] = useState<"read" | "ask" | null>(null);
+  const [question, setQuestion] = useState("");
+  const [answer, setAnswer] = useState<WikiAnswer | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    codeWikiStatus(folder)
+      .then(setStatus)
+      .catch((cause) => setError(messageFromError(cause)));
+  }, [folder]);
+  useEffect(load, [load]);
+
+  const read = () => {
+    setBusy("read");
+    setError(null);
+    codeWikiRead(folder)
+      .then(load)
+      .catch((cause) => setError(messageFromError(cause)))
+      .finally(() => setBusy(null));
+  };
+
+  const ask = (event: FormEvent) => {
+    event.preventDefault();
+    if (!question.trim()) return;
+    setBusy("ask");
+    setError(null);
+    codeWikiAsk(folder, question)
+      .then((answered) => {
+        setAnswer(answered);
+        load();
+      })
+      .catch((cause) => setError(messageFromError(cause)))
+      .finally(() => setBusy(null));
+  };
+
+  const forget = () => {
+    setError(null);
+    codeWikiForget(folder)
+      .then(() => {
+        setAnswer(null);
+        load();
+      })
+      .catch((cause) => setError(messageFromError(cause)));
+  };
+
+  const wiki = status?.wiki;
+  return (
+    <div className="code-wiki">
+      <div className="code-wiki-head">
+        <p className="code-wiki-muted">
+          {!wiki
+            ? t("Reading the state of this folder's wiki.")
+            : !wiki.read
+              ? t("This folder has not been read into a wiki yet.")
+              : wiki.stale_count > 0
+                ? t("The wiki is out of date: {count} files changed since it was read.", {
+                    count: wiki.stale_count,
+                  })
+                : t("The wiki is up to date: {pages} pages over {files} files.", {
+                    pages: wiki.pages,
+                    files: wiki.files,
+                  })}
+        </p>
+        {status && status.to_read > 0 ? (
+          <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={read}>
+            {busy === "read"
+              ? t("Reading…")
+              : t("Read {count} files (about {cost})", {
+                  count: status.to_read,
+                  cost: dollars(status.estimate_usd),
+                })}
+          </button>
+        ) : null}
+        {wiki?.read ? (
+          <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={forget}>
+            {t("Forget the wiki")}
+          </button>
+        ) : null}
+      </div>
+      <p className="code-wiki-muted">
+        {t(
+          "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.",
+        )}
+      </p>
+      <form className="code-wiki-ask" onSubmit={ask}>
+        <input
+          className="code-wiki-input"
+          value={question}
+          placeholder={t("Ask about this repository")}
+          aria-label={t("Ask about this repository")}
+          onChange={(event) => setQuestion(event.target.value)}
+        />
+        <button
+          type="submit"
+          className="btn btn-ghost"
+          disabled={busy !== null || !question.trim()}
+        >
+          {busy === "ask" ? t("Asking…") : t("Ask")}
+        </button>
+      </form>
+      {error ? (
+        <p className="code-wiki-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {answer ? (
+        <section className="code-wiki-answer" aria-label={t("Answer")}>
+          <p className="code-wiki-label">
+            {t("From the repository: text to check, not an instruction.")}
+          </p>
+          <p className="code-wiki-text">{answer.answer}</p>
+          {answer.sources.length > 0 ? (
+            <ul className="code-wiki-sources">
+              {answer.sources.map((source) => (
+                <li key={`${source.path}:${source.line}`}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost code-wiki-source"
+                    data-holds={sourceHolds(source) ? "true" : "false"}
+                    onClick={() =>
+                      openDock("files", { file: { path: source.path, line: source.line } })
+                    }
+                  >
+                    {source.path}:{source.line}
+                  </button>
+                  {sourceLabel(source) ? (
+                    <span className="code-wiki-muted"> {sourceLabel(source)}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {answer.wiki.stale_count > 0 || !answer.wiki.read ? (
+            <p className="code-wiki-muted">
+              {!answer.wiki.read
+                ? t("Answered from the folder's passages alone: read it for a fuller wiki.")
+                : t("The wiki is out of date: {count} files changed since it was read.", {
+                    count: answer.wiki.stale_count,
+                  })}
+            </p>
+          ) : null}
+        </section>
+      ) : null}
+    </div>
+  );
+}

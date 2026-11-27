@@ -1861,6 +1861,23 @@ journal names the bundle (`source: bundle-…`).
 _Avoid:_ "resume" for it in prose (`run --resume` continues a run of one's
 own, on its session).
 
+**Code wiki** (French *wiki du code*) — a working folder read by a model in
+a TEE into **pages** (one per file, one per folder, and the **architecture**
+page with its "to do X" sentences), each sentence citing a file and a line,
+and the **index** that answers a question about the folder from those pages
+and its **passages** (pieces of its files): keywords and BGE-M3 vectors fused
+by RRF (lot C8.3, ADR-0144). It stays on the device, sealed; secret files
+never enter it. A **reading** reads again only what changed (by fingerprint);
+a wiki older than its files is **stale** and says so; a **citation** is
+checked against its line every time it is read: it **holds**, **moved** or is
+**gone**. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
+dock's Wiki tab the person's. An answer is the repository's text (trust label
+`repo`), never the person's word.
+_Avoid:_ "documentation" (the repository's own), "summary" (the long-form
+summary's), "memory" (the person's facts), "repo map" for the wiki (the
+**repository map**, Aider's PageRank of definitions, is a measured option of
+the answers, off unless the measure says otherwise).
+
 **Phase** (of a run) — where a running run is, for a person following it
 from elsewhere: **working** (a turn under way), **waiting** (on the person's
 decision), **idle** (the turn ended, ready to read or to take another),

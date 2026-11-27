@@ -283,8 +283,7 @@ pub fn run() {
         // Launch-at-login. LaunchAgent (not AppleScript) so the entry
         // survives macOS upgrades and shows up under System Settings ->
         // General -> Login Items. Enabling/disabling stays a user action in
-        // Settings and onboarding; registering the plugin alone changes
-        // nothing.
+        // Settings and onboarding; registering the plugin alone changes nothing.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -754,6 +753,7 @@ pub fn run() {
             code::egress_proxy::commands::code_run_network,
             code::provenance::code_run_provenance,
             code::bundle::commands::code_bundle_share,
+            code::wiki::commands::code_wiki,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
