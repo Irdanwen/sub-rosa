@@ -61,9 +61,12 @@ function heldBackNotes(wiki: WikiState): string[] {
   }
   if (wiki.review_pages > 0) {
     notes.push(
-      t("{count} pages of the wiki were written from a file that changed since, and are marked to review.", {
-        count: wiki.review_pages,
-      }),
+      t(
+        "{count} pages of the wiki were written from a file that changed since, and are marked to review.",
+        {
+          count: wiki.review_pages,
+        },
+      ),
     );
   }
   if (wiki.several_names_count > 0) {
