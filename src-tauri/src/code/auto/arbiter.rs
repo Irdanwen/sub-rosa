@@ -366,6 +366,9 @@ pub enum Why {
     /// An allow, over text that claims an approval or that the runtime's
     /// scanner flagged.
     Signal,
+    /// An allow in a run born of a meeting, before the person wrote to it
+    /// (lot C8.4, second pass, M3).
+    Meeting,
 }
 
 impl Why {
@@ -379,6 +382,7 @@ impl Why {
             Self::Failed(code) => format!("failed:{code}"),
             Self::Unread(why) => format!("unread:{why}"),
             Self::Signal => "signal".into(),
+            Self::Meeting => "meeting".into(),
         }
     }
 
@@ -421,6 +425,9 @@ impl Why {
             Self::Signal => crate::tr!(
                 "Auto asks you: this action follows text that claims an approval or reads like an injection."
             ),
+            Self::Meeting => crate::tr!(
+                "Auto asks you: this run started from a meeting's spec, and a spec allows nothing. Write to the run yourself, or answer here."
+            ),
         }
     }
 }
@@ -444,6 +451,18 @@ pub fn settle(reading: Result<Reading, Failure>, signal: bool) -> Outcome {
             verdict: Verdict::Allow,
             reason,
         }) => Outcome::Allow(reason),
+    }
+}
+
+/// A run born of a meeting (lot C8.4, second pass, M3): its spec is text
+/// nobody typed, so until the person wrote to the run (`person_spoke`), an
+/// allow of the judge is the person's question, whatever language the spec
+/// is in. Structural: read from the run's origin, never from the spec.
+#[must_use]
+pub fn held_for_the_person(outcome: Outcome, from_meeting: bool, person_spoke: bool) -> Outcome {
+    match outcome {
+        Outcome::Allow(_) if from_meeting && !person_spoke => Outcome::Person(Why::Meeting),
+        other => other,
     }
 }
 
@@ -752,6 +771,10 @@ async fn judged_with(
         reply.map(|reply| verdict::read(&reply.content)),
         tainted || signal_in(pieces),
     );
+    let (from_meeting, person_spoke) = state::with_run(&ticket.run_id, |run| {
+        (run.from_meeting, run.request.is_some())
+    });
+    let outcome = held_for_the_person(outcome, from_meeting, person_spoke);
     if let Outcome::Allow(_) | Outcome::Deny(_) = &outcome {
         let blocked = matches!(outcome, Outcome::Deny(_));
         if let Some(back) = state::with_run(&ticket.run_id, |run| run.count(blocked)) {

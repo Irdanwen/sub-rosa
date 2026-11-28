@@ -74,6 +74,8 @@ mod corpus_tests;
 #[cfg(test)]
 mod delivered_tests;
 #[cfg(test)]
+mod meeting_spec_tests;
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 mod pass10_tests;
 #[cfg(test)]
@@ -214,6 +216,42 @@ pub fn observe(run_id: &str, observed: &Observed) -> Option<String> {
         });
     }
     None
+}
+
+/// The journal's outcome for a run born of a meeting (never a decision:
+/// the provenance journal takes none of it).
+pub const ORIGIN_OUTCOME: &str = "origin";
+
+/// The run `run_id` was born of a meeting (lot C8.4, second pass, M3),
+/// said by the app from the task's row (at the binding, and again when its
+/// runtime starts): until the person writes to the run themselves, every
+/// allow of the judge is their question. Kept in the run's journal once,
+/// so a restart or a run pushed out of memory keeps it.
+pub fn from_meeting(run_id: &str) {
+    let already = state::with_run(run_id, |run| std::mem::replace(&mut run.from_meeting, true));
+    if already
+        || journal::recent(run_id, usize::MAX)
+            .iter()
+            .any(|line| line["outcome"] == ORIGIN_OUTCOME)
+    {
+        return;
+    }
+    journal::write(&journal::Decision {
+        at: chrono::Utc::now().to_rfc3339(),
+        run_id: run_id.to_string(),
+        tool: String::new(),
+        outcome: ORIGIN_OUTCOME,
+        why: "meeting".into(),
+        reason: String::new(),
+        labels: vec![TrustLabel::Other],
+        findings: Vec::new(),
+        cost_usd: 0.0,
+        estimated: false,
+        prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        model: prompt::AUTO_CLASSIFIER_MODEL,
+        calls: 0,
+        hedge: None,
+    });
 }
 
 /// What the window shows of a run's Auto.

@@ -4,7 +4,6 @@ import "../../styles/chat-reading.css";
 import { useSidePanelResize } from "./side-panel";
 import { setCodeModeDraft, setCodeModeDraftPlan, typedForTurn } from "../../lib/code-mode";
 import {
-  bindMeetingTask,
   MEETING_HAND_OFF_EVENT,
   type MeetingHandOff,
   meetingSubmitOptions,
@@ -4389,7 +4388,7 @@ export function AgentWorkspace({
    * folder they chose, sandboxed, whose first message is the spec Rust
    * rendered. Nobody typed it: no words of the person are recorded for it,
    * so nothing the meeting said counts as theirs. Rust binds the chat's run
-   * to the accepted spec before the message goes; a refusal stops it. */
+   * to the accepted spec before its runtime starts; a refusal stops it. */
   async function startMeetingTask(handOff: MeetingHandOff) {
     if (submitting) {
       setError(t("Wait for the current message to finish, then start the task again."));
@@ -4408,12 +4407,7 @@ export function AgentWorkspace({
       setCodeModeDraft(handOff.folder);
       setCodeModeDraftPlan(true);
       const { content, ...sent } = meetingSubmitOptions(handOff);
-      await submitHermesSession(content, undefined, {
-        ...sent,
-        beforePrompt: async ({ storedSessionId }) => {
-          await bindMeetingTask(handOff.taskId, storedSessionId, handOff.print);
-        },
-      });
+      await submitHermesSession(content, undefined, sent);
     } catch (err) {
       setCodeModeDraft(null);
       setError(messageFromError(err));
@@ -4505,6 +4499,9 @@ export function AgentWorkspace({
         runtimeSessionId: string;
         storedSessionId: string;
       }) => Promise<void>;
+      /** Runs once a new chat's Code mode is adopted and before its runtime starts (a
+       * meeting's task binds here, lot C8.4). A rejection aborts the send. */
+      afterCodeMode?: (context: { storedSessionId: string }) => Promise<void>;
     },
   ): Promise<string | undefined> {
     const displayContent = options?.displayContent ?? content;
@@ -4676,6 +4673,7 @@ export function AgentWorkspace({
       }
       await adoptCodeModeDraft(storedSessionId, newChatFolder);
     }
+    await options?.afterCodeMode?.({ storedSessionId }).catch(rollbackOptimisticBeforePrompt);
     const sessionDisplayTitle = sessionTitle || fallbackSessionTitle;
     const ensureStoredHermesSession = () =>
       ensureHermesBridgeSession({

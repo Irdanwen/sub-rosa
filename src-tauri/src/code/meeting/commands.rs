@@ -8,27 +8,57 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
-use super::spec::Spec;
+use super::spec::{Admitted, Block, Spec, Why};
 use super::store::Task;
 use crate::code::auto::authority::PersonGesture;
 use crate::domain::types::AppError;
 
-/// A task as the window shows it.
+/// Why a line was set aside, without its text.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reason {
+    pub block: Block,
+    pub why: Why,
+}
+
+/// A task as the window shows it: the row (no sentence of the meeting) and
+/// the spec this process holds for it, if it still does.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskView {
     #[serde(flatten)]
     pub task: Task,
-    /// Whether the run would be under an OS sandbox here ("No sandbox"
-    /// otherwise, Windows).
-    pub sandboxed: bool,
+    pub set_aside: Vec<Reason>,
+    pub proposal: Option<Admitted>,
+    /// Whether a run born of a meeting can start here (a runtime of its own,
+    /// jailed, without the notes): false under Windows and Linux.
+    pub own_runtime: bool,
 }
 
-fn view(task: Task) -> TaskView {
+pub(super) fn view(task: Task) -> TaskView {
+    let proposal = super::held::of(&task.id);
     TaskView {
+        set_aside: proposal
+            .iter()
+            .flat_map(|held| &held.set_aside)
+            .map(|aside| Reason {
+                block: aside.block,
+                why: aside.why,
+            })
+            .collect(),
+        proposal,
         task,
-        sandboxed: super::SANDBOXED,
+        own_runtime: super::own_runtime_here(),
     }
+}
+
+/// What the note's panel opens on: its latest task, and whether a run born
+/// of a meeting can start here, said before any spec (second pass, B4).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteView {
+    pub task: Option<TaskView>,
+    pub own_runtime: bool,
 }
 
 async fn blocking<T: Send + 'static>(
@@ -63,6 +93,9 @@ pub async fn code_meeting_propose(
     app: AppHandle,
     request: ProposeRequest,
 ) -> Result<TaskView, AppError> {
+    if !super::own_runtime_here() {
+        return Err(no_own_runtime());
+    }
     let folder = folder_of(&app, &request.folder)?;
     let repos = crate::commands::repositories(&app).await?;
     let note = repos.get_note(&request.note_id).await?;
@@ -79,7 +112,15 @@ pub async fn code_meeting_propose(
         &outline,
     )
     .await
-    .map(view)
+    .map(|proposal| view(proposal.task))
+}
+
+/// The refusal where a run born of a meeting has no runtime of its own.
+pub(crate) fn no_own_runtime() -> AppError {
+    AppError::new(
+        "code_meeting_shared_runtime",
+        "This chat started from a meeting, and on this computer chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so this message was not sent.",
+    )
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,16 +129,19 @@ pub struct NoteRequest {
     pub note_id: String,
 }
 
-/// The note's latest task, if any.
+/// The note's latest task, if any, and whether a run can start here.
 #[tauri::command]
 pub async fn code_meeting_for_note(
     app: AppHandle,
     request: NoteRequest,
-) -> Result<Option<TaskView>, AppError> {
+) -> Result<NoteView, AppError> {
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    Ok(super::store::latest_for_note(&pool, &request.note_id)
-        .await?
-        .map(view))
+    Ok(NoteView {
+        task: super::store::latest_for_note(&pool, &request.note_id)
+            .await?
+            .map(view),
+        own_runtime: super::own_runtime_here(),
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -158,5 +202,13 @@ pub struct BindRequest {
 #[tauri::command]
 pub async fn code_meeting_bind(app: AppHandle, request: BindRequest) -> Result<(), AppError> {
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    super::bind_with(&pool, &request.task_id, &request.session_id, &request.print).await
+    let started = crate::hermes_bridge::code_runtime::runs_for(&request.session_id);
+    super::bind_with(
+        &pool,
+        &request.task_id,
+        &request.session_id,
+        &request.print,
+        started,
+    )
+    .await
 }

@@ -2,9 +2,12 @@
 //! spec can point at the ones the meeting talked about.
 //!
 //! Names only, never a byte of a file, read without running anything and
-//! without following a link. A secret file (the code rules' list, lot C3.5,
-//! and the council's broader one) is left out: its name never reaches the
-//! model, the spec or the run's first message.
+//! without following a link. A secret file is left out by C3.5's rule, the
+//! one the run's decisions apply (`secret_index::secret_named_by`): its
+//! name, the name a link at it leads to, and a hard link to a secret of the
+//! project or of the home's credential folders under an ordinary name
+//! (second pass, B2). Its name never reaches the model, the spec or the
+//! run's first message.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -28,12 +31,16 @@ const SKIPPED: &[&str] = &[
     "DerivedData",
 ];
 
-/// Whether `relative` is a secret file, by either list.
+/// Whether `relative`, under `root`, is a secret file by C3.5's rule, for
+/// the person whose home is `home`.
 #[must_use]
-pub fn is_secret(relative: &str) -> bool {
-    let path = Path::new(relative);
-    crate::code::rules::secret_names::is_secret_path(path)
-        || crate::path_confinement::is_secret_file(path)
+pub fn is_secret(root: &Path, relative: &str, home: &Path) -> bool {
+    crate::code::rules::secret_index::secret_named_by(root, Path::new(relative), home)
+}
+
+fn person_home() -> std::path::PathBuf {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name).map_or_else(std::path::PathBuf::new, std::path::PathBuf::from)
 }
 
 fn plain(name: &str) -> bool {
@@ -44,6 +51,12 @@ fn plain(name: &str) -> bool {
 /// folder, secret files and links left out.
 #[must_use]
 pub fn outline(root: &Path) -> Vec<String> {
+    outline_for(root, &person_home())
+}
+
+/// [`outline`] for the person whose home is `home`.
+#[must_use]
+pub fn outline_for(root: &Path, home: &Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut queue = VecDeque::from([String::new()]);
     let mut read = 0usize;
@@ -83,10 +96,10 @@ pub fn outline(root: &Path) -> Vec<String> {
                 format!("{folder}/{name}")
             };
             if is_dir {
-                if !is_secret(&relative) {
+                if !is_secret(root, &relative, home) {
                     queue.push_back(relative);
                 }
-            } else if !is_secret(&relative) && files.len() < MAX_FILES {
+            } else if !is_secret(root, &relative, home) && files.len() < MAX_FILES {
                 files.push(relative);
             }
         }

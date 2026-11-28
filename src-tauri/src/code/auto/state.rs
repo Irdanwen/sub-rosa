@@ -81,6 +81,11 @@ pub struct RunAuto {
     /// security review of C8.1); only the person lifts it, by switching
     /// Auto on again (`super::switched_on`), never the model.
     pub taint: Option<Piece>,
+    /// The run was born of a meeting (lot C8.4, second pass, M3): its first
+    /// message is a spec nobody typed. Until the person writes to the run
+    /// themselves, no allow of the judge stands. Set by the app from the
+    /// task's row, never from what a text says; kept in the journal.
+    pub from_meeting: bool,
 }
 
 /// The most of a tainting piece kept for the judge to read.
@@ -116,6 +121,9 @@ impl RunAuto {
         } else if run.blocks_total >= MAX_BLOCKS_TOTAL {
             run.handed_back = Some(HandBack::Total);
         }
+        run.from_meeting = lines
+            .iter()
+            .any(|line| outcome(line).as_deref() == Some(super::ORIGIN_OUTCOME));
         // The taint, as its journal line left it (never its text: the
         // journal keeps none).
         let taint = lines

@@ -18,7 +18,6 @@ import {
 } from "../../../lib/code/meeting-task";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
-import { isMacLikePlatform } from "../../../lib/platform";
 import { validateAgentWorkingDir } from "../../../lib/tauri";
 
 type ItemBlock = "decisions" | "constraints" | "acceptance" | "questions";
@@ -68,9 +67,14 @@ function whyLabel(why: SetAsideWhy): string {
  * transcript), reads and edits it, and starts a chat in Code mode on that
  * folder, in Plan: nothing runs before their click, and what the meeting said
  * grants nothing to the agent. The pull request opened from that chat cites
- * this note.
+ * the task by a reference of its own.
+ *
+ * Rust says whether a run from a meeting can run here in a runtime of its
+ * own (`ownRuntime`): until it answers, and when it says no, nothing here
+ * proposes (a paid call) or starts.
  */
 export function MeetingTaskPanel({ noteId }: { noteId: string }) {
+  const [ownRuntime, setOwnRuntime] = useState<boolean | null>(null);
   const [task, setTask] = useState<MeetingTask | null>(null);
   const [spec, setSpec] = useState<MeetingSpec | null>(null);
   const [setAside, setSetAside] = useState<MeetingSetAside[]>([]);
@@ -81,19 +85,24 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
 
   useEffect(() => {
     let live = true;
+    setOwnRuntime(null);
     setTask(null);
     setSpec(null);
     setSetAside([]);
     setError(null);
     meetingTaskForNote(noteId)
-      .then((found) => {
-        if (!live || !found) return;
+      .then(({ task: found, ownRuntime: own }) => {
+        if (!live) return;
+        setOwnRuntime(own);
+        if (!found) return;
         setTask(found);
-        setSpec(found.accepted ?? found.proposed.spec);
-        setSetAside(found.proposed.setAside);
+        setSpec(found.proposal?.spec ?? null);
+        setSetAside(found.proposal?.setAside ?? []);
         setFolder(found.folder);
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        if (live) setError(messageFromError(err));
+      });
     return () => {
       live = false;
     };
@@ -120,9 +129,10 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
     setError(null);
     try {
       const proposed = await proposeMeetingSpec(noteId, folder);
+      setOwnRuntime(proposed.ownRuntime);
       setTask(proposed);
-      setSpec(proposed.proposed.spec);
-      setSetAside(proposed.proposed.setAside);
+      setSpec(proposed.proposal?.spec ?? null);
+      setSetAside(proposed.proposal?.setAside ?? []);
     } catch (err) {
       setError(messageFromError(err));
     } finally {
@@ -194,8 +204,8 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
   }
 
   const launched = task?.status === "launched";
-  // Rust says, once a spec exists; before that, macOS is the one jail.
-  const sandboxed = task?.sandboxed ?? isMacLikePlatform();
+  // Rust says; until it has, nothing proposes or starts.
+  const canRun = ownRuntime === true;
 
   return (
     <section className="meeting-task" aria-label={t("Code task from this meeting")}>
@@ -218,30 +228,52 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
         >
           {t("Choose a folder")}
         </button>
-        {!sandboxed ? (
-          <span className="meeting-task-unsandboxed">
-            {t(
-              "No sandbox: on this computer, the run's commands and its writes outside the folder ask you first.",
-            )}
-          </span>
-        ) : null}
       </div>
+      {ownRuntime === false ? (
+        <p className="meeting-task-unsandboxed">
+          {t(
+            "On this computer, chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so it cannot start here.",
+          )}
+        </p>
+      ) : null}
 
-      {!spec || task?.folder !== folder ? (
+      {!task || task.folder !== folder ? (
+        canRun ? (
+          <div className="meeting-task-invite">
+            <p className="meeting-task-note">
+              {t(
+                "One model call in Carpe Diem's secure enclave reads the transcript and proposes a spec: decisions, constraints and acceptance criteria. Nothing starts until you read it and click.",
+              )}
+            </p>
+            <button
+              type="button"
+              className="primary-action"
+              disabled={!folder || busy !== null}
+              onClick={() => void propose()}
+            >
+              {busy === "propose" ? t("Proposing...") : t("Propose a spec")}
+            </button>
+          </div>
+        ) : null
+      ) : !spec ? (
         <div className="meeting-task-invite">
           <p className="meeting-task-note">
-            {t(
-              "One model call in Carpe Diem's secure enclave reads the transcript and proposes a spec: decisions, constraints and acceptance criteria. Nothing starts until you read it and click.",
-            )}
+            {launched
+              ? t(
+                  "This spec started a chat in Code mode. Its pull request cites this task by a reference of its own, never the meeting's words.",
+                )
+              : t("This spec is no longer kept on this device. Propose it again to read it.")}
           </p>
-          <button
-            type="button"
-            className="primary-action"
-            disabled={!folder || busy !== null}
-            onClick={() => void propose()}
-          >
-            {busy === "propose" ? t("Proposing...") : t("Propose a spec")}
-          </button>
+          {canRun ? (
+            <button
+              type="button"
+              className="primary-action"
+              disabled={busy !== null}
+              onClick={() => void propose()}
+            >
+              {launched ? t("Propose a new spec") : t("Propose again")}
+            </button>
+          ) : null}
         </div>
       ) : (
         <>
@@ -323,30 +355,42 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
           {launched ? (
             <p className="meeting-task-note">
               {t(
-                "This spec started a chat in Code mode. Its pull request will cite this note, never the meeting's words.",
+                "This spec started a chat in Code mode. Its pull request cites this task by a reference of its own, never the meeting's words.",
               )}
             </p>
-          ) : (
-            <div className="meeting-task-actions">
-              <button
-                type="button"
-                className="primary-action"
-                disabled={busy !== null || meetingSpecIsEmpty(spec)}
-                onClick={() => void start()}
-              >
-                {busy === "start" ? t("Starting...") : t("Plan it in Code mode")}
-              </button>
-              <button
-                type="button"
-                className="primary-action"
-                disabled={busy !== null}
-                onClick={() => void propose()}
-              >
-                {t("Propose again")}
-              </button>
-            </div>
-          )}
-          {launched ? (
+          ) : canRun ? (
+            <>
+              <p className="meeting-task-note">
+                {t(
+                  "The agent reads this spec as text from a meeting: no sentence in it allows anything. To allow an action, answer its question in Code mode or keep a rule there.",
+                )}
+              </p>
+              <p className="meeting-task-note">
+                {t(
+                  "The spec goes to the agent as you read it here. Sub Rosa masks what looks like a key or a token, but not a password said in words: read it before you start.",
+                )}
+              </p>
+              <div className="meeting-task-actions">
+                <button
+                  type="button"
+                  className="primary-action"
+                  disabled={busy !== null || meetingSpecIsEmpty(spec)}
+                  onClick={() => void start()}
+                >
+                  {busy === "start" ? t("Starting...") : t("Plan it in Code mode")}
+                </button>
+                <button
+                  type="button"
+                  className="primary-action"
+                  disabled={busy !== null}
+                  onClick={() => void propose()}
+                >
+                  {t("Propose again")}
+                </button>
+              </div>
+            </>
+          ) : null}
+          {launched && canRun ? (
             <button
               type="button"
               className="primary-action"

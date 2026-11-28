@@ -1,12 +1,17 @@
 //! The `code_meeting_tasks` rows (migration 092, ADR-0146): proposed by a
 //! model, accepted by the person's gesture, launched once.
+//!
+//! A row keeps no sentence of the meeting (second pass, M4): no spec, no
+//! line set aside, no title. Prints, places and ids only; the spec the
+//! person reads is held in the app's memory ([`super::held`]). A row goes
+//! with its note (the trigger of migration 092).
 
 use serde::Serialize;
 use sqlx::query::query;
 use sqlx::row::Row as _;
 use sqlx_sqlite::SqlitePool;
 
-use super::spec::{Admitted, Passage, Spec};
+use super::spec::Passage;
 use crate::code::auto::authority::PersonGesture;
 use crate::domain::types::AppError;
 
@@ -48,11 +53,12 @@ pub struct Task {
     pub note_id: String,
     pub folder: String,
     pub status: Status,
-    /// What the model proposed, as admitted.
-    pub proposed: Admitted,
-    /// What the person accepted.
-    pub accepted: Option<Spec>,
+    /// The print of the spec the person accepted.
+    #[serde(skip)]
     pub print: Option<String>,
+    /// The random reference a pull request cites (never the note's id).
+    #[serde(skip)]
+    pub reference: String,
     pub passage: Passage,
     pub model: String,
     pub prompt_version: String,
@@ -83,7 +89,7 @@ pub struct NewTask<'a> {
     pub id: &'a str,
     pub note_id: &'a str,
     pub folder: &'a str,
-    pub proposed: &'a Admitted,
+    pub reference: &'a str,
     pub passage: Passage,
     pub model: &'a str,
     pub prompt_version: &'a str,
@@ -92,9 +98,8 @@ pub struct NewTask<'a> {
 
 pub async fn insert(pool: &SqlitePool, task: &NewTask<'_>) -> Result<(), AppError> {
     let now = now();
-    let proposed = serde_json::to_string(task.proposed).map_err(failed)?;
     query(
-        "INSERT INTO code_meeting_tasks (id, note_id, folder, status, proposed, from_turn, to_turn,
+        "INSERT INTO code_meeting_tasks (id, note_id, folder, status, reference, from_turn, to_turn,
                                          from_ms, to_ms, model, prompt_version, cost_usd,
                                          created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
@@ -103,7 +108,7 @@ pub async fn insert(pool: &SqlitePool, task: &NewTask<'_>) -> Result<(), AppErro
     .bind(task.note_id)
     .bind(task.folder)
     .bind(Status::Proposed.as_str())
-    .bind(proposed)
+    .bind(task.reference)
     .bind(i64_of(task.passage.from_turn))
     .bind(i64_of(task.passage.to_turn))
     .bind(task.passage.from_ms)
@@ -119,19 +124,13 @@ pub async fn insert(pool: &SqlitePool, task: &NewTask<'_>) -> Result<(), AppErro
 }
 
 fn task_of(row: &sqlx_sqlite::SqliteRow) -> Result<Task, AppError> {
-    let proposed: String = row.try_get("proposed").map_err(failed)?;
-    let accepted: Option<String> = row.try_get("accepted").map_err(failed)?;
     Ok(Task {
         id: row.try_get("id").map_err(failed)?,
         note_id: row.try_get("note_id").map_err(failed)?,
         folder: row.try_get("folder").map_err(failed)?,
         status: Status::parse(&row.try_get::<String, _>("status").map_err(failed)?),
-        proposed: serde_json::from_str(&proposed).map_err(failed)?,
-        accepted: accepted
-            .map(|text| serde_json::from_str(&text))
-            .transpose()
-            .map_err(failed)?,
         print: row.try_get("print").map_err(failed)?,
+        reference: row.try_get("reference").map_err(failed)?,
         passage: Passage {
             from_turn: usize_of(row.try_get("from_turn").map_err(failed)?),
             to_turn: usize_of(row.try_get("to_turn").map_err(failed)?),
@@ -191,25 +190,23 @@ pub async fn launched_for_session(
     .transpose()
 }
 
-/// The person accepted `spec` (the person's gesture: only the window's
-/// command makes one). Refused once the task was launched.
+/// The person accepted the spec whose print is `print` (the person's
+/// gesture: only the window's command makes one). Refused once the task
+/// was launched.
 pub async fn accept(
     pool: &SqlitePool,
     id: &str,
     _by: &PersonGesture,
-    spec: &Spec,
     print: &str,
     passage: Passage,
 ) -> Result<(), AppError> {
-    let accepted = serde_json::to_string(spec).map_err(failed)?;
     let changed = query(
         "UPDATE code_meeting_tasks
-         SET status = 'accepted', accepted = ?2, print = ?3, from_turn = ?4, to_turn = ?5,
-             from_ms = ?6, to_ms = ?7, updated_at = ?8
+         SET status = 'accepted', print = ?2, from_turn = ?3, to_turn = ?4,
+             from_ms = ?5, to_ms = ?6, updated_at = ?7
          WHERE id = ?1 AND status IN ('proposed', 'accepted')",
     )
     .bind(id)
-    .bind(accepted)
     .bind(print)
     .bind(i64_of(passage.from_turn))
     .bind(i64_of(passage.to_turn))
@@ -259,4 +256,33 @@ pub async fn launch(
         ));
     }
     Ok(())
+}
+
+/// The note a pull request's `reference` cites, on this device only: the
+/// reference is random and local, so no one without this row links it to
+/// the note.
+pub async fn note_of_reference(
+    pool: &SqlitePool,
+    reference: &str,
+) -> Result<Option<String>, AppError> {
+    let row = query("SELECT note_id FROM code_meeting_tasks WHERE reference = ?1")
+        .bind(reference)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?;
+    row.map(|row| row.try_get("note_id").map_err(failed))
+        .transpose()
+}
+
+/// Whether the chat `session_id` was started for a meeting's task: its
+/// task is launched on it, whatever run the chat is on now.
+pub async fn is_meeting_chat(pool: &SqlitePool, session_id: &str) -> Result<bool, AppError> {
+    Ok(query(
+        "SELECT 1 FROM code_meeting_tasks WHERE session_id = ?1 AND status = 'launched' LIMIT 1",
+    )
+    .bind(session_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(failed)?
+    .is_some())
 }

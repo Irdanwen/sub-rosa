@@ -3,7 +3,9 @@
 //!
 //! The transcript goes to that model only, between the tags of a nonce,
 //! each turn numbered so the model cites turns rather than times (the app
-//! owns the clock, ADR-0027). The folder's outline goes with it, names only
+//! owns the clock, ADR-0027), and each turn and the note's title through
+//! the house's masker first (`spec::mask_said`, second pass, M2): a key, a
+//! token, a cloud key or a key spelled out never leaves the device. The folder's outline goes with it, names only
 //! and no secret file. A failure proposes nothing: no other model is tried
 //! and no part of a reply is kept (fail closed).
 
@@ -44,10 +46,13 @@ fn inert(text: &str) -> String {
 /// `outline` (already without secret files).
 #[must_use]
 pub fn prompt(title: &str, turns: &[Turn], outline: &[String], nonce: &str) -> Prompt {
-    let mut user = format!("The note is titled: {}\n\n", inert(title.trim()));
+    let mut user = format!(
+        "The note is titled: {}\n\n",
+        inert(&super::spec::mask_said(title))
+    );
     user.push_str(&format!("<meeting id=\"{nonce}\">\n"));
     for turn in turns {
-        let text = turn.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let text = super::spec::mask_said(&turn.text);
         user.push_str(&format!("[t:{}] {}\n", turn.index, inert(&text)));
     }
     user.push_str(&format!("</meeting id=\"{nonce}\">\n\n"));
@@ -305,3 +310,7 @@ impl Proposer for CarpeProposer {
 pub fn transcript_chars(turns: &[Turn]) -> usize {
     turns.iter().map(|turn| turn.text.chars().count()).sum()
 }
+
+#[cfg(test)]
+#[path = "propose_tests.rs"]
+mod tests;

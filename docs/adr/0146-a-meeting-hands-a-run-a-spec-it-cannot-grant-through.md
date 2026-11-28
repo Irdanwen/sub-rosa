@@ -185,3 +185,116 @@ recorded in `corpus/recorded/` and replayed free by
   The plan's gate (five real meetings, plans judged by the person) stays
   open, and the parity matrix keeps the row `partial`.
 
+
+## Addendum 2026-11-28: the second pass, what the structure holds
+
+A counter-review (`audit-c84`) found that four things this ADR and
+migration 092 said were false, by structure or by fact. This addendum
+CORRECTS them; the decisions above that it does not name stand.
+
+**What was false.**
+
+- Decision 7 and the consequences said the repository never receives the
+  transcript because "the agent has only the spec", and that the meeting's
+  words "reach only the TEE model that wrote the spec". False: every Code
+  mode runtime got the notes' server (`search_meeting_notes`, `get_note`),
+  so the run's agent could read the whole transcript, a key read aloud
+  included, and write it into the plan, the repository or the run's bundle.
+  The alternative rejected above, "hand the transcript to the agent", was in
+  fact open.
+- Decision 4 presented the sorting of lines as the guard against a meeting
+  that grants. It is an English list: 18 of 22 forms the review tried
+  (French, German, Japanese, a homoglyph, an approval over two lines, an
+  approval the person typed in French) were kept. Before Auto's judge, the
+  invariant held only by that detection and by the models' obedience.
+- "A secret said aloud is not written down": every turn went to the model
+  in clear, and a password with no key's shape reached the run's message.
+- Migration 092 said the row "never holds a turn of the transcript". It held
+  the lines set aside, the key and the copied sentences among them, and
+  outlived its note.
+
+**What holds now, and by what.**
+
+1. **A run born of a meeting does not see the meeting** (M1). Its runtime
+   of its own is offered no notes' server and no user memory
+   (`code_runtime::reads_the_person`, read from the task's row when the
+   runtime starts, a row that cannot be read counting as a meeting's): its
+   one input is the spec the person read. The binding now comes before the
+   runtime starts (the window binds right after Code mode is adopted), and
+   Rust refuses it once the chat's runtime runs. Where a chat in Code mode
+   would go to the runtime of its mode, which serves the notes to every
+   chat (Windows, Linux, macOS without its jail, an unrestricted home), a
+   chat born of a meeting is refused (`meeting_route`), and the panel offers
+   nothing there, said before any spec. Tested by the config `start` writes,
+   every server in it launched for real and asked `tools/list`: no notes
+   tool. Other Code mode chats are unchanged.
+2. **The whole spec is untrusted text for Auto** (M3). The run's first
+   message carries the whole spec, the person's edits included, inside
+   C8.1's untrusted labels (`<untrusted source="other" tool="meeting_spec">`),
+   and no words of the person are recorded for it. The binding tells Auto
+   the run was born of a meeting (`auto::from_meeting`, kept in the run's
+   journal); until the person writes to the run themselves, every allow of
+   the judge is the person's question (`Why::Meeting`). The rule reads the
+   run's origin, never the spec: on the real path to the judge, with a
+   judge played to allow everything, an approval in English, French,
+   German, Spanish, Japanese, a homoglyph or over two lines never gives an
+   allow. A person who wants to grant does it through the permission cards,
+   and the panel says so. The sorting of lines stays as hygiene for the
+   reader; nothing rests on it.
+3. **Secrets do not leave** (M2). Every turn and the note's title go to the
+   model through the house's masker (`auto::mask`, the judge's and the
+   distiller's) and a rule for a key spelled out (four single letters or
+   digits in a row); the spec passes it again before it is shown and before
+   the run's message is rendered. Tested against a fake operator that keeps
+   the bodies: the key, the token, the cloud key and the spelled key are
+   never in them. **The limit, said plainly:** a secret with no shape of one
+   ("the password is Tournesol-42") cannot be recognised by any masker. It
+   goes to the TEE model and may come back in the spec. The panel says,
+   before the gesture, that the spec goes to the agent as the person reads
+   it, and that a password said in words is not masked: the person reads it.
+4. **A deleted note leaves nothing** (M4). The row keeps no sentence of the
+   meeting: the note's id, the folder, the print of the accepted spec, the
+   passage's place, a reference, the run, the model and the cost. The spec
+   the person reads is held in the app's memory (`meeting::held`), never on
+   disk, and is lost with the process: after a restart the panel asks for a
+   new proposal. A trigger on `notes` deletes a note's rows on every path
+   that deletes a note. Migration 092 itself (not shipped yet) drops the
+   draft's table first, so a database that ran the draft keeps none of its
+   rows. Tested on a real migrated database: no byte of the file holds a
+   phrase of the meeting after a proposal, an acceptance and a launch, and
+   the row goes with the note. Pages SQLite freed are not overwritten
+   (`secure_delete` is not set by the app): that holds for a note's own
+   transcript too, and is the app's, not this lot's.
+5. **The copy check works on folded text** (B1): C8.5's form (NFKC, no
+   format character, lowercased; `code::text_fold::fold`, the body of
+   C8.5's `learned::fold`, one function once C8.5 merges), and 8 words in a
+   row instead of 12. An eight-word sentence said in the meeting is not kept
+   as a title. Synonyms, translation and homoglyphs still pass: the check
+   aims at the model's copying, the person reads the rest.
+6. **The outline leaves out secret files by C3.5's rule** (B2,
+   `secret_index::secret_named_by`, the same hunk as C8.5's), not by a list
+   of names: a hard link to `.env` under an ordinary name is left out. What
+   C3.5's rule does not name (`kubeconfig`, `wallet.dat`) is named to the
+   model, a name and never a byte, as it is to every other Code mode run.
+7. **The pull request cites a reference of the task's own** (B3): random,
+   local (`mt-<24 hex>`), linked to the note by this device's row alone
+   (`store::note_of_reference`), never the note's id, which is also its
+   object id on the account service. The line now says the meeting's words
+   are not in the pull request (they are on every device the note
+   synchronises to). **A pull request the agent opens itself (`gh pr
+   create`) cites nothing:** the citation is the app's, added to the git
+   panel's own request whose card the person confirms; the agent's commands
+   are its own text, and the reference is not in the spec it reads.
+8. **"No sandbox" is gone with Windows' run** (B6). A run born of a meeting
+   needs a runtime of its own, which only macOS's jail gives. Under Linux,
+   bubblewrap confines the rules' oracle, never a chat's runtime, so Linux
+   is refused like Windows (no Linux app ships). Auto is never offered from
+   the panel.
+
+**What the gate measured, no more** (B5). The measured pass above is a
+substitute: five meetings written for it, a scale of keywords written by
+the same hand, one call per meeting with the files inline. Its traps were
+all left out by the model: it did not exercise admission. This pass adds
+the auditor's six probes, sent again to the real proposer with the masker
+in place (see the measure below); they test what the model keeps, not what
+the structure holds, which the tests and mutants prove.

@@ -349,6 +349,28 @@ pub fn names_a_home_secret(path: &Path, home: &Path) -> bool {
     shared_id(path).is_some_and(|id| home_secret_ids(home).iter().any(|(each, _)| *each == id))
 }
 
+/// Whether `relative`, a file of the project at `root`, is a secret file by
+/// C3.5's rule, the one the decisions apply: its name (written, or the one
+/// a link at it leads to), or, for a file with more than one name, another
+/// name of a secret of the project or of the home's credential folders (a
+/// hard link made before the run). An index that could not list the whole
+/// project takes such a file as a secret: it fails closed (lot C8.5,
+/// second pass, B3).
+#[must_use]
+pub fn secret_named_by(root: &Path, relative: &Path, home: &Path) -> bool {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let named = root.join(relative);
+    let real = named.canonicalize().unwrap_or_else(|_| named.clone());
+    if super::secrets::is_secret(Some(relative), &real, Some(&root)) {
+        return true;
+    }
+    let Some(id) = shared_id(&real) else {
+        return false;
+    };
+    let index = for_root(&root);
+    index.by_id(id).is_some() || !index.complete || names_a_home_secret(&real, home)
+}
+
 /// Walks `root` for its secret files, within `deadline`. A link is never
 /// followed into a folder; a link that points at a secret file or into a
 /// credential folder is one.

@@ -6,9 +6,15 @@
  * admits them again and renders the run's first message when the person
  * accepts (`code_meeting_accept`). The chat that starts for it runs in Plan
  * mode on the chosen folder, and Rust binds it to the accepted spec by its
- * print just before the first message goes (`code_meeting_bind`): a refusal
- * stops that message. Nothing here starts a run on its own: the hand-off is
- * made by the person's click and taken once.
+ * print once its Code mode is adopted and BEFORE its runtime starts
+ * (`code_meeting_bind`): that runtime starts without the notes' server only
+ * for a bound task, and a refusal stops the first message. Nothing here
+ * starts a run on its own: the hand-off is made by the person's click and
+ * taken once.
+ *
+ * The row keeps no sentence of the meeting: the proposal's text lives in
+ * the Rust process only (`proposal`), so it is `null` after the app
+ * restarts, and the panel offers to propose again.
  */
 
 import { invoke } from "@tauri-apps/api/core";
@@ -50,14 +56,15 @@ export type MeetingPassage = {
   toMs?: number | null;
 };
 
+export type MeetingProposal = { spec: MeetingSpec; setAside: MeetingSetAside[] };
+
 export type MeetingTask = {
   id: string;
   noteId: string;
   folder: string;
   status: "proposed" | "accepted" | "launched";
-  proposed: { spec: MeetingSpec; setAside: MeetingSetAside[] };
-  accepted?: MeetingSpec | null;
-  print?: string | null;
+  /** What was set aside, by its place and its reason, never its words. */
+  setAside: { block: MeetingBlock; why: SetAsideWhy }[];
   passage: MeetingPassage;
   model: string;
   promptVersion: string;
@@ -65,9 +72,17 @@ export type MeetingTask = {
   runId?: string | null;
   sessionId?: string | null;
   createdAt: string;
-  /** Whether the run is under an OS sandbox on this system. */
-  sandboxed: boolean;
+  /** The proposal as the Rust process keeps it in memory, never on disk:
+   * `null` once the app restarted. */
+  proposal: MeetingProposal | null;
+  /** Whether a run from a meeting can run here in a runtime of its own,
+   * jailed and without the notes' server (macOS when the jail holds). */
+  ownRuntime: boolean;
 };
+
+/** What Rust says of a note: its task, and whether a run from a meeting
+ * can run on this computer at all. */
+export type MeetingForNote = { task: MeetingTask | null; ownRuntime: boolean };
 
 export type MeetingAccepted = {
   taskId: string;
@@ -82,8 +97,8 @@ export function proposeMeetingSpec(noteId: string, folder: string): Promise<Meet
   return invoke<MeetingTask>("code_meeting_propose", { request: { noteId, folder } });
 }
 
-export function meetingTaskForNote(noteId: string): Promise<MeetingTask | null> {
-  return invoke<MeetingTask | null>("code_meeting_for_note", { request: { noteId } });
+export function meetingTaskForNote(noteId: string): Promise<MeetingForNote> {
+  return invoke<MeetingForNote>("code_meeting_for_note", { request: { noteId } });
 }
 
 export function acceptMeetingSpec(taskId: string, spec: MeetingSpec): Promise<MeetingAccepted> {
@@ -124,7 +139,9 @@ export function meetingSpecIsEmpty(spec: MeetingSpec): boolean {
  * rendering, on the hand-off's folder, and NO typed words. Nobody typed it,
  * so nothing the meeting said is recorded as the person's (for the auto
  * mode's judge it is `other`, ADR-0141); the folder is never replaced by
- * the default workspace. */
+ * the default workspace. The task is bound once the chat's Code mode is
+ * adopted and before its runtime starts (`afterCodeMode`), never just
+ * before the prompt: Rust refuses a binding once that runtime runs. */
 export function meetingSubmitOptions(handOff: MeetingHandOff) {
   return {
     content: handOff.prompt,
@@ -134,5 +151,7 @@ export function meetingSubmitOptions(handOff: MeetingHandOff) {
     titleContent: handOff.title,
     typedContent: "",
     workingDir: handOff.folder,
+    afterCodeMode: ({ storedSessionId }: { storedSessionId: string }) =>
+      bindMeetingTask(handOff.taskId, storedSessionId, handOff.print),
   };
 }

@@ -7169,3 +7169,23 @@ la note et le passage, jamais un mot de la réunion.
   desktop et dans `platform_specific` ; ne jamais faire passer le premier
   message d'un chat de réunion par `typedContent` (il deviendrait les mots
   de la personne pour Auto).
+- **Passe 2 (contre-vérification `audit-c84`, addendum de l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/held.rs` (la spec en mémoire, jamais
+    sur disque), `pass2_tests.rs`, `probe_tests.rs`, `propose_tests.rs`,
+    `corpus/recorded/probe_replies.jsonl`, `code/text_fold.rs` (le corps de
+    `learned::fold` de C8.5), `code/auto/meeting_spec_tests.rs`,
+    `hermes_bridge/code_runtime_meeting_tests.rs` ;
+  - fork modifiés : `hermes_bridge/code_runtime.rs` (pas de serveur des
+    notes ni de mémoire pour un chat de réunion, refus vers le runtime du
+    mode), `code/auto/{arbiter,state,mod,path_tests}.rs` (`from_meeting`,
+    `Why::Meeting`, `Bench::run_with`), `code/rules/secret_index.rs`
+    (`secret_named_by`, hunk identique à celui de C8.5) ;
+  - upstream modifié : `AgentWorkspace.tsx` (option `afterCodeMode` de
+    `submitHermesSession`, appelée après `adoptCodeModeDraft` et avant le
+    démarrage du runtime) ;
+  - migration 092 réécrite (pas encore livrée) : `DROP TABLE` du brouillon,
+    plus aucune colonne de texte, un déclencheur sur `notes` ;
+  - à la fusion de C8.5 : `learned::fold` devient
+    `pub use crate::code::text_fold::fold`, et `secret_named_by` ne doit
+    exister qu'une fois (les deux hunks sont identiques) ; la liaison d'un
+    chat de réunion doit toujours précéder `resolveRuntimeSession`.

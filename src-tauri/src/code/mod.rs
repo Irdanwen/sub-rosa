@@ -131,6 +131,8 @@ pub mod structure;
 #[cfg(desktop)]
 pub mod surface;
 #[cfg(desktop)]
+pub mod text_fold;
+#[cfg(desktop)]
 pub mod timeline;
 #[cfg(desktop)]
 pub mod toolchain;

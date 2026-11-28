@@ -2193,12 +2193,18 @@ _Avoid:_ "source control", "the agent commits".
 **Meeting spec** — what a meeting note's transcript gives a code run (lot
 C8.4, ADR-0146): its decisions, constraints, acceptance criteria, open
 questions and the files it points at, as fields. A model proposes it on the
-person's click, the person reads, edits and accepts it on a folder they
-chose, and the chat it starts runs in Plan mode; the pull request opened
-from that chat cites the note and the passage (`subrosa://note/<id>` and its
-times), never a word of the meeting. Text from a meeting grants nothing: a
-line that approves, allows or asks for a mode is **set aside**, and so is a
-line copied word for word. Still one note: no meeting object.
+person's click (every turn masked first), the person reads, edits and
+accepts it on a folder they chose, and the chat it starts runs in Plan mode;
+that run's runtime has no notes' server and no user memory, so the spec is
+its one input. The pull request opened from that chat cites the task's own
+random **reference** (`mt-…`, linked to the note on this device only) and
+the passage's times, never the note's id nor a word of the meeting. The
+whole spec is untrusted text: it reaches the run inside C8.1's labels, and
+Auto asks the person for every action of such a run until they write to it
+themselves. A line that approves, allows or asks for a mode is **set
+aside** as hygiene, and so is a line copied word for word. The spec lives in
+the app's memory while it is read; the task's row keeps prints and places
+only, and goes with its note. Still one note: no meeting object.
 _Avoid:_ "ticket", "meeting task" as a thing of its own, "issue".
 
 ### Connectors and skill packs (fork)

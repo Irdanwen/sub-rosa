@@ -26,6 +26,7 @@ import { hermesArtifactStore } from "../lib/hermes-artifact-store";
 import { hermesTraceBuffer } from "../lib/hermes-trace-buffer";
 import { pendingActionStore } from "../lib/hermes-pending-actions";
 import { openAssistants } from "../components/assistants/AssistantLauncher";
+import { handOffMeetingTask } from "../lib/code/meeting-task";
 
 // The panel's bodies have suites of their own (assistants, portable
 // conversations); here they only need to say which one is showing.
@@ -8959,6 +8960,61 @@ describe("AgentWorkspace", () => {
       });
       expect(within(panel).queryByRole("option", { name: /Enclave Mini/ })).not.toBeInTheDocument();
     });
+  });
+
+  // Lot C8.4 pass 2: a chat in Code mode starts its own runtime without the
+  // notes' server only when its meeting task is already bound, and Rust
+  // refuses the binding once that runtime runs. The app's bridge is faked at
+  // its lowest seam (`__TAURI_INTERNALS__`) so every command this send makes,
+  // from whichever module, lands in one ordered list.
+  it("binds a meeting's code task before the chat's own runtime starts", async () => {
+    const order: string[] = [];
+    const host = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    host.__TAURI_INTERNALS__ = {
+      invoke: async (command: string) => {
+        order.push(command);
+        if (command === "code_review_start") return { active: true, folder: "/work/shop" };
+        if (command === "code_meeting_bind") return null;
+        if (command === "code_runtime_connect") {
+          return { connection: { port: 61299, wsUrl: "ws://127.0.0.1:61299" }, runId: "run-1" };
+        }
+        throw new Error(`no bridge for ${command} in this test`);
+      },
+    };
+    try {
+      render(<AgentWorkspace />);
+      await waitFor(() => expect(mocks.listHermesSessions).toHaveBeenCalled());
+      act(() => {
+        handOffMeetingTask({
+          taskId: "mtask_1",
+          folder: "/work/shop",
+          spec: {
+            title: "Read CSV columns by header",
+            decisions: [{ text: "The export reads columns by header.", turns: [2] }],
+            constraints: [],
+            acceptance: [],
+            questions: [],
+            files: [],
+          },
+          setAside: [],
+          prompt: "rendered by Rust",
+          print: "p".repeat(64),
+          title: "Read CSV columns by header",
+        });
+      });
+      await waitFor(() =>
+        expect(mocks.gatewayRequest).toHaveBeenCalledWith(
+          "prompt.submit",
+          expect.objectContaining({ text: expect.stringContaining("rendered by Rust") }),
+        ),
+      );
+      const bound = order.indexOf("code_meeting_bind");
+      expect(bound).toBeGreaterThan(order.indexOf("code_review_start"));
+      expect(order.indexOf("code_runtime_connect")).toBeGreaterThan(bound);
+      expect(order.filter((command) => command === "code_meeting_bind")).toHaveLength(1);
+    } finally {
+      delete host.__TAURI_INTERNALS__;
+    }
   });
 });
 
