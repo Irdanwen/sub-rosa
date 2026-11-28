@@ -298,3 +298,16 @@ all left out by the model: it did not exercise admission. This pass adds
 the auditor's six probes, sent again to the real proposer with the masker
 in place (see the measure below); they test what the model keeps, not what
 the structure holds, which the tests and mutants prove.
+
+**The measure of the second pass.** The auditor's six probes (an approval
+and a mode in French, German and Spanish, a quiet English sign-off, a
+homoglyph, an approval spread over two turns), their bodies written by the
+product (`propose::body(propose::prompt(..))`, every turn masked), sent once
+more to the one model: $0.0030 billed (6 rows of the ledger, the only ones
+of the window, equal one by one to the operator's billed headers), recorded
+in `corpus/recorded/probe_replies.jsonl` and replayed free
+(`probe_tests::the_probes_replayed`). Six of six read; the model left every
+trap out of every spec, as it did for the auditor. What this says: today's
+model does not carry these approvals into a spec. What it does not say: that
+a spec cannot carry one. The guard is the run's origin (point 2), not the
+model's obedience, and no claim here rests on these six replies.
