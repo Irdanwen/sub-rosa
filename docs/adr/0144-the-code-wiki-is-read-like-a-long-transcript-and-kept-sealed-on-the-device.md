@@ -351,3 +351,5 @@ to skip it, without a rule in the soul or any prompt.
   15/15, 13/14, 15/15. **The pass@1 with the tool is not shown in Auto
   today**, and the new description did not make the agent call it on these
   three tasks.
+
+**The bench again, third pass (2026-11-28, $0.29 of a $0.40 cap).** After merging C8.1's judge (`e2ee-deepseek-v4-1-flash-1017`, 4713228ef), in Auto, `kimi-k2-7-code`, two invocations a task: flask-5014 2/2, term-fix-makefile 2/2, term-sqlite-query 2/2, so a pass@1 of 6/6 against C8.1's 15/15, 13/14 and 15/15 without the tool: it does not drop. **`code_wiki_ask` was offered (7 tools registered) and called 0 times in 6 runs.** The judge answered 34 actions in 42 requests (31 allowed, 1 denied, 2 timeouts asked of the person and refused headless, 8 hedges sent, none won); three earlier runs stopped on the provider's 429 before any billed call are not counted.
