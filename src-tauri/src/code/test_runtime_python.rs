@@ -16,7 +16,7 @@
 //! `crate::code::test_runtime_python`; an integration test includes this same
 //! file by `#[path]`.
 
-#![allow(dead_code)]
+#![allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
