@@ -13,6 +13,11 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+// Python over the runtime's code, homed in temporary folders only (H1 of
+// the second audit of C8.3): the same file as the unit tests' helper.
+#[path = "../src/code/test_runtime_python.rs"]
+mod test_runtime_python;
+
 const VENDORED: &str = "tests/fixtures/hermes-pinned";
 
 /// The installed runtime at the pinned commit, if this machine has one.
@@ -79,7 +84,9 @@ fn runtime_sources() -> Vec<(PathBuf, PathBuf, &'static str)> {
 fn the_veto_parses_what_the_runtime_writes() {
     let mut runs = 0;
     for (hermes, python, backend) in runtime_sources() {
-        let output = Command::new(&python)
+        let homes = test_runtime_python::homes();
+        let output = homes
+            .python(&python)
             .arg("-I")
             .arg("tests/fixtures/code_veto_harness.py")
             .arg(std::fs::canonicalize(&hermes).unwrap())

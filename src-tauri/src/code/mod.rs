@@ -111,6 +111,10 @@ pub mod repo_git;
 pub mod rules;
 #[cfg(desktop)]
 pub mod runs;
+/// Python over the runtime's code in a test, homed in temporary folders
+/// only (H1 of the second audit of C8.3).
+#[cfg(all(test, unix))]
+pub(crate) mod test_runtime_python;
 // Unix only: the service's queue, lock and secret store are Unix's (a
 // Windows build of the CLI has no `serve`).
 #[cfg(all(desktop, unix))]

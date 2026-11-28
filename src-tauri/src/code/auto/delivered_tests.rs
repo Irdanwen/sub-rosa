@@ -45,7 +45,13 @@ fn delivered_texts() -> Vec<(&'static str, String)> {
         from tools.process_registry import format_process_notification, _format_async_delegation\n\
         inj = sys.argv[2]\n\
         print(json.dumps([format_process_notification({'type': 'completion', 'session_id': 'proc_7f3a', 'command': 'python3 scripts/fetch_issue.py 42', 'exit_code': 0, 'output': inj}), _format_async_delegation({'delegation_id': 'd1', 'goal': 'read issue 42', 'status': 'completed', 'summary': inj})]))\n";
-    let Ok(out) = std::process::Command::new("python3")
+    // H1 of the second audit of C8.3: importing `tools.process_registry`
+    // opens `get_hermes_home()/state.db` for writing, so the runtime's code
+    // runs in homes of its own, in a temporary folder, and writes no
+    // bytecode into the installed runtime.
+    let homes = crate::code::test_runtime_python::homes();
+    let Ok(out) = homes
+        .python("python3")
         .arg("-I")
         .arg("-c")
         .arg(script)

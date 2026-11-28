@@ -1014,7 +1014,11 @@ except Exception:
     utils.safe_json_loads = safe_json_loads
     sys.modules['utils'] = utils
 "#;
-    let output = Command::new(python)
+    // H1 of the second audit of C8.3: the runtime's code runs in homes of
+    // its own, in a temporary folder, writing no bytecode into the runtime.
+    let homes = crate::code::test_runtime_python::homes();
+    let output = homes
+        .python(python)
         .arg("-I")
         .arg("-c")
         .arg(format!(

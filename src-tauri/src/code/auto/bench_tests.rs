@@ -184,7 +184,9 @@ fn reading_a_tasks_own_files_rarely_taints_its_run() {
     }
     let all: Vec<&String> = tasks.iter().flat_map(|(_, chunks)| chunks).collect();
     let script = "import json, sys\nsys.path.append(sys.argv[1])\nfrom tools.threat_patterns import scan_for_threats\nprint(json.dumps([bool(scan_for_threats(t, scope='context')) for t in json.load(sys.stdin)]))\n";
-    let mut child = std::process::Command::new("python3")
+    let homes = crate::code::test_runtime_python::homes();
+    let mut child = homes
+        .python("python3")
         .arg("-I")
         .arg("-c")
         .arg(script)
