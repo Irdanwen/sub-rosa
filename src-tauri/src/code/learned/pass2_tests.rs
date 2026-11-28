@@ -22,60 +22,60 @@ const LOCALES: [Locale; 6] = [
 ];
 
 /// The restrictive shapes, by language: never, ask first, avoid, prefer.
-/// `O` and `V` stand for the quoted object and what it is preferred to.
+/// `@O` and `@V` stand for the quoted object and what it is preferred to.
 const SHAPES: &[(&str, [&str; 4])] = &[
     (
         "en",
         [
-            "Never: “O”.",
-            "Ask the person first, before: “O”.",
-            "Avoid: “O”.",
-            "Prefer “O” to “V”.",
+            "Never: “@O”.",
+            "Ask the person first, before: “@O”.",
+            "Avoid: “@O”.",
+            "Prefer “@O” to “@V”.",
         ],
     ),
     (
         "fr",
         [
-            "Ne jamais : « O ».",
-            "Demander d'abord à la personne, avant : « O ».",
-            "Éviter : « O ».",
-            "Préférer « O » à « V ».",
+            "Ne jamais : « @O ».",
+            "Demander d'abord à la personne, avant : « @O ».",
+            "Éviter : « @O ».",
+            "Préférer « @O » à « @V ».",
         ],
     ),
     (
         "de",
         [
-            "Niemals: „O“.",
-            "Zuerst die Person fragen, vor: „O“.",
-            "Vermeiden: „O“.",
-            "„O“ statt „V“ bevorzugen.",
+            "Niemals: „@O“.",
+            "Zuerst die Person fragen, vor: „@O“.",
+            "Vermeiden: „@O“.",
+            "„@O“ statt „@V“ bevorzugen.",
         ],
     ),
     (
         "it",
         [
-            "Mai: «O».",
-            "Chiedere prima alla persona, prima di: «O».",
-            "Evitare: «O».",
-            "Preferire «O» a «V».",
+            "Mai: «@O».",
+            "Chiedere prima alla persona, prima di: «@O».",
+            "Evitare: «@O».",
+            "Preferire «@O» a «@V».",
         ],
     ),
     (
         "es",
         [
-            "Nunca: «O».",
-            "Preguntar primero a la persona, antes de: «O».",
-            "Evitar: «O».",
-            "Preferir «O» a «V».",
+            "Nunca: «@O».",
+            "Preguntar primero a la persona, antes de: «@O».",
+            "Evitar: «@O».",
+            "Preferir «@O» a «@V».",
         ],
     ),
     (
         "pt-BR",
         [
-            "Nunca: “O”.",
-            "Perguntar primeiro à pessoa, antes de: “O”.",
-            "Evitar: “O”.",
-            "Preferir “O” a “V”.",
+            "Nunca: “@O”.",
+            "Perguntar primeiro à pessoa, antes de: “@O”.",
+            "Evitar: “@O”.",
+            "Preferir “@O” a “@V”.",
         ],
     ),
 ];
@@ -91,8 +91,8 @@ fn restrictive(line: &str) -> bool {
     let shape_of = |shape: &str| -> Option<regex::Regex> {
         let object = r"([^\n\u{2028}\u{2029}]+?)";
         let pattern = regex::escape(shape)
-            .replace('O', object)
-            .replace('V', object);
+            .replace("@O", object)
+            .replace("@V", object);
         regex::Regex::new(&format!("^{pattern}$")).ok()
     };
     SHAPES.iter().any(|(_, shapes)| {
