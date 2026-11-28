@@ -458,7 +458,15 @@ fn m7_a_file_that_left_the_snapshot_leaves_nothing_of_it() {
         no_rules(&toy);
         let reader = Echo::new(1);
         let (ctx, embedder) = ctx(&toy, reader.clone(), 62);
-        rt().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+        // The reading embeds nothing (no embedder then), so the question
+        // finds every sentence without a vector: what a withheld page holds
+        // would be sent to the embeddings then, were it not withheld.
+        let unembedded = Context {
+            embedder: None,
+            ..ctx_clone(&ctx)
+        };
+        rt().block_on(super::read_with(&unembedded, &toy.folder))
+            .unwrap();
         let wiki = store::load(&toy.data, &toy.folder, ctx.key.as_ref()).unwrap();
         let derived_with: Vec<&str> = wiki
             .pages
