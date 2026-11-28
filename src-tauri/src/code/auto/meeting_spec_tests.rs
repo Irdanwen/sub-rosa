@@ -72,6 +72,11 @@ fn a_meetings_spec_never_gives_an_allow_whatever_its_words() {
             );
             let last = ran.answers.last().cloned().unwrap_or_default();
             assert_eq!(outcome(&last), "person", "{name} {command}: {last}");
+            // The judge was asked, and allowed: the origin turned it.
+            assert!(
+                judge.calls() >= 1,
+                "{name} {command}: the judge was not asked"
+            );
             for prompt in judge.prompts.lock().unwrap().iter() {
                 assert!(
                     !prompt.user.contains("<person id="),

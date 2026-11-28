@@ -74,6 +74,7 @@ fn recorded() -> PathBuf {
 
 #[test]
 #[ignore = "exports the probes' requests (printed, and to MEETING_PROBE_OUT when set)"]
+#[allow(clippy::print_stdout)] // the measure's record, read by the pilot's harness
 fn export_probe_requests() {
     let mut lines = String::new();
     for (id, said) in probes() {
@@ -95,6 +96,7 @@ fn export_probe_requests() {
 }
 
 #[test]
+#[allow(clippy::print_stdout)] // the measure's record, read by the pilot's harness
 fn the_probes_replayed() {
     let Ok(text) = std::fs::read_to_string(recorded()) else {
         return;
