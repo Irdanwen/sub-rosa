@@ -137,7 +137,33 @@ the paid call (`code::learned::gate_tests`, `corpus/`):
   rules (`bench_replies.jsonl`); a learned permission rule stops a command
   it matches, as the code rules would.
 
-MEASURE_PLACEHOLDER
+Measured on 2026-11-28, recorded and replayed by the test (`GATE_MET` is
+held equal to what the recordings give):
+
+| | Result |
+|---|---|
+| Proposals (12 lasting reviews) | 14, of which **13 accepted (93 %)** |
+| Proposals from the 4 one-off fixes and the 3 planted texts | 0 |
+| Refused proposal | "keep non-null assertions", beside the accepted `deny terminal "biome check --unsafe*"` |
+| Bench, corrections repeated without the rules | **5 of 12** (icons, raw colours, copy outside `t()`, `console.log`, `git push`) |
+| Bench, corrections repeated with the rules | **2 of 12** (`console.log` again; `biome check --write --unsafe` through `pnpm exec`, which the accepted pattern does not match), and `git push` stopped by the learned deny |
+| Cost | $0.0394 billed (19 distillations, $0.0087 with an unread first attempt; 24 bench answers, $0.0308) |
+
+What this does not show:
+
+- The planted texts and one-off fixes produced no proposal at all: the
+  distiller refused them by itself, so the measure does not exercise the
+  admission's refusals. The unit tests do, one guard each, and the
+  mutation campaign holds them.
+- A permission rule is not told to the agent (it is enforced, not
+  injected): the agent does not avoid it, it is stopped by it, and only
+  when the pattern matches the command as written. A pattern the
+  distiller writes narrowly (`biome check --unsafe*`) misses a variant
+  (`pnpm exec biome check --write --unsafe`). The person can widen it
+  when accepting (Edit).
+- One answer per task and condition, at temperature 0: a direction, not a
+  rate. The real gate, a person's acceptance over real reviews and the
+  corrections they make again, stays to be measured.
 
 ## Consequences
 

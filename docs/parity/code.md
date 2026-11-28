@@ -75,6 +75,7 @@ Competitor cells: `yes`, `partial`, `no`.
 | Capability | Claude Code | opencode | Codex CLI | Status | Where |
 |---|---|---|---|---|---|
 | AGENTS.md and CLAUDE.md | yes | yes | yes | done | ADR-0014 |
+| Project rules learned from the review | partial | no | no | partial | C8.5, ADR-0145 (idea 5: the parts reverted and the comments sent with "Ask for a fix" are distilled by one model in Carpe Diem's TEE into proposed rules the person accepts, edits or refuses, never applied in silence, a refused one never proposed again; only from the person's words or the same refusal twice, never from the agent's or the repository's text; an accepted instruction goes into `AGENTS.md`, an accepted `ask`/`deny` rule is an overlay that only makes a decision stricter; each keeps its runs and gestures. Gate on a stand-in: 13 of 14 proposals accepted by a rubric written before the paid pass, none from one-off fixes or planted texts, and corrections repeated on the house bench down from 5 of 12 to 2 of 12. Open: the gate with a person over real reviews, reverts of whole files, and the CLI) |
 | Compaction | yes | yes | yes | done | ADR-0006 |
 | Large outputs kept out of context | yes | yes | yes | partial | C1.6, C2.4 |
 | Repository map or index | no | no | no | todo | C8.3 |

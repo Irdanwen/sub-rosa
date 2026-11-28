@@ -190,7 +190,9 @@ pub fn parse(content: &str, prompt: &Prompt) -> Result<Vec<Candidate>, Unread> {
                     text: text_of(rule, "text").ok_or(Unread::Shape)?,
                 }
             }
-            "permission" if exactly(rule, &["kind", "tool", "pattern", "action", "from", "why"]) => {
+            "permission"
+                if exactly(rule, &["kind", "tool", "pattern", "action", "from", "why"]) =>
+            {
                 Learned::Permission {
                     tool: text_of(rule, "tool").ok_or(Unread::Shape)?,
                     pattern: text_of(rule, "pattern").ok_or(Unread::Shape)?,
@@ -263,7 +265,9 @@ impl CarpeDistiller {
     /// The app's: the person's key and base, read when it distills.
     #[must_use]
     pub fn app() -> Arc<dyn Distiller> {
-        Arc::new(Self::new(Box::new(crate::carpe_diem::settings::credentials)))
+        Arc::new(Self::new(Box::new(
+            crate::carpe_diem::settings::credentials,
+        )))
     }
 }
 
@@ -319,9 +323,9 @@ impl Distiller for CarpeDistiller {
             let billed = crate::code::auto::judge::billed_micro(response.headers());
             let value: serde_json::Value =
                 response.json().await.map_err(|_| Failure::Unreadable)?;
-            let reply = crate::code::auto::judge::reply_of(
-                &crate::code::auto::judge::with_billed(value, billed),
-            )
+            let reply = crate::code::auto::judge::reply_of(&crate::code::auto::judge::with_billed(
+                value, billed,
+            ))
             .ok_or(Failure::Unreadable)?;
             Ok(Reply {
                 content: reply.content,

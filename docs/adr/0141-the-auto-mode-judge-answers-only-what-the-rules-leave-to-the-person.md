@@ -2138,3 +2138,15 @@ low defects, each fixed here with its test and its mutant.
   search left to the operator's default; the hedge's threshold at zero,
   killed by the behaviour test alone; the second reply always winning,
   killed by the new test alone.
+
+## Addendum 2026-11-28: a fourth maker of the person's gesture (lot C8.5)
+
+The closed list of the places that make a `PersonGesture` gains one, by
+[ADR-0145](0145-a-learned-rule-is-proposed-and-only-ever-restricts.md):
+the window's `code_learned_rules` command, where the person accepts, edits,
+refuses or withdraws a rule learned from their review
+(`src/code/learned/commands.rs`, held by `authority_tests`). A learned
+rule only ever restricts, and one born of text the person did not write
+(the agent's or the repository's, labelled `repo`) is never proposed.
+`code-learned.json` and `code-learned-rules.json` join the sensitive
+files of decision 4.

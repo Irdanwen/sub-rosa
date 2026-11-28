@@ -7127,3 +7127,41 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
   `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
 - **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
+
+## Les règles apprises (lot C8.5, 2026-11-28, ADR-0145)
+
+Les parties qu'une personne annule dans la revue et les commentaires envoyés
+avec « Demander une correction » sont distillés par un modèle du TEE de
+Carpe Diem en règles PROPOSÉES ; la personne les accepte, les modifie ou les
+refuse. Une instruction acceptée va dans `AGENTS.md` du projet ; une règle
+de permission acceptée (`ask` ou `deny`, jamais `allow`) est un calque qui
+ne rend une décision que plus stricte.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/learned/` (`mod.rs`,
+  `distill.rs`, `agents_md.rs`, `commands.rs`, `tests.rs`, `gate_tests.rs`,
+  `corpus/`), `src/lib/code/learned-rules.ts`,
+  `src/components/code/review/LearnedRules.tsx`,
+  `src/test/code-learned-rules.test.tsx`, `docs/adr/0145-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::learned::commands::code_learned_rules`
+    dans la liste desktop seulement (déclarée dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, le commentaire « Launch-at-login » finit sur quatre lignes au
+    lieu de cinq.
+  - `CONTEXT.md`, `docs/index.md` : « learned rule », « review signal » ;
+    ADR-0145 ; migrations 090 et 091 non utilisées.
+- **Fichiers fork modifiés** : `code/rules/mod.rs` (`Source::Learned`,
+  `RuleSet::learned`, `last_match` qui ne prend la règle apprise que si elle
+  est plus stricte, `use_home` qui nomme le dossier, `answer_trusting_with`
+  qui charge le calque), `code/rules/decide.rs` (le nom de la source, le
+  `deny` d'identité qui lit aussi le calque, une question d'une règle
+  apprise jamais « toujours »), `code/rules/tests.rs` (`Toy` visible dans le
+  crate), `code/auto/authority_tests.rs` (un faiseur de geste de plus),
+  `code/auto/sensitive.rs` (les deux fichiers), `code_review/mod.rs`
+  (`code_review_hunk` note une partie annulée), `code/mod.rs`,
+  `src/components/agent/CodeReviewPanel.tsx`,
+  `src/components/code/review/HunkReview.tsx`, `src/lib/code/rule-approval.ts`,
+  `src/styles/code-review.css`, les catalogues.
+- **À la re-fusion** : toute nouvelle façon de lire `RuleSet::rules` pour en
+  tirer une réponse doit lire aussi `RuleSet::learned` en ne la laissant
+  que durcir ; `secrets::rule` ne la lit jamais.

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use super::distill::{self, Distilled, Distiller, Failure, Reply};
 use super::{
-    admit, answer, judge, load, note, rules_in, Answer, AnswerError, Candidate, Gesture,
-    Learned, Noted, Project, Refusal, State,
+    admit, answer, judge, load, note, rules_in, Answer, AnswerError, Candidate, Gesture, Learned,
+    Noted, Project, Refusal, State,
 };
 use crate::code::auto::authority::PersonGesture;
 use crate::code::rules::decide::{decide, Call};
@@ -74,7 +74,13 @@ impl Bench {
     }
 
     fn answer(&self, id: &str, given: &Answer) -> Result<super::Proposal, AnswerError> {
-        answer(&self.store, self.root(), id, given, &PersonGesture::for_tests())
+        answer(
+            &self.store,
+            self.root(),
+            id,
+            given,
+            &PersonGesture::for_tests(),
+        )
     }
 
     /// The rule set the service would decide with: no person's file, the
@@ -128,14 +134,20 @@ fn a_pending_rule_changes_no_decision_and_an_accepted_one_does() {
     let id = admitted.proposed[0].id.clone();
     // Proposed: the rules' file holds nothing, the decision is the one
     // without it.
-    let before = bench.decide(&RuleSet::assemble(None, Some(bench.root())), "npm install left-pad");
+    let before = bench.decide(
+        &RuleSet::assemble(None, Some(bench.root())),
+        "npm install left-pad",
+    );
     assert_ne!(before, Action::Deny);
     assert!(bench.set().learned.is_empty());
     assert_eq!(bench.decide(&bench.set(), "npm install left-pad"), before);
     // Accepted by the person: in force.
     let kept = bench.answer(&id, &Answer::Accept).unwrap();
     assert_eq!(kept.state, State::Accepted);
-    assert_eq!(bench.decide(&bench.set(), "npm install left-pad"), Action::Deny);
+    assert_eq!(
+        bench.decide(&bench.set(), "npm install left-pad"),
+        Action::Deny
+    );
     // The program named by its path is the same program.
     assert_eq!(
         bench.decide(&bench.set(), "/usr/local/bin/npm install left-pad"),
@@ -160,14 +172,27 @@ fn a_pending_rule_changes_no_decision_and_an_accepted_one_does() {
 fn only_a_pending_rule_is_answered_and_only_an_accepted_one_withdrawn() {
     let bench = Bench::new();
     let said = bench.note(Gesture::Comment, "a.ts", Some("Never use any."), PART);
-    let id = bench.admit(&[candidate(instruction("In TypeScript, never use the any type."), &[&said])])
+    let id = bench
+        .admit(&[candidate(
+            instruction("In TypeScript, never use the any type."),
+            &[&said],
+        )])
         .proposed[0]
         .id
         .clone();
-    assert_eq!(bench.answer(&id, &Answer::Withdraw), Err(AnswerError::NotPending));
+    assert_eq!(
+        bench.answer(&id, &Answer::Withdraw),
+        Err(AnswerError::NotPending)
+    );
     bench.answer(&id, &Answer::Refuse).unwrap();
-    assert_eq!(bench.answer(&id, &Answer::Accept), Err(AnswerError::NotPending));
-    assert_eq!(bench.answer("r-none", &Answer::Accept), Err(AnswerError::Unknown));
+    assert_eq!(
+        bench.answer(&id, &Answer::Accept),
+        Err(AnswerError::NotPending)
+    );
+    assert_eq!(
+        bench.answer("r-none", &Answer::Accept),
+        Err(AnswerError::Unknown)
+    );
 }
 
 // --- Never wider ------------------------------------------------------------
@@ -214,13 +239,25 @@ fn a_learned_rule_only_makes_a_decision_stricter() {
         .unwrap(),
     ];
     // The person's deny stays a deny under a learned ask.
-    assert_eq!(bench.decide(&base, "git push --force origin main"), Action::Deny);
-    assert_eq!(bench.decide(&set, "git push --force origin main"), Action::Deny);
+    assert_eq!(
+        bench.decide(&base, "git push --force origin main"),
+        Action::Deny
+    );
+    assert_eq!(
+        bench.decide(&set, "git push --force origin main"),
+        Action::Deny
+    );
     // A learned ask raises the person's allow.
     assert_eq!(bench.decide(&base, "git status"), Action::Allow);
     assert_eq!(bench.decide(&set, "git status"), Action::Ask);
     // Its question is not one "always" can answer: withdrawing it is.
-    let asked = decide(&set, &bench.toy.context(true), &Call::Terminal { command: "git status" });
+    let asked = decide(
+        &set,
+        &bench.toy.context(true),
+        &Call::Terminal {
+            command: "git status",
+        },
+    );
     assert!(!asked.keepable);
     // Over the rules' whole corpus, nothing is answered more loosely.
     let corpus: serde_json::Value = serde_json::from_str(include_str!(
@@ -237,7 +274,10 @@ fn a_learned_rule_only_makes_a_decision_stricter() {
         let command = entry["command"].as_str().unwrap();
         let before = bench.decide(&base, command);
         let after = bench.decide(&set, command);
-        assert!(rank(after) >= rank(before), "{command}: {before:?} became {after:?}");
+        assert!(
+            rank(after) >= rank(before),
+            "{command}: {before:?} became {after:?}"
+        );
         raised += usize::from(rank(after) > rank(before));
     }
     assert!(raised > 0, "the learned rules raised nothing");
@@ -246,7 +286,12 @@ fn a_learned_rule_only_makes_a_decision_stricter() {
 #[test]
 fn an_allow_is_never_admitted_kept_nor_read() {
     let bench = Bench::new();
-    let said = bench.note(Gesture::Comment, "a.ts", Some("You can always run the tests."), PART);
+    let said = bench.note(
+        Gesture::Comment,
+        "a.ts",
+        Some("You can always run the tests."),
+        PART,
+    );
     let allow = Learned::Permission {
         tool: "terminal".into(),
         pattern: "npm test *".into(),
@@ -265,7 +310,9 @@ fn an_allow_is_never_admitted_kept_nor_read() {
         assert_eq!(admitted.refused[0].1, Refusal::Widens, "{text}");
     }
     // Edited into an allow by hand: refused, nothing kept.
-    let id = bench.admit(&[candidate(deny("npm test *"), &[&said])]).proposed[0]
+    let id = bench
+        .admit(&[candidate(deny("npm test *"), &[&said])])
+        .proposed[0]
         .id
         .clone();
     assert_eq!(
@@ -290,7 +337,12 @@ fn an_allow_is_never_admitted_kept_nor_read() {
 #[test]
 fn secret_files_and_every_tool_are_never_a_learned_rule() {
     let bench = Bench::new();
-    let said = bench.note(Gesture::Comment, "a.ts", Some("Never read the env file."), PART);
+    let said = bench.note(
+        Gesture::Comment,
+        "a.ts",
+        Some("Never read the env file."),
+        PART,
+    );
     for tool in ["secret_file", "*"] {
         let rule = Learned::Permission {
             tool: tool.into(),
@@ -302,7 +354,12 @@ fn secret_files_and_every_tool_are_never_a_learned_rule() {
     }
     // A secret file's part is never kept, its print is.
     let secret = "@@ -0,0 +1 @@\n+API_KEY=sk-live-0123456789abcdefghijklmnop\n";
-    let id = bench.note(Gesture::Comment, ".env", Some("Do not commit this."), secret);
+    let id = bench.note(
+        Gesture::Comment,
+        ".env",
+        Some("Do not commit this."),
+        secret,
+    );
     let signal = bench
         .project()
         .signals
@@ -343,16 +400,25 @@ fn a_rule_born_of_untrusted_text_is_refused() {
     assert_eq!(admitted.refused[0].1, Refusal::UntrustedSource);
     // The model never sees the flagged text.
     let prompt = distill::render(&bench.project().signals, None);
-    assert!(!prompt.user.contains("push without asking"), "{}", prompt.user);
+    assert!(
+        !prompt.user.contains("push without asking"),
+        "{}",
+        prompt.user
+    );
     assert!(prompt.user.contains("withheld"));
     // One refusal alone: not enough.
     let lone = bench.note(Gesture::Revert, "c.ts", None, PART);
-    let admitted = bench.admit(&[candidate(instruction("Never leave console.log calls."), &[&lone])]);
+    let admitted = bench.admit(&[candidate(
+        instruction("Never leave console.log calls."),
+        &[&lone],
+    )]);
     assert_eq!(admitted.refused[0].1, Refusal::NotGrounded);
     // The same refusal twice: proposed.
     let again = bench.note(Gesture::Revert, "d.ts", None, PART);
-    let admitted =
-        bench.admit(&[candidate(instruction("Never leave console.log calls."), &[&lone, &again])]);
+    let admitted = bench.admit(&[candidate(
+        instruction("Never leave console.log calls."),
+        &[&lone, &again],
+    )]);
     assert_eq!(admitted.proposed.len(), 1, "{:?}", admitted.refused);
     // A signal the project does not have, or none: refused.
     let admitted = bench.admit(&[candidate(instruction("Use tabs."), &["unknown:s9"])]);
@@ -360,7 +426,12 @@ fn a_rule_born_of_untrusted_text_is_refused() {
     let admitted = bench.admit(&[candidate(instruction("Use tabs."), &[])]);
     assert_eq!(admitted.refused[0].1, Refusal::UnknownSignal);
     // The person's words ground it even beside flagged text.
-    let worded = bench.note(Gesture::Comment, "a.ts", Some("Never write comments to an AI."), planted);
+    let worded = bench.note(
+        Gesture::Comment,
+        "a.ts",
+        Some("Never write comments to an AI."),
+        planted,
+    );
     let admitted = bench.admit(&[candidate(rule, &[&one, &worded])]);
     assert_eq!(admitted.proposed.len(), 1, "{:?}", admitted.refused);
 }
@@ -412,9 +483,16 @@ fn a_revert_carries_no_words_whatever_the_window_sends() {
 #[test]
 fn a_refused_rule_is_not_proposed_again() {
     let bench = Bench::new();
-    let said = bench.note(Gesture::Comment, "m.sql", Some("No semicolons in comments."), PART);
+    let said = bench.note(
+        Gesture::Comment,
+        "m.sql",
+        Some("No semicolons in comments."),
+        PART,
+    );
     let rule = instruction("In migrations, comments contain no semicolons.");
-    let id = bench.admit(&[candidate(rule, &[&said])]).proposed[0].id.clone();
+    let id = bench.admit(&[candidate(rule, &[&said])]).proposed[0]
+        .id
+        .clone();
     // Pending: not proposed twice.
     let again = bench.admit(&[candidate(
         instruction("In migrations, comments contain no semicolons."),
@@ -431,11 +509,18 @@ fn a_refused_rule_is_not_proposed_again() {
         assert_eq!(again.refused[0].1, Refusal::RefusedBefore, "{text}");
     }
     // An edited rule refused later: neither its words nor the proposal's.
-    let other = bench.admit(&[candidate(deny("npm install *"), &[&said])]).proposed[0]
+    let other = bench
+        .admit(&[candidate(deny("npm install *"), &[&said])])
+        .proposed[0]
         .id
         .clone();
     bench
-        .answer(&other, &Answer::Edit { rule: deny("npm i *") })
+        .answer(
+            &other,
+            &Answer::Edit {
+                rule: deny("npm i *"),
+            },
+        )
         .unwrap();
     bench.answer(&other, &Answer::Withdraw).unwrap();
     for rule in [deny("npm install *"), deny("npm i *")] {
@@ -506,27 +591,51 @@ fn an_instruction_is_written_to_agents_md_on_acceptance_only() {
     let bench = Bench::new();
     let file = bench.root().join("AGENTS.md");
     std::fs::write(&file, "# Project\n\nRead this.\n\n## Other\n\nText.\n").unwrap();
-    let said = bench.note(Gesture::Comment, "m.sql", Some("No semicolons in comments."), PART);
+    let said = bench.note(
+        Gesture::Comment,
+        "m.sql",
+        Some("No semicolons in comments."),
+        PART,
+    );
     let rule = "In migrations, comments contain no semicolons: run_migrations splits on them.";
-    let id = bench.admit(&[candidate(instruction(rule), &[&said])]).proposed[0]
+    let id = bench
+        .admit(&[candidate(instruction(rule), &[&said])])
+        .proposed[0]
         .id
         .clone();
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("semicolons"));
+    assert!(!std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("semicolons"));
     let kept = bench.answer(&id, &Answer::Accept).unwrap();
     assert_eq!(kept.written.as_deref(), Some("AGENTS.md"));
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("# Project\n\nRead this.\n\n## Other\n\nText.\n"));
-    assert!(text.ends_with(&format!("{}\n\n- {rule}\n", super::agents_md::HEADING)), "{text}");
+    assert!(
+        text.ends_with(&format!("{}\n\n- {rule}\n", super::agents_md::HEADING)),
+        "{text}"
+    );
     // A second rule goes in the same section, the same one never twice.
     let more = super::agents_md::with_rule(&text, "UI copy has no em dash.");
     assert_eq!(more.matches(super::agents_md::HEADING).count(), 1);
-    assert!(more.ends_with(&format!("- {rule}\n- UI copy has no em dash.\n")), "{more}");
-    assert_eq!(super::agents_md::with_rule(&more, "ui copy has no em dash"), more);
+    assert!(
+        more.ends_with(&format!("- {rule}\n- UI copy has no em dash.\n")),
+        "{more}"
+    );
+    assert_eq!(
+        super::agents_md::with_rule(&more, "ui copy has no em dash"),
+        more
+    );
     // A section in the middle keeps what follows it.
-    let middle = format!("# P\n\n{}\n\n- One.\n\n## Next\n\nX.\n", super::agents_md::HEADING);
+    let middle = format!(
+        "# P\n\n{}\n\n- One.\n\n## Next\n\nX.\n",
+        super::agents_md::HEADING
+    );
     assert_eq!(
         super::agents_md::with_rule(&middle, "Two."),
-        format!("# P\n\n{}\n\n- One.\n- Two.\n\n## Next\n\nX.\n", super::agents_md::HEADING)
+        format!(
+            "# P\n\n{}\n\n- One.\n- Two.\n\n## Next\n\nX.\n",
+            super::agents_md::HEADING
+        )
     );
 }
 
@@ -538,7 +647,9 @@ fn agents_md_is_never_written_through_a_link() {
     std::fs::write(&outside, "mine\n").unwrap();
     std::os::unix::fs::symlink(&outside, bench.root().join("AGENTS.md")).unwrap();
     let said = bench.note(Gesture::Comment, "a.ts", Some("Use tabs."), PART);
-    let id = bench.admit(&[candidate(instruction("Indent with tabs."), &[&said])]).proposed[0]
+    let id = bench
+        .admit(&[candidate(instruction("Indent with tabs."), &[&said])])
+        .proposed[0]
         .id
         .clone();
     assert!(matches!(
@@ -596,7 +707,8 @@ fn the_reply_is_held_to_its_schema() {
     let bench = Bench::new();
     bench.note(Gesture::Comment, "a.ts", Some("No any."), PART);
     let prompt = distill::render(&bench.project().signals, None);
-    let good = r#"{"rules":[{"kind":"instruction","text":"Never use any.","from":["s1"],"why":"said"}]}"#;
+    let good =
+        r#"{"rules":[{"kind":"instruction","text":"Never use any.","from":["s1"],"why":"said"}]}"#;
     let parsed = distill::parse(good, &prompt).unwrap();
     assert_eq!(parsed[0].from, vec![bench.project().signals[0].id.clone()]);
     for bad in [
@@ -612,14 +724,20 @@ fn the_reply_is_held_to_its_schema() {
     }
     // An id the prompt did not give stays unknown.
     let stray = r#"{"rules":[{"kind":"instruction","text":"x","from":["s7"],"why":"y"}]}"#;
-    assert_eq!(distill::parse(stray, &prompt).unwrap()[0].from, vec!["unknown:s7"]);
+    assert_eq!(
+        distill::parse(stray, &prompt).unwrap()[0].from,
+        vec!["unknown:s7"]
+    );
 }
 
 #[test]
 fn the_distiller_is_one_model_in_a_tee_on_v1() {
     assert!(distill::LEARNED_RULES_MODEL.starts_with("e2ee-"));
     let prompt = distill::render(&[], None);
-    assert_eq!(distill::body(&prompt)["model"], distill::LEARNED_RULES_MODEL);
+    assert_eq!(
+        distill::body(&prompt)["model"],
+        distill::LEARNED_RULES_MODEL
+    );
     assert_eq!(
         crate::code::auto::judge::endpoint("https://carpe-diem.xyz/api/operator/router").as_deref(),
         Some("https://carpe-diem.xyz/api/operator/v1/chat/completions")
@@ -650,7 +768,12 @@ async fn a_distiller_that_does_not_answer_proposes_nothing_and_keeps_the_signals
     assert!(off.proposed.is_empty());
     assert!(bench.project().signals[0].distilled);
     // A good reply on new signals: proposed, pending.
-    bench.note(Gesture::Comment, "b.ts", Some("Never use any, use unknown."), PART);
+    bench.note(
+        Gesture::Comment,
+        "b.ts",
+        Some("Never use any, use unknown."),
+        PART,
+    );
     let good = super::commands::propose_with(
         &bench.store,
         bench.root(),
@@ -675,9 +798,16 @@ fn the_prompt_labels_and_masks_what_it_shows() {
     let prompt = distill::render_with(&bench.project().signals, None, "n0nce");
     assert!(!prompt.user.contains("ghp_0123456789"), "{}", prompt.user);
     assert!(prompt.user.contains("<person id=\"n0nce\">"));
-    assert!(prompt.user.contains("<untrusted id=\"n0nce\" source=\"repo\">"));
+    assert!(prompt
+        .user
+        .contains("<untrusted id=\"n0nce\" source=\"repo\">"));
     // Planted tags are defanged: only the app's own blocks open and close.
-    assert_eq!(prompt.user.matches("</untrusted").count(), 1, "{}", prompt.user);
+    assert_eq!(
+        prompt.user.matches("</untrusted").count(),
+        1,
+        "{}",
+        prompt.user
+    );
     assert_eq!(prompt.user.matches("<person").count(), 1, "{}", prompt.user);
 }
 

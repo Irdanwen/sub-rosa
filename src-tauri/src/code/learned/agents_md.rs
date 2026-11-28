@@ -67,7 +67,8 @@ pub fn with_rule(text: &str, rule: &str) -> String {
 
 /// Writes `rule` into `root`'s `AGENTS.md`.
 pub fn append(root: &Path, rule: &str) -> Result<(), String> {
-    let folder = Root::open(root).map_err(|error| format!("the project cannot be opened: {error}"))?;
+    let folder =
+        Root::open(root).map_err(|error| format!("the project cannot be opened: {error}"))?;
     let current = match folder.read_file(FILE, MAX_BYTES) {
         Ok(Read::Missing) => String::new(),
         Ok(Read::Bytes(bytes)) => String::from_utf8(bytes)

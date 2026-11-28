@@ -5956,3 +5956,15 @@ Tests for each point; the corpus's bash section gains five dangerous lines
 and two benign ones. Mutants, one per point (the move's landing, the
 pair's folder, the fold, outside, the real target, the signal rule):
 killed.
+
+## Addendum 2026-11-28: rules learned from the review, an overlay that only raises (lot C8.5)
+
+[ADR-0145](0145-a-learned-rule-is-proposed-and-only-ever-restricts.md)
+adds a fourth source, `Source::Learned`: the `ask` and `deny` rules the
+person accepted from their reviews of a project. They are not stacked
+after the others (decision 3's last match would let a learned `ask`
+replace a deny): they sit in `RuleSet::learned`, and `last_match`
+returns one only when it answers more strictly than the stack. The secret
+files' rules never read them, they cannot name `secret_file` or `*`, and
+an ask they cause is not offered "always". Decisions 1 to 12 are otherwise
+unchanged.

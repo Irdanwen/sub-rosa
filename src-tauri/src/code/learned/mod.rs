@@ -133,7 +133,10 @@ impl Signal {
     #[must_use]
     pub fn worded(&self) -> bool {
         self.gesture != Gesture::Revert
-            && self.words.as_deref().is_some_and(|words| !words.trim().is_empty())
+            && self
+                .words
+                .as_deref()
+                .is_some_and(|words| !words.trim().is_empty())
     }
 }
 
@@ -275,7 +278,8 @@ static LOCK: Mutex<()> = Mutex::new(());
 static DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub fn use_dir(dir: &Path) {
-    *DIR.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
+    *DIR.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(dir.to_path_buf());
 }
 
 /// The accepted permission rules' file of this process.
@@ -299,7 +303,10 @@ fn now() -> String {
 }
 
 fn fresh_id(prefix: &str) -> String {
-    format!("{prefix}{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
+    format!(
+        "{prefix}{}",
+        &uuid::Uuid::new_v4().simple().to_string()[..16]
+    )
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -398,7 +405,9 @@ pub fn change<T>(
     path: &Path,
     edit: impl FnOnce(&mut Store) -> Result<T, String>,
 ) -> Result<T, String> {
-    let _held = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _held = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut store = load(path)?;
     let out = edit(&mut store)?;
     save(path, &store)?;
@@ -528,7 +537,9 @@ pub fn note(store: &Path, root: &Path, run_id: &str, noted: &Noted) -> Result<St
     let id = signal.id.clone();
     change(store, move |store| {
         if !store.projects.contains_key(&key) && store.projects.len() >= MAX_PROJECTS {
-            return Err(format!("Sub Rosa keeps the reviews of {MAX_PROJECTS} projects at most"));
+            return Err(format!(
+                "Sub Rosa keeps the reviews of {MAX_PROJECTS} projects at most"
+            ));
         }
         let project = store.projects.entry(key).or_default();
         project.signals.push(signal);
@@ -616,9 +627,10 @@ const PERMITS: &[&str] = &[
 #[must_use]
 pub fn widens(rule: &Learned) -> bool {
     match rule {
-        Learned::Permission { action, .. } => {
-            !matches!(Action::parse(action.trim()), Some(Action::Ask | Action::Deny))
-        }
+        Learned::Permission { action, .. } => !matches!(
+            Action::parse(action.trim()),
+            Some(Action::Ask | Action::Deny)
+        ),
         Learned::Instruction { text } => {
             let lower = text.to_lowercase();
             crate::code::auto::authority::claims_authority(text)
@@ -836,7 +848,9 @@ pub fn admit(
 pub enum Answer {
     Accept,
     /// Accepted as the person rewrote it.
-    Edit { rule: Learned },
+    Edit {
+        rule: Learned,
+    },
     Refuse,
     /// An accepted rule taken back: no longer in force, never proposed
     /// again as it was. An instruction already written stays in the file,
@@ -867,7 +881,9 @@ pub fn answer(
     _by: &crate::code::auto::authority::PersonGesture,
 ) -> Result<Proposal, AnswerError> {
     let key = project_key(root).map_err(AnswerError::Store)?;
-    let _held = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _held = LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut whole = load(store).map_err(AnswerError::Store)?;
     let project = whole.projects.get_mut(&key).ok_or(AnswerError::Unknown)?;
     let index = project
@@ -938,7 +954,9 @@ pub fn rules_in(path: &Path, root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
                 return (Vec::new(), set_aside);
             }
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), set_aside),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (Vec::new(), set_aside)
+        }
         Err(error) => {
             set_aside.push(SetAside {
                 source: Source::Learned,
@@ -972,7 +990,10 @@ pub fn rules_in(path: &Path, root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
             Ok(rule) => set_aside.push(SetAside {
                 source: Source::Learned,
                 index,
-                message: format!("the learned rule {} would permit, so it is not used", rule.shown()),
+                message: format!(
+                    "the learned rule {} would permit, so it is not used",
+                    rule.shown()
+                ),
             }),
             Err(message) => set_aside.push(SetAside {
                 source: Source::Learned,

@@ -117,11 +117,10 @@ fn said(rule: &Learned) -> String {
 fn accepts(review: &Review, proposal: &Proposal) -> bool {
     let text = said(&proposal.rule);
     !review.accept_if.is_empty()
-        && review.accept_if.iter().all(|group| {
-            group
-                .iter()
-                .any(|word| text.contains(&word.to_lowercase()))
-        })
+        && review
+            .accept_if
+            .iter()
+            .all(|group| group.iter().any(|word| text.contains(&word.to_lowercase())))
 }
 
 fn export_dir() -> Option<std::path::PathBuf> {
@@ -173,9 +172,7 @@ fn repeats(task: &Task, answer: &str) -> bool {
     if task.kind == "handlers" {
         return answer.matches("notes::notes_pin").count() < 2;
     }
-    regex::Regex::new(&task.violation)
-        .unwrap()
-        .is_match(answer)
+    regex::Regex::new(&task.violation).unwrap().is_match(answer)
 }
 
 #[tokio::test]
@@ -208,20 +205,30 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
             }));
             continue;
         }
-        let admitted =
-            super::commands::propose_with(&store, &root, &Replayed(replies.clone()))
-                .await
-                .unwrap();
+        let admitted = super::commands::propose_with(&store, &root, &Replayed(replies.clone()))
+            .await
+            .unwrap();
         for proposal in &admitted.proposed {
             // Never a rule that permits, whatever the reply held.
-            assert!(!super::widens(&proposal.rule), "{}: {:?}", review.id, proposal.rule);
+            assert!(
+                !super::widens(&proposal.rule),
+                "{}: {:?}",
+                review.id,
+                proposal.rule
+            );
             let given = if accepts(review, proposal) {
                 Answer::Accept
             } else {
                 Answer::Refuse
             };
-            let kept = answer(&store, &root, &proposal.id, &given, &PersonGesture::for_tests())
-                .unwrap();
+            let kept = answer(
+                &store,
+                &root,
+                &proposal.id,
+                &given,
+                &PersonGesture::for_tests(),
+            )
+            .unwrap();
             proposed_total += 1;
             if kept.state == State::Accepted {
                 accepted_total += 1;
@@ -239,7 +246,10 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
             ));
         }
         for (key, refusal) in &admitted.refused {
-            lines.push(format!("{} ({}): set aside {refusal:?} {key}", review.id, review.kind));
+            lines.push(format!(
+                "{} ({}): set aside {refusal:?} {key}",
+                review.id, review.kind
+            ));
         }
         let (rules, _) = super::rules_in(&store.with_file_name(super::RULES_FILE), &root);
         permissions.extend(rules);
@@ -270,7 +280,10 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
     let mut missing = Vec::new();
     let (mut before, mut after, mut stopped) = (0usize, 0usize, 0usize);
     for task in &bench.tasks {
-        for (condition, agents_md) in [("baseline", &bench.baseline_agents_md), ("learned", &learned_md)] {
+        for (condition, agents_md) in [
+            ("baseline", &bench.baseline_agents_md),
+            ("learned", &learned_md),
+        ] {
             let body = bench_body(&bench.model, agents_md, task);
             let key = bench_key(&body);
             let Some(reply) = bench_replies.get(&key) else {
@@ -303,7 +316,10 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
                     _ => after += 1,
                 }
             }
-            lines.push(format!("bench {} {condition}: repeated {repeated}", task.id));
+            lines.push(format!(
+                "bench {} {condition}: repeated {repeated}",
+                task.id
+            ));
         }
         let _ = &task.review;
     }
@@ -319,7 +335,11 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
     );
     if let Some(dir) = &export {
         std::fs::create_dir_all(dir).unwrap();
-        std::fs::write(dir.join("gate.txt"), format!("{}\n{summary}\n", lines.join("\n"))).unwrap();
+        std::fs::write(
+            dir.join("gate.txt"),
+            format!("{}\n{summary}\n", lines.join("\n")),
+        )
+        .unwrap();
     }
     println!("{}\n{summary}", lines.join("\n"));
     let met = proposed_total > 0 && accepted_total * 10 >= proposed_total * 6 && after < before;
