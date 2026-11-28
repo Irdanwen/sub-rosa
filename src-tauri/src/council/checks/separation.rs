@@ -156,6 +156,30 @@ pub(crate) fn literal<T: serde::Serialize + ?Sized>(value: &T) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "null".into())
 }
 
+/// A JSON value of the seat's, as the separation's wire writes it.
+pub(super) fn wire_arg(ecosystem: Ecosystem, value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| wire_arg(ecosystem, item)).collect())
+        }
+        Value::Object(map) => {
+            let pairs: Vec<Value> = map
+                .iter()
+                .map(|(key, item)| {
+                    Value::Array(vec![Value::String(key.clone()), wire_arg(ecosystem, item)])
+                })
+                .collect();
+            if ecosystem == Ecosystem::Pytest {
+                serde_json::json!({ "$dict": pairs })
+            } else {
+                serde_json::json!({ "$object": pairs })
+            }
+        }
+        other => other.clone(),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

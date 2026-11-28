@@ -2018,30 +2018,6 @@ fn contest(
     }
 }
 
-/// A JSON value of the seat's, as the separation's wire writes it.
-fn wire_arg(ecosystem: Ecosystem, value: &serde_json::Value) -> serde_json::Value {
-    use serde_json::Value;
-    match value {
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| wire_arg(ecosystem, item)).collect())
-        }
-        Value::Object(map) => {
-            let pairs: Vec<Value> = map
-                .iter()
-                .map(|(key, item)| {
-                    Value::Array(vec![Value::String(key.clone()), wire_arg(ecosystem, item)])
-                })
-                .collect();
-            if ecosystem == Ecosystem::Pytest {
-                serde_json::json!({ "$dict": pairs })
-            } else {
-                serde_json::json!({ "$object": pairs })
-            }
-        }
-        other => other.clone(),
-    }
-}
-
 /// What the call `rival.call(rival.args)` gives on the builder's tree with
 /// `overlay` over it, measured in the project's own process, under its own
 /// jail, by the separation's wire: a value, an exception by its name, or
@@ -2128,7 +2104,7 @@ fn evaluate(
     let args: Vec<serde_json::Value> = rival
         .args
         .iter()
-        .map(|arg| wire_arg(ecosystem, arg))
+        .map(|arg| separation::wire_arg(ecosystem, arg))
         .collect();
     let [(up_dir, up), (down_dir, down)] = PIPES;
     let request = made.aux.join(up_dir).join(up);

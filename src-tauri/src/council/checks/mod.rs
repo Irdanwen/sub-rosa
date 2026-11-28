@@ -595,6 +595,9 @@ pub(super) fn path_problem(path: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod answer_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod corpus_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
