@@ -441,5 +441,23 @@ its place and renamed as a save is, then remove it (`store::probe`). When it
 fails, they refuse with the place and the cause (`code_wiki_store_unwritable`)
 and nothing is paid.
 
+**Mutants (on the final code, a copy with its own target, the lot's 59
+wiki tests as witnesses, green at the base).** All nine of the rules are
+killed: the line looked for alone, a window found twice taken for valid,
+"to review" counted valid, "to review" given to the answer, the trusted
+project's marks ignored, an unreadable rules file read as empty, the number
+of names read by the name before opening instead of the descriptor (killed
+by the property alone, through a link made once the file is open), more than
+one name admitted, and the trial write made after the spending. Of the
+second counter-review's eight, five are killed as they now read (the symbol
+left out of the window, the CLI's marks taken at the app's place in
+`cli::prepare` and in `cli_scope`, `status` asking the keychain, an
+ambiguous sentence given), and four have nothing left to mutate: the walk of
+the secrets by the standard walker, an unreadable folder taken as seen, an
+unfinished index of C3.5 ignored, and a file of two names admitted without a
+home (a1, a5, a6, a7). Their branches are gone with the walk; what they
+weakened is the one rule now, whose mutant (more than one name admitted) is
+killed.
+
 **No paid measure.** None was needed: the rules are proved by their
 properties, examples and mutants, with played models.
