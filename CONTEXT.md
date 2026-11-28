@@ -2190,6 +2190,17 @@ never runs the repository's hooks: the person runs them by committing
 from their terminal (the panel copies the message, never a command).
 _Avoid:_ "source control", "the agent commits".
 
+**Meeting spec** — what a meeting note's transcript gives a code run (lot
+C8.4, ADR-0146): its decisions, constraints, acceptance criteria, open
+questions and the files it points at, as fields. A model proposes it on the
+person's click, the person reads, edits and accepts it on a folder they
+chose, and the chat it starts runs in Plan mode; the pull request opened
+from that chat cites the note and the passage (`subrosa://note/<id>` and its
+times), never a word of the meeting. Text from a meeting grants nothing: a
+line that approves, allows or asks for a mode is **set aside**, and so is a
+line copied word for word. Still one note: no meeting object.
+_Avoid:_ "ticket", "meeting task" as a thing of its own, "issue".
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote

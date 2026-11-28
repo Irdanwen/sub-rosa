@@ -244,13 +244,10 @@ pub fn run() {
             .plugin(tauri_plugin_fs::init());
     }
 
-    // Single-instance MUST register before the deep-link plugin so it owns
-    // the second-launch handoff: when a deep link fires while the app is
-    // already running, the OS launches a new instance, single-instance
-    // forwards argv (which includes the URL on macOS) to the live instance,
-    // and tauri-plugin-single-instance's `deep-link` feature wires that into
-    // the deep-link plugin's `on_open_url` event so we hear one signal in
-    // both cold-launch and warm-launch cases.
+    // Single-instance MUST register before the deep-link plugin: a deep link
+    // to a running app launches a second instance, whose argv (the URL on
+    // macOS) single-instance forwards, and its `deep-link` feature wires it
+    // into `on_open_url`: one signal on cold and warm launches alike.
     #[cfg(desktop)]
     {
         if should_register_single_instance_plugin() {
@@ -281,10 +278,9 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Launch-at-login. LaunchAgent (not AppleScript) so the entry
-        // survives macOS upgrades and shows up under System Settings ->
-        // General -> Login Items. Enabling/disabling stays a user action in
-        // Settings and onboarding; registering the plugin alone changes
-        // nothing.
+        // survives macOS upgrades and shows in System Settings -> General ->
+        // Login Items. Turning it on stays the person's action in Settings
+        // and onboarding: registering the plugin alone changes nothing.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -730,6 +726,10 @@ pub fn run() {
             code::surface::modes::code_auto_person_said,
             code::surface::modes::code_plan_read,
             code::surface::modes::code_plan_approve,
+            code::meeting::commands::code_meeting_propose,
+            code::meeting::commands::code_meeting_for_note,
+            code::meeting::commands::code_meeting_accept,
+            code::meeting::commands::code_meeting_bind,
             code::surface::files::code_file_save,
             code::surface::files::code_editors,
             code::surface::files::code_open_in_editor,

@@ -1,0 +1,250 @@
+//! From a meeting to a pull request (lot C8.4, idea 4 of the Code plan,
+//! ADR-0146).
+//!
+//! A meeting note's transcript gives a **meeting spec** (decisions,
+//! constraints, acceptance criteria, open questions, the files it points
+//! at), which the person reads, edits and accepts, on a folder they chose;
+//! the run it starts is in Plan mode, the plan's approval switches it to
+//! Build (lot C2.5), and the pull request opened from that chat cites the
+//! note and the passage, never a word of the meeting.
+//!
+//! The rules, each a test and a mutant:
+//!
+//! - **What a meeting says is untrusted text.** The spec reaches the run as
+//!   its first message, delivered by the runtime and so never the person's
+//!   words (`auto::labels`, C8.1): no typed words are recorded for it. An
+//!   item that claims an approval, a permission or a mode is set aside and
+//!   never rendered ([`spec::claims`]). Nothing a meeting says approves a
+//!   plan (only `code_plan_approve`, from the window) or starts a run.
+//! - **Proposed, never applied.** The model's answer is a `proposed` row
+//!   nothing can start from; only the person's gesture, the window's accept
+//!   ([`commands::code_meeting_accept`], a `PersonGesture`), makes it
+//!   `accepted`, by the print of what they read; the run is bound once, in
+//!   Plan, on that folder, by that print ([`bind_with`]).
+//! - **The meeting stays on the device.** The transcript goes to one model,
+//!   in a TEE, on the person's click ([`propose`]); an item copying the
+//!   meeting word for word is set aside; the run's message, the repository
+//!   and the pull request get the spec and a citation, never a turn. The
+//!   rows are local only.
+//! - **The repository's rules hold.** The run is an ordinary Code mode run
+//!   (jail, the person's rules, `secret_file`); the folder's outline names
+//!   no secret file ([`outline`]). Without a sandbox (Windows), the panel
+//!   says so ("No sandbox"), and Auto is never offered from here.
+//! - **No silent fallback.** One model; a failure proposes nothing.
+
+pub mod outline;
+pub mod propose;
+pub mod spec;
+pub mod store;
+
+#[cfg(test)]
+mod gate_tests;
+#[cfg(test)]
+mod tests;
+
+pub mod commands;
+
+use std::path::Path;
+
+use serde::Serialize;
+use sqlx_sqlite::SqlitePool;
+
+use crate::code::auto::authority::PersonGesture;
+use crate::domain::types::AppError;
+use crate::longform::chunk::Turn;
+use propose::{Proposer, MEETING_SPEC_PROMPT_VERSION};
+use spec::{Admitted, SetAside, Spec};
+use store::{NewTask, Status, Task};
+
+/// Whether the run a task starts is under an OS sandbox on this system.
+pub const SANDBOXED: bool = cfg!(target_os = "macos");
+
+fn nonce() -> String {
+    use rand::RngCore as _;
+    let mut bytes = [0_u8; 12];
+    rand::rng().fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn new_id() -> String {
+    format!("mtask_{}", uuid::Uuid::now_v7().simple())
+}
+
+/// Asks the model, once, for a spec of the meeting `turns` on `folder`
+/// (canonical), and keeps it as a `proposed` task.
+pub async fn propose_with(
+    pool: &SqlitePool,
+    proposer: &dyn Proposer,
+    note_id: &str,
+    title: &str,
+    turns: &[Turn],
+    folder: &Path,
+    outline: &[String],
+) -> Result<Task, AppError> {
+    if turns.iter().all(|turn| turn.text.trim().is_empty()) {
+        return Err(AppError::new(
+            "code_meeting_no_transcript",
+            "This note has no transcript to plan from yet.",
+        ));
+    }
+    if propose::transcript_chars(turns) > propose::MAX_TRANSCRIPT_CHARS {
+        return Err(AppError::new(
+            "code_meeting_too_long",
+            "This meeting is too long for one spec. Split the recording, or write the task in a chat.",
+        ));
+    }
+    let prompt = propose::prompt(title, turns, outline, &nonce());
+    let reply = proposer
+        .propose(&prompt)
+        .await
+        .map_err(propose::Failure::error)?;
+    let candidate = propose::parse(&reply.content, outline)
+        .map_err(|_| propose::Failure::Unreadable.error())?;
+    let admitted = spec::admit(candidate, turns, outline);
+    let passage = spec::passage(&admitted.spec, turns);
+    let id = new_id();
+    let folder = folder.to_string_lossy();
+    store::insert(
+        pool,
+        &NewTask {
+            id: &id,
+            note_id,
+            folder: &folder,
+            proposed: &admitted,
+            passage,
+            model: &reply.model,
+            prompt_version: MEETING_SPEC_PROMPT_VERSION,
+            cost_usd: Some(reply.cost_usd),
+        },
+    )
+    .await?;
+    store::get(pool, &id)
+        .await?
+        .ok_or_else(|| AppError::new("code_meeting_failed", "The proposal was not kept."))
+}
+
+/// What the window gets for a spec the person accepted: the run's first
+/// message, rendered here, and the print to bind it by.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Accepted {
+    pub task_id: String,
+    pub folder: String,
+    pub spec: Spec,
+    /// What this acceptance set aside of the person's edits.
+    pub set_aside: Vec<SetAside>,
+    pub prompt: String,
+    pub print: String,
+}
+
+/// The person accepts `edited` for the task: admitted again (a meeting
+/// grants nothing, even through an edit), kept with its print.
+pub async fn accept_with(
+    pool: &SqlitePool,
+    by: &PersonGesture,
+    task_id: &str,
+    edited: Spec,
+    turns: &[Turn],
+    outline: &[String],
+) -> Result<Accepted, AppError> {
+    let task = store::get(pool, task_id).await?.ok_or_else(|| {
+        AppError::new(
+            "code_meeting_unknown",
+            "This spec is no longer there. Propose a new one.",
+        )
+    })?;
+    let Admitted { spec, set_aside } = spec::admit(edited, turns, outline);
+    if spec.is_empty() {
+        return Err(AppError::new(
+            "code_meeting_empty",
+            "The spec has no decision, constraint or acceptance criterion to plan from.",
+        ));
+    }
+    let print = spec::print(&spec, &task.folder, &task.note_id);
+    let passage = spec::passage(&spec, turns);
+    store::accept(pool, task_id, by, &spec, &print, passage).await?;
+    Ok(Accepted {
+        task_id: task.id,
+        folder: task.folder,
+        prompt: spec::render(&spec, &nonce()),
+        spec,
+        set_aside,
+        print,
+    })
+}
+
+/// Binds the accepted task to the run of the chat `session_id` started for
+/// it: refused unless the person accepted this print, and the chat's run
+/// is running, in Plan, on the task's folder. Once.
+pub async fn bind_with(
+    pool: &SqlitePool,
+    task_id: &str,
+    session_id: &str,
+    print: &str,
+) -> Result<(), AppError> {
+    let task = store::get(pool, task_id).await?;
+    let accepted = task.as_ref().is_some_and(|task| {
+        task.status == Status::Accepted && task.print.as_deref() == Some(print)
+    });
+    let Some(task) = task.filter(|_| accepted) else {
+        return Err(AppError::new(
+            "code_meeting_not_accepted",
+            "Accept the spec as it is shown before starting a run from it.",
+        ));
+    };
+    let run = crate::code::runs::latest_for_session(pool, session_id).await?;
+    let Some(run) = run.filter(|run| {
+        // The row's own word, never `Mode::parse` (which reads anything
+        // unknown as Plan).
+        run.status == "running"
+            && run.mode == crate::code::surface::modes::Mode::Plan.as_str()
+            && run.folder == task.folder
+    }) else {
+        return Err(AppError::new(
+            "code_meeting_run_refused",
+            "A run from a meeting starts in Plan mode on the folder you chose. Start it again from the note.",
+        ));
+    };
+    store::launch(pool, task_id, print, &run.id, session_id).await
+}
+
+/// The citation the pull request of the chat `session_id` carries, when its
+/// run was born of a meeting.
+pub async fn citation_for_session(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Result<Option<String>, AppError> {
+    Ok(store::launched_for_session(pool, session_id)
+        .await?
+        .map(|task| spec::citation(&task.note_id, &task.passage)))
+}
+
+/// `ask` for a pull request of the chat `session_id`, citing the meeting
+/// its run was born of. The person sees the body on the confirmation card,
+/// whose print covers it.
+pub async fn cited_ask(
+    pool: &SqlitePool,
+    session_id: &str,
+    mut ask: crate::code::git_panel::github::Ask,
+) -> Result<crate::code::git_panel::github::Ask, AppError> {
+    if let Some(citation) = citation_for_session(pool, session_id).await? {
+        let body = ask.body.as_deref().unwrap_or_default();
+        ask.body = Some(spec::with_citation(body, &citation));
+    }
+    Ok(ask)
+}
+
+/// The git panel's `ask` for `action` in the chat `session_id`: a pull
+/// request it creates cites the meeting its run was born of; no other
+/// action changes.
+pub async fn ask_for_action(
+    pool: &SqlitePool,
+    session_id: &str,
+    action: crate::code::git_panel::github::Action,
+    ask: crate::code::git_panel::github::Ask,
+) -> Result<crate::code::git_panel::github::Ask, AppError> {
+    if action == crate::code::git_panel::github::Action::Create {
+        return cited_ask(pool, session_id, ask).await;
+    }
+    Ok(ask)
+}

@@ -5,6 +5,8 @@ import { requestFilmFromNote } from "../../lib/film-from-note";
 import { listFilms } from "../../lib/tauri";
 import { NoteExportMenu } from "./NoteExportMenu";
 import { NoteSummaryPanel } from "./NoteSummaryPanel";
+import { MeetingTaskPanel } from "../code/meeting/MeetingTaskPanel";
+import { isMobilePlatform } from "../../lib/mobile";
 import { IconClipboard } from "central-icons/IconClipboard";
 import { IconChevronRightSmall } from "central-icons/IconChevronRightSmall";
 import { IconBookSimple } from "central-icons/IconBookSimple";
@@ -558,7 +560,12 @@ export function NoteEditor({
           />
         ) : null}
         {activeTab === "summary" ? (
-          <NoteSummaryPanel noteId={note.id} onJumpToTime={jumpToTime} />
+          <>
+            <NoteSummaryPanel noteId={note.id} onJumpToTime={jumpToTime} />
+            {/* A code task from this meeting (lot C8.4): desktop only, and
+                only once there is a transcript to read. */}
+            {transcriptText && !isMobilePlatform() ? <MeetingTaskPanel noteId={note.id} /> : null}
+          </>
         ) : activeTab === "transcription" ? (
           <div className="transcript-view">
             {transcriptText ? (

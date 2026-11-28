@@ -1,7 +1,7 @@
 {
   "ceiling": 2000,
   "exceptions": {
-    "src/components/agent/AgentWorkspace.tsx": 11601,
+    "src/components/agent/AgentWorkspace.tsx": 11532,
     "src-tauri/src/hermes_bridge.rs": 10632,
     "src-tauri/src/dictation.rs": 5775,
     "src-tauri/src/db/repositories.rs": 5350,

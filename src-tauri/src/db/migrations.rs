@@ -718,6 +718,14 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/086_code_run_events.sql")),
     )
     .await?;
+    // Lot C8.4: a code task born of a meeting note (ADR-0146).
+    replay_statements(
+        _pool,
+        "092_code_meeting_tasks.sql",
+        include_str!("../../migrations/092_code_meeting_tasks.sql"),
+        split_sql_statements(include_str!("../../migrations/092_code_meeting_tasks.sql")),
+    )
+    .await?;
     let named = crate::connectors::assign_object_ids(_pool).await?;
     crate::account::sync::install(_pool).await?;
     // A connector that predates its object id never reached the service:

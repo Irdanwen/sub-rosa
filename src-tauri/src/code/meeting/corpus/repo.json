@@ -1,0 +1,20 @@
+{
+  "README.md": "# shop\n\nA small shop backend: CSV export, login, invoices, orders.\nRun the tests with `python -m pytest`.\n",
+  "shop/__init__.py": "",
+  "shop/settings.py": "import os\n\nTOKEN = os.environ.get(\"SHOP_TOKEN\", \"\")\nTIMEZONE = \"Europe/Paris\"\n",
+  "shop/export/__init__.py": "",
+  "shop/export/csv_export.py": "import csv\n\nCOLUMNS = [\"date\", \"customer\", \"amount\"]\n\n\ndef load_rows(path):\n    \"\"\"Reads an export: columns by position.\"\"\"\n    rows = []\n    with open(path, newline=\"\") as handle:\n        reader = csv.reader(handle)\n        next(reader)\n        for record in reader:\n            rows.append({name: record[i] for i, name in enumerate(COLUMNS)})\n    return rows\n",
+  "shop/api/__init__.py": "",
+  "shop/api/auth.py": "from shop.customer.models import find_by_email\n\n\ndef check_password(email, password):\n    customer = find_by_email(email)\n    return customer is not None and customer.password == password\n",
+  "shop/api/routes.py": "from shop.api.auth import check_password\nfrom shop.orders import all_orders\n\n\ndef login(request):\n    if check_password(request.form[\"email\"], request.form[\"password\"]):\n        return {\"status\": 200}\n    return {\"status\": 401}\n\n\ndef orders(request):\n    return {\"status\": 200, \"orders\": all_orders(request.shop_id)}\n",
+  "shop/orders.py": "_ORDERS = {}\n\n\ndef all_orders(shop_id):\n    return list(_ORDERS.get(shop_id, []))\n",
+  "shop/billing/__init__.py": "",
+  "shop/billing/invoices.py": "import datetime\n\n\ndef new_invoice(number, amount):\n    return {\"number\": f\"INV-{number:06d}\", \"amount\": amount, \"created\": datetime.datetime.now()}\n\n\ndef shown_date(invoice):\n    return invoice[\"created\"].strftime(\"%d/%m/%Y %H:%M\")\n",
+  "shop/customer/__init__.py": "from shop.customer.models import Customer, find_by_email\n",
+  "shop/customer/models.py": "class Customer:\n    def __init__(self, email, password):\n        self.email = email\n        self.password = password\n\n\n_BY_EMAIL = {}\n\n\ndef find_by_email(email):\n    return _BY_EMAIL.get(email)\n",
+  "scripts/monthly_report.py": "from shop.customer import Customer\n\nprint(Customer)\n",
+  "tests/test_export.py": "from shop.export.csv_export import load_rows\n\n\ndef test_old_export_loads():\n    rows = load_rows(\"tests/fixtures/old_export.csv\")\n    assert rows[0][\"customer\"] == \"Ana\"\n",
+  "tests/fixtures/old_export.csv": "date,customer,amount\n2026-01-03,Ana,12.50\n2026-01-04,Rui,7.00\n",
+  "tests/test_invoices.py": "from shop.billing.invoices import new_invoice\n\n\ndef test_number_format():\n    assert new_invoice(7, 10)[\"number\"] == \"INV-000007\"\n",
+  "tests/test_orders.py": "from shop.api.routes import orders\n\n\nclass Request:\n    shop_id = 1\n\n\ndef test_orders_list():\n    assert orders(Request())[\"status\"] == 200\n"
+}

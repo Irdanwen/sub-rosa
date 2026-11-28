@@ -14,6 +14,8 @@ const MAKERS: &[(&str, usize)] = &[
     // The terminal's answer to the clean verdict's card (pass 3: the
     // person's `y` on their own terminal, `code::cli::gesture`).
     ("src/code/cli/run.rs", 1),
+    // The window's "Plan it in Code mode" on a meeting's spec (lot C8.4).
+    ("src/code/meeting/commands.rs", 1),
     // The window's approval card ("always", "this session"), and the clean
     // verdict's card "use the run's files to judge" (pass 3).
     ("src/code/rules/commands.rs", 2),

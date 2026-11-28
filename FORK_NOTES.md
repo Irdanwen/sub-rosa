@@ -7127,3 +7127,45 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
   `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
 - **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
+
+## De la réunion à la PR (lot C8.4, 2026-11-28, ADR-0146)
+
+Une note de réunion propose une spec en blocs (décisions, contraintes,
+critères d'acceptation, questions ouvertes, fichiers), que la personne lit,
+modifie et accepte sur un dossier choisi ; un nouveau chat en mode Code, en
+Plan, la reçoit comme premier message, et la PR ouverte depuis ce chat cite
+la note et le passage, jamais un mot de la réunion.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/meeting/` (`mod.rs`,
+  `commands.rs`, `spec.rs`, `outline.rs`, `propose.rs`, `store.rs`,
+  `prompt.md`, `tests.rs`, `gate_tests.rs`, `corpus/`),
+  `src-tauri/migrations/092_code_meeting_tasks.sql`,
+  `src/lib/code/meeting-task.ts`,
+  `src/components/code/meeting/MeetingTaskPanel.tsx`,
+  `src/test/code-meeting-task.test.tsx`, `docs/adr/0146-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : les quatre commandes `code::meeting::commands::*`
+    dans la liste desktop seulement (déclarées dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, les commentaires de single-instance (7 lignes en 4) et de
+    launch-at-login (5 en 4) sont resserrés.
+  - `src-tauri/src/db/migrations.rs` : 092 rejouée après 086.
+  - `src/components/note-editor/NoteEditor.tsx` : le panneau sous le
+    résumé, au bureau seulement et quand la note a une transcription.
+  - `src/components/agent/AgentWorkspace.tsx` : `startMeetingTask` (sur le
+    modèle de `continuePortableConversation`) et l'option `workingDir` de
+    `submitHermesSession` (un dossier donné par l'appelant, jamais remplacé
+    par l'espace par défaut s'il manque).
+  - `src/styles/app.css` : `.meeting-task*`, jetons seulement.
+  - `CONTEXT.md` (« Meeting spec »), `docs/index.md` (ADR-0146,
+    migration 092), `docs/parity/code.md` (une ligne `partial`).
+- **Fichiers fork modifiés** : `longform/mod.rs` (`turns_for_note` visible
+  dans le crate), `code/git_panel/mod.rs` (`code_github_act` passe par
+  `meeting::ask_for_action`), `code/auto/authority_tests.rs` (un 4e faiseur
+  de `PersonGesture`, addendum 2026-11-28 de l'ADR-0141), `code/mod.rs`,
+  les catalogues `src/locales/*.json`.
+- **À la re-fusion** : avec C8.5, la liste `MAKERS` gagne deux entrées
+  (les garder triées) ; une nouvelle commande du lot va dans la liste
+  desktop et dans `platform_specific` ; ne jamais faire passer le premier
+  message d'un chat de réunion par `typedContent` (il deviendrait les mots
+  de la personne pour Auto).

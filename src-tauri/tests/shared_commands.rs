@@ -146,6 +146,12 @@ fn platform_specific(name: &str) -> bool {
         "code::git_panel::code_git_branch",
         "code::git_panel::code_git_stash",
         "code::git_panel::code_github_act",
+        // A code task from a meeting note (lot C8.4) starts a desktop code
+        // run, which a phone has not.
+        "code::meeting::commands::code_meeting_propose",
+        "code::meeting::commands::code_meeting_for_note",
+        "code::meeting::commands::code_meeting_accept",
+        "code::meeting::commands::code_meeting_bind",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }
