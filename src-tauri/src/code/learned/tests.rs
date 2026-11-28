@@ -838,3 +838,46 @@ fn judge_refuses_in_its_order() {
     });
     assert_eq!(judge(&project, &candidate), Err(Refusal::ToolRefused));
 }
+
+#[test]
+fn the_window_s_requests_read_as_it_writes_them() {
+    use super::commands::Request;
+    let edit: Request = serde_json::from_value(serde_json::json!({
+        "action": "answer",
+        "sessionId": "chat-1",
+        "id": "r-1",
+        "answer": "edit",
+        "rule": {"kind": "instruction", "text": "Use tabs."},
+    }))
+    .unwrap();
+    assert!(matches!(
+        edit,
+        Request::Answer { ref session_id, ref id, answer: Answer::Edit { ref rule } }
+            if session_id == "chat-1" && id == "r-1" && *rule == instruction("Use tabs.")
+    ));
+    let accept: Request = serde_json::from_value(serde_json::json!({
+        "action": "answer", "sessionId": "chat-1", "id": "r-1", "answer": "accept",
+    }))
+    .unwrap();
+    assert!(matches!(
+        accept,
+        Request::Answer {
+            answer: Answer::Accept,
+            ..
+        }
+    ));
+    let noted: Request = serde_json::from_value(serde_json::json!({
+        "action": "note",
+        "sessionId": "chat-1",
+        "noted": [{"gesture": "fix_request", "path": "a.ts", "words": "No any.", "part": "@@ x"}],
+    }))
+    .unwrap();
+    assert!(
+        matches!(noted, Request::Note { ref noted, .. } if noted[0].gesture == Gesture::FixRequest)
+    );
+    // An answer the window cannot send is refused, never read as another.
+    assert!(serde_json::from_value::<Request>(serde_json::json!({
+        "action": "answer", "sessionId": "chat-1", "id": "r-1", "answer": "allow",
+    }))
+    .is_err());
+}
