@@ -127,6 +127,8 @@ fn export_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("SUBROSA_LEARNED_EXPORT").map(std::path::PathBuf::from)
 }
 
+// The export goes on the output too, for a lane whose files stay where it ran.
+#[allow(clippy::print_stdout)]
 fn write_lines(dir: &Path, name: &str, lines: &[serde_json::Value]) {
     std::fs::create_dir_all(dir).unwrap();
     let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
@@ -175,6 +177,8 @@ fn repeats(task: &Task, answer: &str) -> bool {
     regex::Regex::new(&task.violation).unwrap().is_match(answer)
 }
 
+// The measure is printed: the per-review verdicts are the report.
+#[allow(clippy::print_stdout)]
 #[tokio::test]
 async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
     let reviews: Reviews = serde_json::from_str(REVIEWS).unwrap();

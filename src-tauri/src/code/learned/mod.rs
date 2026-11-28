@@ -184,7 +184,7 @@ pub fn normal(text: &str) -> String {
         .join(" ")
         .to_lowercase();
     collapsed
-        .trim_end_matches(|c: char| matches!(c, '.' | '!' | ';' | ':' | ','))
+        .trim_end_matches(['.', '!', ';', ':', ','])
         .trim()
         .to_string()
 }
