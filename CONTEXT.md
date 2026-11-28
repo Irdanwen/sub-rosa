@@ -1869,21 +1869,28 @@ and its **passages** (pieces of its files): keywords and BGE-M3 vectors fused
 by RRF (lot C8.3, ADR-0144). It stays on the device, sealed; secret files
 never enter it. A **reading** reads again only what changed (by fingerprint);
 a wiki older than its files is **stale** and says so; a **citation** keeps
-its line's text and its **window** (the line, the two lines above and the two
-below it, the edge of the file included, and the definition around it) and
-is checked every time it is read: it is valid only where its whole window is
-found, and then it **holds** (at its place) or **moved** (found exactly once
-elsewhere); otherwise it is **ambiguous** (the window found several times),
-**to review** (French *à revoir*: the line's text is still there, its window
-is not) or **gone** (neither), and none of these three is given. A **file of
-several names** (French *fichier à plusieurs noms*: a hard link, more than
-one name for one file, asked of the open descriptor) never enters the wiki,
-whatever it is; the status says which. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
+the **fingerprint** of the whole file it was read from and is checked every
+time it is read: it **holds** while the file is unchanged, is **to review**
+(French *à revoir*) once the file changed in any way, until the file is read
+again, and is **gone** once the file left the snapshot; only a citation that
+holds is given, and no line is ever looked for elsewhere. A **page**'s
+**sources** are the files it was written from (a folder's page, its files';
+the architecture, its pages'), with their fingerprints: a page one of whose
+sources changed is **to review** (given, and said so), a page one of whose
+sources left the snapshot (removed, marked as a secret, of several names,
+unreadable) is **withheld** (French *retenue*: given to no one, the person or
+a model, until a reading writes it again), and both are counted as stale. A
+**file of several names** (French *fichier à plusieurs noms*: a hard link,
+more than one name for one file, asked of the open descriptor) never enters
+the wiki, whatever it is; the status, a reading and an answer's note say
+which. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
 dock's Wiki tab the person's. An answer is the repository's text (trust label
 `repo`), never the person's word.
 _Avoid:_ "documentation" (the repository's own), "summary" (the long-form
-summary's), "memory" (the person's facts), "context" for a citation's
-window (the word of the second pass, which looked at fewer lines), "stale"
+summary's), "memory" (the person's facts), "moved" (French *déplacée*) and
+"ambiguous" for a citation, and "window" or "context" for what it keeps
+(the fourth and second passes' words, removed by the fifth: no citation is
+ever moved to another line), "stale"
 for a citation to review (stale is the wiki's, when a file changed), "repo map" for the wiki (the
 **repository map**, Aider's PageRank of definitions, is a measured option of
 the answers, off unless the measure says otherwise).

@@ -461,3 +461,131 @@ killed.
 
 **No paid measure.** None was needed: the rules are proved by their
 properties, examples and mutants, with played models.
+
+## Addendum 2026-11-28: rules that guess nothing, fifth pass
+
+**This corrects the fourth addendum, which said the citations closed (M3,
+M4).** They were not. The third counter-review (7.0/10) showed that a window
+can already be found twice when it is made: the line of one of two `cfg`
+twins whose bodies are longer than a window, changed, was "moved" to the
+other twin's line and given there; a deleted block that a twin slid into
+"held" at its place; and a property following each line's origin through
+generated edits found 129 of 50,718 valid citations pointing at another
+line. The fourth pass's property could not see it, because its oracle was
+the rule itself. Four passes had each corrected a shape of a line moving, and
+each correction was got round by another shape. This pass stops chasing
+shapes.
+
+**A citation is valid only while its file has not changed (M6).** A citation
+keeps the fingerprint of the whole file it was read from (`Cite::file`, the
+SHA-256 of its bytes, the very fingerprint `FileState::hash` keeps and the
+refresh compares). Read again, it **holds** while the file has that
+fingerprint, is **to review** once it has another, and is **gone** once the
+file left the snapshot. Only a citation that holds is given. No line is
+looked for anywhere: "moved", "ambiguous" and the window are removed. The
+price, said plainly: between two readings, any change to a file, even far
+from the cited line, puts every sentence citing that file to review, and
+those sentences are not given until the next reading reads that file again
+(one map pass, by the refresh by fingerprints that already reads changed
+files one by one). In exchange, no citation is ever false. Property:
+`m6_a_valid_citation_points_at_its_own_line`, the audit's own, follows each
+line's origin through 1,500 generated files in four languages (insertions,
+deletions, copied ranges, blocks pasted twice, changed lines, swaps, moved
+blocks) on a seed drawn at each launch and printed: no valid citation points
+at another line of a changed file. A history that leaves the file byte for
+byte as it was read (two equal lines swapped, a line deleted and written
+again) is counted apart: no observer can tell it from no edit, and every
+sentence of it holds. The third counter-review's tests (`audit3_m4_*`) are
+now in the lot (`audit3_tests.rs`, adapted to the API only) and green. The
+store's shape is 4: a wiki of shape 3 is read again, paid.
+
+**A page is worth no more than its worst source (M7).** Every page keeps the
+files it was written from with their fingerprints (`Page::sources`): a
+file's page its file, a folder's page its files' pages' files, the
+architecture its pages' files. A page one of whose sources changed is **to
+review**: given, marked so to the model, and counted. A page one of whose
+sources left the snapshot (removed, marked as a secret, of several names,
+unreadable) is **withheld**: never given, to the person or to a model, in
+its summary, its sentences or their vectors, and never fed to the
+architecture, until a reading writes it again. The state counts both
+(`review_pages`, `withheld_pages`), and `stale_count` includes them; the
+manifest keeps, for each such page, the digests of its sources' paths and
+fingerprints (never a name), so `status` without the key counts them too.
+Test: a file read, then taken out in each of the four ways, then a question:
+nothing of it goes to the model or to the embeddings, in clear or in a
+summary; the next reading writes the pages again without it. The same
+through the real CLI, with a fake operator that keeps every body (see the
+pass's report).
+
+**The store's trial write has a name of its own (M8).** `store::probe` writes
+under `.<folder id>.<random>.probe`, beside the wiki, and needs no lock: it
+runs before the folder's lock is taken. Trials made together (eight threads
+let go at once, forty times, and eight questions of the person at once
+through the real path) are all granted and leave nothing.
+
+**The rules file has one strict shape (B17).** An object whose only field is
+`rules`, each rule of the fields a rule has and no other
+(`deny_unknown_fields`, a map required at the root). "No rules" is an absent
+file or `{"rules": []}`, the shape the app writes, however spaced; `{}`, a
+list at the root, a misspelt or extra field, and a link to nothing are files
+that cannot be read: the wiki reads nothing (B11's rule), and the run sees
+the file as set aside, as it sees any file it cannot read.
+
+**The first save that fails stops the reading (B18).** A reading stops at
+the first save that fails: no call is made after it, the calls under way
+are dropped, what was paid is counted, and the reading returns
+`code_wiki_not_kept` with the place and the cause, in six languages. A
+question whose additions cannot be kept still gives the answer it paid for,
+and its note says so. The trial write is the size the wiki is expected to
+take (`store::expected_bytes`: what is kept now, or twice the folder's text
+and 4 KiB a file, whichever is larger, and 64 KiB): a disk with room for a
+trial and not for the wiki is refused before anything is paid. The price:
+every reading and every question writes that many bytes once, then removes
+them.
+
+**What a rule left out is said where it is read (B19, B21).** The status, a
+reading's output (`several_names`, `several_names_count`,
+`project_rules_lapsed`, and a sentence on the CLI's stderr) and an answer's
+note (what the agent reads) name the files of several names, and say when a
+trusted project's own rules no longer count because it changed since the
+trust (as the run computes it: the trust no longer holds).
+
+**The number of a file's names on Windows (B20).** On Windows it is asked of
+the open handle (`GetFileInformationByHandle`, `nNumberOfLinks`, through the
+`windows` crate already depended on), with the same rule as unix; where it
+cannot be asked at all, no file is read. The function compiles and passes
+clippy for `x86_64-pc-windows-msvc` against `windows` 0.62.2; the whole
+crate cannot be checked for that target on this Mac (`ring` needs a Windows
+C compiler). The real trial waits for the Windows PC.
+
+**The two questions of a file's names, tested (B22).** A test hook between
+them (`source::BETWEEN_FSTATS`) makes a name only the second sees: the file
+is left out. A FIFO of two names, filled by the test, is left out with its
+bytes still in the pipe (its control, a FIFO of one name, is read and
+emptied): "left out without being read" is now a test.
+
+**Mutants (on the final code, a copy with its own target and no debug
+information, the lot's 84 wiki tests as witnesses, green at the base of each
+of the two passages).** All twenty are killed: a citation validated by its
+line at its place instead of its file's fingerprint (in `cite` and in the
+answer's context), a page given though a source left the snapshot,
+`stale_count` blind to the pages written from files, a withheld page's
+sentences sent to the embeddings (it survived once, because the test read
+with vectors already made; the test now reads without, and it is killed), a
+fixed name for the trial write, an unknown field accepted at the root of the
+rules file or in a rule, a link to nothing read as an absent file, a reading
+that goes on after a failed save, either question of a file's names alone,
+a trusted project's fallen rules not said, a reading that does not name the
+files of several names; and of the third counter-review's ten, the six that
+still read as they did or moved only (the dock's scope without the trust
+answers, an unreadable file read as empty, the project's file ignored, the
+trial skipped for a question, the answer and the status silent about the
+files of several names), and three that are now the pass's own (the
+`fstat` before or after alone, the line alone at its place). The tenth (the
+window narrowed to the line) has nothing left to mutate: the window is gone.
+The witness `questions_asked_together_never_share_a_remainder` was green 100
+times in 100.
+
+**No paid measure.** None was needed: the rules are proved by their
+properties, examples and mutants, and by the real CLI with a fake operator,
+with played models.
