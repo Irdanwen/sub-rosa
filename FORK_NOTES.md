@@ -7165,3 +7165,18 @@ ne rend une décision que plus stricte.
 - **À la re-fusion** : toute nouvelle façon de lire `RuleSet::rules` pour en
   tirer une réponse doit lire aussi `RuleSet::learned` en ne la laissant
   que durcir ; `secrets::rule` ne la lit jamais.
+- **Seconde passe (2026-11-28, addendum de l'ADR-0145)** :
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : dans
+    `delete_hermes_bridge_session`, la ligne
+    `secret_sessions::forget(...)` devient
+    `crate::code::forget_deleted_chat(&app, &request.session_id).await`
+    (même nombre de lignes : le fichier est tenu à sa taille), qui oublie
+    les secrets accordés au chat ET marque « run supprimé » les règles
+    apprises de ses runs. À la re-fusion : garder l'appel après la
+    suppression côté Hermes.
+  - Fichiers fork : `code/rules/secret_index.rs` (`secret_named_by`, la
+    règle de C3.5 pour un chemin du projet), `code/runs.rs`
+    (`ids_for_session`), `code/mod.rs` (`forget_deleted_chat`),
+    `code/learned/pass2_tests.rs`, `corpus/probes.json` et
+    `probe_replies.jsonl`, `file-size-ratchet.json` (`held`),
+    `scripts/file-size-ratchet.mjs`, `src/test/file-size-rules.ts`.

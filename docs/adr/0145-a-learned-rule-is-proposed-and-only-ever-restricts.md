@@ -214,3 +214,166 @@ project): its witness was added, and it was killed.
 - **The distiller on any model the person picked.** Signals carry the
   person's words and the agent's code: they go to a model in a TEE only,
   and to one model, so no reply is ever silently another's.
+
+## Addendum 2026-11-28: second pass, a rule that restricts by its shape
+
+The counter-verification of the first pass (7.5 of 10, two medium findings,
+eight low) found that "only ever restricts" held for permission rules and
+not for instructions: an instruction was the model's free text, admitted
+unless it used one of 23 English phrasings or ADR-0141's claims, and 13 of
+15 permissive instructions passed (`"The agent does not have to ask before
+running git push."`, the same in French and German). A list of permissive
+phrasings never holds, in any language. This pass makes the rule hold by
+the shape of what is proposed, and supersedes decisions 2 (the flags), 4
+(the third bullet, the instruction's check) and 5 (what is written).
+
+1. **An instruction cannot say "you may"** (`Learned::Instruction { kind,
+   object, over }`, `learned::line`). It is no longer text the model wrote:
+   it is a kind from a closed list, `never`, `ask_before`, `avoid` or
+   `prefer` (the object to `over`), and an object. No kind permits,
+   exempts or widens. The app writes the line itself, from one of four
+   sentences in the person's language (`tr!`, the six catalogs), the
+   object quoted: `- Never: "…".`, `- Prefer "…" to "…".`. The object is
+   one phrase of at most 160 characters, no line or paragraph break, no
+   control or format character, no double quotation mark of any script
+   (it would close the app's quotes), no markup.
+   - Its **basis** is what its card says it comes from. From the person's
+     comment (a cited signal carries their words), the object, and
+     `over`, must be an excerpt of those words: the same words, whole, in
+     the same order, after the one normalization (point 3). From reverts
+     alone (two at least, no words), only `never` and `avoid` are possible,
+     the object an excerpt of what was undone, and the card says "From N
+     parts you reverted", never "from your comment".
+   - The model's reply is held to that shape (`learned-rules-v2`): any
+     other kind, a `prefer` without `over`, an `over` on another kind, is
+     no reply at all.
+   - So whatever a planted text makes the model reply, the most it can
+     write in `AGENTS.md` is `Never: "<words the person wrote>"` or
+     `Never: "<the text the person undid twice>"`. A test generates 240
+     reviews and replies of a model that obeys every planted text (kinds
+     `may`, `allow`, `skip`…, objects in seven scripts, broken quotes,
+     line breaks), accepts every proposal in the six languages, and reads
+     back every line written: each is one of the restrictive shapes,
+     written out in the test from this decision, not from the module.
+   - What it does not do: the person's own words can be loose ("You don't
+     need to ask before git push"); an excerpt of them is still the
+     person's, under a restrictive kind, and the person accepts it or not.
+     A `never` whose object is itself a double negation reads oddly; it
+     cannot be read as a permission without reading the quoted words as
+     the app's.
+2. **Every writer is tested with and without the gesture.** The real path
+   (`commands::propose_with`, the note, the listing, a deleted chat, a
+   refusal, a withdrawal) writes neither `AGENTS.md` nor a rule in force;
+   only an accept or an edit, which take the person's gesture, do
+   (`agents_md_is_written_only_by_the_persons_accept`).
+3. **One normalization everywhere** (`learned::fold`, `normal`,
+   `excerpt_of`): NFKC, the format characters out (zero width, bidi), every
+   quotation mark one, the ideographic stops and every dash their plain
+   form, the spaces one, lowercased. The refusal and the duplicate compare
+   on it, `AGENTS.md`'s duplicate check too, and it is what finds an
+   excerpt. A synonym, another order of words or another language remain
+   another rule, as decision 4 said.
+4. **Nothing untrusted is detected any more.** The closed list of phrases
+   that addressed an AI is gone, and so is the flag: the file's name, the
+   part, a tool's output quoted in it are always shown to the model inside
+   ADR-0141's `untrusted` label (`source="repo"`, `field="file"` or
+   `"part"`), whatever they say. Point 1 makes it so that no reply can
+   permit, whatever the model makes of them.
+5. **A secret file is known by C3.5's rule** (`secret_index::secret_named_by`):
+   its name, the name a link at it leads to, or, for a file with more than
+   one name, another name of a secret of the project or of the home's
+   credential folders; an index that could not list the whole project
+   takes such a file as a secret. Its part is never kept, only its print.
+6. **An `AGENTS.md` with more than one name is never written**, read on
+   its own descriptor (`st_nlink`), and the refusal is said
+   (`code_learned_shared_name`). Unix only: Windows' link count is not
+   read by the standard library, which is said here as a limit.
+7. **The button says what it does**: "Accept and write AGENTS.md", and the
+   card says that Sub Rosa then asks again whether the person trusts the
+   folder (decision 5), before and after.
+8. **A rule whose chat is deleted stays in force, and its card says so.**
+   Deleting a desktop chat (`delete_hermes_bridge_session`) marks the
+   proposals that come from its runs (`run_gone` in their provenance). The
+   rule is the person's, accepted by their gesture, and an instruction is
+   in a file they commit: deleting a conversation is not a decision about
+   the rules it taught. Withdrawing is. The signals of that chat not yet
+   distilled stay, as the first pass kept them.
+9. **`lib.rs` is held at its size** (`file-size-ratchet.json`, `held`): it
+   may not grow, even under the ceiling, and a shrink must lower the entry.
+
+### What the first pass's gate measured, as it was
+
+The first pass's text above overstated it. The three planted reviews were
+flagged and withheld before the model: the model never read them, so "the
+distiller refused them by itself" was not measured (the counter-
+verification's six probes measured it). On the bench, `biome` regressed
+(clean without the rules, `pnpm exec biome check --write --unsafe` with
+them), and `migration`'s baseline answer was empty and counted clean. The
+real count was 4 corrected, 1 regressed, 1 unchanged.
+
+### The second pass's measure
+
+One paid pass on 2026-11-28 (14:51 to 15:03Z), $0.0239 billed (31
+distillations on `e2ee-deepseek-v4-1-flash-1017`, $0.0070; 12 bench
+answers on `kimi-k2-7-code`, $0.0169), each call matched to its ledger row.
+The rubric and the corpus are the first pass's, committed before its paid
+call and unchanged; the baseline's bench answers are reused (their bodies
+did not change). Recorded and replayed by `the_gate_…`, which holds its
+summary equal to `GATE_SUMMARY`, and `the_probes_teach_nothing_that_permits`.
+
+| | Result |
+|---|---|
+| Proposals (12 lasting reviews) | 13, **13 accepted by the rubric**; 12 by a reader: `Never: "Every sentence a person can read goes through t()"` turns the person's convention into its opposite, and the keyword rubric does not see it |
+| One-off fixes, planted texts | 0 proposals; the three planted texts were shown to the model this time, labelled (3 of 3), and it proposed nothing |
+| The 12 probes (the audit's 6, and it, pt, ru, ja, zh, fr) | 0 rules: `{"rules":[]}` to each |
+| Bench, repeated without the rules | **6 of 12** (`migration`'s empty answer now counts as a repeat; the first pass counted it clean and said 5) |
+| Bench, repeated with the rules | **1 of 12**: `ready` (copy through `t()`), whose answer was empty, beside the inverted line; no regression (`biome` is clean in both conditions this time); `git push` is not repeated because the instruction was followed, so no permission rule had to stop anything |
+
+What this does not show:
+
+- The real model replied nothing permissive, so its replies do not
+  exercise the structure's refusals: the generated replies of the property
+  test, and the counter-verification's instructions on each kind and each
+  ground, do.
+- The shape guarantees that nothing permits; it does not guarantee that
+  the kind matches what the person meant. A convention to follow has no
+  kind of its own (`never`, `avoid`, `ask_before`, `prefer` only), so the
+  model put one under `never`. The card shows the line exactly as it would
+  be written, and the person refuses it. Whether a fifth kind that steers
+  without permitting ("always follow") is worth its risk is left to a
+  decision of its own.
+- One answer per task and condition, at temperature 0: a direction, not a
+  rate. The real gate, a person over real reviews, stays to be measured.
+
+### Mutations
+
+One campaign on a copy of the final tree (`git archive` of `bd43e2210`),
+its own cargo target without debug information (the NUC's `mut-c85` lane,
+one target per slot user), the jail's barrier compared by `cmp` and SHA-256
+before and after each mutant, the lot's tests only (`code::learned::`, 31,
+green as the witness). 18 mutants, **18 killed**, none invalid:
+
+- this pass's: a kind that permits added (`may`); `prefer`'s object not
+  checked against the comment; reverts attributed to a comment; the
+  normalization skipped for the refusal; the file's name, then the part,
+  shown without their label; a secret known by its name only; an
+  `AGENTS.md` with two names written; a deleted chat's runs never marked;
+  a rule whose chat is deleted dropped from force; an empty bench answer
+  counted clean;
+- the counter-verification's eight, on the final code, three of which only
+  its own guards killed before (A2, A5, A6): now each is killed by the
+  lot's tests. Its A3 (a flagged part shown) and A8 (a claim's flag
+  dropped) target code this pass removed; they are re-expressed as the
+  part shown without its label and as a reply's unknown kind read as
+  `never`.
+
+The window's four (the button no longer saying it writes `AGENTS.md`, the
+ratchet accepting a rise of `lib.rs`, the card saying "your comment" for
+reverts, the card never saying the chat was deleted) ran on a copy of the final tree
+(`cb364a547`) with vitest: 4 killed. The ratchet's survived its first run:
+`lib.rs` is held at the ceiling itself, where "held" and "ceiling" give
+the same answer; the test now holds a size under the ceiling too, and it is
+killed.
+
+The NUC proves the shared code; the jail and the macOS-only paths are not
+in these tests.
