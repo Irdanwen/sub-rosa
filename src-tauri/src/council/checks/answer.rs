@@ -19,6 +19,19 @@
 //!   say what E must return", for the pilot to read.
 //!
 //! One round per card. A rival found after it is counted, never acted on.
+//!
+//! Pass 7 (the pilot's decision): the SAME result asks the question too.
+//! When the seat's rival gives on E what the builder's code gives, E is
+//! still a question the card must settle: the rival may exploit the very
+//! hole the builder's code has, and condition (b) cannot tell them apart.
+//! The author is then told E ALONE, neither the result nor the rival
+//! ([`question`]), and answers the same way. The answer passes the same
+//! adoption, except "fails on the rival", which has no object here: the
+//! rival gives what the builder's code gives, so a check red on it is red
+//! on the builder's code too, and asking for it would presume the answer.
+//! Green on the builder's code: adopted, unlabelled; red: back to the
+//! builder, a real catch; "the card does not decide": the same sentence.
+//! It is THE round of the card: one round in all, proved or not.
 
 use serde::Deserialize;
 
@@ -33,8 +46,48 @@ pub const UNDECIDED_FENCE: &str = "subrosa-undecided";
 /// What the check author is asked: its system prompt.
 pub const SYSTEM: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done. Two implementations of the card's module both pass your checks, and on one input they give different results; one of them is the builder's, and you are not told which. Decide, by the card's own words, what the input must give, and write ONE new check file that asserts it (and the like), in the same runner and with the same imports as your checks, at a new path. If the card's words do not decide what the input must give, say so instead. Reply with one fenced block tagged subrosa-checks holding {\"ecosystem\": ..., \"files\": [{\"path\": ..., \"content\": ...}]} with the new file only, or with one fenced block tagged subrosa-undecided holding {\"why\": <one sentence>}.";
 
-/// The question: the card, the checks, the input and the two results, in
-/// an order drawn from `seed`, never saying which is the builder's.
+/// What the check author is asked on the same result (pass 7): the input
+/// alone, never a result, never the rival.
+pub const SYSTEM_SAME: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done. Your checks leave one input of the card's module open: they do not say what it must give. Decide, by the card's own words, what that input must give, and write ONE new check file that asserts it (and the like), in the same runner and with the same imports as your checks, at a new path. If the card's words do not decide what the input must give, say so instead. Reply with one fenced block tagged subrosa-checks holding {\"ecosystem\": ..., \"files\": [{\"path\": ..., \"content\": ...}]} with the new file only, or with one fenced block tagged subrosa-undecided holding {\"why\": <one sentence>}.";
+
+/// Why the author is asked (pass 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// A proved contestation: two results on E.
+    Proved,
+    /// The rival gave on E what the builder's code gives: E alone.
+    SameResult,
+}
+
+/// Whether a judged contestation asks the author a question, and which:
+/// proved, or set aside on the same result (both conditions measured by
+/// the app: every check green on the rival, the two results compared).
+#[must_use]
+pub fn asked(judged: &Contestation) -> Option<Asked> {
+    judged.proposal.as_ref()?;
+    if judged.proved {
+        return Some(Asked::Proved);
+    }
+    if judged.set_aside == Some(super::objection::SetAside::SameResult) {
+        return Some(Asked::SameResult);
+    }
+    None
+}
+
+/// The author's system prompt for that question.
+#[must_use]
+pub fn system(asked: Asked) -> &'static str {
+    match asked {
+        Asked::Proved => SYSTEM,
+        Asked::SameResult => SYSTEM_SAME,
+    }
+}
+
+/// The question: the card, the checks, the input and, on a proved
+/// contestation, the two results, in an order drawn from `seed`, never
+/// saying which is the builder's. On the same result (pass 7), the input
+/// alone: neither the result nor the rival.
 #[must_use]
 pub fn question(
     interface: &str,
@@ -49,6 +102,17 @@ pub fn question(
     );
     for file in files {
         out.push_str(&format!("\n--- {} ---\n{}\n", file.path, file.content));
+    }
+    if asked(judged) == Some(Asked::SameResult) {
+        out.push_str(&format!(
+            "\nThe input your checks leave open: {}\n",
+            judged.input
+        ));
+        out.push_str(&format!(
+            "\nIn a checks block, write \"ecosystem\": {} exactly, and a new path.\n",
+            serde_json::to_value(ecosystem).unwrap_or_default()
+        ));
+        return out;
     }
     let mut results = [
         judged
@@ -166,8 +230,11 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     let Some(judged) = round.report.contestation.clone() else {
         return refused("answer", "No contestation to answer.".into());
     };
-    let Some(rival) = judged.proposal.clone().filter(|_| judged.proved) else {
-        return refused("answer", "The contestation was not proved.".into());
+    let (Some(kind), Some(rival)) = (asked(&judged), judged.proposal.clone()) else {
+        return refused(
+            "answer",
+            "The contestation was neither proved nor the same result.".into(),
+        );
     };
     if !round.card.returned {
         return refused("answer", "The answer is the author's second batch.".into());
@@ -184,6 +251,7 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
         Answer::Undecided(why) => {
             let mut report = round.report;
             report.undecided = Some(judged.input.clone());
+            report.asked = Some(kind);
             if let Ok(value) = serde_json::to_value(&report) {
                 let _ = round.control.store.keep_report(round.control.task, &value);
             }
@@ -204,29 +272,10 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
             "The answer is new check files, at new paths.".into(),
         );
     }
-    // The new check must fail on the rival, or it pins nothing.
-    let overlay = [CheckFile {
-        path: rival.path.clone(),
-        content: rival.content.clone(),
-    }];
-    let mut extra =
-        exec::Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface);
-    extra.shared = loaded.manifest.sufficiency.shared;
-    let on_rival = exec::run_checks_with(
-        round.control.jail,
-        round.control.timeline,
-        round.control.tree,
-        ecosystem,
-        &new_files,
-        &extra,
-        &|| Ok(()),
-    );
-    let red_on_rival = on_rival.as_ref().is_ok_and(|runs| {
-        new_files
-            .iter()
-            .all(|file| super::probe::green(runs, &file.path) == Some(false))
-    });
-    if !red_on_rival {
+    // On a proved contestation, the new check must fail on the rival, or
+    // it pins nothing. On the same result the rival gives what the
+    // builder's code gives: the test has no object (pass 7).
+    if kind == Asked::Proved && !red_on(&round, &rival, &loaded, &new_files) {
         return refused(
             "pins_nothing",
             format!(
@@ -252,10 +301,45 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
         batch: &manifest.batch,
         ..round.control
     };
-    let report = exec::control(&control);
+    let mut report = exec::control(&control);
+    report.asked = Some(kind);
+    if let Ok(value) = serde_json::to_value(&report) {
+        let _ = round.control.store.keep_report(round.control.task, &value);
+    }
     match report.status {
         Status::Green | Status::GreenUnverifiable => Settled::Closed(report),
         Status::Red => Settled::BuilderWrong(report),
         _ => Settled::Refused(report.reasons),
     }
+}
+
+/// Whether every new check is red on the rival.
+fn red_on(
+    round: &Round<'_>,
+    rival: &super::objection::Rival,
+    loaded: &super::store::Loaded,
+    new_files: &[CheckFile],
+) -> bool {
+    let ecosystem = loaded.manifest.ecosystem;
+    let overlay = [CheckFile {
+        path: rival.path.clone(),
+        content: rival.content.clone(),
+    }];
+    let mut extra =
+        exec::Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface);
+    extra.shared = loaded.manifest.sufficiency.shared;
+    let on_rival = exec::run_checks_with(
+        round.control.jail,
+        round.control.timeline,
+        round.control.tree,
+        ecosystem,
+        new_files,
+        &extra,
+        &|| Ok(()),
+    );
+    on_rival.as_ref().is_ok_and(|runs| {
+        new_files
+            .iter()
+            .all(|file| super::probe::green(runs, &file.path) == Some(false))
+    })
 }

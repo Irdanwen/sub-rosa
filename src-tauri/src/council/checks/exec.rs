@@ -1522,6 +1522,9 @@ pub struct Report {
     /// The input the check author said the card does not decide (pass 6,
     /// `answer`): the card goes on with that sentence, for the pilot.
     pub undecided: Option<String>,
+    /// The round this report ends (pass 7): asked on a proved
+    /// contestation, or on the same result. `None`: no round.
+    pub asked: Option<super::answer::Asked>,
     pub at: String,
 }
 
@@ -1567,6 +1570,7 @@ fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report
         back_to_author: false,
         contestation: None,
         undecided: None,
+        asked: None,
         at: chrono::Utc::now().to_rfc3339(),
     }
 }
@@ -1782,10 +1786,11 @@ fn decide(control: &Control<'_>) -> Report {
     if done.status == Status::Green {
         if let Some(seat) = control.seat {
             let judged = contest(control, &loaded, seat);
-            // Proved: the check author is asked to fix the input, once
-            // (pass 6, `answer`). After that round a new rival is counted
-            // only: it labels nothing and blocks nothing.
-            if judged.proved && !loaded.manifest.sufficiency.returned {
+            // Proved, or the same result on the rival (pass 7): the check
+            // author is asked what the card wants for the input, once
+            // (`answer`). After that round a new rival is counted only: it
+            // labels nothing and blocks nothing.
+            if super::answer::asked(&judged).is_some() && !loaded.manifest.sufficiency.returned {
                 done.back_to_author = true;
             }
             done.contestation = Some(judged);
@@ -1942,6 +1947,11 @@ fn contest(
         // The seat's model refused: said, with its cause; no other model.
         Err(objection::SeatFailure::ModelRefused(cause)) => {
             return set_aside(SetAside::SeatRefused, String::new(), cause)
+        }
+        // Cut at its tokens, or empty (pass 7): said with its cause,
+        // counted, never a proof, never asked again.
+        Err(objection::SeatFailure::Cut(cause)) => {
+            return set_aside(SetAside::Cut, String::new(), cause)
         }
         Err(objection::SeatFailure::Unavailable(cause)) => {
             return set_aside(SetAside::Unread, String::new(), cause)

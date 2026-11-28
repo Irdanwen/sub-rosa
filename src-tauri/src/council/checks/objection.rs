@@ -220,6 +220,10 @@ pub enum SetAside {
     OutOfDomain,
     /// The operator refused the seat's model: said, no other model asked.
     SeatRefused,
+    /// The seat's reply was cut at its tokens (`finish_reason: length`),
+    /// or came back empty (pass 7): said with its cause, counted, never a
+    /// proof, and never asked again.
+    Cut,
     /// A check failed on the rival, or could not run on it: condition (a).
     ChecksRed,
     /// The rival and the builder's code give the same result: condition (b).
@@ -289,8 +293,46 @@ pub enum SeatFailure {
     /// The operator refused the seat's model (gone upstream, unknown): said
     /// with its cause, no other model asked.
     ModelRefused(String),
+    /// The reply was cut at its tokens (`finish_reason: length`) or came
+    /// back empty (pass 7: the seat's model reasoned through its whole
+    /// budget and wrote nothing). Said with its cause; no second call.
+    Cut(String),
     /// Anything else: no key, the network, a status, a body not read.
     Unavailable(String),
+}
+
+/// What one reply of the seat used: its tokens, and what Carpe Diem says
+/// it billed (`x-carpe-cost-usdc-micro`), when it says so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Used {
+    pub prompt: u64,
+    pub completion: u64,
+    pub reasoning: u64,
+    /// Micro-USDC, from the response's header; `None` when absent.
+    pub billed_micro: Option<u64>,
+}
+
+/// Why a 200 reply holds nothing the app may read (pass 7): cut at its
+/// tokens, or empty. `None`: a reply to read.
+#[must_use]
+pub fn cut_cause(value: &serde_json::Value) -> Option<String> {
+    let choice = &value["choices"][0];
+    let reasoning = value["usage"]["completion_tokens_details"]["reasoning_tokens"]
+        .as_u64()
+        .unwrap_or(0);
+    let completion = value["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+    if choice["finish_reason"].as_str() == Some("length") {
+        return Some(format!(
+            "the seat's reply was cut at its tokens (finish_reason: length, {completion} completion tokens, {reasoning} of them reasoning)"
+        ));
+    }
+    let content = choice["message"]["content"].as_str().unwrap_or_default();
+    if content.trim().is_empty() {
+        return Some(format!(
+            "the seat's reply is empty ({completion} completion tokens, {reasoning} of them reasoning)"
+        ));
+    }
+    None
 }
 
 /// Where a key and a base come from (the app's settings, or a test's).
@@ -302,9 +344,14 @@ pub type Credentials = dyn Fn() -> Option<(String, String)> + Send + Sync;
 pub struct CarpeSeat {
     pub(crate) model: String,
     credentials: Box<Credentials>,
-    /// What the replies used, for the caller's accounting: (prompt,
-    /// completion) tokens.
-    pub(crate) used: std::sync::Mutex<Vec<(u64, u64)>>,
+    /// What the replies used, for the caller's accounting: the tokens, and
+    /// the cost Carpe Diem billed for each.
+    pub(crate) used: std::sync::Mutex<Vec<Used>>,
+    /// Pass 7: thinking switched off (`venice_parameters.disable_thinking`),
+    /// the only reasoning bound this model honours (a cap of zero). Off in
+    /// the app: the measure's own experiment on the replies that came back
+    /// empty.
+    pub(crate) no_thinking: bool,
 }
 
 impl CarpeSeat {
@@ -321,6 +368,7 @@ impl CarpeSeat {
             model: model.to_string(),
             credentials,
             used: std::sync::Mutex::new(Vec::new()),
+            no_thinking: false,
         }
     }
 }
@@ -352,7 +400,7 @@ impl super::ObjectionSeat for CarpeSeat {
             ));
         }
         let url = format!("{root}/v1/chat/completions");
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": [
                 {"role": "system", "content": SYSTEM},
@@ -361,11 +409,14 @@ impl super::ObjectionSeat for CarpeSeat {
             "max_tokens": 12000,
             "temperature": 0,
         });
+        if self.no_thinking {
+            body["venice_parameters"] = serde_json::json!({"disable_thinking": true});
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|error| SeatFailure::Unavailable(error.to_string()))?;
-        let answered: Result<(u16, String), String> = runtime.block_on(async move {
+        let answered: Result<(u16, Option<u64>, String), String> = runtime.block_on(async move {
             let client = crate::http_client::credentialed(std::time::Duration::from_secs(240))
                 .build()
                 .map_err(|error| error.to_string())?;
@@ -377,10 +428,15 @@ impl super::ObjectionSeat for CarpeSeat {
                 .await
                 .map_err(|error| error.to_string())?;
             let status = response.status().as_u16();
+            let billed = response
+                .headers()
+                .get("x-carpe-cost-usdc-micro")
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok());
             let text = response.text().await.map_err(|error| error.to_string())?;
-            Ok((status, text))
+            Ok((status, billed, text))
         });
-        let (status, text) = answered.map_err(SeatFailure::Unavailable)?;
+        let (status, billed, text) = answered.map_err(SeatFailure::Unavailable)?;
         if refused_the_model(status, &text) {
             return Err(SeatFailure::ModelRefused(format!(
                 "Carpe Diem refused the seat's model {} ({status}): {}",
@@ -394,10 +450,19 @@ impl super::ObjectionSeat for CarpeSeat {
         let value: serde_json::Value = serde_json::from_str(&text)
             .map_err(|_| SeatFailure::Unavailable("a body the app does not read".into()))?;
         if let Ok(mut used) = self.used.lock() {
-            used.push((
-                value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-                value["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-            ));
+            used.push(Used {
+                prompt: value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+                completion: value["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+                reasoning: value["usage"]["completion_tokens_details"]["reasoning_tokens"]
+                    .as_u64()
+                    .unwrap_or(0),
+                billed_micro: billed,
+            });
+        }
+        // A reply cut at its tokens, or empty, proves nothing (pass 7):
+        // said with its cause, never read, never asked again.
+        if let Some(cause) = cut_cause(&value) {
+            return Err(SeatFailure::Cut(cause));
         }
         value["choices"][0]["message"]["content"]
             .as_str()

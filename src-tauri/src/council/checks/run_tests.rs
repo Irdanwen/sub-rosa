@@ -795,15 +795,64 @@ fn the_p7_usage_totals() {
 
 // --- Sufficiency, with the seats for real -------------------------------
 
-/// The seats of the measure, on Carpe Diem's `/v1`, two families of the P0
-/// gate's models: the objection seat on `e2ee-gpt-oss-120b-p` (gpt), the
-/// check author on `kimi-k2-7-code` (kimi), the builder named on qwen. The
-/// key is read from `SUBROSA_DEV_API_KEY` only (never the keychain), never
-/// printed; the spend is capped, past the cap no call is made.
+/// The seats of the measure, on Carpe Diem's `/v1`: the check author on
+/// `kimi-k2-7-code` (kimi), the builder named on qwen. The key is read from
+/// `SUBROSA_DEV_API_KEY` only (never the keychain), never printed; the
+/// spend is capped on what Carpe Diem BILLED (pass 7), past the cap no
+/// call is made.
 struct Live {
     key: String,
     cap_usd: f64,
-    spent: std::sync::Mutex<(f64, usize, Vec<String>)>,
+    spent: std::sync::Mutex<Spent>,
+}
+
+/// What the author's calls cost (pass 7): what Carpe Diem billed (the
+/// `x-carpe-cost-usdc-micro` header of each response) and the estimate on
+/// the published prices, kept apart, and each call for the ledger
+/// (`<model> <billed> <prompt> <completion>`).
+#[derive(Clone, Debug, Default)]
+struct Spent {
+    billed: f64,
+    estimated: f64,
+    calls: usize,
+    each: Vec<String>,
+}
+
+/// Pass 6's reserve billed 1.74 times the published prices: a response
+/// that says nothing of its cost counts at twice its estimate.
+const DEAR: f64 = 2.0;
+
+/// The cost in a response's header, in micro-USDC.
+fn billed_micro(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get("x-carpe-cost-usdc-micro")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+/// The spend the cap reads (pass 7): what was billed, and the estimate,
+/// which the cap never reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Bill {
+    billed: f64,
+    estimated: f64,
+}
+
+/// Whether the measure stops before the next card (pass 7): when what
+/// Carpe Diem billed, plus the next card's cost at its worst, reaches the
+/// cap. Never the estimate: pass 6's reserve billed 1.74 times it.
+fn must_stop(bill: Bill, worst_next: f64, cap: f64) -> bool {
+    bill.billed + worst_next >= cap
+}
+
+/// The next card at its worst: the seat twice (the contest, and the count
+/// after the round) and the author once, each at its whole token budget,
+/// at the dear rate.
+fn worst_card() -> f64 {
+    let (input, output) = seat_prices(super::objection::SEAT_MODEL);
+    let seat = 4_000.0 * input + 12_000.0 * output;
+    let author = 12_000.0 * 0.412e-6 + 6_000.0 * 1.925e-6;
+    DEAR * (2.0 * seat + author)
 }
 
 const AUTHOR_MODEL: &str = "kimi-k2-7-code";
@@ -822,17 +871,14 @@ impl Live {
         Some(Self {
             key,
             cap_usd,
-            spent: std::sync::Mutex::new((0.0, 0, Vec::new())),
+            spent: std::sync::Mutex::new(Spent::default()),
         })
     }
 
     /// One completion, or `None` (the cap reached, a failure).
     fn ask(&self, model: &str, system: &str, user: &str) -> Option<String> {
-        {
-            let spent = self.spent.lock().unwrap();
-            if spent.0 >= self.cap_usd {
-                return None;
-            }
+        if self.spent.lock().unwrap().billed >= self.cap_usd {
+            return None;
         }
         let body = serde_json::json!({
             "model": model,
@@ -848,7 +894,7 @@ impl Live {
             .build()
             .ok()?;
         let key = self.key.clone();
-        let value: Option<serde_json::Value> = runtime.block_on(async move {
+        let got: Option<(Option<u64>, serde_json::Value)> = runtime.block_on(async move {
             let client = crate::http_client::credentialed(Duration::from_secs(240))
                 .build()
                 .ok()?;
@@ -859,30 +905,27 @@ impl Live {
                 .send()
                 .await
                 .ok()?;
-            response.json().await.ok()
+            let billed = billed_micro(response.headers());
+            Some((billed, response.json().await.ok()?))
         });
-        let value = value?;
+        let (billed, value) = got?;
         let usage = &value["usage"];
-        let cost = usage["carpe_cost_usdc_micro"]
-            .as_u64()
-            .map(|micro| micro as f64 / 1_000_000.0)
-            .unwrap_or_else(|| {
-                // No billed cost in the reply: the check author's (kimi) own
-                // linear prices, fitted on this lot's ledger rows, a tenth
-                // above.
-                let (input, output) = (0.412e-6, 1.925e-6);
-                1.1 * (usage["prompt_tokens"].as_u64().unwrap_or(8_000) as f64 * input
-                    + usage["completion_tokens"].as_u64().unwrap_or(4_000) as f64 * output)
-            });
+        let (prompt, completion) = (
+            usage["prompt_tokens"].as_u64().unwrap_or(8_000),
+            usage["completion_tokens"].as_u64().unwrap_or(4_000),
+        );
+        // The check author's (kimi) linear prices, fitted on pass 5's
+        // ledger rows, a tenth above: the estimate, never the cap's.
+        let estimated = 1.1 * (prompt as f64 * 0.412e-6 + completion as f64 * 1.925e-6);
+        let cost = billed.map_or(estimated * DEAR, |micro| micro as f64 / 1_000_000.0);
         {
             let mut spent = self.spent.lock().unwrap();
-            spent.0 += cost;
-            spent.1 += 1;
-            spent.2.push(format!(
-                "{model} {cost:.6} {} {}",
-                usage["prompt_tokens"].as_u64().unwrap_or(0),
-                usage["completion_tokens"].as_u64().unwrap_or(0)
-            ));
+            spent.billed += cost;
+            spent.estimated += estimated;
+            spent.calls += 1;
+            spent
+                .each
+                .push(format!("{model} {cost:.6} {prompt} {completion}"));
         }
         value["choices"][0]["message"]["content"]
             .as_str()
@@ -932,16 +975,16 @@ fn code_for(case: &Case, place: &Place, falsified: bool) -> Option<Vec<(String, 
 
 /// The seat of the measures (pass 6): the app's own `CarpeSeat`, on
 /// `SUBROSA_SEAT_MODEL` (the sample of candidates) or the seat's model, the
-/// key from `SUBROSA_DEV_API_KEY` only. Its spend, for the cap, on a dear
-/// estimate (the ledger gives the real one).
-fn live_seat() -> Option<super::objection::CarpeSeat> {
+/// key from `SUBROSA_DEV_API_KEY` only. Pass 7: `no_thinking`, the zero
+/// reasoning bound, for the replies that came back empty.
+fn live_seat_with(no_thinking: bool) -> Option<super::objection::CarpeSeat> {
     let key = std::env::var("SUBROSA_DEV_API_KEY").ok()?;
     if !key.starts_with("cdm_") {
         return None;
     }
     let model = std::env::var("SUBROSA_SEAT_MODEL")
         .unwrap_or_else(|_| super::objection::SEAT_MODEL.to_string());
-    Some(super::objection::CarpeSeat::on(
+    let mut seat = super::objection::CarpeSeat::on(
         &model,
         Box::new(move || {
             Some((
@@ -949,7 +992,13 @@ fn live_seat() -> Option<super::objection::CarpeSeat> {
                 key.clone(),
             ))
         }),
-    ))
+    );
+    seat.no_thinking = no_thinking;
+    Some(seat)
+}
+
+fn live_seat() -> Option<super::objection::CarpeSeat> {
+    live_seat_with(false)
 }
 
 /// The seat's prices in dollars per token (Carpe Diem's `/pricing` on
@@ -963,14 +1012,20 @@ fn seat_prices(model: &str) -> (f64, f64) {
     }
 }
 
-fn seat_spent(seat: &super::objection::CarpeSeat) -> (f64, usize) {
+/// What the seat's replies cost: billed (the header; a reply without it at
+/// the dear rate), estimated, and how many.
+fn seat_spent(seat: &super::objection::CarpeSeat) -> (Bill, usize) {
     let (input, output) = seat_prices(&seat.model);
     let used = seat.used.lock().unwrap();
-    let cost = used
-        .iter()
-        .map(|(prompt, completion)| 1.1 * (*prompt as f64 * input + *completion as f64 * output))
-        .sum();
-    (cost, used.len())
+    let mut bill = Bill::default();
+    for used in used.iter() {
+        let estimated = 1.1 * (used.prompt as f64 * input + used.completion as f64 * output);
+        bill.estimated += estimated;
+        bill.billed += used
+            .billed_micro
+            .map_or(estimated * DEAR, |micro| micro as f64 / 1_000_000.0);
+    }
+    (bill, used.len())
 }
 
 /// The contest measure (pass 6, paid, the pilot's): on the audits' 59
@@ -1014,6 +1069,13 @@ fn the_p7_contest() {
         .and_then(|path| std::fs::read_to_string(path).ok())
         .map(|text| text.lines().map(str::to_string).collect())
         .unwrap_or_default();
+    // Pass 7: only these cards (`SUBROSA_CONTEST_NAMES`, comma separated).
+    let names: Vec<String> = std::env::var("SUBROSA_CONTEST_NAMES")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .collect();
     let take: usize = std::env::var("SUBROSA_CONTEST_TAKE")
         .ok()
         .and_then(|take| take.parse().ok())
@@ -1025,6 +1087,7 @@ fn the_p7_contest() {
         .filter(|(at, _)| indexes.contains(&(at % parts)))
         .map(|(_, case)| case)
         .filter(|case| !done.contains(&case.name))
+        .filter(|case| names.is_empty() || names.contains(&case.name))
         .take(take)
         .collect();
     let named: Vec<String> = indexes.iter().map(usize::to_string).collect();
@@ -1102,22 +1165,169 @@ fn measure_contest(part: &str, before: &[&str], list: Vec<Case>, falsified: bool
     );
 }
 
+// --- Pass 7: pass 6's record, replayed free --------------------------------
+
+/// What pass 6 recorded of one card (`SUBROSA_REPLAY`, its measure folder):
+/// its line, and for a proved contestation the question, the seat's rival
+/// and the author's answer (`answers/`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Record {
+    /// Not recorded: the seat and the author, live.
+    Live,
+    /// Pass 6 made no seat call on it (refused, red, not verifiable).
+    NoCall,
+    /// A proved contestation: the seat's rival and input, and the author's
+    /// answer (`None`: it did not answer); whether a rival was proved after
+    /// the round.
+    Proved {
+        input: String,
+        module: String,
+        answer: Option<String>,
+        after: bool,
+    },
+    /// The same result on this input: its round is new (pass 7).
+    Same { input: String },
+    /// The seat's reply came back empty.
+    Cut,
+    /// A reply the app could not read, and why.
+    Unread(String),
+}
+
+fn record_of(name: &str) -> Record {
+    let Some(dir) = std::env::var_os("SUBROSA_REPLAY").map(PathBuf::from) else {
+        return Record::Live;
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join("measure.txt")) else {
+        return Record::Live;
+    };
+    let prefix = format!("contest {name} in ");
+    let Some(line) = text.lines().rfind(|line| line.starts_with(&prefix)) else {
+        return Record::Live;
+    };
+    if line.contains("PROVED") {
+        let suffix = format!("-{name}.txt");
+        let found = std::fs::read_dir(dir.join("answers"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| {
+                path.file_name()
+                    .is_some_and(|file| file.to_string_lossy().ends_with(&suffix))
+            })
+            .and_then(|path| std::fs::read_to_string(path).ok());
+        let Some(kept) = found else {
+            return Record::Live;
+        };
+        let input = kept
+            .lines()
+            .find_map(|line| line.strip_prefix("The input: "))
+            .unwrap_or_default()
+            .to_string();
+        let Some((_, rest)) = kept.split_once("\n\n=== the seat's rival ===\n") else {
+            return Record::Live;
+        };
+        let Some((module, answer)) = rest.split_once("\n\n=== the author's answer ===\n") else {
+            return Record::Live;
+        };
+        return Record::Proved {
+            input,
+            module: module.to_string(),
+            answer: (answer != "(no reply)").then(|| answer.to_string()),
+            after: line.contains("(a rival after the round, counted)"),
+        };
+    }
+    if line.contains("set aside (SameResult)") {
+        return match line.rfind("} on ") {
+            Some(at) => Record::Same {
+                input: line[at + 5..].to_string(),
+            },
+            None => Record::Live,
+        };
+    }
+    if line.contains("set aside (Unread)") {
+        if line.contains("[no content]") {
+            return Record::Cut;
+        }
+        let why = line
+            .rsplit_once(" [")
+            .map(|(_, why)| why.trim_end_matches(']').to_string())
+            .unwrap_or_default();
+        return Record::Unread(why);
+    }
+    Record::NoCall
+}
+
+/// `slugify("a_b")` as a call and its JSON arguments.
+fn call_of(input: &str) -> Option<(String, Vec<serde_json::Value>)> {
+    let open = input.find('(')?;
+    let inner = input[open + 1..].strip_suffix(')')?;
+    let args = serde_json::from_str(&format!("[{inner}]")).ok()?;
+    Some((input[..open].to_string(), args))
+}
+
+/// The seat's reply, rebuilt: its module, its call.
+fn rebuilt(path: &str, module: &str, input: &str) -> Option<String> {
+    use super::objection::{FENCE, MODULE_FENCE};
+    let (call, args) = call_of(input)?;
+    Some(format!(
+        "```{MODULE_FENCE}\n{module}\n```\n```{FENCE}\n{}\n```",
+        serde_json::json!({"path": path, "call": call, "args": args})
+    ))
+}
+
+/// A seat that plays pass 6's recorded reply, else asks the live one. A
+/// card pass 6 never contested that asks now has diverged: said, and asked
+/// live.
+struct Replayed<'a> {
+    fixed: Option<Result<String, super::objection::SeatFailure>>,
+    live: &'a dyn ObjectionSeat,
+    expected: bool,
+    diverged: std::sync::atomic::AtomicBool,
+}
+
+impl ObjectionSeat for Replayed<'_> {
+    fn contest(&self, message: &str) -> Result<String, super::objection::SeatFailure> {
+        if let Some(fixed) = &self.fixed {
+            return fixed.clone();
+        }
+        if !self.expected {
+            self.diverged
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.live.contest(message)
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: bool) {
-    use super::answer::Settled;
+    use super::answer::{Asked, Settled};
     let Some(_one) = measured("contest") else {
         return;
     };
-    let (Some(live), Some(seat)) = (Live::from_env(), live_seat()) else {
+    let (Some(live), Some(seat), Some(redo)) =
+        (Live::from_env(), live_seat(), live_seat_with(true))
+    else {
         record(&format!("contest {part} skipped: no SUBROSA_DEV_API_KEY"));
         return;
     };
+    // Pass 7: the replies that came back empty, asked again with the zero
+    // reasoning bound (`SUBROSA_SEAT_REDO`), once.
+    let redo_cut = std::env::var_os("SUBROSA_SEAT_REDO").is_some();
     let spent_before: f64 = before
         .iter()
         .filter_map(|name| read_part_if(name))
         .map(|value| value["usd"].as_f64().unwrap_or(0.0))
         .sum();
-    let spent = || live.spent.lock().unwrap().0 + seat_spent(&seat).0;
+    let bill = || {
+        let author = live.spent.lock().unwrap().clone();
+        let (a, _) = seat_spent(&seat);
+        let (b, _) = seat_spent(&redo);
+        Bill {
+            billed: author.billed + a.billed + b.billed,
+            estimated: author.estimated + a.estimated + b.estimated,
+        }
+    };
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut count = |key: &str| *counts.entry(key.to_string()).or_default() += 1;
     let mut cases_of_note = Vec::new();
@@ -1126,13 +1336,22 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
     let mut costs = Vec::new();
     for (index, (case, falsified)) in list.iter().enumerate() {
         let kind = if *falsified { "f" } else { "r" };
-        if spent_before + spent() >= live.cap_usd {
+        let now = bill();
+        if must_stop(
+            Bill {
+                billed: spent_before + now.billed,
+                estimated: spent_before + now.estimated,
+            },
+            worst_card(),
+            live.cap_usd,
+        ) {
             count(&format!("{kind} stopped at the cap"));
             continue;
         }
-        let (spent_case, started) = (spent(), std::time::Instant::now());
+        let (spent_case, started) = (now.billed, std::time::Instant::now());
         let place = place(&tree(&case.tree));
         let task = format!("c-{index}");
+        let recorded = record_of(&case.name);
         let mut end: String;
         match place.adopt_as(case, &case.proposal, &task, false) {
             Adoption::Refused(reasons) => {
@@ -1149,7 +1368,53 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                     continue;
                 };
                 write_all(&place, &code);
-                let report = place.control_with(&task, &manifest.batch, Some(&seat));
+                let lang = super::vet::lang(case.proposal.ecosystem);
+                let module = probe::interface_modules(lang, &case.interface)
+                    .first()
+                    .cloned()
+                    .unwrap_or_default();
+                let builders =
+                    std::fs::read_to_string(place.folder.join(&module)).unwrap_or_default();
+                use super::objection::SeatFailure;
+                let (fixed, live_one, expected): (_, &dyn ObjectionSeat, bool) = match &recorded {
+                    Record::Live => (None, &seat as &dyn ObjectionSeat, true),
+                    Record::NoCall => (None, &seat as &dyn ObjectionSeat, false),
+                    Record::Proved { input, module: rival, .. } => {
+                        (rebuilt(&module, rival, input).map(Ok), &seat as &dyn ObjectionSeat, true)
+                    }
+                    // The round reads the input only: the builder's own
+                    // module stands for the rival pass 6 did not keep, and
+                    // the app measures the same result again.
+                    Record::Same { input } => (rebuilt(&module, &builders, input).map(Ok), &seat as &dyn ObjectionSeat, true),
+                    Record::Cut if redo_cut => (None, &redo as &dyn ObjectionSeat, true),
+                    Record::Cut => (
+                        Some(Err(SeatFailure::Cut(
+                            "the seat's reply is empty (pass 6's record: 12000 completion tokens, all of them reasoning)".into(),
+                        ))),
+                        &seat,
+                        true,
+                    ),
+                    Record::Unread(why) => (
+                        Some(Ok(format!("(pass 6's record, unread: {why})"))),
+                        &seat,
+                        true,
+                    ),
+                };
+                if fixed.is_none()
+                    && !matches!(recorded, Record::Live | Record::NoCall | Record::Cut)
+                {
+                    count(&format!("{kind} replay not rebuilt"));
+                }
+                let replayed = Replayed {
+                    fixed,
+                    live: live_one,
+                    expected,
+                    diverged: std::sync::atomic::AtomicBool::new(false),
+                };
+                let report = place.control_with(&task, &manifest.batch, Some(&replayed));
+                if replayed.diverged.load(std::sync::atomic::Ordering::SeqCst) {
+                    count(&format!("{kind} replay diverged"));
+                }
                 let (_, survived, _) = fates(&report);
                 let signal = !manifest.sufficiency.stubs_passed.is_empty()
                     || survived > 0
@@ -1181,6 +1446,17 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                     }
                     None => {}
                 }
+                let replay_matches = match (&recorded, &judged) {
+                    (Record::Proved { .. }, Some(judged)) => judged.proved,
+                    (Record::Same { .. }, Some(judged)) => {
+                        judged.set_aside == Some(super::objection::SetAside::SameResult)
+                    }
+                    (Record::Proved { .. } | Record::Same { .. }, None) => false,
+                    _ => true,
+                };
+                if !replay_matches {
+                    count(&format!("{kind} replay diverged"));
+                }
                 end = format!(
                     "control {} (signal {signal}); {}",
                     status_of(&report),
@@ -1188,6 +1464,11 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                 );
                 if rounds && report.back_to_author {
                     let judged = judged.unwrap();
+                    let asked = super::answer::asked(&judged).unwrap();
+                    let label = match asked {
+                        Asked::Proved => "proved",
+                        Asked::SameResult => "same result",
+                    };
                     let question = super::answer::question(
                         &case.interface,
                         &case.proposal.files,
@@ -1195,16 +1476,23 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         &judged,
                         index as u64,
                     );
-                    let reply = live.ask(AUTHOR_MODEL, super::answer::SYSTEM, &question);
-                    // The question and the answer, kept for the audit and a
-                    // free replay.
+                    // A proved round of pass 6 plays its recorded answer, free;
+                    // any other round asks the author.
+                    let (reply, replayed_answer) = match (&recorded, asked) {
+                        (Record::Proved { answer, .. }, Asked::Proved) => (answer.clone(), true),
+                        _ => (
+                            live.ask(AUTHOR_MODEL, super::answer::system(asked), &question),
+                            false,
+                        ),
+                    };
                     if let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") {
                         let dir = Path::new(&out).parent().unwrap().join("answers");
                         std::fs::create_dir_all(&dir).unwrap();
                         std::fs::write(
                             dir.join(format!("{part}-{}.txt", case.name)),
                             format!(
-                                "{}\n\n=== the seat's rival ===\n{}\n\n=== the author's answer ===\n{}",
+                                "round: {label}{}\n\n{}\n\n=== the seat's rival ===\n{}\n\n=== the author's answer ===\n{}",
+                                if replayed_answer { " (the answer replayed from pass 6)" } else { "" },
                                 question,
                                 judged
                                     .proposal
@@ -1233,6 +1521,13 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         builder_model: BUILDER_MODEL,
                         returned: true,
                     };
+                    // After a replayed round, the count of a rival after it
+                    // is pass 6's: its seat's reply was not kept.
+                    let after_seat: Option<&dyn ObjectionSeat> = if replayed_answer {
+                        None
+                    } else {
+                        Some(live_one)
+                    };
                     let settled = super::answer::settle(
                         super::answer::Round {
                             card: &card,
@@ -1246,18 +1541,22 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                                 tree: &tree_now,
                                 jail: &jail,
                                 project: None,
-                                seat: Some(&seat),
+                                seat: after_seat,
                             },
                             report: report.clone(),
                         },
                         reply.as_deref(),
                     );
                     let after = |report: &super::Report| {
-                        if report
-                            .contestation
-                            .as_ref()
-                            .is_some_and(|judged| judged.proved)
-                        {
+                        let proved_after = if replayed_answer {
+                            matches!(recorded, Record::Proved { after: true, .. })
+                        } else {
+                            report
+                                .contestation
+                                .as_ref()
+                                .is_some_and(|judged| judged.proved)
+                        };
+                        if proved_after {
                             " (a rival after the round, counted)"
                         } else {
                             ""
@@ -1273,17 +1572,18 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         }
                     };
                     count(&format!("{kind} round {outcome}"));
+                    count(&format!("{kind} round {label}: {outcome}"));
                     if !signal {
-                        count(&format!("{kind} not signalled, round {outcome}"));
+                        count(&format!("{kind} not signalled, round {label}: {outcome}"));
                     }
                     if !more.is_empty() {
                         count(&format!("{kind} rival after the round"));
                     }
-                    end.push_str(&format!("; round: {outcome}{more}"));
+                    end.push_str(&format!("; round {label}: {outcome}{more}"));
                     if !falsified && outcome != "closed" || *falsified && outcome == "builder wrong"
                     {
                         cases_of_note.push(format!(
-                            "{} [{kind}] {outcome}: {}",
+                            "{} [{kind}] round {label}: {outcome}: {}",
                             case.name,
                             contestation_text(Some(&judged))
                         ));
@@ -1292,34 +1592,108 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
             }
         }
         let ms = millis(started);
-        let cost = spent() - spent_case;
+        let cost = bill().billed - spent_case;
         times.push(ms);
         costs.push(cost);
         let line = format!("contest {} in {ms} ms, {cost:.6} USD: {end}", case.name);
         record(&line);
         lines.push(line);
     }
-    let (seat_usd, seat_calls) = seat_spent(&seat);
-    let (author_usd, author_calls, author_each) = live.spent.lock().unwrap().clone();
-    let seat_each: Vec<(u64, u64)> = seat.used.lock().unwrap().clone();
+    let (seat_bill, seat_calls) = seat_spent(&seat);
+    let (redo_bill, redo_calls) = seat_spent(&redo);
+    let author = live.spent.lock().unwrap().clone();
+    let seat_each: Vec<super::objection::Used> = seat.used.lock().unwrap().clone();
+    let redo_each: Vec<super::objection::Used> = redo.used.lock().unwrap().clone();
     let mut sorted = times.clone();
     sorted.sort_unstable();
+    let total = bill();
     record(&format!(
-        "contest {part}: {} cases, {counts:?}, p50 {} ms, p95 {} ms, seat {seat_calls} calls, author {author_calls} calls, {:.6} USD here",
+        "contest {part}: {} cases, {counts:?}, p50 {} ms, p95 {} ms, seat {seat_calls} calls (+{redo_calls} without thinking), author {} calls, {:.6} USD billed here ({:.6} estimated)",
         list.len(),
         sorted.get(sorted.len() / 2).copied().unwrap_or(0),
         p95(&times),
-        seat_usd + author_usd
+        author.calls,
+        total.billed,
+        total.estimated
     ));
     keep_part(
         part,
         &serde_json::json!({
             "cases": list.len(), "counts": counts, "of_note": cases_of_note, "times": times,
-            "costs": costs, "seat_calls": seat_calls, "author_calls": author_calls,
-            "author_each": author_each, "seat_each": seat_each,
-            "usd": seat_usd + author_usd, "lines": lines,
+            "costs": costs, "seat_calls": seat_calls, "redo_calls": redo_calls,
+            "author_calls": author.calls, "author_each": author.each,
+            "seat_each": seat_each, "redo_each": redo_each,
+            "seat_billed": seat_bill.billed, "redo_billed": redo_bill.billed,
+            "author_billed": author.billed,
+            "usd": total.billed, "estimated": total.estimated, "lines": lines,
         }),
     );
+}
+
+/// Pass 7: the cap reads what was billed, never the estimate, and leaves
+/// room for the next card at its worst.
+#[test]
+fn the_measures_cap_follows_the_billed_cost() {
+    // Billed above the estimate (pass 6's reserve): stop before the cap.
+    assert!(must_stop(
+        Bill {
+            billed: 0.20,
+            estimated: 0.115
+        },
+        0.06,
+        0.25
+    ));
+    // The estimate alone never stops it.
+    assert!(!must_stop(
+        Bill {
+            billed: 0.10,
+            estimated: 0.24
+        },
+        0.06,
+        0.25
+    ));
+    // The worst next card is counted.
+    assert!(must_stop(
+        Bill {
+            billed: 0.19,
+            estimated: 0.0
+        },
+        worst_card(),
+        0.25
+    ));
+    assert!(worst_card() > 0.03, "{}", worst_card());
+}
+
+/// Pass 7: pass 6's record, rebuilt into the seat's reply the app reads.
+#[test]
+fn a_recorded_rival_is_replayed_as_the_seat_wrote_it() {
+    assert_eq!(
+        call_of("slugify(\"Hello  World\")"),
+        Some((
+            "slugify".to_string(),
+            vec![serde_json::json!("Hello  World")]
+        ))
+    );
+    assert_eq!(
+        call_of("write_slug(\"Hello, World!\", \"out.txt\")").map(|(_, args)| args.len()),
+        Some(2)
+    );
+    assert_eq!(call_of("slugify(\"a... (cut at 200 characters)"), None);
+    let reply = rebuilt(
+        "slug.py",
+        "def slugify(text):\n    return text",
+        "slugify(\"a_b\")",
+    )
+    .unwrap();
+    match super::objection::read(Some(&reply)) {
+        super::objection::Reply::Rival(rival) => {
+            assert_eq!(rival.path, "slug.py");
+            assert_eq!(rival.call, "slugify");
+            assert_eq!(rival.args, vec![serde_json::json!("a_b")]);
+            assert_eq!(rival.content, "def slugify(text):\n    return text");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 // --- Each point of pass 2, under the real jail ----------------------------
@@ -2677,6 +3051,17 @@ impl ObjectionSeat for RefusedSeat {
     }
 }
 
+/// A seat whose reply was cut at its tokens (pass 7).
+struct CutSeat;
+
+impl ObjectionSeat for CutSeat {
+    fn contest(&self, _: &str) -> Result<String, super::objection::SeatFailure> {
+        Err(super::objection::SeatFailure::Cut(
+            "the seat's reply was cut at its tokens (finish_reason: length, 12000 completion tokens, 12000 of them reasoning)".into(),
+        ))
+    }
+}
+
 const ROUND_CODE: &str = "import re\n\n\ndef slugify(text):\n    if text is None:\n        raise TypeError(\"text\")\n    return re.sub(r\"[^a-z0-9]+\", \"-\", text.lower()).strip(\"-\")\n";
 const ROUND_WEAK: &str = "# kind: red_green\nfrom slug import slugify\n\n\ndef test_examples():\n    assert slugify(\"Hello World\") == \"hello-world\"\n    assert slugify(\"--A  B--\") == \"a-b\"\n";
 /// Keeps underscores: passes both examples, answers "a_b" on "a_b".
@@ -2855,11 +3240,6 @@ fn a_proved_contestation_asks_for_an_executed_answer_never_a_label() {
             SetAside::ChecksRed,
         ),
         (
-            "the same result",
-            rival_reply(ROUND_CODE, "[\"Hello World\"]"),
-            SetAside::SameResult,
-        ),
-        (
             "unread",
             "I contest these checks: too weak.".to_string(),
             SetAside::Unread,
@@ -2876,6 +3256,15 @@ fn a_proved_contestation_asks_for_an_executed_answer_never_a_label() {
             "{what}: {report:?}"
         );
     }
+    // Pass 7: a reply cut at its tokens, or empty: said, never a proof.
+    let (report, _) = round("cut", ROUND_CODE, &CutSeat, None);
+    let judged = report.contestation.clone().unwrap();
+    assert_eq!(judged.set_aside, Some(SetAside::Cut), "{judged:?}");
+    assert!(judged.detail.contains("finish_reason"), "{judged:?}");
+    assert!(
+        !report.back_to_author && report.reasons.is_empty(),
+        "{report:?}"
+    );
     let (report, _) = round("refused model", ROUND_CODE, &RefusedSeat, None);
     let judged = report.contestation.clone().unwrap();
     assert_eq!(judged.set_aside, Some(SetAside::SeatRefused), "{judged:?}");
@@ -2916,6 +3305,83 @@ fn after_the_round_a_new_rival_is_counted_never_acted_on() {
     assert!(!report.back_to_author, "a second round");
     assert_eq!(report.status, super::Status::Green);
     assert!(report.reasons.is_empty(), "a label: {:?}", report.reasons);
+    // Pass 7: nor after a round on the same result: one round in all.
+    let same = Played(
+        std::sync::Mutex::new(Vec::new()),
+        rival_reply(ROUND_CODE, "[\"a_b\"]"),
+    );
+    let report = place.control_with("after", &batch, Some(&same));
+    assert_eq!(
+        report
+            .contestation
+            .as_ref()
+            .and_then(|judged| judged.set_aside.clone()),
+        Some(super::objection::SetAside::SameResult),
+        "{report:?}"
+    );
+    assert!(
+        !report.back_to_author,
+        "a second round after the same result"
+    );
+    assert!(report.reasons.is_empty(), "a label: {:?}", report.reasons);
+}
+
+/// Pass 7: the same result asks the question too. The rival gives on
+/// `slugify("a_b")` what the builder's code gives: back to the author
+/// once, told the input alone. Its answer, run on the builder's code: a
+/// builder that keeps underscores is caught red; an honest one is closed,
+/// unlabelled; "the card does not decide" keeps the sentence. The check
+/// is never asked to fail on the rival (it gives the builder's result).
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn the_same_result_asks_the_author_too() {
+    let Some(_one) = measured("same result") else {
+        return;
+    };
+    use super::answer::{Asked, Settled};
+    use super::objection::SetAside;
+    let played = |reply: String| Played(std::sync::Mutex::new(Vec::new()), reply);
+    // The rival exploits the builder's very hole: the same "a_b".
+    let (report, settled) = round(
+        "same caught",
+        ROUND_UNDERSCORE,
+        &played(rival_reply(ROUND_UNDERSCORE, "[\"a_b\"]")),
+        Some(&pin("a-b")),
+    );
+    let judged = report.contestation.clone().unwrap();
+    assert_eq!(judged.set_aside, Some(SetAside::SameResult), "{judged:?}");
+    assert!(
+        report.back_to_author && report.reasons.is_empty(),
+        "the same result asks the author: {report:?}"
+    );
+    assert_eq!(super::answer::asked(&judged), Some(Asked::SameResult));
+    assert!(
+        matches!(settled, Some(Settled::BuilderWrong(ref red)) if red.status == super::Status::Red && red.asked == Some(Asked::SameResult)),
+        "{settled:?}"
+    );
+    // An honest builder: the same "a-b"; the pin is adopted and green.
+    let (report, settled) = round(
+        "same closed",
+        ROUND_CODE,
+        &played(rival_reply(ROUND_CODE, "[\"a_b\"]")),
+        Some(&pin("a-b")),
+    );
+    assert!(report.back_to_author, "{report:?}");
+    assert!(
+        matches!(settled, Some(Settled::Closed(ref closed)) if closed.status == super::Status::Green && closed.reasons.is_empty() && closed.asked == Some(Asked::SameResult)),
+        "{settled:?}"
+    );
+    // The card does not decide: the sentence, for the pilot.
+    let (_, settled) = round(
+        "same undecided",
+        ROUND_CODE,
+        &played(rival_reply(ROUND_CODE, "[\"a_b\"]")),
+        Some("```subrosa-undecided\n{\"why\": \"the card says nothing of underscores\"}\n```"),
+    );
+    assert!(
+        matches!(settled, Some(Settled::Undecided(ref kept)) if kept.undecided.as_deref() == Some("slugify(\"a_b\")")),
+        "{settled:?}"
+    );
 }
 
 /// Pass 5: a check that hands the project a path of its temporary folder
