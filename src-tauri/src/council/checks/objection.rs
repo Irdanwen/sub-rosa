@@ -21,7 +21,9 @@
 //! is counted, never acted on. One not proved (red on the rival, the same
 //! result, a rival that does not load, a reply the app cannot read) is set
 //! aside: it goes nowhere and counts only in the measure. An unreadable
-//! reply is never a contestation.
+//! reply is never a contestation. Pass 7: a rival with the SAME result
+//! opens that one round too, the author told the input alone; a reply cut
+//! at its tokens or empty is set aside ([`SetAside::Cut`]) with its cause.
 //!
 //! The seat sees the card's interface and the checks' text: never what the
 //! checks printed, never the builder's code beyond the interface. It must

@@ -753,20 +753,27 @@ _Avoid_: check quality, coverage.
 A rival implementation of the card's module, written by the objection seat
 with one input in the card's domain, that the app runs: every adopted check
 passes on it, and on that input it answers otherwise than the builder's
-code. It opens one **answer round**. A contestation not proved, an input out
-of the card's domain, or a reply the app cannot read, is set aside and
-counted.
+code. It opens one **answer round**. A rival that passes every check and
+gives on its input what the builder's code gives proves nothing, but that
+input is still a question the card must settle: it opens the answer round
+too (pass 7). A contestation red on the rival, an input out of the card's
+domain, a reply the app cannot read, or one cut at its tokens or empty, is
+set aside and counted.
 _Avoid_: objection, the seat's opinion, contested checks, two behaviours.
 
 **Answer round** (tour de réponse):
-The one round a proved contestation opens. The check author is given the
-input and the two results, never which is the builder's, and answers with a
-check that pins what the card says that input must return, or with "the
-card does not decide it". The app runs the check: it must fail on the
-rival, then it is adopted like any other and run on the builder's code.
-Green closes the hole, red sends the card back to the builder, an undecided
-card leaves saying which input the card does not decide. One round per
-card: a rival proved after it is counted, never acted on. No label.
+The one round of a card, opened by a proved contestation (a *proved round*)
+or by a rival with the same result (a *same-result round*). On a proved
+round the check author is given the input and the two results, never which
+is the builder's; on a same-result round, the input alone, never the result
+nor the rival. It answers with a check that pins what the card says that
+input must return, or with "the card does not decide it". The app runs the
+check: on a proved round it must fail on the rival (on a same-result round
+that test has no object), then it is adopted like any other and run on the
+builder's code. Green closes the hole, red sends the card back to the
+builder, an undecided card leaves saying which input the card does not
+decide. One round per card in all, proved or not: a rival after it is
+counted, never acted on. No label.
 _Avoid_: second contestation, review question.
 
 **Unverifiable green** (vert non vérifiable):
