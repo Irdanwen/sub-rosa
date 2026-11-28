@@ -64,6 +64,8 @@
 //!   verified offline (lot C8.2, ADR-0131).
 //! - `bundle` (desktop): a finished run as one encrypted file, replayed or
 //!   resumed on another machine (lot C8.8, ADR-0143).
+//! - `learned` (desktop): rules distilled from the person's review, proposed
+//!   and never applied in silence (lot C8.5, ADR-0145).
 
 pub mod approvals;
 pub mod event;
@@ -99,6 +101,8 @@ pub mod git_names;
 pub mod git_panel;
 #[cfg(desktop)]
 pub mod guard;
+#[cfg(desktop)]
+pub mod learned;
 #[cfg(desktop)]
 pub mod plugin;
 #[cfg(desktop)]

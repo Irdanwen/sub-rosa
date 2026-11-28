@@ -2123,6 +2123,19 @@ person edited it; "this session" keeps it, in the app, for the session.
 _Avoid:_ "permission" (an assistant's, ADR-0058), "policy", "allowlist" in
 copy.
 
+**Learned rule** (French *règle apprise*) — a rule Sub Rosa proposes from
+the person's review of a code run (lot C8.5, ADR-0145): the parts they
+reverted, the comments they wrote and the fixes they asked for. Either an
+instruction (one line, written into the project's `AGENTS.md` once
+accepted) or a **code rule** that asks first or denies, never allows,
+applied as an overlay that only makes an answer stricter. It is proposed,
+never applied in silence: the person accepts, edits or refuses it, and a
+refused one is not proposed again. It comes from the person's words, or
+from the same refusal twice; text the agent or the repository wrote never
+makes one. Each keeps the runs and gestures it comes from. A **review
+signal** is one such gesture as the app recorded it. _Avoid:_ "learned
+permission", "auto-rule", and "memory" (the person's facts, ADR-0009).
+
 **Path out of the project** (`external_directory`) — a path a call names
 that, once `..`, `~` and links are followed, lies outside the working
 folder; it is asked about, the path named, unless a code rule allows its

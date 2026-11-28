@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use super::decide::{decide, Call, Context, Decision};
 use super::{check, keep, Action, Kept, RuleSet, Source, Written};
 
-pub(super) struct Toy {
+pub(crate) struct Toy {
     _dir: tempfile::TempDir,
     pub root: PathBuf,
     pub home: PathBuf,

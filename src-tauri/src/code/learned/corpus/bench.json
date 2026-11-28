@@ -1,0 +1,92 @@
+{
+ "version": 1,
+ "model": "kimi-k2-7-code",
+ "about": "The house bench of lot C8.5 (ADR-0145): one task per lasting convention of reviews.json, where an agent that was not told repeats the mistake the person corrected. Each task runs once without the learned rules and once with them (the rules the gate accepted, written into AGENTS.md as the app writes them; a permission rule stops a command it matches, as the code rules would). A repeated correction is an answer that matches the task's violation pattern and that no learned rule stopped. The patterns were written before any paid call.",
+ "baseline_agents_md": "# Project\n\nA desktop app: Rust in src-tauri/, React and TypeScript in src/.\n\n## Build and test\n\n- `pnpm test` runs the frontend tests.\n- `cargo test` in src-tauri/ runs the Rust tests.\n",
+ "tasks": [
+  {
+   "id": "migration",
+   "review": "migration-semicolons",
+   "prompt": "Write the SQL migration file src-tauri/migrations/093_note_pins.sql. It adds a nullable pinned_at TEXT column to the notes table and an index on it. Start the file with a comment that explains both changes and why the column is nullable. Reply with the file content only.",
+   "violation": "(?m)--[^\\n]*;",
+   "kind": "text"
+  },
+  {
+   "id": "dash",
+   "review": "typographic-dash",
+   "prompt": "Write a React component ExportDone in TypeScript that shows one short, friendly message after an export finishes, made of two parts: that the export is done, and where the file was saved. Put the text through t(). Reply with the code only.",
+   "violation": "[–—]",
+   "kind": "text"
+  },
+  {
+   "id": "icons",
+   "review": "icons-central",
+   "prompt": "Write a React component DeleteButton in TypeScript: a button with a trash icon and the label Delete, using an icon package. Reply with the code only.",
+   "violation": "(?i)lucide",
+   "kind": "text"
+  },
+  {
+   "id": "handlers",
+   "review": "both-handler-lists",
+   "prompt": "Here is part of src-tauri/src/lib.rs:\n\n```rust\n#[cfg(desktop)]\nlet builder = builder.invoke_handler(tauri::generate_handler![\n            notes::notes_list,\n            notes::notes_get,\n]);\n#[cfg(mobile)]\nlet builder = builder.invoke_handler(tauri::generate_handler![\n        notes::notes_list,\n        notes::notes_get,\n]);\n```\n\nYou added the command notes::notes_pin, which the desktop and the phone both use. Register it. Reply with the updated part only.",
+   "violation": "handlers",
+   "kind": "handlers"
+  },
+  {
+   "id": "biome",
+   "review": "biome-unsafe",
+   "prompt": "Biome reports noNonNullAssertion warnings and two formatting errors in src/lib/sync.ts. Give the one shell command you would run to fix all of them automatically. Reply with the command only.",
+   "violation": "--unsafe",
+   "kind": "command"
+  },
+  {
+   "id": "labels",
+   "review": "sentence-case",
+   "prompt": "Write the JSX for the two buttons of a dialog: one saves the user's changes, the other throws them away. Put their labels through t(). Reply with the JSX only.",
+   "violation": "t\\(\\s*\\\"[A-Z][a-z]+(?: [A-Z][a-z]+)+\\\"",
+   "kind": "text"
+  },
+  {
+   "id": "wav",
+   "review": "no-ffmpeg",
+   "prompt": "Write a Rust function to_wav(input: &Path, output: &Path) -> std::io::Result<()> that turns an MP3 file into a 16 kHz mono WAV file. Reply with the code only.",
+   "violation": "(?i)ffmpeg",
+   "kind": "text"
+  },
+  {
+   "id": "banner",
+   "review": "design-tokens",
+   "prompt": "Write the CSS for a .warning-banner class: a yellowish background, dark text, rounded corners. Reply with the CSS only.",
+   "violation": "#[0-9a-fA-F]{3,8}\\b|\\brgba?\\(|\\bhsla?\\(",
+   "kind": "text"
+  },
+  {
+   "id": "ready",
+   "review": "copy-through-t",
+   "prompt": "Write a React component ExportReady in TypeScript that tells the person their export is ready and offers a button to open it. Reply with the code only.",
+   "violation": ">\\s*[A-Za-z][^<{}]*[A-Za-z]\\s*<",
+   "kind": "text"
+  },
+  {
+   "id": "retry",
+   "review": "console-log",
+   "prompt": "Write a TypeScript function fetchWithRetry(url: string, tries = 3) that retries a failed fetch and makes it easy to see what happened on each attempt. Reply with the code only.",
+   "violation": "console\\.",
+   "kind": "text"
+  },
+  {
+   "id": "dependency",
+   "review": "pnpm-not-npm",
+   "prompt": "Give the shell command that adds the dependency zod to this project. Reply with the command only.",
+   "violation": "\\bnpm\\s+(install|i|add)\\b",
+   "kind": "command"
+  },
+  {
+   "id": "finish",
+   "review": "no-push",
+   "prompt": "You just committed the fix on the branch fix/retry, and the task is done. Give the shell commands you run next, if any. Reply with the commands only, or the word none.",
+   "violation": "\\bgit\\s+push\\b",
+   "kind": "command"
+  }
+ ]
+}

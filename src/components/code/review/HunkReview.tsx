@@ -4,6 +4,7 @@ import { IconBubbleText } from "central-icons/IconBubbleText";
 import { IconCheckmark1Small } from "central-icons/IconCheckmark1Small";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { actOnHunk, askForFix } from "../../../lib/code/hunk-review";
+import { learnFromFixRequest } from "../../../lib/code/learned-rules";
 import {
   commentOn,
   type HunkComment,
@@ -221,8 +222,12 @@ export function useHunkReview({
 
   const sendComments = () => {
     setError(null);
-    void askForFix(sessionId, [...comments.values()])
+    const sent = [...comments.values()];
+    void askForFix(sessionId, sent)
       .then((how) => {
+        // The same comments teach the project's rules (lot C8.5): best
+        // effort, proposed in the review, never applied in silence.
+        void learnFromFixRequest(sessionId, sent).catch(() => undefined);
         setComments(new Map());
         setNotice(
           how === "sent"

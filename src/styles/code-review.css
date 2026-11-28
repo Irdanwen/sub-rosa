@@ -269,3 +269,68 @@ body[data-code-review="open"] .agent-artifact-panel:not(.code-review-side) {
   justify-content: space-between;
   gap: var(--sp-2);
 }
+
+/* Rules learned from the review (lot C8.5): proposed, never in force
+ * before the person accepts them. */
+.code-learned {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--card);
+}
+
+.code-learned-title {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.code-learned-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.code-learned-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.code-learned-rule {
+  margin: 0;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-learned-origin {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.code-learned-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-1);
+}
+
+.code-learned-edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.code-learned-input {
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+  font-size: var(--fs-sm);
+}

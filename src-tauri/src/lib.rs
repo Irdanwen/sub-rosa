@@ -283,8 +283,7 @@ pub fn run() {
         // Launch-at-login. LaunchAgent (not AppleScript) so the entry
         // survives macOS upgrades and shows up under System Settings ->
         // General -> Login Items. Enabling/disabling stays a user action in
-        // Settings and onboarding; registering the plugin alone changes
-        // nothing.
+        // Settings and onboarding; registering the plugin alone changes nothing.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -761,6 +760,7 @@ pub fn run() {
             code::prompts::code_prompt_block,
             code::checks::trust::code_trust_confirm,
             code::rules::commands::code_rules_keep,
+            code::learned::commands::code_learned_rules,
             code::rules::commands::code_auto_verdict,
             code::trust::commands::code_project_trust_status,
             code::trust::commands::code_project_trust_decide,

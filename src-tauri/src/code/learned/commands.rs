@@ -1,0 +1,203 @@
+//! The learned rules' one Tauri command (lot C8.5, ADR-0145), which the
+//! window alone invokes: the person's review gestures in, the proposals
+//! out, and the person's answer to each.
+//!
+//! The chat's Code mode record names the project and the run
+//! (`code_review::record_in`): no folder or run comes from the window.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use super::{distill, Answer, AnswerError, Noted, Proposal};
+use crate::domain::types::AppError;
+
+/// What the window asks.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Request {
+    /// The person's comments, sent with "Ask for a fix" (or a revert the
+    /// window saw): recorded, then distilled.
+    Note {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        noted: Vec<Noted>,
+    },
+    /// Distill what was recorded and not yet read.
+    Propose {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    /// The pending and accepted rules of the chat's project.
+    List {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    /// The person's answer to one proposal.
+    Answer {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        id: String,
+        #[serde(flatten)]
+        answer: Answer,
+    },
+}
+
+fn failed(error: impl std::fmt::Display) -> AppError {
+    tracing::warn!(%error, "learned rules");
+    AppError::new(
+        "code_learned_failed",
+        "Sub Rosa could not read or write the rules it learns from your reviews.",
+    )
+}
+
+fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    crate::app_paths::app_data_dir(app).map_err(failed)
+}
+
+/// The chat's project and run.
+fn chat_run(dir: &Path, session_id: &str) -> Result<(PathBuf, String), AppError> {
+    match crate::code_review::record_in(dir, session_id) {
+        crate::code_review::CodeRecord::Timeline { run_id, folder } => Ok((folder, run_id)),
+        _ => Err(AppError::new(
+            "code_learned_no_run",
+            "Turn Code mode on in this chat to learn from your review.",
+        )),
+    }
+}
+
+/// Records one revert of a part of a change (from `code_review_hunk`):
+/// best effort, a failure is logged.
+pub fn note_revert(app: &tauri::AppHandle, root: &Path, run_id: &str, path: &str, part: &str) {
+    let Ok(dir) = data_dir(app) else {
+        return;
+    };
+    let noted = Noted {
+        gesture: super::Gesture::Revert,
+        path: path.to_string(),
+        words: None,
+        part: Some(part.to_string()),
+    };
+    if let Err(error) = super::note(&dir.join(super::STORE), root, run_id, &noted) {
+        tracing::warn!(%error, "a reverted part was not recorded for the learned rules");
+    }
+}
+
+/// What a distillation of the project's unread signals proposed. Best
+/// effort for the person: a distiller that does not answer proposes
+/// nothing, and the signals stay unread for the next one.
+pub async fn propose_with(
+    store: &Path,
+    root: &Path,
+    distiller: &dyn distill::Distiller,
+) -> Result<super::Admitted, String> {
+    let key = super::project_key(root)?;
+    let unread: Vec<super::Signal> = super::load(store)?
+        .projects
+        .get(&key)
+        .map(|project| {
+            project
+                .signals
+                .iter()
+                .filter(|signal| !signal.distilled)
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    if unread.is_empty() {
+        return Ok(super::Admitted::default());
+    }
+    let home = std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned());
+    let prompt = distill::render(&unread, home.as_deref());
+    let reply = distiller
+        .distill(&prompt)
+        .await
+        .map_err(|failure| format!("the distiller did not answer: {failure:?}"))?;
+    // A reply off the schema proposes nothing; the signals it read are
+    // read all the same (asking again would cost again for the same text).
+    let candidates = distill::parse(&reply.content, &prompt).unwrap_or_default();
+    let handed: Vec<String> = prompt.ids.iter().map(|(_, id)| id.clone()).collect();
+    super::change(store, |whole| {
+        let project = whole.projects.entry(key).or_default();
+        Ok(super::admit(
+            project,
+            &candidates,
+            &handed,
+            &reply.model,
+            distill::LEARNED_RULES_PROMPT_VERSION,
+        ))
+    })
+}
+
+#[tauri::command]
+pub async fn code_learned_rules(
+    app: tauri::AppHandle,
+    request: Request,
+) -> Result<Vec<Proposal>, AppError> {
+    let dir = data_dir(&app)?;
+    let store = dir.join(super::STORE);
+    match request {
+        Request::Note { session_id, noted } => {
+            let (root, run_id) = chat_run(&dir, &session_id)?;
+            for one in noted.iter().take(32) {
+                super::note(&store, &root, &run_id, one).map_err(failed)?;
+            }
+            propose(&store, &root).await;
+            super::listed(&store, &root).map_err(failed)
+        }
+        Request::Propose { session_id } => {
+            let (root, _) = chat_run(&dir, &session_id)?;
+            propose(&store, &root).await;
+            super::listed(&store, &root).map_err(failed)
+        }
+        Request::List { session_id } => {
+            let (root, _) = chat_run(&dir, &session_id)?;
+            super::listed(&store, &root).map_err(failed)
+        }
+        Request::Answer {
+            session_id,
+            id,
+            answer,
+        } => {
+            let (root, _) = chat_run(&dir, &session_id)?;
+            // The person's gesture on the desk: what accepting, editing,
+            // refusing or withdrawing a learned rule requires (ADR-0141's
+            // closed list of makers, ADR-0145).
+            let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+            let answered = tokio::task::spawn_blocking({
+                let store = store.clone();
+                let root = root.clone();
+                move || super::answer(&store, &root, &id, &answer, &gesture)
+            })
+            .await
+            .map_err(failed)?;
+            match answered {
+                Ok(_) => super::listed(&store, &root).map_err(failed),
+                Err(AnswerError::Refused(_)) => Err(AppError::new(
+                    "code_learned_widens",
+                    "A rule Sub Rosa learns only restricts what the agent does. Write it so it avoids or asks, never so it allows.",
+                )),
+                Err(AnswerError::NotWritten(message)) => {
+                    tracing::warn!(%message, "a learned rule was not written");
+                    Err(AppError::new(
+                        "code_learned_not_written",
+                        "AGENTS.md could not be written, so the rule was not kept.",
+                    ))
+                }
+                Err(AnswerError::Unknown | AnswerError::NotPending) => Err(AppError::new(
+                    "code_learned_answered",
+                    "This rule was already answered. Refresh the list.",
+                )),
+                Err(AnswerError::Store(message)) => Err(failed(message)),
+            }
+        }
+    }
+}
+
+/// Distills with the person's key, best effort.
+async fn propose(store: &Path, root: &Path) {
+    let distiller = distill::CarpeDistiller::app();
+    if let Err(error) = propose_with(store, root, distiller.as_ref()).await {
+        tracing::warn!(%error, "no rule was learned from this review");
+    }
+}
