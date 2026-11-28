@@ -15,6 +15,7 @@ use std::process::Command;
 
 // Python over the runtime's code, homed in temporary folders only (H1 of
 // the second audit of C8.3): the same file as the unit tests' helper.
+#[cfg(unix)]
 #[path = "../src/code/test_runtime_python.rs"]
 mod test_runtime_python;
 
@@ -80,6 +81,7 @@ fn runtime_sources() -> Vec<(PathBuf, PathBuf, &'static str)> {
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn the_veto_parses_what_the_runtime_writes() {
     let mut runs = 0;

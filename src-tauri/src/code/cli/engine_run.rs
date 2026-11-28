@@ -239,6 +239,7 @@ pub(super) const WATCH_COMMAND: &str = "__engine-watch";
 /// group of its own (a Ctrl-C to this one never reaches it), its input a
 /// pipe this process holds. It ends when that input closes, whatever ended
 /// this process, after sweeping the run `mark` (`watch_main`).
+#[cfg(unix)]
 pub(super) fn start_watch(
     data_dir: &Path,
     mark: &str,
@@ -257,6 +258,18 @@ pub(super) fn start_watch(
         .process_group(0);
     crate::child_env::closed(&mut command);
     command.spawn()
+}
+
+/// Windows has no process group to start the watch in, and no jail to
+/// watch (an engine runs only under the macOS one): an error, never a
+/// watch that would not hold (lot X1).
+#[cfg(not(unix))]
+pub(super) fn start_watch(
+    _data_dir: &Path,
+    _mark: &str,
+    _name: &str,
+) -> std::io::Result<std::process::Child> {
+    Err(crate::hermes_bridge::process_kill::not_on_windows())
 }
 
 /// The watch of an editor session `id`'s runtime (lot C8.7).
@@ -319,6 +332,20 @@ async fn cli_engine_completion_proxy(
 /// returns its exit code. Hang-ups and interrupts are ignored: only the
 /// end of its input ends it.
 pub(super) fn watch_main(args: &[String]) -> i32 {
+    // No watch on Windows (`start_watch`): said, and a failure (lot X1).
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        eprintln!("{}", crate::hermes_bridge::process_kill::not_on_windows());
+        super::run::EXIT_FAILED
+    }
+    #[cfg(unix)]
+    watch_body(args)
+}
+
+/// [`watch_main`] on macOS and Linux.
+#[cfg(unix)]
+fn watch_body(args: &[String]) -> i32 {
     let (Some(mark), Some(data_dir)) = (args.first(), args.get(1)) else {
         return super::run::EXIT_USAGE;
     };

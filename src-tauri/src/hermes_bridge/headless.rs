@@ -326,7 +326,6 @@ impl HeadlessRuntime {
     /// Stops the runtime and every process it started.
     pub(crate) fn shutdown(&mut self) {
         if let Some(mut child) = self.child.take() {
-            #[cfg(unix)]
             super::kill_process_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
@@ -388,12 +387,9 @@ pub(crate) fn owns_orphan_for_tests(own: bool, own_only: bool, other_live: bool)
 }
 
 /// SIGKILL to the process group `pid` leads (a child spawned with
-/// `process_group(0)`). Nothing where there are no process groups.
+/// `process_group(0)`); on Windows, the tree it leads (lot X1).
 pub(crate) fn kill_group(pid: u32) {
-    #[cfg(unix)]
     super::kill_process_group(pid);
-    #[cfg(not(unix))]
-    let _ = pid;
 }
 
 /// The Hermes home of the code CLI under `data_dir`.

@@ -352,6 +352,7 @@ mod tests {
     /// The CLI's own terminal is the person's only when its standard input
     /// and error are terminals: here a pipe made by the test is not one.
     #[test]
+    #[cfg(unix)]
     fn a_pipe_is_no_terminal() {
         let mut fds = [0i32; 2];
         // SAFETY: pipe(2) into an array of two descriptors, closed below.

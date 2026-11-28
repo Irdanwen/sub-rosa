@@ -896,6 +896,7 @@ mod tests {
     /// F5: each `step.recorded` line carries what the snapshot behind ITS
     /// step left out, sent when it changes and named by step otherwise,
     /// even when several steps go out in one flush.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn each_step_carries_what_its_own_snapshot_left_out() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -995,6 +996,7 @@ mod tests {
 
     /// G5: an empty, partial step more calls were counted on is sent again,
     /// same step, with how many it stands for.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_repeated_step_is_sent_again_with_its_count() {
         use std::os::unix::fs::PermissionsExt as _;

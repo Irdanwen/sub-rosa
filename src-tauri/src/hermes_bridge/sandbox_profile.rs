@@ -43,6 +43,10 @@ pub(super) const JAIL_OPEN_FILES: libc::rlim_t = 1024;
 /// again. Unbounded, a jail that keeps connections open could take every
 /// ephemeral port of the machine.
 pub(super) fn own_session(cmd: &mut std::process::Command) {
+    // Windows has no sessions or groups: its stop walks the tree
+    // (`process_kill`, lot X1).
+    #[cfg(windows)]
+    let _ = cmd;
     #[cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))]
     {
         use std::os::unix::process::CommandExt as _;
@@ -235,7 +239,16 @@ pub(crate) fn run_workdir_for(jail_tmp: &Path) -> Option<PathBuf> {
 }
 
 /// The account's own home as the system names it (`getpwuid`), never the
-/// `HOME` a process was given.
+/// `HOME` a process was given. None on Windows, which has no `getpwuid`
+/// (lot X1): the run folders then fall back to the temp folder, and their
+/// locks refuse (`runs::hold`).
+#[cfg(not(unix))]
+fn account_home() -> Option<PathBuf> {
+    None
+}
+
+/// [`account_home`] on macOS and Linux.
+#[cfg(unix)]
 fn account_home() -> Option<PathBuf> {
     // SAFETY: getpwuid returns a pointer into static storage or null; it is
     // read at once and not kept.

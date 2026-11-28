@@ -158,6 +158,30 @@ pub(super) fn plan(
     plan
 }
 
+/// What runs first in a line's process space on Linux (lot X1): the line's
+/// bash (`"$@"`), then a wait until every other process of the space has
+/// ended (a process substitution, a job the line left), then the line's
+/// status. `bwrap` ends the space with its first process: without the
+/// wait, `ls` in `cat <(ls src)` was killed before it ran whenever bash
+/// returned first (2026-11-28, bash 5.2 on Debian 12), where macOS waits
+/// for it on the error output it holds. Builtins only, every program
+/// folder being a tripwire; pid 1 is `bwrap`'s own.
+pub(super) const WAIT_FOR_THE_SPACE: &str = r#""$@"; s=$?
+while :; do
+  alive=
+  for d in /proc/[0-9]*; do
+    p=${d#/proc/}
+    if [ "$p" = 1 ] || [ "$p" = "$$" ]; then continue; fi
+    IFS= read -r st < "$d/stat" 2>/dev/null || continue
+    st=${st##*)}
+    st=${st# }
+    case $st in Z*) continue;; esac
+    alive=1
+    break
+  done
+  [ -z "$alive" ] && exit $s
+done"#;
+
 /// The arguments of `bwrap` for a world: the system read-only, the
 /// program folders covered, the kept programs bound back, the hidden
 /// folders emptied, `/dev` read-only, the world's folder the only one

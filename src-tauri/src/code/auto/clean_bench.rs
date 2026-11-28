@@ -60,6 +60,7 @@ impl Toy {
         if !cfg!(target_os = "macos") || !has_pytest() {
             return None;
         }
+        #[cfg(unix)]
         crate::hermes_bridge::jailed_run::watch_sessions_for_tests();
         let dir = tempfile::tempdir().ok()?;
         let base = dir.path().canonicalize().ok()?;
@@ -121,37 +122,46 @@ impl Toy {
     /// Runs `command` under `profile` in the project, on a deadline: past
     /// it, the test's own process group is ended.
     pub(super) fn jailed(&self, profile: &Path, command: &str) -> Option<i32> {
-        use std::os::unix::process::CommandExt as _;
-        let mut child = std::process::Command::new("/usr/bin/sandbox-exec")
-            .arg("-f")
-            .arg(profile)
-            .args(["/bin/sh", "-c", command])
-            .current_dir(&self.project)
-            .env("HOME", &self.base)
-            .envs(toolchain_homes())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .process_group(0)
-            .spawn()
-            .ok()?;
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                return status.code();
-            }
-            if std::time::Instant::now() > deadline {
-                let group = i32::try_from(child.id()).unwrap_or(0);
-                if group > 1 {
-                    // SAFETY: the group this test made for this command.
-                    unsafe {
-                        libc::killpg(group, libc::SIGKILL);
-                    }
+        // `Toy::new` makes none off macOS (lot X1).
+        #[cfg(not(unix))]
+        {
+            let _ = (profile, command);
+            None
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            let mut child = std::process::Command::new("/usr/bin/sandbox-exec")
+                .arg("-f")
+                .arg(profile)
+                .args(["/bin/sh", "-c", command])
+                .current_dir(&self.project)
+                .env("HOME", &self.base)
+                .envs(toolchain_homes())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .process_group(0)
+                .spawn()
+                .ok()?;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            loop {
+                if let Ok(Some(status)) = child.try_wait() {
+                    return status.code();
                 }
-                let _ = child.wait();
-                return None;
+                if std::time::Instant::now() > deadline {
+                    let group = i32::try_from(child.id()).unwrap_or(0);
+                    if group > 1 {
+                        // SAFETY: the group this test made for this command.
+                        unsafe {
+                            libc::killpg(group, libc::SIGKILL);
+                        }
+                    }
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
         }
     }
 

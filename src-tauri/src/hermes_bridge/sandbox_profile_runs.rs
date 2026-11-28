@@ -11,10 +11,31 @@ pub(super) static HELD: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
 /// Whether `file` (a folder opened) takes `flock`'s exclusive lock now.
+#[cfg(unix)]
 pub(super) fn try_lock(file: &std::fs::File) -> bool {
     use std::os::fd::AsRawFd as _;
     // SAFETY: a file descriptor this process owns.
     unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
+}
+
+/// Windows has no `flock` on a folder (lot X1): never taken, so a sweep
+/// takes every folder for a live run's and removes none, and [`hold`]
+/// fails. The run folders belong to the macOS jail, which Windows has not.
+#[cfg(not(unix))]
+pub(super) fn try_lock(_file: &std::fs::File) -> bool {
+    false
+}
+
+/// The folder `dir` opened to be locked; on Windows an error that says
+/// so, never a lock that would not hold (lot X1).
+fn open_to_lock(dir: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+        Err(crate::hermes_bridge::process_kill::not_on_windows())
+    }
+    #[cfg(unix)]
+    std::fs::File::open(dir)
 }
 
 /// Holds the run folder `dir`'s lock in this process (once).
@@ -25,7 +46,7 @@ pub(super) fn hold(dir: &Path) -> std::io::Result<()> {
     if held.contains_key(dir) {
         return Ok(());
     }
-    let file = std::fs::File::open(dir)?;
+    let file = open_to_lock(dir)?;
     if !try_lock(&file) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,
@@ -49,7 +70,15 @@ pub(super) fn release(dir: &Path) {
         .remove(dir);
 }
 
-/// The root's own lock, around a sweep or a run folder's making.
+/// The root's own lock, around a sweep or a run folder's making. None on
+/// Windows (no `flock`): a sweep then removes nothing (lot X1).
+#[cfg(not(unix))]
+pub(super) fn root_lock(_root: &Path) -> Option<std::fs::File> {
+    None
+}
+
+/// [`root_lock`] on macOS and Linux.
+#[cfg(unix)]
 pub(super) fn root_lock(root: &Path) -> Option<std::fs::File> {
     use std::os::fd::AsRawFd as _;
     let file = std::fs::OpenOptions::new()
@@ -108,7 +137,7 @@ pub(crate) fn sweep_run_folders(root: &Path) -> Vec<String> {
 /// lock: emptied when no live run holds it, an error when one does.
 pub(super) fn fresh_held(dir: &Path) -> std::io::Result<()> {
     if dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-        let file = std::fs::File::open(dir)?;
+        let file = open_to_lock(dir)?;
         let mine = HELD
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -211,5 +240,26 @@ pub(crate) fn with_workdir_hint(hint: Option<String>, workdir: Option<&Path>) ->
         (Some(hint), Some(workdir)) => Some(format!("{hint} {}", workdir_hint(workdir))),
         (None, Some(workdir)) => Some(workdir_hint(workdir)),
         (hint, None) => hint,
+    }
+}
+
+/// Windows has no `flock` on a folder (lot X1): a run folder's lock is an
+/// error that says so, and a sweep removes nothing, a folder a live run
+/// could hold included.
+#[cfg(all(test, windows))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_folders_lock_is_refused_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("sr-jcx1");
+        std::fs::create_dir_all(&dir).unwrap();
+        let error = hold(&dir).expect_err("no lock on Windows");
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(error.to_string().contains("Windows"), "{error}");
+        assert!(sweep_run_folders(root.path()).is_empty());
+        assert!(dir.is_dir());
     }
 }

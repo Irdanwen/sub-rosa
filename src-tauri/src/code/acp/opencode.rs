@@ -590,6 +590,9 @@ pub fn prepare(
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&folders.shell, SHELL_WRAPPER)?;
+    // An engine runs only under the macOS jail (`engine_run::drive`); a
+    // mode is a Unix permission.
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&folders.shell, std::fs::Permissions::from_mode(0o755))?;

@@ -1186,6 +1186,7 @@ fn a_write_whose_linter_the_folder_could_provide_asks_until_the_trust() {
 /// project, or a chat with no project are refused; the project named
 /// through a link or through `..` is the project.
 #[test]
+#[cfg(unix)]
 fn trust_is_given_only_for_the_chats_own_project() {
     let bench = bench();
     let root = &bench.folder;

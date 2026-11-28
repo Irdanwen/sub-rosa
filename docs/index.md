@@ -183,6 +183,17 @@ ADR-0143), whose recordings are files beside the run's other records
 outside the jail, read only by the device that made them, so no table was
 needed.
 
+Number 0147 is reserved and unused: it was handed to lot X1 (the code
+plan's Windows and Linux portability, 2026-11-28), which made no decision
+that met the ADR bar. Its choices are written where they hold: the stop of a
+runtime's tree (`killpg(2)` on Unix with its refusals, `TerminateProcess`
+on the tree on Windows, and why not a Job Object) in
+`src-tauri/src/hermes_bridge/process_kill.rs`, the oracle's wait for what a
+line leaves running on Linux in `src-tauri/src/code/rules/oracle_jail.rs`,
+and the plan's promise for Windows (no sandbox said, rules that ask, Auto
+off) in `src-tauri/tests/code_windows_cli.rs`. See the X1 section of
+[FORK_NOTES.md](../FORK_NOTES.md).
+
 ## Enforceable rules (spec/)
 
 Coding rules that should fail review if violated (distinct from the `specs/`

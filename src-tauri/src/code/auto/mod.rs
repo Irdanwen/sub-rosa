@@ -72,6 +72,7 @@ mod clean_tests;
 #[cfg(test)]
 mod corpus_tests;
 #[cfg(test)]
+#[cfg(unix)]
 mod delivered_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]

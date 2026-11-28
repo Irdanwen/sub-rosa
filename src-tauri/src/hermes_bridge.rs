@@ -5710,7 +5710,6 @@ fn shutdown_hermes_process(process: Option<HermesProcess>) {
         // forked dies with it rather than detaching and outliving the app (the
         // child spawns into its own group; see the spawn site). Then kill and
         // reap the tracked child itself.
-        #[cfg(unix)]
         kill_process_group(process.child.id());
         let _ = process.child.kill();
         match process.child.wait() {
@@ -5743,7 +5742,6 @@ fn shutdown_hermes_process(process: Option<HermesProcess>) {
 /// child spawns into its own process group, so this also reaps any worker it
 /// forked (JUN-338).
 fn reap_unregistered_child(child: &mut Child, ownership_record: Option<&Path>) {
-    #[cfg(unix)]
     kill_process_group(child.id());
     let _ = child.kill();
     if child.wait().is_ok() {
@@ -6167,25 +6165,9 @@ fn wait_for_recorded_hermes_runtime_exit(
     }
 }
 
-/// Best-effort SIGKILL to a whole process group, addressed by the leader's pid
-/// (a negative target is a process group). Shells out to `/bin/kill` to stay
-/// dependency-free, matching the module's other system-utility spawns. Only
-/// meaningful for a child started in its own session
-/// (`sandbox_profile::own_session`), whose pid is its group id.
-#[cfg(unix)]
-fn kill_process_group(pid: u32) {
-    // What a jailed runtime started outside its group, gathered while the
-    // parent links still lead there (ADR-0140, D5).
-    let doomed = jail_reaper::doomed_with(pid);
-    let _ = Command::new("/bin/kill")
-        .arg("-KILL")
-        .arg(format!("-{pid}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = doomed.kill();
-}
+// The stop of a runtime's whole tree: `killpg(2)` on Unix, the tree's
+// `TerminateProcess` on Windows, each with its refusals (lot X1).
+use process_kill::kill_process_group;
 
 async fn resolve_hermes_command(
     app: &AppHandle,
@@ -8027,6 +8009,7 @@ pub(crate) mod jailed_run;
 mod local_reads;
 mod mcp_login;
 mod mcp_oauth_origin;
+pub(crate) mod process_kill;
 mod project_memory;
 mod provider_proxy;
 use provider_proxy::provider_models_body;

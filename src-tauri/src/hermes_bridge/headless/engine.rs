@@ -91,7 +91,6 @@ impl EngineProcess {
     /// Stops it and every process it started.
     pub(crate) fn shutdown(&mut self) {
         if let Some(mut child) = self.child.take() {
-            #[cfg(unix)]
             super::super::kill_process_group(child.id());
             let _ = child.kill();
             let _ = child.wait();

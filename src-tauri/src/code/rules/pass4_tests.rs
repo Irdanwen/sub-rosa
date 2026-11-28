@@ -99,6 +99,7 @@ fn card_id(answer: &serde_json::Value) -> String {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_exact_request_held_for_the_session_lifts_only_the_reasons_it_showed() {
     let toy = world();
     let id = format!("pass4-reasons-{}", uuid::Uuid::new_v4().simple());

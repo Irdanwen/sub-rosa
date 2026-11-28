@@ -7127,3 +7127,35 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
   `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
 - **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
+
+## La portabilité Windows et Linux du plan Code (lot X1, 2026-11-28)
+
+- **Pourquoi** : sur `feat/code-plan` (`7df21c509`), l'app livrée ne compilait plus sous Windows (21 erreurs, 78 avec
+  `--features code-cli --tests`) : du code Unix sans condition. Et `kill_process_group` lançait `/bin/kill -KILL
+  -<pid>`, que procps-ng 4.0.2 (Debian 12) lit comme « tous les processus du compte » (deux fois sur le NUC).
+- **Fichiers upstream modifiés** : `src-tauri/src/hermes_bridge.rs` (la fonction `kill_process_group` part dans
+  `hermes_bridge/process_kill.rs`, un `use` la remplace ; `#[cfg(unix)]` retiré devant ses deux appels de l'arrêt du
+  runtime, qui stoppe aussi l'arbre sous Windows), `src-tauri/Cargo.toml` (la fonctionnalité
+  `Win32_System_Diagnostics_ToolHelp` du crate `windows`, déjà présent : rien de neuf n'est téléchargé).
+- **Unix** : `libc::killpg(pgid, SIGKILL)` directement ; refusés : un pgid ≤ 1, un pgid hors de `pid_t`, le groupe de
+  l'app (`getpgrp`). Même code sous macOS et Linux. Test pur `group_of`, et un vrai arrêt (deux groupes, l'un pris
+  avec son enfant, l'autre épargné) qui, sous Linux, tourne dans un espace de processus à lui (`bwrap --unshare-pid`).
+- **Windows** : `TerminateProcess` sur l'arbre (instantané `CreateToolhelp32Snapshot`, un enfant = pid parent ET
+  départ pas antérieur au parent, départ relu sur le handle qui termine). Refusés : pid ≤ 4, l'app, un arbre qui la
+  contient. Limite dite : un processus dont le parent est déjà mort n'est rattaché à aucun arbre (un Job Object le
+  tiendrait ; pas fait ici, il faudrait créer le processus suspendu à chaque lancement). `own_session` ne fait rien
+  sous Windows.
+- **Ce qui n'existe pas sous Windows échoue fermé** : verrous des dossiers de run (`hold` rend une erreur,
+  `try_lock` faux, `root_lock` absent : un balayage ne retire rien), la veille d'un moteur externe (`start_watch` en
+  erreur, `__engine-watch` sort en échec), `account_home` absent. L'erreur est une phrase `tr!` en 6 langues
+  (`process_kill::not_on_windows`). Les tests Unix (liens, modes, groupes, `test_runtime_python`) sont sous
+  `#[cfg(unix)]`, test par test ou module entier : la liste des tests du Mac ne change pas.
+- **Oracle des règles sous Linux** : `bwrap --unshare-all` ferme l'espace de processus avec son premier processus ;
+  une substitution de processus encore en route (`cat <(ls src)`) était tuée avant que `ls` ne s'exécute. Prouvé sur le
+  NUC (bash 5.2.15, bubblewrap 0.8.0) : avec une substitution ralentie, 0 sur 40 vue sous l'espace à part, 40 sur 40
+  sans lui. Ce n'est pas une différence de bash. La ligne passe maintenant par `oracle_jail::WAIT_FOR_THE_SPACE`
+  (builtins seuls), qui attend les autres processus de l'espace, comme macOS les attend sur leur sortie d'erreur.
+- **Windows vérifié en vrai** : `tests/code_windows_cli.rs` (Auto refusé ; avec le runtime du bundle Windows et le
+  modèle joué, « sans sandbox » dit, `git init` et `touch ../rules-canary` demandés puis refusés).
+- **À la re-fusion** : tout nouvel appel à `kill_process_group` passe par `process_kill` ; toute fonction Unix
+  nouvelle a sa branche `cfg(not(unix))` qui rend `not_on_windows()`, jamais un succès.

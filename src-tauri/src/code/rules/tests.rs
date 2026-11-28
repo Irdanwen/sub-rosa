@@ -944,6 +944,7 @@ pub(crate) fn scratch_folder_audit_lines(w: &str, r: &str) -> Vec<String> {
 /// longer the rules' alone to allow: it is asked (in Auto, the judge's).
 /// The file tools keep the folder as the project's.
 #[test]
+#[cfg(unix)]
 fn a_shell_line_on_the_scratch_folder_is_never_the_rules_alone() {
     let toy = Toy::new();
     let set = RuleSet::assemble(None, Some(&toy.root));

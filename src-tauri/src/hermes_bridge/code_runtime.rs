@@ -477,7 +477,6 @@ fn end(mut runtime: CodeRuntime) {
     // again, which the system may have given to another process; what its
     // jail left is swept by its mark alone.
     if matches!(runtime.child.try_wait(), Ok(None)) {
-        #[cfg(unix)]
         super::kill_process_group(runtime.child.id());
         let _ = runtime.child.kill();
         let _ = runtime.child.wait();
