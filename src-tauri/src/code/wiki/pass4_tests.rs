@@ -2,7 +2,8 @@
 //! of the second counter-review replaced by rules, each held by a property
 //! over generated inputs, the audit's cases entered as examples.
 //!
-//! - M4: a citation is valid only where its whole window is intact.
+//! - M4: a citation is valid only where its whole window is intact
+//!   (replaced by the fifth pass's M6: only while its file is unchanged).
 //! - M5: one function says the effective marks, for the run, the CLI's
 //!   wiki and the dock.
 //! - B11: a rules file that cannot be read stops the reading.
@@ -22,7 +23,6 @@ use super::model::{Answered, Embedded, Embedder, Reader, Reply};
 use super::tests::{toy, Toy};
 use super::{store, Context};
 use crate::code::rules::effective::Scope;
-use crate::code::structure::{lang::Lang, symbols};
 
 /// A reader whose map pass cites `cite_line`, keeping every call.
 struct Scripted {
@@ -217,13 +217,14 @@ fn m4_the_audits_shapes_never_give_a_valid_citation() {
         Check::Review,
         "a neighbour was inserted: its window changed"
     );
-    // Whole window found twice, never at its place: ambiguous.
+    // A block pasted twice (the fourth pass's "ambiguous"): to review
+    // (fifth pass, M6: the file changed).
     let block = "s\nbegin\n- run\nend\ns\n";
     let cite = cite::of_line("b.txt", 3, &block.lines().collect::<Vec<_>>()).unwrap();
     let pasted = format!("intro\n{block}{block}");
     assert_eq!(
         cite::check(&cite, Some(&pasted.lines().collect::<Vec<_>>())),
-        Check::Ambiguous
+        Check::Review
     );
 }
 
@@ -260,199 +261,15 @@ fn m4_through_the_real_path_an_unchanged_line_is_not_moved() {
     );
     assert_eq!(answer.wiki.review_claims, 1);
     assert!(
-        answer.note.contains("surroundings changed"),
+        answer.note.contains("changed since it was read"),
         "{}",
         answer.note
     );
 }
 
-/// The window as the rule writes it, computed here from its prose and
-/// not from `cite`: the innermost definition (kind, container, name; the
-/// first of the smallest span), then the lines from two above to two
-/// below, a line past the edge written as such.
-struct Oracle<'a> {
-    lines: Vec<&'a str>,
-    defs: Vec<symbols::Symbol>,
-}
-
-impl<'a> Oracle<'a> {
-    fn new(path: &str, lines: &[&'a str]) -> Self {
-        let lines = lines.to_vec();
-        let defs = match Lang::from_path(Path::new(path)) {
-            Some(lang) if !matches!(lang, Lang::Json | Lang::Css | Lang::Html) => {
-                symbols::definitions(lang, &lines.join("\n"))
-            }
-            _ => Vec::new(),
-        };
-        Self { lines, defs }
-    }
-
-    fn window(&self, line: usize) -> (Option<String>, Vec<Option<&'a str>>) {
-        let mut best: Option<&symbols::Symbol> = None;
-        for def in &self.defs {
-            if def.start_line <= line
-                && line <= def.end_line
-                && best.is_none_or(|b| def.end_line - def.start_line < b.end_line - b.start_line)
-            {
-                best = Some(def);
-            }
-        }
-        let label = best.map(|def| {
-            format!(
-                "{}:{}:{}",
-                def.kind,
-                def.container.clone().unwrap_or_default(),
-                def.name
-            )
-        });
-        let around = (line as i64 - 2..=line as i64 + 2)
-            .map(|at| {
-                (at >= 1)
-                    .then(|| self.lines.get(at as usize - 1).copied())
-                    .flatten()
-            })
-            .collect();
-        (label, around)
-    }
-}
-
-const PY_POOL: &[&str] = &[
-    "def f():",
-    "def g(x):",
-    "class A:",
-    "    def f(self):",
-    "    return x",
-    "    return None",
-    "        return x",
-    "    x = 1",
-    "    if x:",
-    "        x += 1",
-    "",
-    "# note",
-];
-const TXT_POOL: &[&str] = &["a", "b", "a", "", "- run", "step", "end"];
-
-fn pick<'a>(rng: &mut rand::rngs::StdRng, pool: &[&'a str]) -> &'a str {
-    pool[rng.random_range(0..pool.len())]
-}
-
-/// One generated edit: an insertion, a deletion, a range duplicated
-/// elsewhere (once, or a whole window's worth twice), or a line next to
-/// another changed.
-fn edit<'a>(rng: &mut rand::rngs::StdRng, lines: &mut Vec<&'a str>, pool: &[&'a str]) {
-    match rng.random_range(0..5) {
-        4 if lines.len() >= 5 => {
-            // A block as long as a window and more, pasted twice.
-            let from = rng.random_range(0..=lines.len() - 5);
-            let to = (from + rng.random_range(5..=7)).min(lines.len());
-            let copy: Vec<&str> = lines[from..to].to_vec();
-            for _ in 0..2 {
-                let at = rng.random_range(0..=lines.len());
-                for (offset, line) in copy.iter().enumerate() {
-                    lines.insert(at + offset, *line);
-                }
-            }
-        }
-        0 => {
-            let at = rng.random_range(0..=lines.len());
-            lines.insert(at, pick(rng, pool));
-        }
-        1 if lines.len() > 1 => {
-            let at = rng.random_range(0..lines.len());
-            lines.remove(at);
-        }
-        2 if !lines.is_empty() => {
-            let from = rng.random_range(0..lines.len());
-            let to = (from + rng.random_range(1..=4)).min(lines.len());
-            let copy: Vec<&str> = lines[from..to].to_vec();
-            let at = rng.random_range(0..=lines.len());
-            for (offset, line) in copy.into_iter().enumerate() {
-                lines.insert(at + offset, line);
-            }
-        }
-        _ if !lines.is_empty() => {
-            let near = rng.random_range(0..lines.len()) as i64 + rng.random_range(-2..=2);
-            if let Ok(at) = usize::try_from(near) {
-                if at < lines.len() {
-                    lines[at] = pick(rng, pool);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// THE property of M4: over generated files and generated edits, every
-/// citation's check is what the rule says, so a citation said valid
-/// always points at a window identical to the one it was made from, and
-/// none of "ambiguous", "to review", "gone" is ever valid.
-#[test]
-fn m4_a_valid_citation_always_points_to_its_whole_window() {
-    let mut checked = [0usize; 5];
-    for seed in 0..240u64 {
-        let mut rng = rand::rngs::StdRng::seed_from_u64(0xC83_4000 + seed);
-        let (path, pool) = if seed % 3 == 0 {
-            ("gen.txt", TXT_POOL)
-        } else {
-            ("gen.py", PY_POOL)
-        };
-        let length = rng.random_range(3..24);
-        let original: Vec<&str> = (0..length).map(|_| pick(&mut rng, pool)).collect();
-        let original_text = original.join("\n");
-        let before = Oracle::new(path, &original);
-        for _ in 0..3 {
-            let mut now = original.clone();
-            for _ in 0..rng.random_range(1..=6) {
-                edit(&mut rng, &mut now, pool);
-            }
-            let now_text = now.join("\n");
-            let after = Oracle::new(path, &now);
-            for line in 1..=original.len() {
-                let cite = cite::of_line(path, line, &original).unwrap();
-                let got = cite::check(&cite, Some(&now));
-                let want_window = before.window(line);
-                let found: Vec<usize> = (1..=now.len())
-                    .filter(|n| after.window(*n) == want_window)
-                    .collect();
-                let expected = if found.contains(&line) {
-                    Check::Holds
-                } else {
-                    match found.as_slice() {
-                        [one] => Check::Moved(*one),
-                        [_, _, ..] => Check::Ambiguous,
-                        [] if now.iter().any(|t| t.trim() == original[line - 1].trim()) => {
-                            Check::Review
-                        }
-                        [] => Check::Gone,
-                    }
-                };
-                assert_eq!(
-                    got, expected,
-                    "seed {seed}, line {line}\nbefore:\n{original_text}\nnow:\n{now_text}"
-                );
-                if let Check::Holds | Check::Moved(_) = got {
-                    let at = if let Check::Moved(n) = got { n } else { line };
-                    assert_eq!(after.window(at), want_window, "a valid citation's window");
-                }
-                assert_eq!(
-                    got.readable(),
-                    matches!(got, Check::Holds | Check::Moved(_))
-                );
-                checked[match got {
-                    Check::Holds => 0,
-                    Check::Moved(_) => 1,
-                    Check::Ambiguous => 2,
-                    Check::Review => 3,
-                    Check::Gone => 4,
-                }] += 1;
-            }
-        }
-    }
-    // The generator reaches every state, so the property says something
-    // about each.
-    assert!(checked.iter().all(|count| *count > 20), "{checked:?}");
-    eprintln!("M4 property: holds, moved, ambiguous, to review, gone = {checked:?}");
-}
+// The fourth pass's window property (`m4_a_valid_citation_always_points_to_its_whole_window`)
+// is gone with the window: its rule is replaced by the fifth pass's
+// (pass5_tests.rs, `m6_*`), whose property follows each line's origin.
 
 // ---------------------------------------------------------------------------
 // M5: one function says the effective marks

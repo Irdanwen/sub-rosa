@@ -419,42 +419,24 @@ fn another_name_of_a_marked_file_the_folders_walk_never_sees_stays_out() {
 /// Go: `b`'s `return nil` (line 11) has the same text as `a`'s (line 4).
 const DUP: &str = "package x\n\nfunc a() error {\n\treturn nil\n}\n\nfunc b() error {\n\tif bad() {\n\t\treturn errBad\n\t}\n\treturn nil\n}\n";
 
+/// The second audit's shapes, under the fifth pass's rule (M6): an
+/// insertion above, a repeated line deleted, a line changed. Each is to
+/// review, never moved to another line, however the lines repeat.
 #[test]
-fn unique_lines_hold_move_and_go() {
+fn the_second_audits_shapes_are_to_review() {
     let lines: Vec<&str> = DUP.lines().collect();
-    let cite = cite::of_line("x.go", 9, &lines).unwrap();
-    assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
-    let inserted = DUP.replacen("func b", "// b checks\nfunc b", 1);
-    let l2: Vec<&str> = inserted.lines().collect();
-    assert_eq!(cite::check(&cite, Some(&l2)), Check::Moved(10));
-    let edited = DUP.replace("return errBad", "return errWorse");
-    let l3: Vec<&str> = edited.lines().collect();
-    assert_eq!(cite::check(&cite, Some(&l3)), Check::Gone);
-}
-
-/// A cited line whose text another line repeats: one line inserted above
-/// it shows it at its new number, never at the first line that reads the
-/// same (the counter-review's red test).
-#[test]
-fn an_insertion_above_a_repeated_line_keeps_its_citation() {
-    let lines: Vec<&str> = DUP.lines().collect();
-    let cite = cite::of_line("x.go", 11, &lines).unwrap();
-    let inserted = DUP.replacen("func b", "// b checks\nfunc b", 1);
-    let now: Vec<&str> = inserted.lines().collect();
-    assert_eq!(now[11], "\treturn nil", "b's return is line 12 now");
-    assert_eq!(cite::check(&cite, Some(&now)), Check::Moved(12));
-}
-
-/// A cited line deleted while another reads the same: never "moved" to
-/// the other function (the counter-review's red test). Its text is still
-/// in the file, its window nowhere: to review (fourth pass).
-#[test]
-fn a_deleted_repeated_line_is_gone_not_moved() {
-    let lines: Vec<&str> = DUP.lines().collect();
-    let cite = cite::of_line("x.go", 11, &lines).unwrap();
-    let deleted = DUP.replace("\t}\n\treturn nil\n}\n", "\t}\n\treturn errOther\n}\n");
-    let now: Vec<&str> = deleted.lines().collect();
-    assert_eq!(cite::check(&cite, Some(&now)), Check::Review);
+    for line in [9, 11] {
+        let cite = cite::of_line("x.go", line, &lines).unwrap();
+        assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
+        for changed in [
+            DUP.replacen("func b", "// b checks\nfunc b", 1),
+            DUP.replace("\t}\n\treturn nil\n}\n", "\t}\n\treturn errOther\n}\n"),
+            DUP.replace("return errBad", "return errWorse"),
+        ] {
+            let now: Vec<&str> = changed.lines().collect();
+            assert_eq!(cite::check(&cite, Some(&now)), Check::Review, "line {line}");
+        }
+    }
 }
 
 /// The same through the real path: a reading cites b's `return nil`, the
@@ -482,32 +464,28 @@ fn through_the_real_path_a_deleted_repeated_line_is_said() {
     .unwrap();
     let prompt = reader.last_answer_prompt();
     assert!(
-        !prompt.contains("returns nil when nothing is wrong [x.go:4]"),
-        "the sentence about b is given at a's line:\n{prompt}"
+        !prompt.contains("returns nil when nothing is wrong [x.go:"),
+        "the sentence about b is given:\n{prompt}"
     );
     assert!(
-        answer.note.contains("surroundings changed"),
+        answer.note.contains("changed since it was read"),
         "{}",
         answer.note
     );
     assert_eq!(answer.wiki.review_claims, 1);
 }
 
-/// Several lines keep the context: which one is not known, so the sentence
-/// is left out and the note says so; never the first of them.
+/// A block pasted again and a line inserted: the file changed, so the
+/// sentence is not given, and it is counted; never the first copy's line.
 #[test]
-fn a_citation_several_lines_could_be_is_ambiguous() {
+fn a_citation_of_a_repeated_block_is_to_review() {
     let text = "step\nbegin\n- run\nend\nstep\n";
     let lines: Vec<&str> = text.lines().collect();
-    let cite = cite::of_line("STEPS.txt", 3, &lines).unwrap();
-    // Unchanged: it holds where it was.
-    assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
-    // A line inserted at the top and the block pasted again: its whole
-    // window is now in two places, neither at its number.
+    let cite = cite::of_text("STEPS.txt", 3, text).unwrap();
+    assert_eq!(cite::check_text(&cite, Some(text)), Check::Holds);
     let shifted = format!("intro\n{text}{text}");
-    let now: Vec<&str> = shifted.lines().collect();
-    assert_eq!(cite::check(&cite, Some(&now)), Check::Ambiguous);
-    assert!(!Check::Ambiguous.readable() && !Check::Gone.readable());
+    assert_eq!(cite::check_text(&cite, Some(&shifted)), Check::Review);
+    let _ = lines;
     // Through a wiki: the sentence is not given, and it is counted.
     let mut snapshot = BTreeMap::new();
     snapshot.insert("STEPS.txt".to_string(), shifted.clone());
@@ -524,6 +502,7 @@ fn a_citation_several_lines_could_be_is_ambiguous() {
             vector: None,
         }],
         from: source::hash(text.as_bytes()),
+        sources: BTreeMap::from([("STEPS.txt".to_string(), source::hash(text.as_bytes()))]),
     });
     let built = super::ask::context(
         &wiki,
@@ -538,8 +517,8 @@ fn a_citation_several_lines_could_be_is_ambiguous() {
         built.user
     );
     let state = super::ask::state_of(&wiki, &snapshot, false);
-    assert_eq!((state.ambiguous_claims, state.gone_claims), (1, 0));
-    assert!(super::ask::note_of(&state).contains("several places"));
+    assert_eq!((state.review_claims, state.gone_claims), (1, 0));
+    assert!(super::ask::note_of(&state).contains("changed since it was read"));
 }
 
 // ---------------------------------------------------------------------------

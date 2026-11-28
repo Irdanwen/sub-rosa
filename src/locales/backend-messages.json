@@ -514,6 +514,7 @@
   "The clipboard rejected the file.",
   "The code wiki cannot keep what it reads in {place} ({cause}), so it reads nothing and nothing is paid.",
   "The code wiki cannot tell which files your rules mark as secret here, so it reads nothing.",
+  "The code wiki could not keep what it read in {place} ({cause}), so the reading stopped there and nothing more is paid.",
   "The code wiki is not available here: no key, or no data folder.",
   "The code wiki reads nothing: rule {rule} of {file} is set aside, so which files it marks as secret is not known. Fix it, then try again.",
   "The code wiki reads nothing: the rules file {file} cannot be read (line {line}), so which files it marks as secret is not known. Fix it, then try again.",

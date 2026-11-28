@@ -21,14 +21,15 @@ const STATE = {
   files: 12,
   stale: [],
   stale_count: 0,
+  review_pages: 0,
+  withheld_pages: 0,
   claims_checked: false,
-  moved_claims: 0,
-  ambiguous_claims: 0,
   review_claims: 0,
   gone_claims: 0,
   truncated: false,
   several_names: [] as string[],
   several_names_count: 0,
+  project_rules_lapsed: false,
 };
 
 const STATUS = {
@@ -52,6 +53,7 @@ const ANSWER = {
   note: "This answer was written by a model...",
   model: "e2ee-glm-5-3-flash",
   cost_usd: 0.001,
+  kept: true,
 };
 
 beforeEach(() => {
@@ -107,14 +109,12 @@ describe("the code wiki panel", () => {
     });
   });
 
-  it("says what checking the wiki's citations found (second pass, M3)", async () => {
+  it("says what checking the wiki's citations found (fifth pass, M6)", async () => {
     const checked = {
       ...ANSWER,
       wiki: {
         ...ANSWER.wiki,
         claims_checked: true,
-        moved_claims: 2,
-        ambiguous_claims: 1,
         review_claims: 4,
         gone_claims: 3,
       },
@@ -131,23 +131,49 @@ describe("the code wiki panel", () => {
     fireEvent.click(screen.getByText("Ask"));
     expect(
       await screen.findByText(
-        "1 sentences of the wiki cite a line that now reads the same in several places, and were left out.",
+        "3 sentences of the wiki cite a file it no longer reads, and were left out.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "3 sentences of the wiki cite a line that is no longer there, and were left out.",
+        "4 sentences of the wiki cite a file that changed since it was read, and were left out until it is read again.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/moved/)).toBeNull();
+  });
+
+  it("says the pages held back and the project's rules fallen (fifth pass, M7, B19)", async () => {
+    const status = {
+      ...STATUS,
+      wiki: {
+        ...STATE,
+        read: true,
+        pages: 5,
+        stale_count: 4,
+        withheld_pages: 2,
+        review_pages: 1,
+        project_rules_lapsed: true,
+      },
+    };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "2 pages of the wiki were written from a file it no longer reads, so they are not used until the folder is read again.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "2 sentences of the wiki cite a line that moved, and are shown at its new number.",
+        "1 pages of the wiki were written from a file that changed since, and are marked to review.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "4 sentences of the wiki cite a line whose surroundings changed since it was read, and were left out until it is read again.",
+        "This project's own rules no longer count: it changed since you trusted it, so the files they mark as secret are read like any other. Trust it again to bring them back.",
       ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("The wiki is out of date: 4 files changed since it was read."),
     ).toBeTruthy();
   });
 

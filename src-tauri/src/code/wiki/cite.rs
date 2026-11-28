@@ -2,29 +2,25 @@
 //! only when they name a line the model was shown, and checked again every
 //! time they are read.
 //!
-//! One rule (fourth pass, M4): **a citation is valid only where its whole
-//! window is intact.** The window is the cited line, the
-//! [`WINDOW_NEIGHBOURS`] lines above it and the [`WINDOW_NEIGHBOURS`]
-//! below it (the edge of the file counts as such), and the innermost
-//! definition around it (its kind, container and name). Read again:
+//! One rule (fifth pass, M6): **a citation is valid only while its file has
+//! not changed.** A citation keeps the fingerprint of the whole file it was
+//! read from (`source::hash` of its bytes, the same fingerprint the
+//! refreshing compares). Read again:
 //!
-//! - **holds**: the window is found whole at its place;
-//! - **moved**: it is not, and it is found whole exactly once elsewhere;
-//! - **ambiguous**: it is found whole several times elsewhere;
-//! - **to review**: it is found nowhere, but the line's text still is;
-//! - **gone**: neither is (or the file is gone).
+//! - **holds**: the file's fingerprint is the one kept;
+//! - **to review**: the file is there, its fingerprint is another; the
+//!   sentence waits for the file to be read again, which the refresh by
+//!   fingerprints does file by file;
+//! - **gone**: the file is not in the snapshot any more.
 //!
-//! Only the first two are valid; the line alone is never looked for.
-
-use std::collections::HashMap;
-use std::path::Path;
-use std::sync::OnceLock;
+//! Only the first is valid. No line is ever looked for elsewhere: the
+//! fourth pass's window, and its "moved", are gone (they were got round
+//! four times, each by another shape of a repeated line).
 
 use serde::Serialize;
 
 use super::source::{hash, line_hash};
 use super::store::Cite;
-use crate::code::structure::{lang::Lang, symbols};
 
 /// A citation as a model wrote it: a path (or none: the line of the file
 /// it was given) and a line.
@@ -101,214 +97,104 @@ pub fn sentence(line: &str) -> String {
     text
 }
 
-/// Every line's window (index 0 is line 1), and the lines of
-/// each window.
-type Windows = (Vec<String>, HashMap<String, Vec<usize>>);
-
-/// A file's lines as they are now, with the definitions around them,
-/// parsed once however many of its citations are checked.
-pub struct File<'a> {
+/// A file as a model was shown it: its lines and its fingerprint, taken
+/// once however many of its lines are cited.
+pub struct Shown<'a> {
     path: String,
     lines: Vec<&'a str>,
-    scopes: OnceLock<Vec<(usize, usize, String)>>,
-    /// Every line's window, and where each window is (1-based lines).
-    windows: OnceLock<Windows>,
+    fingerprint: String,
 }
 
-impl<'a> File<'a> {
+impl<'a> Shown<'a> {
+    /// `text`, the whole file the model was shown.
     #[must_use]
-    pub fn new(path: &str, lines: Vec<&'a str>) -> Self {
+    pub fn new(path: &str, text: &'a str) -> Self {
         Self {
             path: path.to_string(),
-            lines,
-            scopes: OnceLock::new(),
-            windows: OnceLock::new(),
+            lines: text.lines().collect(),
+            fingerprint: hash(text.as_bytes()),
         }
     }
 
+    /// A citation of line `line` (1-based); `None` when the file has no
+    /// such line.
     #[must_use]
-    pub fn lines(&self) -> &[&'a str] {
-        &self.lines
-    }
-
-    /// The definitions of the file: (first line, last line, what it is).
-    fn scopes(&self) -> &[(usize, usize, String)] {
-        self.scopes.get_or_init(|| {
-            let Some(lang) = Lang::from_path(Path::new(&self.path)) else {
-                return Vec::new();
-            };
-            if matches!(lang, Lang::Json | Lang::Css | Lang::Html) {
-                return Vec::new();
-            }
-            symbols::definitions(lang, &self.lines.join("\n"))
-                .into_iter()
-                .map(|symbol| {
-                    let label = format!(
-                        "{}:{}:{}",
-                        symbol.kind,
-                        symbol.container.unwrap_or_default(),
-                        symbol.name
-                    );
-                    (symbol.start_line, symbol.end_line, label)
-                })
-                .collect()
-        })
-    }
-
-    /// The innermost definition around `line` (1-based), when one is:
-    /// its kind, container and name.
-    #[must_use]
-    pub fn scope_at(&self, line: usize) -> Option<&str> {
-        self.scopes()
-            .iter()
-            .filter(|(start, end, _)| *start <= line && line <= *end)
-            .min_by_key(|(start, end, _)| end - start)
-            .map(|(_, _, label)| label.as_str())
-    }
-
-    /// The hash of the window of `line` (1-based): the definition around
-    /// it, then the lines from [`WINDOW_NEIGHBOURS`] above to as many
-    /// below, each as it is written, a line past the file's edge written
-    /// as such.
-    #[must_use]
-    pub fn window(&self, line: usize) -> String {
-        let mut text = format!("scope\0{}\0", self.scope_at(line).unwrap_or(""));
-        for at in line as i64 - WINDOW_NEIGHBOURS as i64..=line as i64 + WINDOW_NEIGHBOURS as i64 {
-            match usize::try_from(at)
-                .ok()
-                .and_then(|at| at.checked_sub(1))
-                .and_then(|index| self.lines.get(index))
-            {
-                Some(written) => {
-                    text.push('L');
-                    text.push_str(written);
-                }
-                None => text.push('E'),
-            }
-            text.push('\0');
-        }
-        hash(text.as_bytes())
-    }
-}
-
-impl File<'_> {
-    /// Every line's window, computed once, and the lines of each.
-    fn windows(&self) -> &Windows {
-        self.windows.get_or_init(|| {
-            let all: Vec<String> = (1..=self.lines.len())
-                .map(|line| self.window(line))
-                .collect();
-            let mut at: HashMap<String, Vec<usize>> = HashMap::new();
-            for (index, window) in all.iter().enumerate() {
-                at.entry(window.clone()).or_default().push(index + 1);
-            }
-            (all, at)
+    pub fn cite(&self, line: usize) -> Option<Cite> {
+        let text = self.lines.get(line.checked_sub(1)?)?;
+        Some(Cite {
+            path: self.path.clone(),
+            line,
+            line_hash: line_hash(text),
+            file: self.fingerprint.clone(),
         })
     }
 }
 
-/// How many lines above and below the cited one its window holds.
-pub const WINDOW_NEIGHBOURS: usize = 2;
+/// A citation of `path` at `line` of `text` (the whole file as the model
+/// was shown it); `None` when the line is not there.
+#[must_use]
+pub fn of_text(path: &str, line: usize, text: &str) -> Option<Cite> {
+    Shown::new(path, text).cite(line)
+}
 
-/// A citation of `path` at `line`, its text and its context taken from
-/// `lines` (the file's lines as the model was shown them); `None` when the
-/// line is not there.
+/// [`of_text`] for a file given as its lines: the file is those lines
+/// joined by `\n`. Tests only: the app always has the file's text.
+#[cfg(test)]
 #[must_use]
 pub fn of_line(path: &str, line: usize, lines: &[&str]) -> Option<Cite> {
-    of_line_in(&File::new(path, lines.to_vec()), line)
-}
-
-/// [`of_line`] in a file already parsed.
-#[must_use]
-pub fn of_line_in(file: &File<'_>, line: usize) -> Option<Cite> {
-    let text = file.lines.get(line.checked_sub(1)?)?;
+    let text = lines.get(line.checked_sub(1)?)?;
     Some(Cite {
-        path: file.path.clone(),
+        path: path.to_string(),
         line,
         line_hash: line_hash(text),
-        window: file.window(line),
+        file: hash(lines.join("\n").as_bytes()),
     })
 }
 
 /// What a citation is when read again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case", tag = "state", content = "line")]
+#[serde(rename_all = "snake_case", tag = "state")]
 pub enum Check {
-    /// Its whole window, at its place.
+    /// Its file is the one it was read from (same fingerprint).
     Holds,
-    /// Its whole window, not at its place: found exactly once, at this
-    /// line.
-    Moved(usize),
-    /// Its whole window, found several times, never at its place: which
-    /// one it was is not known.
-    Ambiguous,
-    /// Its window is found nowhere, but the line's text still is: what
-    /// the sentence said may no longer hold there.
+    /// Its file is there but changed since: what the sentence said is to
+    /// review until the file is read again.
     Review,
-    /// Neither its window nor its line's text is in the file, or the file
-    /// is gone.
+    /// Its file is not in the snapshot any more (gone, marked, of several
+    /// names, unreadable).
     Gone,
 }
 
 impl Check {
-    /// Whether the sentence of the citation may be given: only where its
-    /// whole window was found, at its place or once elsewhere.
+    /// Whether the sentence of the citation may be given: only while its
+    /// file has not changed.
     #[must_use]
     pub fn readable(self) -> bool {
-        matches!(self, Self::Holds | Self::Moved(_))
+        self == Self::Holds
     }
 }
 
-/// The files' current lines, by path, for checking citations.
-pub type Current<'a> = HashMap<String, File<'a>>;
+/// `cite` checked against the fingerprint its file has now (`None`: the
+/// file is not in the snapshot).
+#[must_use]
+pub fn check_fingerprint(cite: &Cite, now: Option<&str>) -> Check {
+    match now {
+        None => Check::Gone,
+        Some(now) if now == cite.file => Check::Holds,
+        Some(_) => Check::Review,
+    }
+}
 
-/// `cite` checked against the file as it is now (`lines`, `None`: gone).
+/// `cite` checked against its file's text as it is now (`None`: gone).
+#[must_use]
+pub fn check_text(cite: &Cite, text: Option<&str>) -> Check {
+    check_fingerprint(cite, text.map(|text| hash(text.as_bytes())).as_deref())
+}
+
+/// [`check_text`] for a file given as its lines (joined by `\n`, as
+/// [`of_line`] joins them). Tests only.
+#[cfg(test)]
 #[must_use]
 pub fn check(cite: &Cite, lines: Option<&[&str]>) -> Check {
-    check_in(
-        cite,
-        lines
-            .map(|lines| File::new(&cite.path, lines.to_vec()))
-            .as_ref(),
-    )
-}
-
-/// [`check`] against a file already parsed.
-#[must_use]
-pub fn check_in(cite: &Cite, file: Option<&File<'_>>) -> Check {
-    let Some(file) = file else {
-        return Check::Gone;
-    };
-    let (all, at) = file.windows();
-    if cite
-        .line
-        .checked_sub(1)
-        .and_then(|index| all.get(index))
-        .is_some_and(|window| *window == cite.window)
-    {
-        return Check::Holds;
-    }
-    let found: Vec<usize> = at
-        .get(&cite.window)
-        .map(|lines| {
-            lines
-                .iter()
-                .copied()
-                .filter(|line| *line != cite.line)
-                .take(2)
-                .collect()
-        })
-        .unwrap_or_default();
-    match found.as_slice() {
-        [one] => Check::Moved(*one),
-        [_, _, ..] => Check::Ambiguous,
-        [] if file
-            .lines
-            .iter()
-            .any(|text| line_hash(text) == cite.line_hash) =>
-        {
-            Check::Review
-        }
-        [] => Check::Gone,
-    }
+    check_text(cite, lines.map(|lines| lines.join("\n")).as_deref())
 }

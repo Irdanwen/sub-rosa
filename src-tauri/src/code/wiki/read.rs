@@ -13,7 +13,14 @@
 //!   files' pages changed; the architecture only when a folder's did. A
 //!   file gone takes its page and passages with it.
 //! - **Rows first**: the wiki is saved every few files, so a reading
-//!   stopped halfway resumes where it was, buying nothing twice.
+//!   stopped halfway resumes where it was, buying nothing twice. A save
+//!   that fails stops the reading there: nothing more is bought that could
+//!   not be kept (fifth pass, B18).
+//! - **Sources** (fifth pass, M7): every page keeps the files it was
+//!   written from, with their fingerprints, and is worth no more than its
+//!   worst one ([`standing`]): a source changed puts it to review, a source
+//!   gone from the snapshot (removed, marked, of several names, unreadable)
+//!   withholds it from everyone until it is written again.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -26,6 +33,7 @@ use super::prompts;
 use super::source;
 use super::store::{Cite, Claim, Page, PageKind, Wiki};
 use crate::code::structure::{lang::Lang, symbols};
+use crate::domain::types::AppError;
 
 /// Largest part of a file one map call reads, in characters.
 const PART_CHARS: usize = 16_000;
@@ -145,6 +153,48 @@ pub fn stale(wiki: &Wiki, snapshot: &Snapshot) -> Vec<String> {
     out
 }
 
+/// The fingerprint of every file of `snapshot`, by path.
+#[must_use]
+pub fn fingerprints(snapshot: &Snapshot) -> BTreeMap<String, String> {
+    snapshot
+        .iter()
+        .map(|(path, text)| (path.clone(), source::hash(text.as_bytes())))
+        .collect()
+}
+
+/// What a page is worth against the files as they are now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Every source is as the page was written from.
+    Current,
+    /// Every source is there, one changed since: to review.
+    Review,
+    /// A source is not in the snapshot any more (or the page names none):
+    /// never given, to the person or to a model, until written again.
+    Withheld,
+}
+
+/// The page's [`Standing`] against `now` ([`fingerprints`]).
+#[must_use]
+pub fn standing(page: &Page, now: &BTreeMap<String, String>) -> Standing {
+    if page.sources.is_empty() {
+        return Standing::Withheld;
+    }
+    let mut changed = false;
+    for (path, fingerprint) in &page.sources {
+        match now.get(path) {
+            None => return Standing::Withheld,
+            Some(current) if current != fingerprint => changed = true,
+            Some(_) => {}
+        }
+    }
+    if changed {
+        Standing::Review
+    } else {
+        Standing::Current
+    }
+}
+
 pub(super) fn needs_page(text: &str) -> bool {
     text.lines().filter(|line| !line.trim().is_empty()).count() >= MIN_LINES_FOR_PAGE
 }
@@ -170,19 +220,29 @@ pub fn embedding_estimate(text: &str) -> f64 {
 /// first passage before any file's second), so a bounded pass covers the
 /// whole folder thinly rather than its first folders fully; returns what
 /// it cost. Stops at the first failure: what is not embedded is still
-/// found by its words.
+/// found by its words. Nothing of a file out of `snapshot`, nor of a page
+/// withheld ([`standing`]), is ever sent.
 pub async fn embed_missing(
     wiki: &mut Wiki,
+    snapshot: &Snapshot,
     embedder: &dyn Embedder,
     limit: usize,
     max_usd: Option<f64>,
 ) -> (usize, f64) {
+    let now = fingerprints(snapshot);
     let mut order: Vec<(usize, index::Doc)> = Vec::new();
     let mut seen_in_file: HashMap<&str, usize> = HashMap::new();
     for doc in index::docs(wiki) {
         match doc {
             index::Doc::Passage(i) => {
                 let passage = &wiki.passages[i];
+                let current = wiki.files.get(&passage.path).map(|state| &state.hash);
+                if now
+                    .get(&passage.path)
+                    .is_none_or(|now| Some(now) != current)
+                {
+                    continue;
+                }
                 let rank = seen_in_file.entry(passage.path.as_str()).or_insert(0);
                 *rank += 1;
                 if passage.vector.is_none() {
@@ -190,6 +250,9 @@ pub async fn embed_missing(
                 }
             }
             index::Doc::Claim(p, c) => {
+                if standing(&wiki.pages[p], &now) == Standing::Withheld {
+                    continue;
+                }
                 if wiki.pages[p].claims[c].vector.is_none() {
                     order.push((0, doc));
                 }
@@ -301,7 +364,7 @@ async fn map_file(
     path: String,
     text: String,
 ) -> Result<(Page, f64), (String, f64)> {
-    let file = cite::File::new(&path, text.lines().collect());
+    let file = cite::Shown::new(&path, &text);
     let parts = parts_of(&path, &text);
     let count = parts.len();
     let mut summaries = Vec::new();
@@ -320,7 +383,7 @@ async fn map_file(
                 return None;
             }
             (written.line >= *start && written.line <= *end)
-                .then(|| cite::of_line_in(&file, written.line))
+                .then(|| file.cite(written.line))
                 .flatten()
         };
         let (summary, found) = parse_page(&reply.content, &resolve);
@@ -340,6 +403,7 @@ async fn map_file(
             summary: summaries.join(" "),
             claims,
             from: source::hash(text.as_bytes()),
+            sources: BTreeMap::from([(path.clone(), source::hash(text.as_bytes()))]),
         },
         cost,
     ))
@@ -428,6 +492,12 @@ async fn reduce(
         // Billed all the same: counted (second pass, B1).
         return Err(("the reply held no page".to_string(), reply.cost_usd));
     }
+    // Every file the pages it was given were written from.
+    let sources = pages
+        .iter()
+        .flat_map(|page| page.sources.iter())
+        .map(|(path, fingerprint)| (path.clone(), fingerprint.clone()))
+        .collect();
     Ok((
         Page {
             id,
@@ -436,6 +506,7 @@ async fn reduce(
             summary,
             claims,
             from,
+            sources,
         },
         reply.cost_usd,
     ))
@@ -451,6 +522,21 @@ pub struct Reading {
     /// Files whose map pass failed: read at the next reading.
     pub failed: Vec<String>,
     pub cost_usd: f64,
+    /// Files left out unread because they have more than one name (at most
+    /// 20 named; fifth pass, B21).
+    pub several_names: Vec<String>,
+    pub several_names_count: usize,
+    /// The project's rules fell since the person trusted it (fifth pass,
+    /// B19).
+    pub project_rules_lapsed: bool,
+}
+
+/// A reading stopped because what it read could not be kept: what it did
+/// until then (paid, and counted), and why.
+#[derive(Debug)]
+pub struct Stopped {
+    pub reading: Reading,
+    pub error: AppError,
 }
 
 /// What a reading over `snapshot` would read: the files whose page is
@@ -472,13 +558,15 @@ pub fn to_read(wiki: &Wiki, snapshot: &Snapshot) -> Vec<(String, usize)> {
 }
 
 /// Reads into the wiki what changed in `snapshot` (the index must be up
-/// to date: [`update_index`]); `save` is called every few pages.
+/// to date: [`update_index`]); `save` is called every few pages. The first
+/// save that fails stops the reading: no call is made after it, those
+/// under way are dropped, and the failure is returned with what was done.
 pub async fn read(
     wiki: &mut Wiki,
     snapshot: &Snapshot,
     reader: Arc<dyn Reader>,
-    save: &mut (dyn FnMut(&Wiki) + Send),
-) -> Reading {
+    save: &mut (dyn FnMut(&Wiki) -> Result<(), AppError> + Send),
+) -> Result<Reading, Stopped> {
     let mut reading = Reading::default();
     if wiki.prompt_version != prompts::CODE_WIKI_PROMPT_VERSION {
         // Pages of other prompts: all of them read again.
@@ -522,7 +610,10 @@ pub async fn read(
                 reading.mapped.push(path);
                 since_save += 1;
                 if since_save >= SAVE_EVERY {
-                    save(wiki);
+                    if let Err(error) = save(wiki) {
+                        running.abort_all();
+                        return Err(Stopped { reading, error });
+                    }
                     since_save = 0;
                 }
             }
@@ -548,6 +639,10 @@ pub async fn read(
                 .and_then(|path| snapshot.get(path))
                 .is_some_and(|text| needs_page(text))
     });
+    // What was read so far is kept before any page is written from it.
+    if let Err(error) = save(wiki) {
+        return Err(Stopped { reading, error });
+    }
     // Folders.
     let mut modules: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, page) in wiki.pages.iter().enumerate() {
@@ -603,16 +698,19 @@ pub async fn read(
     }
     wiki.pages
         .retain(|page| page.kind != PageKind::Module || kept_modules.contains(&page.id));
-    // The architecture, from the folders (and the files at the top).
+    // The architecture, from the folders (and the files at the top): never
+    // from a page withheld (one whose rewriting failed keeps its old text).
+    let now = fingerprints(snapshot);
     let tops: Vec<&Page> = wiki
         .pages
         .iter()
         .filter(|page| {
-            page.kind == PageKind::Module
+            (page.kind == PageKind::Module
                 || (page.kind == PageKind::File
                     && modules
                         .get(&module_of(&page.title))
-                        .is_some_and(|m| m.len() < 2))
+                        .is_some_and(|m| m.len() < 2)))
+                && standing(page, &now) != Standing::Withheld
         })
         .collect();
     if !tops.is_empty() {
@@ -650,6 +748,8 @@ pub async fn read(
             }
         }
     }
-    save(wiki);
-    reading
+    if let Err(error) = save(wiki) {
+        return Err(Stopped { reading, error });
+    }
+    Ok(reading)
 }

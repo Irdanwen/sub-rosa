@@ -29,7 +29,9 @@ use crate::domain::types::AppError;
 /// The shape of the stored wiki; another is read as no wiki.
 /// 2 (second pass): a citation keeps its context.
 /// 3 (fourth pass, M4): a citation keeps its whole window.
-pub const STORE_VERSION: u32 = 3;
+/// 4 (fifth pass, M6 and M7): a citation keeps its file's fingerprint, a
+/// page the files it was written from.
+pub const STORE_VERSION: u32 = 4;
 /// The folder of the data that holds the wikis.
 pub const DIR_NAME: &str = "code-wiki";
 /// The most one sealed part holds (the envelope opens up to 8 MiB).
@@ -58,13 +60,14 @@ pub struct Cite {
     pub path: String,
     /// 1-based.
     pub line: usize,
-    /// SHA-256 of the line, trimmed, hex: whether the line still exists
-    /// somewhere (`cite::Check::Review` against `Gone`).
+    /// SHA-256 of the line, trimmed, hex: part of what a folder's page is
+    /// written from (`read::digest_of`), never a way to find the line.
     pub line_hash: String,
-    /// SHA-256 of the line's whole window (`cite::File::window`): the
-    /// line, its neighbours and the definition around it. A citation is
-    /// valid only where that window is found whole.
-    pub window: String,
+    /// SHA-256 of the whole file the line was read from, hex (the
+    /// fingerprint `FileState::hash` keeps): a citation is valid only while
+    /// its file has this fingerprint (`cite::check_fingerprint`, fifth
+    /// pass, M6).
+    pub file: String,
 }
 
 /// One sentence of a page, with its citation.
@@ -100,6 +103,12 @@ pub struct Page {
     /// A hash of what the page was written from: a module whose files'
     /// pages did not change is not written again.
     pub from: String,
+    /// Every file the page was written from, with its fingerprint then
+    /// (fifth pass, M7): a file's page, its file; a folder's, its files'
+    /// pages' files; the architecture, its pages' files. A page is worth
+    /// no more than its worst source (`read::standing`).
+    #[serde(default)]
+    pub sources: BTreeMap<String, String>,
 }
 
 /// A passage of a file, the unit the index ranks and an answer cites.
@@ -278,14 +287,69 @@ fn replace(path: &Path, folder: &Path, bytes: &[u8]) -> Result<(), AppError> {
 }
 
 /// Whether the wiki of `folder` can be kept under `data_dir`: a trial
-/// write, beside its place and renamed as a save is, then removed. `Err`
-/// with the cause (fourth pass, B14).
-pub fn probe(data_dir: &Path, folder: &Path) -> Result<(), String> {
-    let path = data_dir
-        .join(DIR_NAME)
-        .join(format!(".{}.probe", folder_id(folder)));
-    replace(&path, folder, b"subrosa-code-wiki-probe").map_err(|error| error.message)?;
+/// write of `bytes` bytes (the size the wiki is expected to take,
+/// [`expected_bytes`]), beside its place and renamed as a save is, then
+/// removed. `Err` with the cause (fourth pass, B14; fifth pass, B18).
+///
+/// Its name is its own (the folder's id and a random part), so trials of
+/// questions asked together never meet, and it needs no lock (fifth pass,
+/// M8).
+pub fn probe(data_dir: &Path, folder: &Path, bytes: u64) -> Result<(), String> {
+    let dir = data_dir.join(DIR_NAME);
+    create_private_dir(&dir).map_err(|error| error.message)?;
+    let id = folder_id(folder);
+    let unique = uuid::Uuid::new_v4().simple();
+    let temporary = dir.join(format!(".{id}.{unique}.probe.tmp"));
+    let path = dir.join(format!(".{id}.{unique}.probe"));
+    let written = write_zeros(&temporary, bytes)
+        .and_then(|()| std::fs::rename(&temporary, &path).map_err(failed));
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.message);
+    }
     std::fs::remove_file(&path).map_err(|error| error.to_string())
+}
+
+/// Most bytes a trial write takes: the most a wiki may hold, and a bit.
+const MAX_PROBE_BYTES: u64 = (PART_BYTES * MAX_PARTS) as u64 + 1024 * 1024;
+
+/// What the wiki of a folder is expected to take once kept: what it takes
+/// now (`existing`), or what a wiki of `text_bytes` of text in `files`
+/// files takes (its passages hold the text, their vectors about as much,
+/// and each file a page), whichever is larger, and room for the manifest.
+#[must_use]
+pub fn expected_bytes(existing: u64, text_bytes: u64, files: usize) -> u64 {
+    let fresh = text_bytes
+        .saturating_mul(2)
+        .saturating_add((files as u64).saturating_mul(4096));
+    existing
+        .max(fresh)
+        .saturating_add(64 * 1024)
+        .min(MAX_PROBE_BYTES)
+}
+
+/// What the kept wiki of `folder` takes on disk now (0: none).
+#[must_use]
+pub fn kept_bytes(data_dir: &Path, folder: &Path) -> u64 {
+    [path_of(data_dir, folder), manifest_path(data_dir, folder)]
+        .iter()
+        .filter_map(|path| std::fs::symlink_metadata(path).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+/// Writes `bytes` zero bytes to the new file `path`, owner only, synced.
+fn write_zeros(path: &Path, bytes: u64) -> Result<(), AppError> {
+    use std::io::Write as _;
+    let mut file = open_private(path)?;
+    let chunk = vec![0u8; 64 * 1024];
+    let mut left = bytes;
+    while left > 0 {
+        let now = left.min(chunk.len() as u64) as usize;
+        file.write_all(&chunk[..now]).map_err(failed)?;
+        left -= now as u64;
+    }
+    file.sync_all().map_err(failed)
 }
 
 /// Forgets the wiki of `folder`, and its manifest.
@@ -308,6 +372,12 @@ pub struct Manifest {
     pub read: BTreeSet<String>,
     /// [`digest`] of each file the wiki knows, without content.
     pub known: BTreeSet<String>,
+    /// For each page of a folder or of the architecture, its sources: the
+    /// [`digest`] of each one's path, and of its path with the fingerprint
+    /// the page was written from. `status` without the key tells by them a
+    /// page whose source changed or left (fifth pass, M7).
+    #[serde(default)]
+    pub derived: Vec<Vec<(String, String)>>,
 }
 
 /// A digest of a file of `folder`: its path, and the hash of its content
@@ -346,6 +416,22 @@ impl Manifest {
                 .files
                 .keys()
                 .map(|path| digest(folder, path, None))
+                .collect(),
+            derived: wiki
+                .pages
+                .iter()
+                .filter(|page| page.kind != PageKind::File)
+                .map(|page| {
+                    page.sources
+                        .iter()
+                        .map(|(path, fingerprint)| {
+                            (
+                                digest(folder, path, None),
+                                digest(folder, path, Some(fingerprint)),
+                            )
+                        })
+                        .collect()
+                })
                 .collect(),
         }
     }
@@ -387,21 +473,29 @@ fn create_private_dir(dir: &Path) -> Result<(), AppError> {
 }
 
 #[cfg(unix)]
-fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    use std::io::Write as _;
+fn open_private(path: &Path) -> Result<std::fs::File, AppError> {
     use std::os::unix::fs::OpenOptionsExt as _;
-    let mut file = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(path)
-        .map_err(failed)?;
-    file.write_all(bytes).map_err(failed)?;
-    file.sync_all().map_err(failed)
+        .map_err(failed)
 }
 
 #[cfg(not(unix))]
+fn open_private(path: &Path) -> Result<std::fs::File, AppError> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(failed)
+}
+
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    std::fs::write(path, bytes).map_err(failed)
+    use std::io::Write as _;
+    let mut file = open_private(path)?;
+    file.write_all(bytes).map_err(failed)?;
+    file.sync_all().map_err(failed)
 }

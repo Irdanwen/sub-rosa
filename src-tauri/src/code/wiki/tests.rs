@@ -422,7 +422,6 @@ fn wiki_with_claim(text: &str, line: usize) -> (Wiki, BTreeMap<String, String>) 
     snapshot.insert("src/app.py".to_string(), text.to_string());
     let mut wiki = Wiki::new(Path::new("/toy"));
     read::update_index(&mut wiki, &snapshot);
-    let lines: Vec<&str> = APP_PY.lines().collect();
     wiki.pages.push(Page {
         id: "file:src/app.py".into(),
         kind: PageKind::File,
@@ -430,10 +429,11 @@ fn wiki_with_claim(text: &str, line: usize) -> (Wiki, BTreeMap<String, String>) 
         summary: "The app.".into(),
         claims: vec![Claim {
             text: "login checks the credentials".into(),
-            cite: cite::of_line("src/app.py", line, &lines).unwrap(),
+            cite: cite::of_text("src/app.py", line, APP_PY).unwrap(),
             vector: None,
         }],
         from: source::hash(APP_PY.as_bytes()),
+        sources: BTreeMap::from([("src/app.py".to_string(), source::hash(APP_PY.as_bytes()))]),
     });
     wiki.files.get_mut("src/app.py").unwrap().read = Some(source::hash(APP_PY.as_bytes()));
     (wiki, snapshot)
@@ -457,73 +457,58 @@ fn a_citation_is_checked_again_each_time_it_is_read() {
         "{}",
         built.user
     );
-    assert_eq!(ask::state_of(&wiki, &snapshot, false).gone_claims, 0);
-    // The line moved down two lines with its whole window: shown at its
-    // new number.
-    let moved = format!("# a\n# b\n{APP_PY}");
-    let (wiki, snapshot) = wiki_with_claim(&moved, 4);
-    let built = ask::context(
-        &wiki,
-        &snapshot,
-        "login credentials",
-        None,
-        Options { repo_map: false },
-    );
-    assert!(
-        built
-            .user
-            .contains("login checks the credentials [src/app.py:6]"),
-        "{}",
-        built.user
-    );
-    // The line is gone: the sentence is not given, and it is counted.
-    let gone = APP_PY.replace("    \"\"\"Checks the credentials.\"\"\"\n", "");
-    let (wiki, snapshot) = wiki_with_claim(&gone, 4);
-    let built = ask::context(
-        &wiki,
-        &snapshot,
-        "login credentials",
-        None,
-        Options { repo_map: false },
-    );
-    assert!(
-        !built.user.contains("login checks the credentials"),
-        "{}",
-        built.user
-    );
-    let state = ask::state_of(&wiki, &snapshot, false);
-    assert_eq!(state.gone_claims, 1);
-    assert_eq!(state.stale, vec!["src/app.py"]);
-    let note = ask::note_of(&state);
-    assert!(note.contains("out of date"), "{note}");
-    assert!(note.contains("no longer there"), "{note}");
+    assert_eq!(ask::state_of(&wiki, &snapshot, false).review_claims, 0);
+    // The file changed in any way (here two lines put above): the sentence
+    // is to review, never given at a line looked for (fifth pass, M6).
+    for changed in [
+        format!("# a\n# b\n{APP_PY}"),
+        APP_PY.replace("    \"\"\"Checks the credentials.\"\"\"\n", ""),
+    ] {
+        let (wiki, snapshot) = wiki_with_claim(&changed, 4);
+        let built = ask::context(
+            &wiki,
+            &snapshot,
+            "login credentials",
+            None,
+            Options { repo_map: false },
+        );
+        assert!(
+            !built.user.contains("login checks the credentials"),
+            "{}",
+            built.user
+        );
+        let state = ask::state_of(&wiki, &snapshot, false);
+        assert_eq!((state.review_claims, state.gone_claims), (1, 0));
+        assert_eq!(state.stale, vec!["src/app.py"]);
+        let note = ask::note_of(&state);
+        assert!(note.contains("out of date"), "{note}");
+        assert!(note.contains("changed since it was read"), "{note}");
+    }
 }
 
 #[test]
-fn a_check_says_holds_moved_or_gone() {
+fn a_check_says_holds_review_or_gone() {
     let lines = ["p", "q", "a", "b", "c", "r", "s"];
     let cite = cite::of_line("f", 4, &lines).unwrap();
     assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
-    // Moved with its whole window (a file without definitions: the lines
-    // around it).
-    assert_eq!(
-        cite::check(&cite, Some(&["x", "p", "q", "a", "b", "c", "r", "s"])),
-        Check::Moved(5)
-    );
-    // The same text without its window is to review, never valid (fourth
-    // pass, M4); without the text, gone.
-    assert_eq!(
-        cite::check(&cite, Some(&["p", "q", "a", "b", "x", "r", "s"])),
-        Check::Review
-    );
-    assert_eq!(cite::check(&cite, Some(&["p", "q", "a", "c"])), Check::Gone);
+    // Any change of the file, near the line or far from it, even one that
+    // leaves the line and its neighbours as they were: to review.
+    for changed in [
+        &["x", "p", "q", "a", "b", "c", "r", "s"][..],
+        &["p", "q", "a", "b", "x", "r", "s"][..],
+        &["p", "q", "a", "b", "c", "r", "s", "t"][..],
+        &["p", "q", "a", "c"][..],
+    ] {
+        assert_eq!(
+            cite::check(&cite, Some(changed)),
+            Check::Review,
+            "{changed:?}"
+        );
+        assert!(!cite::check(&cite, Some(changed)).readable());
+    }
+    // The file out of the snapshot: gone.
     assert_eq!(cite::check(&cite, None), Check::Gone);
-    // The edge of the file is part of the window.
-    let edge = cite::of_line("f", 2, &["a", "b", "c"]).unwrap();
-    assert_eq!(
-        cite::check(&edge, Some(&["x", "a", "b", "c"])),
-        Check::Review
-    );
+    assert!(Check::Holds.readable() && !Check::Gone.readable());
 }
 
 #[test]

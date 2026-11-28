@@ -72,6 +72,9 @@ pub struct Effective {
     /// No folder was named, or the one named is trusted: a folder named
     /// but that cannot be resolved is a folder not trusted.
     pub trusted: bool,
+    /// The project brings a rules file, the person trusted the project once,
+    /// and it changed since: its rules no longer count (fifth pass, B19).
+    pub project_rules_lapsed: bool,
 }
 
 /// The rules of `scope` for a folder at `root`: the defaults, the person's
@@ -84,7 +87,12 @@ pub fn effective(scope: &Scope, root: Option<&Path>) -> Effective {
         .as_deref()
         .and_then(|root| crate::code::trust::granted_with(root, scope.trust.as_deref()));
     let set = RuleSet::assemble_granted(scope.person.as_deref(), root.as_deref(), granted.as_ref());
+    let project_rules_lapsed = set.project_file_ignored
+        && root
+            .as_deref()
+            .is_some_and(|root| crate::code::trust::trusted_once(root, scope.trust.as_deref()));
     Effective {
+        project_rules_lapsed,
         trusted: !folder_given || granted.is_some(),
         set,
         root,
@@ -111,12 +119,21 @@ pub struct Unreadable {
     pub message: String,
 }
 
+/// What the `secret_file` rules mark in a folder, and whether the
+/// project's rules fell since the person trusted it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SecretMarks {
+    pub patterns: Vec<String>,
+    /// [`Effective::project_rules_lapsed`].
+    pub project_rules_lapsed: bool,
+}
+
 /// The patterns the `secret_file` rules mark in a folder at `root`, as a
 /// run of `scope` reads them: the defaults', the person's and the trusted
 /// project's. `Err` when one of the person's or the project's files cannot
 /// be read, or one of their rules was set aside (the first, named), and
 /// when the person's file is not known: the marks are never guessed.
-pub fn secret_marks(scope: &Scope, root: &Path) -> Result<Vec<String>, Option<Unreadable>> {
+pub fn secret_marks(scope: &Scope, root: &Path) -> Result<SecretMarks, Option<Unreadable>> {
     if scope.person.is_none() {
         return Err(None);
     }
@@ -133,13 +150,16 @@ pub fn secret_marks(scope: &Scope, root: &Path) -> Result<Vec<String>, Option<Un
             refused,
         )));
     }
-    Ok(effective
-        .set
-        .rules
-        .iter()
-        .filter(|rule| rule.tool == secrets::TOOL)
-        .map(|rule| rule.pattern.clone())
-        .collect())
+    Ok(SecretMarks {
+        patterns: effective
+            .set
+            .rules
+            .iter()
+            .filter(|rule| rule.tool == secrets::TOOL)
+            .map(|rule| rule.pattern.clone())
+            .collect(),
+        project_rules_lapsed: effective.project_rules_lapsed,
+    })
 }
 
 fn unreadable(scope: &Scope, root: &Path, refused: &SetAside) -> Unreadable {

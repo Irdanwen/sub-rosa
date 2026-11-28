@@ -159,6 +159,19 @@ pub fn prepare(data_dir: &std::path::Path, config_dir: &std::path::Path) {
     }
 }
 
+/// What a reading left out for a rule the person may not expect, on stderr
+/// beside its JSON line (fifth pass, B19, B21).
+fn tell(reading: &super::read::Reading) {
+    let note = super::ask::left_out_note(
+        &reading.several_names,
+        reading.several_names_count,
+        reading.project_rules_lapsed,
+    );
+    if !note.is_empty() {
+        eprintln!("{}", note.trim());
+    }
+}
+
 fn print(value: &serde_json::Value, out: &mut dyn std::io::Write) {
     let _ = writeln!(out, "{value}");
     let _ = out.flush();
@@ -183,22 +196,28 @@ async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
             Err(error) => return failed(error),
         },
         "read" => match super::read_with(context, &args.dir).await {
-            Ok(reading) => print(
-                &serde_json::to_value(reading).unwrap_or_default(),
-                &mut stdout,
-            ),
+            Ok(reading) => {
+                tell(&reading);
+                print(
+                    &serde_json::to_value(reading).unwrap_or_default(),
+                    &mut stdout,
+                );
+            }
             Err(error) => return failed(error),
         },
         _ => {
             if args.read_first {
                 match super::read_with(context, &args.dir).await {
-                    Ok(reading) => eprintln!(
-                        "read {} files, {} pages written again, {} failed, ${:.4}",
-                        reading.mapped.len(),
-                        reading.reduced.len(),
-                        reading.failed.len(),
-                        reading.cost_usd
-                    ),
+                    Ok(reading) => {
+                        eprintln!(
+                            "read {} files, {} pages written again, {} failed, ${:.4}",
+                            reading.mapped.len(),
+                            reading.reduced.len(),
+                            reading.failed.len(),
+                            reading.cost_usd
+                        );
+                        tell(&reading);
+                    }
                     Err(error) => return failed(error),
                 }
             }

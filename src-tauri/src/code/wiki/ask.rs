@@ -3,9 +3,10 @@
 //!
 //! The index is brought up to date first (a changed file cut again, its
 //! passages embedded), the pages' sentences are checked against the files
-//! as they are now (a sentence whose line is gone is left out and counted,
-//! one whose line moved is shown at its new line), and the answer's own
-//! citations are checked the same way. A wiki older than the files says
+//! as they are now (a sentence is given only while its file has not
+//! changed; any other is left out and counted), a page is given only while
+//! all its sources are in the snapshot (fifth pass, M7), and the answer's
+//! own citations are checked against the lines it was shown. A wiki older than the files says
 //! so, with the files. What the answer is, the reply says too: text from
 //! the repository and a model's reading of it, labelled `repo` like every
 //! read of the folder (`src/lib/code/trust-sources.json`, lot C8.1), which
@@ -20,8 +21,8 @@ use super::index::{self, Doc};
 use super::map;
 use super::model::{Embedder, Reader};
 use super::prompts;
-use super::read::{self, Snapshot};
-use super::store::{Cite, Wiki};
+use super::read::{self, Snapshot, Standing};
+use super::store::{Cite, PageKind, Wiki};
 
 /// The trust label of everything an answer carries (lot C8.1).
 pub const TRUST: &str = "repo";
@@ -65,19 +66,24 @@ pub struct State {
     pub files: usize,
     /// Files changed since their page was written (at most 20 named).
     pub stale: Vec<String>,
+    /// The files changed or gone since their page was written, and the
+    /// pages of folders and of the architecture to review or withheld
+    /// (fifth pass, M7).
     pub stale_count: usize,
+    /// Pages of folders and of the architecture one of whose files changed
+    /// since they were written: given, marked to review.
+    pub review_pages: usize,
+    /// Pages one of whose files left the snapshot (removed, marked as a
+    /// secret, of several names, unreadable): never given until written
+    /// again.
+    pub withheld_pages: usize,
     /// The wiki's citations were checked against the files (an answer's
     /// state; a `status` read without the key checks none).
     pub claims_checked: bool,
-    /// Sentences of the wiki shown at the new line of the line they cite.
-    pub moved_claims: usize,
-    /// Sentences left out because several lines now read as theirs did,
-    /// in the same context, and nothing tells which.
-    pub ambiguous_claims: usize,
-    /// Sentences of the wiki left out because their line is still there
-    /// but its window changed ("to review", fourth pass, M4).
+    /// Sentences of the wiki left out because their file changed since it
+    /// was read ("to review", fifth pass, M6).
     pub review_claims: usize,
-    /// Sentences of the wiki left out because their line is gone.
+    /// Sentences of the wiki left out because their file is gone.
     pub gone_claims: usize,
     /// The folder held more files than the wiki takes.
     pub truncated: bool,
@@ -85,6 +91,9 @@ pub struct State {
     /// 20 named; fourth pass, B12).
     pub several_names: Vec<String>,
     pub several_names_count: usize,
+    /// The project's rules fell since the person trusted it: what they
+    /// marked is read like any other file (fifth pass, B19).
+    pub project_rules_lapsed: bool,
 }
 
 /// An answer.
@@ -100,25 +109,21 @@ pub struct Answer {
     pub note: String,
     pub model: String,
     pub cost_usd: f64,
+    /// What this question added to the wiki (its vectors) was kept: when
+    /// not, the note says so and the next question embeds it again.
+    pub kept: bool,
 }
 
-/// The files' lines, by path, each parsed once.
-fn current(snapshot: &Snapshot) -> cite::Current<'_> {
-    snapshot
-        .iter()
-        .map(|(path, text)| (path.clone(), cite::File::new(path, text.lines().collect())))
-        .collect()
+fn checked(cite: &Cite, now: &BTreeMap<String, String>) -> Check {
+    cite::check_fingerprint(cite, now.get(&cite.path).map(String::as_str))
 }
 
-fn checked(cite: &Cite, files: &cite::Current<'_>) -> Check {
-    cite::check_in(cite, files.get(&cite.path))
-}
-
-/// The wiki's state against `snapshot`, its citations checked.
+/// The wiki's state against `snapshot`, its citations and its pages'
+/// sources checked.
 #[must_use]
 pub fn state_of(wiki: &Wiki, snapshot: &Snapshot, truncated: bool) -> State {
     let stale = read::stale(wiki, snapshot);
-    let files = current(snapshot);
+    let now = read::fingerprints(snapshot);
     let mut state = State {
         read: !wiki.pages.is_empty(),
         pages: wiki.pages.len(),
@@ -129,15 +134,28 @@ pub fn state_of(wiki: &Wiki, snapshot: &Snapshot, truncated: bool) -> State {
         truncated,
         ..State::default()
     };
-    for claim in wiki.pages.iter().flat_map(|page| &page.claims) {
-        match checked(&claim.cite, &files) {
-            Check::Holds => {}
-            Check::Moved(_) => state.moved_claims += 1,
-            Check::Ambiguous => state.ambiguous_claims += 1,
-            Check::Review => state.review_claims += 1,
-            Check::Gone => state.gone_claims += 1,
+    for page in &wiki.pages {
+        let standing = read::standing(page, &now);
+        // A file's page is counted by its file, in `stale`.
+        if page.kind != PageKind::File {
+            match standing {
+                Standing::Current => {}
+                Standing::Review => state.review_pages += 1,
+                Standing::Withheld => state.withheld_pages += 1,
+            }
+        }
+        if standing == Standing::Withheld {
+            continue;
+        }
+        for claim in &page.claims {
+            match checked(&claim.cite, &now) {
+                Check::Holds => {}
+                Check::Review => state.review_claims += 1,
+                Check::Gone => state.gone_claims += 1,
+            }
         }
     }
+    state.stale_count += state.review_pages + state.withheld_pages;
     state
 }
 
@@ -177,13 +195,24 @@ pub fn state_of_manifest(
             .keys()
             .map(|path| digest(folder, path, None))
             .collect();
+        let as_now: BTreeSet<String> = snapshot
+            .iter()
+            .map(|(path, text)| digest(folder, path, Some(&super::source::hash(text.as_bytes()))))
+            .collect();
         let gone = manifest.known.difference(&here).count();
+        for sources in &manifest.derived {
+            if sources.is_empty() || sources.iter().any(|(path, _)| !here.contains(path)) {
+                state.withheld_pages += 1;
+            } else if sources.iter().any(|(_, read)| !as_now.contains(read)) {
+                state.review_pages += 1;
+            }
+        }
         state.stale = pending
             .iter()
             .take(20)
             .map(|(path, _)| path.clone())
             .collect();
-        state.stale_count = pending.len() + gone;
+        state.stale_count = pending.len() + gone + state.review_pages + state.withheld_pages;
     }
     (state, pending)
 }
@@ -205,7 +234,10 @@ pub fn context(
     query_vector: Option<&[f32]>,
     options: Options,
 ) -> Context {
-    let lines = current(snapshot);
+    let now = read::fingerprints(snapshot);
+    // A page one of whose sources left the snapshot is never given, nor
+    // anything of it (fifth pass, M7).
+    let given = |page: &super::store::Page| read::standing(page, &now) != Standing::Withheld;
     let ranked = index::rank(wiki, question, query_vector);
     let mut passages = Vec::new();
     let mut per_file: HashMap<&str, usize> = HashMap::new();
@@ -214,6 +246,12 @@ pub fn context(
         match doc {
             Doc::Passage(i) if passages.len() < PASSAGES => {
                 let passage = &wiki.passages[i];
+                // Only a passage of a file as it is now.
+                if now.get(&passage.path) != wiki.files.get(&passage.path).map(|state| &state.hash)
+                    || !now.contains_key(&passage.path)
+                {
+                    continue;
+                }
                 let count = per_file.entry(passage.path.as_str()).or_insert(0);
                 if *count < PER_FILE {
                     *count += 1;
@@ -221,17 +259,13 @@ pub fn context(
                 }
             }
             Doc::Claim(p, c) if claims.len() < CLAIMS => {
+                if !given(&wiki.pages[p]) {
+                    continue;
+                }
                 let claim = &wiki.pages[p].claims[c];
-                match checked(&claim.cite, &lines) {
-                    Check::Holds => claims.push((claim.text.clone(), claim.cite.clone())),
-                    Check::Moved(line) => {
-                        let mut cite = claim.cite.clone();
-                        cite.line = line;
-                        claims.push((claim.text.clone(), cite));
-                    }
-                    // A sentence whose window is not found whole once
-                    // is not given.
-                    Check::Ambiguous | Check::Review | Check::Gone => {}
+                // Given only while its file has not changed.
+                if checked(&claim.cite, &now).readable() {
+                    claims.push((claim.text.clone(), claim.cite.clone()));
                 }
             }
             _ => {}
@@ -245,7 +279,7 @@ pub fn context(
     let mut summaries: Vec<&super::store::Page> = wiki
         .pages
         .iter()
-        .filter(|page| page.kind == super::store::PageKind::Architecture)
+        .filter(|page| page.kind == PageKind::Architecture && given(page))
         .collect();
     let mut by_module: BTreeMap<String, usize> = BTreeMap::new();
     for passage in &passages {
@@ -257,7 +291,7 @@ pub fn context(
         if let Some(page) = wiki
             .pages
             .iter()
-            .find(|page| page.id == format!("module:{module}"))
+            .find(|page| page.id == format!("module:{module}") && given(page))
         {
             summaries.push(page);
         }
@@ -265,7 +299,12 @@ pub fn context(
     if !summaries.is_empty() {
         user.push_str("Wiki pages:\n");
         for page in summaries.iter().take(SUMMARIES) {
-            user.push_str(&format!("## {}\n{}\n", page.title, page.summary));
+            let mark = if read::standing(page, &now) == Standing::Review {
+                " (to review: a file it was written from changed since)"
+            } else {
+                ""
+            };
+            user.push_str(&format!("## {}{mark}\n{}\n", page.title, page.summary));
         }
         user.push('\n');
     }
@@ -318,15 +357,15 @@ pub fn sources_of(
     shown: &BTreeSet<(String, usize)>,
     snapshot: &Snapshot,
 ) -> Vec<Source> {
-    let lines = current(snapshot);
     let mut out: Vec<Source> = Vec::new();
     for written in cite::written(text) {
         let Some(path) = written.path else { continue };
         if out.iter().any(|s| s.path == path && s.line == written.line) {
             continue;
         }
-        let check = match lines.get(&path) {
-            Some(file) if written.line >= 1 && written.line <= file.lines().len() => Check::Holds,
+        // The answer cites the files as they are now, the ones it was shown.
+        let check = match snapshot.get(&path) {
+            Some(file) if written.line >= 1 && written.line <= file.lines().count() => Check::Holds,
             _ => Check::Gone,
         };
         out.push(Source {
@@ -354,27 +393,49 @@ pub fn note_of(state: &State) -> String {
     }
     if state.gone_claims > 0 {
         note.push_str(&format!(
-            " {} sentence(s) of the wiki cite a line that is no longer there and were left out.",
+            " {} sentence(s) of the wiki cite a file that is no longer read and were left out.",
             state.gone_claims
-        ));
-    }
-    if state.ambiguous_claims > 0 {
-        note.push_str(&format!(
-            " {} sentence(s) of the wiki cite a line that now reads the same in several places, so which one is not known, and were left out.",
-            state.ambiguous_claims
         ));
     }
     if state.review_claims > 0 {
         note.push_str(&format!(
-            " {} sentence(s) of the wiki cite a line whose surroundings changed since it was read, so what they say may no longer hold, and were left out.",
+            " {} sentence(s) of the wiki cite a file that changed since it was read, so what they say may no longer hold, and were left out until it is read again.",
             state.review_claims
         ));
     }
-    if state.moved_claims > 0 {
+    if state.withheld_pages > 0 {
         note.push_str(&format!(
-            " {} sentence(s) of the wiki cite a line that moved, and are shown at its new number.",
-            state.moved_claims
+            " {} page(s) of the wiki were written from a file it no longer reads (removed, marked as a secret, of several names or unreadable), and are withheld until the wiki is read again.",
+            state.withheld_pages
         ));
+    }
+    if state.review_pages > 0 {
+        note.push_str(&format!(
+            " {} page(s) of the wiki were written from a file that changed since, and are marked to review.",
+            state.review_pages
+        ));
+    }
+    note.push_str(&left_out_note(
+        &state.several_names,
+        state.several_names_count,
+        state.project_rules_lapsed,
+    ));
+    note
+}
+
+/// What the wiki left out for a rule a person may not expect, said in an
+/// answer's note and on the CLI's reading (fifth pass, B19, B21).
+#[must_use]
+pub fn left_out_note(several_names: &[String], count: usize, lapsed: bool) -> String {
+    let mut note = String::new();
+    if count > 0 {
+        note.push_str(&format!(
+            " {count} file(s) have more than one name (hard links), so the wiki left them out without reading them: {}.",
+            several_names.join(", ")
+        ));
+    }
+    if lapsed {
+        note.push_str(" The project's own rules no longer count: it changed since the person trusted it, so the files they marked as secret are read like any other until the person trusts it again.");
     }
     note
 }
@@ -437,5 +498,6 @@ pub async fn answer(
         trust: TRUST,
         model: reader.model(),
         cost_usd: cost,
+        kept: true,
     })
 }

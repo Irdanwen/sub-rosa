@@ -338,12 +338,14 @@ keyring = { version = "3", features = ["windows-native"] }
 # GDI (`Win32_Graphics_Gdi`): the voice conversation's screen frame
 # (voice/screen_windows.rs) is one BitBlt of the primary display. Security,
 # Authorization and Threading: the browser extension's pipe gets a DACL for
-# the current user only (browser_extension/pipe_security.rs).
+# the current user only (browser_extension/pipe_security.rs). Storage: the
+# code wiki asks an open file how many names it has (code/wiki/source.rs).
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

@@ -14,21 +14,24 @@ export type WikiState = {
   files: number;
   /** Files changed since their page was written (at most 20 named). */
   stale: string[];
+  /** The files changed or gone, and the folders' and architecture's pages to review or withheld. */
   stale_count: number;
+  /** Pages of folders and of the architecture written from a file changed since: marked to review. */
+  review_pages: number;
+  /** Pages written from a file the wiki no longer reads: never given until read again. */
+  withheld_pages: number;
   /** The citations were checked (an answer); a status read without the key checks none. */
   claims_checked: boolean;
-  /** Sentences shown at the new number of the line they cite. */
-  moved_claims: number;
-  /** Sentences left out because their whole window is now in several places. */
-  ambiguous_claims: number;
-  /** Sentences left out because their line is still there but its window changed. */
+  /** Sentences left out because their file changed since it was read. */
   review_claims: number;
-  /** Sentences left out because the line they cite is gone. */
+  /** Sentences left out because their file is no longer read. */
   gone_claims: number;
   truncated: boolean;
   /** Files left out unread because they have more than one name (at most 20 named). */
   several_names: string[];
   several_names_count: number;
+  /** The project's rules no longer count: it changed since the person trusted it. */
+  project_rules_lapsed: boolean;
 };
 
 export type WikiStatus = {
@@ -45,14 +48,12 @@ export type WikiReading = {
   reduced: string[];
   failed: string[];
   cost_usd: number;
+  several_names: string[];
+  several_names_count: number;
+  project_rules_lapsed: boolean;
 };
 
-export type WikiCheck =
-  | { state: "holds" }
-  | { state: "moved"; line: number }
-  | { state: "ambiguous" }
-  | { state: "review" }
-  | { state: "gone" };
+export type WikiCheck = { state: "holds" } | { state: "review" } | { state: "gone" };
 
 export type WikiSource = {
   path: string;
@@ -71,6 +72,8 @@ export type WikiAnswer = {
   note: string;
   model: string;
   cost_usd: number;
+  /** What the question added to the wiki was kept (the note says when not). */
+  kept: boolean;
 };
 
 /** The window names its chat, never a folder: Rust reads the folder its

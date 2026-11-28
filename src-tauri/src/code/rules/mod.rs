@@ -305,10 +305,71 @@ fn load(written: &[Written], source: Source) -> (Vec<Rule>, Vec<SetAside>) {
     (rules, set_aside)
 }
 
-#[derive(Default, Serialize, Deserialize)]
+/// A rules file, read by one strict shape (lot C8.3, fifth pass, B17): an
+/// object whose only field is `rules`, a list of rules each of the fields
+/// [`Written`] names and no other. "No rules" is `{"rules": []}`, the shape
+/// the app writes; `{}`, a list at the root, a field misspelt or one more
+/// is a file that cannot be read, never a file of no rules.
+#[derive(Default, Serialize)]
 struct File {
-    #[serde(default)]
     rules: Vec<Written>,
+}
+
+/// [`File`]'s fields, every one required, no other accepted.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileFields {
+    rules: Vec<StrictWritten>,
+}
+
+/// [`Written`] as a file must write it: its fields and no other.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictWritten {
+    tool: String,
+    pattern: String,
+    action: String,
+    #[serde(default)]
+    sandboxed: bool,
+    #[serde(default, rename = "match")]
+    matches: Vec<String>,
+    #[serde(default)]
+    not_match: Vec<String>,
+    #[serde(default)]
+    justification: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for File {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Root;
+        impl<'de> serde::de::Visitor<'de> for Root {
+            type Value = File;
+            fn expecting(&self, out: &mut std::fmt::Formatter) -> std::fmt::Result {
+                out.write_str("an object whose only field is \"rules\"")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<File, A::Error> {
+                let fields =
+                    FileFields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(File {
+                    rules: fields
+                        .rules
+                        .into_iter()
+                        .map(|rule| Written {
+                            tool: rule.tool,
+                            pattern: rule.pattern,
+                            action: rule.action,
+                            sandboxed: rule.sandboxed,
+                            matches: rule.matches,
+                            not_match: rule.not_match,
+                            justification: rule.justification,
+                        })
+                        .collect(),
+                })
+            }
+        }
+        // A map only: a list at the root is not read as the structure.
+        deserializer.deserialize_map(Root)
+    }
 }
 
 /// The written rules of a file; an absent file holds none, an unreadable
@@ -328,7 +389,14 @@ fn read_file_at(path: &Path) -> Result<Vec<Written>, (String, Option<usize>)> {
                     Some(error.line()).filter(|line| *line > 0),
                 )
             }),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        // Absent holds no rules; a link to nothing is something there that
+        // cannot be read (fifth pass, B17).
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(path).is_err() =>
+        {
+            Ok(Vec::new())
+        }
         Err(error) => Err((
             format!("{} could not be read: {error}", path.display()),
             None,

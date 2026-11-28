@@ -36,9 +36,13 @@ pub mod source;
 pub mod store;
 
 #[cfg(test)]
+mod audit3_tests;
+#[cfg(test)]
 mod pass2_tests;
 #[cfg(test)]
 mod pass4_tests;
+#[cfg(test)]
+mod pass5_tests;
 #[cfg(test)]
 mod tests;
 
@@ -397,6 +401,9 @@ pub struct Seen {
     pub truncated: bool,
     /// The files left out unread because they have more than one name.
     pub several_names: Vec<String>,
+    /// The project's rules fell since the person trusted it (fifth pass,
+    /// B19).
+    pub project_rules_lapsed: bool,
 }
 
 /// The folder's files the wiki takes in `scope`, as text, and what it saw
@@ -411,6 +418,7 @@ pub fn snapshot(folder: &Path, scope: &Scope) -> Result<(Snapshot, Seen), AppErr
     let mut seen = Seen {
         truncated,
         several_names: Vec::new(),
+        project_rules_lapsed: marks.project_rules_lapsed,
     };
     let mut out = Snapshot::new();
     for relative in files {
@@ -434,10 +442,19 @@ fn snapshot_for(context: &Context, folder: &Path) -> Result<(Snapshot, Seen), Ap
     snapshot(folder, &(context.scope)(folder))
 }
 
-/// The state's account of the files left out for their names.
+/// The state's account of what the snapshot left out for a rule the person
+/// may not expect: the files of several names, the project's rules fallen.
 fn tell_names(state: &mut ask::State, seen: &Seen) {
     state.several_names_count = seen.several_names.len();
     state.several_names = seen.several_names.iter().take(20).cloned().collect();
+    state.project_rules_lapsed = seen.project_rules_lapsed;
+}
+
+/// The same account on a reading (fifth pass, B19, B21).
+fn tell_reading(reading: &mut read::Reading, seen: &Seen) {
+    reading.several_names_count = seen.several_names.len();
+    reading.several_names = seen.several_names.iter().take(20).cloned().collect();
+    reading.project_rules_lapsed = seen.project_rules_lapsed;
 }
 
 fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
@@ -454,11 +471,18 @@ fn sealing(context: &Context) -> Result<key::Held, AppError> {
     Ok(key::Held::from_bytes(*context.key.key()?))
 }
 
-/// Whether the folder's wiki can be kept: a trial write, atomic as a save
-/// is, then removed (fourth pass, B14). Refused with the cause, before
-/// anything is paid.
-fn keepable(context: &Context, folder: &Path) -> Result<(), AppError> {
-    store::probe(&context.data_dir, folder).map_err(|cause| {
+/// Whether the folder's wiki can be kept: a trial write of the size it is
+/// expected to take over `snapshot` (fifth pass, B18), atomic as a save is,
+/// under a name of its own (M8), then removed (fourth pass, B14). Refused
+/// with the cause, before anything is paid.
+fn keepable(context: &Context, folder: &Path, snapshot: &Snapshot) -> Result<(), AppError> {
+    let text: u64 = snapshot.values().map(|text| text.len() as u64).sum();
+    let bytes = store::expected_bytes(
+        store::kept_bytes(&context.data_dir, folder),
+        text,
+        snapshot.len(),
+    );
+    store::probe(&context.data_dir, folder, bytes).map_err(|cause| {
         AppError::new(
             "code_wiki_store_unwritable",
             crate::tr!(
@@ -474,10 +498,19 @@ fn load_or_new(context: &Context, folder: &Path, key: &key::Held) -> Wiki {
     store::load(&context.data_dir, folder, key).unwrap_or_else(|| Wiki::new(folder))
 }
 
-fn save(context: &Context, folder: &Path, wiki: &Wiki, key: &key::Held) {
-    if let Err(error) = store::save(&context.data_dir, folder, wiki, key) {
-        eprintln!("code wiki: not saved: {}", error.code);
-    }
+/// Keeps the wiki; a failure is the person's to know (fifth pass, B18),
+/// with its cause.
+fn save(context: &Context, folder: &Path, wiki: &Wiki, key: &key::Held) -> Result<(), AppError> {
+    store::save(&context.data_dir, folder, wiki, key).map_err(|error| {
+        AppError::new(
+            "code_wiki_not_kept",
+            crate::tr!(
+                "The code wiki could not keep what it read in {place} ({cause}), so the reading stopped there and nothing more is paid.",
+                place = context.data_dir.join(store::DIR_NAME).display(),
+                cause = error.message
+            ),
+        )
+    })
 }
 
 fn charge(context: &Context, usd: f64) {
@@ -497,7 +530,7 @@ async fn indexed(
     read::update_index(wiki, snapshot);
     match &context.embedder {
         Some(embedder) => {
-            read::embed_missing(wiki, embedder.as_ref(), limit, max_usd)
+            read::embed_missing(wiki, snapshot, embedder.as_ref(), limit, max_usd)
                 .await
                 .1
         }
@@ -577,13 +610,20 @@ pub fn estimate(chars: usize, files: usize) -> f64 {
 pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading, AppError> {
     let folder = canonical(folder)?;
     let key = sealing(context)?;
-    // The store first: a reading it could not keep is never paid (B14).
-    keepable(context, &folder)?;
+    let (snapshot, seen) = snapshot_for(context, &folder)?;
+    // The store before anything is paid, at the size the wiki will take:
+    // a reading it could not keep is never paid (B14, B18). The trial
+    // needs no lock (M8).
+    keepable(context, &folder, &snapshot)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let (snapshot, _) = snapshot_for(context, &folder)?;
     let mut wiki = load_or_new(context, &folder, &key);
     let before = wiki.spent_usd;
+    // What was paid is counted even when the reading stops on a save.
+    let stopped = |wiki: &Wiki, error: AppError| {
+        charge(context, wiki.spent_usd - before);
+        error
+    };
     indexed(
         context,
         &mut wiki,
@@ -592,9 +632,15 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
         None,
     )
     .await;
-    save(context, &folder, &wiki, &key);
+    if let Err(error) = save(context, &folder, &wiki, &key) {
+        return Err(stopped(&wiki, error));
+    }
     let mut keep = |wiki: &Wiki| save(context, &folder, wiki, &key);
-    let mut reading = read::read(&mut wiki, &snapshot, context.reader.clone(), &mut keep).await;
+    let mut reading =
+        match read::read(&mut wiki, &snapshot, context.reader.clone(), &mut keep).await {
+            Ok(reading) => reading,
+            Err(read::Stopped { error, .. }) => return Err(stopped(&wiki, error)),
+        };
     // The new pages' sentences, embedded.
     indexed(
         context,
@@ -604,8 +650,11 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
         None,
     )
     .await;
-    save(context, &folder, &wiki, &key);
+    if let Err(error) = save(context, &folder, &wiki, &key) {
+        return Err(stopped(&wiki, error));
+    }
     reading.cost_usd = wiki.spent_usd - before;
+    tell_reading(&mut reading, &seen);
     charge(context, reading.cost_usd);
     Ok(reading)
 }
@@ -643,10 +692,10 @@ pub async fn ask_with(
         ));
     }
     let folder = canonical(folder)?;
-    // The key first: a keychain that refuses it costs nothing (B2). Then
-    // the store: what it could not keep is never paid (B14).
+    // The key first: a keychain that refuses it costs nothing (B2). The
+    // store is tried once the snapshot is known, before anything is paid
+    // (B14, B18).
     let key = sealing(context)?;
-    keepable(context, &folder)?;
     // The agent's question holds its cost on its run's budget before any
     // paid work, atomically: questions asked together never share a
     // remainder. No run guard, or not enough left: refused.
@@ -660,9 +709,14 @@ pub async fn ask_with(
         ),
     };
     let max_usd = Some(held.map_or(PERSON_QUESTION_CAP_USD, |held| held - ANSWER_RESERVE_USD));
+    // The snapshot, then the store's trial at the size the wiki takes,
+    // outside the folder's lock: the trial's name is its own (M8).
+    let prepared = snapshot_for(context, &folder).and_then(|(snapshot, seen)| {
+        keepable(context, &folder, &snapshot).map(|()| (snapshot, seen))
+    });
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let worked = match snapshot_for(context, &folder) {
+    let worked = match prepared {
         Ok((snapshot, seen)) => {
             let mut wiki = load_or_new(context, &folder, &key);
             let before = wiki.spent_usd;
@@ -686,9 +740,22 @@ pub async fn ask_with(
             .await
             .map(|mut answer| {
                 tell_names(&mut answer.wiki, &seen);
+                answer.note = ask::note_of(&answer.wiki);
                 answer
             });
-            save(context, &folder, &wiki, &key);
+            // An answer paid is given even when what it added could not be
+            // kept; the note says so (fifth pass, B18).
+            let kept = save(context, &folder, &wiki, &key);
+            let outcome = outcome.map(|mut answer| {
+                if let Err(error) = &kept {
+                    answer.kept = false;
+                    answer.note.push_str(&format!(
+                        " What this question added to the wiki could not be kept ({}): the next question pays for it again.",
+                        error.code
+                    ));
+                }
+                answer
+            });
             Ok((outcome, wiki.spent_usd - before))
         }
         Err(error) => Err(error),
