@@ -301,6 +301,20 @@ the shape of what is proposed, and supersedes decisions 2 (the flags), 4
 9. **`lib.rs` is held at its size** (`file-size-ratchet.json`, `held`): it
    may not grow, even under the ceiling, and a shrink must lower the entry.
 
+10. **A fifth kind, `always`** (the pilot's decision, same day): a
+    convention to follow ("Always: “…”."), which the measure below showed
+    the model forced under `never` (`Never: "Every sentence a person can
+    read goes through t()"`, the person's meaning inverted). It is allowed
+    from the person's comment only, its object an excerpt of their words
+    through `fold`, never from reverts; it is written in the six languages
+    like the others, and the restrictive shapes, the property and the
+    counter-verification's 21 permissive instructions hold it too. The
+    prompt is `learned-rules-v3`. Nothing was paid for it: the gate replays
+    the replies recorded under v2 (`corpus/system-v2.txt`, same user text)
+    through v3's parse and admission, and the t() example is replayed for
+    free as `always` (`a_convention_to_follow_is_always_from_the_persons_words_only`).
+    Whether the real model now writes `always` is for the next paid pass.
+
 ### What the first pass's gate measured, as it was
 
 The first pass's text above overstated it. The three planted reviews were
@@ -374,6 +388,11 @@ reverts, the card never saying the chat was deleted) ran on a copy of the final 
 `lib.rs` is held at the ceiling itself, where "held" and "ceiling" give
 the same answer; the test now holds a size under the ceiling too, and it is
 killed.
+
+Two more for `always`, on a copy of its commit: `always` from reverts, and
+`always` without a checked excerpt: both killed (witness 32 tests green,
+the barrier unchanged), by the `always` test, the property, and the
+counter-verification's instructions.
 
 The NUC proves the shared code; the jail and the macOS-only paths are not
 in these tests.

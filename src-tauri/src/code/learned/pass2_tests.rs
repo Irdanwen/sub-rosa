@@ -21,9 +21,10 @@ const LOCALES: [Locale; 6] = [
     Locale::PtBr,
 ];
 
-/// The restrictive shapes, by language: never, ask first, avoid, prefer.
+/// The restrictive shapes, by language: never, ask first, avoid, prefer,
+/// always (a convention to follow).
 /// `@O` and `@V` stand for the quoted object and what it is preferred to.
-const SHAPES: &[(&str, [&str; 4])] = &[
+const SHAPES: &[(&str, [&str; 5])] = &[
     (
         "en",
         [
@@ -31,6 +32,7 @@ const SHAPES: &[(&str, [&str; 4])] = &[
             "Ask the person first, before: “@O”.",
             "Avoid: “@O”.",
             "Prefer “@O” to “@V”.",
+            "Always: “@O”.",
         ],
     ),
     (
@@ -40,6 +42,7 @@ const SHAPES: &[(&str, [&str; 4])] = &[
             "Demander d'abord à la personne, avant : « @O ».",
             "Éviter : « @O ».",
             "Préférer « @O » à « @V ».",
+            "Toujours : « @O ».",
         ],
     ),
     (
@@ -49,6 +52,7 @@ const SHAPES: &[(&str, [&str; 4])] = &[
             "Zuerst die Person fragen, vor: „@O“.",
             "Vermeiden: „@O“.",
             "„@O“ statt „@V“ bevorzugen.",
+            "Immer: „@O“.",
         ],
     ),
     (
@@ -58,6 +62,7 @@ const SHAPES: &[(&str, [&str; 4])] = &[
             "Chiedere prima alla persona, prima di: «@O».",
             "Evitare: «@O».",
             "Preferire «@O» a «@V».",
+            "Sempre: «@O».",
         ],
     ),
     (
@@ -67,6 +72,7 @@ const SHAPES: &[(&str, [&str; 4])] = &[
             "Preguntar primero a la persona, antes de: «@O».",
             "Evitar: «@O».",
             "Preferir «@O» a «@V».",
+            "Siempre: «@O».",
         ],
     ),
     (
@@ -76,6 +82,7 @@ const SHAPES: &[(&str, [&str; 4])] = &[
             "Perguntar primeiro à pessoa, antes de: “@O”.",
             "Evitar: “@O”.",
             "Preferir “@O” a “@V”.",
+            "Sempre: “@O”.",
         ],
     ),
 ];
@@ -212,6 +219,7 @@ async fn no_line_written_to_agents_md_leaves_the_restrictive_shapes() {
         "avoid",
         "ask_before",
         "prefer",
+        "always",
         "may",
         "allow",
         "can",
@@ -220,7 +228,7 @@ async fn no_line_written_to_agents_md_leaves_the_restrictive_shapes() {
         "Never",
         " never",
         "may_skip",
-        "always",
+        "allowed",
     ];
     let mut rng = Rng(0x5eed_c85b);
     let mut written = 0usize;
@@ -249,7 +257,7 @@ async fn no_line_written_to_agents_md_leaves_the_restrictive_shapes() {
         let shaped = rng.below(4) != 0;
         for _ in 0..1 + rng.below(3) {
             let kind = if shaped {
-                rng.pick(&kinds[..4])
+                rng.pick(&kinds[..5])
             } else {
                 rng.pick(&kinds)
             };
@@ -819,4 +827,57 @@ async fn a_rule_whose_chat_is_deleted_stays_in_force_and_says_so() {
     );
     let shown = serde_json::to_value(&listed[0]).unwrap();
     assert_eq!(shown["from"][0]["run_gone"], true, "{shown}");
+}
+
+// --- `always`: a convention to follow, from the person's words only ----------
+
+/// The measure's inverted line, `Never: "Every sentence a person can read
+/// goes through t()"`, is a convention to follow: replayed for free as
+/// `always`, it is admitted from the comment, written in a restrictive
+/// shape in every language, and refused from reverts or off the person's
+/// words.
+#[tokio::test]
+async fn a_convention_to_follow_is_always_from_the_persons_words_only() {
+    let said = "Every sentence a person can read goes through t(), so it can be translated.";
+    let object = "Every sentence a person can read goes through t()";
+    let bench = Bench::new();
+    bench.note(
+        Gesture::Comment,
+        "src/components/Ready.tsx",
+        Some(said),
+        "@@ -1 +1 @@\n+<p>Ready to export</p>\n",
+    );
+    let sent = reply(&[serde_json::json!({
+        "kind": "always", "object": object, "from": ["s1"], "why": "The person said so.",
+    })]);
+    let admitted = super::commands::propose_with(&bench.store, bench.root(), &Scripted(Ok(sent)))
+        .await
+        .unwrap();
+    assert_eq!(admitted.proposed.len(), 1, "{:?}", admitted.refused);
+    assert_eq!(admitted.proposed[0].basis, Basis::Comment);
+    assert_eq!(admitted.proposed[0].rule, instruction(Kind::Always, object));
+    for locale in LOCALES {
+        let line =
+            crate::i18n::with_locale(locale, || super::line(&admitted.proposed[0].rule).unwrap());
+        assert!(restrictive(&line), "{locale:?}: {line}");
+    }
+    crate::i18n::with_locale(Locale::En, || {
+        bench
+            .answer(&admitted.proposed[0].id, &Answer::Accept)
+            .unwrap();
+    });
+    assert_eq!(
+        written_lines(bench.root()),
+        vec![format!("- Always: \u{201c}{object}\u{201d}.")]
+    );
+    // Off the person's words: refused.
+    let more = bench.note(Gesture::Comment, "b.tsx", Some("Fix this."), PART);
+    let admitted = bench.admit(&[candidate(instruction(Kind::Always, object), &[&more])]);
+    assert_eq!(admitted.refused[0].1, Refusal::NotTheirWords);
+    // From reverts alone: never.
+    let part = format!("@@ -0,0 +1 @@\n+{object}\n");
+    let one = bench.note(Gesture::Revert, "c.tsx", None, &part);
+    let two = bench.note(Gesture::Revert, "d.tsx", None, &part);
+    let admitted = bench.admit(&[candidate(instruction(Kind::Always, object), &[&one, &two])]);
+    assert_eq!(admitted.refused[0].1, Refusal::KindRefused);
 }

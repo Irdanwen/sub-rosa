@@ -67,6 +67,7 @@
   "AGENTS.md has another name on this disk (a hard link), so Sub Rosa does not write it. The rule was not kept.",
   "Allow Sub Rosa in System Settings, Privacy and Security, Screen and System Audio Recording, then share your screen again.",
   "Allow window pictures in Settings, Privacy, first.",
+  "Always: “{object}”.",
   "An approval row was refused.",
   "an editable install of the lent environment points at {path}, a folder the run writes ({name})",
   "An orphaned dictation helper would not exit; retrying.",

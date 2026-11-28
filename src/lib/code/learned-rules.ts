@@ -12,9 +12,15 @@ import type { HunkComment } from "./hunks";
 /** What an instruction tells the agent (lot C8.5, second pass): a closed
  * list, and none permits. Rust writes the sentence, from the same catalog
  * as {@link learnedRuleText}. */
-export type InstructionKind = "never" | "ask_before" | "avoid" | "prefer";
+export type InstructionKind = "never" | "ask_before" | "avoid" | "prefer" | "always";
 
-export const INSTRUCTION_KINDS: InstructionKind[] = ["never", "avoid", "ask_before", "prefer"];
+export const INSTRUCTION_KINDS: InstructionKind[] = [
+  "never",
+  "avoid",
+  "ask_before",
+  "prefer",
+  "always",
+];
 
 export type LearnedRule =
   | { type: "instruction"; kind: InstructionKind; object: string; over?: string }
@@ -108,6 +114,8 @@ export function learnedRuleText(rule: LearnedRule): string {
         return t("Ask the person first, before: “{object}”.", { object });
       case "avoid":
         return t("Avoid: “{object}”.", { object });
+      case "always":
+        return t("Always: “{object}”.", { object });
       case "prefer":
         return t("Prefer “{object}” to “{over}”.", { object, over: (rule.over ?? "").trim() });
     }
@@ -141,6 +149,8 @@ export function instructionKindLabel(kind: InstructionKind): string {
       return t("Avoid");
     case "prefer":
       return t("Prefer");
+    case "always":
+      return t("Always");
   }
 }
 

@@ -74,6 +74,9 @@ describe("learned rules", () => {
     expect(
       learnedRuleText({ type: "instruction", kind: "prefer", object: "pnpm", over: "npm" }),
     ).toBe("Prefer “pnpm” to “npm”.");
+    expect(
+      learnedRuleText({ type: "instruction", kind: "always", object: "goes through t()" }),
+    ).toBe("Always: “goes through t()”.");
   });
 
   it("attributes a rule to a comment only when Rust does", () => {

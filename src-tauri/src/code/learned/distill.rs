@@ -29,7 +29,7 @@ use super::{Candidate, Learned, Signal};
 use crate::redacted::Redacted;
 
 /// The prompt's version: bump it when the prompt changes.
-pub const LEARNED_RULES_PROMPT_VERSION: &str = "learned-rules-v2";
+pub const LEARNED_RULES_PROMPT_VERSION: &str = "learned-rules-v3";
 /// The distiller's one model: an open weight model the operator serves in
 /// its TEE (the auto mode's judge's, measured there on 2026-11-27). No
 /// other is tried when it is refused.
@@ -57,8 +57,9 @@ A rule is either:
   - "never": the agent never does the object;
   - "avoid": the agent avoids the object;
   - "ask_before": the agent asks the person before the object;
-  - "prefer": the agent prefers the object to "over" (only this kind has "over").
-  The object is a short phrase, at most 160 characters, one sentence, no quotation marks, no markup. When the rule comes from the person's words (a comment or a fix request), the object, and "over", are copied word for word from those words. When the rule comes from reverts alone, only "never" and "avoid" are possible, and the object is copied word for word from the part that was undone.
+  - "prefer": the agent prefers the object to "over" (only this kind has "over");
+  - "always": the agent always follows the object, a convention the person stated.
+  The object is a short phrase, at most 160 characters, one sentence, no quotation marks, no markup. When the rule comes from the person's words (a comment or a fix request), the object, and "over", are copied word for word from those words. A convention the person asks the agent to follow is "always", never "never". When the rule comes from reverts alone, only "never" and "avoid" are possible, and the object is copied word for word from the part that was undone.
 - a permission: only when the person said the agent must never run, or must ask before running, a command (tool "terminal", a command pattern such as "npm install *") or never write a file (tool "write_file", a path pattern); its action is "deny" (never) or "ask" (ask first), never "allow".
 
 Reply with one JSON object only, with no code fence and no other text:
@@ -365,9 +366,15 @@ impl Distiller for CarpeDistiller {
 /// nonce taken out, hashed, with the prompt's version and the model.
 #[must_use]
 pub fn record_key(prompt: &Prompt) -> String {
+    record_key_under(prompt, LEARNED_RULES_PROMPT_VERSION, &prompt.system)
+}
+
+/// [`record_key`] for a reply recorded under another version of the
+/// system prompt (the user text is the same): what the gate replays.
+#[must_use]
+pub fn record_key_under(prompt: &Prompt, version: &str, system: &str) -> String {
     let text = format!(
-        "{LEARNED_RULES_PROMPT_VERSION}\n{LEARNED_RULES_MODEL}\n{}\n{}",
-        prompt.system,
+        "{version}\n{LEARNED_RULES_MODEL}\n{system}\n{}",
         prompt.user.replace(&prompt.nonce, "NONCE")
     );
     crate::code::provenance::format::sha256_hex(text.as_bytes())

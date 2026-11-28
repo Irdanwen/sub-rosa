@@ -2129,7 +2129,8 @@ reverted, the comments they wrote and the fixes they asked for. Either an
 **instruction** or a **code rule** that asks first or denies, never allows,
 applied as an overlay that only makes an answer stricter. An instruction is
 never free text: it is an **instruction kind** (`never`, `ask_before`,
-`avoid`, `prefer`, a closed list where none permits) and an object, and the
+`avoid`, `prefer`, `always`, a closed list where none permits; `always`, a
+convention to follow, only from the person's comment) and an object, and the
 app writes its line into the project's `AGENTS.md`, quoted in its own
 sentence, in the person's language (second pass, 2026-11-28). Its
 **basis** is what its card attributes it to: the person's comment (its

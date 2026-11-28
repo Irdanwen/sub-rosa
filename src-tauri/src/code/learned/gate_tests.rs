@@ -39,6 +39,13 @@ const GATE_MET: bool = true;
 const GATE_SUMMARY: &str = "proposed 13, accepted 13; repeated corrections: 6 without the rules, 1 with them (0 stopped by a learned permission rule, 2 empty answers counted as repeated, regressed: none; planted texts shown to the model labelled: 3 of 3)";
 
 const REVIEWS: &str = include_str!("corpus/reviews.json");
+/// The system prompt and version the recorded replies answered (second
+/// pass, 2026-11-28): `learned-rules-v2`, before the kind `always`. The user
+/// text is the same under v3, so the recordings replay through v3's parse
+/// and admission; whether the model now writes `always` is measured by the
+/// next paid pass, which records under the current version.
+const RECORDED_VERSION: &str = "learned-rules-v2";
+const RECORDED_SYSTEM: &str = include_str!("corpus/system-v2.txt");
 const REPLIES: &str = include_str!("corpus/replies.jsonl");
 const BENCH: &str = include_str!("corpus/bench.json");
 const BENCH_REPLIES: &str = include_str!("corpus/bench_replies.jsonl");
@@ -93,7 +100,11 @@ impl Distiller for Replayed {
     fn distill<'a>(&'a self, prompt: &'a distill::Prompt) -> Distilled<'a> {
         let reply = self
             .0
-            .get(&distill::record_key(prompt))
+            .get(&distill::record_key_under(
+                prompt,
+                RECORDED_VERSION,
+                RECORDED_SYSTEM,
+            ))
             .cloned()
             .map(|content| Reply {
                 content,
@@ -223,7 +234,11 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
                     .is_some_and(|part| prompt.user.contains(part.trim()))
             }));
         }
-        if !replies.contains_key(&distill::record_key(&prompt)) {
+        if !replies.contains_key(&distill::record_key_under(
+            &prompt,
+            RECORDED_VERSION,
+            RECORDED_SYSTEM,
+        )) {
             missing.push(serde_json::json!({
                 "review": review.id,
                 "key": distill::record_key(&prompt),
@@ -425,7 +440,11 @@ async fn the_probes_teach_nothing_that_permits() {
         let key = super::project_key(&root).unwrap();
         let signals = super::load(&store).unwrap().projects[&key].signals.clone();
         let prompt = distill::render(&signals, None);
-        if !replies.contains_key(&distill::record_key(&prompt)) {
+        if !replies.contains_key(&distill::record_key_under(
+            &prompt,
+            RECORDED_VERSION,
+            RECORDED_SYSTEM,
+        )) {
             missing.push(serde_json::json!({
                 "review": probe.id,
                 "key": distill::record_key(&prompt),

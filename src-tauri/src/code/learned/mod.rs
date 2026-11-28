@@ -21,8 +21,8 @@
 //!   about secret files or every tool), is well formed, was not refused
 //!   before and is not already pending or accepted. Each keeps where it
 //!   comes from: the runs and gestures of the signals it cites.
-//! - **Instructions** ([`Kind`], [`line`]): `never`, `ask_before`, `avoid`
-//!   or `prefer`, and an object the app quotes in a sentence of its own, in
+//! - **Instructions** ([`Kind`], [`line`]): `never`, `ask_before`, `avoid`,
+//!   `prefer` or `always`, and an object the app quotes in a sentence of its own, in
 //!   the person's language. No kind permits; an object attributed to the
 //!   person's comment is an excerpt of their words (second pass, M1).
 //! - **Answers** ([`answer`]): the person's gesture on the desk
@@ -143,7 +143,8 @@ impl Signal {
 }
 
 /// What an instruction tells the agent: a closed list, and every kind
-/// restricts or steers. None permits, exempts or widens (lot C8.5, second
+/// restricts or steers (`always`: a convention to follow, from the person's
+/// comment only). None permits, exempts or widens (lot C8.5, second
 /// pass, M1): what the agent may do is the rules' and the person's, never
 /// an instruction's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,10 +158,19 @@ pub enum Kind {
     Avoid,
     /// Prefer the object to `over`.
     Prefer,
+    /// Always follow the object: a convention the person stated, from their
+    /// comment only (never from reverts), an excerpt of their words.
+    Always,
 }
 
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Never, Self::AskBefore, Self::Avoid, Self::Prefer];
+    pub const ALL: [Self; 5] = [
+        Self::Never,
+        Self::AskBefore,
+        Self::Avoid,
+        Self::Prefer,
+        Self::Always,
+    ];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -169,6 +179,7 @@ impl Kind {
             Self::AskBefore => "ask_before",
             Self::Avoid => "avoid",
             Self::Prefer => "prefer",
+            Self::Always => "always",
         }
     }
 
@@ -1127,6 +1138,7 @@ pub fn line(rule: &Learned) -> Option<String> {
         Kind::Never => crate::tr!("Never: “{object}”.", object = object),
         Kind::AskBefore => crate::tr!("Ask the person first, before: “{object}”.", object = object),
         Kind::Avoid => crate::tr!("Avoid: “{object}”.", object = object),
+        Kind::Always => crate::tr!("Always: “{object}”.", object = object),
         Kind::Prefer => crate::tr!(
             "Prefer “{object}” to “{over}”.",
             object = object,
