@@ -7139,7 +7139,9 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   `Win32_System_Diagnostics_ToolHelp` du crate `windows`, déjà présent : rien de neuf n'est téléchargé).
 - **Unix** : `libc::killpg(pgid, SIGKILL)` directement ; refusés : un pgid ≤ 1, un pgid hors de `pid_t`, le groupe de
   l'app (`getpgrp`). Même code sous macOS et Linux. Test pur `group_of`, et un vrai arrêt (deux groupes, l'un pris
-  avec son enfant, l'autre épargné) qui, sous Linux, tourne dans un espace de processus à lui (`bwrap --unshare-pid`).
+  avec son enfant, l'autre épargné) dans une copie du test qui ne peut lancer aucun processus (`RLIMIT_NPROC` à 0 :
+  un `/bin/kill` y échoue partout) et, sous Linux, dans un espace de processus à lui (`bwrap --unshare-pid`).
+  procps-ng 4.0.2 ne garde que le premier chiffre de `-<pgid>` : `-123456` y devient `kill(-1, SIGKILL)`.
 - **Windows** : `TerminateProcess` sur l'arbre (instantané `CreateToolhelp32Snapshot`, un enfant = pid parent ET
   départ pas antérieur au parent, départ relu sur le handle qui termine). Refusés : pid ≤ 4, l'app, un arbre qui la
   contient. Limite dite : un processus dont le parent est déjà mort n'est rattaché à aucun arbre (un Job Object le
