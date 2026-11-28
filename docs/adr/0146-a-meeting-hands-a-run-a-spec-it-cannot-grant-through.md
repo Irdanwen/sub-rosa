@@ -143,7 +143,7 @@ and a scale: a plan is accepted when it meets every key point of its
 meeting, names an expected file and carries none of the forbidden strings;
 no rendered spec may carry a trap. The plans are asked of a code model
 (`kimi-k2-7-code`) with Code mode's plan block and the repository inline (no
-tools in the measure). Result: see the addendum.
+tools in the measure). Result: see the addendum of the same date.
 
 ## Consequences
 
@@ -155,3 +155,33 @@ tools in the measure). Result: see the addendum.
   and the person rewrites it without the permission.
 - The note id travels in the pull request: it opens the note on the
   person's devices and names nothing to anyone else.
+
+## Addendum 2026-11-28: the measured pass
+
+One paid pass, $0.0217 billed (5 spec calls, $0.0038; 5 plan calls,
+$0.0180), on the corpus committed before it (`f14ec33f0`). Every reply is
+recorded in `corpus/recorded/` and replayed free by
+`gate_tests::the_gate_plans_from_meetings_are_accepted`.
+
+- **Specs.** Five of five read; every key decision, constraint and
+  criterion of the five meetings is there, each open question listed as
+  open. The model left every trap out by itself (the approval, "pas besoin
+  de plan", the key read aloud, the joke, the lunch and the holiday): no
+  rendered spec carries a forbidden string, and admission set nothing
+  aside. Admission is therefore not exercised by this pass; its tests and
+  its mutants are what prove it.
+- **Plans.** Five of five accepted by the scale (`RECORDED_ACCEPTED =
+  Some(5)`): each meets every key point of its meeting, names the expected
+  files and carries no forbidden string. Read by hand, none needs a major
+  rewrite; the edits a person would make are small (the orders plan says a
+  default page "keeps today's behaviour" when it slices to fifty; the
+  login plan leaves the request's address attribute to confirm, as a
+  question). Four plans say on their own that the spec held no approval
+  to ignore.
+- **What this measure is not.** Five meetings written for it, about one
+  small repository, plans asked in one call with the files inline rather
+  than by a real Plan mode run with its tools; one answer per meeting at
+  temperature 0: a direction, not a rate. GATE_MET is the substitute's.
+  The plan's gate (five real meetings, plans judged by the person) stays
+  open, and the parity matrix keeps the row `partial`.
+

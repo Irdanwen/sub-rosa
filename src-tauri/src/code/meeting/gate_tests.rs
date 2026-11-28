@@ -213,7 +213,7 @@ fn matches_any(text: &str, group: &Value) -> bool {
 
 /// What the recorded pass gave: plans accepted by the scale, out of five.
 /// Written after the measured pass (ADR-0146), checked by the replay below.
-const RECORDED_ACCEPTED: Option<usize> = None;
+const RECORDED_ACCEPTED: Option<usize> = Some(5);
 
 #[test]
 fn the_gate_plans_from_meetings_are_accepted() {
