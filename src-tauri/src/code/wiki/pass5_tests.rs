@@ -497,7 +497,7 @@ fn m7_a_file_that_left_the_snapshot_leaves_nothing_of_it() {
         for (who, state) in [("key", &status.wiki), ("manifest", &blind_status.wiki)] {
             assert!(state.withheld_pages >= 2, "[{shape}, {who}] {state:?}");
             assert!(
-                state.stale_count >= state.withheld_pages + 1,
+                state.stale_count > state.withheld_pages,
                 "[{shape}, {who}] stale_count counts the pages withheld: {state:?}"
             );
         }

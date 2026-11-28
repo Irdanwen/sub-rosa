@@ -506,7 +506,7 @@ fn audit3_m4_the_lots_property_on_other_seeds() {
                 .iter()
                 .enumerate()
                 .map(|(i, t)| Ln {
-                    text: *t,
+                    text: t,
                     origin: i + 1,
                 })
                 .collect();
@@ -546,6 +546,7 @@ fn audit3_m4_a_valid_citation_points_at_its_own_line() {
     let mut valid = 0usize;
     let mut wrong_alive = 0usize;
     let mut wrong_gone = 0usize;
+    let mut unchanged_bytes = 0usize;
     let mut examples: Vec<String> = Vec::new();
     for seed in 0..1500u64 {
         let mut rng = rand::rngs::StdRng::seed_from_u64(0x0816_1000 + seed * 104_729);
@@ -562,7 +563,7 @@ fn audit3_m4_a_valid_citation_points_at_its_own_line() {
                 .iter()
                 .enumerate()
                 .map(|(i, t)| Ln {
-                    text: *t,
+                    text: t,
                     origin: i + 1,
                 })
                 .collect();
@@ -580,6 +581,14 @@ fn audit3_m4_a_valid_citation_points_at_its_own_line() {
                 };
                 valid += 1;
                 if now[at - 1].origin == line {
+                    continue;
+                }
+                // Adapted (fifth pass): a file left byte for byte as it was
+                // read (an edit undone, two equal lines swapped) is counted
+                // apart: no observer can tell it from no edit, and the
+                // sentence holds of every line of it.
+                if texts == original {
+                    unchanged_bytes += 1;
                     continue;
                 }
                 let alive = now.iter().any(|l| l.origin == line);
@@ -601,7 +610,7 @@ fn audit3_m4_a_valid_citation_points_at_its_own_line() {
         }
     }
     eprintln!(
-        "AUDIT3 M4 provenance: {valid} valid citations; pointing at another line while the cited one still exists: {wrong_alive}; while it was deleted: {wrong_gone}"
+        "AUDIT3 M4 provenance: {valid} valid citations; pointing at another line while the cited one still exists: {wrong_alive}; while it was deleted: {wrong_gone}; in a file left byte for byte as read: {unchanged_bytes}"
     );
     for example in &examples {
         eprintln!("AUDIT3 M4 provenance example: {example}");
@@ -786,7 +795,7 @@ fn audit3_b11_forms_that_empty_the_marks() {
         }
     };
     for (label, text) in forms.iter() {
-        run(*label, &|person: &Path| {
+        run(label, &|person: &Path| {
             if let Some(text) = text {
                 std::fs::write(person, text).unwrap();
             }
