@@ -24,8 +24,11 @@ const STATE = {
   claims_checked: false,
   moved_claims: 0,
   ambiguous_claims: 0,
+  review_claims: 0,
   gone_claims: 0,
   truncated: false,
+  several_names: [] as string[],
+  several_names_count: 0,
 };
 
 const STATUS = {
@@ -112,6 +115,7 @@ describe("the code wiki panel", () => {
         claims_checked: true,
         moved_claims: 2,
         ambiguous_claims: 1,
+        review_claims: 4,
         gone_claims: 3,
       },
     };
@@ -138,6 +142,25 @@ describe("the code wiki panel", () => {
     expect(
       screen.getByText(
         "2 sentences of the wiki cite a line that moved, and are shown at its new number.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "4 sentences of the wiki cite a line whose surroundings changed since it was read, and were left out until it is read again.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says the files left out for having more than one name (fourth pass, B12)", async () => {
+    const status = {
+      ...STATUS,
+      wiki: { ...STATE, several_names: ["src/twin.py", "docs/notes.md"], several_names_count: 2 },
+    };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "2 files have more than one name (hard links), so the wiki leaves them out without reading them: src/twin.py, docs/notes.md",
       ),
     ).toBeTruthy();
   });

@@ -44,6 +44,7 @@ pub mod arity;
 pub mod commands;
 pub mod decide;
 pub mod defaults;
+pub mod effective;
 pub mod glob;
 pub mod grammar;
 pub mod paths;
@@ -212,6 +213,13 @@ pub struct SetAside {
     pub source: Source,
     pub index: usize,
     pub message: String,
+    /// The whole file could not be read, not one of its rules (the code
+    /// wiki then reads nothing, lot C8.3, fourth pass, B11).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_file: bool,
+    /// The line of the file where reading it failed, when it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 /// Checks one written rule: its fields, then its examples. The message
@@ -289,6 +297,8 @@ fn load(written: &[Written], source: Source) -> (Vec<Rule>, Vec<SetAside>) {
                 source,
                 index,
                 message,
+                whole_file: false,
+                line: None,
             }),
         }
     }
@@ -304,12 +314,25 @@ struct File {
 /// The written rules of a file; an absent file holds none, an unreadable
 /// one is said.
 fn read_file(path: &Path) -> Result<Vec<Written>, String> {
+    read_file_at(path).map_err(|(message, _)| message)
+}
+
+/// [`read_file`], with the line where reading failed when it is known.
+fn read_file_at(path: &Path) -> Result<Vec<Written>, (String, Option<usize>)> {
     match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str::<File>(&text)
             .map(|file| file.rules)
-            .map_err(|error| format!("{} could not be read: {error}", path.display())),
+            .map_err(|error| {
+                (
+                    format!("{} could not be read: {error}", path.display()),
+                    Some(error.line()).filter(|line| *line > 0),
+                )
+            }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(format!("{} could not be read: {error}", path.display())),
+        Err(error) => Err((
+            format!("{} could not be read: {error}", path.display()),
+            None,
+        )),
     }
 }
 
@@ -355,16 +378,18 @@ impl RuleSet {
     ) -> Self {
         let (mut rules, mut set_aside) = DEFAULT_RULES.clone();
         if let Some(path) = person {
-            match read_file(path) {
+            match read_file_at(path) {
                 Ok(written) => {
                     let (person, refused) = load(&written, Source::Person);
                     rules.extend(person);
                     set_aside.extend(refused);
                 }
-                Err(message) => set_aside.push(SetAside {
+                Err((message, line)) => set_aside.push(SetAside {
                     source: Source::Person,
                     index: 0,
                     message,
+                    whole_file: true,
+                    line,
                 }),
             }
         }
@@ -389,6 +414,8 @@ impl RuleSet {
                         source: Source::Project,
                         index: 0,
                         message: format!("{PROJECT_FILE} could not be read: {error}"),
+                        whole_file: true,
+                        line: Some(error.line()).filter(|line| *line > 0),
                     }),
                 },
                 None => set_aside.push(SetAside {
@@ -397,6 +424,8 @@ impl RuleSet {
                     message: format!(
                         "{PROJECT_FILE} is not a regular file Sub Rosa read in full, so it is not used"
                     ),
+                    whole_file: true,
+                    line: None,
                 }),
             }
         }
@@ -706,21 +735,42 @@ pub fn answer_trusting_with(
     trust: Option<&Path>,
     facts: &dyn Fn(&str) -> secrets::ModelFacts,
 ) -> serde_json::Value {
+    answer_in(
+        ask,
+        root,
+        sandboxed,
+        &effective::Scope {
+            person: person_path(),
+            trust: trust.map(Path::to_path_buf),
+        },
+        facts,
+    )
+}
+
+/// [`answer_trusting_with`] with the rules of `scope`: the person's file
+/// and the trust answers a runtime's spawn names for its process.
+#[must_use]
+pub fn answer_in(
+    ask: &Ask,
+    root: Option<&Path>,
+    sandboxed: bool,
+    scope: &effective::Scope,
+    facts: &dyn Fn(&str) -> secrets::ModelFacts,
+) -> serde_json::Value {
     let started = std::time::Instant::now();
     let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
-    // A folder named but that cannot be resolved is a folder not trusted:
-    // only a run with no folder at all has nothing to trust.
-    let folder_given = root.is_some();
-    let root = root.and_then(|root| root.canonicalize().ok());
     // The folder's trust (lot C3.2): the project's rules count only under
     // it, and so do the rules that allow the project's own code (builds,
-    // tests, scripts) under the jail. Before it, they ask.
-    let granted = root
-        .as_deref()
-        .and_then(|root| crate::code::trust::granted_with(root, trust));
-    let trusted = !folder_given || granted.is_some();
-    let mut set =
-        RuleSet::assemble_granted(person_path().as_deref(), root.as_deref(), granted.as_ref());
+    // tests, scripts) under the jail. Before it, they ask. A folder named
+    // but that cannot be resolved is a folder not trusted: only a run with
+    // no folder at all has nothing to trust. The one computation the code
+    // wiki asks too (`effective`, lot C8.3, fourth pass, M5).
+    let effective::Effective {
+        mut set,
+        root,
+        trusted,
+        ..
+    } = effective::effective(scope, root);
     // What "this session" kept, for the session and the sessions it came
     // from, after the person's file: the last match wins.
     let sessions: Vec<&str> = std::iter::once(ask.session_id.as_str())

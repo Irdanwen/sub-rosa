@@ -12,53 +12,30 @@
 //!    `rules::secret_names::is_secret_path`): `.env`, `.env.local`, keys,
 //!    credentials, `.npmrc`, `*.tfvars`...;
 //! 3. every path a rule naming `secret_file` matches, whatever its action
-//!    ("marked": the person's or the defaults', and a trusted project's):
-//!    a file marked as a secret is one the wiki leaves alone, even where
-//!    the person lets the agent read it for a model in a TEE.
+//!    ("marked": the defaults', the person's, and a trusted project's), as
+//!    a run computes them (`rules::effective::secret_marks`, fourth pass,
+//!    M5): a file marked as a secret is one the wiki leaves alone, even
+//!    where the person lets the agent read it for a model in a TEE. When
+//!    those marks cannot be told (a rules file that cannot be read), the
+//!    wiki reads nothing (B11).
 //!
-//! A secret is known by what it is, not only by its name (second pass,
-//! M2): a file with more than one name is kept out when it is another name
-//! of a secret, by lot C3.5's own rule (`secret_index::secret_named_by`:
-//! a secret of the folder, a file of the home's credential folders), or of
-//! a file the nets above keep out, found by a walk of its own that skips
-//! nothing (no ignore file, no depth cut); and when that cannot be told
-//! (that walk or the folder's index of secrets unfinished). A link is
-//! never followed. The marks are asked of the process that carries the wiki
-//! ([`Person`]): the wiki knows no rules file of its own (M1).
+//! A file with more than one name never enters (fourth pass, B12, B13,
+//! B15, B16): the number of its names is asked of the descriptor the wiki
+//! reads it through (`fstat`), before and after reading, and a file of
+//! more than one is left out unread and counted, whatever it is another
+//! name of. The rule needs no walk of the folder's secrets, so no walk can
+//! get round it. A link is never followed (lot C3.5's rule).
 //!
 //! What remains is text the wiki can read: a closed list of extensions and
 //! names, under a size bound, lockfiles and minified bundles aside.
 
-use std::collections::HashSet;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 
-use super::super::rules::{secret_index, secret_names, RuleSet};
+use super::super::rules::effective::{self, Scope};
+use super::super::rules::secret_names;
 use super::super::structure::walk::{self, Deadline, Folder};
 use crate::domain::types::AppError;
-
-/// Whom the wiki reads a folder for, as the process that carries it knows
-/// them: the file of their rules this process's rules read, and their
-/// home.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Person {
-    pub rules: Option<PathBuf>,
-    pub home: Option<PathBuf>,
-}
-
-impl Person {
-    /// This process's: `rules::person_path()`, the file its runtime's
-    /// rules read (the app's data folder for the app, `code-cli/` for the
-    /// code CLI), and the home every rule decision reads.
-    #[must_use]
-    pub fn of_process() -> Self {
-        Self {
-            rules: crate::code::rules::person_path(),
-            home: crate::code::rules::home_dir(),
-        }
-    }
-}
 
 /// Largest file the wiki reads: past this it is data, not something read.
 pub const MAX_FILE_BYTES: usize = 192 * 1024;
@@ -112,17 +89,13 @@ pub struct Marks {
 }
 
 impl Marks {
-    /// The marks the rules of `person` (the person's rules file) and of the
-    /// project at `root` carry.
-    #[must_use]
-    pub fn read(person: Option<&Path>, root: &Path) -> Self {
-        let set = RuleSet::assemble(person, Some(root));
-        Self::from_patterns(
-            set.rules
-                .iter()
-                .filter(|rule| rule.tool == super::super::rules::secrets::TOOL)
-                .map(|rule| rule.pattern.clone()),
-        )
+    /// The marks a run of `scope` reads in the folder at `root`
+    /// (`rules::effective::secret_marks`): refused, with the file and the
+    /// line when it is known, when they cannot be told.
+    pub fn effective(scope: &Scope, root: &Path) -> Result<Self, AppError> {
+        effective::secret_marks(scope, root)
+            .map(Self::from_patterns)
+            .map_err(|refused| super::no_rules(refused.as_ref()))
     }
 
     #[must_use]
@@ -187,117 +160,6 @@ pub fn readable_name(relative: &Path) -> bool {
         .is_some_and(|(_, extension)| EXTENSIONS.contains(&extension))
 }
 
-/// How long the walk of a folder's sensitive files may take, and how many
-/// entries it may meet: past either, it did not see everything.
-const SENSITIVE_WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
-const SENSITIVE_WALK_ENTRIES: usize = 200_000;
-
-#[cfg(test)]
-thread_local! {
-    /// A smaller entry bound for this test thread's walks.
-    pub static TEST_SENSITIVE_ENTRIES: std::cell::Cell<Option<usize>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// The identities of the folder's sensitive files of more than one name (a
-/// mark, C3.5's names, the council's list), found by a walk of its own that
-/// skips nothing: no ignore file, no depth cut, `.git` included, links never
-/// followed. `false` with them when it did not see everything (cut by its
-/// bounds, a folder or an entry it could not read).
-fn sensitive_ids(root: &Path, marks: &Marks) -> (HashSet<(u64, u64)>, bool) {
-    #[cfg(test)]
-    let limit = TEST_SENSITIVE_ENTRIES
-        .with(std::cell::Cell::get)
-        .unwrap_or(SENSITIVE_WALK_ENTRIES);
-    #[cfg(not(test))]
-    let limit = SENSITIVE_WALK_ENTRIES;
-    let started = std::time::Instant::now();
-    let mut ids = HashSet::new();
-    let mut met = 0usize;
-    let mut stack = vec![PathBuf::new()];
-    while let Some(relative) = stack.pop() {
-        let Ok(listing) = std::fs::read_dir(root.join(&relative)) else {
-            return (ids, false);
-        };
-        for entry in listing {
-            met += 1;
-            if met > limit || started.elapsed() > SENSITIVE_WALK_BUDGET {
-                return (ids, false);
-            }
-            let Ok(entry) = entry else {
-                return (ids, false);
-            };
-            let Ok(kind) = entry.file_type() else {
-                return (ids, false);
-            };
-            let child = relative.join(entry.file_name());
-            if kind.is_dir() {
-                stack.push(child);
-                continue;
-            }
-            // A link is never followed; what it names is judged by its own
-            // name where it is.
-            if !kind.is_file() || !excluded(&child, marks) {
-                continue;
-            }
-            let Ok(meta) = entry.metadata() else {
-                return (ids, false);
-            };
-            if let Some(id) = secret_index::shared_id_of(&meta) {
-                ids.insert(id);
-            }
-        }
-    }
-    (ids, true)
-}
-
-/// The other names of a folder's secrets, judged when a file with more
-/// than one name is met (a folder without one pays nothing).
-pub struct OtherNames {
-    root: PathBuf,
-    home: Option<PathBuf>,
-    marks: Marks,
-    index: OnceLock<Arc<secret_index::Index>>,
-    sensitive: OnceLock<(HashSet<(u64, u64)>, bool)>,
-}
-
-impl OtherNames {
-    #[must_use]
-    pub fn new(root: &Path, home: Option<&Path>, marks: &Marks) -> Self {
-        Self {
-            root: root.to_path_buf(),
-            home: home.map(Path::to_path_buf),
-            marks: marks.clone(),
-            index: OnceLock::new(),
-            sensitive: OnceLock::new(),
-        }
-    }
-
-    /// Whether the open file `meta` describes is another name of a secret,
-    /// or may be one: never read when it is. Fail closed: what cannot be
-    /// told (a walk that did not see everything, no home) is one.
-    #[must_use]
-    pub fn is_another_name(&self, meta: &std::fs::Metadata) -> bool {
-        let Some(id) = secret_index::shared_id_of(meta) else {
-            return false;
-        };
-        let Some(home) = &self.home else {
-            // The home's credential folders cannot be looked at: not known.
-            return true;
-        };
-        let (ids, complete) = self
-            .sensitive
-            .get_or_init(|| sensitive_ids(&self.root, &self.marks));
-        if !*complete || ids.contains(&id) {
-            return true;
-        }
-        let index = self
-            .index
-            .get_or_init(|| secret_index::for_root(&self.root));
-        !index.complete || secret_index::secret_named_by(id, Some(index), home).is_some()
-    }
-}
-
 /// The files of the folder the wiki takes, and whether the list was cut.
 #[must_use]
 pub fn list(folder: &Folder, marks: &Marks, deadline: Deadline) -> (Vec<PathBuf>, bool) {
@@ -311,34 +173,87 @@ pub fn list(folder: &Folder, marks: &Marks, deadline: Deadline) -> (Vec<PathBuf>
     (files, truncated)
 }
 
+/// What reading one file of the folder gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// Its text.
+    Text(String),
+    /// A file of more than one name, left out unread.
+    SeveralNames,
+    /// Missing, too large, not UTF-8, or excluded.
+    Skipped,
+}
+
+/// Whether the open file `meta` describes (`fstat` of its descriptor, no
+/// name raced) has more than one name.
+#[cfg(unix)]
+#[must_use]
+pub fn several_names(meta: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    meta.nlink() > 1
+}
+
+/// Elsewhere the standard library does not tell a file's names: never
+/// said (ADR-0144, fourth addendum).
+#[cfg(not(unix))]
+#[must_use]
+pub fn several_names(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// What a test runs once a file is open.
+#[cfg(test)]
+pub type AfterOpen = Option<Box<dyn FnMut(&Path)>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Called on this test thread once a file is open and before anything
+    /// of it is asked: a test makes another name of it there.
+    pub static AFTER_OPEN: std::cell::RefCell<AfterOpen> =
+        std::cell::RefCell::new(None);
+}
+
 /// A file's text, through the folder's descriptors, the file judged as it
-/// is open (no name raced): `None` for one that is missing, too large, not
-/// UTF-8, excluded, or another name of a secret.
-pub fn read(
-    folder: &Folder,
-    relative: &Path,
-    marks: &Marks,
-    names: &OtherNames,
-) -> Result<Option<String>, AppError> {
+/// is open (no name raced): its number of names asked of the descriptor
+/// before and after it is read, a file of more than one left out unread.
+pub fn read(folder: &Folder, relative: &Path, marks: &Marks) -> Result<Taken, AppError> {
     if excluded(relative, marks) {
-        return Ok(None);
+        return Ok(Taken::Skipped);
     }
     let Some(file) = folder.root().file(&Folder::name(relative)) else {
-        return Ok(None);
+        return Ok(Taken::Skipped);
     };
+    #[cfg(test)]
+    AFTER_OPEN.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().as_mut() {
+            hook(relative);
+        }
+    });
     let meta = file
         .metadata()
         .map_err(|error| AppError::new("code_wiki_read", error.to_string()))?;
-    if names.is_another_name(&meta) || meta.len() > MAX_FILE_BYTES as u64 {
-        return Ok(None);
+    if several_names(&meta) {
+        return Ok(Taken::SeveralNames);
+    }
+    if meta.len() > MAX_FILE_BYTES as u64 {
+        return Ok(Taken::Skipped);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES as u64 + 1)
+    (&file)
+        .take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| AppError::new("code_wiki_read", error.to_string()))?;
+    // A name made while it was read: what was read is dropped.
+    let after = file
+        .metadata()
+        .map_err(|error| AppError::new("code_wiki_read", error.to_string()))?;
+    if several_names(&after) {
+        return Ok(Taken::SeveralNames);
+    }
     Ok(String::from_utf8(bytes)
         .ok()
-        .filter(|text| text.len() <= MAX_FILE_BYTES && !text.contains('\0')))
+        .filter(|text| text.len() <= MAX_FILE_BYTES && !text.contains('\0'))
+        .map_or(Taken::Skipped, Taken::Text))
 }
 
 /// SHA-256 of `bytes`, hex.

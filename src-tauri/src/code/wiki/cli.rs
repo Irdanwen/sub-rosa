@@ -148,8 +148,10 @@ pub fn main(args: WikiArgs, key: Option<crate::redacted::Redacted<String>>) -> i
 
 /// What `wiki` reads before it acts, as a run does: the person's settings
 /// (their base, B5), and the file of their rules a run of the CLI names
-/// (`<data>/code-cli/code-rules.json`, as its runtime's spawn would), so
-/// the wiki asks the marks where every rule of the CLI reads them (M1).
+/// (`<data>/code-cli/code-rules.json`, as its runtime's spawn would) for
+/// this process. The wiki itself asks its marks of the rules of the CLI's
+/// scope (`super::cli_scope`: that file and the trust answers beside it,
+/// M1 and M5).
 pub fn prepare(data_dir: &std::path::Path, config_dir: &std::path::Path) {
     crate::code::cli::load_settings(config_dir);
     if let Some(dir) = crate::hermes_bridge::headless::code_hermes_home(data_dir).parent() {

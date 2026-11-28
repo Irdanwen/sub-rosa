@@ -38,6 +38,8 @@ pub mod store;
 #[cfg(test)]
 mod pass2_tests;
 #[cfg(test)]
+mod pass4_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -50,6 +52,7 @@ use serde_json::{json, Value};
 use crate::domain::types::AppError;
 use crate::redacted::Redacted;
 
+use crate::code::rules::effective::{Scope, Unreadable};
 use key::WikiKey;
 use model::{Embedder, Reader};
 use read::Snapshot;
@@ -62,10 +65,11 @@ const WALK_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 pub struct Context {
     /// Where the wikis are kept (`<data>/code-wiki/`).
     pub data_dir: PathBuf,
-    /// Whom the wiki reads for, asked of the process each time: the file of
-    /// the person's rules (its `secret_file` marks) is the one this
-    /// process's rules read, never a path the wiki knows (second pass, M1).
-    pub person: Arc<dyn Fn() -> source::Person + Send + Sync>,
+    /// Where the rules of the folder at the given root are, as a run of
+    /// this process reads them (`rules::effective::Scope`): the wiki asks
+    /// its marks of the rules, never a file of its own (second pass, M1;
+    /// fourth pass, M5).
+    pub scope: Arc<dyn Fn(&Path) -> Scope + Send + Sync>,
     pub key: Arc<dyn WikiKey>,
     pub reader: Arc<dyn Reader>,
     pub embedder: Option<Arc<dyn Embedder>>,
@@ -220,15 +224,28 @@ pub fn installed() -> Option<Arc<Context>> {
         .clone()
 }
 
-/// The process's person: the rules file its runtime's rules read.
-fn process_person() -> Arc<dyn Fn() -> source::Person + Send + Sync> {
-    Arc::new(source::Person::of_process)
+/// The rules the app's runs read: those of its data folder, where every
+/// code runtime's home sits (`code_runtime::home_path`), even before a
+/// runtime was spawned.
+#[must_use]
+pub fn app_scope(data_dir: &Path) -> Arc<dyn Fn(&Path) -> Scope + Send + Sync> {
+    let scope = Scope::of_dir(data_dir);
+    Arc::new(move |_| scope.clone())
+}
+
+/// The rules the code CLI's runs read: those beside its runtime's home
+/// (`<data>/code-cli/`), as its spawn names them, even before (or without)
+/// a run.
+#[must_use]
+pub fn cli_scope(data_dir: &Path) -> Arc<dyn Fn(&Path) -> Scope + Send + Sync> {
+    let scope = Scope::of_runtime_home(&crate::hermes_bridge::headless::code_hermes_home(data_dir));
+    Arc::new(move |_| scope.clone())
 }
 
 /// The app's context: its data folder, its keychain key, the person's key
-/// and base read at each call. Installed once. The person's rules are the
-/// app's (`<data>/code-rules.json`, as a runtime's spawn names them), named
-/// now if no runtime of this process named them yet.
+/// and base read at each call. Installed once. The person's rules and the
+/// trust answers are the app's (`<data>/code-rules.json` and
+/// `<data>/code-project-trust.json`, as a runtime's spawn names them).
 pub fn install_app(data_dir: &Path) {
     if crate::code::rules::person_path().is_none() {
         crate::code::rules::use_person_dir(data_dir);
@@ -236,9 +253,15 @@ pub fn install_app(data_dir: &Path) {
     if installed().is_some() {
         return;
     }
-    install(Context {
+    install(app_context(data_dir));
+}
+
+/// The context [`install_app`] installs.
+#[must_use]
+pub fn app_context(data_dir: &Path) -> Context {
+    Context {
         data_dir: data_dir.to_path_buf(),
-        person: process_person(),
+        scope: app_scope(data_dir),
         key: Arc::new(&key::APP),
         reader: Arc::new(model::CarpeReader {
             credentials: Box::new(crate::carpe_diem::settings::credentials),
@@ -249,7 +272,7 @@ pub fn install_app(data_dir: &Path) {
         })),
         on_cost: None,
         meter: Arc::new(GuardMeter),
-    });
+    }
 }
 
 /// The variable that makes the CLI's wiki die with its process (the
@@ -283,7 +306,7 @@ pub fn cli_context(data_dir: &Path, base: &str, key: &Redacted<String>, model: &
     };
     Context {
         data_dir: data_dir.to_path_buf(),
-        person: process_person(),
+        scope: cli_scope(data_dir),
         key: sealing,
         reader: Arc::new(model::CarpeReader {
             credentials: Box::new(credentials(pair.clone())),
@@ -337,39 +360,84 @@ fn unavailable() -> AppError {
     )
 }
 
-fn no_rules() -> AppError {
-    AppError::new(
-        "code_wiki_no_rules",
-        "The code wiki cannot tell which files your rules mark as secret here, so it reads nothing.",
-    )
+/// The wiki reads nothing: its marks cannot be told (no rules known here,
+/// or a rules file that cannot be read, named with its line when known).
+pub(crate) fn no_rules(refused: Option<&Unreadable>) -> AppError {
+    let message = match refused {
+        None => crate::tr!(
+            "The code wiki cannot tell which files your rules mark as secret here, so it reads nothing."
+        ),
+        Some(refused) => {
+            let file = refused.file.display().to_string();
+            match (refused.whole_file, refused.line) {
+                (true, Some(line)) => crate::tr!(
+                    "The code wiki reads nothing: the rules file {file} cannot be read (line {line}), so which files it marks as secret is not known. Fix it, then try again.",
+                    file = file,
+                    line = line
+                ),
+                (true, None) => crate::tr!(
+                    "The code wiki reads nothing: the rules file {file} cannot be read, so which files it marks as secret is not known. Fix it, then try again.",
+                    file = file
+                ),
+                (false, _) => crate::tr!(
+                    "The code wiki reads nothing: rule {rule} of {file} is set aside, so which files it marks as secret is not known. Fix it, then try again.",
+                    rule = refused.rule,
+                    file = file
+                ),
+            }
+        }
+    };
+    AppError::new("code_wiki_no_rules", message)
 }
 
-/// The folder's files the wiki takes for `person`, as text, and whether
-/// the list was cut. Without the file of the person's rules, nothing: the
-/// marks it holds are never guessed (fail closed).
-pub fn snapshot(folder: &Path, person: &source::Person) -> Result<(Snapshot, bool), AppError> {
-    let rules = person.rules.as_deref().ok_or_else(no_rules)?;
+/// What the wiki saw of a folder beside its files' text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Seen {
+    /// The list was cut (too many files, or the walk ran out of time).
+    pub truncated: bool,
+    /// The files left out unread because they have more than one name.
+    pub several_names: Vec<String>,
+}
+
+/// The folder's files the wiki takes in `scope`, as text, and what it saw
+/// beside them. When the marks cannot be told (no rules known, a rules
+/// file that cannot be read), nothing: they are never guessed (fail
+/// closed).
+pub fn snapshot(folder: &Path, scope: &Scope) -> Result<(Snapshot, Seen), AppError> {
+    let marks = source::Marks::effective(scope, folder)?;
     let opened = crate::code::structure::walk::Folder::open(folder)?;
-    let marks = source::Marks::read(Some(rules), folder);
-    let names = source::OtherNames::new(folder, person.home.as_deref(), &marks);
     let deadline = crate::code::structure::walk::Deadline::after(WALK_BUDGET);
-    let (files, mut truncated) = source::list(&opened, &marks, deadline);
+    let (files, truncated) = source::list(&opened, &marks, deadline);
+    let mut seen = Seen {
+        truncated,
+        several_names: Vec::new(),
+    };
     let mut out = Snapshot::new();
     for relative in files {
         if deadline.passed() {
-            truncated = true;
+            seen.truncated = true;
             break;
         }
-        if let Ok(Some(text)) = source::read(&opened, &relative, &marks, &names) {
-            out.insert(source::name_of(&relative), text);
+        match source::read(&opened, &relative, &marks) {
+            Ok(source::Taken::Text(text)) => {
+                out.insert(source::name_of(&relative), text);
+            }
+            Ok(source::Taken::SeveralNames) => seen.several_names.push(source::name_of(&relative)),
+            Ok(source::Taken::Skipped) | Err(_) => {}
         }
     }
-    Ok((out, truncated))
+    Ok((out, seen))
 }
 
-/// The snapshot of `folder` for the context's person.
-fn snapshot_for(context: &Context, folder: &Path) -> Result<(Snapshot, bool), AppError> {
-    snapshot(folder, &(context.person)())
+/// The snapshot of `folder` in the context's scope.
+fn snapshot_for(context: &Context, folder: &Path) -> Result<(Snapshot, Seen), AppError> {
+    snapshot(folder, &(context.scope)(folder))
+}
+
+/// The state's account of the files left out for their names.
+fn tell_names(state: &mut ask::State, seen: &Seen) {
+    state.several_names_count = seen.several_names.len();
+    state.several_names = seen.several_names.iter().take(20).cloned().collect();
 }
 
 fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
@@ -384,6 +452,22 @@ fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
 /// paid: a keychain that refuses it costs nothing (second pass, B2).
 fn sealing(context: &Context) -> Result<key::Held, AppError> {
     Ok(key::Held::from_bytes(*context.key.key()?))
+}
+
+/// Whether the folder's wiki can be kept: a trial write, atomic as a save
+/// is, then removed (fourth pass, B14). Refused with the cause, before
+/// anything is paid.
+fn keepable(context: &Context, folder: &Path) -> Result<(), AppError> {
+    store::probe(&context.data_dir, folder).map_err(|cause| {
+        AppError::new(
+            "code_wiki_store_unwritable",
+            crate::tr!(
+                "The code wiki cannot keep what it reads in {place} ({cause}), so it reads nothing and nothing is paid.",
+                place = context.data_dir.join(store::DIR_NAME).display(),
+                cause = cause
+            ),
+        )
+    })
 }
 
 fn load_or_new(context: &Context, folder: &Path, key: &key::Held) -> Wiki {
@@ -444,23 +528,25 @@ pub async fn status_with(context: &Context, folder: &Path) -> Result<Status, App
     let folder = canonical(folder)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let (snapshot, truncated) = snapshot_for(context, &folder)?;
-    let (state, pending, spent_usd) = match context.key.held() {
+    let (snapshot, seen) = snapshot_for(context, &folder)?;
+    let (mut state, pending, spent_usd) = match context.key.held() {
         Some(bytes) => {
             let wiki = load_or_new(context, &folder, &key::Held::from_bytes(*bytes));
             let pending = read::to_read(&wiki, &snapshot);
             (
-                ask::state_of(&wiki, &snapshot, truncated),
+                ask::state_of(&wiki, &snapshot, seen.truncated),
                 pending,
                 wiki.spent_usd,
             )
         }
         None => {
             let manifest = store::load_manifest(&context.data_dir, &folder).unwrap_or_default();
-            let (state, pending) = ask::state_of_manifest(&manifest, &folder, &snapshot, truncated);
+            let (state, pending) =
+                ask::state_of_manifest(&manifest, &folder, &snapshot, seen.truncated);
             (state, pending, manifest.spent_usd)
         }
     };
+    tell_names(&mut state, &seen);
     let chars: usize = pending.iter().map(|(_, chars)| chars).sum();
     Ok(Status {
         wiki: state,
@@ -491,6 +577,8 @@ pub fn estimate(chars: usize, files: usize) -> f64 {
 pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading, AppError> {
     let folder = canonical(folder)?;
     let key = sealing(context)?;
+    // The store first: a reading it could not keep is never paid (B14).
+    keepable(context, &folder)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
     let (snapshot, _) = snapshot_for(context, &folder)?;
@@ -555,8 +643,10 @@ pub async fn ask_with(
         ));
     }
     let folder = canonical(folder)?;
-    // The key first: a keychain that refuses it costs nothing (B2).
+    // The key first: a keychain that refuses it costs nothing (B2). Then
+    // the store: what it could not keep is never paid (B14).
     let key = sealing(context)?;
+    keepable(context, &folder)?;
     // The agent's question holds its cost on its run's budget before any
     // paid work, atomically: questions asked together never share a
     // remainder. No run guard, or not enough left: refused.
@@ -573,7 +663,7 @@ pub async fn ask_with(
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
     let worked = match snapshot_for(context, &folder) {
-        Ok((snapshot, truncated)) => {
+        Ok((snapshot, seen)) => {
             let mut wiki = load_or_new(context, &folder, &key);
             let before = wiki.spent_usd;
             indexed(
@@ -587,13 +677,17 @@ pub async fn ask_with(
             let outcome = ask::answer(
                 &mut wiki,
                 &snapshot,
-                truncated,
+                seen.truncated,
                 question,
                 context.reader.as_ref(),
                 context.embedder.as_deref(),
                 options,
             )
-            .await;
+            .await
+            .map(|mut answer| {
+                tell_names(&mut answer.wiki, &seen);
+                answer
+            });
             save(context, &folder, &wiki, &key);
             Ok((outcome, wiki.spent_usd - before))
         }

@@ -197,8 +197,8 @@ pub enum OtherName {
 /// The secret the file of identity `id` (one of more than one name, from
 /// [`shared_id`]) is another name of, whatever its own name (lot C3.5,
 /// fourth pass): a secret of the project `index` lists, else a file of the
-/// home's credential folders. The one rule the decision and the code wiki
-/// (lot C8.3) both apply.
+/// home's credential folders. The decision's rule (the code wiki, lot
+/// C8.3, leaves out every file of more than one name instead).
 #[must_use]
 pub fn secret_named_by(id: (u64, u64), index: Option<&Index>, home: &Path) -> Option<OtherName> {
     if let Some(entry) = index.and_then(|index| index.by_id(id)) {

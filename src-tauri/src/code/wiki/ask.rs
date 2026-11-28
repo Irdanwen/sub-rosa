@@ -74,10 +74,17 @@ pub struct State {
     /// Sentences left out because several lines now read as theirs did,
     /// in the same context, and nothing tells which.
     pub ambiguous_claims: usize,
+    /// Sentences of the wiki left out because their line is still there
+    /// but its window changed ("to review", fourth pass, M4).
+    pub review_claims: usize,
     /// Sentences of the wiki left out because their line is gone.
     pub gone_claims: usize,
     /// The folder held more files than the wiki takes.
     pub truncated: bool,
+    /// Files left out unread because they have more than one name (at most
+    /// 20 named; fourth pass, B12).
+    pub several_names: Vec<String>,
+    pub several_names_count: usize,
 }
 
 /// An answer.
@@ -127,6 +134,7 @@ pub fn state_of(wiki: &Wiki, snapshot: &Snapshot, truncated: bool) -> State {
             Check::Holds => {}
             Check::Moved(_) => state.moved_claims += 1,
             Check::Ambiguous => state.ambiguous_claims += 1,
+            Check::Review => state.review_claims += 1,
             Check::Gone => state.gone_claims += 1,
         }
     }
@@ -221,9 +229,9 @@ pub fn context(
                         cite.line = line;
                         claims.push((claim.text.clone(), cite));
                     }
-                    // A sentence whose line is gone, or not known among
-                    // several, is not given.
-                    Check::Ambiguous | Check::Gone => {}
+                    // A sentence whose window is not found whole once
+                    // is not given.
+                    Check::Ambiguous | Check::Review | Check::Gone => {}
                 }
             }
             _ => {}
@@ -354,6 +362,12 @@ pub fn note_of(state: &State) -> String {
         note.push_str(&format!(
             " {} sentence(s) of the wiki cite a line that now reads the same in several places, so which one is not known, and were left out.",
             state.ambiguous_claims
+        ));
+    }
+    if state.review_claims > 0 {
+        note.push_str(&format!(
+            " {} sentence(s) of the wiki cite a line whose surroundings changed since it was read, so what they say may no longer hold, and were left out.",
+            state.review_claims
         ));
     }
     if state.moved_claims > 0 {

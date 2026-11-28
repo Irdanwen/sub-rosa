@@ -28,7 +28,8 @@ use crate::domain::types::AppError;
 
 /// The shape of the stored wiki; another is read as no wiki.
 /// 2 (second pass): a citation keeps its context.
-pub const STORE_VERSION: u32 = 2;
+/// 3 (fourth pass, M4): a citation keeps its whole window.
+pub const STORE_VERSION: u32 = 3;
 /// The folder of the data that holds the wikis.
 pub const DIR_NAME: &str = "code-wiki";
 /// The most one sealed part holds (the envelope opens up to 8 MiB).
@@ -57,17 +58,13 @@ pub struct Cite {
     pub path: String,
     /// 1-based.
     pub line: usize,
-    /// SHA-256 of the line, trimmed, hex: the citation is checked against
-    /// it each time it is read.
+    /// SHA-256 of the line, trimmed, hex: whether the line still exists
+    /// somewhere (`cite::Check::Review` against `Gone`).
     pub line_hash: String,
-    /// The hash of the innermost definition around the line, when one is
-    /// (`cite::File::scope_at`).
-    #[serde(default)]
-    pub scope: Option<String>,
-    /// The hash of the nearest lines with text around it
-    /// (`cite::File::around`).
-    #[serde(default)]
-    pub around: String,
+    /// SHA-256 of the line's whole window (`cite::File::window`): the
+    /// line, its neighbours and the definition around it. A citation is
+    /// valid only where that window is found whole.
+    pub window: String,
 }
 
 /// One sentence of a page, with its citation.
@@ -278,6 +275,17 @@ fn replace(path: &Path, folder: &Path, bytes: &[u8]) -> Result<(), AppError> {
         let _ = std::fs::remove_file(&temporary);
         failed(error)
     })
+}
+
+/// Whether the wiki of `folder` can be kept under `data_dir`: a trial
+/// write, beside its place and renamed as a save is, then removed. `Err`
+/// with the cause (fourth pass, B14).
+pub fn probe(data_dir: &Path, folder: &Path) -> Result<(), String> {
+    let path = data_dir
+        .join(DIR_NAME)
+        .join(format!(".{}.probe", folder_id(folder)));
+    replace(&path, folder, b"subrosa-code-wiki-probe").map_err(|error| error.message)?;
+    std::fs::remove_file(&path).map_err(|error| error.to_string())
 }
 
 /// Forgets the wiki of `folder`, and its manifest.

@@ -19,11 +19,16 @@ export type WikiState = {
   claims_checked: boolean;
   /** Sentences shown at the new number of the line they cite. */
   moved_claims: number;
-  /** Sentences left out because several lines now read as theirs did. */
+  /** Sentences left out because their whole window is now in several places. */
   ambiguous_claims: number;
+  /** Sentences left out because their line is still there but its window changed. */
+  review_claims: number;
   /** Sentences left out because the line they cite is gone. */
   gone_claims: number;
   truncated: boolean;
+  /** Files left out unread because they have more than one name (at most 20 named). */
+  several_names: string[];
+  several_names_count: number;
 };
 
 export type WikiStatus = {
@@ -46,6 +51,7 @@ export type WikiCheck =
   | { state: "holds" }
   | { state: "moved"; line: number }
   | { state: "ambiguous" }
+  | { state: "review" }
   | { state: "gone" };
 
 export type WikiSource = {

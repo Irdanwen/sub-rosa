@@ -24,6 +24,7 @@ function sourceLabel(source: WikiSource): string {
   if (source.check.state === "gone") return t("this line is no longer there");
   if (source.check.state === "ambiguous")
     return t("this line now reads the same in several places");
+  if (source.check.state === "review") return t("the lines around this one changed");
   return "";
 }
 
@@ -46,6 +47,14 @@ function citationNotes(wiki: WikiState): string[] {
       ),
     );
   }
+  if (wiki.review_claims > 0) {
+    notes.push(
+      t(
+        "{count} sentences of the wiki cite a line whose surroundings changed since it was read, and were left out until it is read again.",
+        { count: wiki.review_claims },
+      ),
+    );
+  }
   if (wiki.moved_claims > 0) {
     notes.push(
       t("{count} sentences of the wiki cite a line that moved, and are shown at its new number.", {
@@ -54,6 +63,15 @@ function citationNotes(wiki: WikiState): string[] {
     );
   }
   return notes;
+}
+
+/** The files a rule kept out unread: those of more than one name. */
+function severalNamesNote(wiki: WikiState): string | null {
+  if (wiki.several_names_count === 0) return null;
+  return t(
+    "{count} files have more than one name (hard links), so the wiki leaves them out without reading them: {names}",
+    { count: wiki.several_names_count, names: wiki.several_names.join(", ") },
+  );
 }
 
 /**
@@ -149,6 +167,9 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
           "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.",
         )}
       </p>
+      {wiki && severalNamesNote(wiki) ? (
+        <p className="code-wiki-muted">{severalNamesNote(wiki)}</p>
+      ) : null}
       <form className="code-wiki-ask" onSubmit={ask}>
         <input
           className="code-wiki-input"

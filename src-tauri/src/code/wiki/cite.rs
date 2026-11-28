@@ -2,15 +2,19 @@
 //! only when they name a line the model was shown, and checked again every
 //! time they are read.
 //!
-//! A citation keeps the hash of the line it named and of its context: the
-//! innermost definition around it (its symbol), and the nearest lines with
-//! text above and below it. Read again, it either still holds (the same
-//! text at the same number, its context kept), moved (one line elsewhere,
-//! and only one, has the same text and keeps the context: it is then
-//! shown there), is ambiguous (several do, and nothing tells which: read
-//! as gone), or is gone (none does, or the file is gone). It is never
-//! moved by a guess: a line that reads the same in another function, or
-//! between other lines, is another line (second pass, M3).
+//! One rule (fourth pass, M4): **a citation is valid only where its whole
+//! window is intact.** The window is the cited line, the
+//! [`WINDOW_NEIGHBOURS`] lines above it and the [`WINDOW_NEIGHBOURS`]
+//! below it (the edge of the file counts as such), and the innermost
+//! definition around it (its kind, container and name). Read again:
+//!
+//! - **holds**: the window is found whole at its place;
+//! - **moved**: it is not, and it is found whole exactly once elsewhere;
+//! - **ambiguous**: it is found whole several times elsewhere;
+//! - **to review**: it is found nowhere, but the line's text still is;
+//! - **gone**: neither is (or the file is gone).
+//!
+//! Only the first two are valid; the line alone is never looked for.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -97,12 +101,18 @@ pub fn sentence(line: &str) -> String {
     text
 }
 
+/// Every line's window (index 0 is line 1), and the lines of
+/// each window.
+type Windows = (Vec<String>, HashMap<String, Vec<usize>>);
+
 /// A file's lines as they are now, with the definitions around them,
 /// parsed once however many of its citations are checked.
 pub struct File<'a> {
     path: String,
     lines: Vec<&'a str>,
     scopes: OnceLock<Vec<(usize, usize, String)>>,
+    /// Every line's window, and where each window is (1-based lines).
+    windows: OnceLock<Windows>,
 }
 
 impl<'a> File<'a> {
@@ -112,6 +122,7 @@ impl<'a> File<'a> {
             path: path.to_string(),
             lines,
             scopes: OnceLock::new(),
+            windows: OnceLock::new(),
         }
     }
 
@@ -144,36 +155,60 @@ impl<'a> File<'a> {
         })
     }
 
-    /// The hash of the innermost definition around `line` (1-based), when
-    /// one is.
+    /// The innermost definition around `line` (1-based), when one is:
+    /// its kind, container and name.
     #[must_use]
-    pub fn scope_at(&self, line: usize) -> Option<String> {
+    pub fn scope_at(&self, line: usize) -> Option<&str> {
         self.scopes()
             .iter()
             .filter(|(start, end, _)| *start <= line && line <= *end)
             .min_by_key(|(start, end, _)| end - start)
-            .map(|(_, _, label)| hash(label.as_bytes()))
+            .map(|(_, _, label)| label.as_str())
     }
 
-    /// The hash of the nearest lines with text above and below `line`.
+    /// The hash of the window of `line` (1-based): the definition around
+    /// it, then the lines from [`WINDOW_NEIGHBOURS`] above to as many
+    /// below, each as it is written, a line past the file's edge written
+    /// as such.
     #[must_use]
-    pub fn around(&self, line: usize) -> String {
-        let index = line.saturating_sub(1);
-        let above = self.lines[..index.min(self.lines.len())]
-            .iter()
-            .rev()
-            .find(|text| !text.trim().is_empty())
-            .map_or("", |text| text.trim());
-        let below = self
-            .lines
-            .get(index + 1..)
-            .unwrap_or_default()
-            .iter()
-            .find(|text| !text.trim().is_empty())
-            .map_or("", |text| text.trim());
-        hash(format!("{above}\n{below}").as_bytes())
+    pub fn window(&self, line: usize) -> String {
+        let mut text = format!("scope\0{}\0", self.scope_at(line).unwrap_or(""));
+        for at in line as i64 - WINDOW_NEIGHBOURS as i64..=line as i64 + WINDOW_NEIGHBOURS as i64 {
+            match usize::try_from(at)
+                .ok()
+                .and_then(|at| at.checked_sub(1))
+                .and_then(|index| self.lines.get(index))
+            {
+                Some(written) => {
+                    text.push('L');
+                    text.push_str(written);
+                }
+                None => text.push('E'),
+            }
+            text.push('\0');
+        }
+        hash(text.as_bytes())
     }
 }
+
+impl File<'_> {
+    /// Every line's window, computed once, and the lines of each.
+    fn windows(&self) -> &Windows {
+        self.windows.get_or_init(|| {
+            let all: Vec<String> = (1..=self.lines.len())
+                .map(|line| self.window(line))
+                .collect();
+            let mut at: HashMap<String, Vec<usize>> = HashMap::new();
+            for (index, window) in all.iter().enumerate() {
+                at.entry(window.clone()).or_default().push(index + 1);
+            }
+            (all, at)
+        })
+    }
+}
+
+/// How many lines above and below the cited one its window holds.
+pub const WINDOW_NEIGHBOURS: usize = 2;
 
 /// A citation of `path` at `line`, its text and its context taken from
 /// `lines` (the file's lines as the model was shown them); `None` when the
@@ -191,8 +226,7 @@ pub fn of_line_in(file: &File<'_>, line: usize) -> Option<Cite> {
         path: file.path.clone(),
         line,
         line_hash: line_hash(text),
-        scope: file.scope_at(line),
-        around: file.around(line),
+        window: file.window(line),
     })
 }
 
@@ -200,21 +234,25 @@ pub fn of_line_in(file: &File<'_>, line: usize) -> Option<Cite> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "state", content = "line")]
 pub enum Check {
-    /// The same text at the same line, in its context.
+    /// Its whole window, at its place.
     Holds,
-    /// The same text in its context, now at this line, the only one.
+    /// Its whole window, not at its place: found exactly once, at this
+    /// line.
     Moved(usize),
-    /// Several lines have the same text in its context: which one it was
-    /// is not known, so it is read as gone.
+    /// Its whole window, found several times, never at its place: which
+    /// one it was is not known.
     Ambiguous,
-    /// The text is not in the file any more in its context, or the file
+    /// Its window is found nowhere, but the line's text still is: what
+    /// the sentence said may no longer hold there.
+    Review,
+    /// Neither its window nor its line's text is in the file, or the file
     /// is gone.
     Gone,
 }
 
 impl Check {
-    /// Whether the sentence of the citation may be given: never one whose
-    /// line is gone or not known.
+    /// Whether the sentence of the citation may be given: only where its
+    /// whole window was found, at its place or once elsewhere.
     #[must_use]
     pub fn readable(self) -> bool {
         matches!(self, Self::Holds | Self::Moved(_))
@@ -241,43 +279,36 @@ pub fn check_in(cite: &Cite, file: Option<&File<'_>>) -> Check {
     let Some(file) = file else {
         return Check::Gone;
     };
-    let same_text = |line: usize| {
-        line >= 1
-            && file
-                .lines
-                .get(line - 1)
-                .is_some_and(|text| line_hash(text) == cite.line_hash)
-    };
-    let same_scope = |line: usize| file.scope_at(line) == cite.scope;
-    let same_around = |line: usize| file.around(line) == cite.around;
-    // The line where it was, in its whole context.
-    if same_text(cite.line) && same_scope(cite.line) && same_around(cite.line) {
+    let (all, at) = file.windows();
+    if cite
+        .line
+        .checked_sub(1)
+        .and_then(|index| all.get(index))
+        .is_some_and(|window| *window == cite.window)
+    {
         return Check::Holds;
     }
-    // The lines that keep the context: the same definition around them,
-    // and, where no definition is, the same lines around them.
-    let kept: Vec<usize> = (1..=file.lines.len())
-        .filter(|line| same_text(*line))
-        .filter(|line| same_scope(*line) && (cite.scope.is_some() || same_around(*line)))
-        .collect();
-    let chosen = match kept.as_slice() {
-        [] => return Check::Gone,
-        [one] => *one,
-        several => {
-            let near: Vec<usize> = several
+    let found: Vec<usize> = at
+        .get(&cite.window)
+        .map(|lines| {
+            lines
                 .iter()
                 .copied()
-                .filter(|line| same_around(*line))
-                .collect();
-            match near.as_slice() {
-                [one] => *one,
-                _ => return Check::Ambiguous,
-            }
+                .filter(|line| *line != cite.line)
+                .take(2)
+                .collect()
+        })
+        .unwrap_or_default();
+    match found.as_slice() {
+        [one] => Check::Moved(*one),
+        [_, _, ..] => Check::Ambiguous,
+        [] if file
+            .lines
+            .iter()
+            .any(|text| line_hash(text) == cite.line_hash) =>
+        {
+            Check::Review
         }
-    };
-    if chosen == cite.line {
-        Check::Holds
-    } else {
-        Check::Moved(chosen)
+        [] => Check::Gone,
     }
 }

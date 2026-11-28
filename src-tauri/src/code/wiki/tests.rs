@@ -139,12 +139,10 @@ pub(super) struct Toy {
 }
 
 impl Toy {
-    /// The person of the app's layout: their rules in `<data>/code-rules.json`.
-    pub(super) fn person(&self) -> source::Person {
-        source::Person {
-            rules: Some(self.data.join(crate::code::rules::FILE_NAME)),
-            home: Some(self.home.clone()),
-        }
+    /// The rules of the app's layout: the person's in
+    /// `<data>/code-rules.json`, the trust answers beside them.
+    pub(super) fn person(&self) -> crate::code::rules::effective::Scope {
+        crate::code::rules::effective::Scope::of_dir(&self.data)
     }
 }
 
@@ -174,7 +172,7 @@ fn context(toy: &Toy, reader: Arc<Recorder>, embedder: Arc<Bag>) -> Context {
     let person = toy.person();
     Context {
         data_dir: toy.data.clone(),
-        person: Arc::new(move || person.clone()),
+        scope: Arc::new(move |_| person.clone()),
         key: Arc::new(Held::from_bytes([7; 32])),
         reader,
         embedder: Some(embedder),
@@ -460,8 +458,9 @@ fn a_citation_is_checked_again_each_time_it_is_read() {
         built.user
     );
     assert_eq!(ask::state_of(&wiki, &snapshot, false).gone_claims, 0);
-    // The line moved down two lines: shown at its new number.
-    let moved = APP_PY.replacen("\n\ndef login", "\n\n# a\n# b\ndef login", 1);
+    // The line moved down two lines with its whole window: shown at its
+    // new number.
+    let moved = format!("# a\n# b\n{APP_PY}");
     let (wiki, snapshot) = wiki_with_claim(&moved, 4);
     let built = ask::context(
         &wiki,
@@ -502,19 +501,29 @@ fn a_citation_is_checked_again_each_time_it_is_read() {
 
 #[test]
 fn a_check_says_holds_moved_or_gone() {
-    let lines = ["a", "b", "c"];
-    let cite = cite::of_line("f", 2, &lines).unwrap();
+    let lines = ["p", "q", "a", "b", "c", "r", "s"];
+    let cite = cite::of_line("f", 4, &lines).unwrap();
     assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
-    // Moved with its context (a file without definitions: the lines
+    // Moved with its whole window (a file without definitions: the lines
     // around it).
     assert_eq!(
-        cite::check(&cite, Some(&["x", "a", "b", "c"])),
-        Check::Moved(3)
+        cite::check(&cite, Some(&["x", "p", "q", "a", "b", "c", "r", "s"])),
+        Check::Moved(5)
     );
-    // The same text without its context is another line (second pass, M3).
-    assert_eq!(cite::check(&cite, Some(&["x", "a", "b"])), Check::Gone);
-    assert_eq!(cite::check(&cite, Some(&["a", "c"])), Check::Gone);
+    // The same text without its window is to review, never valid (fourth
+    // pass, M4); without the text, gone.
+    assert_eq!(
+        cite::check(&cite, Some(&["p", "q", "a", "b", "x", "r", "s"])),
+        Check::Review
+    );
+    assert_eq!(cite::check(&cite, Some(&["p", "q", "a", "c"])), Check::Gone);
     assert_eq!(cite::check(&cite, None), Check::Gone);
+    // The edge of the file is part of the window.
+    let edge = cite::of_line("f", 2, &["a", "b", "c"]).unwrap();
+    assert_eq!(
+        cite::check(&edge, Some(&["x", "a", "b", "c"])),
+        Check::Review
+    );
 }
 
 #[test]
@@ -754,7 +763,10 @@ fn the_repository_map_is_off_unless_the_measure_says_otherwise() {
 fn a_cite_keeps_the_hash_of_its_trimmed_line() {
     let cite = cite::of_line("a", 1, &["  x  "]).unwrap();
     assert_eq!(cite.line_hash, source::line_hash("x"));
-    assert_eq!(cite::check(&cite, Some(&["x"])), Check::Holds);
+    assert_eq!(cite::check(&cite, Some(&["  x  "])), Check::Holds);
+    // The window is the lines as written: re-indented, the line is still
+    // there, its window is not.
+    assert_eq!(cite::check(&cite, Some(&["x"])), Check::Review);
     let _: &Cite = &cite;
 }
 

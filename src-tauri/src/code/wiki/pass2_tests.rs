@@ -148,7 +148,7 @@ fn ctx_with(toy: &Toy, reader: Arc<dyn Reader>, key: Arc<dyn WikiKey>) -> (Conte
     (
         Context {
             data_dir: toy.data.clone(),
-            person: Arc::new(move || person.clone()),
+            scope: Arc::new(move |_| person.clone()),
             key,
             reader,
             embedder: Some(embedder.clone()),
@@ -241,10 +241,10 @@ fn the_cli_wiki_asks_the_marks_where_the_cli_reads_its_rules() {
             super::model::WIKI_MODEL,
         )
     };
-    let person = (ctx.person)();
+    let person = (ctx.scope)(&toy.folder);
     drop(held);
     assert_eq!(
-        person.rules,
+        person.person,
         Some(cli_dir.join(crate::code::rules::FILE_NAME))
     );
     let (snapshot, _) = super::snapshot(&toy.folder, &person).unwrap();
@@ -254,7 +254,7 @@ fn the_cli_wiki_asks_the_marks_where_the_cli_reads_its_rules() {
     );
     assert!(snapshot.contains_key("ops/other.txt"));
     let ctx = Context {
-        person: Arc::new(move || person.clone()),
+        scope: Arc::new(move |_| person.clone()),
         ..ctx
     };
     rt().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
@@ -275,10 +275,7 @@ fn without_the_persons_rules_nothing_is_read() {
     let toy = toy(&[("src/app.py", PY)]);
     let reader = Arc::new(Scripted::new(1));
     let (mut ctx, embedder) = ctx_with(&toy, reader.clone(), Arc::new(Held::from_bytes([22; 32])));
-    ctx.person = Arc::new(|| source::Person {
-        rules: None,
-        home: None,
-    });
+    ctx.scope = Arc::new(|_| crate::code::rules::effective::Scope::default());
     let error = rt()
         .block_on(super::read_with(&ctx, &toy.folder))
         .unwrap_err();
@@ -332,8 +329,8 @@ fn another_name_of_a_secret_never_enters() {
     std::fs::hard_link(toy.home.join(".ssh/id_work"), folder.join("docs/key.txt")).unwrap();
     // A link: never followed.
     std::os::unix::fs::symlink(folder.join(".env"), folder.join("docs/link.txt")).unwrap();
-    // Two names of a file that is no secret: it enters (not every file of
-    // more than one name is kept out, only the other names of a secret).
+    // Two names of a file that is no secret: it stays out too (fourth
+    // pass: a file of more than one name never enters, whatever it is).
     std::fs::hard_link(folder.join("src/shared.py"), folder.join("src/twin.py")).unwrap();
     let reader = Arc::new(Scripted::new(1));
     let (ctx, embedder) = ctx_with(&toy, reader.clone(), Arc::new(Held::from_bytes([23; 32])));
@@ -347,7 +344,8 @@ fn another_name_of_a_secret_never_enters() {
     ] {
         assert!(!snapshot.contains_key(out), "{out} was read");
     }
-    assert!(snapshot.contains_key("src/shared.py") && snapshot.contains_key("src/twin.py"));
+    assert!(!snapshot.contains_key("src/shared.py") && !snapshot.contains_key("src/twin.py"));
+    assert!(snapshot.contains_key("src/app.py"));
     rt().block_on(super::read_with(&ctx, folder)).unwrap();
     person_ask(&ctx, &toy, "where is the api token").unwrap();
     let sent: Vec<String> = reader
@@ -414,38 +412,6 @@ fn another_name_of_a_marked_file_the_folders_walk_never_sees_stays_out() {
         .all(|text| !text.contains("CANARY-IGNORED-51") && !text.contains("CANARY-DEEP-52")));
 }
 
-/// A walk of the sensitive files that does not see everything: any file of
-/// more than one name is not known, so it stays out (fail closed).
-#[test]
-fn when_the_sensitive_walk_is_cut_a_file_of_two_names_stays_out() {
-    let toy = toy(&[
-        ("src/app.py", PY),
-        (
-            "src/shared.py",
-            "def shared():\n    return 7\n\n\ndef other():\n    return 8\n",
-        ),
-    ]);
-    std::fs::hard_link(
-        toy.folder.join("src/shared.py"),
-        toy.folder.join("src/twin.py"),
-    )
-    .unwrap();
-    let (whole, _) = super::snapshot(&toy.folder, &toy.person()).unwrap();
-    assert!(
-        whole.contains_key("src/twin.py"),
-        "a walk that saw everything lets it in"
-    );
-    super::source::TEST_SENSITIVE_ENTRIES.with(|limit| limit.set(Some(1)));
-    let cut = super::snapshot(&toy.folder, &toy.person());
-    super::source::TEST_SENSITIVE_ENTRIES.with(|limit| limit.set(None));
-    let (cut, _) = cut.unwrap();
-    assert!(
-        cut.contains_key("src/app.py"),
-        "a file of one name is still read"
-    );
-    assert!(!cut.contains_key("src/twin.py") && !cut.contains_key("src/shared.py"));
-}
-
 // ---------------------------------------------------------------------------
 // M3: a citation is never moved by a guess
 // ---------------------------------------------------------------------------
@@ -479,15 +445,16 @@ fn an_insertion_above_a_repeated_line_keeps_its_citation() {
     assert_eq!(cite::check(&cite, Some(&now)), Check::Moved(12));
 }
 
-/// A cited line deleted while another reads the same: gone, never "moved"
-/// to the other function (the counter-review's red test).
+/// A cited line deleted while another reads the same: never "moved" to
+/// the other function (the counter-review's red test). Its text is still
+/// in the file, its window nowhere: to review (fourth pass).
 #[test]
 fn a_deleted_repeated_line_is_gone_not_moved() {
     let lines: Vec<&str> = DUP.lines().collect();
     let cite = cite::of_line("x.go", 11, &lines).unwrap();
     let deleted = DUP.replace("\t}\n\treturn nil\n}\n", "\t}\n\treturn errOther\n}\n");
     let now: Vec<&str> = deleted.lines().collect();
-    assert_eq!(cite::check(&cite, Some(&now)), Check::Gone);
+    assert_eq!(cite::check(&cite, Some(&now)), Check::Review);
 }
 
 /// The same through the real path: a reading cites b's `return nil`, the
@@ -518,34 +485,38 @@ fn through_the_real_path_a_deleted_repeated_line_is_said() {
         !prompt.contains("returns nil when nothing is wrong [x.go:4]"),
         "the sentence about b is given at a's line:\n{prompt}"
     );
-    assert!(answer.note.contains("no longer there"), "{}", answer.note);
-    assert_eq!(answer.wiki.gone_claims, 1);
+    assert!(
+        answer.note.contains("surroundings changed"),
+        "{}",
+        answer.note
+    );
+    assert_eq!(answer.wiki.review_claims, 1);
 }
 
 /// Several lines keep the context: which one is not known, so the sentence
 /// is left out and the note says so; never the first of them.
 #[test]
 fn a_citation_several_lines_could_be_is_ambiguous() {
-    let text = "# Steps\n\nstep\n- run\nend\n\nstep\n- run\nend\n";
+    let text = "step\nbegin\n- run\nend\nstep\n";
     let lines: Vec<&str> = text.lines().collect();
-    let cite = cite::of_line("STEPS.md", 4, &lines).unwrap();
+    let cite = cite::of_line("STEPS.txt", 3, &lines).unwrap();
     // Unchanged: it holds where it was.
     assert_eq!(cite::check(&cite, Some(&lines)), Check::Holds);
-    // A line inserted at the top: two lines now read as it did, in the
-    // same context, and neither is at its number.
-    let shifted = format!("intro\n{text}");
+    // A line inserted at the top and the block pasted again: its whole
+    // window is now in two places, neither at its number.
+    let shifted = format!("intro\n{text}{text}");
     let now: Vec<&str> = shifted.lines().collect();
     assert_eq!(cite::check(&cite, Some(&now)), Check::Ambiguous);
     assert!(!Check::Ambiguous.readable() && !Check::Gone.readable());
     // Through a wiki: the sentence is not given, and it is counted.
     let mut snapshot = BTreeMap::new();
-    snapshot.insert("STEPS.md".to_string(), shifted.clone());
+    snapshot.insert("STEPS.txt".to_string(), shifted.clone());
     let mut wiki = store::Wiki::new(Path::new("/toy"));
     super::read::update_index(&mut wiki, &snapshot);
     wiki.pages.push(store::Page {
-        id: "file:STEPS.md".into(),
+        id: "file:STEPS.txt".into(),
         kind: store::PageKind::File,
-        title: "STEPS.md".into(),
+        title: "STEPS.txt".into(),
         summary: "Steps.".into(),
         claims: vec![store::Claim {
             text: "each step runs the thing".into(),
