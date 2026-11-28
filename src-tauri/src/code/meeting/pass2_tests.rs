@@ -521,6 +521,12 @@ async fn the_pull_request_cites_a_random_reference_never_the_note_nor_the_title(
     let task = propose_on(&pool, note, reply()).await;
     let mut edited = task.proposed.spec.clone();
     edited.title = "Header-based column export".into();
+    // The person pastes a sentence of the meeting: set aside at the
+    // acceptance (the audit's B5), and never in the pull request.
+    edited.decisions.push(Item {
+        text: SAID.into(),
+        turns: vec![1],
+    });
     let done = accept_with(
         &pool,
         &PersonGesture::for_tests(),
@@ -550,7 +556,12 @@ async fn the_pull_request_cites_a_random_reference_never_the_note_nor_the_title(
     let row = store::get(&pool, &task.task.id).await.unwrap().unwrap();
     assert!(body.contains(&row.reference), "{body}");
     assert!(row.reference.starts_with("mt-") && !row.reference.contains(note));
+    assert!(done
+        .set_aside
+        .iter()
+        .any(|aside| aside.why == Why::CopiesTheMeeting));
     for absent in [
+        "quarterly export",
         note,
         "0d6e5a3c",
         "subrosa://note",
