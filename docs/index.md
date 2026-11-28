@@ -186,8 +186,9 @@ needed.
 Number 0147 is reserved and unused: it was handed to lot X1 (the code
 plan's Windows and Linux portability, 2026-11-28), which made no decision
 that met the ADR bar. Its choices are written where they hold: the stop of a
-runtime's tree (`killpg(2)` on Unix with its refusals, `TerminateProcess`
-on the tree on Windows, and why not a Job Object) in
+runtime's tree (`killpg(2)` on Unix with its refusals, the app's ancestors
+included; on Windows a Job Object per run, created suspended, then
+`TerminateProcess` on the tree as a second line) in
 `src-tauri/src/hermes_bridge/process_kill.rs`, the oracle's wait for what a
 line leaves running on Linux in `src-tauri/src/code/rules/oracle_jail.rs`,
 and the plan's promise for Windows (no sandbox said, rules that ask, Auto

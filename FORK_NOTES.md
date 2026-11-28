@@ -7170,3 +7170,22 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   le manifeste de l'app n'est pas touché.
 - **À la re-fusion** : tout nouvel appel à `kill_process_group` passe par `process_kill` ; toute fonction Unix
   nouvelle a sa branche `cfg(not(unix))` qui rend `not_on_windows()`, jamais un succès.
+- **Seconde passe (2026-11-28, contre-vérification `_pilot/audit-x1`)** :
+  - **Unix** : la garde refuse aussi le groupe de chaque ancêtre de l'app (parent, et ainsi de suite jusqu'à init :
+    `proc_pidinfo` sous macOS, `/proc/<pid>/stat` sous Linux), et un `killpg` qui échoue est journalisé (`pgid`,
+    `errno`), sans rien d'autre. Tests sur le VRAI `getpgrp()` et la vraie chaîne, dans des copies sacrifiables du
+    binaire de test, chacune meneuse de son groupe (et sous Linux dans `bwrap --unshare-pid`).
+  - **Windows : un Job Object par run.** `process_kill::spawn_held` crée le processus suspendu
+    (`CREATE_SUSPENDED | CREATE_NO_WINDOW`), le met dans un job à lui marqué `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+    puis le laisse partir ; un processus qui n'entre pas dans son job est tué avant d'avoir tourné (phrase `tr!` en
+    6 langues). L'arrêt termine le job (le petit-enfant détaché d'un `start /b` compris), puis l'arbre par
+    `TerminateProcess` en secours. `code::service::spawn` (le runtime de l'app, du CLI et de Code) et le moteur
+    externe passent par lui. Fonctionnalité `Win32_System_JobObjects` du crate `windows` ajoutée.
+  - **Chemins mis en URL** : les greffons (`subrosa_guard.py`, `subrosa_code.py`, 4 appels) ouvrent `state.db` par
+    `Path.as_uri()` (préfixe `\\?\` retiré d'abord) ; la base principale de l'app (`commands.rs`, fichier upstream)
+    passe par `db::open::options` (nouveau module ; `db/mod.rs`, upstream, gagne `pub mod open;`), par nom de
+    fichier, comme `code::runs::open_pool`.
+  - **Oracle** : l'attente de l'espace de processus fait une pause de 50 ms entre deux regards (`read -t` sur un
+    tube qui ne livre rien) et s'arrête seule après 600 regards.
+- **À la re-fusion (seconde passe)** : tout nouveau lancement d'un processus de run passe par `spawn_held` ; ne pas
+  réintroduire `SqliteConnectOptions::from_str(format!("sqlite://…"))` dans `commands.rs`.

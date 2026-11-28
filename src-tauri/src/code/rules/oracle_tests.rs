@@ -1860,7 +1860,7 @@ fn the_wait_for_a_lines_space_pauses_between_two_looks() {
         cpu < Duration::from_millis(600),
         "the wait burnt {cpu:?} in {elapsed:?}"
     );
-    println!("X1-WAIT-PAUSES cpu={cpu:?} elapsed={elapsed:?}");
+    eprintln!("X1-WAIT-PAUSES cpu={cpu:?} elapsed={elapsed:?}");
 }
 
 /// The fast oracle catches an engine that judges otherwise than bash
