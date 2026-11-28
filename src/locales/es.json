@@ -5741,7 +5741,7 @@
   "The check author runs on the builder's family of models.": "El autor de las comprobaciones usa la familia de modelos del programador.",
   "The check author's answer is not new check files at new paths.": "La respuesta del autor de las comprobaciones no son archivos de comprobaciones nuevos en rutas nuevas.",
   "The check author's reply cannot be read.": "No se puede leer la respuesta del autor de las comprobaciones.",
-  "The check written for the contested input passes on the rival: it does not settle that input.": "La comprobación escrita para la entrada impugnada pasa en la implementación rival: no decide esa entrada.",
+  "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.": "La comprobación escrita para la entrada impugnada no distingue las dos implementaciones (debe pasar en una y fallar en la otra): no decide esa entrada.",
   "The CLI's folder is unknown.": "La carpeta de la CLI es desconocida.",
   "The clip": "El clip",
   "The clipboard rejected the file.": "El portapapeles rechazó el archivo.",

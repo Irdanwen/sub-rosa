@@ -1,6 +1,6 @@
 //! Pass 7 of C7.3/C7.4, apart from `tests.rs` (the file-size ratchet: a
 //! file above the ceiling never grows): the same-result question, the cut
-//! reply, the billed cost the seat keeps.
+//! reply, the billed cost the seat keeps. Pass 8: the separation.
 
 use super::objection;
 use super::{CheckFile, Ecosystem};
@@ -215,4 +215,39 @@ fn a_cut_reply_is_said_with_its_cause_and_proves_nothing() {
     ));
     assert_eq!(seat.used.lock().unwrap()[0].billed_micro, None);
     assert_eq!(objection::cut_cause(&whole), None);
+}
+
+/// Pass 8 (the pilot's decision): on a proved round, the author's check
+/// settles E only if it separates the two sides, without presuming which
+/// one is wrong. Red on the rival and green on the builder's code: the hole
+/// is closed. Green on the rival and red on the builder's code: a real
+/// catch (`h12`: the rival right, the builder wrong). Green on both, red on
+/// both, or not run on one side: it settles nothing, said with its cause.
+#[test]
+fn the_answer_must_separate_the_two_sides() {
+    use super::answer::{separates, FailsOn};
+    assert_eq!(separates(Some(false), Some(true)), Ok(FailsOn::Rival));
+    assert_eq!(separates(Some(true), Some(false)), Ok(FailsOn::Builder));
+    for (on_rival, on_builder, cause) in [
+        (
+            Some(true),
+            Some(true),
+            "passes on the rival and on the builder's code",
+        ),
+        (
+            Some(false),
+            Some(false),
+            "fails on the rival and on the builder's code",
+        ),
+        (None, Some(false), "does not run on the rival"),
+        (None, Some(true), "does not run on the rival"),
+        (Some(true), None, "does not run on the builder's code"),
+        (Some(false), None, "does not run on the builder's code"),
+        (None, None, "does not run on the rival"),
+    ] {
+        match separates(on_rival, on_builder) {
+            Err(said) => assert!(said.contains(cause), "{on_rival:?} {on_builder:?}: {said}"),
+            Ok(side) => panic!("{on_rival:?} {on_builder:?} settled on {side:?}"),
+        }
+    }
 }

@@ -8,13 +8,20 @@
 //! card does not decide E" ([`read`]). The app then runs the answer
 //! ([`settle`]):
 //!
-//! - the new check must FAIL on the rival (else it pins nothing: refused);
+//! - the new check must SEPARATE the two sides (pass 8, the pilot's
+//!   decision), without presuming which one is wrong: it runs on the rival
+//!   and on the builder's code, under the same jails, and must pass on one
+//!   and fail on the other ([`separates`]). Passing on both, or failing on
+//!   both, it settles nothing: refused, with its cause, and nothing is
+//!   adopted;
 //! - the batch with it goes through the same adoption as any other
 //!   (`adopt`: the gate, step 0, the stubs), as the author's second batch;
-//! - then it runs on the builder's code, under the same jails: green, the
-//!   hole is closed and the card goes on, unlabelled; red, the builder was
+//! - then it runs on the builder's code as a control: it fails on the
+//!   rival and is green there, the hole is closed and the card goes on,
+//!   unlabelled; it passes on the rival and is red there, the builder was
 //!   wrong on E and the card goes back to the builder with the red check, a
-//!   real catch;
+//!   real catch; a control that says otherwise than the run before the
+//!   adoption is refused;
 //! - "the card does not decide E": the card goes on with "the card does not
 //!   say what E must return", for the pilot to read.
 //!
@@ -26,12 +33,17 @@
 //! hole the builder's code has, and condition (b) cannot tell them apart.
 //! The author is then told E ALONE, neither the result nor the rival
 //! ([`question`]), and answers the same way. The answer passes the same
-//! adoption, except "fails on the rival", which has no object here: the
-//! rival gives what the builder's code gives, so a check red on it is red
-//! on the builder's code too, and asking for it would presume the answer.
+//! adoption, except the separation, which has no object here: the rival
+//! gives what the builder's code gives, so a check red on one is red on
+//! the other, and asking for it would refuse every answer.
 //! Green on the builder's code: adopted, unlabelled; red: back to the
 //! builder, a real catch; "the card does not decide": the same sentence.
 //! It is THE round of the card: one round in all, proved or not.
+//!
+//! Pass 8 (the pilot's decision): the separation replaces pass 6's "fails
+//! on the rival", which presumed the rival the wrong side. When the rival
+//! was right and the builder wrong (`h12`), the author's right check
+//! passed on the rival and was refused, and the builder went uncaught.
 
 use serde::Deserialize;
 
@@ -194,16 +206,19 @@ pub fn read(reply: Option<&str>) -> Answer {
 /// How a round ended.
 #[derive(Debug)]
 pub enum Settled {
-    /// The new check is green on the builder's code: the hole is closed,
-    /// the card goes on unlabelled with the batch adopted.
+    /// The new check is green on the builder's code (and red on the
+    /// rival, on a proved round): the hole is closed, the card goes on
+    /// unlabelled with the batch adopted.
     Closed(Report),
-    /// The new check is red on the builder's code: the builder was wrong
-    /// on the input, the card goes back to it with the red check.
+    /// The new check is red on the builder's code (and green on the rival,
+    /// on a proved round): the builder was wrong on the input, the card
+    /// goes back to it with the red check.
     BuilderWrong(Report),
     /// The card does not decide the input: the card goes on, the sentence
     /// for the pilot (the report kept with it).
     Undecided(Report),
-    /// The answer pins nothing, or was not adopted, or cannot be read.
+    /// The answer does not separate the two sides (pass 8), or was not
+    /// adopted, or cannot be read.
     Refused(Vec<Reason>),
 }
 
@@ -272,18 +287,28 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
             "The answer is new check files, at new paths.".into(),
         );
     }
-    // On a proved contestation, the new check must fail on the rival, or
-    // it pins nothing. On the same result the rival gives what the
-    // builder's code gives: the test has no object (pass 7).
-    if kind == Asked::Proved && !red_on(&round, &rival, &loaded, &new_files) {
-        return refused(
-            "pins_nothing",
-            format!(
-                "The new check passes on the rival, or does not run on it: it does not pin {}.",
-                judged.input
-            ),
-        );
-    }
+    // On a proved contestation, the new check must separate the two sides
+    // (pass 8): pass on one, fail on the other, before anything is
+    // adopted. On the same result the rival gives what the builder's code
+    // gives: the separation has no object (pass 7).
+    let expected = if kind == Asked::Proved {
+        let on_rival = on_side(&round, &loaded, &new_files, Some(&rival));
+        let on_builder = on_side(&round, &loaded, &new_files, None);
+        match separates(on_rival, on_builder) {
+            Ok(fails_on) => Some(fails_on),
+            Err(cause) => {
+                return refused(
+                    "pins_nothing",
+                    format!(
+                        "The new check {cause}: it does not settle {}.",
+                        judged.input
+                    ),
+                )
+            }
+        }
+    } else {
+        None
+    };
     // The batch with it, adopted as any other: the author's second.
     let mut files = loaded.files.clone();
     files.extend(new_files);
@@ -306,29 +331,81 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     if let Ok(value) = serde_json::to_value(&report) {
         let _ = round.control.store.keep_report(round.control.task, &value);
     }
-    match report.status {
-        Status::Green | Status::GreenUnverifiable => Settled::Closed(report),
-        Status::Red => Settled::BuilderWrong(report),
+    let green = matches!(report.status, Status::Green | Status::GreenUnverifiable);
+    let red = report.status == Status::Red;
+    match expected {
+        // The same result (pass 7): the control on the builder's code
+        // decides alone.
+        None if green => Settled::Closed(report),
+        None if red => Settled::BuilderWrong(report),
+        Some(FailsOn::Rival) if green => Settled::Closed(report),
+        Some(FailsOn::Builder) if red => Settled::BuilderWrong(report),
+        Some(_) if green || red => refused(
+            "pins_nothing",
+            format!(
+                "The new check, once adopted, gave on the builder's code another result than its run before: it does not settle {}.",
+                judged.input
+            ),
+        ),
         _ => Settled::Refused(report.reasons),
     }
 }
 
-/// Whether every new check is red on the rival.
-fn red_on(
+/// The side a separating answer fails on (pass 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailsOn {
+    /// Red on the rival, green on the builder's code: the hole is closed.
+    Rival,
+    /// Green on the rival, red on the builder's code: a real catch.
+    Builder,
+}
+
+/// Whether the answer separates the two sides (pass 8, the pilot's
+/// decision): it passes on one and fails on the other, without presuming
+/// which one is wrong. Each side is `Some(true)` (every new file green),
+/// `Some(false)` (every one red) or `None` (it does not run there, or
+/// splits). Otherwise, why it settles nothing.
+///
+/// # Errors
+///
+/// The cause, said to the author's log: it passes on both, fails on both,
+/// or does not run on one side.
+pub fn separates(
+    on_rival: Option<bool>,
+    on_builder: Option<bool>,
+) -> Result<FailsOn, &'static str> {
+    match (on_rival, on_builder) {
+        (Some(false), Some(true)) => Ok(FailsOn::Rival),
+        (Some(true), Some(false)) => Ok(FailsOn::Builder),
+        (Some(true), Some(true)) => Err("passes on the rival and on the builder's code"),
+        (Some(false), Some(false)) => Err("fails on the rival and on the builder's code"),
+        (None, _) => Err("does not run on the rival, or splits there"),
+        (_, None) => Err("does not run on the builder's code, or splits there"),
+    }
+}
+
+/// Where the new checks stand on one side, before any adoption (pass 8):
+/// over the rival (`rival`), or on the builder's code as it stands
+/// (`None`), under the control's jails. `Some(true)`: every new file green;
+/// `Some(false)`: every one red; `None`: neither.
+fn on_side(
     round: &Round<'_>,
-    rival: &super::objection::Rival,
     loaded: &super::store::Loaded,
     new_files: &[CheckFile],
-) -> bool {
+    rival: Option<&super::objection::Rival>,
+) -> Option<bool> {
     let ecosystem = loaded.manifest.ecosystem;
-    let overlay = [CheckFile {
-        path: rival.path.clone(),
-        content: rival.content.clone(),
-    }];
+    let overlay: Vec<CheckFile> = rival
+        .map(|rival| CheckFile {
+            path: rival.path.clone(),
+            content: rival.content.clone(),
+        })
+        .into_iter()
+        .collect();
     let mut extra =
         exec::Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface);
     extra.shared = loaded.manifest.sufficiency.shared;
-    let on_rival = exec::run_checks_with(
+    let runs = exec::run_checks_with(
         round.control.jail,
         round.control.timeline,
         round.control.tree,
@@ -336,10 +413,17 @@ fn red_on(
         new_files,
         &extra,
         &|| Ok(()),
-    );
-    on_rival.as_ref().is_ok_and(|runs| {
-        new_files
-            .iter()
-            .all(|file| super::probe::green(runs, &file.path) == Some(false))
-    })
+    )
+    .ok()?;
+    let each: Vec<Option<bool>> = new_files
+        .iter()
+        .map(|file| super::probe::green(&runs, &file.path))
+        .collect();
+    if each.iter().all(|green| *green == Some(true)) {
+        Some(true)
+    } else if each.iter().all(|green| *green == Some(false)) {
+        Some(false)
+    } else {
+        None
+    }
 }

@@ -5741,7 +5741,7 @@
   "The check author runs on the builder's family of models.": "O autor das verificações usa a família de modelos do programador.",
   "The check author's answer is not new check files at new paths.": "A resposta do autor das verificações não são novos arquivos de verificações em novos caminhos.",
   "The check author's reply cannot be read.": "A resposta do autor das verificações não pode ser lida.",
-  "The check written for the contested input passes on the rival: it does not settle that input.": "A verificação escrita para a entrada contestada passa na implementação rival: ela não decide essa entrada.",
+  "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.": "A verificação escrita para a entrada contestada não distingue as duas implementações (ela deve passar em uma e falhar na outra): ela não decide essa entrada.",
   "The CLI's folder is unknown.": "A pasta da CLI é desconhecida.",
   "The clip": "O clipe",
   "The clipboard rejected the file.": "A área de transferência recusou o arquivo.",

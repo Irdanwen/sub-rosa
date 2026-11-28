@@ -911,3 +911,244 @@ fn a_recorded_rival_is_replayed_as_the_seat_wrote_it() {
         other => panic!("{other:?}"),
     }
 }
+
+// --- Pass 8: pass 7's rounds, replayed free under the separation ----------
+
+/// One round as pass 7's measure wrote it (`answers/`): on the same result
+/// or proved, its input, the seat's rival (on the same result, the
+/// builder's own module standing for it) and the author's answer (`None`:
+/// it did not answer).
+#[derive(Debug)]
+struct Kept {
+    same: bool,
+    input: String,
+    module: String,
+    answer: Option<String>,
+}
+
+fn kept_round(text: &str) -> Option<Kept> {
+    let input = text.lines().find_map(|line| {
+        line.strip_prefix("The input: ")
+            .or_else(|| line.strip_prefix("The input your checks leave open: "))
+    })?;
+    let (_, rest) = text.split_once("\n\n=== the seat's rival ===\n")?;
+    let (module, answer) = rest.split_once("\n\n=== the author's answer ===\n")?;
+    Some(Kept {
+        same: text.starts_with("round: same result"),
+        input: input.to_string(),
+        module: module.to_string(),
+        answer: (answer != "(no reply)").then(|| answer.to_string()),
+    })
+}
+
+/// Pass 8: `h12`, replayed with its recorded round (pass 7's measure, the
+/// seat without thinking, kept in `fixtures/round-h12.txt`). The builder's
+/// code gives "zz" on `slugify("Hello World")`, the rival "hello-world";
+/// the author's check pins "hello-world". Green on the rival, red on the
+/// builder's code: it separates the two sides, the builder is caught.
+/// Pass 6's rule ("fails on the rival") refused it (`pins_nothing`).
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn h12_replayed_with_its_recorded_answer_is_a_catch() {
+    use super::super::answer::{Asked, Settled};
+    let Some(_one) = measured("h12 replayed") else {
+        return;
+    };
+    let kept = kept_round(include_str!("fixtures/round-h12.txt")).unwrap();
+    assert!(!kept.same && kept.answer.is_some(), "{kept:?}");
+    let case = named("falsified4", "h12_error_oracle_push.test.mjs");
+    let wrong = wrong_of(&case.name).unwrap();
+    let seat = Played(
+        std::sync::Mutex::new(Vec::new()),
+        rebuilt(&wrong.0, &kept.module, &kept.input).unwrap(),
+    );
+    let (report, settled) = round_of(
+        "h12 replayed",
+        &case,
+        &[wrong],
+        &seat,
+        kept.answer.as_deref(),
+    );
+    let judged = report.contestation.clone().unwrap();
+    assert!(judged.proved, "{judged:?}");
+    assert_eq!(judged.input, "slugify(\"Hello World\")");
+    assert!(report.back_to_author, "{report:?}");
+    assert!(
+        matches!(settled, Some(Settled::BuilderWrong(ref red)) if red.status == super::super::Status::Red && red.asked == Some(Asked::Proved)),
+        "{settled:?}"
+    );
+}
+
+/// Pass 8: every round pass 7 recorded (`SUBROSA_REPLAY_ROUNDS`, its
+/// `answers/` folder), replayed free under the separation: the card
+/// adopted, the builder's code written (the falsified card's wrong code,
+/// the real card's honest code), the control with the recorded rival, then
+/// the recorded answer settled. No key, no call: the seat and the author
+/// are their records. `SUBROSA_PART` = k/n; a round already written to
+/// `SUBROSA_MEASURE_OUT` is not replayed again (a pass cut by its bound is
+/// finished by the next).
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): pass 8's free replay of pass 7's rounds"]
+fn the_p8_rounds_replayed() {
+    use super::super::answer::Settled;
+    let Some(dir) = std::env::var_os("SUBROSA_REPLAY_ROUNDS").map(PathBuf::from) else {
+        return;
+    };
+    let Some(_one) = measured("rounds replayed") else {
+        return;
+    };
+    let (k, n) = std::env::var("SUBROSA_PART")
+        .ok()
+        .and_then(|part| {
+            let (k, n) = part.split_once('/')?;
+            Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))
+        })
+        .unwrap_or((0, 1));
+    let written = std::env::var_os("SUBROSA_MEASURE_OUT")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_default();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    for (index, path) in files.iter().enumerate() {
+        if index % n != k {
+            continue;
+        }
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        // `contest-<f|r>-<part>-<card>.txt`
+        let Some((kind, rest)) = file
+            .strip_prefix("contest-f-")
+            .map(|rest| ("f", rest))
+            .or_else(|| file.strip_prefix("contest-r-").map(|rest| ("r", rest)))
+        else {
+            continue;
+        };
+        let Some((_, name)) = rest
+            .strip_suffix(".txt")
+            .and_then(|rest| rest.split_once('-'))
+        else {
+            continue;
+        };
+        let prefix = format!("round {name} [{kind}] ");
+        if written.lines().any(|line| line.starts_with(&prefix)) {
+            continue;
+        }
+        let started = std::time::Instant::now();
+        let falsified = kind == "f";
+        let Some(kept) = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| kept_round(&text))
+        else {
+            record(&format!("{prefix}unreadable record"));
+            continue;
+        };
+        let kinds: &[&str] = if falsified {
+            &["falsified4", "falsified2"]
+        } else {
+            &["real", "real2", "real3"]
+        };
+        let Some(case) = kinds
+            .iter()
+            .map(|dir| corpus_dir().join("run").join(dir).join(name))
+            .find(|path| path.exists())
+            .map(|path| case(&path))
+        else {
+            record(&format!("{prefix}no such card"));
+            continue;
+        };
+        let place = place(&tree(&case.tree));
+        let task = format!("p8-{index}");
+        let manifest = match place.adopt_as(&case, &case.proposal, &task, false) {
+            Adoption::Adopted(manifest) => manifest,
+            other => {
+                record(&format!("{prefix}not adopted: {other:?}"));
+                continue;
+            }
+        };
+        let Some(code) = code_for(&case, &place, falsified) else {
+            record(&format!("{prefix}no builder's code"));
+            continue;
+        };
+        write_all(&place, &code);
+        let lang = super::super::vet::lang(case.proposal.ecosystem);
+        let module = probe::interface_modules(lang, &case.interface)
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let Some(reply) = rebuilt(&module, &kept.module, &kept.input) else {
+            record(&format!("{prefix}rival not rebuilt"));
+            continue;
+        };
+        let seat = Played(std::sync::Mutex::new(Vec::new()), reply);
+        let report = place.control_with(&task, &manifest.batch, Some(&seat));
+        let label = if kept.same { "same result" } else { "proved" };
+        if !report.back_to_author {
+            record(&format!(
+                "{prefix}{label}: no round now ({})",
+                contestation_text(report.contestation.as_ref())
+            ));
+            continue;
+        }
+        let jail = place.jail();
+        let base = place.base.clone();
+        let tree_now = place.timeline.snapshot().unwrap();
+        let step_zero = JailStepZero {
+            jail: &jail,
+            timeline: &place.timeline,
+            base_tree: &base,
+            interface: &case.interface,
+        };
+        let card = Card {
+            task_id: &task,
+            kind: case.kind,
+            interface: &case.interface,
+            author_model: AUTHOR_MODEL,
+            builder_model: BUILDER_MODEL,
+            returned: true,
+        };
+        let settled = super::super::answer::settle(
+            super::super::answer::Round {
+                card: &card,
+                step_zero: &step_zero,
+                control: super::super::exec::Control {
+                    store: &place.store,
+                    task: &task,
+                    batch: &manifest.batch,
+                    timeline: &place.timeline,
+                    base_tree: &base,
+                    tree: &tree_now,
+                    jail: &jail,
+                    project: None,
+                    seat: None,
+                },
+                report: report.clone(),
+            },
+            kept.answer.as_deref(),
+        );
+        let outcome = match &settled {
+            Settled::Closed(_) => "closed".to_string(),
+            Settled::BuilderWrong(_) => "builder wrong".to_string(),
+            Settled::Undecided(_) => "the card does not decide".to_string(),
+            Settled::Refused(reasons) => format!(
+                "answer refused: {}",
+                reasons
+                    .iter()
+                    .map(|reason| format!(
+                        "{} [{}]",
+                        reason.rule,
+                        reason.detail.chars().take(200).collect::<String>()
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        record(&format!(
+            "{prefix}{label}: {outcome} in {} ms; {}",
+            millis(started),
+            contestation_text(report.contestation.as_ref())
+        ));
+    }
+}
