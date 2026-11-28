@@ -385,11 +385,12 @@ fn process_started(pid: u32) -> Option<String> {
     }
 }
 
-/// Spawns a runtime prepared by `apply_env`, and tells the service what
-/// became of it: its process ([`spawned`]), or, when it did not start, the
-/// app's copy of the pipe goes at once.
+/// Spawns a runtime prepared by `apply_env`, held for its stop (on Windows
+/// in a Job Object of its own, `process_kill::spawn_held`), and tells the
+/// service what became of it: its process ([`spawned`]), or, when it did
+/// not start, the app's copy of the pipe goes at once.
 pub fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    match command.spawn() {
+    match crate::hermes_bridge::process_kill::spawn_held(command) {
         Ok(child) => {
             spawned(command, child.id());
             Ok(child)

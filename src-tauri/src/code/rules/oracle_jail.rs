@@ -166,7 +166,15 @@ pub(super) fn plan(
 /// returned first (2026-11-28, bash 5.2 on Debian 12), where macOS waits
 /// for it on the error output it holds. Builtins only, every program
 /// folder being a tripwire; pid 1 is `bwrap`'s own.
+///
+/// Between two looks it pauses 50 ms (second pass, B8): a `read` with a
+/// timeout on a pipe that never delivers (`9<> <(:)`, opened once, after
+/// the line, so nothing of the line holds it), where a loop with no pause
+/// burnt a whole core until the line's stall. And it stops on its own
+/// after 600 looks (30 s, past the oracle's own stall of 20 s), exit 124.
 pub(super) const WAIT_FOR_THE_SPACE: &str = r#""$@"; s=$?
+exec 9<> <(:)
+n=0
 while :; do
   alive=
   for d in /proc/[0-9]*; do
@@ -180,6 +188,9 @@ while :; do
     break
   done
   [ -z "$alive" ] && exit $s
+  n=$((n+1))
+  [ $n -ge 600 ] && exit 124
+  read -r -t 0.05 -u 9 _
 done"#;
 
 /// The arguments of `bwrap` for a world: the system read-only, the

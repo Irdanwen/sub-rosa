@@ -18,16 +18,39 @@ static COMMON_CONTROLS_6: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win32' nam
 #[test]
 fn a_group_stop_refuses_one_or_less_out_of_range_and_the_apps_own_group() {
     let own: libc::pid_t = 4242;
-    assert_eq!(group_of(0, own), Err(Refused::System));
-    assert_eq!(group_of(1, own), Err(Refused::System));
-    assert_eq!(group_of(u32::MAX, own), Err(Refused::OutOfRange));
+    let ancestors: [libc::pid_t; 2] = [4100, 3900];
+    assert_eq!(group_of(0, own, &ancestors), Err(Refused::System));
+    assert_eq!(group_of(1, own, &ancestors), Err(Refused::System));
     assert_eq!(
-        group_of(u32::try_from(libc::pid_t::MAX).unwrap() + 1, own),
+        group_of(u32::MAX, own, &ancestors),
         Err(Refused::OutOfRange)
     );
-    assert_eq!(group_of(4242, own), Err(Refused::Own));
-    assert_eq!(group_of(2, own), Ok(2));
-    assert_eq!(group_of(4243, own), Ok(4243));
+    assert_eq!(
+        group_of(
+            u32::try_from(libc::pid_t::MAX).unwrap() + 1,
+            own,
+            &ancestors
+        ),
+        Err(Refused::OutOfRange)
+    );
+    assert_eq!(group_of(4242, own, &ancestors), Err(Refused::Own));
+    assert_eq!(group_of(4100, own, &ancestors), Err(Refused::Ancestor));
+    assert_eq!(group_of(3900, own, &ancestors), Err(Refused::Ancestor));
+    assert_eq!(group_of(2, own, &ancestors), Ok(2));
+    assert_eq!(group_of(4243, own, &ancestors), Ok(4243));
+}
+
+/// The real chain of this test's ancestors: its parent's group first, and
+/// every group up to init's, each a group a process of the chain is in.
+#[cfg(unix)]
+#[test]
+fn the_ancestors_groups_are_read_up_the_real_chain() {
+    let groups = ancestor_groups();
+    // SAFETY: getppid/getpgid only read.
+    let parent_group = unsafe { libc::getpgid(libc::getppid()) };
+    assert_eq!(groups.first(), Some(&parent_group), "{groups:?}");
+    assert!(groups.iter().all(|group| *group > 0), "{groups:?}");
+    assert!(groups.len() <= MAX_ANCESTORS, "{groups:?}");
 }
 
 fn entry(pid: u32, parent: u32, started: Option<u64>) -> Entry {
@@ -74,9 +97,112 @@ fn a_tree_is_its_children_by_parent_and_start_never_a_reused_pid() {
     assert_eq!(tree_of(&entries, 260, 999), Ok(Vec::new()));
 }
 
-/// Set in the copy of this test that runs in a process space of its own.
+/// Set in a copy of a test: the part of it the copy plays.
 #[cfg(unix)]
 const INNER: &str = "SUBROSA_X1_GROUP_STOP_INNER";
+
+/// The top copy's pid, for the leaf of the ancestors' test (its
+/// grandparent).
+#[cfg(unix)]
+const TOP: &str = "SUBROSA_X1_GROUP_STOP_TOP";
+
+/// A copy of this test binary that runs the test `name` of this module
+/// alone, playing `role`, in a group of its own (made before it runs).
+#[cfg(unix)]
+fn copy_of(name: &str, role: &str) -> std::process::Command {
+    use std::os::unix::process::CommandExt as _;
+    let exe = std::env::current_exe().expect("this test binary");
+    let mut command = std::process::Command::new(exe);
+    command
+        .args([
+            "--exact",
+            &format!("hermes_bridge::process_kill::tests::{name}"),
+        ])
+        .args(["--nocapture", "--test-threads=1"])
+        .env(INNER, role)
+        .process_group(0)
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+/// The part of `name` a copy plays (`None` in the test itself).
+#[cfg(unix)]
+fn role() -> Option<String> {
+    std::env::var(INNER).ok()
+}
+
+/// Makes the copy lead a group of its own, or stops it before anything is
+/// signalled: a stop that goes wrong in a copy must end that copy alone,
+/// never the suite that runs it.
+#[cfg(unix)]
+fn lead_own_group() {
+    // SAFETY: getpgrp/getpid/setpgid on this process only.
+    unsafe {
+        if libc::getpgrp() != libc::getpid() {
+            libc::setpgid(0, 0);
+        }
+        assert_eq!(
+            libc::getpgrp(),
+            libc::getpid(),
+            "a copy must lead its own group before it stops anything"
+        );
+    }
+}
+
+/// Runs the test `name` in a sacrificial copy playing `role`, and asserts
+/// it ended well and printed `ok`. The copy leads a group of its own; on
+/// Linux it runs in a process space of its own too (`bwrap
+/// --unshare-pid`): procps-ng 4.0.2 reads `/bin/kill -KILL -123456` as
+/// `kill(-1, SIGKILL)`, every process of the account (it keeps the first
+/// digit, 2026-11-28), and a stop that does so ends that space alone. A
+/// stop that takes a group it must refuse kills the copy (or its parent)
+/// with SIGKILL: the copy's status says so.
+#[cfg(unix)]
+fn in_a_sacrificial_copy(name: &str, role: &str, ok: &str) {
+    use std::os::unix::process::CommandExt as _;
+    let copy = copy_of(name, role);
+    let output = if cfg!(target_os = "linux") {
+        let bwrap = |extra: &[&std::ffi::OsStr]| {
+            let mut command = std::process::Command::new("bwrap");
+            command
+                .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+                .args(["--unshare-pid", "--die-with-parent", "--"])
+                .args(extra)
+                .process_group(0)
+                .stdin(std::process::Stdio::null());
+            command
+        };
+        let here = bwrap(&[std::ffi::OsStr::new("/bin/true")])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        assert!(
+            here,
+            "on Linux this test needs bwrap (bubblewrap) to run the stop in a process space of its own"
+        );
+        let mut extra = vec![copy.get_program()];
+        extra.extend(copy.get_args());
+        let mut command = bwrap(&extra);
+        for (key, value) in copy.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        command.output()
+    } else {
+        let mut copy = copy;
+        copy.output()
+    }
+    .expect("run the copy");
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && out.contains(ok),
+        "the copy ({role}): {:?}\n{out}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 
 /// The stop itself: a group with a forked child, and a second group beside
 /// it. The first goes whole; the second stays.
@@ -153,79 +279,322 @@ fn the_stop_takes_its_group_alone() {
 }
 
 /// A real group stop takes the group and its forked child, and no other
-/// group, without starting a program. It runs in a copy of this test, a
-/// process of its own (its limit of processes lowered to none does not
-/// reach the other tests); on Linux in a process space of its own too
-/// (`bwrap --unshare-pid`): procps-ng 4.0.2 reads `/bin/kill -KILL -123456`
-/// as `kill(-1, SIGKILL)`, every process of the account (it keeps the first
-/// digit, 2026-11-28), and a stop that does so ends that space alone.
+/// group, without starting a program. It runs in a sacrificial copy (its
+/// limit of processes lowered to none does not reach the other tests).
 #[cfg(unix)]
 #[test]
 fn a_group_stop_takes_its_group_and_no_other() {
-    if std::env::var_os(INNER).is_some() {
+    if role().is_some() {
+        lead_own_group();
         the_stop_takes_its_group_alone();
         return;
     }
-    let exe = std::env::current_exe().expect("this test binary");
-    let copy_args = [
-        std::ffi::OsStr::new("--exact"),
-        std::ffi::OsStr::new(
-            "hermes_bridge::process_kill::tests::a_group_stop_takes_its_group_and_no_other",
-        ),
-        std::ffi::OsStr::new("--nocapture"),
-        std::ffi::OsStr::new("--test-threads=1"),
-    ];
-    if cfg!(not(target_os = "linux")) {
-        let output = std::process::Command::new(&exe)
-            .args(copy_args)
-            .env(INNER, "1")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .expect("run the stop in a copy of this test");
-        let out = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && out.contains("X1-GROUP-STOP-OK"),
-            "the stop in a copy of this test: {:?}\n{out}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        );
-        return;
-    }
-    let bwrap = |extra: &[&std::ffi::OsStr]| {
-        let mut command = std::process::Command::new("bwrap");
-        command
-            .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
-            .args(["--unshare-pid", "--die-with-parent", "--"])
-            .args(extra)
-            .stdin(std::process::Stdio::null());
-        command
-    };
-    let here = bwrap(&[std::ffi::OsStr::new("/bin/true")])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success());
-    assert!(
-        here,
-        "on Linux this test needs bwrap (bubblewrap) to run the stop in a process space of its own"
-    );
-    let mut extra = vec![exe.as_os_str()];
-    extra.extend(copy_args);
-    let output = bwrap(&extra)
-        .env(INNER, "1")
-        .output()
-        .expect("run the stop in its own process space");
-    let out = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && out.contains("X1-GROUP-STOP-OK"),
-        "the stop in its own process space: {:?}\n{out}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
+    in_a_sacrificial_copy(
+        "a_group_stop_takes_its_group_and_no_other",
+        "stop",
+        "X1-GROUP-STOP-OK",
     );
 }
 
-/// A real tree stop on Windows: `cmd` and the `ping` it started go, a
-/// second `cmd` beside them stays.
+/// The app's own group is never stopped, on the real group (`getpgrp`):
+/// a copy that leads its group, with a witness in it, asks for the stop of
+/// that group (and of 0, 1, -1 and past `pid_t`); the copy and its witness
+/// must live (lot X1, second pass, M1). A guard that let one through would
+/// end the copy by its own `killpg`.
+#[cfg(unix)]
+#[test]
+fn a_stop_of_the_apps_own_group_is_refused_on_its_real_group() {
+    use std::process::{Command, Stdio};
+    if role().is_none() {
+        in_a_sacrificial_copy(
+            "a_stop_of_the_apps_own_group_is_refused_on_its_real_group",
+            "own",
+            "X1-OWN-GROUP-SPARED",
+        );
+        return;
+    }
+    lead_own_group();
+    let mut witness = Command::new("/bin/sleep")
+        .arg("120")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the witness, in the copy's group");
+    // SAFETY: getpgrp only reads.
+    let own = u32::try_from(unsafe { libc::getpgrp() }).expect("a group");
+    let beyond = u32::try_from(libc::pid_t::MAX).unwrap() + 1;
+    for value in [own, 0, 1, u32::MAX, beyond] {
+        kill_process_group(value);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert!(
+            matches!(witness.try_wait(), Ok(None)),
+            "the stop of {value} took the copy's own group"
+        );
+    }
+    // SAFETY: the witness this copy started, by its exact pid.
+    unsafe {
+        libc::kill(witness.id() as libc::pid_t, libc::SIGKILL);
+    }
+    let _ = witness.wait();
+    println!("X1-OWN-GROUP-SPARED");
+}
+
+/// No ancestor's group is ever stopped, up the real chain (lot X1, second
+/// pass, B2): three copies, each leading its group, top, middle and leaf.
+/// The leaf asks for the stop of its parent's group and of its
+/// grandparent's; both must live and say so. A guard that forgot the
+/// ancestors, or stopped at the parent, would end one of them by SIGKILL.
+#[cfg(unix)]
+#[test]
+fn a_stop_of_an_ancestors_group_is_refused_up_the_chain() {
+    const NAME: &str = "a_stop_of_an_ancestors_group_is_refused_up_the_chain";
+    let Some(role) = role() else {
+        in_a_sacrificial_copy(NAME, "top", "X1-ANCESTOR-top-SPARED");
+        return;
+    };
+    lead_own_group();
+    match role.as_str() {
+        "top" | "mid" => {
+            let next = if role == "top" { "mid" } else { "leaf" };
+            let mut child = copy_of(NAME, next);
+            if role == "mid" {
+                // SAFETY: getppid only reads.
+                child.env(TOP, unsafe { libc::getppid() }.to_string());
+            }
+            let output = child.output().expect("the next copy");
+            let out = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && out.contains(&format!("X1-ANCESTOR-{next}-SPARED")),
+                "the {next} copy: {:?}\n{out}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            // A stop of this group that arrives late is still seen.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            println!("X1-ANCESTOR-{role}-SPARED");
+        }
+        "leaf" => {
+            // SAFETY: getppid only reads.
+            let parent = unsafe { libc::getppid() };
+            let top: libc::pid_t = std::env::var(TOP)
+                .expect("the top copy's pid")
+                .parse()
+                .expect("a pid");
+            for ancestor in [parent, top] {
+                // SAFETY: getpgid only reads.
+                let group = unsafe { libc::getpgid(ancestor) };
+                assert_eq!(group, ancestor, "each copy leads its own group");
+                kill_process_group(u32::try_from(group).expect("a group"));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            println!("X1-ANCESTOR-leaf-SPARED");
+        }
+        other => panic!("no such part: {other}"),
+    }
+}
+
+/// What `tracing` emits while `body` runs.
+#[cfg(unix)]
+fn logs_from(body: impl FnOnce()) -> String {
+    use std::sync::{Arc, Mutex};
+    #[derive(Clone, Default)]
+    struct Captured(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Captured {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Captured {
+        type Writer = Captured;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+    let captured = Captured::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(captured.clone())
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .finish();
+    tracing::subscriber::with_default(subscriber, body);
+    let bytes = captured.0.lock().unwrap().clone();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// A `killpg` that fails says so, with its group and its errno, and does
+/// nothing else (lot X1, second pass, B3): the pid of a process that leads
+/// no group (`ESRCH`, nothing can be sent), and the process is left as it
+/// was.
+#[cfg(unix)]
+#[test]
+fn a_failed_group_stop_is_logged_with_its_group_and_errno() {
+    use std::io::BufRead as _;
+    use std::os::unix::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+
+    /// The processes this test started, ended by their exact pids however
+    /// it ends: the sleeper first, while its shell still holds its pid.
+    struct Exact(Vec<libc::pid_t>);
+    impl Drop for Exact {
+        fn drop(&mut self) {
+            for pid in &self.0 {
+                // SAFETY: a process this test started, by its exact pid.
+                unsafe {
+                    libc::kill(*pid, libc::SIGKILL);
+                }
+            }
+        }
+    }
+
+    let mut shell = Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 120 & echo $!; wait"])
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the shell");
+    let mut line = String::new();
+    std::io::BufReader::new(shell.stdout.take().expect("its output"))
+        .read_line(&mut line)
+        .expect("the sleeper's pid");
+    let sleeper: libc::pid_t = line.trim().parse().expect("a pid");
+    let shell_pid = libc::pid_t::try_from(shell.id()).expect("a pid");
+    let exact = Exact(vec![sleeper, shell_pid]);
+
+    let logs = logs_from(|| kill_process_group(u32::try_from(sleeper).expect("a pid")));
+
+    assert!(logs.contains("a process-group stop failed"), "{logs}");
+    assert!(logs.contains(&format!("pgid={sleeper}")), "{logs}");
+    assert!(logs.contains(&format!("errno={}", libc::ESRCH)), "{logs}");
+    // SAFETY: signal 0 sends nothing: is the sleeper still there?
+    assert_eq!(
+        unsafe { libc::kill(sleeper, 0) },
+        0,
+        "the failed stop did something else"
+    );
+    drop(exact);
+    let _ = shell.wait();
+}
+
+/// What a Windows test started, ended however the test ends, a failed
+/// assertion included (lot X1, second pass, B10). It owns the children the
+/// test spawned, so their pids cannot be given to another process while it
+/// ends them: each one's job, then its tree while it runs, then itself;
+/// and the processes it holds by their exact pid and start. A test that
+/// fails before its own cleanup leaves nothing running (a `ping` left alive
+/// once held the suite's output file).
+#[cfg(windows)]
+#[derive(Default)]
+struct Leftovers {
+    children: Vec<std::process::Child>,
+    exact: Vec<(u32, Option<u64>)>,
+}
+
+#[cfg(windows)]
+impl Leftovers {
+    /// Takes `child`; [`Leftovers::child`] gives it back by the index.
+    fn own(&mut self, child: std::process::Child) -> usize {
+        self.children.push(child);
+        self.children.len() - 1
+    }
+
+    fn child(&mut self, at: usize) -> &mut std::process::Child {
+        &mut self.children[at]
+    }
+
+    /// `pid`, by its start as a snapshot reads it now.
+    fn hold(&mut self, pid: u32) {
+        let started = windows_tree::snapshot()
+            .into_iter()
+            .find(|entry| entry.pid == pid)
+            .and_then(|entry| entry.started);
+        self.exact.push((pid, started));
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        for child in &mut self.children {
+            // Its handle is still open here: its pid is still its own.
+            windows_job::stop(child.id());
+            if matches!(child.try_wait(), Ok(None)) {
+                kill_process_group(child.id());
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        for (pid, started) in &self.exact {
+            windows_tree::terminate(*pid, *started);
+        }
+    }
+}
+
+/// Every process now, with its parent and its program's name.
+#[cfg(windows)]
+fn named_snapshot() -> Vec<(u32, u32, String)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    let mut out = Vec::new();
+    // SAFETY: a snapshot handle, closed below.
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return out;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: u32::try_from(std::mem::size_of::<PROCESSENTRY32W>()).unwrap(),
+        ..Default::default()
+    };
+    // SAFETY: an entry sized as the API asks, on the snapshot above.
+    let mut more = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
+    while more {
+        let len = entry
+            .szExeFile
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let name = String::from_utf16_lossy(&entry.szExeFile[..len]).to_lowercase();
+        out.push((entry.th32ProcessID, entry.th32ParentProcessID, name));
+        // SAFETY: as for the first entry.
+        more = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
+    }
+    // SAFETY: the snapshot opened above.
+    let _ = unsafe { CloseHandle(snap) };
+    out
+}
+
+/// Whether `pid` is still the process that started at `started`.
+#[cfg(windows)]
+fn still_there(pid: u32, started: Option<u64>) -> bool {
+    windows_tree::snapshot()
+        .iter()
+        .any(|entry| entry.pid == pid && entry.started == started)
+}
+
+/// Waits up to 5 s for `pid` (started at `started`) to be gone.
+#[cfg(windows)]
+fn gone_soon(pid: u32, started: Option<u64>) -> bool {
+    let start = std::time::Instant::now();
+    while still_there(pid, started) {
+        if start.elapsed() > std::time::Duration::from_secs(5) {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
+/// A real tree stop on Windows, the second line (a process the app did not
+/// put in a job): `cmd` and the `ping` it started go, a second `cmd` beside
+/// them stays.
 #[cfg(windows)]
 #[test]
 fn a_tree_stop_takes_the_tree_and_no_other() {
@@ -241,13 +610,15 @@ fn a_tree_stop_takes_the_tree_and_no_other() {
             .spawn()
             .expect("spawn cmd")
     };
-    let mut doomed = spawn();
-    let mut spared = spawn();
+    let mut leftovers = Leftovers::default();
+    let doomed = leftovers.own(spawn());
+    let spared = leftovers.own(spawn());
+    let doomed_pid = leftovers.child(doomed).id();
     let start = Instant::now();
     let child = loop {
         let found = windows_tree::snapshot()
             .into_iter()
-            .find(|entry| entry.parent == doomed.id() && entry.started.is_some());
+            .find(|entry| entry.parent == doomed_pid && entry.started.is_some());
         if let Some(found) = found {
             break found;
         }
@@ -257,33 +628,164 @@ fn a_tree_stop_takes_the_tree_and_no_other() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
+    leftovers.hold(child.pid);
 
-    kill_process_group(doomed.id());
+    kill_process_group(doomed_pid);
 
     let start = Instant::now();
-    while matches!(doomed.try_wait(), Ok(None)) {
+    while matches!(leftovers.child(doomed).try_wait(), Ok(None)) {
         assert!(
             start.elapsed() < Duration::from_secs(5),
             "the root outlived its stop"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    while windows_tree::snapshot()
-        .iter()
-        .any(|entry| entry.pid == child.pid && entry.started == child.started)
-    {
+    assert!(
+        gone_soon(child.pid, child.started),
+        "the child outlived its tree's stop"
+    );
+    assert!(
+        matches!(leftovers.child(spared).try_wait(), Ok(None)),
+        "the stop of one tree took another"
+    );
+}
+
+/// The guard of the Windows tests ends what it holds when a test fails:
+/// a `ping` it holds is gone once the failing test has unwound.
+#[cfg(windows)]
+#[test]
+fn a_failed_tests_processes_are_ended_by_its_guard() {
+    use std::process::{Command, Stdio};
+    let mut ping = Command::new("ping.exe")
+        .args(["-n", "300", "127.0.0.4"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn ping");
+    let pid = ping.id();
+    let started = windows_tree::snapshot()
+        .into_iter()
+        .find(|entry| entry.pid == pid)
+        .and_then(|entry| entry.started);
+    let failed = std::panic::catch_unwind(|| {
+        let mut leftovers = Leftovers::default();
+        leftovers.hold(pid);
+        panic!("a test that fails before its cleanup");
+    });
+    assert!(failed.is_err());
+    let ended = gone_soon(pid, started);
+    let _ = ping.kill();
+    let _ = ping.wait();
+    assert!(ended, "the guard left the failed test's ping running");
+}
+
+/// A process a run started whose parent has ended (a `cmd` that returns at
+/// once after `start /b`: Windows ties it to no tree) goes with its run's
+/// stop, by the run's job (lot X1, second pass, B1); a run beside it, in a
+/// job of its own, stays.
+#[cfg(windows)]
+#[test]
+fn a_detached_grandchild_goes_with_its_runs_job() {
+    use std::os::windows::process::CommandExt as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let before: std::collections::HashSet<u32> = named_snapshot()
+        .into_iter()
+        .map(|(pid, _, _)| pid)
+        .collect();
+    let mut leftovers = Leftovers::default();
+    let root = leftovers.own(
+        spawn_held(
+            Command::new("cmd.exe")
+                .raw_arg(
+                    "/d /c \"cmd /d /c start \"\" /b ping -n 300 127.0.0.2 >nul & ping -n 301 127.0.0.1 >nul\"",
+                )
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("spawn the run's cmd in its job"),
+    );
+    let spared = leftovers.own(
+        spawn_held(
+            Command::new("cmd.exe")
+                .args(["/d", "/c", "ping -n 300 127.0.0.3 >nul"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("spawn the other run's cmd in its job"),
+    );
+    let root_pid = leftovers.child(root).id();
+    let spared_pid = leftovers.child(spared).id();
+    let start = Instant::now();
+    let (orphan, child) = loop {
+        let now = named_snapshot();
+        let live: std::collections::HashSet<u32> = now.iter().map(|(pid, _, _)| *pid).collect();
+        let pings: Vec<&(u32, u32, String)> = now
+            .iter()
+            .filter(|(pid, _, name)| name == "ping.exe" && !before.contains(pid))
+            .collect();
+        let child = pings
+            .iter()
+            .find(|(_, parent, _)| *parent == root_pid)
+            .map(|(pid, _, _)| *pid);
+        let orphan = pings
+            .iter()
+            .find(|(_, parent, _)| {
+                *parent != root_pid && *parent != spared_pid && !live.contains(parent)
+            })
+            .map(|(pid, _, _)| *pid);
+        if let (Some(orphan), Some(child)) = (orphan, child) {
+            break (orphan, child);
+        }
         assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "the child outlived its tree's stop"
+            start.elapsed() < Duration::from_secs(15),
+            "no detached ping and child ping: {pings:?}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    leftovers.hold(orphan);
+    leftovers.hold(child);
+    let entries = windows_tree::snapshot();
+    let started = |pid: u32| {
+        entries
+            .iter()
+            .find(|e| e.pid == pid)
+            .and_then(|e| e.started)
+    };
+    let (orphan_started, child_started) = (started(orphan), started(child));
+    // No tree reaches it: the snapshot's tree of the root does not hold it.
+    let tree = tree_of(&entries, root_pid, 0).expect("the root's tree");
+    assert!(
+        !tree.contains(&orphan),
+        "the detached ping is in its tree: {tree:?}"
+    );
+
+    kill_process_group(root_pid);
+
+    let stop = Instant::now();
+    while matches!(leftovers.child(root).try_wait(), Ok(None)) {
+        assert!(
+            stop.elapsed() < Duration::from_secs(5),
+            "the root outlived its stop"
         );
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(
-        matches!(spared.try_wait(), Ok(None)),
-        "the stop of one tree took another"
+        gone_soon(child, child_started),
+        "the child ping outlived its run's stop"
     );
-    kill_process_group(spared.id());
-    let _ = spared.wait();
+    assert!(
+        gone_soon(orphan, orphan_started),
+        "the detached ping outlived its run's stop: it was not in the run's job"
+    );
+    assert!(
+        matches!(leftovers.child(spared).try_wait(), Ok(None)),
+        "the stop of one run's job took another run"
+    );
 }
 
 /// What a function of macOS and Linux says on Windows: an error, in the

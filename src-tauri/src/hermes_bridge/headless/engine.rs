@@ -172,13 +172,15 @@ pub(crate) fn start_engine(
         refuse_an_opencode_variable(&cmd)?;
     }
     let launch = super::super::jailed_run::Launch::of(&cmd);
-    let (child, run) = super::super::jail_reaper::spawn_in_run(Some(&mark), || cmd.spawn())
-        .map_err(|error| {
-            AppError::new(
-                "code_engine_start_failed",
-                format!("Could not start the external engine. {error}"),
-            )
-        })?;
+    let (child, run) = super::super::jail_reaper::spawn_in_run(Some(&mark), || {
+        super::super::process_kill::spawn_held(&mut cmd)
+    })
+    .map_err(|error| {
+        AppError::new(
+            "code_engine_start_failed",
+            format!("Could not start the external engine. {error}"),
+        )
+    })?;
     if let Some(run) = run {
         run.led_by(child.id());
     }

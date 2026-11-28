@@ -6515,6 +6515,7 @@
   "This is my own voice, or one I have permission to use.": "Das ist meine eigene Stimme oder eine, die ich verwenden darf.",
   "This is not a name git accepts for a branch.": "Diesen Namen akzeptiert git nicht für einen Branch.",
   "This is not available on Windows: it needs the process groups and file locks of macOS and Linux.": "Unter Windows ist das nicht verfügbar: Es braucht die Prozessgruppen und Dateisperren von macOS und Linux.",
+  "The run's processes could not be held together for their stop, so it was not started: {error}": "Die Prozesse des Laufs konnten für ihr Beenden nicht zusammengehalten werden, deshalb wurde er nicht gestartet: {error}",
   "This is too large to read here.": "Das ist zu groß, um es hier zu lesen.",
   "This is too large to share as a link.": "Das ist zu groß, um es als Link zu teilen.",
   "This is too long to publish. Shorten it and try again.": "Das ist zu lang zum Veröffentlichen. Kürze es und versuch es erneut.",

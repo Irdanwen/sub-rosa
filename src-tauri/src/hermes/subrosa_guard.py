@@ -136,12 +136,23 @@ def _ledger(home: Path) -> dict:
     return value
 
 
+def _read_only_uri(path: Path) -> str:
+    r"""The `file:` URI that opens `path` read-only. Every character a URI
+    reads (`?`, `#`, `%`) is escaped by `Path.as_uri`, never pasted into it:
+    a home whose path held one opened another file (lot X1, second pass).
+    Windows' verbatim prefix (`\\?\`), which a URI cannot hold, goes first."""
+    text = os.path.abspath(str(path))
+    if os.name == "nt" and text.startswith("\\\\?\\") and not text.startswith("\\\\?\\UNC\\"):
+        text = text[4:]
+    return Path(text).as_uri() + "?mode=ro"
+
+
 def _parent(home: Path, session_id: str) -> Optional[str]:
     path = home / STATE_DB_NAME
     if not path.exists():
         return None
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        connection = sqlite3.connect(_read_only_uri(path), uri=True, timeout=2)
         try:
             row = connection.execute(
                 "SELECT parent_session_id FROM sessions WHERE id = ?", (session_id,)

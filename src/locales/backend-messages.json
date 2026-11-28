@@ -780,6 +780,7 @@
   "This invitation has expired, was already used, or was withdrawn. Ask for a new link.",
   "This is not a name git accepts for a branch.",
   "This is not available on Windows: it needs the process groups and file locks of macOS and Linux.",
+  "The run's processes could not be held together for their stop, so it was not started: {error}",
   "This is too large to read here.",
   "This is too long to publish. Shorten it and try again.",
   "This is too long to save to the Library.",

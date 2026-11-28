@@ -6,19 +6,26 @@
 //! (Debian 12) took that for every process of the account, and a test
 //! killed them all, twice (2026-11-28). The group is refused when it is 1 or
 //! less (`killpg(0)` is the caller's own group, 1 is init's, and nothing
-//! below), when it does not fit a `pid_t` (it would wrap negative), and when
-//! it is the app's own group: macOS and Linux alike, the same code.
+//! below), when it does not fit a `pid_t` (it would wrap negative), when it
+//! is the app's own group, and when it is the group of one of the app's
+//! ancestors (its parent, its parent's parent, up to init: the terminal or
+//! the launcher that started it): macOS and Linux alike, the same code. A
+//! `killpg` that fails is logged with its group and its errno.
 //!
-//! **Windows** has no process groups: `TerminateProcess` on the tree,
-//! walked from one snapshot of the processes (`CreateToolhelp32Snapshot`).
-//! A process is a child when its parent's pid names the parent AND it
-//! started no earlier than the parent, so a reused pid is never taken for a
-//! child; each is opened, its start read again on the handle that ends it.
-//! Refused the same way: the idle and System processes (pid 4 or less), the
-//! app itself, and any tree the app belongs to. What it cannot reach: a
-//! process whose parent ended before the stop, which Windows ties to no
-//! tree (a Job Object would hold it; none is made here, so the stop is the
-//! tree as it stands).
+//! **Windows** has no process groups: every process the app starts for a
+//! run ([`spawn_held`]) is created suspended, put in a Job Object of its own
+//! marked `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then let run, so what it
+//! starts is in the job before it can start anything, and no flag lets a
+//! process leave it. The stop ends the job, a process whose parent already
+//! ended included (a `start /b`, a shell's `&`); a crash of the app closes
+//! the job and ends them as well. Then, as a second line, `TerminateProcess`
+//! on the tree, walked from one snapshot of the processes
+//! (`CreateToolhelp32Snapshot`), for a process started some other way: a
+//! process is a child when its parent's pid names the parent AND it started
+//! no earlier than the parent, so a reused pid is never taken for a child;
+//! each is opened, its start read again on the handle that ends it. Refused
+//! the same way: the idle and System processes (pid 4 or less), the app
+//! itself, and any tree the app belongs to.
 
 /// Why a stop was refused.
 #[cfg_attr(windows, allow(dead_code))]
@@ -28,14 +35,21 @@ pub(crate) enum Refused {
     System,
     /// The app's own group, or a tree the app belongs to.
     Own,
+    /// The group of one of the app's ancestors (its parent's, and up).
+    Ancestor,
     /// A pid that does not fit the system's type.
     OutOfRange,
 }
 
 /// The group to signal for the leader `pid`, or why not: never 1 or less,
-/// never `own_group` (the app's).
+/// never `own_group` (the app's), never one of `ancestors` (the groups of
+/// the app's ancestors, [`ancestor_groups`]).
 #[cfg(unix)]
-pub(crate) fn group_of(pid: u32, own_group: libc::pid_t) -> Result<libc::pid_t, Refused> {
+pub(crate) fn group_of(
+    pid: u32,
+    own_group: libc::pid_t,
+    ancestors: &[libc::pid_t],
+) -> Result<libc::pid_t, Refused> {
     let group = libc::pid_t::try_from(pid).map_err(|_| Refused::OutOfRange)?;
     if group <= 1 {
         return Err(Refused::System);
@@ -43,7 +57,80 @@ pub(crate) fn group_of(pid: u32, own_group: libc::pid_t) -> Result<libc::pid_t, 
     if group == own_group {
         return Err(Refused::Own);
     }
+    if ancestors.contains(&group) {
+        return Err(Refused::Ancestor);
+    }
     Ok(group)
+}
+
+/// How far up the app's ancestors are walked: far past any real chain (a
+/// launcher, a terminal, its shells), and a bound on a table that changes
+/// while it is read.
+#[cfg(unix)]
+const MAX_ANCESTORS: usize = 64;
+
+/// The groups of the app's ancestors, its parent's first, up to init. A
+/// parent that cannot be read ends the chain (the process is gone, or the
+/// system does not say): what was read is still refused.
+#[cfg(unix)]
+pub(crate) fn ancestor_groups() -> Vec<libc::pid_t> {
+    let mut groups = Vec::new();
+    // SAFETY: getppid(2) only reads and cannot fail.
+    let mut pid = unsafe { libc::getppid() };
+    let mut walked = 0;
+    while pid > 1 && walked < MAX_ANCESTORS {
+        // SAFETY: getpgid(2) only reads; -1 when the process is gone.
+        let group = unsafe { libc::getpgid(pid) };
+        if group > 0 && !groups.contains(&group) {
+            groups.push(group);
+        }
+        match parent_of(pid) {
+            Some(parent) if parent != pid => pid = parent,
+            _ => break,
+        }
+        walked += 1;
+    }
+    groups
+}
+
+/// The parent of `pid`, as the process table says (macOS).
+#[cfg(target_os = "macos")]
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    // SAFETY: an all-zero `proc_bsdinfo` is a valid value of a plain C struct.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: the buffer is one `proc_bsdinfo`, of `size` bytes.
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    if read != size {
+        return None;
+    }
+    libc::pid_t::try_from(info.pbi_ppid).ok()
+}
+
+/// The parent of `pid`, from `/proc/<pid>/stat` (Linux): the fourth field,
+/// read after the name's closing parenthesis (a name may hold one).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// No process table to read here: the chain is the parent alone.
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "linux", target_os = "android"))
+))]
+fn parent_of(_pid: libc::pid_t) -> Option<libc::pid_t> {
+    None
 }
 
 /// Best-effort SIGKILL to the process group `pid` leads, and to what its
@@ -56,17 +143,45 @@ pub(crate) fn kill_process_group(pid: u32) {
     let doomed = super::jail_reaper::doomed_with(pid);
     // SAFETY: getpgrp(2) only reads and cannot fail.
     let own = unsafe { libc::getpgrp() };
-    match group_of(pid, own) {
+    let ancestors = ancestor_groups();
+    match group_of(pid, own, &ancestors) {
         Ok(group) => {
             // SAFETY: killpg(2) on a group checked above: above 1, not the
-            // app's own.
-            let _ = unsafe { libc::killpg(group, libc::SIGKILL) };
+            // app's own, not an ancestor's.
+            if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
+                let error = std::io::Error::last_os_error();
+                tracing::warn!(
+                    pgid = group,
+                    errno = error.raw_os_error().unwrap_or(0),
+                    "a process-group stop failed: {error}"
+                );
+            }
         }
         Err(refused) => {
             tracing::warn!(pid, ?refused, "a process-group stop was refused");
         }
     }
     let _ = doomed.kill();
+}
+
+/// Spawns `command`, held for its stop: on Windows in a Job Object of its
+/// own (see the module), elsewhere as it is (its group is its stop,
+/// `sandbox_profile::own_session`).
+///
+/// # Errors
+/// When it does not start, or (Windows) when it cannot be put in its job:
+/// then it is ended before it ran, never left to run outside it.
+pub(crate) fn spawn_held(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    #[cfg(windows)]
+    {
+        windows_job::spawn(command)
+    }
+    #[cfg(not(windows))]
+    {
+        command.spawn()
+    }
 }
 
 /// One process of a snapshot: its pid, its parent's, and when it started
@@ -120,9 +235,10 @@ pub(crate) fn tree_of(entries: &[Entry], root: u32, own: u32) -> Result<Vec<u32>
     Ok(tree.into_iter().map(|entry| entry.pid).collect())
 }
 
-/// `TerminateProcess` on the tree `pid` leads (see the module): the root
-/// first, so it starts nothing more, then each child, each checked again
-/// to be the process the snapshot saw.
+/// The stop on Windows (see the module): `pid`'s job, when the app made
+/// one, then `TerminateProcess` on the tree it leads, the root first, so it
+/// starts nothing more, then each child, each checked again to be the
+/// process the snapshot saw.
 #[cfg(windows)]
 pub(crate) fn kill_process_group(pid: u32) {
     // SAFETY: GetCurrentProcessId only reads.
@@ -130,6 +246,7 @@ pub(crate) fn kill_process_group(pid: u32) {
     let entries = windows_tree::snapshot();
     match tree_of(&entries, pid, own) {
         Ok(tree) => {
+            windows_job::stop(pid);
             for member in tree {
                 let started = entries
                     .iter()
@@ -141,6 +258,192 @@ pub(crate) fn kill_process_group(pid: u32) {
         Err(refused) => {
             tracing::warn!(pid, ?refused, "a process-tree stop was refused");
         }
+    }
+}
+
+#[cfg(windows)]
+mod windows_job {
+    use std::collections::HashMap;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::os::windows::process::CommandExt as _;
+    use std::sync::{Mutex, OnceLock};
+
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+    };
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+        TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+    use windows::Win32::System::Threading::{
+        OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
+    };
+
+    /// No console window for what a run starts (`win_console`): the flags
+    /// are set whole here, so this one stays.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    /// A job, closed when dropped: closing it ends every process still in
+    /// it (`KILL_ON_JOB_CLOSE`).
+    struct Job(HANDLE);
+
+    // SAFETY: a job handle is a kernel handle, valid from any thread; it is
+    // only used under the registry's lock or by its single owner.
+    unsafe impl Send for Job {}
+
+    impl Drop for Job {
+        fn drop(&mut self) {
+            // SAFETY: the handle `new_job` opened, closed once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    impl Job {
+        /// How many processes are still in the job; 1 when it cannot be
+        /// read, so a job is never closed on a guess (closing ends what
+        /// it holds).
+        fn active(&self) -> u32 {
+            let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+            let size = u32::try_from(std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>())
+                .unwrap_or(0);
+            // SAFETY: one accounting struct of `size` bytes this frame owns.
+            let read = unsafe {
+                QueryInformationJobObject(
+                    Some(self.0),
+                    JobObjectBasicAccountingInformation,
+                    (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                    size,
+                    None,
+                )
+            };
+            if read.is_ok() {
+                info.ActiveProcesses
+            } else {
+                1
+            }
+        }
+    }
+
+    /// The jobs of the processes the app started, by the pid of the one it
+    /// started (its root).
+    fn jobs() -> std::sync::MutexGuard<'static, HashMap<u32, Job>> {
+        static JOBS: OnceLock<Mutex<HashMap<u32, Job>>> = OnceLock::new();
+        JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A new job that ends what it holds when it is closed.
+    fn new_job() -> windows::core::Result<Job> {
+        // SAFETY: an unnamed job with the default security.
+        let job = Job(unsafe { CreateJobObjectW(None, PCWSTR::null()) }?);
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let size =
+            u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(0);
+        // SAFETY: one limits struct of `size` bytes this frame owns.
+        unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size,
+            )
+        }?;
+        Ok(job)
+    }
+
+    /// Lets every thread of the suspended process `pid` run (it has one,
+    /// its first); an error when none could be.
+    fn resume(pid: u32) -> std::io::Result<()> {
+        // SAFETY: a snapshot handle, closed below.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) }?;
+        let mut entry = THREADENTRY32 {
+            dwSize: u32::try_from(std::mem::size_of::<THREADENTRY32>()).unwrap_or(0),
+            ..Default::default()
+        };
+        let mut resumed = 0;
+        // SAFETY: an entry sized as the API asks, on the snapshot above.
+        let mut more = unsafe { Thread32First(snap, &mut entry) }.is_ok();
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                // SAFETY: a handle to resume one thread, closed at once.
+                if let Ok(thread) =
+                    unsafe { OpenThread(THREAD_SUSPEND_RESUME, false, entry.th32ThreadID) }
+                {
+                    // SAFETY: the thread handle opened just above.
+                    if unsafe { ResumeThread(thread) } != u32::MAX {
+                        resumed += 1;
+                    }
+                    // SAFETY: as above.
+                    let _ = unsafe { CloseHandle(thread) };
+                }
+            }
+            // SAFETY: as for the first entry.
+            more = unsafe { Thread32Next(snap, &mut entry) }.is_ok();
+        }
+        // SAFETY: the snapshot handle opened above.
+        let _ = unsafe { CloseHandle(snap) };
+        if resumed == 0 {
+            return Err(std::io::Error::other(
+                "no thread of the process could be resumed",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Why a run's process was not started: it could not be held.
+    fn not_held(error: impl std::fmt::Display) -> std::io::Error {
+        std::io::Error::other(crate::tr!(
+            "The run's processes could not be held together for their stop, so it was not started: {error}",
+            error = error
+        ))
+    }
+
+    /// Starts `command` suspended, puts it in a job of its own, then lets
+    /// it run. A process that cannot be put in its job is ended before it
+    /// ran.
+    pub(super) fn spawn(
+        command: &mut std::process::Command,
+    ) -> std::io::Result<std::process::Child> {
+        let job = new_job().map_err(not_held)?;
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED.0);
+        let mut child = command.spawn()?;
+        let process = HANDLE(child.as_raw_handle());
+        // SAFETY: the job above and the process this call created, still
+        // suspended, by the handle its `Child` holds.
+        let held = unsafe { AssignProcessToJobObject(job.0, process) }
+            .map_err(std::io::Error::from)
+            .and_then(|()| resume(child.id()));
+        if let Err(error) = held {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(not_held(error));
+        }
+        let mut jobs = jobs();
+        // A job left with nothing in it goes (closing it ends nothing); one
+        // of a reused pid is replaced, which ends what it still held.
+        jobs.retain(|_, job| job.active() > 0);
+        jobs.insert(child.id(), job);
+        Ok(child)
+    }
+
+    /// Ends the job of the process `pid` the app started, when it made one,
+    /// and everything in it.
+    pub(super) fn stop(pid: u32) {
+        let Some(job) = jobs().remove(&pid) else {
+            return;
+        };
+        // SAFETY: the job's own handle; what it ends is only what the app
+        // put in it, and what that started.
+        if let Err(error) = unsafe { TerminateJobObject(job.0, 1) } {
+            tracing::warn!(pid, %error, "a run's job could not be ended; closing it ends it");
+        }
+        drop(job);
     }
 }
 

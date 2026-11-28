@@ -100,6 +100,22 @@ fn auto_is_refused_on_windows() {
     assert!(run.of("run.started").is_empty(), "{:?}", run.events);
 }
 
+/// Auto with every variable a played run sets (the runtime named by
+/// `JUNE_HERMES_COMMAND`, the backend, its log) is refused by the Windows
+/// guard itself, with its own sentence, before anything starts (lot X1,
+/// second pass, B6): never by a later check that happens to fail.
+#[test]
+#[ignore = "needs the Windows runtime bundle and a python for the played model"]
+fn auto_with_the_runs_environment_is_refused_by_the_windows_guard() {
+    let (run, _work) = played_run_with("auto-env", "rules", &["--mode", "auto", "--trust-folder"]);
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.of("run.started").is_empty(), "{:?}", run.events);
+    let finished = run.of("run.finished");
+    assert_eq!(finished.len(), 1, "{:?}", run.events);
+    let reason = finished[0]["reason"].as_str().unwrap_or_default();
+    assert!(reason.contains("Auto is off on Windows"), "{reason}");
+}
+
 /// The runtime and the played model, from the environment; a run that
 /// lacks them FAILS, never skips.
 fn played() -> (PathBuf, PathBuf) {
@@ -116,6 +132,11 @@ fn played() -> (PathBuf, PathBuf) {
 
 /// One run of `scenario` with the real runtime and the played model.
 fn played_run(name: &str, scenario: &str) -> (Run, PathBuf) {
+    played_run_with(name, scenario, &["--approvals", "deny"])
+}
+
+/// [`played_run`], with `flags` before the prompt.
+fn played_run_with(name: &str, scenario: &str, flags: &[&str]) -> (Run, PathBuf) {
     let (hermes, python) = played();
     let (work, data) = case(name);
     let backend = work.parent().unwrap().join("backend.cmd");
@@ -132,17 +153,19 @@ fn played_run(name: &str, scenario: &str) -> (Run, PathBuf) {
     .unwrap();
     let log = work.parent().unwrap().join("backend.log");
     let prompt = format!("SCENARIO={scenario} please");
+    let mut extra = flags.to_vec();
+    extra.extend(["--prompt", &prompt]);
     let run = run(
         &work,
         &data,
-        &["--approvals", "deny", "--prompt", &prompt],
+        &extra,
         &[
             ("SUBROSA_JUNE_API_BIN", backend.as_os_str()),
             ("JUNE_HERMES_COMMAND", hermes.as_os_str()),
             ("GUARD_BACKEND_LOG", log.as_os_str()),
         ],
     );
-    if run.of("run.started").is_empty() {
+    if run.of("run.started").is_empty() && !flags.contains(&"auto") {
         dump_logs(&data);
     }
     (run, work)

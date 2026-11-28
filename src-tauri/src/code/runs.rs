@@ -382,9 +382,7 @@ pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppErro
     // By its file name, never a URL made from the path: Windows' canonical
     // form (`\\?\C:\...`) holds a `?`, which a URL reads as its query (lot
     // X1, the run's record on the PC).
-    let options = sqlx_sqlite::SqliteConnectOptions::new()
-        .filename(&paths.database_path)
-        .create_if_missing(true);
+    let options = crate::db::open::options(&paths.database_path).create_if_missing(true);
     let pool = sqlx_sqlite::SqlitePoolOptions::new()
         .max_connections(2)
         .connect_with(options)

@@ -1804,6 +1804,65 @@ fn a_substitution_that_outlives_bash_is_seen() {
     assert!(runs.contains(&ls), "{runs:?}\n{errors}");
 }
 
+/// The wait for a line's process space pauses between two looks (lot X1,
+/// second pass, B8): a line that leaves a process alive 2 s costs the wait
+/// a few hundredths of a second of processor, where a loop with no pause
+/// burnt the 2 s. Linux only; measured in a copy of this test, alone, by
+/// the processor time of its children once ended.
+#[test]
+fn the_wait_for_a_lines_space_pauses_between_two_looks() {
+    const INNER: &str = "SUBROSA_X1_ORACLE_WAIT_INNER";
+    if macos_sandbox() || !oracle_here() {
+        return;
+    }
+    if std::env::var_os(INNER).is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "code::rules::oracle_tests::the_wait_for_a_lines_space_pauses_between_two_looks",
+            ])
+            .args(["--nocapture", "--test-threads=1"])
+            .env(INNER, "1")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        let err = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && out.contains("X1-WAIT-PAUSES"),
+            "{out}\n{err}"
+        );
+        return;
+    }
+    let children = || {
+        // SAFETY: an all-zero rusage is valid; getrusage fills it.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: a struct this frame owns.
+        assert_eq!(
+            unsafe { libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage) },
+            0
+        );
+        let time = |t: libc::timeval| {
+            Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
+        };
+        time(usage.ru_utime) + time(usage.ru_stime)
+    };
+    let world = World::new();
+    let before = children();
+    let started = Instant::now();
+    let (_, errors) = world.run("( read -r -t 2 _ <> <(:) ) & echo late", &world.next_tag());
+    let (elapsed, cpu) = (started.elapsed(), children() - before);
+    assert!(
+        elapsed >= Duration::from_millis(1500),
+        "not waited for: {elapsed:?}\n{errors}"
+    );
+    assert!(
+        cpu < Duration::from_millis(600),
+        "the wait burnt {cpu:?} in {elapsed:?}"
+    );
+    println!("X1-WAIT-PAUSES cpu={cpu:?} elapsed={elapsed:?}");
+}
+
 /// The fast oracle catches an engine that judges otherwise than bash
 /// runs: the last word of every judged run dropped on purpose.
 #[test]
