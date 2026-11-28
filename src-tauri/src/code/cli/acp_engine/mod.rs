@@ -22,7 +22,8 @@ mod session;
 mod spend;
 
 // Unix: its fake sessions run in process groups (lot X1).
-#[cfg(all(test, unix))]
+#[cfg(test)]
+#[cfg(unix)]
 mod facade_tests;
 
 use std::io::Write as _;

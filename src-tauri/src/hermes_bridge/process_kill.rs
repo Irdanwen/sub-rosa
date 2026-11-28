@@ -242,6 +242,6 @@ pub(crate) fn not_on_windows() -> std::io::Error {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
 #[path = "process_kill_tests.rs"]
 mod tests;
