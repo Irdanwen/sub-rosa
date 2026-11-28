@@ -648,6 +648,9 @@ fn a_tree_stop_takes_the_tree_and_no_other() {
         matches!(leftovers.child(spared).try_wait(), Ok(None)),
         "the stop of one tree took another"
     );
+    // Its own cleanup when it passes; the guard is for when it fails.
+    kill_process_group(leftovers.child(spared).id());
+    let _ = leftovers.child(spared).wait();
 }
 
 /// The guard of the Windows tests ends what it holds when a test fails:
@@ -786,6 +789,9 @@ fn a_detached_grandchild_goes_with_its_runs_job() {
         matches!(leftovers.child(spared).try_wait(), Ok(None)),
         "the stop of one run's job took another run"
     );
+    // Its own cleanup when it passes; the guard is for when it fails.
+    kill_process_group(leftovers.child(spared).id());
+    let _ = leftovers.child(spared).wait();
 }
 
 /// What a function of macOS and Linux says on Windows: an error, in the
