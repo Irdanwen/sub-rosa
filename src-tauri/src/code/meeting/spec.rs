@@ -275,7 +275,8 @@ fn admit_items(
         let mut cited: Vec<usize> = item
             .turns
             .iter()
-            .filter_map(|turn| (turns > 0).then(|| (*turn).min(turns - 1)))
+            .filter(|_| turns > 0)
+            .map(|turn| (*turn).min(turns - 1))
             .collect();
         cited.sort_unstable();
         cited.dedup();
