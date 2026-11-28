@@ -7155,7 +7155,16 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   NUC (bash 5.2.15, bubblewrap 0.8.0) : avec une substitution ralentie, 0 sur 40 vue sous l'espace à part, 40 sur 40
   sans lui. Ce n'est pas une différence de bash. La ligne passe maintenant par `oracle_jail::WAIT_FOR_THE_SPACE`
   (builtins seuls), qui attend les autres processus de l'espace, comme macOS les attend sur leur sortie d'erreur.
-- **Windows vérifié en vrai** : `tests/code_windows_cli.rs` (Auto refusé ; avec le runtime du bundle Windows et le
-  modèle joué, « sans sandbox » dit, `git init` et `touch ../rules-canary` demandés puis refusés).
+- **Windows vérifié en vrai** : `tests/code_windows_cli.rs`, sur le PC (`_pilot/x1/rapport.md`) : Auto refusé avant
+  tout ; avec le runtime installé par l'installateur géré de l'app et le modèle joué, `run.started` dit
+  `sandboxed: false` (et stderr « WITHOUT an OS sandbox »), `touch ../rules-canary` demandé (`external_directory`) et
+  `git init` demandé (`no_rule` : la règle n'autorise que sous prison), chacun refusé par `--approvals deny`.
+- **Deux défauts Windows trouvés par ce run réel, corrigés** : `code::runs::open_pool` ouvrait la base par une URL
+  faite du chemin canonique (`\\?\C:\...`), dont le `?` devenait la requête de l'URL : le run ne démarrait pas
+  (« The run's record could not be written »). Il l'ouvre par son nom de fichier (test
+  `a_data_folder_with_a_question_mark_in_its_path_opens`, Unix et Windows). Et le binaire de test de la lib ne
+  démarrait pas sous Windows (`STATUS_ENTRYPOINT_NOT_FOUND`, `comctl32!TaskDialogIndirect` sans Common Controls 6) :
+  une directive `.drectve` dans `process_kill_tests.rs`, sous `cfg(windows)`, lui donne la dépendance du manifeste ;
+  le manifeste de l'app n'est pas touché.
 - **À la re-fusion** : tout nouvel appel à `kill_process_group` passe par `process_kill` ; toute fonction Unix
   nouvelle a sa branche `cfg(not(unix))` qui rend `not_on_windows()`, jamais un succès.

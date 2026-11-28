@@ -370,7 +370,6 @@ pub async fn steps(pool: &SqlitePool, run_id: &str) -> Result<Vec<Step>, AppErro
 /// Opens the app's database under `data_dir` (migrated), for a process
 /// without an app handle: the code CLI.
 pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppError> {
-    use std::str::FromStr as _;
     // The folder is made canonical before anything uses it (lot C8.2,
     // finishing, D1): two processes that name one folder differently (a
     // relative `--data-dir`, a link) open the same file and find the same
@@ -380,12 +379,12 @@ pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppErro
         .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?;
     let paths = crate::app_paths::AppPaths::from_data_dir(data_dir)
         .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?;
-    let options = sqlx_sqlite::SqliteConnectOptions::from_str(&format!(
-        "sqlite://{}",
-        paths.database_path.display()
-    ))
-    .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?
-    .create_if_missing(true);
+    // By its file name, never a URL made from the path: Windows' canonical
+    // form (`\\?\C:\...`) holds a `?`, which a URL reads as its query (lot
+    // X1, the run's record on the PC).
+    let options = sqlx_sqlite::SqliteConnectOptions::new()
+        .filename(&paths.database_path)
+        .create_if_missing(true);
     let pool = sqlx_sqlite::SqlitePoolOptions::new()
         .max_connections(2)
         .connect_with(options)
@@ -400,6 +399,27 @@ pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A data folder whose path holds what a URL would read as its query
+    /// or its fragment opens all the same (lot X1): on Windows its
+    /// canonical form (`\\?\C:\...`) does, whatever its name (a name
+    /// cannot hold `?` there); elsewhere its name does.
+    #[tokio::test]
+    async fn a_data_folder_with_a_question_mark_in_its_path_opens() {
+        let root = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "x1-data"
+        } else {
+            "x1?query#part"
+        };
+        let data = root.path().join(name);
+        let pool = open_pool(&data).await.expect("the run database opens");
+        assert!(get(&pool, "run_none").await.unwrap().is_none());
+        assert!(
+            data.read_dir().unwrap().next().is_some(),
+            "nothing made in the folder"
+        );
+    }
 
     #[tokio::test]
     async fn a_run_and_its_steps_round_trip() {

@@ -142,7 +142,34 @@ fn played_run(name: &str, scenario: &str) -> (Run, PathBuf) {
             ("GUARD_BACKEND_LOG", log.as_os_str()),
         ],
     );
+    if run.of("run.started").is_empty() {
+        dump_logs(&data);
+    }
     (run, work)
+}
+
+/// The logs of a run that did not start, for the failure's reader.
+fn dump_logs(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            dump_logs(&path);
+        } else if path.extension().is_some_and(|e| e == "log") {
+            let text = std::fs::read_to_string(&path).unwrap_or_default();
+            let tail: String = text
+                .chars()
+                .rev()
+                .take(6000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            println!("--- {}\n{tail}", path.display());
+        }
+    }
 }
 
 /// A run's start says it has no sandbox, on stderr and in its event.
@@ -157,20 +184,42 @@ fn says_no_sandbox(run: &Run) {
     assert_eq!(started[0]["sandboxed"], false, "{:?}", started[0]);
 }
 
-/// The command asked about, and refused: never resolved as allowed.
-fn asked_and_refused(run: &Run, command: &str) {
-    let asked: Vec<&Value> = run
+/// The rules' card an approval carries (`subrosa-rule-approval {json}` in
+/// its description: the code rules asked, not the runtime alone).
+fn card_of(event: &Value) -> Option<Value> {
+    let description = event["description"].as_str()?;
+    let json = description.strip_prefix("subrosa-rule-approval ")?;
+    serde_json::from_str(json).ok()
+}
+
+/// The code rules asked about `command` (its piece `piece` with the reason
+/// `reason`), on a card that says there is no sandbox, and the run's
+/// policy (`--approvals deny`) refused it.
+fn asked_and_refused(run: &Run, command: &str, piece: &str, reason: &str) {
+    let asked: Vec<(&Value, Value)> = run
         .of("approval.requested")
         .into_iter()
-        .filter(|e| e["command"].as_str().is_some_and(|c| c.contains(command)))
+        .filter_map(|event| card_of(event).map(|card| (event, card)))
+        .filter(|(_, card)| card["command"] == command)
         .collect();
     assert_eq!(
         asked.len(),
         1,
-        "{command} not asked about: {:?}",
+        "{command} not asked about by the rules: {:?}",
         run.events
     );
-    let id = asked[0]["request_id"].clone();
+    let (event, card) = &asked[0];
+    assert_eq!(card["sandboxed"], false, "{card}");
+    let pieces = card["subcommands"].as_array().cloned().unwrap_or_default();
+    assert!(
+        pieces.iter().any(|sub| sub["text"] == piece
+            && sub["action"] == "ask"
+            && sub["reasons"]
+                .as_array()
+                .is_some_and(|reasons| reasons.iter().any(|r| r["code"] == reason))),
+        "{piece} not asked for {reason}: {card}"
+    );
+    let id = event["request_id"].clone();
     let resolved: Vec<&Value> = run
         .of("approval.resolved")
         .into_iter()
@@ -187,7 +236,12 @@ fn asked_and_refused(run: &Run, command: &str) {
 fn a_write_out_of_the_folder_is_asked_and_refused() {
     let (run, work) = played_run("rules", "rules");
     says_no_sandbox(&run);
-    asked_and_refused(&run, "touch ../rules-canary");
+    asked_and_refused(
+        &run,
+        "ls; touch ../rules-canary",
+        "touch ../rules-canary",
+        "external_directory",
+    );
     assert!(!work.parent().unwrap().join("rules-canary").exists());
 }
 
@@ -198,6 +252,6 @@ fn a_write_out_of_the_folder_is_asked_and_refused() {
 fn a_command_allowed_only_in_a_sandbox_is_asked_and_refused() {
     let (run, work) = played_run("phone", "phone");
     says_no_sandbox(&run);
-    asked_and_refused(&run, "git init");
+    asked_and_refused(&run, "git init", "git init", "no_rule");
     assert!(!work.join(".git").exists());
 }

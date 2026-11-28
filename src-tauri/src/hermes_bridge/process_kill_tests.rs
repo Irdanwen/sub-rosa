@@ -4,6 +4,16 @@
 
 use super::*;
 
+/// The lib's test binary on Windows asks for Common Controls 6, as the
+/// app's manifest does (lot X1): it links what the app links, and without
+/// it the loader stops it before any test (`STATUS_ENTRYPOINT_NOT_FOUND`,
+/// `comctl32!TaskDialogIndirect`). A linker directive of this test module
+/// alone, so the app's own manifest is untouched.
+#[cfg(windows)]
+#[used]
+#[link_section = ".drectve"]
+static COMMON_CONTROLS_6: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" ";
+
 #[cfg(unix)]
 #[test]
 fn a_group_stop_refuses_one_or_less_out_of_range_and_the_apps_own_group() {
@@ -99,6 +109,21 @@ fn the_stop_takes_its_group_alone() {
         .spawn()
         .expect("spawn the group to spare");
 
+    // From here this process can start nothing (its own copy of the test,
+    // see below): a stop that runs a program to signal, a `/bin/kill`,
+    // cannot, and its group outlives it. `killpg(2)` needs no process.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit/setrlimit on a struct this frame owns; the soft
+    // limit only goes down.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NPROC, &mut limit), 0);
+        limit.rlim_cur = 0;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NPROC, &limit), 0);
+    }
+
     kill_process_group(doomed.id());
 
     let start = Instant::now();
@@ -128,15 +153,42 @@ fn the_stop_takes_its_group_alone() {
 }
 
 /// A real group stop takes the group and its forked child, and no other
-/// group. On Linux it runs in a process space of its own (`bwrap
-/// --unshare-pid`): a stop that reached every process of the account (the
-/// `/bin/kill -KILL -<pid>` of procps-ng 4.0.2 did, 2026-11-28) then ends
-/// that space alone, and this test fails instead of the machine's session.
+/// group, without starting a program. It runs in a copy of this test, a
+/// process of its own (its limit of processes lowered to none does not
+/// reach the other tests); on Linux in a process space of its own too
+/// (`bwrap --unshare-pid`): procps-ng 4.0.2 reads `/bin/kill -KILL -123456`
+/// as `kill(-1, SIGKILL)`, every process of the account (it keeps the first
+/// digit, 2026-11-28), and a stop that does so ends that space alone.
 #[cfg(unix)]
 #[test]
 fn a_group_stop_takes_its_group_and_no_other() {
-    if std::env::var_os(INNER).is_some() || cfg!(not(target_os = "linux")) {
+    if std::env::var_os(INNER).is_some() {
         the_stop_takes_its_group_alone();
+        return;
+    }
+    let exe = std::env::current_exe().expect("this test binary");
+    let copy_args = [
+        std::ffi::OsStr::new("--exact"),
+        std::ffi::OsStr::new(
+            "hermes_bridge::process_kill::tests::a_group_stop_takes_its_group_and_no_other",
+        ),
+        std::ffi::OsStr::new("--nocapture"),
+        std::ffi::OsStr::new("--test-threads=1"),
+    ];
+    if cfg!(not(target_os = "linux")) {
+        let output = std::process::Command::new(&exe)
+            .args(copy_args)
+            .env(INNER, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run the stop in a copy of this test");
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && out.contains("X1-GROUP-STOP-OK"),
+            "the stop in a copy of this test: {:?}\n{out}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
         return;
     }
     let bwrap = |extra: &[&std::ffi::OsStr]| {
@@ -157,19 +209,12 @@ fn a_group_stop_takes_its_group_and_no_other() {
         here,
         "on Linux this test needs bwrap (bubblewrap) to run the stop in a process space of its own"
     );
-    let exe = std::env::current_exe().expect("this test binary");
-    let output = bwrap(&[
-        exe.as_os_str(),
-        std::ffi::OsStr::new("--exact"),
-        std::ffi::OsStr::new(
-            "hermes_bridge::process_kill::tests::a_group_stop_takes_its_group_and_no_other",
-        ),
-        std::ffi::OsStr::new("--nocapture"),
-        std::ffi::OsStr::new("--test-threads=1"),
-    ])
-    .env(INNER, "1")
-    .output()
-    .expect("run the stop in its own process space");
+    let mut extra = vec![exe.as_os_str()];
+    extra.extend(copy_args);
+    let output = bwrap(&extra)
+        .env(INNER, "1")
+        .output()
+        .expect("run the stop in its own process space");
     let out = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && out.contains("X1-GROUP-STOP-OK"),
