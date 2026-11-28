@@ -15,18 +15,9 @@ use super::vet::interface_symbols;
 use super::{parse_proposal, CheckFile, CheckKind, Decision, Ecosystem, Reason};
 use crate::domain::types::CriterionVerdictDto;
 
-fn fixture(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/council/checks/fixtures")
-            .join(name),
-    )
-    .unwrap()
-}
-
-fn reason(rule: &'static str) -> Reason {
-    Reason::new(rule, "", 0, "")
-}
+#[path = "tests_support.rs"]
+mod support;
+use support::*;
 
 // --- The staging block ----------------------------------------------------
 
@@ -253,83 +244,6 @@ fn node_junit_tells_an_assertion_from_a_type_error_and_a_missing_import() {
     }
 }
 
-const TOKEN: &str = "0123456789abcdef0123456789abcdef";
-
-fn phase(
-    nodeid: &str,
-    when: &str,
-    outcome: &str,
-    crash: Option<(&str, u64, &str)>,
-) -> serde_json::Value {
-    let mut value = serde_json::json!({"nodeid": nodeid, "when": when, "outcome": outcome});
-    if let Some((path, line, message)) = crash {
-        value["path"] = path.into();
-        value["line"] = line.into();
-        value["message"] = message.into();
-        // Shown and raised there, unless the test says otherwise.
-        value["where"] = serde_json::json!([path.strip_prefix("/w/tree/").unwrap_or(path), line]);
-        value["raised_at"] = serde_json::json!([path, line]);
-        // The class, as the plugin records it.
-        value["exception"] =
-            if message.starts_with("AssertionError") || message.starts_with("assert ") {
-                "assertion"
-            } else if message.starts_with("Failed:") {
-                "failed"
-            } else {
-                "other"
-            }
-            .into();
-    }
-    value
-}
-
-/// The app's pytest plugin's report, as `exec`'s boot script writes it.
-fn pytest_report(collected: &[&str], phases: Vec<serde_json::Value>) -> String {
-    serde_json::json!({"token": TOKEN, "collected": collected, "phases": phases, "collect_errors": []}).to_string()
-}
-
-fn pytest_red() -> String {
-    let t = "tests/test_slug.py";
-    pytest_report(
-        &[
-            "tests/test_slug.py::test_lowercases",
-            "tests/test_slug.py::test_none",
-            "tests/test_slug.py::test_later",
-            "tests/test_slug.py::TestSlug::test_ok",
-        ],
-        vec![
-            phase(
-                "tests/test_slug.py::test_lowercases",
-                "setup",
-                "passed",
-                None,
-            ),
-            phase(
-                "tests/test_slug.py::test_lowercases",
-                "call",
-                "failed",
-                Some((
-                    "/w/tree/tests/test_slug.py",
-                    5,
-                    "AssertionError: assert 'Hello World' == 'hello-world'",
-                )),
-            ),
-            phase(
-                "tests/test_slug.py::test_none",
-                "call",
-                "failed",
-                Some((
-                    "/w/tree/tests/test_slug.py",
-                    9,
-                    "TypeError: 'NoneType' object is not iterable",
-                )),
-            ),
-            phase("tests/test_slug.py::test_later", "setup", "skipped", None),
-            phase(&format!("{t}::TestSlug::test_ok"), "call", "passed", None),
-        ],
-    )
-}
-
 #[test]
 fn pytest_junit_tells_an_assertion_from_a_collection_error() {
     let files = vec!["tests/test_slug.py".to_string()];
@@ -419,15 +333,6 @@ fn vitest_and_jest_reports_are_read_strictly() {
 }
 
 // --- Judging: the exit code decides --------------------------------------
-
-fn passed(file: &str, name: &str) -> outcome::TestResult {
-    outcome::TestResult {
-        file: file.into(),
-        name: name.into(),
-        status: TestStatus::Passed,
-        detail: String::new(),
-    }
-}
 
 #[test]
 fn a_report_of_passes_from_a_run_that_did_not_exit_zero_is_no_green() {
@@ -533,58 +438,6 @@ fn a_red_is_read_only_from_the_failed_tests_exit_and_every_test_on_an_assertion(
 }
 
 // --- The store ----------------------------------------------------------
-
-struct Place {
-    _dir: tempfile::TempDir,
-    data: std::path::PathBuf,
-    folder: std::path::PathBuf,
-}
-
-fn place() -> Place {
-    let dir = tempfile::tempdir().unwrap();
-    let base = dir.path().canonicalize().unwrap();
-    let data = base.join("data");
-    let folder = base.join("project");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::create_dir_all(&folder).unwrap();
-    Place {
-        _dir: dir,
-        data,
-        folder,
-    }
-}
-
-fn adopted(store: &Store) -> store::Manifest {
-    let files = vec![
-        CheckFile {
-            path: "tests/a.test.mjs".into(),
-            content: "one".into(),
-        },
-        CheckFile {
-            path: "tests/b.test.mjs".into(),
-            content: "two".into(),
-        },
-    ];
-    let tests: outcome::Expected = [
-        ("tests/a.test.mjs".to_string(), vec!["a".to_string()]),
-        ("tests/b.test.mjs".to_string(), vec!["b".to_string()]),
-    ]
-    .into();
-    store
-        .adopt(
-            "task-1",
-            Ecosystem::NodeTest,
-            CheckKind::RedGreen,
-            &files,
-            &tests,
-            "grok-code-fast-1",
-        )
-        .unwrap()
-}
-
-fn batch_dir(store: &Store, batch: &str) -> std::path::PathBuf {
-    store.root().join("tasks/task-1/adopted").join(batch)
-}
 
 #[test]
 fn the_store_gives_back_what_was_adopted_and_nothing_else() {
@@ -795,18 +648,6 @@ fn the_seat_sees_the_checks_never_their_output_nor_the_builders_code() {
 
 // --- The verdict's rule -----------------------------------------------------
 
-fn criteria() -> Vec<CriterionVerdictDto> {
-    ["satisfied", "unsatisfied", "unverifiable"]
-        .iter()
-        .map(|status| CriterionVerdictDto {
-            statement: "s".into(),
-            status: (*status).into(),
-            evidence: "e".into(),
-            seat: "conformance".into(),
-        })
-        .collect()
-}
-
 #[test]
 fn checks_that_are_not_green_take_every_pass_away() {
     let statuses = |criteria: &[CriterionVerdictDto]| {
@@ -973,83 +814,6 @@ fn a_check_with_characters_outside_ascii_is_read_not_crashed_on() {
 
 // --- Adoption, step 0 and the seat played --------------------------------
 
-struct Played {
-    /// What step 0 returns for the batch.
-    runs: fn(&super::Proposal) -> Vec<Run>,
-    /// Runs on step 0 itself (the probe's runs are not counted).
-    calls: std::sync::atomic::AtomicUsize,
-}
-
-/// The module the cards of these tests name, at step 0.
-const STEP_ZERO_SLUG: &str = "export function slugify(text) {\n  return text;\n}\n";
-
-impl super::StepZero for Played {
-    fn run(&self, proposal: &super::Proposal) -> Result<Vec<Run>, super::exec::Failure> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok((self.runs)(proposal))
-    }
-
-    /// Step 0 as played; a probe's wrong implementation fails every test.
-    fn run_over(
-        &self,
-        proposal: &super::Proposal,
-        overlay: &[CheckFile],
-        _shared: bool,
-    ) -> Result<Vec<Run>, super::exec::Failure> {
-        if overlay.is_empty() {
-            self.run(proposal)
-        } else {
-            Ok(all_red(proposal))
-        }
-    }
-
-    fn read(&self, path: &str) -> Option<String> {
-        (path == "src/slug.mjs").then(|| STEP_ZERO_SLUG.to_string())
-    }
-}
-
-/// Every test of the batch red on an assertion, the runner's failed exit.
-fn all_red(proposal: &super::Proposal) -> Vec<Run> {
-    proposal
-        .files
-        .iter()
-        .map(|file| Run {
-            files: vec![file.path.clone()],
-            exit: Some(1),
-            tests: Some(vec![outcome::TestResult {
-                file: file.path.clone(),
-                name: "t".into(),
-                status: TestStatus::Assertion,
-                detail: String::new(),
-            }]),
-            ..Run::default()
-        })
-        .collect()
-}
-
-fn card<'a>(kind: CheckKind) -> super::Card<'a> {
-    super::Card {
-        task_id: "task-a",
-        kind,
-        interface: super::corpus_tests::JS_INTERFACE,
-        author_model: "grok-4-3",
-        builder_model: "qwen3-coder-480b-a35b-instruct-turbo",
-        returned: false,
-    }
-}
-
-fn reply_of(name: &str, kind: &str) -> String {
-    let file = super::corpus_tests::files_of(kind)
-        .into_iter()
-        .find(|file| file.ends_with(name))
-        .unwrap();
-    let (proposal, _) = super::corpus_tests::as_proposal(&file);
-    format!(
-        "```subrosa-checks\n{}\n```",
-        serde_json::json!({"ecosystem": proposal.ecosystem, "files": proposal.files})
-    )
-}
-
 #[test]
 fn a_check_the_gate_refuses_never_reaches_the_jail() {
     let place = place();
@@ -1147,14 +911,6 @@ fn adoption_holds_the_kind_and_the_families() {
         super::adopt(&store, &unknown, &reply, &step),
         super::Adoption::Refused(_)
     ));
-}
-
-fn timeline_of(folder: &Path, data: &Path) -> (crate::code::timeline::Store, String) {
-    let timeline =
-        crate::code::timeline::Store::open(&data.join(crate::code::timeline::TIMELINE_DIR), folder)
-            .unwrap();
-    let tree = timeline.snapshot().unwrap();
-    (timeline, tree)
 }
 
 #[test]
@@ -1985,19 +1741,6 @@ fn an_answer_is_read_to_a_bound_and_what_is_kept_is_cut() {
 }
 
 // --- Pass 6: the author's round, the domain, the seat's model ----------------
-
-fn proved_on(input: &str, builder: &str, rival: &str) -> objection::Contestation {
-    objection::Contestation {
-        proved: true,
-        set_aside: None,
-        input: input.into(),
-        builder: Some(objection::Outcome::Value(builder.into())),
-        rival: Some(objection::Outcome::Value(rival.into())),
-        why: String::new(),
-        detail: String::new(),
-        proposal: None,
-    }
-}
 
 /// The author is told the input and both results, never which is the
 /// builder's: the order is the seed's, and no word names a side.
