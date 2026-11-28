@@ -1829,7 +1829,7 @@ fn the_wait_for_a_lines_space_pauses_between_two_looks() {
         let out = String::from_utf8_lossy(&output.stdout);
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(
-            output.status.success() && out.contains("X1-WAIT-PAUSES"),
+            output.status.success() && err.contains("X1-WAIT-PAUSES"),
             "{out}\n{err}"
         );
         return;
