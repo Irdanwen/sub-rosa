@@ -165,6 +165,22 @@ What this does not show:
   rate. The real gate, a person's acceptance over real reviews and the
   corrections they make again, stays to be measured.
 
+## Mutations
+
+One campaign on a copy of the final tree, its own cargo target without
+debug information (the NUC's `mut-c85` lane), the jail's barrier compared
+before and after each mutant: 18 mutants, 18 killed, each by the test of
+its guard, among them a pending rule in force without the person's accept,
+a learned rule that wins over a stricter one, an `allow` admitted or read
+from the rules' file, a rule born of untrusted text, a planted text never
+flagged, a refused rule proposed again, the provenance lost, a secret
+file's part kept, a learned rule on `secret_file` read, `AGENTS.md` not
+written yet the rule accepted, the prompt unmasked, the service deciding
+without the overlay, a learned ask offered "always" and a reply off the
+schema read. One survived its first run (a learned deny for a program named
+by its path, which the identity check alone covers when the path is in the
+project): its witness was added, and it was killed.
+
 ## Consequences
 
 - A correction made once can stop being made again, in every engine that
