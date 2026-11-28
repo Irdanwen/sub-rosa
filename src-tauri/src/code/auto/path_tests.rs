@@ -195,6 +195,14 @@ impl Bench {
         let data = base.join("data");
         std::fs::create_dir_all(&data).unwrap();
         let profile = base.join("jail.sb");
+        // The CLI's jail is macOS's (a `sandbox-exec` profile): elsewhere
+        // there is no bench, as there is none without Python.
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (&data, &folder, &profile);
+            return None;
+        }
+        #[cfg(target_os = "macos")]
         std::fs::write(
             &profile,
             crate::hermes_bridge::headless::cli_jail_profile_for_tests(&data, &folder, &[])

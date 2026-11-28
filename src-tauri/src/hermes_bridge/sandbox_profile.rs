@@ -10,7 +10,9 @@
 //! runtime, the app) stay read-only to it, and the app writes them from
 //! outside before each start.
 
-#[cfg(target_os = "macos")]
+// Every unix build: the run folders (`runs`, `run_workdir_for`) are
+// not macOS's alone.
+#[cfg_attr(not(unix), allow(unused_imports))]
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]

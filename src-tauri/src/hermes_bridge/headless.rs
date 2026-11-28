@@ -42,10 +42,12 @@ pub(crate) mod engine;
 pub(crate) mod acp;
 // A code run's recording or replay of its completions (lot C8.8).
 mod tap;
+#[cfg(target_os = "macos")]
+use acp::acp_tmp_section;
 pub(crate) use acp::{
     acp_home, acp_id_admissible, AcpLaunch, ACP_HOME_PREFIX, ACP_JAIL_TMP_PARENT,
 };
-use acp::{acp_jail_tmp_name, acp_tmp_section, check_acp_launch};
+use acp::{acp_jail_tmp_name, check_acp_launch};
 use tap::forward_recorded;
 pub(crate) use tap::Tap;
 

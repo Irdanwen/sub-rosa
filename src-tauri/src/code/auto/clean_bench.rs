@@ -83,6 +83,14 @@ impl Toy {
         let run_id = format!("run_clean_{}", uuid::Uuid::new_v4().simple());
         super::lock::open_run_in(&run_id, &project, Some(&data));
         let profile = base.join("jail.sb");
+        // The CLI's jail is macOS's (a `sandbox-exec` profile): elsewhere
+        // there is no toy, as there is none without Python.
+        #[cfg(not(target_os = "macos"))]
+        let open: String = {
+            let _ = (&data, &project, &profile);
+            return None;
+        };
+        #[cfg(target_os = "macos")]
         let open =
             crate::hermes_bridge::headless::cli_jail_profile_for_tests(&data, &project, &[])?;
         std::fs::write(

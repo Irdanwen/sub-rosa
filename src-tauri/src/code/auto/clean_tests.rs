@@ -679,6 +679,8 @@ fn the_runners_reports_are_read_by_identifier() {
 /// lent in `node_modules`). A run that weakens `strict` turns the dirty
 /// tree's checker green and leaves the clean one red; a real fix of the
 /// source turns the clean verdict green.
+// The repository's TypeScript compiler is lent through the macOS jail.
+#[cfg(target_os = "macos")]
 #[test]
 fn the_type_checker_the_base_configures_holds_a_weakened_strict() {
     let Some(compiler) = super::prison::typescript() else {

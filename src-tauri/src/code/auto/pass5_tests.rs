@@ -393,6 +393,8 @@ fn jest_and_vitest_say_which_added_files_they_collect() {
 /// P4: a suppression the type checker obeys, added by the run, makes the
 /// type check "types not verified" (never green, never counted, never a
 /// question), with the diff; `x!` is code.
+// The repository's TypeScript compiler is lent through the macOS jail.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_suppression_the_type_checker_obeys_is_never_a_green() {
     let Some(compiler) = super::prison::typescript() else {
