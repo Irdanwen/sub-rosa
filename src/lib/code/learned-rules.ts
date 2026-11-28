@@ -9,9 +9,16 @@ import { invoke } from "@tauri-apps/api/core";
 import { t } from "../i18n";
 import type { HunkComment } from "./hunks";
 
+/** What an instruction tells the agent (lot C8.5, second pass): a closed
+ * list, and none permits. Rust writes the sentence, from the same catalog
+ * as {@link learnedRuleText}. */
+export type InstructionKind = "never" | "ask_before" | "avoid" | "prefer";
+
+export const INSTRUCTION_KINDS: InstructionKind[] = ["never", "avoid", "ask_before", "prefer"];
+
 export type LearnedRule =
-  | { kind: "instruction"; text: string }
-  | { kind: "permission"; tool: string; pattern: string; action: "ask" | "deny" | string };
+  | { type: "instruction"; kind: InstructionKind; object: string; over?: string }
+  | { type: "permission"; tool: string; pattern: string; action: "ask" | "deny" | string };
 
 export type LearnedOrigin = {
   signal: string;
@@ -20,6 +27,8 @@ export type LearnedOrigin = {
   at: string;
   path: string;
   part_print: string;
+  /** The run's chat was deleted since; the rule stays as answered. */
+  run_gone?: boolean;
 };
 
 export type LearnedProposal = {
@@ -28,6 +37,9 @@ export type LearnedProposal = {
   proposed: LearnedRule;
   why: string;
   from: LearnedOrigin[];
+  /** What the card attributes the rule to: the person's words, or what they
+   * reverted (never "your comment" for reverts alone). */
+  basis: "comment" | "reverts";
   state: "pending" | "accepted" | "refused" | "withdrawn";
   edited: boolean;
   written?: string;
@@ -84,9 +96,22 @@ export function answerLearnedRule(
   return call({ action: "answer", sessionId, id, ...answer });
 }
 
-/** A rule as the person reads it. */
+/** A rule as the person reads it: an instruction exactly as Rust writes it
+ * in AGENTS.md (the same sentences, the same catalog). */
 export function learnedRuleText(rule: LearnedRule): string {
-  if (rule.kind === "instruction") return rule.text;
+  if (rule.type === "instruction") {
+    const object = rule.object.trim();
+    switch (rule.kind) {
+      case "never":
+        return t("Never: “{object}”.", { object });
+      case "ask_before":
+        return t("Ask the person first, before: “{object}”.", { object });
+      case "avoid":
+        return t("Avoid: “{object}”.", { object });
+      case "prefer":
+        return t("Prefer “{object}” to “{over}”.", { object, over: (rule.over ?? "").trim() });
+    }
+  }
   const asks = rule.action === "ask";
   switch (rule.tool) {
     case "terminal":
@@ -105,18 +130,35 @@ export function learnedRuleText(rule: LearnedRule): string {
   }
 }
 
-/** Where a rule comes from, in a sentence. */
-export function learnedOriginText(from: LearnedOrigin[]): string {
-  const worded = from.filter((origin) => origin.gesture !== "revert");
-  const reverted = from.length - worded.length;
+/** The kinds as the edit menu names them. */
+export function instructionKindLabel(kind: InstructionKind): string {
+  switch (kind) {
+    case "never":
+      return t("Never");
+    case "ask_before":
+      return t("Ask first");
+    case "avoid":
+      return t("Avoid");
+    case "prefer":
+      return t("Prefer");
+  }
+}
+
+/** Where a rule comes from, in a sentence: the comment only when Rust
+ * attributes it to the person's words. */
+export function learnedOriginText(proposal: Pick<LearnedProposal, "basis" | "from">): string {
+  if (proposal.basis === "reverts") {
+    return t("From {count} parts you reverted.", { count: proposal.from.length });
+  }
+  const worded = proposal.from.filter((origin) => origin.gesture !== "revert");
   const first = worded[0];
-  if (first && reverted === 0) {
-    return worded.length === 1
-      ? t("From your comment on {path}.", { path: first.path })
-      : t("From {count} of your comments.", { count: worded.length });
-  }
-  if (first) {
-    return t("From your comment on {path}, and from what you reverted.", { path: first.path });
-  }
-  return t("From {count} parts you reverted.", { count: reverted });
+  if (!first) return t("From {count} parts you reverted.", { count: proposal.from.length });
+  return worded.length === 1
+    ? t("From your comment on {path}.", { path: first.path })
+    : t("From {count} of your comments.", { count: worded.length });
+}
+
+/** Whether a chat a rule comes from was deleted since. */
+export function learnedRunGone(proposal: Pick<LearnedProposal, "from">): boolean {
+  return proposal.from.some((origin) => origin.run_gone === true);
 }

@@ -38,13 +38,34 @@ export function exceptionsFor(root) {
   return Object.fromEntries(entries);
 }
 
+/** The held files (under the ceiling, held at their size): kept, each
+ * lowered to its size now, never raised. */
+export function heldFor(root, previous = {}) {
+  const held = {};
+  for (const [path, recorded] of Object.entries(previous)) {
+    let lines;
+    try {
+      lines = readFileSync(join(root, path), "utf8").split("\n").length;
+    } catch {
+      continue;
+    }
+    held[path] = Math.min(recorded, lines);
+  }
+  return held;
+}
+
 function main() {
   const root = process.cwd();
   const exceptions = exceptionsFor(root);
-  writeFileSync(
-    resolve(root, "file-size-ratchet.json"),
-    `${JSON.stringify({ ceiling: CEILING, exceptions }, null, 2)}\n`,
-  );
+  const path = resolve(root, "file-size-ratchet.json");
+  let previous = {};
+  try {
+    previous = JSON.parse(readFileSync(path, "utf8")).held ?? {};
+  } catch {
+    previous = {};
+  }
+  const held = heldFor(root, previous);
+  writeFileSync(path, `${JSON.stringify({ ceiling: CEILING, exceptions, held }, null, 2)}\n`);
   process.stdout.write(
     `${Object.keys(exceptions).length} files above ${CEILING} lines recorded.\n`,
   );

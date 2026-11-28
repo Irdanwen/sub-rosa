@@ -135,3 +135,12 @@ pub mod timeline;
 pub mod toolchain;
 #[cfg(desktop)]
 pub mod trust;
+
+/// What the code surface forgets of a desktop chat the person deleted: the
+/// secret files it was allowed, and, for the learned rules, that its runs
+/// are gone (the rules stay as the person answered them, ADR-0145).
+#[cfg(desktop)]
+pub async fn forget_deleted_chat(app: &tauri::AppHandle, session_id: &str) {
+    rules::secret_sessions::forget(&[session_id]);
+    learned::commands::chat_deleted(app, session_id).await;
+}

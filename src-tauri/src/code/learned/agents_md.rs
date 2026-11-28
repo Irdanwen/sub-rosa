@@ -4,14 +4,16 @@
 //!
 //! The file is in the working folder, which the agent can write: it is
 //! read and written through the confined root (`code::confined`), never
-//! through a link. A link, a folder or a file too large at that name is
-//! refused, and nothing is written. The rule goes, as one bullet, at the
+//! through a link. A link, a folder, a file too large or a file with more
+//! than one name (a hard link, read on its descriptor) at that name is
+//! refused, and nothing is written. The line is the app's own sentence
+//! (`super::line`), never the model's. The rule goes, as one bullet, at the
 //! end of the section [`HEADING`] (made at the end of the file when it is
 //! not there); a rule the section already holds is not written twice.
 
 use std::path::Path;
 
-use crate::code::confined::{Mode, Read, Root};
+use crate::code::confined::{Kind, Mode, Root};
 
 /// The file.
 pub const FILE: &str = "AGENTS.md";
@@ -65,23 +67,82 @@ pub fn with_rule(text: &str, rule: &str) -> String {
     joined
 }
 
-/// Writes `rule` into `root`'s `AGENTS.md`.
-pub fn append(root: &Path, rule: &str) -> Result<(), String> {
-    let folder =
-        Root::open(root).map_err(|error| format!("the project cannot be opened: {error}"))?;
-    let current = match folder.read_file(FILE, MAX_BYTES) {
-        Ok(Read::Missing) => String::new(),
-        Ok(Read::Bytes(bytes)) => String::from_utf8(bytes)
-            .map_err(|_| format!("{FILE} is not text, so Sub Rosa does not write it"))?,
-        Ok(Read::TooLarge) => return Err(format!("{FILE} is too large to rewrite")),
-        Ok(Read::NotAFile) => return Err(format!("{FILE} is not a regular file")),
-        Err(refusal) => return Err(format!("{FILE} is not written: {refusal}")),
-    };
-    let next = with_rule(&current, rule);
+/// Why `AGENTS.md` was not written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The file has more than one name (a hard link, read on the file's own
+    /// descriptor): its text may be another file's, so it is neither read
+    /// nor written (lot C8.5, second pass, B4).
+    SharedName,
+    Other(String),
+}
+
+/// How many names the open file has (one where the platform does not say).
+#[cfg(unix)]
+fn names_of(file: &std::fs::File) -> std::io::Result<u64> {
+    use std::os::unix::fs::MetadataExt as _;
+    Ok(file.metadata()?.nlink())
+}
+
+#[cfg(not(unix))]
+fn names_of(_: &std::fs::File) -> std::io::Result<u64> {
+    Ok(1)
+}
+
+/// The current text of `root`'s `AGENTS.md`, read on one descriptor: its
+/// kind, its names and its size are the descriptor's, so a name changed
+/// meanwhile is refused, never read through.
+fn current(folder: &Root) -> Result<String, Refused> {
+    use std::io::Read as _;
+    let other = |message: String| Refused::Other(message);
+    match folder.kind(FILE) {
+        Ok(Kind::Missing) => return Ok(String::new()),
+        Ok(Kind::File) => {}
+        Ok(Kind::Link) => {
+            return Err(other(format!(
+                "{FILE} is a link, so Sub Rosa does not write it"
+            )))
+        }
+        Ok(Kind::Folder | Kind::Other) => {
+            return Err(other(format!("{FILE} is not a regular file")))
+        }
+        Err(refusal) => return Err(other(format!("{FILE} is not written: {refusal}"))),
+    }
+    let file = folder
+        .file(FILE)
+        .ok_or_else(|| other(format!("{FILE} changed while it was read")))?;
+    if names_of(&file).map_err(|error| other(error.to_string()))? > 1 {
+        return Err(Refused::SharedName);
+    }
+    let size = file
+        .metadata()
+        .map_err(|error| other(error.to_string()))?
+        .len();
+    if size > MAX_BYTES {
+        return Err(other(format!("{FILE} is too large to rewrite")));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| other(error.to_string()))?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(other(format!("{FILE} is too large to rewrite")));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| other(format!("{FILE} is not text, so Sub Rosa does not write it")))
+}
+
+/// Writes `line` into `root`'s `AGENTS.md`: replaced by name, never written
+/// through it, and never when the file has another name.
+pub fn append(root: &Path, line: &str) -> Result<(), Refused> {
+    let folder = Root::open(root)
+        .map_err(|error| Refused::Other(format!("the project cannot be opened: {error}")))?;
+    let current = current(&folder)?;
+    let next = with_rule(&current, line);
     if next == current {
         return Ok(());
     }
     folder
         .write_file(FILE, next.as_bytes(), Mode::Keep)
-        .map_err(|refusal| format!("{FILE} is not written: {refusal}"))
+        .map_err(|refusal| Refused::Other(format!("{FILE} is not written: {refusal}")))
 }

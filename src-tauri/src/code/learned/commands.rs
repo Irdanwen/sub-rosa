@@ -177,6 +177,10 @@ pub async fn code_learned_rules(
                     "code_learned_widens",
                     "A rule Sub Rosa learns only restricts what the agent does. Write it so it avoids or asks, never so it allows.",
                 )),
+                Err(AnswerError::SharedName) => Err(AppError::new(
+                    "code_learned_shared_name",
+                    "AGENTS.md has another name on this disk (a hard link), so Sub Rosa does not write it. The rule was not kept.",
+                )),
                 Err(AnswerError::NotWritten(message)) => {
                     tracing::warn!(%message, "a learned rule was not written");
                     Err(AppError::new(
@@ -191,6 +195,37 @@ pub async fn code_learned_rules(
                 Err(AnswerError::Store(message)) => Err(failed(message)),
             }
         }
+    }
+}
+
+/// Marks the proposals that come from a run of the chat `session_id` as
+/// coming from a deleted chat (lot C8.5, second pass, B7): the runs are
+/// the database's, the marks the store's. The rules stay in force.
+pub async fn chat_runs_gone(
+    store: &Path,
+    pool: &sqlx_sqlite::SqlitePool,
+    session_id: &str,
+) -> Result<usize, String> {
+    let runs = crate::code::runs::ids_for_session(pool, session_id)
+        .await
+        .map_err(|error| error.message)?;
+    let store = store.to_path_buf();
+    tokio::task::spawn_blocking(move || super::mark_runs_gone(&store, &runs))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+/// After a desktop chat was deleted: best effort, a failure is logged.
+pub async fn chat_deleted(app: &tauri::AppHandle, session_id: &str) {
+    let Ok(dir) = data_dir(app) else {
+        return;
+    };
+    let result = match crate::commands::repositories(app).await {
+        Ok(repos) => chat_runs_gone(&dir.join(super::STORE), &repos.pool, session_id).await,
+        Err(error) => Err(error.message),
+    };
+    if let Err(error) = result {
+        tracing::warn!(%error, "the learned rules could not note a deleted chat");
     }
 }
 

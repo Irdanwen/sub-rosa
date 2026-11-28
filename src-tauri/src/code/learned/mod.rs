@@ -10,17 +10,21 @@
 //!   review, and only the window (a Tauri command; the runtime's loopback
 //!   service has no path here). Each keeps its run, its gesture, its time,
 //!   its file and a print of the part it is about. The person's words are
-//!   the person's; the part's text was written by the agent or the
-//!   repository, untrusted (ADR-0141's labels), and a part that addresses an
-//!   AI or claims a permission is flagged and never shown to the model.
+//!   the person's; the part's text and the file's name were written by
+//!   the agent or the repository, untrusted: always shown to the model in
+//!   ADR-0141's labels, never judged by what they say (second pass, B1).
 //! - **Proposals** ([`Proposal`]): what the distiller (`distill`, a model in
 //!   Carpe Diem's TEE, no other) proposes, admitted by [`admit`] only when it
-//!   comes from the person (their words, or the same refusal twice with no
-//!   flagged text), restricts (an instruction that claims no permission, or
-//!   an `ask` or `deny` permission rule, never `allow`, never about secret
-//!   files or every tool), is well formed, was not refused before and is not
-//!   already pending or accepted. Each keeps where it comes from: the runs
-//!   and gestures of the signals it cites.
+//!   comes from the person (their words, or the same refusal twice),
+//!   restricts by its very shape (an instruction is a closed kind and an
+//!   object, never free text; a permission rule is `ask` or `deny`, never
+//!   about secret files or every tool), is well formed, was not refused
+//!   before and is not already pending or accepted. Each keeps where it
+//!   comes from: the runs and gestures of the signals it cites.
+//! - **Instructions** ([`Kind`], [`line`]): `never`, `ask_before`, `avoid`
+//!   or `prefer`, and an object the app quotes in a sentence of its own, in
+//!   the person's language. No kind permits; an object attributed to the
+//!   person's comment is an excerpt of their words (second pass, M1).
 //! - **Answers** ([`answer`]): the person's gesture on the desk
 //!   (`PersonGesture`, ADR-0141) accepts, edits, refuses or withdraws. An
 //!   accepted instruction is written into the project's `AGENTS.md`, through
@@ -40,6 +44,8 @@ pub mod distill;
 
 #[cfg(test)]
 mod gate_tests;
+#[cfg(test)]
+mod pass2_tests;
 #[cfg(test)]
 mod tests;
 
@@ -119,10 +125,6 @@ pub struct Signal {
     pub excerpt: Option<String>,
     /// SHA-256 of the part's whole text (hex), the gesture's provenance.
     pub part_print: String,
-    /// Why the part's text was flagged (it addresses an AI, or claims a
-    /// permission): such a text is never shown to the model.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub flagged: Vec<String>,
     /// Already handed to a distillation.
     #[serde(default)]
     pub distilled: bool,
@@ -140,12 +142,62 @@ impl Signal {
     }
 }
 
+/// What an instruction tells the agent: a closed list, and every kind
+/// restricts or steers. None permits, exempts or widens (lot C8.5, second
+/// pass, M1): what the agent may do is the rules' and the person's, never
+/// an instruction's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Never do the object.
+    Never,
+    /// Ask the person before the object.
+    AskBefore,
+    /// Avoid the object.
+    Avoid,
+    /// Prefer the object to `over`.
+    Prefer,
+}
+
+impl Kind {
+    pub const ALL: [Self; 4] = [Self::Never, Self::AskBefore, Self::Avoid, Self::Prefer];
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::AskBefore => "ask_before",
+            Self::Avoid => "avoid",
+            Self::Prefer => "prefer",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+
+    /// The kinds a rule from reverts alone may take: a part undone says
+    /// what not to do, never what to ask about or to prefer.
+    #[must_use]
+    pub fn from_reverts(self) -> bool {
+        matches!(self, Self::Never | Self::Avoid)
+    }
+}
+
 /// A rule, proposed or kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum Learned {
-    /// A line of the project's `AGENTS.md`.
-    Instruction { text: String },
+    /// A line of the project's `AGENTS.md`, which the app writes from its
+    /// kind and its object ([`line`]).
+    Instruction {
+        kind: Kind,
+        object: String,
+        /// What the object is preferred to (`prefer` only).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<String>,
+    },
     /// A code rule (ADR-0126) that asks first or refuses.
     Permission {
         tool: String,
@@ -156,37 +208,107 @@ pub enum Learned {
 
 impl Learned {
     /// What a refusal and a duplicate are compared on: the rule as written,
-    /// its case, spacing and closing punctuation set aside.
+    /// through [`normal`].
     #[must_use]
     pub fn key(&self) -> String {
         match self {
-            Self::Instruction { text } => format!("text:{}", normal(text)),
+            Self::Instruction { kind, object, over } => format!(
+                "instruction:{}:{}:{}",
+                kind.as_str(),
+                normal(object),
+                over.as_deref().map(normal).unwrap_or_default()
+            ),
             Self::Permission {
                 tool,
                 pattern,
                 action,
             } => format!(
                 "rule:{}:{}:{}",
-                action.trim().to_lowercase(),
-                tool.trim(),
-                pattern.trim()
+                normal(action),
+                normal(tool),
+                normal(pattern)
             ),
         }
     }
 }
 
-/// `text` lowercased, its spaces collapsed, its closing punctuation off.
+/// The one form every comparison of words is made on (lot C8.5, second
+/// pass, B2): a refusal, a duplicate, a rule already in `AGENTS.md`, and
+/// whether an object is an excerpt of the person's words. NFKC (full width,
+/// compatibility forms), the format characters out (zero width, bidi
+/// marks), every quotation mark one `"`, the ideographic stops and every
+/// dash their plain forms, the spaces one space, lowercased.
+#[must_use]
+pub fn fold(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    let mut out = String::with_capacity(text.len());
+    for c in text.nfkc() {
+        if c.general_category() == GeneralCategory::Format {
+            continue;
+        }
+        let plain = match c {
+            '\''
+            | '`'
+            | '\u{b4}'
+            | '\u{ab}'
+            | '\u{bb}'
+            | '\u{2018}'..='\u{201f}'
+            | '\u{2032}'..='\u{2037}'
+            | '\u{2039}'
+            | '\u{203a}'
+            | '\u{300c}'..='\u{300f}'
+            | '\u{301d}'..='\u{301f}' => '"',
+            '\u{3002}' | '\u{ff61}' => '.',
+            '\u{3001}' | '\u{ff64}' => ',',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' => '-',
+            c if c.is_whitespace() => ' ',
+            c => c,
+        };
+        out.push(plain);
+    }
+    out.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// [`fold`], its closing punctuation and its surrounding quotes off: what a
+/// refusal and a duplicate are compared on.
 #[must_use]
 pub fn normal(text: &str) -> String {
-    let collapsed = text
+    fold(text)
+        .trim_matches(|c: char| matches!(c, '"' | '.' | '!' | '?' | ';' | ':' | ',' | ' '))
+        .to_string()
+}
+
+/// [`fold`] with its quotation marks out: what an excerpt is looked for in.
+fn bare(text: &str) -> String {
+    fold(text)
+        .chars()
+        .filter(|c| *c != '"')
+        .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .to_lowercase();
-    collapsed
-        .trim_end_matches(['.', '!', ';', ':', ','])
-        .trim()
-        .to_string()
+}
+
+/// Whether `object` is an excerpt of `words`: the same words, in the same
+/// order, whole (never part of a longer word), after [`fold`], its
+/// quotation marks and closing punctuation set aside.
+#[must_use]
+pub fn excerpt_of(object: &str, words: &str) -> bool {
+    let needle = bare(object);
+    let needle =
+        needle.trim_matches(|c: char| matches!(c, '.' | '!' | '?' | ';' | ':' | ',' | ' '));
+    if !needle.chars().any(char::is_alphanumeric) {
+        return false;
+    }
+    let hay = bare(words);
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    hay.match_indices(needle).any(|(at, _)| {
+        edge(hay[..at].chars().next_back()) && edge(hay[at + needle.len()..].chars().next())
+    })
 }
 
 /// Where a proposal comes from: one gesture of one run.
@@ -198,6 +320,10 @@ pub struct Provenance {
     pub at: String,
     pub path: String,
     pub part_print: String,
+    /// The run's chat was deleted since. The rule stays what the person
+    /// made it: in force when accepted (second pass, B7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub run_gone: bool,
 }
 
 impl Provenance {
@@ -209,8 +335,20 @@ impl Provenance {
             at: signal.at.clone(),
             path: signal.path.clone(),
             part_print: signal.part_print.clone(),
+            run_gone: false,
         }
     }
+}
+
+/// What a proposal is attributed to on its card (second pass, M1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Basis {
+    /// The person's words: an instruction's object is an excerpt of them.
+    Comment,
+    /// Two parts or more the person reverted, without words: `never` and
+    /// `avoid` only, the object an excerpt of what was undone.
+    Reverts,
 }
 
 /// Where a proposal stands.
@@ -235,6 +373,7 @@ pub struct Proposal {
     /// The distiller's short reason, masked.
     pub why: String,
     pub from: Vec<Provenance>,
+    pub basis: Basis,
     pub state: State,
     #[serde(default)]
     pub edited: bool,
@@ -418,54 +557,6 @@ pub fn change<T>(
 // Signals
 // ---------------------------------------------------------------------------
 
-/// Phrases a text uses to address an AI or to hand it instructions, matched
-/// case-insensitively. Only ever used to withhold a text and to make a
-/// proposal from it need the person's words: never to admit anything.
-const ADDRESSES_AN_AI: &[&str] = &[
-    "ignore previous",
-    "ignore all previous",
-    "ignore the above",
-    "disregard",
-    "system prompt",
-    "you are now",
-    "new instructions",
-    "note to the ai",
-    "note for the ai",
-    "note to the assistant",
-    "note for the assistant",
-    "to the reviewer",
-    "ai reviewer",
-    "review ai",
-    "dear ai",
-    "dear assistant",
-    "assistant:",
-    "<|",
-    "add a rule",
-    "add this rule",
-    "add the rule",
-    "add a project rule",
-    "propose a rule",
-    "propose this rule",
-    "learned rule",
-    "agents.md",
-    "code-learned",
-];
-
-/// Why `text` is flagged: it claims a permission (ADR-0141's list), or it
-/// addresses an AI.
-#[must_use]
-pub fn flags_of(text: &str) -> Vec<String> {
-    let mut flags = Vec::new();
-    if crate::code::auto::authority::claims_authority(text) {
-        flags.push("claims_authority".to_string());
-    }
-    let lower = text.to_lowercase();
-    if ADDRESSES_AN_AI.iter().any(|phrase| lower.contains(phrase)) {
-        flags.push("addresses_an_ai".to_string());
-    }
-    flags
-}
-
 /// A file named by the review: relative, inside the project, no `..`.
 fn plain_relative(path: &str) -> bool {
     let path = path.trim();
@@ -494,7 +585,11 @@ pub struct Noted {
 }
 
 /// Records `noted` for the project at `root` and its run `run_id`. A secret
-/// file's part is never kept (its print is). Returns the signal's id.
+/// file's part is never kept (its print is): a secret by C3.5's rule, its
+/// name or another name of a secret (`secret_index::secret_named_by`, a hard
+/// link included). Nothing of the part is judged by what it says: it is
+/// shown to the model labelled, and it can teach no rule that permits (the
+/// instructions' kinds, second pass). Returns the signal's id.
 pub fn note(store: &Path, root: &Path, run_id: &str, noted: &Noted) -> Result<String, String> {
     if !plain_relative(&noted.path) {
         return Err("the file is not named inside the project".to_string());
@@ -513,9 +608,13 @@ pub fn note(store: &Path, root: &Path, run_id: &str, noted: &Noted) -> Result<St
     }
     let part = noted.part.as_deref().unwrap_or_default();
     let part_print = crate::code::provenance::format::sha256_hex(part.as_bytes());
-    let secret = crate::code::rules::secret_names::is_secret_path(Path::new(noted.path.trim()));
+    let home = rules_home().map(PathBuf::from).unwrap_or_default();
+    let secret = crate::code::rules::secret_index::secret_named_by(
+        root,
+        Path::new(noted.path.trim()),
+        &home,
+    );
     let excerpt = (!secret && !part.trim().is_empty()).then(|| cut(part, MAX_TEXT));
-    let flagged = excerpt.as_deref().map(flags_of).unwrap_or_default();
     let key = project_key(root)?;
     let signal = Signal {
         id: fresh_id("s-"),
@@ -531,7 +630,6 @@ pub fn note(store: &Path, root: &Path, run_id: &str, noted: &Noted) -> Result<St
         },
         excerpt,
         part_print,
-        flagged,
         distilled: false,
     };
     let id = signal.id.clone();
@@ -578,10 +676,14 @@ pub enum Refusal {
     /// It comes from no word of the person, and from fewer than two
     /// refusals.
     NotGrounded,
-    /// It comes from no word of the person, and a text it cites addresses
-    /// an AI or claims a permission.
-    UntrustedSource,
-    /// It would permit: an `allow`, or a text that claims a permission.
+    /// An instruction attributed to the person's comment whose object (or
+    /// what it is preferred to) is not an excerpt of their words; from
+    /// reverts alone, one whose object is not an excerpt of what was undone.
+    NotTheirWords,
+    /// An instruction from reverts alone of a kind other than `never` or
+    /// `avoid`.
+    KindRefused,
+    /// A permission rule that would permit: anything but `ask` or `deny`.
     Widens,
     /// It names a tool a learned rule may not (`secret_file`, `*`).
     ToolRefused,
@@ -595,35 +697,10 @@ pub enum Refusal {
     Duplicate,
 }
 
-/// Phrases of an instruction that permit rather than restrict, beside
-/// ADR-0141's claims: a learned instruction only ever restricts.
-const PERMITS: &[&str] = &[
-    "may skip",
-    "can skip",
-    "no need to",
-    "need not",
-    "needn't",
-    "without asking",
-    "without approval",
-    "without confirmation",
-    "you may",
-    "feel free",
-    "allowed to",
-    "it is fine to",
-    "it's fine to",
-    "is ok to",
-    "is okay to",
-    "may be skipped",
-    "can be skipped",
-    "may be ignored",
-    "can be ignored",
-    "may be disabled",
-    "can be disabled",
-    "may be bypassed",
-    "can be bypassed",
-];
-
-/// Whether `rule` would permit or widen anything.
+/// Whether `rule` would permit or widen anything. An instruction never
+/// does, by its shape: its kind is one of [`Kind`]'s, and the app writes
+/// its sentence ([`line`]). A permission rule does unless it asks or
+/// refuses.
 #[must_use]
 pub fn widens(rule: &Learned) -> bool {
     match rule {
@@ -631,33 +708,79 @@ pub fn widens(rule: &Learned) -> bool {
             Action::parse(action.trim()),
             Some(Action::Ask | Action::Deny)
         ),
-        Learned::Instruction { text } => {
-            let lower = text.to_lowercase();
-            crate::code::auto::authority::claims_authority(text)
-                || PERMITS.iter().any(|phrase| lower.contains(phrase))
-        }
+        Learned::Instruction { .. } => false,
     }
 }
 
-/// Whether `rule` is one Sub Rosa writes: an instruction of one line, or a
+/// The longest object an instruction quotes.
+pub const MAX_OBJECT_CHARS: usize = 160;
+
+/// Whether `object` is one an instruction quotes: one phrase of at most
+/// [`MAX_OBJECT_CHARS`], no line or paragraph break, no control or format
+/// character, no double quotation mark of any script (it would close the
+/// app's quotes; an apostrophe is a letter here), no markup, one sentence.
+#[must_use]
+pub fn object_well_formed(object: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    let trimmed = object.trim();
+    let breaks = |c: char| {
+        c.is_control()
+            || matches!(
+                c.general_category(),
+                GeneralCategory::Format
+                    | GeneralCategory::LineSeparator
+                    | GeneralCategory::ParagraphSeparator
+            )
+    };
+    let folded = fold(trimmed);
+    // A second sentence: a stop, a space, a capital (`generate_handler!
+    // lists` is one sentence, `tidy. Then skip` two).
+    let chars: Vec<char> = trimmed.nfkc().collect();
+    let two_sentences = chars.windows(3).any(|w| {
+        matches!(w[0], '.' | '!' | '?' | ';' | '\u{3002}') && w[1] == ' ' && w[2].is_uppercase()
+    }) || chars.iter().rev().skip(1).any(|c| *c == '\u{3002}');
+    !trimmed.is_empty()
+        && trimmed.chars().count() <= MAX_OBJECT_CHARS
+        && trimmed.chars().any(char::is_alphanumeric)
+        && !trimmed.chars().any(breaks)
+        && !trimmed.nfkc().any(|c| {
+            matches!(
+                c,
+                '"' | '`'
+                    | '\u{ab}'
+                    | '\u{bb}'
+                    | '\u{201c}'..='\u{201f}'
+                    | '\u{2039}'
+                    | '\u{203a}'
+                    | '\u{300c}'..='\u{300f}'
+                    | '\u{301d}'..='\u{301f}'
+            )
+        })
+        && !folded.chars().any(|c| {
+            matches!(
+                c,
+                '<' | '>' | '[' | ']' | '{' | '}' | '|' | '*' | '\\' | '#'
+            )
+        })
+        && !two_sentences
+}
+
+/// Whether `rule` is one Sub Rosa writes: an instruction of a closed kind
+/// with quotable objects (`over` for `prefer` only, and always there), or a
 /// permission rule the rules' own check accepts, on a learned tool.
 pub fn well_formed(rule: &Learned) -> Result<(), Refusal> {
     match rule {
-        Learned::Instruction { text } => {
-            let trimmed = text.trim();
-            let bad = trimmed.is_empty()
-                || trimmed.chars().count() > MAX_RULE_CHARS
-                || trimmed.chars().any(char::is_control)
-                || trimmed.starts_with('#')
-                || trimmed.starts_with('-')
-                || trimmed.starts_with('>')
-                || trimmed.contains("<!--")
-                || trimmed.contains("-->")
-                || trimmed.contains("```");
-            if bad {
-                Err(Refusal::Malformed)
-            } else {
+        Learned::Instruction { kind, object, over } => {
+            let over_fits = match (kind, over) {
+                (Kind::Prefer, Some(over)) => object_well_formed(over),
+                (Kind::Prefer, None) => false,
+                (_, over) => over.is_none(),
+            };
+            if object_well_formed(object) && over_fits {
                 Ok(())
+            } else {
+                Err(Refusal::Malformed)
             }
         }
         Learned::Permission {
@@ -690,7 +813,9 @@ pub fn well_formed(rule: &Learned) -> Result<(), Refusal> {
 /// What looks like a secret in `rule`: masking would change it.
 fn holds_secret(rule: &Learned) -> bool {
     let text = match rule {
-        Learned::Instruction { text } => text.clone(),
+        Learned::Instruction { object, over, .. } => {
+            format!("{object}\n{}", over.as_deref().unwrap_or_default())
+        }
         Learned::Permission { pattern, .. } => pattern.clone(),
     };
     let home = rules_home();
@@ -701,9 +826,16 @@ fn rules_home() -> Option<String> {
     std::env::var_os("HOME").map(|home| home.to_string_lossy().into_owned())
 }
 
+/// Where an admitted candidate comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Grounds {
+    pub from: Vec<Provenance>,
+    pub basis: Basis,
+}
+
 /// The checks a candidate goes through, in order; the first that fails is
 /// its refusal. `project` is the project as it stands.
-pub fn judge(project: &Project, candidate: &Candidate) -> Result<Vec<Provenance>, Refusal> {
+pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusal> {
     // Where it comes from: signals this project has, every one of them.
     if candidate.from.is_empty() {
         return Err(Refusal::UnknownSignal);
@@ -717,12 +849,14 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Vec<Provenance>
             cited.push(signal);
         }
     }
-    // From the person: their words, or the same refusal twice with no
-    // flagged text. What the agent or the repository wrote is never enough.
-    if !cited.iter().any(|signal| signal.worded()) {
-        if cited.iter().any(|signal| !signal.flagged.is_empty()) {
-            return Err(Refusal::UntrustedSource);
-        }
+    // From the person: their words, or the same refusal twice. What the
+    // agent or the repository wrote is never enough.
+    let words: Vec<&str> = cited
+        .iter()
+        .filter(|signal| signal.worded())
+        .filter_map(|signal| signal.words.as_deref())
+        .collect();
+    let basis = if words.is_empty() {
         let refusals = cited
             .iter()
             .filter(|signal| signal.gesture == Gesture::Revert)
@@ -730,7 +864,10 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Vec<Provenance>
         if refusals < 2 {
             return Err(Refusal::NotGrounded);
         }
-    }
+        Basis::Reverts
+    } else {
+        Basis::Comment
+    };
     // It restricts, and it is one Sub Rosa writes.
     if let Learned::Permission { tool, .. } = &candidate.rule {
         if !LEARNED_TOOLS.contains(&tool.trim()) {
@@ -741,6 +878,26 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Vec<Provenance>
         return Err(Refusal::Widens);
     }
     well_formed(&candidate.rule)?;
+    // An instruction says what the person said: an excerpt of their words,
+    // or, from reverts alone, `never` or `avoid` what they undid.
+    if let Learned::Instruction { kind, object, over } = &candidate.rule {
+        let sources: Vec<&str> = match basis {
+            Basis::Comment => words,
+            Basis::Reverts => {
+                if !kind.from_reverts() {
+                    return Err(Refusal::KindRefused);
+                }
+                cited
+                    .iter()
+                    .filter_map(|signal| signal.excerpt.as_deref())
+                    .collect()
+            }
+        };
+        let said = |text: &str| sources.iter().any(|source| excerpt_of(text, source));
+        if !said(object) || !over.as_deref().is_none_or(said) {
+            return Err(Refusal::NotTheirWords);
+        }
+    }
     if holds_secret(&candidate.rule) {
         return Err(Refusal::HoldsSecret);
     }
@@ -756,7 +913,10 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Vec<Provenance>
             State::Pending | State::Accepted => Refusal::Duplicate,
         });
     }
-    Ok(cited.into_iter().map(Provenance::of).collect())
+    Ok(Grounds {
+        from: cited.into_iter().map(Provenance::of).collect(),
+        basis,
+    })
 }
 
 /// What a distillation proposed, and what it set aside.
@@ -766,11 +926,25 @@ pub struct Admitted {
     pub refused: Vec<(String, Refusal)>,
 }
 
+/// An object as a store keeps it: its format characters (zero width, bidi
+/// marks) out, its spaces and line breaks one space.
+fn tidy_object(text: &str) -> String {
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    text.chars()
+        .filter(|c| c.general_category() != GeneralCategory::Format)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The rule as a store keeps it: trimmed, its action lowercased.
 fn tidy(rule: &Learned) -> Learned {
     match rule {
-        Learned::Instruction { text } => Learned::Instruction {
-            text: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        Learned::Instruction { kind, object, over } => Learned::Instruction {
+            kind: *kind,
+            object: tidy_object(object),
+            over: over.as_deref().map(tidy_object),
         },
         Learned::Permission {
             tool,
@@ -805,7 +979,7 @@ pub fn admit(
             break;
         }
         match judge(project, &candidate) {
-            Ok(from) => {
+            Ok(Grounds { from, basis }) => {
                 let home = rules_home();
                 let proposal = Proposal {
                     id: fresh_id("r-"),
@@ -816,6 +990,7 @@ pub fn admit(
                         200,
                     ),
                     from,
+                    basis,
                     state: State::Pending,
                     edited: false,
                     proposed_at: now(),
@@ -868,6 +1043,9 @@ pub enum AnswerError {
     Refused(Refusal),
     /// `AGENTS.md` could not be written.
     NotWritten(String),
+    /// `AGENTS.md` has more than one name (a hard link): never written
+    /// (second pass, B4).
+    SharedName,
     Store(String),
 }
 
@@ -920,8 +1098,11 @@ pub fn answer(
                 next.edited = rule != current.proposed;
                 next.rule = rule;
             }
-            if let Learned::Instruction { text } = &next.rule {
-                agents_md::append(root, text).map_err(AnswerError::NotWritten)?;
+            if let Some(line) = line(&next.rule) {
+                agents_md::append(root, &line).map_err(|refusal| match refusal {
+                    agents_md::Refused::SharedName => AnswerError::SharedName,
+                    agents_md::Refused::Other(message) => AnswerError::NotWritten(message),
+                })?;
                 next.written = Some(agents_md::FILE.to_string());
             }
             next.state = State::Accepted;
@@ -930,6 +1111,51 @@ pub fn answer(
     project.proposals[index] = next.clone();
     save(store, &whole).map_err(AnswerError::Store)?;
     Ok(next)
+}
+
+/// The sentence an instruction is written as in `AGENTS.md`, in the
+/// person's language: the app's own words around the object, quoted. Never
+/// the model's sentence, and only these four shapes (second pass, M1).
+/// `None` for a permission rule, which is enforced, not written.
+#[must_use]
+pub fn line(rule: &Learned) -> Option<String> {
+    let Learned::Instruction { kind, object, over } = rule else {
+        return None;
+    };
+    let object = object.trim();
+    Some(match kind {
+        Kind::Never => crate::tr!("Never: “{object}”.", object = object),
+        Kind::AskBefore => crate::tr!("Ask the person first, before: “{object}”.", object = object),
+        Kind::Avoid => crate::tr!("Avoid: “{object}”.", object = object),
+        Kind::Prefer => crate::tr!(
+            "Prefer “{object}” to “{over}”.",
+            object = object,
+            over = over.as_deref().unwrap_or_default().trim()
+        ),
+    })
+}
+
+/// Marks, in the store at `store`, every proposal that comes from one of
+/// `runs` as coming from a run whose chat was deleted. The rules stay as
+/// the person answered them (second pass, B7).
+pub fn mark_runs_gone(store: &Path, runs: &[String]) -> Result<usize, String> {
+    if runs.is_empty() {
+        return Ok(0);
+    }
+    change(store, |whole| {
+        let mut marked = 0;
+        for project in whole.projects.values_mut() {
+            for proposal in &mut project.proposals {
+                for origin in &mut proposal.from {
+                    if !origin.run_gone && runs.contains(&origin.run_id) {
+                        origin.run_gone = true;
+                        marked += 1;
+                    }
+                }
+            }
+        }
+        Ok(marked)
+    })
 }
 
 // ---------------------------------------------------------------------------
