@@ -353,3 +353,93 @@ to skip it, without a rule in the soul or any prompt.
   three tasks.
 
 **The bench again, third pass (2026-11-28, $0.29 of a $0.40 cap).** After merging C8.1's judge (`e2ee-deepseek-v4-1-flash-1017`, 4713228ef), in Auto, `kimi-k2-7-code`, two invocations a task: flask-5014 2/2, term-fix-makefile 2/2, term-sqlite-query 2/2, so a pass@1 of 6/6 against C8.1's 15/15, 13/14 and 15/15 without the tool: it does not drop. **`code_wiki_ask` was offered (7 tools registered) and called 0 times in 6 runs.** The judge answered 34 actions in 42 requests (31 allowed, 1 denied, 2 timeouts asked of the person and refused headless, 8 hedges sent, none won); three earlier runs stopped on the provider's 429 before any billed call are not counted.
+
+## Addendum 2026-11-28: rules instead of cases, fourth pass
+
+The second counter-review (6.5/10) found that each fix of the second pass had
+been got round: a citation moved in silence to the wrong line (M4), a trusted
+project's mark was not read by `subrosa-code wiki` (M5), a rules file that
+could not be read made every mark vanish without a word (B11), a hard link
+made during a snapshot entered and the walk of the secrets' identities cost
+seconds and fell silent when cut (B12, B13, B15, B16), and a reading the
+store could not keep was paid every time (B14). Two passes had corrected
+cases, and each correction was got round. This pass replaces the cases by
+five rules, each held by a property over generated inputs (the audit's cases
+entered as examples, red on f3d8b56c2) and by a mutant.
+
+**A citation is valid only where its whole window is intact (M4).** The
+window of a cited line is the line itself, the two lines above and the two
+below it as they are written (the edge of the file counts as a line past
+it), and the innermost definition around it (its kind, container and name).
+A citation keeps the hash of that window and of its line's text. Read again,
+it **holds** when the window is whole at its place, **moved** when it is
+whole exactly once elsewhere; otherwise it is **ambiguous** (whole several
+times elsewhere), **to review** (its line's text is still in the file, its
+window nowhere) or **gone** (neither). Only the first two are given; the line
+alone is never looked for. The audit's shapes all come out to review: an
+unchanged line whose condition above changed, a line deleted next to its twin
+in the same function, the line of one of two identical definitions. A
+neighbour edited, inserted or removed within two lines makes a citation to
+review until the file is read again: the rule trades sentences for
+certainty, and a reading brings them back. The store's shape is 3: a wiki of
+shape 2 is read again. Property: `m4_a_valid_citation_always_points_to_its_whole_window`
+(240 generated files in Python and plain text, three generated edit sequences
+each of insertions, deletions, duplicated ranges and changed neighbours,
+every line cited) computes the window from this paragraph, not from the
+module, and asserts every check equals the rule's.
+
+**One function says the effective marks (M5).** `rules::effective::effective`
+computes the rules of a folder (the defaults, the person's file, the
+project's file when the person trusts the project as it is now) from a
+`Scope`, the person's file and the trust answers beside it. A run's decision
+(`rules::answer_in`, under `answer_trusting_with`) and the wiki's marks
+(`rules::effective::secret_marks`) both call it. Where the two files are is
+the folder a runtime's home sits in (`Scope::of_runtime_home`, what every
+spawn names for its process), so the wiki of `subrosa-code wiki`
+(`wiki::cli_scope`: `<data>/code-cli/`) and of the dock (`wiki::app_scope`:
+`<data>/`) ask the files their runs read, with no runtime spawned. The wiki
+reads no rules file itself. Test: the same trusted project's mark is held by
+the run's decision, the CLI's wiki and the dock, in the CLI's layout and the
+app's; before the trust, none of the three reads the project's file.
+
+**A rules file that cannot be read stops the reading (B11).** When the
+person's file or the trusted project's cannot be read (not JSON, refused by
+the system, not a regular file read in full), or one of their rules is set
+aside, `secret_marks` refuses and the wiki reads nothing: `status`, a reading
+and a question answer `code_wiki_no_rules`, naming the file, and the line
+when the parser knows it, in six languages. Nothing is ever read without the
+marks.
+
+**A file of several names never enters (B12, B13, B15, B16).** The number of
+a file's names is asked of the descriptor the wiki reads it through
+(`fstat`), right after it is opened and again after it is read; a file of
+more than one is left out unread, whatever it is another name of, and the
+status names it (`several_names`, at most 20, and their count; the dock says
+"files with more than one name"). This removes the walk of the secrets'
+identities of the second pass (`source::sensitive_ids`, `OtherNames`), its
+bound of 10 s and 200,000 entries and its cost (2.7 to 3.7 s per snapshot on
+a tree of 210,000 entries, at every status, reading and question), and the
+wiki no longer calls lot C3.5's `secret_named_by`. The reason is the
+finding itself: a rule that depends on a walk is got round by the walk (a
+link made after it, a bound reached, a folder it cannot read); a rule that
+depends on no walk is not. The price: an ordinary file of two names (a
+deduplicated checkout, a hard-linked fixture) is left out, and said. Links
+keep lot C3.5's rule (never followed). Elsewhere than unix the standard
+library does not tell a file's names, so the rule is not applied there, as
+C3.5's was not. Property: `b12_no_file_of_several_names_ever_enters` (40
+generated trees of folders, files, hard links inside and out of the folder
+and links, and hard links made while the snapshot runs, to the file being
+opened or to one not opened yet): no file that shares its inode enters, each
+one left out is said. The bench and the gate's repositories hold no file of
+more than one name (`find -links +1`: 0 in chi, zustand, itsdangerous, click,
+flask-5014, term-fix-makefile, term-sqlite-query), so the rule changes
+neither and the gate is not replayed.
+
+**The store before the spending (B14).** Before anything paid, after the
+key, a reading and a question make a trial write of the wiki's state, beside
+its place and renamed as a save is, then remove it (`store::probe`). When it
+fails, they refuse with the place and the cause (`code_wiki_store_unwritable`)
+and nothing is paid.
+
+**No paid measure.** None was needed: the rules are proved by their
+properties, examples and mutants, with played models.

@@ -1869,14 +1869,22 @@ and its **passages** (pieces of its files): keywords and BGE-M3 vectors fused
 by RRF (lot C8.3, ADR-0144). It stays on the device, sealed; secret files
 never enter it. A **reading** reads again only what changed (by fingerprint);
 a wiki older than its files is **stale** and says so; a **citation** keeps
-its line's text and **context** (the definition around it, the lines with
-text around it) and is checked every time it is read: it **holds**, **moved**
-(to the one line that keeps both), is **ambiguous** (several lines do: read as
-gone) or is **gone**. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
+its line's text and its **window** (the line, the two lines above and the two
+below it, the edge of the file included, and the definition around it) and
+is checked every time it is read: it is valid only where its whole window is
+found, and then it **holds** (at its place) or **moved** (found exactly once
+elsewhere); otherwise it is **ambiguous** (the window found several times),
+**to review** (French *à revoir*: the line's text is still there, its window
+is not) or **gone** (neither), and none of these three is given. A **file of
+several names** (French *fichier à plusieurs noms*: a hard link, more than
+one name for one file, asked of the open descriptor) never enters the wiki,
+whatever it is; the status says which. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
 dock's Wiki tab the person's. An answer is the repository's text (trust label
 `repo`), never the person's word.
 _Avoid:_ "documentation" (the repository's own), "summary" (the long-form
-summary's), "memory" (the person's facts), "repo map" for the wiki (the
+summary's), "memory" (the person's facts), "context" for a citation's
+window (the word of the second pass, which looked at fewer lines), "stale"
+for a citation to review (stale is the wiki's, when a file changed), "repo map" for the wiki (the
 **repository map**, Aider's PageRank of definitions, is a measured option of
 the answers, off unless the measure says otherwise).
 
