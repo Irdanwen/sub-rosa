@@ -148,7 +148,7 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
             : !wiki.read
               ? t("This folder has not been read into a wiki yet.")
               : wiki.stale_count > 0
-                ? t("The wiki is out of date: {count} files changed since it was read.", {
+                ? t("The wiki is out of date: {count} files or pages changed since it was read.", {
                     count: wiki.stale_count,
                   })
                 : t("The wiki is up to date: {pages} pages over {files} files.", {
@@ -241,7 +241,7 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
             <p className="code-wiki-muted">
               {!answer.wiki.read
                 ? t("Answered from the folder's passages alone: read it for a fuller wiki.")
-                : t("The wiki is out of date: {count} files changed since it was read.", {
+                : t("The wiki is out of date: {count} files or pages changed since it was read.", {
                     count: answer.wiki.stale_count,
                   })}
             </p>

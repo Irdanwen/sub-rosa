@@ -6294,7 +6294,7 @@
   "The voice session stopped.": "A sessão de voz parou.",
   "The voices could not be loaded. {reason}": "Não foi possível carregar as vozes. {reason}",
   "The whole place, a tiny figure: to situate or isolate.": "O lugar inteiro, uma figura minúscula: para situar ou isolar.",
-  "The wiki is out of date: {count} files changed since it was read.": "O wiki está desatualizado: {count} arquivos mudaram desde que foi lido.",
+  "The wiki is out of date: {count} files or pages changed since it was read.": "O wiki está desatualizado: {count} arquivos ou páginas mudaram desde que foi lido.",
   "The wiki is up to date: {pages} pages over {files} files.": "O wiki está em dia: {pages} páginas sobre {files} arquivos.",
   "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.": "O wiki fica neste dispositivo, selado, e é lido por um modelo em um TEE. Arquivos secretos nunca entram nele.",
   "The workflow contains a cycle.": "O fluxo contém um ciclo.",

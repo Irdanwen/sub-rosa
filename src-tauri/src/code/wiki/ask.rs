@@ -385,11 +385,18 @@ pub fn note_of(state: &State) -> String {
     if !state.read {
         note.push_str(" The repository has not been read into a wiki yet: this answer comes from its passages alone.");
     } else if state.stale_count > 0 {
-        note.push_str(&format!(
-            " The wiki is out of date: {} file(s) changed since it was read ({}).",
-            state.stale_count,
-            state.stale.join(", ")
-        ));
+        // The files; the pages written from them are said below.
+        let files = state
+            .stale_count
+            .saturating_sub(state.review_pages + state.withheld_pages);
+        if files > 0 {
+            note.push_str(&format!(
+                " The wiki is out of date: {files} file(s) changed since it was read ({}).",
+                state.stale.join(", ")
+            ));
+        } else {
+            note.push_str(" The wiki is out of date.");
+        }
     }
     if state.gone_claims > 0 {
         note.push_str(&format!(

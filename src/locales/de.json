@@ -6294,7 +6294,7 @@
   "The voice session stopped.": "Die Sprachsitzung wurde beendet.",
   "The voices could not be loaded. {reason}": "Die Stimmen konnten nicht geladen werden. {reason}",
   "The whole place, a tiny figure: to situate or isolate.": "Der ganze Ort, eine winzige Figur: um zu verorten oder zu isolieren.",
-  "The wiki is out of date: {count} files changed since it was read.": "Das Wiki ist veraltet: {count} Dateien haben sich seit dem Einlesen geändert.",
+  "The wiki is out of date: {count} files or pages changed since it was read.": "Das Wiki ist veraltet: {count} Dateien oder Seiten haben sich seit dem Einlesen geändert.",
   "The wiki is up to date: {pages} pages over {files} files.": "Das Wiki ist aktuell: {pages} Seiten über {files} Dateien.",
   "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.": "Das Wiki bleibt versiegelt auf diesem Gerät und wird von einem Modell in einer TEE gelesen. Geheime Dateien gelangen nie hinein.",
   "The workflow contains a cycle.": "Der Workflow enthält eine Schleife.",

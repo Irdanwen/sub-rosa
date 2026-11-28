@@ -6294,7 +6294,7 @@
   "The voice session stopped.": "The voice session stopped.",
   "The voices could not be loaded. {reason}": "The voices could not be loaded. {reason}",
   "The whole place, a tiny figure: to situate or isolate.": "The whole place, a tiny figure: to situate or isolate.",
-  "The wiki is out of date: {count} files changed since it was read.": "The wiki is out of date: {count} files changed since it was read.",
+  "The wiki is out of date: {count} files or pages changed since it was read.": "The wiki is out of date: {count} files or pages changed since it was read.",
   "The wiki is up to date: {pages} pages over {files} files.": "The wiki is up to date: {pages} pages over {files} files.",
   "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.": "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.",
   "The workflow contains a cycle.": "The workflow contains a cycle.",

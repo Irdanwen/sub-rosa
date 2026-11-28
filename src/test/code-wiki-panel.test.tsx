@@ -101,7 +101,7 @@ describe("the code wiki panel", () => {
     expect(unshown.getAttribute("data-holds")).toBe("false");
     expect(screen.getByText(/not among the lines it was given/)).toBeTruthy();
     expect(
-      screen.getByText("The wiki is out of date: 1 files changed since it was read."),
+      screen.getByText("The wiki is out of date: 1 files or pages changed since it was read."),
     ).toBeTruthy();
     fireEvent.click(held);
     expect(mocks.openDock).toHaveBeenCalledWith("files", {
@@ -173,7 +173,7 @@ describe("the code wiki panel", () => {
       ),
     ).toBeTruthy();
     expect(
-      screen.getByText("The wiki is out of date: 4 files changed since it was read."),
+      screen.getByText("The wiki is out of date: 4 files or pages changed since it was read."),
     ).toBeTruthy();
   });
 
