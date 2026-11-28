@@ -72,6 +72,11 @@ describe("the file-size ratchet", () => {
       `${lib}: ${at - 1} lines, lower its held size from ${at}`,
     ]);
     expect(ratchetOffenders(new Map([[lib, at]]), rule)).toEqual([]);
+    // Once lowered under the ceiling, it may not climb back toward it.
+    const lowered = { ceiling, exceptions: {}, held: { [lib]: ceiling - 10 } };
+    expect(ratchetOffenders(new Map([[lib, ceiling - 9]]), lowered)).toEqual([
+      `${lib}: ${ceiling - 9} lines (allowed ${ceiling - 10})`,
+    ]);
     // A held size above the ceiling is not a hold.
     expect(
       ratchetOffenders(new Map([[lib, at]]), { ...rule, held: { [lib]: ceiling + 1 } }),
