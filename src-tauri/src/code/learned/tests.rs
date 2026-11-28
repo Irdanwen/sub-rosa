@@ -148,11 +148,13 @@ fn a_pending_rule_changes_no_decision_and_an_accepted_one_does() {
         bench.decide(&bench.set(), "npm install left-pad"),
         Action::Deny
     );
-    // The program named by its path is the same program.
-    assert_eq!(
-        bench.decide(&bench.set(), "/usr/local/bin/npm install left-pad"),
-        Action::Deny
-    );
+    // The program named by its path is the same program, wherever it is.
+    for named in [
+        "/usr/local/bin/npm install left-pad",
+        "./node_modules/.bin/npm install left-pad",
+    ] {
+        assert_eq!(bench.decide(&bench.set(), named), Action::Deny, "{named}");
+    }
     // Through the service's own path, as the plugin asks.
     super::use_file_for_root(bench.root(), &bench.rules_file());
     let ask: crate::code::rules::Ask = serde_json::from_value(serde_json::json!({
