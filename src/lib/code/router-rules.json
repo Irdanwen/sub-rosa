@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "about": "The router's written rules (lot C8.6, ADR-0149): for each step of a run, the models it may use, strongest or preferred first. A rule only lists candidates. Which one is chosen is decided by code::router against the live catalog, the privacy floor, the step's needs, the budget left and, for a verdict, the author's family. A model passed over is said, with its cause, never skipped quietly. Read by Rust (code::router::rules, include_str!). 'measured' is false until the bench (scripts/code-eval/router_bench.py, gate in router-gate.json) has run: until then these are starting values, and the router is not applied to a run by itself.",
+  "measured": false,
+  "steps": {
+    "explore": {
+      "models": ["deepseek-v4-flash", "e2ee-deepseek-v4-flash"],
+      "tools": true,
+      "in_tokens": 30000,
+      "out_tokens": 2000
+    },
+    "plan": {
+      "models": ["claude-opus-5-5", "kimi-k3", "e2ee-kimi-k3-p"],
+      "tools": false,
+      "in_tokens": 30000,
+      "out_tokens": 4000
+    },
+    "debug": {
+      "models": ["claude-opus-5-5", "kimi-k3", "e2ee-kimi-k3-p"],
+      "tools": false,
+      "in_tokens": 30000,
+      "out_tokens": 4000
+    },
+    "edit": {
+      "models": ["kimi-k2-7-code", "e2ee-glm-5-2-p", "zai-org-glm-5-2"],
+      "tools": true,
+      "in_tokens": 40000,
+      "out_tokens": 4000
+    },
+    "verdict": {
+      "models": [
+        "e2ee-gpt-oss-120b-p",
+        "e2ee-deepseek-v4-flash",
+        "kimi-k2-7-code",
+        "kimi-k3"
+      ],
+      "tools": false,
+      "in_tokens": 20000,
+      "out_tokens": 2000
+    }
+  },
+  "oracle": {
+    "steps": ["plan", "debug"],
+    "cap_usd": 0.25,
+    "max_question_bytes": 24000,
+    "max_context_bytes": 48000,
+    "max_answer_tokens": 4000,
+    "max_calls_per_run": 12
+  }
+}

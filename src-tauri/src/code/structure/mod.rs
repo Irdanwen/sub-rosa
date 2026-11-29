@@ -424,6 +424,8 @@ pub async fn route(
             }
             Err(answer) => answer,
         },
+        // The oracle (lot C8.6): advice charged to the run of this folder.
+        "/structure/oracle" => crate::code::router::service_route::ask(&root, raw).await,
         _ => (404, json!({"error": "no such route"})),
     })
 }

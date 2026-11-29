@@ -635,6 +635,17 @@ async fn drive<W: Write>(
             ));
         }
 
+        // The oracle (lot C8.6): the run's own key and base, its cost fed to
+        // the run's ledger.
+        {
+            let (base, secret) = (base_url.clone(), key.expose_str().to_string());
+            crate::code::router::transport::install(Arc::new(
+                crate::code::router::transport::CarpeOperator::new(Box::new(move || {
+                    Some((base.clone(), Redacted::new(secret.clone())))
+                })),
+            ));
+        }
+
         // The `/v1` rail: the default `/router` rail streams no usage, and the
         // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
         // router's choice of the cheapest market is lost for this run.
@@ -876,6 +887,13 @@ async fn drive<W: Write>(
             ctx.state.spent_usd,
         ));
         crate::code::guard::register(&stored, guard.clone());
+        // A side call's hold (the oracle, lot C8.6) reads what the run spent
+        // where its budget is metered: the process ledger.
+        let (before, baseline) = (ctx.state.spent_usd, ctx.budget.report_baseline());
+        guard.read_spent_with(crate::code::guard::SpentReader(Arc::new(move || {
+            BudgetMeter::new(0.0, before, baseline).spent_usd(cache_stats::snapshot())
+        })));
+        crate::code::router::author::note(&ctx.state.run_id, &ctx.state.model);
         ctx.guard = Some(guard);
     }
     ctx.adapter.watch_session(runtime_session.clone());

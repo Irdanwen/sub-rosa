@@ -104,6 +104,10 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .map_err(failed)?
     .rows_affected()
         > 0;
+    // The model a verdict must differ from (lot C8.6).
+    if let Some(model) = run.model {
+        crate::code::router::author::note(run.id, model);
+    }
     // A new run opens its provenance journal (lot C8.2, ADR-0131); a
     // resumed one goes on with its own.
     if inserted {

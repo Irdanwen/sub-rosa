@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "written": "2026-11-29",
+  "about": "The rubric of the router's gate (lot C8.6, plan idea 6), committed BEFORE any paid run of it. Two arms on the same 20 tasks of the gate20 suite: the baseline runs the whole task on one model, the router arm runs it on the cheaper code model and lets the agent ask the oracle (a stronger model of at least the run's own privacy, counted to the run). The gate is read by router_bench.py score. Nothing here is changed after seeing a result: a change is a new version, dated.",
+  "suite": "gate20",
+  "passes": 1,
+  "arms": {
+    "baseline": { "engine": "subrosa", "model": "kimi-k3" },
+    "router": { "engine": "subrosa", "model": "kimi-k2-7-code" }
+  },
+  "gate": {
+    "cost_per_resolved_reduction_min": 0.3,
+    "pass_at_1_drop_max_points": 2.0,
+    "baseline_resolved_min": 8,
+    "paired_tasks_min": 18,
+    "note": "With 20 attempts one task is 5 points, so within 2 points means the router arm resolves no fewer tasks than the baseline. Cost per resolved task is the arm's total cost, the oracle's included (it joins the run's ledger), divided by the tasks it resolved. A task with a bench error in either arm leaves the pair out. An arm that resolves nothing has no cost per resolved task: the gate is invalid, not passed."
+  },
+  "spend": {
+    "budget_per_task_usd": 0.5,
+    "max_total_usd_per_arm": 6.0,
+    "expected_total_usd": "about 8 to 12 for both arms (kimi-k2-7-code spent 0.18 per task at its cap on 2026-10-24, kimi-k3 costs about five times its price per token)",
+    "waits_for": "the balance recharge Morgan announced, read before the first call"
+  }
+}

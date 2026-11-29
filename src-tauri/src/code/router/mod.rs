@@ -1,0 +1,288 @@
+//! The router and the oracle (lot C8.6, idea 6, ADR-0149).
+//!
+//! - [`route`] chooses a model for a step of a run by the written rules
+//!   ([`rules`]), against the live catalog. Privacy is a floor, never a
+//!   price: a model less private than the run's own, or less than a TEE
+//!   when the context holds a secret, is never a candidate. A candidate
+//!   passed over is named with its cause in the [`Decision`]; when none
+//!   remains the answer is a [`Refusal`] that says why each was passed
+//!   over. A verdict never takes the author's family.
+//! - [`oracle`] is the `ask_oracle` tool: advice from a stronger model,
+//!   reserved against the run's budget before the call, counted after it,
+//!   and returned as untrusted text (label `agent`), never an approval.
+//!
+//! The router is not applied to a live run by itself: the gate of the plan
+//! (30 % cheaper per resolved task, pass@1 within 2 points) is measured by
+//! `scripts/code-eval/router_bench.py` first.
+
+pub mod author;
+pub mod oracle;
+pub mod rules;
+pub mod service_route;
+pub mod transport;
+
+#[cfg(test)]
+mod tests;
+
+use serde::Serialize;
+
+/// How private a model is, lowest first. Compared, never averaged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Privacy {
+    Anonymized,
+    Private,
+    Tee,
+}
+
+impl Privacy {
+    #[must_use]
+    pub fn of(privacy: Option<&str>, capabilities: &[String]) -> Self {
+        if crate::code::rules::secrets::listed_in_tee(privacy, capabilities) {
+            Self::Tee
+        } else if privacy.is_some_and(|p| p.trim().eq_ignore_ascii_case("private")) {
+            Self::Private
+        } else {
+            Self::Anonymized
+        }
+    }
+}
+
+/// A model of the live catalog, as the router reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Candidate {
+    pub id: String,
+    pub family: String,
+    pub privacy: Privacy,
+    pub tools: bool,
+    /// USD per million tokens, input and output; none: not priced.
+    pub rates: Option<(f64, f64)>,
+}
+
+impl Candidate {
+    #[must_use]
+    pub fn from_dto(dto: &crate::june_api::ModelDto) -> Self {
+        let rate = |credits: Option<u64>| {
+            #[allow(clippy::cast_precision_loss, reason = "prices are far below 2^52")]
+            credits.map(|c| c as f64 / 100.0)
+        };
+        Self {
+            id: dto.id.clone(),
+            family: crate::council::seats::model_family(&dto.id),
+            privacy: Privacy::of(dto.privacy.as_deref(), &dto.capabilities),
+            tools: dto.capabilities.iter().any(|c| {
+                c.to_lowercase()
+                    .replace(|ch: char| !ch.is_ascii_alphabetic(), "")
+                    .contains("functioncalling")
+            }),
+            rates: rate(dto.input_credits_per_million_tokens)
+                .zip(rate(dto.output_credits_per_million_tokens)),
+        }
+    }
+}
+
+/// The step of a run a model is chosen for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    Explore,
+    Plan,
+    Debug,
+    Edit,
+    /// A check's verdict: never on the author's family (ADR-0132).
+    Verdict,
+}
+
+impl Step {
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Explore => "explore",
+            Self::Plan => "plan",
+            Self::Debug => "debug",
+            Self::Edit => "edit",
+            Self::Verdict => "verdict",
+        }
+    }
+}
+
+/// What the choice depends on.
+#[derive(Clone, Debug)]
+pub struct Facts<'a> {
+    pub catalog: &'a [Candidate],
+    /// What the request carries is secret (or cannot be told not to be).
+    pub sensitive: bool,
+    /// The run's own model, the author.
+    pub author: &'a str,
+    /// Budget left, in USD; none: the run has no budget to read.
+    pub left_usd: Option<f64>,
+}
+
+/// Why a listed model was passed over.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "cause", rename_all = "snake_case")]
+pub enum Cause {
+    NotServed,
+    BelowFloor { needs: Privacy, has: Privacy },
+    NoTools,
+    SameFamilyAsAuthor,
+    NotPriced,
+    TooDear { needs_usd: f64, left_usd: f64 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Skipped {
+    pub model: String,
+    #[serde(flatten)]
+    pub cause: Cause,
+}
+
+/// The model chosen, and what was passed over before it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Decision {
+    pub step: Step,
+    pub model: String,
+    pub privacy: Privacy,
+    pub floor: Privacy,
+    /// The most a call of the step is expected to cost.
+    pub est_usd: f64,
+    pub skipped: Vec<Skipped>,
+}
+
+/// No candidate: each is named with its cause. Nothing else is tried.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Refusal {
+    pub step: Step,
+    pub floor: Privacy,
+    pub skipped: Vec<Skipped>,
+}
+
+impl Refusal {
+    /// The sentence the person reads.
+    #[must_use]
+    pub fn sentence(&self) -> String {
+        let causes = self
+            .skipped
+            .iter()
+            .map(|s| format!("{} ({})", s.model, s.cause.words()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::tr!(
+            "No model fits this step without lowering its privacy or going over the budget. Passed over: {causes}.",
+            causes = causes
+        )
+    }
+}
+
+impl Cause {
+    #[must_use]
+    pub fn words(&self) -> String {
+        match self {
+            Self::NotServed => crate::tr!("not served now"),
+            Self::BelowFloor { .. } => crate::tr!("less private than this run needs"),
+            Self::NoTools => crate::tr!("cannot call tools"),
+            Self::SameFamilyAsAuthor => crate::tr!("same family as the author"),
+            Self::NotPriced => crate::tr!("no price listed"),
+            Self::TooDear { .. } => crate::tr!("more than the budget left"),
+        }
+    }
+}
+
+/// The privacy no model of a step may fall under: the run's own model's,
+/// a TEE when the request is sensitive, and a TEE when the run's model is
+/// not in the catalog (nothing is known, so nothing goes lower).
+#[must_use]
+pub fn floor_of(facts: &Facts<'_>) -> Privacy {
+    let own = facts
+        .catalog
+        .iter()
+        .find(|c| c.id == crate::code::rules::secrets::bare_model(facts.author))
+        .map_or(Privacy::Tee, |c| c.privacy);
+    if facts.sensitive {
+        Privacy::Tee
+    } else {
+        own
+    }
+}
+
+/// The expected price of a call of `rule` on `candidate`.
+fn estimate(candidate: &Candidate, rule: &rules::StepRule) -> Option<f64> {
+    #[allow(clippy::cast_precision_loss, reason = "token counts are small")]
+    candidate.rates.map(|(input, output)| {
+        (rule.in_tokens as f64 * input + rule.out_tokens as f64 * output) / 1_000_000.0
+    })
+}
+
+/// Chooses the model of `step`: the first listed model that is served, at
+/// least as private as the floor, able to call tools when the step does,
+/// not of the author's family for a verdict, priced, and within the budget
+/// left. Each one passed over is in the decision.
+pub fn route(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
+    let floor = floor_of(facts);
+    let Ok(table) = rules::table() else {
+        return Err(Refusal {
+            step,
+            floor,
+            skipped: Vec::new(),
+        });
+    };
+    let Some(rule) = table.steps.get(step.key()) else {
+        return Err(Refusal {
+            step,
+            floor,
+            skipped: Vec::new(),
+        });
+    };
+    let author_family = crate::council::seats::model_family(facts.author);
+    let mut skipped = Vec::new();
+    for id in &rule.models {
+        let Some(candidate) = facts.catalog.iter().find(|c| &c.id == id) else {
+            skipped.push(Skipped {
+                model: id.clone(),
+                cause: Cause::NotServed,
+            });
+            continue;
+        };
+        let cause = if candidate.privacy < floor {
+            Some(Cause::BelowFloor {
+                needs: floor,
+                has: candidate.privacy,
+            })
+        } else if rule.tools && !candidate.tools {
+            Some(Cause::NoTools)
+        } else if step == Step::Verdict && candidate.family.eq_ignore_ascii_case(&author_family) {
+            Some(Cause::SameFamilyAsAuthor)
+        } else {
+            match estimate(candidate, rule) {
+                None => Some(Cause::NotPriced),
+                Some(needs) => facts
+                    .left_usd
+                    .filter(|left| needs > *left)
+                    .map(|left_usd| Cause::TooDear {
+                        needs_usd: needs,
+                        left_usd,
+                    }),
+            }
+        };
+        if let Some(cause) = cause {
+            skipped.push(Skipped {
+                model: id.clone(),
+                cause,
+            });
+            continue;
+        }
+        return Ok(Decision {
+            step,
+            model: id.clone(),
+            privacy: candidate.privacy,
+            floor,
+            est_usd: estimate(candidate, rule).unwrap_or(0.0),
+            skipped,
+        });
+    }
+    Err(Refusal {
+        step,
+        floor,
+        skipped,
+    })
+}
