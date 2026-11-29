@@ -15,20 +15,21 @@ pub struct CardsRequest {
     pub session_id: String,
 }
 
-/// The Studio cards waiting in the run of `session_id`; the window hears
+/// The Studio cards waiting in the run of `session_id`, and how its latest
+/// requests ended; the window hears
 /// later changes on [`super::EVENT`].
 #[tauri::command]
 pub async fn code_studio_requests(
     app: AppHandle,
     request: CardsRequest,
-) -> Result<Vec<super::Card>, AppError> {
-    super::set_notifier(move |session_id, cards| {
+) -> Result<super::Snapshot, AppError> {
+    super::set_notifier(move |session_id, snapshot| {
         let _ = app.emit(
             super::EVENT,
-            serde_json::json!({"sessionId": session_id, "cards": cards}),
+            serde_json::json!({"sessionId": session_id, "cards": snapshot.cards, "outcomes": snapshot.outcomes}),
         );
     });
-    Ok(super::cards_for(&request.session_id))
+    Ok(super::snapshot_for(&request.session_id))
 }
 
 #[derive(Debug, Deserialize)]

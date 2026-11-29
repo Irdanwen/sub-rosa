@@ -8,7 +8,9 @@
 //!   asset catalog) holding `Contents.json` and every size an iPhone and an
 //!   iPad app asks for, from 20 to 1024 pixels, opaque (the store refuses an
 //!   icon with an alpha channel), square, cut from the centre of the
-//!   picture.
+//!   picture. The iPad's 76-point icon at 1x is not in the set: it was
+//!   for the non-retina iPads of iOS 9 and earlier, and Xcode's `actool`
+//!   notes it as inapplicable from iOS 10 (the app's target is 15).
 //! - **One image**: a `.png` file of the width and height asked for, the
 //!   picture scaled to cover it and cut from its centre.
 
@@ -59,7 +61,6 @@ pub const IOS_ICONS: &[(&str, &str, &str, u32)] = &[
     ("ipad", "29x29", "2x", 58),
     ("ipad", "40x40", "1x", 40),
     ("ipad", "40x40", "2x", 80),
-    ("ipad", "76x76", "1x", 76),
     ("ipad", "76x76", "2x", 152),
     ("ipad", "83.5x83.5", "2x", 167),
     ("ios-marketing", "1024x1024", "1x", 1024),

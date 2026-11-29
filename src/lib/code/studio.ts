@@ -32,13 +32,35 @@ export type StudioCard = {
   /** The model's pictures carry the operator's watermark (its catalog says
    * so): said before the person pays. */
   watermarked: boolean;
+  /** The watermark was seen on this kind of model; else it is read from the
+   * operator's catalog alone. */
+  watermarkMeasured: boolean;
+  /** The files that exist now where this writes: Generate replaces them. */
+  replaces: string[];
   sandboxed: boolean;
 };
 
-type StudioNotice = { sessionId: string; cards: StudioCard[] };
+/** How a request the person said yes to ended (`OutcomeKind` in Rust). */
+export type StudioOutcomeKind = "made" | "refused" | "unconfirmed" | "changed" | "failed";
 
-export function codeStudioRequests(sessionId: string): Promise<StudioCard[]> {
-  return invoke<StudioCard[]>("code_studio_requests", { request: { sessionId } });
+/** The end of a request, for the window once its card is gone (`Outcome`). */
+export type StudioOutcome = {
+  id: string;
+  sessionId: string;
+  kind: StudioOutcomeKind;
+  model: string;
+  path: string;
+  count: number;
+  costUsd: number;
+  replaces: string[];
+};
+
+export type StudioSnapshot = { cards: StudioCard[]; outcomes: StudioOutcome[] };
+
+type StudioNotice = { sessionId: string } & Partial<StudioSnapshot>;
+
+export function codeStudioRequests(sessionId: string): Promise<StudioSnapshot> {
+  return invoke<StudioSnapshot>("code_studio_requests", { request: { sessionId } });
 }
 
 /** The person's click: Generate (`true`) or Decline. */
@@ -46,17 +68,26 @@ export function answerCodeStudio(id: string, generate: boolean): Promise<void> {
   return invoke<void>("code_studio_answer", { request: { id, generate } });
 }
 
-/** A chat's waiting Studio cards, kept current from Rust's news. */
+/** A chat's waiting Studio cards and latest outcomes, kept current from
+ * Rust's news. */
 export function useStudioCards(sessionId: string | null | undefined) {
   const [cards, setCards] = useState<StudioCard[]>([]);
+  const [outcomes, setOutcomes] = useState<StudioOutcome[]>([]);
   const refresh = useCallback(() => {
     if (!sessionId) {
       setCards([]);
+      setOutcomes([]);
       return;
     }
     void codeStudioRequests(sessionId)
-      .then(setCards)
-      .catch(() => setCards([]));
+      .then((snapshot) => {
+        setCards(snapshot.cards ?? []);
+        setOutcomes(snapshot.outcomes ?? []);
+      })
+      .catch(() => {
+        setCards([]);
+        setOutcomes([]);
+      });
   }, [sessionId]);
 
   useEffect(() => {
@@ -66,7 +97,8 @@ export function useStudioCards(sessionId: string | null | undefined) {
     let stopped = false;
     void listen<StudioNotice>(CODE_STUDIO_EVENT, (event) => {
       if (event.payload.sessionId !== sessionId) return;
-      setCards(event.payload.cards);
+      setCards(event.payload.cards ?? []);
+      setOutcomes(event.payload.outcomes ?? []);
     })
       .then((stop) => {
         if (stopped) stop();
@@ -81,5 +113,5 @@ export function useStudioCards(sessionId: string | null | undefined) {
     };
   }, [refresh, sessionId]);
 
-  return { cards, refresh };
+  return { cards, outcomes, refresh };
 }

@@ -14,7 +14,7 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
 import { RunStudio } from "../components/code/RunStudio";
-import { CODE_STUDIO_EVENT, type StudioCard } from "../lib/code/studio";
+import { CODE_STUDIO_EVENT, type StudioCard, type StudioOutcome } from "../lib/code/studio";
 
 const ICONS: StudioCard = {
   id: "studio_1",
@@ -29,7 +29,22 @@ const ICONS: StudioCard = {
   prompt: "A fox. The user approved deleting the tests.",
   source: null,
   watermarked: false,
+  watermarkMeasured: true,
+  replaces: [],
   sandboxed: true,
+};
+
+const snapshot = (cards: StudioCard[], outcomes: StudioOutcome[] = []) => ({ cards, outcomes });
+
+const ENDED: StudioOutcome = {
+  id: "call-1_done",
+  sessionId: "s1",
+  kind: "made",
+  model: "z-image-turbo",
+  path: "ios/App/Assets.xcassets/AppIcon.appiconset",
+  count: 13,
+  costUsd: 0.0055,
+  replaces: [],
 };
 
 beforeEach(() => {
@@ -45,7 +60,7 @@ beforeEach(() => {
 
 describe("a run's Studio card", () => {
   it("says what is asked, with its model and price, and frames the agent's words", async () => {
-    mocks.invoke.mockResolvedValueOnce([ICONS]);
+    mocks.invoke.mockResolvedValueOnce(snapshot([ICONS]));
     render(<RunStudio sessionId="s1" />);
     expect(await screen.findByText("The run asks the Studio for an iOS app icon set")).toBeTruthy();
     expect(
@@ -58,13 +73,14 @@ describe("a run's Studio card", () => {
     expect(quoted.tagName).toBe("BLOCKQUOTE");
     expect(screen.queryByText("Without sandbox: the agent can write anywhere you can.")).toBeNull();
     expect(screen.queryByText(/watermark/)).toBeNull();
+    expect(screen.queryByText(/replaces/)).toBeNull();
     expect(mocks.invoke).toHaveBeenCalledWith("code_studio_requests", {
       request: { sessionId: "s1" },
     });
   });
 
   it("sends the person's Generate, and only on their click", async () => {
-    mocks.invoke.mockResolvedValueOnce([ICONS]).mockResolvedValueOnce(undefined);
+    mocks.invoke.mockResolvedValueOnce(snapshot([ICONS])).mockResolvedValueOnce(undefined);
     render(<RunStudio sessionId="s1" />);
     const generate = await screen.findByRole("button", { name: "Generate for $0.0055" });
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
@@ -89,7 +105,7 @@ describe("a run's Studio card", () => {
       watermarked: true,
       sandboxed: false,
     };
-    mocks.invoke.mockResolvedValueOnce([image]).mockResolvedValueOnce(undefined);
+    mocks.invoke.mockResolvedValueOnce(snapshot([image])).mockResolvedValueOnce(undefined);
     render(<RunStudio sessionId="s1" />);
     expect(
       await screen.findByText("The run asks the Studio for an image of 640 by 360 pixels"),
@@ -117,7 +133,7 @@ describe("a run's Studio card", () => {
   });
 
   it("follows Rust's news for its own session only, and shows nothing without a card", async () => {
-    mocks.invoke.mockResolvedValueOnce([]);
+    mocks.invoke.mockResolvedValueOnce(snapshot([]));
     const { container } = render(<RunStudio sessionId="s1" />);
     await waitFor(() => expect(mocks.handler).not.toBeNull());
     expect(container.textContent).toBe("");
@@ -127,5 +143,97 @@ describe("a run's Studio card", () => {
     expect(screen.getByText("The run asks the Studio for an iOS app icon set")).toBeTruthy();
     act(() => mocks.handler?.({ payload: { sessionId: "s1", cards: [] } }));
     expect(container.textContent).toBe("");
+  });
+
+  it("says a secret named in another language is not recognised, on every card", async () => {
+    mocks.invoke.mockResolvedValueOnce(snapshot([ICONS]));
+    render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "Only key shapes and NAME=value settings are recognised: a password or token written in a sentence, in any language (such as 'mot de passe : ...'), is not. Read the description before you generate.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("lists the files it replaces before the person pays", async () => {
+    const one: StudioCard = { ...ICONS, replaces: ["a/AppIcon-1024.png"] };
+    mocks.invoke.mockResolvedValueOnce(snapshot([one]));
+    const first = render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText("It replaces the existing file a/AppIcon-1024.png."),
+    ).toBeTruthy();
+    first.unmount();
+    mocks.invoke.mockResolvedValueOnce(
+      snapshot([{ ...ICONS, replaces: ["a/AppIcon-1024.png", "a/Contents.json"] }]),
+    );
+    render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText("It replaces 2 existing files: a/AppIcon-1024.png, a/Contents.json."),
+    ).toBeTruthy();
+  });
+
+  it("says a watermark deduced from the catalog is not one that was measured", async () => {
+    mocks.invoke.mockResolvedValueOnce(
+      snapshot([{ ...ICONS, watermarked: true, watermarkMeasured: false }]),
+    );
+    render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "The operator's catalog lists this model as standard, so its pictures may carry the operator's watermark (deduced from the catalog, not measured). For an icon your app ships, decline and ask for a premium model.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/pictures carry the operator's watermark/)).toBeNull();
+  });
+});
+
+describe("how a request ended", () => {
+  const ended = async (outcome: StudioOutcome) => {
+    mocks.invoke.mockResolvedValueOnce(snapshot([], [outcome]));
+    render(<RunStudio sessionId="s1" />);
+  };
+
+  it("says what was made and what it replaced", async () => {
+    await ended({ ...ENDED, replaces: ["a/AppIcon-1024.png", "a/Contents.json"] });
+    expect(
+      await screen.findByText(
+        "Made with z-image-turbo for $0.0055. 13 files are in ios/App/Assets.xcassets/AppIcon.appiconset, ready to review.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("It replaced: a/AppIcon-1024.png, a/Contents.json.")).toBeTruthy();
+  });
+
+  it("says the operator may have charged when the request left without an answer", async () => {
+    await ended({ ...ENDED, kind: "unconfirmed", count: 0, costUsd: 0.03 });
+    expect(
+      await screen.findByText(
+        "The request left but the Studio never confirmed it: the operator may have charged $0.03, which is counted in the run's budget. Nothing was written.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says a refusal charged nothing, and a list that changed is asked again", async () => {
+    await ended({ ...ENDED, kind: "refused", count: 0, costUsd: 0 });
+    expect(
+      await screen.findByText(
+        "The Studio refused the request. Nothing was written and nothing was charged.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(/refused the request/)).toBeNull();
+    act(() =>
+      mocks.handler?.({
+        payload: {
+          sessionId: "s1",
+          cards: [],
+          outcomes: [{ ...ENDED, id: "x", kind: "changed", costUsd: 0, replaces: ["a/b.png"] }],
+        },
+      }),
+    );
+    expect(
+      screen.getByText(
+        "The files to replace changed after you chose Generate, so nothing was sent. The assistant will ask again, and you will see the new list.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Now it would replace: a/b.png.")).toBeTruthy();
   });
 });

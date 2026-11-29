@@ -32,10 +32,18 @@
 //!   records them in that step, the provenance journal with it, and the
 //!   review lists them.
 //!
+//! **Nothing is replaced without being said** (second pass). The quote, the
+//! card and the result list the files that already exist where the Studio
+//! writes and would be replaced. The person's Generate covers that list: it
+//! is read again when they answer, before anything is sent, and again at the
+//! write; if it changed, nothing is sent or written and the same quote can
+//! be asked again, with the new list on a new card.
+//!
 //! **What the Studio returns is untrusted for the agent.** The tool's
 //! result is labelled `other` by name (`trust-sources.json`), and it holds
 //! only what the app wrote: whether it was made, the files, the model and
-//! the cost; never a word the model returned. Nothing here can approve a
+//! the cost; never a word the operator returned (an error of its own goes
+//! to the local log, the agent reads a code and a status). Nothing here can approve a
 //! call or widen a permission: this module names no rule's writer, and the
 //! only gesture it holds is the window's.
 //!
@@ -98,6 +106,9 @@ struct Quote {
     /// The operator's catalog says the model's pictures carry its
     /// watermark (its `standard` tier).
     watermarked: bool,
+    /// The watermark was seen on a picture of this kind of model (a
+    /// generator); for an edit it is read from the catalog alone.
+    watermark_measured: bool,
     /// An edit's picture, relative to the folder.
     source: Option<String>,
     at: Instant,
@@ -170,8 +181,94 @@ pub struct Card {
     /// The model's pictures carry the operator's watermark: said before
     /// the person pays.
     pub watermarked: bool,
+    /// The watermark was measured on this kind of model; else it is
+    /// deduced from the operator's catalog.
+    pub watermark_measured: bool,
+    /// The files that exist now where this writes: Generate replaces them.
+    pub replaces: Vec<String>,
     /// The run's jail holds (never on Windows: "No sandbox").
     pub sandboxed: bool,
+}
+
+/// How a request the person said yes to ended, for the window (the card is
+/// gone by then): said in the app's words, never the operator's.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OutcomeKind {
+    /// The files are written.
+    Made,
+    /// The operator refused: nothing written, nothing charged.
+    Refused,
+    /// The request left and the operator may have charged.
+    Unconfirmed,
+    /// The files it would replace changed after the person's answer.
+    Changed,
+    /// Anything else that wrote nothing.
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Outcome {
+    pub id: String,
+    pub session_id: String,
+    pub kind: OutcomeKind,
+    pub model: String,
+    pub path: String,
+    pub count: usize,
+    pub cost_usd: f64,
+    /// The files that were replaced (or would have been).
+    pub replaces: Vec<String>,
+    #[serde(skip)]
+    at: Instant,
+}
+
+/// What the window reads for a run: the cards that wait and the latest
+/// outcomes.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub cards: Vec<Card>,
+    pub outcomes: Vec<Outcome>,
+}
+
+const MAX_OUTCOMES: usize = 8;
+const OUTCOME_LIFE: Duration = Duration::from_secs(30 * 60);
+
+static OUTCOMES: LazyLock<Mutex<Vec<Outcome>>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn record(outcome: Outcome) {
+    let session = outcome.session_id.clone();
+    {
+        let mut all = lock(&OUTCOMES);
+        all.retain(|o| o.at.elapsed() < OUTCOME_LIFE);
+        all.push(outcome);
+        while all.iter().filter(|o| o.session_id == session).count() > MAX_OUTCOMES {
+            if let Some(at) = all.iter().position(|o| o.session_id == session) {
+                all.remove(at);
+            }
+        }
+    }
+    notify(&session);
+}
+
+/// The outcomes of `session_id`'s run, oldest first.
+#[must_use]
+pub fn outcomes_for(session_id: &str) -> Vec<Outcome> {
+    lock(&OUTCOMES)
+        .iter()
+        .filter(|o| o.session_id == session_id && o.at.elapsed() < OUTCOME_LIFE)
+        .cloned()
+        .collect()
+}
+
+/// What the window reads of `session_id`'s run.
+#[must_use]
+pub fn snapshot_for(session_id: &str) -> Snapshot {
+    Snapshot {
+        cards: cards_for(session_id),
+        outcomes: outcomes_for(session_id),
+    }
 }
 
 /// The person's answer to a card.
@@ -189,12 +286,12 @@ struct Waiting {
 static CARDS: LazyLock<Mutex<HashMap<String, Waiting>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-type Notifier = Box<dyn Fn(&str, &[Card]) + Send + Sync>;
+type Notifier = Box<dyn Fn(&str, &Snapshot) + Send + Sync>;
 static NOTIFIER: OnceLock<Notifier> = OnceLock::new();
 
 /// Who hears that a session's cards changed (the window, installed by its
 /// first read). Set once.
-pub fn set_notifier(notifier: impl Fn(&str, &[Card]) + Send + Sync + 'static) {
+pub fn set_notifier(notifier: impl Fn(&str, &Snapshot) + Send + Sync + 'static) {
     let _ = NOTIFIER.set(Box::new(notifier));
 }
 
@@ -212,7 +309,7 @@ pub fn cards_for(session_id: &str) -> Vec<Card> {
 
 fn notify(session_id: &str) {
     if let Some(notifier) = NOTIFIER.get() {
-        notifier(session_id, &cards_for(session_id));
+        notifier(session_id, &snapshot_for(session_id));
     }
 }
 
@@ -314,6 +411,39 @@ fn is_secret(root: &Path, relative: &str) -> bool {
 fn person_home() -> PathBuf {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name).map_or_else(PathBuf::new, PathBuf::from)
+}
+
+/// The files of `files` that exist now in `root` (whatever they are, a link
+/// included: written over, a link is replaced). Read through descriptors,
+/// never followed. Each is said before the person pays, and the same list
+/// is read again when they answer and when the files are written.
+fn existing(root: &Path, files: &[String]) -> Vec<String> {
+    let Ok(folder) = crate::code::confined::Root::open(root) else {
+        return Vec::new();
+    };
+    files
+        .iter()
+        .filter(|name| {
+            // A name that cannot be reached (a link on the way) is not
+            // replaced: the write is refused there.
+            matches!(folder.kind(name), Ok(kind) if kind != crate::code::confined::Kind::Missing)
+        })
+        .cloned()
+        .collect()
+}
+
+/// " It replaces 2 existing files: a, b." for the agent (each name a plain
+/// path the agent itself gave, inside the folder).
+fn files_said(verb: &str, files: &[String]) -> String {
+    match files {
+        [] => String::new(),
+        [one] => format!(" It {verb} 1 existing file: {one}."),
+        many => format!(
+            " It {verb} {} existing files: {}.",
+            many.len(),
+            many.join(", ")
+        ),
+    }
 }
 
 /// Whether a description holds what the masker hides or a key's shape.
@@ -433,10 +563,11 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             }
             None => None,
         };
-        Ok((plan, source, request.model))
+        let replaces = existing(root, &plan.files);
+        Ok((plan, source, request.model, replaces))
     })
     .await;
-    let (plan, source, model) = match checked {
+    let (plan, source, model, replaces) = match checked {
         Ok(checked) => checked,
         Err(answer) => return answer,
     };
@@ -464,6 +595,8 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
         Err(message) => return refused("code_studio_model", message),
     };
     let watermarked = operator::tier(&operator, &model).await.as_deref() == Some("standard");
+    // Seen on a picture from nothing (the gate's run); never on an edit.
+    let watermark_measured = source.is_none();
     let id = format!("studio_{}", random());
     let files = plan.files.clone();
     {
@@ -488,6 +621,7 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
                 model: model.clone(),
                 price_usd,
                 watermarked,
+                watermark_measured,
                 source,
                 at: Instant::now(),
             },
@@ -500,14 +634,17 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             "model": model,
             "price_usd": price_usd,
             "watermarked": watermarked,
+            "watermark_measured": watermark_measured,
             "files": files,
+            "replaces": replaces,
             "message": format!(
-                "This costs about ${price_usd:.4} with {model}, counted in the run's budget. Nothing is spent yet: studio_asset_generate with this id shows the person this price, and the picture is made only if they choose Generate. Tell them what you are asking for.{}",
-                if watermarked {
-                    " This model's pictures carry the operator's watermark: for an icon or an image the app ships, quote a premium model instead."
-                } else {
-                    ""
-                }
+                "This costs about ${price_usd:.4} with {model}, counted in the run's budget. Nothing is spent yet: studio_asset_generate with this id shows the person this price, and the picture is made only if they choose Generate. Tell them what you are asking for.{}{}",
+                match (watermarked, watermark_measured) {
+                    (false, _) => "",
+                    (true, true) => " This model's pictures carry the operator's watermark: for an icon or an image the app ships, quote a premium model instead.",
+                    (true, false) => " The operator's catalog lists this edit model as standard, whose pictures from nothing carry its watermark (deduced from the catalog, not measured on an edit).",
+                },
+                files_said("replaces", &replaces)
             ),
         }),
     )
@@ -580,7 +717,16 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
     if !fits(&guard, quote.price_usd) {
         return over_budget(&guard, quote.price_usd);
     }
-    // The quote is used once, whatever the person answers.
+    // What the person's Generate covers: the files that exist right now.
+    let replaces = {
+        let (folder, files) = (quote.root.clone(), quote.plan.files.clone());
+        match blocking(&folder, move |root| Ok(existing(root, &files))).await {
+            Ok(replaces) => replaces,
+            Err(answer) => return answer,
+        }
+    };
+    // The quote is used once, whatever the person answers (but for a list
+    // that changed under their answer: it can be asked again).
     lock(&QUOTES).remove(id);
     let (reply, wait) = tokio::sync::oneshot::channel();
     let card = Card {
@@ -602,6 +748,8 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
         prompt: quote.prompt.clone(),
         source: quote.source.clone(),
         watermarked: quote.watermarked,
+        watermark_measured: quote.watermark_measured,
+        replaces: replaces.clone(),
         sandboxed: !cfg!(windows),
     };
     lock(&CARDS).insert(id.to_string(), Waiting { card, reply });
@@ -625,7 +773,45 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
             )
         }
     };
-    made(&gesture, &window, &guard, &quote).await
+    // The gesture covered the list the card showed. Before anything is sent
+    // (so before anything is charged), it is read again.
+    let now = {
+        let (folder, files) = (quote.root.clone(), quote.plan.files.clone());
+        match blocking(&folder, move |root| Ok(existing(root, &files))).await {
+            Ok(now) => now,
+            Err(answer) => return answer,
+        }
+    };
+    if now != replaces {
+        lock(&QUOTES).insert(
+            id.to_string(),
+            Quote {
+                at: Instant::now(),
+                ..quote.clone()
+            },
+        );
+        record(Outcome {
+            id: id.to_string(),
+            session_id: session.clone(),
+            kind: OutcomeKind::Changed,
+            model: quote.model.clone(),
+            path: quote.plan.dest.clone(),
+            count: quote.plan.files.len(),
+            cost_usd: 0.0,
+            replaces: now,
+            at: Instant::now(),
+        });
+        return (
+            200,
+            json!({
+                "generated": false,
+                "replaces_changed": true,
+                "cost_usd": 0.0,
+                "message": "The files this would replace changed after the person chose Generate: nothing was sent, nothing was spent and nothing was written. Their yes covered the list they saw. Call studio_asset_generate with the same id again: they will see the new list.",
+            }),
+        );
+    }
+    made(&gesture, &window, &guard, &quote, &session, &replaces).await
 }
 
 /// The picture asked for, on the person's gesture, and its files written.
@@ -634,7 +820,22 @@ async fn made(
     window: &Window,
     guard: &RunGuard,
     quote: &Quote,
+    session: &str,
+    replaces: &[String],
 ) -> (u16, Value) {
+    let ended = |kind: OutcomeKind, cost: f64, count: usize| {
+        record(Outcome {
+            id: format!("{}_done", window.call_id),
+            session_id: session.to_string(),
+            kind,
+            model: quote.model.clone(),
+            path: quote.plan.dest.clone(),
+            count,
+            cost_usd: cost,
+            replaces: replaces.to_vec(),
+            at: Instant::now(),
+        });
+    };
     let source = match quote.source.clone() {
         // Read again, and judged again: what is sent is what is there now.
         Some(relative) => {
@@ -681,23 +882,37 @@ async fn made(
     let picture = match answer.picture {
         Ok(picture) => picture,
         Err(message) => {
+            let kind = if answer.maybe_billed {
+                OutcomeKind::Unconfirmed
+            } else if answer.cost_usd == 0.0 {
+                OutcomeKind::Refused
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(kind, answer.cost_usd, 0);
             return (
                 200,
-                json!({"generated": false, "message": message, "cost_usd": cost}),
-            )
+                json!({"generated": false, "message": message, "cost_usd": cost, "maybe_billed": answer.maybe_billed}),
+            );
         }
     };
     // Made and written off the service's thread; written only while the
     // call is open, in its step.
-    let (plan, run, call_id) = (
+    let (plan, run, call_id, covered) = (
         quote.plan.clone(),
         window.run.clone(),
         window.call_id.clone(),
+        replaces.to_vec(),
     );
     let done = tokio::task::spawn_blocking(move || {
         let files = preset::render(&plan, &picture)?;
         let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
         let written = run.while_call_open(&call_id, || -> Result<(), String> {
+            // The person's yes covered a list of files to replace: another
+            // one is theirs to say again.
+            if existing(run.folder(), &names) != covered {
+                return Err(CHANGED.to_string());
+            }
             let root = run
                 .store()
                 .fenced_root()
@@ -714,40 +929,63 @@ async fn made(
     let (names, written) = match done {
         Ok(Ok(done)) => done,
         Ok(Err(message)) => {
+            ended(OutcomeKind::Failed, answer.cost_usd, 0);
             return (
                 200,
                 json!({"generated": false, "message": format!("The files could not be made: {message}. Nothing was written."), "cost_usd": cost}),
-            )
+            );
         }
         Err(_) => {
+            ended(OutcomeKind::Failed, answer.cost_usd, 0);
             return (
                 200,
                 json!({"generated": false, "message": "The files could not be made. Nothing was written.", "cost_usd": cost}),
-            )
+            );
         }
     };
     match written {
-        Some(Ok(())) => (
-            200,
-            json!({
-                "generated": true,
-                "model": quote.model,
-                "cost_usd": cost,
-                "cost_estimated": answer.estimated,
-                "files": names,
-                "message": "The files are in the folder, as changes the person reviews like any other. Reference them where the app needs them; do not describe what the picture shows unless you open it.",
-            }),
-        ),
-        Some(Err(message)) => (
-            200,
-            json!({"generated": false, "message": format!("The files could not all be written ({message}); what was written is in this step, to review or undo."), "cost_usd": cost}),
-        ),
-        None => (
-            200,
-            json!({"generated": false, "message": "The step of this call closed before the files could be written: nothing was written.", "cost_usd": cost}),
-        ),
+        Some(Ok(())) => {
+            ended(OutcomeKind::Made, answer.cost_usd, names.len());
+            (
+                200,
+                json!({
+                    "generated": true,
+                    "model": quote.model,
+                    "cost_usd": cost,
+                    "cost_estimated": answer.estimated,
+                    "files": names,
+                    "replaced": replaces,
+                    "message": format!("The files are in the folder, as changes the person reviews like any other.{} Reference them where the app needs them; do not describe what the picture shows unless you open it.", files_said("replaced", replaces)),
+                }),
+            )
+        }
+        Some(Err(message)) if message == CHANGED => {
+            ended(OutcomeKind::Changed, answer.cost_usd, 0);
+            (
+                200,
+                json!({"generated": false, "replaces_changed": true, "message": "The files this would replace changed while the picture was being made: nothing was written. The picture was paid for (counted in the run's budget); the person must say yes again to the new list.", "cost_usd": cost}),
+            )
+        }
+        Some(Err(message)) => {
+            ended(OutcomeKind::Failed, answer.cost_usd, 0);
+            (
+                200,
+                json!({"generated": false, "message": format!("The files could not all be written ({message}); what was written is in this step, to review or undo."), "cost_usd": cost}),
+            )
+        }
+        None => {
+            ended(OutcomeKind::Failed, answer.cost_usd, 0);
+            (
+                200,
+                json!({"generated": false, "message": "The step of this call closed before the files could be written: nothing was written.", "cost_usd": cost}),
+            )
+        }
     }
 }
+
+/// The write's refusal when the list of files to replace is not the one the
+/// person's yes covered.
+const CHANGED: &str = "the files to replace changed";
 
 #[cfg(test)]
 mod tests;

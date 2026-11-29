@@ -133,8 +133,10 @@ Doing it from the run raises four questions the plan's pilot named:
    given to the CLI in advance would be the other road the plan allows; it
    is left for a later lot.
 9. **The egress is the Studio's.** The request leaves from the app, with
-   the media proxy's client (`studio-media`, already declared) and
-   protected mode's guard, the key read from the keychain at the line that
+   the app's shared media client (`carpe_diem::media::media_http_client`,
+   the host being the person's own operator, `carpe-diem.xyz`, which the
+   egress list declares; there is no line named `studio-media`: corrected
+   2026-11-29) and protected mode's guard, the key read from the keychain at the line that
    sends it. The run's own proxy (C4.1) is not involved: the jailed agent
    reaches nothing new.
 
@@ -173,3 +175,54 @@ Doing it from the run raises four questions the plan's pilot named:
   `Contents.json` are facts the app can write itself.
 - **Fall back to the cheapest model when the asked one fails.** A price the
   person did not see.
+
+## Addendum 2026-11-29: the operator's words stay out, and nothing is replaced unsaid
+
+The cross-check of the lot (`_pilot/audit-c89`, 8.6 out of 10: two medium and
+six low defects) is answered by structure, not by chasing languages.
+
+1. **The operator's free text never reaches the agent (supersedes the last
+   sentence of decision 7 above, which let 300 characters of it through).**
+   The agent reads a code and a status in a sentence of the app's:
+   `studio_refused` (4xx), `studio_failed` (other statuses), `studio_no_picture`,
+   `studio_unreachable`, `studio_cut`, `studio_unreadable`. The operator's own
+   body, and a transport error (which carries an address), go to the local
+   log (`tracing`), never to the model. The price table is the operator's
+   text too: a model id is repeated to the agent only if it has the shape of
+   an id (letters, digits, `.` `_` `:` `-`, at most 64), and a kind that is
+   not one of ours is said "different". The English-only `claims_authority`
+   heuristic (nine of ten languages unmarked in the audit) is therefore no
+   longer the belt it had to be: there is nothing foreign to mark. The person
+   reads the outcome in the window, in the six languages (`t()`), never the
+   operator's words.
+2. **Nothing is replaced unsaid.** The quote lists the files of its plan that
+   already exist (`replaces`, read through the folder's descriptors, a link
+   counted, never followed), the card repeats them, and the result lists what
+   was replaced. The person's Generate covers **that list**: it is read again
+   when they answer, before anything is sent (so before anything is
+   charged), and again at the write, inside the call's step. A list that
+   changed refuses the write, keeps the quote (the same id shows the new
+   list on a new card) and says so to the agent and to the person.
+3. **Charged, said (B1, B5).** A connection that was refused counts nothing
+   (nothing left). A line cut or a timeout after the request left, and a
+   server error with no cost header, count the whole quote and say "the
+   operator may have charged" to the agent (`maybe_billed`) and to the person
+   (an outcome of kind `unconfirmed`).
+4. **The mask is the house's, and its limit is said (B2).** `meeting::spec`
+   and `auto::mask` recognise key shapes (`AKIA`, `ghp_`, `sk-ant`, `cdm_`,
+   a PEM block, a bearer or JWT, a long mixed token) and `NAME=value`
+   settings named like a password or a token (`password=`, `DB_PASS=`,
+   `API_KEY=`). A password or a token written **in a sentence** is not
+   recognised, in English as in any other language (`password: x`,
+   `mot de passe : x`, `Passwort:`, `contrasena:`, `my token: 7d2f...`). This
+   lot does not chase the languages: the person reads the description on
+   the card before the gesture, and the card says it in one sentence. The
+   test pins the limit, so a change of the masker is a change of these
+   words.
+5. **76x76 at 1x leaves the icon set (B3).** It was for the non-retina iPads
+   of iOS 9 and earlier, `actool` notes it inapplicable from iOS 10 and the
+   app targets iOS 15; the set is 12 images and `Contents.json` (13 files).
+6. **The watermark claim says what was measured (B6).** Measured on a
+   generator's pictures (the gate's run); for an edit model it is deduced
+   from the operator's catalog (`standard` tier), and the quote and the card
+   say "deduced from the catalog, not measured".
