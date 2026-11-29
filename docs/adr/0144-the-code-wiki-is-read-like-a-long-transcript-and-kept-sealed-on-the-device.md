@@ -735,3 +735,149 @@ the three forms above.
 **No paid measure.** None was needed: the store's size, time and writes do
 not depend on what a model writes, and the measure builds the wiki a reading
 would leave.
+
+## Addendum 2026-11-29: a wiki, one writer at a time, seventh pass
+
+The fifth counter-review (`_pilot/audit-c83/rapport-pass5.md`) found the
+store of shape 5 held under cuts, a full disk, another wiki's parts and its
+bounds, and found two medium defects and five low ones. Two processes on one
+wiki each saved over the other (M10): the only lock was a `tokio` mutex of
+the process, so a question of the CLI waiting before its manifest named a
+part a reading of the app had removed meanwhile, and the work of one was
+paid again. The app and the CLI keep one key each, and the CLI writes by
+default in the app's data folder, so each one's reading erased the other's
+wiki, and the person paid the whole reading at every switch (M11; the first
+four counter-reviews had missed it). A part damaged in place, of its right
+size, was kept for ever, its digest unchanged (B26); a folder's page and the
+architecture were counted at a fixed bound without their sources (B27); the
+room a first reading asked was thirteen times what it writes, 4 059 MiB for
+306 on this repository (B28); the state in clear confirmed a guessed path
+and a known content, and listed the parts' sizes in the order of the paths
+(B29); and five of its mutants lived in the lot (B30).
+
+**One writer at a time, between processes (M10).** A load that leads to a
+save (a reading, a question, `forget`), and that save, hold the wiki's lock
+file, `<id>.lock` in the key's folder: an exclusive `flock` on Unix,
+`LockFileEx` on Windows, both through `std::fs::File::try_lock`. It is taken
+before the manifest is read, after `folder_lock` (which keeps serializing the
+process's own tasks), and given back after the last save, when the file is
+dropped or the process ends however it ends. A second process waits, at most
+`LOCK_WAIT` (60 s: a question takes about 4 s on the largest repository
+measured, a reading minutes, and a question behind a reading is better
+refused, said, than left hanging), then is refused before anything is paid
+(`code_wiki_busy`, in the six languages); it never works on a state it read
+before the other's save. `status` takes no lock: a manifest is written whole
+and renamed in place, so it reads one whole manifest. The lock file is never
+removed (a lock file removed while another holds it open lets a third lock a
+new one of the same name). The hour before an unnamed part is removed stays,
+a second belt independent of the lock: on a file system whose `flock` is
+local to one machine (some network homes), a writer elsewhere is not kept
+out, and its fresh parts are not yet named.
+
+**A folder per key (M11).** Every key keeps its wikis in
+`<data>/code-wiki/k<16 hex>/`, named by an HMAC of the key (it tells nothing
+of the key, and two keys never share one): the app's, the CLI's and a
+process's ephemeral key never write in the same place, and a key never
+opens, writes over nor removes a file of another key's folder. `status` and
+`forget` never ask the keychain (B3): they find the folder by the key the
+process holds, or by the name its program left beside (`<account>.owner`,
+written at a save: it names a folder, never a key). A manifest of the key's
+own folder that does not open (damaged, or a key made again by the keychain)
+is left as it is: a reading and a question are refused before anything is
+paid (`code_wiki_unopened`), the status and the dock say it, and only the
+person's `forget` removes it. Wikis of the folder kept under another key are
+counted (`other_wikis`) and said while this one is not read: they are left
+as they are, and this one is read and paid for on its own. A wiki at the
+older place (`<data>/code-wiki/<id>.wiki`, shapes 1 to 5) is never touched:
+`older_shape` says it until this key's wiki is read. Store shape 6.
+
+**A damaged part is written again (B26).** A part a load found missing or
+damaged is marked to write again (`Wiki::rewrite`, its key and the file the
+manifest named): the next save writes it even when what it holds did not
+change, and the one after keeps it.
+
+**Bounds counted on what is written (B27).** A folder's page and the
+architecture are bounded by their sources (`store::page_bound`): each source
+as written (its path as `serde_json` writes it, its fingerprint, the JSON's
+marks), each sentence's citation with the longest of their paths, and the
+text its calls may write. That last term, 8 bytes a token of `MAX_TOKENS`
+per call, is the one part of a bound not counted from what is written: a
+model's reply is not known before it is paid. A file's part counts a page
+only when the file will have one (`read::needs_page`).
+
+**The room is what is expected, with a margin written (B28).** What a
+reading writes is known before anything is paid but for its pages: a file's
+part is counted as it encodes now (`store::plain_sizes`) and a vector for
+each one the work will embed there (twice the embedding limit for a reading,
+which embeds before and after its pages); a page at its expected size,
+sixteen sentences of 320 bytes each with its vector and a summary of 1.5 KiB
+(`store::page_estimate`: twice the 8 sentences the measure's realistic wiki
+holds, a quarter of the 64 a page may keep). A reading short of room stops at
+its first save that fails and loses only the pages since its last one (fifth
+pass, B18, tested), so the room asks what is expected, not the worst case;
+a single part's bound is asked apart, against the 6 MiB a part holds and
+`RLIMIT_FSIZE`. A reading is counted twice, and only a reading: a part is
+written beside the version it replaces, which goes once the manifest moves,
+and a reading writes each part several times (its passages' vectors, its
+page, its sentences' vectors), so at its last save each part it changed is
+on disk twice; a question saves once.
+
+**The state in clear confirms no guess (B29).** The state beside the
+manifest now holds counts and parts only: its version, its pages, what
+reading cost, and each part's file, size and pages, in the order of the
+files' names (random at every write), never the order of the paths. The
+digests of each file's path and content are gone rather than keyed: whatever
+`status` could compute from the state without the key, someone who reads
+the folder could compute too, so a digest that only the key's holder can
+check would be read by no one (the holder opens the wiki itself). The
+consequence, for B3: without the key, `status` knows the pages and the parts,
+never which file changed since; it says so (`standing_unknown`, the dock's
+"what changed since the last reading is told once the wiki is opened"), and
+claims nothing up to date. With the key held, nothing changes. The folder's
+id is still a hash of its path: the status needs it to find the state, so a
+guessed folder can still be confirmed by its name, as B3 said.
+
+**The cause of a refusal for room** ("N MiB needed, M MiB free", and the
+largest file's) goes through `tr!`, in the six languages.
+
+**The tests (B30).** The lot's tests now kill e1 (every part on disk whole
+when the manifest is written), e3 (4 000 files are not too many), e6 (a part
+gone before a save is written again), e9 (the room of a reading covers its
+peak), e12 (the free space is read where the store is), e13 (the fresh parts
+of a writer without the lock are no leftovers), e15 (a part of another size
+seen without the key) and t1 (one file left out for its bytes, in the dock).
+M10's test runs two processes of the test binary on one wiki (A waits before
+its manifest; a file changes; B starts and must not finish while A holds),
+then asks that nothing is missing, lost or paid again.
+
+**The measures (no call: the wikis are built, the model and the vectors
+played).** On the copy of this repository at 209c6fac8 (3 980 files read
+of 3 996 found), a wiki as a full reading leaves it, every passage and
+eight sentences a page with a vector of BGE-M3's dimension, takes 302.9 MiB:
+a first reading now asks 789.5 MiB of the disk (2.6 times, for a peak
+of twice the wiki and pages expected at sixteen sentences), where 209c6fac8
+asked 4 064.6 MiB (13.3 times). Its architecture page takes 494 590 bytes,
+under its bound of 825 875 (209c6fac8 counted it at 380 032). A first
+reading of six files whose pages take what a page is expected to take
+(sixteen sentences, vectors of 1 024 dimensions) asked 1 607 700 bytes for a
+peak of 893 347 on disk (1.8 times; 209c6fac8 asked 6 806 800, 7.6 times).
+
+**The proof on the head.** Ten tests of this pass, in their form for
+209c6fac8's interface, ran on a copy of 209c6fac8 with its own target:
+ten red (`_pilot/p8-c83/pass7/head/`).
+
+**Mutants (on the final code, a copy with its own target, os-june without
+debug information).** Three passages, `CARGO_BUILD_JOBS=2`, the barrier
+identical before and after each, the lot's 119 wiki tests as witnesses,
+green at each base; the dock's four against its vitest. The pass's eight:
+the lock of the process alone (killed by both M10 tests), the common path
+(nine tests), a manifest that does not open written over, a damaged part
+kept, a derived page's bound without its sources, the room counted at every
+part's bound, the state's parts in the order of the paths, the cause of a
+refusal left in English: killed. The fifth counter-review's fifteen (e1, e2,
+e3, e4, e4b, e6, e9, e10, e12, e13, e15, t1 to t4): killed, each of the
+eight it found alive or killed only by its own tests now by a test of the
+lot. The fourth counter-review's d3, d4a, d4b, d5 and d6: killed. d7 (the
+status without the key blind to a page withheld) has nothing left to
+mutate: the state no longer names a file, so the status without the key
+tells no page withheld (B29). 28 killed of 28 valid, one without object.

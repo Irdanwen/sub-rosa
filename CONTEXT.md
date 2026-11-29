@@ -1889,15 +1889,24 @@ one sealed **manifest** and sealed **parts** (French *morceaux*: one per file
 of the folder, one per page of a folder or of the architecture, the vectors
 in binary): a save writes the parts that changed, then the manifest last; a
 part the manifest names that is missing or damaged makes its pages **to
-review**, never given until the next reading. A folder of more files than
-the wiki reads (4 000) is refused before anything is paid, its count said.
+review**, never given until the next reading, which writes it again. A
+folder of more files than the wiki reads (4 000) is refused before anything
+is paid, its count said. Every **key** of the wiki (the app's, the CLI's, a
+process's own) keeps its wikis in a folder of its own: a key never opens,
+writes over nor removes another's, and a wiki its own key cannot open is
+**left as it is** (French *laissé tel quel*), said, until the person forgets
+it. One **writer** at a time per wiki, between processes too (the wiki's
+**lock**, French *verrou*: a second writer waits, then is refused before
+anything is paid); `status` reads without it. Without the key, the status
+knows **counts** only (pages, parts), never which file changed.
 `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
 dock's Wiki tab the person's. An answer is the repository's text (trust label
 `repo`), never the person's word.
 _Avoid:_ "documentation" (the repository's own), "summary" (the long-form
 summary's), "memory" (the person's facts), "chunk" in prose for a part (the
 code's word, not the reader's), "trial write" for what is asked before
-anything is paid (the free space is read, nothing is written, sixth pass), "moved" (French *déplacée*) and
+anything is paid (the free space is read, nothing is written, sixth pass), "owner" for a key's folder (a
+key has a folder; the person owns every one), "moved" (French *déplacée*) and
 "ambiguous" for a citation, and "window" or "context" for what it keeps
 (the fourth and second passes' words, removed by the fifth: no citation is
 ever moved to another line), "stale"
