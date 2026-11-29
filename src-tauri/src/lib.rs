@@ -1494,9 +1494,8 @@ pub fn run() {
             // against the real services, without a microphone (ADR-0093).
             #[cfg(debug_assertions)]
             voice::selftest::spawn_if_requested(app.handle());
-            // Pause an active recording when a call or Siri interrupts the
-            // audio session (the input goes silent anyway; a clean pause is
-            // resumable from the UI).
+            // Pause a recording when a call or Siri interrupts the audio
+            // session (the input goes silent anyway; a pause resumes).
             #[cfg(target_os = "ios")]
             audio::ios_session::install_interruption_observer();
             // Drop WKWebView's keyboard form-assistant bar (prev/next + Done);
