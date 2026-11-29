@@ -1007,8 +1007,25 @@ fn agents_md_is_read_as_markdown() {
             "{name}"
         );
     }
-    let fr = crate::i18n::with_locale(Locale::Fr, agents_md::heading);
-    assert_eq!(fr, "## D'après tes revues");
+    // The heading speaks in the app's voice in each language (`one-voice`):
+    // the catalogs' own register, `vous` and `Sie` included.
+    for (locale, heading) in [
+        (Locale::En, "## From your reviews"),
+        (Locale::Fr, "## D'après vos revues"),
+        (Locale::De, "## Aus Ihren Reviews"),
+        (Locale::It, "## Dalle tue revisioni"),
+        (Locale::Es, "## De tus revisiones"),
+        (Locale::PtBr, "## Das suas revisões"),
+    ] {
+        assert_eq!(
+            crate::i18n::with_locale(locale, agents_md::heading),
+            heading
+        );
+        assert!(
+            agents_md::headings().iter().any(|one| one == heading),
+            "{heading}"
+        );
+    }
     // A CRLF file stays CRLF: each line it had, as it had it, and the new
     // ones in its endings.
     let crlf = "# Project\r\n\r\n## Rules learned from review\r\n\r\n- Avoid x.\r\n\r\n## Next\r\nLast line";
