@@ -87,6 +87,7 @@ pub mod mutation;
 pub mod objection;
 pub mod outcome;
 pub mod probe;
+pub mod round_check;
 pub mod separation;
 pub mod standing;
 pub mod store;
@@ -295,7 +296,10 @@ impl Reason {
             "no_interface" => crate::tr!("This check never touches what the card asks for."),
             "no_interface_named" => crate::tr!("The card names no interface: the checks cannot be held to one."),
             "duplicate_test" => crate::tr!("Two tests of this check share a name: one hides the other."),
-            "answer" => crate::tr!("The check author's answer is not new check files at new paths."),
+            "answer" => crate::tr!("The check author's answer does not answer this card's contested input."),
+            "answer_is_code" => crate::tr!("The check author answered with code: the answer is a value, and Sub Rosa writes the check."),
+            "raises_unnamed" => crate::tr!("The check author's answer names an exception the card's text does not name."),
+            "round_taken" => crate::tr!("This card already had its round with the check author: it is never opened twice."),
             "pins_nothing" => crate::tr!("The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input."),
             "cli" => crate::tr!("One of these checks runs the project's command line, so they ran without the separation: neither their red nor their green is verifiable."),
             "path" | "path_taken" | "bounds" => crate::tr!("This check is not a new test file where its runner looks for one."),

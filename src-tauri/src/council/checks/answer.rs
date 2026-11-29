@@ -45,23 +45,27 @@
 //! rival" presumed the rival the wrong side: when the rival was right and
 //! the builder wrong (`h12`), the author's right check passed on the rival
 //! and was refused, and the builder went uncaught.
+//!
+//! Pass 9 (the pilot's decision, the audit's E1 to E3): the author answers
+//! with a VALUE, never code, and the app writes the check
+//! (`super::round_check`). A catch needs a red by that check's one
+//! assertion on the builder's code; anything else is "not run" and the
+//! answer is refused. The round is a file of the store, written before
+//! the author is asked ([`ask`]): a second control, a report settled twice
+//! or a restart open nothing, and each is counted.
 
-use serde::Deserialize;
-
-use super::adopt::{adopt, Adoption, Card, StepZero};
+use super::adopt::{adopt_round, Adoption, Card, StepZero};
 use super::exec::{self, Control, Report, Status};
 use super::objection::{Contestation, Outcome};
+use super::round_check::{self, Said, ANSWER_FENCE};
 use super::{parse_proposal, CheckFile, Reason};
 
-/// The author's block for an input the card does not decide.
-pub const UNDECIDED_FENCE: &str = "subrosa-undecided";
-
 /// What the check author is asked: its system prompt.
-pub const SYSTEM: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done. Two implementations of the card's module both pass your checks, and on one input they give different results; one of them is the builder's, and you are not told which. Decide, by the card's own words, what the input must give, and write ONE new check file that asserts it (and the like), in the same runner and with the same imports as your checks, at a new path. If the card's words do not decide what the input must give, say so instead. Reply with one fenced block tagged subrosa-checks holding {\"ecosystem\": ..., \"files\": [{\"path\": ..., \"content\": ...}]} with the new file only, or with one fenced block tagged subrosa-undecided holding {\"why\": <one sentence>}.";
+pub const SYSTEM: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done. Two implementations of the card's module both pass your checks, and on one input they give different results; one of them is the builder's, and you are not told which. Decide, by the card's own words, what that input must give. You write no code: Sub Rosa writes the check from your answer, one call on that input and one assertion. Reply with one fenced block tagged subrosa-answer holding exactly one of: {\"returns\": <the JSON value the call must return>}; {\"raises\": \"<the name of the exception the call must raise>\"}, only an exception the card's own text names; {\"undecided\": \"<one sentence>\"} if the card's words do not decide what the input must give.";
 
 /// What the check author is asked on the same result (pass 7): the input
 /// alone, never a result, never the rival.
-pub const SYSTEM_SAME: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done. Your checks leave one input of the card's module open: they do not say what it must give. Decide, by the card's own words, what that input must give, and write ONE new check file that asserts it (and the like), in the same runner and with the same imports as your checks, at a new path. If the card's words do not decide what the input must give, say so instead. Reply with one fenced block tagged subrosa-checks holding {\"ecosystem\": ..., \"files\": [{\"path\": ..., \"content\": ...}]} with the new file only, or with one fenced block tagged subrosa-undecided holding {\"why\": <one sentence>}.";
+pub const SYSTEM_SAME: &str = "You are the check author of a Sub Rosa team: you write the tests that decide whether a task card is done. Your checks leave one input of the card's module open: they do not say what it must give. Decide, by the card's own words, what that input must give. You write no code: Sub Rosa writes the check from your answer, one call on that input and one assertion. Reply with one fenced block tagged subrosa-answer holding exactly one of: {\"returns\": <the JSON value the call must return>}; {\"raises\": \"<the name of the exception the call must raise>\"}, only an exception the card's own text names; {\"undecided\": \"<one sentence>\"} if the card's words do not decide what the input must give.";
 
 /// Why the author is asked (pass 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
@@ -100,7 +104,9 @@ pub fn system(asked: Asked) -> &'static str {
 /// The question: the card, the checks, the input and, on a proved
 /// contestation, the two results, in an order drawn from `seed`, never
 /// saying which is the builder's. On the same result (pass 7), the input
-/// alone: neither the result nor the rival.
+/// alone: neither the result nor the rival. Pass 9 (B1): each result in
+/// one normalized form ([`shown`]), the same for both sides; what the two
+/// say still tells, by their content alone.
 #[must_use]
 pub fn question(
     interface: &str,
@@ -121,10 +127,7 @@ pub fn question(
             "\nThe input your checks leave open: {}\n",
             judged.input
         ));
-        out.push_str(&format!(
-            "\nIn a checks block, write \"ecosystem\": {} exactly, and a new path.\n",
-            serde_json::to_value(ecosystem).unwrap_or_default()
-        ));
+        out.push_str(&format!("\nAnswer in one {ANSWER_FENCE} block.\n"));
         return out;
     }
     let mut results = [
@@ -146,17 +149,19 @@ pub fn question(
         shown(&results[0]),
         shown(&results[1])
     ));
-    out.push_str(&format!(
-        "\nIn a checks block, write \"ecosystem\": {} exactly, and a new path.\n",
-        serde_json::to_value(ecosystem).unwrap_or_default()
-    ));
+    out.push_str(&format!("\nAnswer in one {ANSWER_FENCE} block.\n"));
     out
 }
 
-fn shown(outcome: &Outcome) -> String {
+/// One result as the author reads it: a value in its compact JSON form
+/// (pass 9, B1: parsed and written again, so nothing but the value
+/// itself differs between the two sides), an exception by its name.
+#[must_use]
+pub fn shown(outcome: &Outcome) -> String {
     match outcome {
-        Outcome::Value(value) => value.clone(),
-        Outcome::Raised(name) => format!("an exception {name}"),
+        Outcome::Value(value) => serde_json::from_str::<serde_json::Value>(value)
+            .map_or_else(|_| value.trim().to_string(), |parsed| parsed.to_string()),
+        Outcome::Raised(name) => format!("an exception {}", name.trim()),
         Outcome::Unknown(_) => "nothing comparable".into(),
     }
 }
@@ -164,43 +169,28 @@ fn shown(outcome: &Outcome) -> String {
 /// What the author said.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// New check files to pin the input.
-    Check(Vec<CheckFile>),
-    /// The card does not decide the input.
-    Undecided(String),
+    /// A value, an exception, or "the card does not decide" (pass 9).
+    Said(Said),
+    /// Check files: code, never an answer since pass 9. Read only to say
+    /// why it is refused.
+    Code(Vec<CheckFile>),
     Unread(String),
 }
 
-#[derive(Deserialize)]
-struct Undecided {
-    #[serde(default)]
-    why: String,
-}
-
-/// The author's reply, read: one undecided block, or one checks block.
+/// The author's reply, read: one `subrosa-answer` block, strictly.
 #[must_use]
 pub fn read(reply: Option<&str>) -> Answer {
     let Some(reply) = reply else {
         return Answer::Unread("the check author did not answer".into());
     };
-    let undecided: Vec<&str> = reply
-        .split(&format!("```{UNDECIDED_FENCE}"))
-        .skip(1)
-        .filter_map(|rest| rest.split("```").next())
-        .collect();
-    match undecided.as_slice() {
-        [] => {}
-        [block] => {
-            return match serde_json::from_str::<Undecided>(block.trim()) {
-                Ok(said) => Answer::Undecided(said.why.chars().take(600).collect()),
-                Err(_) => Answer::Unread("the undecided block cannot be read".into()),
-            };
-        }
-        _ => return Answer::Unread("two undecided blocks".into()),
-    }
-    match parse_proposal(reply) {
-        Ok(proposal) => Answer::Check(proposal.files),
-        Err(reason) => Answer::Unread(reason.detail),
+    match round_check::read_said(reply) {
+        Ok(said) => Answer::Said(said),
+        Err(why) => match parse_proposal(reply) {
+            Ok(proposal) if !reply.contains(&format!("```{ANSWER_FENCE}")) => {
+                Answer::Code(proposal.files)
+            }
+            _ => Answer::Unread(why),
+        },
     }
 }
 
@@ -236,9 +226,29 @@ pub struct Round<'a> {
     pub report: Report,
 }
 
+/// Asks the check author, once per card (pass 9, E3): the round is
+/// written in the store BEFORE `author` is called, a file only one call
+/// can create. A round already opened asks nothing, and is counted.
+///
+/// # Errors
+///
+/// The card's round was already opened (or the store cannot write it):
+/// the author is not asked.
+pub fn ask(
+    store: &super::store::Store,
+    task: &str,
+    judged: &Contestation,
+    author: &dyn Fn() -> Option<String>,
+) -> Result<Option<String>, Reason> {
+    store
+        .open_round(task, &judged.input)
+        .map_err(|broken| Reason::new("round_taken", "", 0, broken.message()))?;
+    Ok(author())
+}
+
 /// Runs the author's `reply` to the contestation of `round`.
 #[must_use]
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     let refused = |rule: &'static str, detail: String| {
         Settled::Refused(vec![Reason::new(rule, "", 0, detail)])
@@ -255,6 +265,11 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     if !round.card.returned {
         return refused("answer", "The answer is the author's second batch.".into());
     }
+    // One round per card (pass 9, E3): opened before the author was asked,
+    // settled once.
+    if let Err(broken) = round.control.store.settle_round(round.control.task) {
+        return refused("round_taken", broken.message());
+    }
     let loaded = match round
         .control
         .store
@@ -263,21 +278,43 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
         Ok(loaded) => loaded,
         Err(broken) => return refused("print_changed", broken.message()),
     };
-    let new_files = match read(reply) {
-        Answer::Undecided(why) => {
+    let ecosystem = loaded.manifest.ecosystem;
+    // The author's value, and the check the app writes from it (pass 9).
+    let (new_files, rendered): (Vec<CheckFile>, Option<CheckFile>) = match read(reply) {
+        Answer::Said(Said::Undecided(_)) => {
             let mut report = round.report;
             report.undecided = Some(judged.input.clone());
             report.asked = Some(kind);
             if let Ok(value) = serde_json::to_value(&report) {
                 let _ = round.control.store.keep_report(round.control.task, &value);
             }
-            let _ = why;
             return Settled::Undecided(report);
         }
+        Answer::Said(said) => {
+            if let Said::Raises(name) = &said {
+                if !round_check::named_by_card(&loaded.manifest.interface, name) {
+                    return refused(
+                        "raises_unnamed",
+                        format!("The card's text names no exception {name}: the answer reads a precondition the card does not write."),
+                    );
+                }
+            }
+            let Some(file) = round_check::render(ecosystem, &loaded.files, &rival, &said) else {
+                return refused(
+                    "answer",
+                    "Sub Rosa has no check to write from an answer for this runner.".into(),
+                );
+            };
+            (vec![file.clone()], Some(file))
+        }
+        Answer::Code(_) => {
+            return refused(
+                "answer_is_code",
+                "The answer is a value: Sub Rosa writes the check, never the author's code.".into(),
+            )
+        }
         Answer::Unread(why) => return refused("unreadable", why),
-        Answer::Check(files) => files,
     };
-    let ecosystem = loaded.manifest.ecosystem;
     if new_files.is_empty()
         || new_files
             .iter()
@@ -313,12 +350,18 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     };
     // The batch with it, adopted as any other: the author's second.
     let mut files = loaded.files.clone();
-    files.extend(new_files);
+    files.extend(new_files.iter().cloned());
     let reply = format!(
         "```subrosa-checks\n{}\n```",
         serde_json::json!({"ecosystem": ecosystem, "files": files})
     );
-    let manifest = match adopt(round.control.store, round.card, &reply, round.step_zero) {
+    let manifest = match adopt_round(
+        round.control.store,
+        round.card,
+        &reply,
+        round.step_zero,
+        rendered.as_ref(),
+    ) {
         Adoption::Adopted(manifest) => manifest,
         Adoption::Refused(reasons) => return Settled::Refused(reasons),
         Adoption::Nothing => return refused("kind", "This card's kind takes no checks.".into()),
@@ -333,8 +376,17 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     if let Ok(value) = serde_json::to_value(&report) {
         let _ = round.control.store.keep_report(round.control.task, &value);
     }
-    let green = matches!(report.status, Status::Green | Status::GreenUnverifiable);
-    let red = report.status == Status::Red;
+    // What the new check itself gave there: red BY ITS ASSERTION, or green
+    // (pass 9, E1); anything else did not run it.
+    let verdict = each_or_none(
+        new_files
+            .iter()
+            .map(|file| round_check::by_the_assertion(&report.runs, &file.path))
+            .collect(),
+    );
+    let green =
+        verdict == Some(true) && matches!(report.status, Status::Green | Status::GreenUnverifiable);
+    let red = verdict == Some(false) && report.status == Status::Red;
     match expected {
         // The same result (pass 7): the control on the builder's code
         // decides alone.
@@ -346,6 +398,13 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
             "pins_nothing",
             format!(
                 "The new check, once adopted, gave on the builder's code another result than its run before: it does not settle {}.",
+                judged.input
+            ),
+        ),
+        _ if verdict.is_none() => refused(
+            "pins_nothing",
+            format!(
+                "The new check, once adopted, did not run its assertion on the builder's code: it does not settle {}.",
                 judged.input
             ),
         ),
@@ -366,9 +425,9 @@ pub enum FailsOn {
 /// what E must give by the card, and it is the builder's code it judges:
 /// red there, a catch, whether the rival passes or not; green there, it
 /// must be red on the rival, the proof that it pins something. Each side
-/// is `Some(true)` (every new file green), `Some(false)` (every one red)
-/// or `None` (it does not run there, or splits). Otherwise, why it settles
-/// nothing.
+/// is `Some(true)` (every new file green), `Some(false)` (every one red by
+/// its assertion, pass 9) or `None` (it does not run there, or splits).
+/// Otherwise, why it settles nothing.
 ///
 /// # Errors
 ///
@@ -387,10 +446,22 @@ pub fn separates(
     }
 }
 
+/// Every verdict the same, or `None`.
+fn each_or_none(each: Vec<Option<bool>>) -> Option<bool> {
+    if !each.is_empty() && each.iter().all(|green| *green == Some(true)) {
+        Some(true)
+    } else if !each.is_empty() && each.iter().all(|green| *green == Some(false)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 /// Where the new checks stand on one side, before any adoption (pass 8):
 /// over the rival (`rival`), or on the builder's code as it stands
 /// (`None`), under the control's jails. `Some(true)`: every new file green;
-/// `Some(false)`: every one red; `None`: neither.
+/// `Some(false)`: every one red BY ITS ASSERTION (pass 9, E1); `None`:
+/// neither.
 fn on_side(
     round: &Round<'_>,
     loaded: &super::store::Loaded,
@@ -418,15 +489,10 @@ fn on_side(
         &|| Ok(()),
     )
     .ok()?;
-    let each: Vec<Option<bool>> = new_files
-        .iter()
-        .map(|file| super::probe::green(&runs, &file.path))
-        .collect();
-    if each.iter().all(|green| *green == Some(true)) {
-        Some(true)
-    } else if each.iter().all(|green| *green == Some(false)) {
-        Some(false)
-    } else {
-        None
-    }
+    each_or_none(
+        new_files
+            .iter()
+            .map(|file| round_check::by_the_assertion(&runs, &file.path))
+            .collect(),
+    )
 }

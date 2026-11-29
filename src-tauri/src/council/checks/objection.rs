@@ -312,6 +312,11 @@ pub struct Used {
     pub reasoning: u64,
     /// Micro-USDC, from the response's header; `None` when absent.
     pub billed_micro: Option<u64>,
+    /// Pass 9 (E5): the call went out and nothing readable came back (a
+    /// status of the operator's side, a connection cut, a body the app does
+    /// not read): it may have been billed, and its tokens are unknown.
+    #[serde(default)]
+    pub lost: bool,
 }
 
 /// Why a 200 reply holds nothing the app may read (pass 7): cut at its
@@ -438,7 +443,23 @@ impl super::ObjectionSeat for CarpeSeat {
             let text = response.text().await.map_err(|error| error.to_string())?;
             Ok((status, billed, text))
         });
-        let (status, billed, text) = answered.map_err(SeatFailure::Unavailable)?;
+        // Pass 9 (E5): a call that went out and came back unread is kept,
+        // lost, for the caller's cap: it may have been billed.
+        let lost = || {
+            if let Ok(mut used) = self.used.lock() {
+                used.push(Used {
+                    lost: true,
+                    ..Used::default()
+                });
+            }
+        };
+        let (status, billed, text) = match answered {
+            Ok(answered) => answered,
+            Err(cause) => {
+                lost();
+                return Err(SeatFailure::Unavailable(cause));
+            }
+        };
         if refused_the_model(status, &text) {
             return Err(SeatFailure::ModelRefused(format!(
                 "Carpe Diem refused the seat's model {} ({status}): {}",
@@ -447,10 +468,17 @@ impl super::ObjectionSeat for CarpeSeat {
             )));
         }
         if status != 200 {
+            if status >= 500 {
+                lost();
+            }
             return Err(SeatFailure::Unavailable(format!("status {status}")));
         }
-        let value: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|_| SeatFailure::Unavailable("a body the app does not read".into()))?;
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            lost();
+            return Err(SeatFailure::Unavailable(
+                "a body the app does not read".into(),
+            ));
+        };
         if let Ok(mut used) = self.used.lock() {
             used.push(Used {
                 prompt: value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
@@ -459,6 +487,7 @@ impl super::ObjectionSeat for CarpeSeat {
                     .as_u64()
                     .unwrap_or(0),
                 billed_micro: billed,
+                lost: false,
             });
         }
         // A reply cut at its tokens, or empty, proves nothing (pass 7):

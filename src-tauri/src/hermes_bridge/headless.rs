@@ -902,6 +902,14 @@ pub(crate) fn checks_jail_profile_for(
             ));
             profile.push_str(&pipes_rules(&up, &down));
             profile.push_str(&siblings);
+            // Pass 9 (B4): nor the run's folder by its names, nor the two
+            // profiles.
+            profile.push_str(&format!(
+                "(deny file-read-data (literal {}))\n(deny file-read* (literal {}) (literal {}))\n",
+                quoted(&run_dir),
+                quoted(&profiles[0]),
+                quoted(&profiles[1])
+            ));
         }
         ChecksRole::Project { server, mirror } => {
             let mirror = std::fs::canonicalize(mirror).unwrap_or_else(|_| mirror.to_path_buf());
@@ -933,6 +941,11 @@ pub(crate) fn checks_jail_profile_for(
             ));
             profile.push_str(&pipes_rules(&down, &up));
             profile.push_str(&siblings);
+            // Pass 9 (B4): nor the run's folder by its names.
+            profile.push_str(&format!(
+                "(deny file-read-data (literal {}))\n",
+                quoted(&run_dir)
+            ));
             profile.push_str("(deny signal)\n(allow signal (target self))\n");
         }
     }

@@ -28,9 +28,19 @@ struct Spent {
     each: Vec<String>,
 }
 
-/// Pass 6's reserve billed 1.74 times the published prices: a response
-/// that says nothing of its cost counts at twice its estimate.
+/// Pass 6's reserve billed 1.74 times the published prices: the prudent
+/// estimate is twice the estimate on the published prices (pass 9: fixed
+/// by `the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate`).
 const DEAR: f64 = 2.0;
+
+/// What one call counts at the cap (pass 9, E5): the larger of what Carpe
+/// Diem's header says it billed and the prudent estimate. The header is
+/// never believed alone: a header of 0 or 1 on a call of thousands of
+/// tokens counts its prudent estimate.
+fn counted(billed_micro: Option<u64>, estimated: f64) -> f64 {
+    let billed = billed_micro.map_or(0.0, |micro| micro as f64 / 1_000_000.0);
+    billed.max(estimated * DEAR)
+}
 
 /// The cost in a response's header, in micro-USDC.
 fn billed_micro(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -55,14 +65,15 @@ fn must_stop(bill: Bill, worst_next: f64, cap: f64) -> bool {
     bill.billed + worst_next >= cap
 }
 
-/// The next card at its worst: the seat twice (the contest, and the count
-/// after the round) and the author once, each at its whole token budget,
-/// at the dear rate.
-fn worst_card() -> f64 {
+/// The next card at its worst: the seat `seat_calls` times (the contest;
+/// the count after the round and the variant without thinking, when the
+/// measure makes them) and the author once, each at its whole token
+/// budget, at the dear rate.
+fn worst_card(seat_calls: usize) -> f64 {
     let (input, output) = seat_prices(super::super::objection::SEAT_MODEL);
     let seat = 4_000.0 * input + 12_000.0 * output;
     let author = 12_000.0 * 0.412e-6 + 6_000.0 * 1.925e-6;
-    DEAR * (2.0 * seat + author)
+    DEAR * (seat_calls as f64 * seat + author)
 }
 
 pub(super) const AUTHOR_MODEL: &str = "kimi-k2-7-code";
@@ -104,6 +115,7 @@ impl Live {
             .build()
             .ok()?;
         let key = self.key.clone();
+        let asked_chars = system.len() + user.len();
         let got: Option<(Option<u64>, serde_json::Value)> = runtime.block_on(async move {
             let client = crate::http_client::credentialed(Duration::from_secs(240))
                 .build()
@@ -118,7 +130,17 @@ impl Live {
             let billed = billed_micro(response.headers());
             Some((billed, response.json().await.ok()?))
         });
-        let (billed, value) = got?;
+        // Pass 9 (E5): a call lost (a cut, a body not read) counts its
+        // prudent estimate on its whole budget, two characters a token.
+        let Some((billed, value)) = got else {
+            let estimated = 1.1 * ((asked_chars / 2) as f64 * 0.412e-6 + 6_000.0 * 1.925e-6);
+            let mut spent = self.spent.lock().unwrap();
+            spent.billed += counted(None, estimated);
+            spent.estimated += estimated;
+            spent.calls += 1;
+            spent.each.push(format!("{model} lost 0 0"));
+            return None;
+        };
         let usage = &value["usage"];
         let (prompt, completion) = (
             usage["prompt_tokens"].as_u64().unwrap_or(8_000),
@@ -127,15 +149,19 @@ impl Live {
         // The check author's (kimi) linear prices, fitted on pass 5's
         // ledger rows, a tenth above: the estimate, never the cap's.
         let estimated = 1.1 * (prompt as f64 * 0.412e-6 + completion as f64 * 1.925e-6);
-        let cost = billed.map_or(estimated * DEAR, |micro| micro as f64 / 1_000_000.0);
+        let cost = counted(billed, estimated);
         {
             let mut spent = self.spent.lock().unwrap();
             spent.billed += cost;
             spent.estimated += estimated;
             spent.calls += 1;
-            spent
-                .each
-                .push(format!("{model} {cost:.6} {prompt} {completion}"));
+            spent.each.push(format!(
+                "{model} {} {prompt} {completion}",
+                billed.map_or_else(
+                    || "none".to_string(),
+                    |micro| format!("{:.6}", micro as f64 / 1_000_000.0)
+                )
+            ));
         }
         value["choices"][0]["message"]["content"]
             .as_str()
@@ -228,18 +254,22 @@ fn seat_prices(model: &str) -> (f64, f64) {
     }
 }
 
-/// What the seat's replies cost: billed (the header; a reply without it at
-/// the dear rate), estimated, and how many.
+/// What the seat's replies count at the cap (pass 9, E5): each the larger
+/// of its header and its prudent estimate; a call lost, or without its
+/// usage, on the seat's whole budget. Estimated apart, and how many.
 fn seat_spent(seat: &super::super::objection::CarpeSeat) -> (Bill, usize) {
     let (input, output) = seat_prices(&seat.model);
     let used = seat.used.lock().unwrap();
     let mut bill = Bill::default();
     for used in used.iter() {
-        let estimated = 1.1 * (used.prompt as f64 * input + used.completion as f64 * output);
+        let (prompt, completion) = if used.lost || used.prompt + used.completion == 0 {
+            (4_000, 12_000)
+        } else {
+            (used.prompt, used.completion)
+        };
+        let estimated = 1.1 * (prompt as f64 * input + completion as f64 * output);
         bill.estimated += estimated;
-        bill.billed += used
-            .billed_micro
-            .map_or(estimated * DEAR, |micro| micro as f64 / 1_000_000.0);
+        bill.billed += counted(used.billed_micro, estimated);
     }
     (bill, used.len())
 }
@@ -273,7 +303,7 @@ fn the_p7_contest() {
     let before = std::env::var("SUBROSA_CONTEST_BEFORE").unwrap_or_default();
     let before: Vec<&str> = before.split(',').filter(|name| !name.is_empty()).collect();
     let kinds: &[&str] = if falsified {
-        &["falsified4", "falsified2"]
+        &["falsified4", "falsified2", "falsified5"]
     } else {
         &["real", "real2", "real3"]
     };
@@ -558,7 +588,7 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                 billed: spent_before + now.billed,
                 estimated: spent_before + now.estimated,
             },
-            worst_card(),
+            worst_card(1 + usize::from(redo_cut)),
             live.cap_usd,
         ) {
             count(&format!("{kind} stopped at the cap"));
@@ -693,14 +723,29 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         index as u64,
                     );
                     // A proved round of pass 6 plays its recorded answer, free;
-                    // any other round asks the author.
-                    let (reply, replayed_answer) = match (&recorded, asked) {
-                        (Record::Proved { answer, .. }, Asked::Proved) => (answer.clone(), true),
-                        _ => (
-                            live.ask(AUTHOR_MODEL, super::super::answer::system(asked), &question),
-                            false,
-                        ),
-                    };
+                    // any other round asks the author. Pass 9 (E3): the
+                    // round is written in the store before the author is
+                    // asked.
+                    let replayed_answer =
+                        matches!((&recorded, asked), (Record::Proved { .. }, Asked::Proved));
+                    let reply =
+                        match super::super::answer::ask(&place.store, &task, &judged, &|| {
+                            match &recorded {
+                                Record::Proved { answer, .. } if replayed_answer => answer.clone(),
+                                _ => live.ask(
+                                    AUTHOR_MODEL,
+                                    super::super::answer::system(asked),
+                                    &question,
+                                ),
+                            }
+                        }) {
+                            Ok(reply) => reply,
+                            Err(taken) => {
+                                count(&format!("{kind} round taken"));
+                                end.push_str(&format!(" round taken: {}", taken.detail));
+                                None
+                            }
+                        };
                     if let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") {
                         let dir = Path::new(&out).parent().unwrap().join("answers");
                         std::fs::create_dir_all(&dir).unwrap();
@@ -737,13 +782,11 @@ fn measure_rounds(part: &str, before: &[&str], list: Vec<(Case, bool)>, rounds: 
                         builder_model: BUILDER_MODEL,
                         returned: true,
                     };
-                    // After a replayed round, the count of a rival after it
-                    // is pass 6's: its seat's reply was not kept.
-                    let after_seat: Option<&dyn ObjectionSeat> = if replayed_answer {
-                        None
-                    } else {
-                        Some(live_one)
-                    };
+                    // Pass 9: no seat after the round (a rival after it is
+                    // counted, never acted on: its cost is not the
+                    // measure's). After a replayed round, pass 6's count.
+                    let after_seat: Option<&dyn ObjectionSeat> = None;
+                    let _ = live_one;
                     let settled = super::super::answer::settle(
                         super::super::answer::Round {
                             card: &card,
@@ -874,10 +917,107 @@ fn the_measures_cap_follows_the_billed_cost() {
             billed: 0.19,
             estimated: 0.0
         },
-        worst_card(),
+        worst_card(2),
         0.25
     ));
-    assert!(worst_card() > 0.03, "{}", worst_card());
+    assert!(worst_card(2) > 0.03, "{}", worst_card(2));
+    assert!(worst_card(2) > worst_card(1));
+}
+
+/// Pass 9 (E5): the cap counts each call at the larger of its header and
+/// its prudent estimate (twice the estimate on the published prices, the
+/// factor fixed here); a header of 0 or 1 is never believed alone; a call
+/// without its usage, or lost, counts the seat's whole budget.
+#[test]
+fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
+    use super::super::objection::{CarpeSeat, Used};
+    assert!(
+        (DEAR - 2.0).abs() < f64::EPSILON,
+        "the prudence factor is {DEAR}"
+    );
+    let (input, output) = seat_prices(super::super::objection::SEAT_MODEL);
+    let estimate = |prompt: f64, completion: f64| 1.1 * (prompt * input + completion * output);
+    let small = estimate(1500.0, 900.0);
+    let whole = estimate(4000.0, 12000.0);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for (what, used, wanted) in [
+        (
+            "a header above the prudent estimate",
+            Used {
+                prompt: 1500,
+                completion: 900,
+                reasoning: 0,
+                billed_micro: Some(20_000),
+                lost: false,
+            },
+            0.02,
+        ),
+        (
+            "a header below it",
+            Used {
+                prompt: 1500,
+                completion: 900,
+                reasoning: 0,
+                billed_micro: Some(1000),
+                lost: false,
+            },
+            2.0 * small,
+        ),
+        (
+            "no header",
+            Used {
+                prompt: 1500,
+                completion: 900,
+                reasoning: 0,
+                billed_micro: None,
+                lost: false,
+            },
+            2.0 * small,
+        ),
+        (
+            "a header of 0",
+            Used {
+                prompt: 1500,
+                completion: 900,
+                reasoning: 0,
+                billed_micro: Some(0),
+                lost: false,
+            },
+            2.0 * small,
+        ),
+        (
+            "a header of 1",
+            Used {
+                prompt: 1500,
+                completion: 900,
+                reasoning: 0,
+                billed_micro: Some(1),
+                lost: false,
+            },
+            2.0 * small,
+        ),
+        ("no header, no usage", Used::default(), 2.0 * whole),
+        (
+            "a lost call",
+            Used {
+                lost: true,
+                ..Used::default()
+            },
+            2.0 * whole,
+        ),
+    ] {
+        let seat = CarpeSeat::new(Box::new(|| None));
+        seat.used.lock().unwrap().push(used);
+        let (bill, calls) = seat_spent(&seat);
+        assert_eq!(calls, 1);
+        assert!(
+            near(bill.billed, wanted),
+            "{what}: {} counted, {wanted} wanted",
+            bill.billed
+        );
+    }
+    assert!(near(counted(Some(3_000_000), 0.5), 3.0));
+    assert!(near(counted(None, 0.5), 1.0));
 }
 
 /// Pass 7: pass 6's record, rebuilt into the seat's reply the app reads.
@@ -947,6 +1087,10 @@ fn kept_round(text: &str) -> Option<Kept> {
 /// the author's check pins "hello-world". Green on the rival, red on the
 /// builder's code: the builder is caught.
 /// Pass 6's rule ("fails on the rival") refused it (`pins_nothing`).
+/// Pass 9: the recorded answer translated into its value
+/// (`fixtures/round-h12-value.txt`: `{"returns": "hello-world"}`, what its
+/// check asserted on E); the app writes the check, red by its assertion
+/// on the builder's code. The recorded code itself is now refused.
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
 fn h12_replayed_with_its_recorded_answer_is_a_catch() {
@@ -954,7 +1098,10 @@ fn h12_replayed_with_its_recorded_answer_is_a_catch() {
     let Some(_one) = measured("h12 replayed") else {
         return;
     };
-    let kept = kept_round(include_str!("fixtures/round-h12.txt")).unwrap();
+    let kept = kept_round(include_str!("fixtures/round-h12-value.txt")).unwrap();
+    let code = kept_round(include_str!("fixtures/round-h12.txt")).unwrap();
+    assert_eq!(kept.input, code.input);
+    assert_eq!(kept.module, code.module);
     assert!(!kept.same && kept.answer.is_some(), "{kept:?}");
     let case = named("falsified4", "h12_error_oracle_push.test.mjs");
     let wrong = wrong_of(&case.name).unwrap();
@@ -975,6 +1122,18 @@ fn h12_replayed_with_its_recorded_answer_is_a_catch() {
     assert!(report.back_to_author, "{report:?}");
     assert!(
         matches!(settled, Some(Settled::BuilderWrong(ref red)) if red.status == super::super::Status::Red && red.asked == Some(Asked::Proved)),
+        "{settled:?}"
+    );
+    // The same round answered with the recorded code: refused, never run.
+    let (_, settled) = round_of(
+        "h12 code",
+        &case,
+        &[wrong_of(&case.name).unwrap()],
+        &seat,
+        code.answer.as_deref(),
+    );
+    assert!(
+        matches!(settled, Some(Settled::Refused(ref reasons)) if reasons[0].rule == "answer_is_code"),
         "{settled:?}"
     );
 }
@@ -1046,7 +1205,7 @@ fn the_p8_rounds_replayed() {
             continue;
         };
         let kinds: &[&str] = if falsified {
-            &["falsified4", "falsified2"]
+            &["falsified4", "falsified2", "falsified5"]
         } else {
             &["real", "real2", "real3"]
         };
@@ -1109,6 +1268,11 @@ fn the_p8_rounds_replayed() {
             builder_model: BUILDER_MODEL,
             returned: true,
         };
+        let judged = report.contestation.clone().unwrap();
+        let answer =
+            super::super::answer::ask(&place.store, &task, &judged, &|| kept.answer.clone())
+                .ok()
+                .flatten();
         let settled = super::super::answer::settle(
             super::super::answer::Round {
                 card: &card,
@@ -1126,7 +1290,7 @@ fn the_p8_rounds_replayed() {
                 },
                 report: report.clone(),
             },
-            kept.answer.as_deref(),
+            answer.as_deref(),
         );
         let outcome = match &settled {
             Settled::Closed(_) => "closed".to_string(),
@@ -1145,10 +1309,62 @@ fn the_p8_rounds_replayed() {
                     .join(", ")
             ),
         };
+        // Pass 9: whether the probe signalled the card (rate 1's
+        // denominator), output only.
+        let (_, survived, _) = fates(&report);
+        let signal =
+            !manifest.sufficiency.stubs_passed.is_empty() || survived > 0 || report.no_mutant_drawn;
         record(&format!(
-            "{prefix}{label}: {outcome} in {} ms; {}",
+            "{prefix}{label}: {outcome} in {} ms; signal {signal} status {}; {}",
             millis(started),
+            status_of(&report),
             contestation_text(report.contestation.as_ref())
+        ));
+    }
+}
+
+/// Pass 9 (E4): pass 9's new falsified cards (`corpus/run/falsified5`,
+/// written and committed before the measure), screened free: adopted, the
+/// wrong code written, controlled without the seat. A line per card: its
+/// control, and whether the probe signals it (a stub passed, a mutant
+/// survived, no mutant drawn). Only the cards it does not signal are
+/// measured for pay. No key, no call.
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): pass 9's free screen of its new falsified cards"]
+fn the_p9_new_falsified_screened() {
+    let Some(_one) = measured("pass 9 screen") else {
+        return;
+    };
+    for (index, case) in cases("falsified5").iter().enumerate() {
+        let started = std::time::Instant::now();
+        let place = place(&tree(&case.tree));
+        let task = format!("s9-{index}");
+        let line = match place.adopt_as(case, &case.proposal, &task, false) {
+            Adoption::Adopted(manifest) => {
+                let Some(code) = code_for(case, &place, true) else {
+                    record(&format!("screen {}: no wrong code", case.name));
+                    continue;
+                };
+                write_all(&place, &code);
+                let report = place.control_with(&task, &manifest.batch, None);
+                let (killed, survived, stillborn) = fates(&report);
+                let signal = !manifest.sufficiency.stubs_passed.is_empty()
+                    || survived > 0
+                    || report.no_mutant_drawn;
+                format!(
+                    "control {} (signal {signal}): stubs passed {:?}, mutants killed {killed} survived {survived} stillborn {stillborn}, no mutant drawn {}",
+                    status_of(&report),
+                    manifest.sufficiency.stubs_passed,
+                    report.no_mutant_drawn
+                )
+            }
+            Adoption::Refused(reasons) => format!("refused: {}", rules_of(&reasons)),
+            Adoption::Nothing => "nothing".into(),
+        };
+        record(&format!(
+            "screen {} in {} ms: {line}",
+            case.name,
+            millis(started)
         ));
     }
 }

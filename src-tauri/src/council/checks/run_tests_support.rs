@@ -791,8 +791,15 @@ pub(super) fn round_case() -> Case {
     }
 }
 
+/// Pass 9: the author's answer is a value: `slugify("a_b")` returns
+/// `expected`.
 pub(super) fn pin(expected: &str) -> String {
-    check_of(&format!("assert slugify(\"a_b\") == \"{expected}\""))
+    said(&serde_json::json!({ "returns": expected }))
+}
+
+/// The author's answer block (pass 9).
+pub(super) fn said(value: &serde_json::Value) -> String {
+    format!("```subrosa-answer\n{value}\n```")
 }
 
 /// The author's answer: one new check file asserting `assertion`.
@@ -841,6 +848,16 @@ pub(super) fn round_of(
     let Some(answer) = answer else {
         return (report, None);
     };
+    // Pass 9 (E3): the round is opened in the store before the author is
+    // asked; the author here is the answer given.
+    let answer = match report.contestation.as_ref() {
+        Some(judged) => {
+            super::super::answer::ask(&place.store, &task, judged, &|| Some(answer.to_string()))
+                .ok()
+                .flatten()
+        }
+        None => Some(answer.to_string()),
+    };
     let jail = place.jail();
     let base = place.base.clone();
     let tree_now = place.timeline.snapshot().unwrap();
@@ -875,7 +892,7 @@ pub(super) fn round_of(
             },
             report: report.clone(),
         },
-        Some(answer),
+        answer.as_deref(),
     );
     (report, Some(settled))
 }

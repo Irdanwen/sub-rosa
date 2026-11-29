@@ -1790,19 +1790,20 @@ fn the_author_never_learns_which_result_is_the_builders() {
     assert!(super::answer::SYSTEM.contains("you are not told which"));
 }
 
-/// The author's reply: a checks block, or one undecided block; anything
-/// else unread.
+/// The author's reply (pass 9): a value in one answer block; a checks
+/// block is code, said as such; anything else unread.
 #[test]
 fn the_authors_answer_is_a_check_or_the_card_does_not_decide() {
     use super::answer::{read, Answer};
+    use super::round_check::Said;
     match read(Some(
-        "```subrosa-undecided\n{\"why\": \"the card says nothing of underscores\"}\n```",
+        "```subrosa-answer\n{\"undecided\": \"the card says nothing of underscores\"}\n```",
     )) {
-        Answer::Undecided(why) => assert!(why.contains("underscores")),
+        Answer::Said(Said::Undecided(why)) => assert!(why.contains("underscores")),
         other => panic!("{other:?}"),
     }
     let checks = "```subrosa-checks\n{\"ecosystem\": \"pytest\", \"files\": [{\"path\": \"tests/test_e.py\", \"content\": \"def test_e():\\n    assert slugify('a_b') == 'a-b'\\n\"}]}\n```";
-    assert!(matches!(read(Some(checks)), Answer::Check(files) if files.len() == 1));
+    assert!(matches!(read(Some(checks)), Answer::Code(files) if files.len() == 1));
     assert!(matches!(read(Some("I think so.")), Answer::Unread(_)));
     assert!(matches!(read(None), Answer::Unread(_)));
 }

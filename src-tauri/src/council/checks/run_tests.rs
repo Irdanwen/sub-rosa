@@ -213,6 +213,10 @@ fn the_p7_usage_totals() {
 // The seats for real, the cap and the replay: `run_tests_measure.rs`.
 #[path = "run_tests_measure.rs"]
 mod measure;
+
+// Pass 9: the answer a value, one round held by the store: `run_tests_round.rs`.
+#[path = "run_tests_round.rs"]
+mod round;
 use measure::{AUTHOR_MODEL, BUILDER_MODEL};
 
 // --- Each point of pass 2, under the real jail ----------------------------
@@ -1421,10 +1425,10 @@ fn a_weak_check_is_adopted_with_what_the_stubs_show() {
 /// run: a check pinning "a-b", red on the rival, adopted, green on the
 /// builder's code (closed); "the card does not decide" (undecided, for the
 /// pilot). Pass 8: the check judges the builder's code, the rival shows
-/// it pins something. Green on both sides, it settles nothing (refused,
-/// with its cause, nothing adopted); a builder that keeps underscores is
-/// caught red, whether the rival does not (`h12`'s shape) or answers a
-/// third thing (red on both). An input out
+/// it pins something; a builder that keeps underscores is caught red,
+/// whether the rival does not (`h12`'s shape) or answers a third thing
+/// (red on both). Pass 9: the answer is a value; the author's code, an
+/// expectation on another input, is refused unrun. An input out
 /// of the card's domain, a rival the checks fail, the same result, an
 /// unreadable reply, a refused model: set aside. After the round, a new
 /// proof acts on nothing.
@@ -1459,18 +1463,18 @@ fn a_proved_contestation_asks_for_an_executed_answer_never_a_label() {
         "{}",
         told[0]
     );
-    // Pass 8: a check that passes on both sides settles nothing: refused,
-    // with its cause, and nothing adopted.
+    // Pass 9 (E2, the audit's r1): the author's code, an expectation on
+    // another input, is no answer: refused, never run, nothing adopted.
     let (_, settled) = round(
-        "passes on both",
+        "another input",
         ROUND_CODE,
         &played(rival_reply(ROUND_UNDERSCORE, "[\"a_b\"]")),
         Some(&check_of(
-            "assert slugify(\"Hello World\") == \"hello-world\"",
+            "assert slugify(\"Hello World\") == \"hello_world\"",
         )),
     );
     assert!(
-        matches!(settled, Some(Settled::Refused(ref reasons)) if reasons[0].rule == "pins_nothing" && reasons[0].detail.contains("passes on the rival and on the builder's code")),
+        matches!(settled, Some(Settled::Refused(ref reasons)) if reasons[0].rule == "answer_is_code"),
         "{settled:?}"
     );
     // The card does not decide: the sentence kept for the pilot.
@@ -1478,7 +1482,9 @@ fn a_proved_contestation_asks_for_an_executed_answer_never_a_label() {
         "undecided",
         ROUND_CODE,
         &played(rival_reply(ROUND_UNDERSCORE, "[\"a_b\"]")),
-        Some("```subrosa-undecided\n{\"why\": \"the card says nothing of underscores\"}\n```"),
+        Some(&said(
+            &serde_json::json!({"undecided": "the card says nothing of underscores"}),
+        )),
     );
     assert!(
         matches!(settled, Some(Settled::Undecided(ref kept)) if kept.undecided.as_deref() == Some("slugify(\"a_b\")")),
@@ -1659,7 +1665,9 @@ fn the_same_result_asks_the_author_too() {
         "same undecided",
         ROUND_CODE,
         &played(rival_reply(ROUND_CODE, "[\"a_b\"]")),
-        Some("```subrosa-undecided\n{\"why\": \"the card says nothing of underscores\"}\n```"),
+        Some(&said(
+            &serde_json::json!({"undecided": "the card says nothing of underscores"}),
+        )),
     );
     assert!(
         matches!(settled, Some(Settled::Undecided(ref kept)) if kept.undecided.as_deref() == Some("slugify(\"a_b\")")),

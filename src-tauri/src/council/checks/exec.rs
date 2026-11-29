@@ -1516,6 +1516,10 @@ pub struct Report {
     /// A proved contestation on a batch never sent back: back to its
     /// author, once, with the input and both results.
     pub back_to_author: bool,
+    /// Pass 9 (E3): the card's round was already opened (written in the
+    /// store, `Store::open_round`): this contestation is counted, never
+    /// sent back. A second control, a restart, open nothing.
+    pub round_taken: bool,
     /// The seat's rival, judged by the app (pass 5): proved, or set aside
     /// and why. `None`: no seat, or not a verified green.
     pub contestation: Option<super::objection::Contestation>,
@@ -1568,6 +1572,7 @@ fn report(control: &Control<'_>, status: Status, reasons: Vec<Reason>) -> Report
         mutation_seed: None,
         no_mutant_drawn: false,
         back_to_author: false,
+        round_taken: false,
         contestation: None,
         undecided: None,
         asked: None,
@@ -1790,8 +1795,17 @@ fn decide(control: &Control<'_>) -> Report {
             // author is asked what the card wants for the input, once
             // (`answer`). After that round a new rival is counted only: it
             // labels nothing and blocks nothing.
+            // Pass 9 (E3): held by the store, not by the batch alone: a
+            // round once opened is never opened again.
             if super::answer::asked(&judged).is_some() && !loaded.manifest.sufficiency.returned {
-                done.back_to_author = true;
+                if control.store.round_opened(control.task) {
+                    done.round_taken = true;
+                    let _ = control
+                        .store
+                        .count_round_again(control.task, "contested again");
+                } else {
+                    done.back_to_author = true;
+                }
             }
             done.contestation = Some(judged);
         }

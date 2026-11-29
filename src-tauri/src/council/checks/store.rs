@@ -33,6 +33,11 @@ const MANIFEST: &str = "manifest.json";
 const PRINT_VERSION: &str = "subrosa-checks-v2";
 /// The name of the last batch adopted for a task.
 const LATEST: &str = "latest";
+/// The card's one round with the check author (pass 9): opened, settled,
+/// and each round it did not get.
+const ROUND: &str = "round";
+const ROUND_SETTLED: &str = "round-settled";
+const ROUND_AGAIN: &str = "round-again";
 
 /// Why the store refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -523,6 +528,88 @@ impl Store {
             .map_err(|_| Broken::PrintChanged("the latest batch is no print".into()))?;
         self.load(task, &batch)?;
         Ok(Some(batch))
+    }
+
+    /// Opens the card's one round with the check author (pass 9, E3): a
+    /// file of its own, created only if none stands there (`create_new`,
+    /// the uniqueness of the card's id), written BEFORE the author is
+    /// asked. A second opening (a second control, a restart, a report
+    /// settled twice) creates nothing: it is counted
+    /// ([`Store::rounds_refused`]) and said by `Err`.
+    ///
+    /// # Errors
+    ///
+    /// The round was already opened, or the store cannot be written.
+    pub fn open_round(&self, task: &str, input: &str) -> Result<(), Broken> {
+        let dir = self.task_dir(task)?;
+        let body = serde_json::json!({"input": input, "at": chrono::Utc::now().to_rfc3339()});
+        match write_owned(&dir.join(ROUND), body.to_string().as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(_) if std::fs::symlink_metadata(dir.join(ROUND)).is_ok() => {
+                self.count_round_again(task, "opened")?;
+                Err(Broken::Io("the card's round was already opened".into()))
+            }
+            Err(broken) => Err(broken),
+        }
+    }
+
+    /// Whether the card's round was opened (on disk: it holds across a
+    /// restart).
+    #[must_use]
+    pub fn round_opened(&self, task: &str) -> bool {
+        self.task_dir(task)
+            .is_ok_and(|dir| std::fs::symlink_metadata(dir.join(ROUND)).is_ok())
+    }
+
+    /// Settles the card's round, once: the answer runs only on a round
+    /// opened before the author was asked, and never twice.
+    ///
+    /// # Errors
+    ///
+    /// The round was never opened, or was already settled.
+    pub fn settle_round(&self, task: &str) -> Result<(), Broken> {
+        if !self.round_opened(task) {
+            self.count_round_again(task, "never opened")?;
+            return Err(Broken::Io("the card's round was never opened".into()));
+        }
+        let dir = self.task_dir(task)?;
+        match write_owned(&dir.join(ROUND_SETTLED), b"settled") {
+            Ok(()) => Ok(()),
+            Err(_) if std::fs::symlink_metadata(dir.join(ROUND_SETTLED)).is_ok() => {
+                self.count_round_again(task, "settled")?;
+                Err(Broken::Io("the card's round was already settled".into()))
+            }
+            Err(broken) => Err(broken),
+        }
+    }
+
+    /// Counts one round the card did not get: a reopening, a second
+    /// settling, a contestation after the round (`exec::control`).
+    pub(crate) fn count_round_again(&self, task: &str, what: &str) -> Result<(), Broken> {
+        let dir = self.task_dir(task)?.join(ROUND_AGAIN);
+        let name = format!("{}-{what}", uuid::Uuid::new_v4().simple())
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-");
+        write_owned(&dir.join(name), what.as_bytes())
+    }
+
+    /// How many rounds the card did not get, by what was refused.
+    #[must_use]
+    pub fn rounds_refused(&self, task: &str) -> BTreeMap<String, usize> {
+        let mut out = BTreeMap::new();
+        let Ok(dir) = self.task_dir(task) else {
+            return out;
+        };
+        for entry in std::fs::read_dir(dir.join(ROUND_AGAIN))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some((_, what)) = name.split_once('-') {
+                *out.entry(what.replace('-', " ")).or_default() += 1;
+            }
+        }
+        out
     }
 
     /// Keeps a control's report.

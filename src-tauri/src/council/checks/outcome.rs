@@ -828,10 +828,23 @@ pub fn red_at_step_zero(
     runs: &[Run],
     files: &[String],
 ) -> Result<Expected, Vec<Reason>> {
+    red_at_step_zero_sparing(ecosystem, runs, files, None)
+}
+
+/// [`red_at_step_zero`], `spared` (pass 9, B3: the round's check the app
+/// wrote) held only to run: its test fails on its assertion or passes,
+/// never anything else. A run of it alone may end green.
+pub fn red_at_step_zero_sparing(
+    ecosystem: Ecosystem,
+    runs: &[Run],
+    files: &[String],
+    spared: Option<&str>,
+) -> Result<Expected, Vec<Reason>> {
     let expected = readable(runs, files)?;
     let mut problems = Vec::new();
     for run in runs {
-        if run.exit != Some(ecosystem.failed_exit()) {
+        let alone = spared.is_some_and(|spared| run.files.iter().all(|file| file == spared));
+        if run.exit != Some(ecosystem.failed_exit()) && !(alone && run.exit == Some(0)) {
             problems.push(refused(
                 "not_red_by_assertion",
                 &run.files.join(", "),
@@ -842,6 +855,9 @@ pub fn red_at_step_zero(
             ));
         }
         for file in &run.files {
+            if spared == Some(file.as_str()) {
+                continue;
+            }
             let red = run
                 .tests
                 .iter()

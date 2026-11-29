@@ -175,8 +175,26 @@ fn refused(rule: &'static str, detail: impl Into<String>) -> Adoption {
 }
 
 /// Adopts the check author's `reply` for `card`, or says why not.
-#[allow(clippy::too_many_lines)]
 pub fn adopt(store: &Store, card: &Card<'_>, reply: &str, step_zero: &dyn StepZero) -> Adoption {
+    adopt_round(store, card, reply, step_zero, None)
+}
+
+/// [`adopt`], for a round's batch (pass 9): `round` is the check the app
+/// wrote from the author's value (`round_check::render`). That one file,
+/// matched byte for byte, is not read by the static gate (it is the app's
+/// template, not the author's code), and at step 0 of a red→green card it
+/// may already pass (B3: the stub of step 0 can give what the card wants
+/// for E; the separation already showed it pins something): it must still
+/// run, green or red by its assertion. Every other file is adopted as
+/// ever.
+#[allow(clippy::too_many_lines)]
+pub fn adopt_round(
+    store: &Store,
+    card: &Card<'_>,
+    reply: &str,
+    step_zero: &dyn StepZero,
+    round: Option<&CheckFile>,
+) -> Adoption {
     if matches!(card.kind, CheckKind::Proof | CheckKind::None) {
         // Judged on evidence, or said in the quote: a batch here is refused
         // rather than ignored, since someone believed it would run.
@@ -215,7 +233,19 @@ pub fn adopt(store: &Store, card: &Card<'_>, reply: &str, step_zero: &dyn StepZe
     };
     // The gate: its refusals hold (a check that plays with the runner or
     // cannot fail is no check); its notes are information.
-    let notes: Vec<Note> = match vet::vet_with(&proposal, card.interface, &context) {
+    // The app's own round check, exactly as written, is spared the gate;
+    // a file that differs by one byte is read as the author's.
+    let spared = round.filter(|written| proposal.files.iter().any(|file| file == *written));
+    let gated = Proposal {
+        ecosystem: proposal.ecosystem,
+        files: proposal
+            .files
+            .iter()
+            .filter(|file| spared != Some(*file))
+            .cloned()
+            .collect(),
+    };
+    let notes: Vec<Note> = match vet::vet_with(&gated, card.interface, &context) {
         Decision::Refuse(reasons) => return Adoption::Refused(reasons),
         Decision::Ask(reasons) => reasons.iter().map(Note::from).collect(),
         Decision::Adopt => Vec::new(),
@@ -271,7 +301,12 @@ pub fn adopt(store: &Store, card: &Card<'_>, reply: &str, step_zero: &dyn StepZe
         .map(|file| file.path.clone())
         .collect();
     let expected = match card.kind {
-        CheckKind::RedGreen => outcome::red_at_step_zero(proposal.ecosystem, &runs, &names),
+        CheckKind::RedGreen => outcome::red_at_step_zero_sparing(
+            proposal.ecosystem,
+            &runs,
+            &names,
+            spared.map(|file| file.path.as_str()),
+        ),
         _ => outcome::green_at_step_zero(&runs, &names),
     };
     let expected = match expected {

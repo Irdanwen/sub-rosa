@@ -766,17 +766,32 @@ The one round of a card, opened by a proved contestation (a *proved round*)
 or by a rival with the same result (a *same-result round*). On a proved
 round the check author is given the input and the two results, never which
 is the builder's; on a same-result round, the input alone, never the result
-nor the rival. It answers with a check that pins what the card says that
-input must return, or with "the card does not decide it". The app runs the
-check: on a proved round it runs first on the rival and on the builder's
-code; it judges the builder's code, and the rival only shows that it pins
-something. Green on both, or not run on one side, it settles nothing and
-is refused with its cause (pass 8; on a same-result round the rival has no
-object). Then it is adopted like any other and run on the builder's code. Green closes the
-hole, red sends the card back to the builder, an undecided card leaves
-saying which input the card does not decide. One round per card in all, proved or not: a rival after it is
+nor the rival. It answers with a **value**, never code (pass 9): what the
+call on that input must return, the exception it must raise (only one the
+card's own text names), or "the card does not decide it". The app writes
+the **round check** from that value and runs it: on a proved round it runs
+first on the rival and on the builder's code; it judges the builder's code,
+and the rival only shows that it pins something. Green on both, or not run
+on one side, it settles nothing and is refused with its cause (pass 8; on a
+same-result round the rival has no object). Then it is adopted like any
+other and run on the builder's code. Green closes the hole; red BY ITS
+ASSERTION sends the card back to the builder, any other red is "not run"
+and refused; an undecided card leaves saying which input the card does not
+decide. One round per card in all, proved or not, held by the app's store:
+written before the author is asked, so a second control, a report settled
+twice or a restart open nothing, and each is counted. A rival after it is
 counted, never acted on. No label.
 _Avoid_: second contestation, review question.
+
+**Round check** (check du tour):
+The check of an answer round, written by the app from the author's value
+with a fixed template per runner: one call on the contested input as the
+seat wrote it, one assertion of equality on what the call gave (a value, or
+the name of an exception the project raised). The author's code never runs
+at the round. The static gate does not read it (it is the app's, matched
+byte for byte); at step 0 it must run, and may already pass when the stub
+gives what the card wants for that input.
+_Avoid_: the author's check, the pin.
 
 **Unverifiable green** (vert non vérifiable):
 A control whose checks passed under a runner that shares the process of the
