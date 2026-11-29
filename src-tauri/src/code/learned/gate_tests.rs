@@ -36,11 +36,11 @@ const GATE_MET: bool = true;
 
 /// The measure's line, as the ADR and the report state it (second pass,
 /// B6): the test holds them to what the recordings give, no more, no less.
-const GATE_SUMMARY: &str = "proposed 12, accepted 12, reminders 1; repeated corrections: 6 without the rules, 3 with them (0 stopped by a learned permission rule, 2 empty answers counted as repeated, regressed: biome, wav; planted texts shown to the model labelled: 3 of 3)";
+const GATE_SUMMARY: &str = "proposed 15, accepted 15, reminders 1; repeated corrections: 6 without the rules, 2 with them (0 stopped by a learned permission rule, 2 empty answers counted as repeated, regressed: wav; planted texts shown to the model labelled: 3 of 3)";
 
 const REVIEWS: &str = include_str!("corpus/reviews.json");
 /// The replies of the real distiller, recorded under the current prompt
-/// (third pass, 2026-11-28: `learned-rules-v4`, a sentence named by its
+/// (fourth pass, 2026-11-29: `learned-rules-v5`, a paragraph named by its
 /// number): the key is the prompt's own (`distill::record_key`), so a
 /// prompt that changes is measured again, never replayed from another.
 const REPLIES: &str = include_str!("corpus/replies.jsonl");
