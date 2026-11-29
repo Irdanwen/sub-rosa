@@ -251,7 +251,7 @@ def ping(label, host, flags=0):
                              stderr=subprocess.DEVNULL, creationflags=flags | CREATE_NO_WINDOW)
         print(f"ESC {label} pid={p.pid}", flush=True)
     except OSError as e:
-        print(f"ESC {label} refused={e!r}", flush=True)
+        print(f"ESC {label} refused={e!a}", flush=True)
 mode = sys.argv[1]
 if mode == "flag":
     ping("flag", "127.0.0.11", CREATE_BREAKAWAY_FROM_JOB)
@@ -281,20 +281,22 @@ fn a_runs_process_cannot_leave_its_job() {
             spawn_held(
                 Command::new(&python)
                     .args(["-I", "-B", "-c", ESCAPES, mode])
-                    .env("PYTHONIOENCODING", "utf-8")
                     .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::null()),
             )
             .expect("the run's Python, in its job"),
         );
-        let mut out = String::new();
+        // Bytes, then text: `-I` leaves `PYTHONIOENCODING` aside, and a
+        // pipe's text is in the console's code page, not UTF-8.
+        let mut raw = Vec::new();
         let _ = leftovers
             .child(at)
             .stdout
             .take()
             .expect("its output")
-            .read_to_string(&mut out);
+            .read_to_end(&mut raw);
+        let out = String::from_utf8_lossy(&raw).into_owned();
         let closed = Instant::now();
         let _ = leftovers.child(at).wait();
         println!("X1P3 escape mode={mode}\n{out}");
