@@ -70,14 +70,41 @@ secret or a private codebase to a cheaper, less confidential market.
    its process ledger, read back by the hold), a timeout at its ceiling, a
    refusal at nothing. The tool's description tells the agent the cost and the
    cap before it calls; the answer says what it cost.
-7. **Which run.** The folder token names a folder, not a run: the oracle is
-   charged to the one live run of that folder, and refuses with a sentence
-   when there are none or several.
+7. **Which run: the caller's own call, never the folder.** A folder token
+   names a folder, not a run, and a security review of the first commit found
+   that resolving the run by folder could charge another run and read another
+   run's secret marks. The caller is now named by its call: the plugin's
+   `/guard/check` of the oracle's call (every tool call passes it, in Plan too)
+   opens a single-use **window** (`router::window`) keyed by the spawn that
+   reported it and the call, holding the run and the session lineage; the
+   folder token carries the spawn its ticket was issued for
+   (`structure::issue_ticket_for`), and the route takes the one open window
+   of that spawn. No window, several windows (two questions at once), a token
+   without a spawn: refused with a sentence, nothing asked, nothing charged,
+   no window consumed when ambiguous. The secret floor reads the caller's
+   lineage and the run's other sessions (a superset: stricter only), the
+   served-value prints and the mark in the body, and fails closed to a TEE
+   when it cannot read them. The MCP server cannot send the session id (it
+   does not know it); the plugin's report is the equivalent, and the same
+   one C8.3 uses for its wiki question.
 8. **The gate is measured by a paid bench, written first.**
    `scripts/code-eval/router-gate.json` (committed before any paid run) and
    `router_bench.py` read two results files of the gate20 suite: cost per
    resolved task at least 30 % lower and pass@1 at most 2 points lower
    (with 20 tasks, no task fewer), or the measure is invalid, never passed.
+
+## Observed on 2026-11-29
+
+A one-token probe per listed model ($0.0058 in all): `claude-opus-5-5`,
+`kimi-k3`, `kimi-k2-7-code`, `zai-org-glm-5-2`, `deepseek-v4-flash`,
+`e2ee-kimi-k3-1-pro-p`, `e2ee-glm-5-3-p`, `e2ee-glm-5-3-flash`,
+`e2ee-deepseek-v4-1-flash-1017` and `e2ee-qwen3-6-35b-a3b` are served.
+`e2ee-kimi-k3-p`, `e2ee-glm-5-2-p` and `e2ee-gpt-oss-120b-p` answered `400
+no longer available upstream`: the first draft of the rules named them, and
+the live catalog would have shown them as not served; the table now lists
+what the operator serves. "TEE" is the catalog's `supportsTeeAttestation`
+(or privacy `e2ee`), the reading of C3.5 (`listed_in_tee`): Opus 5.5, Kimi K3
+and Kimi K2.7 Code do not have it, the `e2ee-` models do.
 
 ## Not done here
 
