@@ -77,11 +77,9 @@ pub(super) fn started_of(pid: libc::pid_t) -> Option<u64> {
     if read != size || info.pbi_pid != u32::try_from(pid).ok()? {
         return None;
     }
-    Some(
-        info.pbi_start_tvsec
-            .checked_mul(1_000_000)?
-            .checked_add(info.pbi_start_tvusec)?,
-    )
+    info.pbi_start_tvsec
+        .checked_mul(1_000_000)?
+        .checked_add(info.pbi_start_tvusec)
 }
 
 /// No process table here: nothing is ever held, every stop is refused.
