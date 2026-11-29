@@ -637,9 +637,10 @@ fn gone_soon(pid: u32, started: Option<u64>) -> bool {
     true
 }
 
-/// A real tree stop on Windows, the second line (a process the app did not
-/// put in a job): `cmd` and the `ping` it started go, a second `cmd` beside
-/// them stays.
+/// A real tree stop on Windows, the second line, called alone (a process
+/// the app did not put in a job; the stop itself never reaches it for such
+/// a pid, lot X1, third pass): `cmd` and the `ping` it started go, a second
+/// `cmd` beside them stays.
 #[cfg(windows)]
 #[test]
 fn a_tree_stop_takes_the_tree_and_no_other() {
@@ -693,7 +694,7 @@ fn a_tree_stop_takes_the_tree_and_no_other() {
     };
     leftovers.hold(spared_child.pid);
 
-    kill_process_group(doomed_pid);
+    assert_eq!(stop_tree(doomed_pid), Ok(()));
 
     let start = Instant::now();
     while matches!(leftovers.child(doomed).try_wait(), Ok(None)) {
@@ -712,7 +713,7 @@ fn a_tree_stop_takes_the_tree_and_no_other() {
         "the stop of one tree took another"
     );
     // Its own cleanup when it passes; the guard is for when it fails.
-    kill_process_group(leftovers.child(spared).id());
+    let _ = stop_tree(leftovers.child(spared).id());
     let _ = leftovers.child(spared).wait();
 }
 
@@ -865,3 +866,24 @@ fn a_unix_only_function_says_so() {
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     assert!(error.to_string().contains("Windows"), "{error}");
 }
+
+/// The verdict of the Windows stop's table (lot X1, third pass), pure: a
+/// root the table does not hold is refused, one whose start is not the one
+/// it entered (or cannot be read) too; only the root it entered goes.
+#[test]
+fn a_stop_goes_only_for_a_root_the_table_holds_with_its_start() {
+    assert_eq!(held_verdict(None, Some(10)), Err(Refused::NotHeld));
+    assert_eq!(held_verdict(None, None), Err(Refused::NotHeld));
+    assert_eq!(
+        held_verdict(Some(10), Some(11)),
+        Err(Refused::LeaderChanged)
+    );
+    assert_eq!(held_verdict(Some(10), None), Err(Refused::LeaderChanged));
+    assert_eq!(held_verdict(Some(10), Some(10)), Ok(()));
+}
+
+/// The Windows stop's table of the runs the app started, the end of a run
+/// whose root ends alone, and the way out of a job (lot X1, third pass).
+#[cfg(windows)]
+#[path = "process_kill_win_tests.rs"]
+mod win;
