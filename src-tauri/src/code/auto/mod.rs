@@ -218,6 +218,16 @@ pub fn observe(run_id: &str, observed: &Observed) -> Option<String> {
     None
 }
 
+/// The prints of the spec the run `run_id`, born of a meeting, was given
+/// (lot C8.4, third pass, M-a), said by the app from the task's row at the
+/// binding and when its runtime starts: what the person sends to it counts
+/// as their words only where it is not the spec. `None` (a row without
+/// readable prints) counts no word as theirs.
+pub fn meeting_spec(run_id: &str, prints: Option<crate::code::meeting::prints::SpecPrints>) {
+    let prints = prints.map(std::sync::Arc::new);
+    state::with_run(run_id, |run| run.meeting_spec = prints);
+}
+
 /// The journal's outcome for a run born of a meeting (never a decision:
 /// the provenance journal takes none of it).
 pub const ORIGIN_OUTCOME: &str = "origin";

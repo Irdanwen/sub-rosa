@@ -743,6 +743,7 @@ fn the_window_is_told_where_a_meetings_run_cannot_start() {
         status: Status::Proposed,
         print: None,
         reference: "mt-x".into(),
+        spec_prints: None,
         passage: spec::Passage::default(),
         model: MEETING_SPEC_MODEL.into(),
         prompt_version: "v".into(),

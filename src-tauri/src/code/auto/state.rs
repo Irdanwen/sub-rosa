@@ -55,6 +55,12 @@ impl PersonWords {
             delivered: delivered.chars().take(super::MAX_OBSERVED_CHARS).collect(),
         }
     }
+
+    /// [`Self::new`], for the tests of other modules.
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(typed: &str, delivered: &str) -> Self {
+        Self::new(typed, delivered)
+    }
 }
 
 /// The most of the person's messages waiting to come back as delivered
@@ -86,6 +92,12 @@ pub struct RunAuto {
     /// themselves, no allow of the judge stands. Set by the app from the
     /// task's row, never from what a text says; kept in the journal.
     pub from_meeting: bool,
+    /// The prints of the spec such a run was given (lot C8.4, third pass,
+    /// M-a), said by the app from the task's row: what the person sends to
+    /// it counts as their words only where it is not the spec. Never kept
+    /// in the journal; a run of a meeting without them (pushed out of
+    /// memory, its row unreadable) counts no word as the person's.
+    pub meeting_spec: Option<std::sync::Arc<crate::code::meeting::prints::SpecPrints>>,
 }
 
 /// The most of a tainting piece kept for the judge to read.
@@ -186,6 +198,22 @@ impl RunAuto {
     /// The person said `words` to the run (the app's own record): the task
     /// the judge reads.
     pub fn person_said(&mut self, words: PersonWords) {
+        // In a run born of a meeting, the spec is never the person's, by its
+        // text and whatever the gesture (lot C8.4, third pass, M-a): only
+        // the words the person added outside it are. What remains of the
+        // turn comes back as a delivered piece, `other`, scanned.
+        let words = if self.from_meeting {
+            PersonWords {
+                typed: self
+                    .meeting_spec
+                    .as_ref()
+                    .map(|spec| spec.persons_words(&words.typed))
+                    .unwrap_or_default(),
+                ..words
+            }
+        } else {
+            words
+        };
         // A turn nobody typed (a retake of a review, a council's mandate, a
         // shortcut's prompt) has no `<person>` (pass 5, N1'): what it says is
         // scanned when it comes back, never the person's words.

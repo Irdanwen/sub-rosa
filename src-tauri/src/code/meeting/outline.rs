@@ -38,6 +38,15 @@ pub fn is_secret(root: &Path, relative: &str, home: &Path) -> bool {
     crate::code::rules::secret_index::secret_named_by(root, Path::new(relative), home)
 }
 
+/// Whether the name `relative` carries what the masker hides (third pass,
+/// b3: a key in a file's name): such a file, or folder, is left out of the
+/// outline, since a masked name would name no file. The outline is what
+/// the model reads and the spec's files are taken from.
+#[must_use]
+pub fn name_holds_a_secret(relative: &str) -> bool {
+    super::spec::mask_said(relative) != relative || super::spec::holds_a_secret(relative)
+}
+
 fn person_home() -> std::path::PathBuf {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name).map_or_else(std::path::PathBuf::new, std::path::PathBuf::from)
@@ -95,6 +104,9 @@ pub fn outline_for(root: &Path, home: &Path) -> Vec<String> {
             } else {
                 format!("{folder}/{name}")
             };
+            if name_holds_a_secret(&relative) {
+                continue;
+            }
             if is_dir {
                 if !is_secret(root, &relative, home) {
                     queue.push_back(relative);

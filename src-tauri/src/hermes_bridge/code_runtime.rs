@@ -188,6 +188,14 @@ pub(crate) fn possible() -> bool {
     cfg!(target_os = "macos") && super::sandbox_profile::jail_engages()
 }
 
+/// The lock every start of a runtime of its own holds for all its length
+/// (lot C8.4, third pass, b1): a meeting's binding takes it too, so it
+/// reads whether the chat's runtime runs, and the task's row, with no start
+/// in progress.
+pub(crate) async fn start_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    STARTS.lock().await
+}
+
 /// Whether the chat `session_id` has a runtime of its own running now.
 #[must_use]
 pub(crate) fn runs_for(session_id: &str) -> bool {
@@ -1000,6 +1008,10 @@ async fn start(
     let meeting = crate::code::meeting::chat_reads_its_spec_only(&pool, session_id).await;
     if meeting {
         crate::code::auto::from_meeting(run_id);
+        crate::code::auto::meeting_spec(
+            run_id,
+            crate::code::meeting::spec_prints_for_session(&pool, session_id).await,
+        );
     }
     let reads_the_person = reads_the_person(meeting);
     // Its own listener (third pass, M2): what another jail sends to its

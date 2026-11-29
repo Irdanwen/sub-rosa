@@ -19,9 +19,10 @@ const NOTES_TOOLS: &[&str] = &[
 
 /// Each server of `config`'s `mcp_servers`, launched for real as the
 /// runtime launches it (its command, its arguments, its environment with
-/// the runtime's placeholders left as Hermes leaves them), asked
-/// `tools/list`: the tools it offers, by server.
-fn launched_tools(config: &str) -> Vec<(String, Vec<String>)> {
+/// the runtime's placeholders filled by `values`, as the runtime's
+/// environment fills them), asked `tools/list`: the tools it offers, by
+/// server.
+fn launched_tools(config: &str, values: &[(&str, String)]) -> Vec<(String, Vec<String>)> {
     use std::io::{Read as _, Write as _};
     let parsed: serde_yaml::Value = serde_yaml::from_str(config).unwrap();
     let homes = crate::code::test_runtime_python::homes();
@@ -34,7 +35,11 @@ fn launched_tools(config: &str) -> Vec<(String, Vec<String>)> {
             launch.arg(arg.as_str().unwrap());
         }
         for (key, value) in server["env"].as_mapping().into_iter().flatten() {
-            launch.env(key.as_str().unwrap(), value.as_str().unwrap_or_default());
+            let mut value = value.as_str().unwrap_or_default().to_string();
+            for (name, filled) in values {
+                value = value.replace(&format!("${{{name}}}"), filled);
+            }
+            launch.env(key.as_str().unwrap(), value);
         }
         let mut child = launch
             .current_dir(&homes.home)
@@ -136,8 +141,42 @@ fn a_meeting_chats_runtime_is_offered_no_notes_server() {
         if !meeting {
             continue;
         }
-        let launched = launched_tools(&config);
-        assert!(!launched.is_empty());
+        // Third pass, b5: the servers are launched with what a runtime gives
+        // them (the app's own code service, a ticket for the folder, the
+        // working folder), so each lists its tools: an empty list fails.
+        let service = crate::code::service::ensure_started()
+            .expect("the code service did not start, so no server lists a tool");
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let values = [
+            (crate::code::structure::URL_ENV, service.tools_url()),
+            (
+                crate::code::structure::TICKET_ENV,
+                crate::code::structure::issue_ticket(&root),
+            ),
+            (
+                crate::code::toolchain::FOLDER_ENV,
+                root.to_string_lossy().into_owned(),
+            ),
+        ];
+        let launched = launched_tools(&config, &values);
+        let names: Vec<&str> = launched.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                crate::code::structure::mcp::SERVER_NAME,
+                crate::code::checks::mcp::SERVER
+            ],
+            "{launched:?}"
+        );
+        for (server, tools) in &launched {
+            assert!(!tools.is_empty(), "{server} listed no tool: {launched:?}");
+        }
+        assert_eq!(launched[0].1, crate::code::structure::mcp::TOOLS);
+        assert!(
+            launched[1].1.iter().any(|tool| tool == "run_checks"),
+            "{launched:?}"
+        );
         for (server, tools) in &launched {
             for tool in tools {
                 assert!(

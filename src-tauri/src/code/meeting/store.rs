@@ -59,6 +59,10 @@ pub struct Task {
     /// The random reference a pull request cites (never the note's id).
     #[serde(skip)]
     pub reference: String,
+    /// The spec's prints, as [`super::prints::SpecPrints::to_column`] writes
+    /// them (third pass, M-a): set at the acceptance.
+    #[serde(skip)]
+    pub spec_prints: Option<String>,
     pub passage: Passage,
     pub model: String,
     pub prompt_version: String,
@@ -131,6 +135,7 @@ fn task_of(row: &sqlx_sqlite::SqliteRow) -> Result<Task, AppError> {
         status: Status::parse(&row.try_get::<String, _>("status").map_err(failed)?),
         print: row.try_get("print").map_err(failed)?,
         reference: row.try_get("reference").map_err(failed)?,
+        spec_prints: row.try_get("spec_prints").map_err(failed)?,
         passage: Passage {
             from_turn: usize_of(row.try_get("from_turn").map_err(failed)?),
             to_turn: usize_of(row.try_get("to_turn").map_err(failed)?),
@@ -199,11 +204,12 @@ pub async fn accept(
     _by: &PersonGesture,
     print: &str,
     passage: Passage,
+    spec_prints: &str,
 ) -> Result<(), AppError> {
     let changed = query(
         "UPDATE code_meeting_tasks
          SET status = 'accepted', print = ?2, from_turn = ?3, to_turn = ?4,
-             from_ms = ?5, to_ms = ?6, updated_at = ?7
+             from_ms = ?5, to_ms = ?6, updated_at = ?7, spec_prints = ?8
          WHERE id = ?1 AND status IN ('proposed', 'accepted')",
     )
     .bind(id)
@@ -213,6 +219,7 @@ pub async fn accept(
     .bind(passage.from_ms)
     .bind(passage.to_ms)
     .bind(now())
+    .bind(spec_prints)
     .execute(pool)
     .await
     .map_err(failed)?
@@ -285,4 +292,51 @@ pub async fn is_meeting_chat(pool: &SqlitePool, session_id: &str) -> Result<bool
     .await
     .map_err(failed)?
     .is_some())
+}
+
+/// A branch of the chat `source_session` (third pass, b2): when that chat
+/// was started for a meeting's task, the branch `branch_session` gets the
+/// same task's launched row (its note, folder, print, passage, reference
+/// and the spec's prints; no run yet), so it inherits the origin: the same
+/// runtime without the notes, the same rule for Auto, the same refusal
+/// where no runtime of its own exists. Returns whether it did. A branch of
+/// a branch inherits the same way.
+pub async fn branch(
+    pool: &SqlitePool,
+    source_session: &str,
+    branch_session: &str,
+    new_id: &str,
+) -> Result<bool, AppError> {
+    let Some(source) = launched_for_session(pool, source_session).await? else {
+        return Ok(false);
+    };
+    if is_meeting_chat(pool, branch_session).await? {
+        return Ok(true);
+    }
+    let now = now();
+    query(
+        "INSERT INTO code_meeting_tasks (id, note_id, folder, status, reference, print, spec_prints,
+                                         from_turn, to_turn, from_ms, to_ms, model, prompt_version,
+                                         cost_usd, run_id, session_id, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 'launched', ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, NULL, NULL, ?13,
+                 ?14, ?14)",
+    )
+    .bind(new_id)
+    .bind(&source.note_id)
+    .bind(&source.folder)
+    .bind(&source.reference)
+    .bind(&source.print)
+    .bind(&source.spec_prints)
+    .bind(i64_of(source.passage.from_turn))
+    .bind(i64_of(source.passage.to_turn))
+    .bind(source.passage.from_ms)
+    .bind(source.passage.to_ms)
+    .bind(&source.model)
+    .bind(&source.prompt_version)
+    .bind(branch_session)
+    .bind(&now)
+    .execute(pool)
+    .await
+    .map_err(failed)?;
+    Ok(true)
 }

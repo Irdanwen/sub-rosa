@@ -4,7 +4,12 @@
 -- person chose, the print of the spec they accepted, the passage's place
 -- (turn indexes and times the app resolved itself), the random reference a
 -- pull request cites (never the note's id, which is also its object id on
--- the account service), and the run it started. The spec itself lives in
+-- the account service), the run it started, and the spec's prints (third
+-- pass, M-a: every run of three words and every line of the run's first
+-- message, folded, hashed with a salt of the task's own and cut to 32 bits,
+-- so the app recognises the spec in what the person sends without keeping
+-- a sentence of it). A branch of a meeting's chat gets a launched row of its
+-- own, the same task's copy, so it inherits the origin (third pass, b2). The spec itself lives in
 -- the app's memory while the person reads it, never on disk.
 -- Local only: no synchronised class reads this table.
 -- A row goes with its note: the trigger below removes it on every path that
@@ -24,8 +29,9 @@ CREATE TABLE code_meeting_tasks (
     note_id TEXT NOT NULL,
     folder TEXT NOT NULL,
     status TEXT NOT NULL CHECK (status IN ('proposed', 'accepted', 'launched')),
-    reference TEXT NOT NULL UNIQUE,
+    reference TEXT NOT NULL,
     print TEXT,
+    spec_prints TEXT,
     from_turn INTEGER,
     to_turn INTEGER,
     from_ms INTEGER,
@@ -44,6 +50,9 @@ CREATE INDEX IF NOT EXISTS code_meeting_tasks_note
 
 CREATE INDEX IF NOT EXISTS code_meeting_tasks_session
     ON code_meeting_tasks (session_id);
+
+CREATE INDEX IF NOT EXISTS code_meeting_tasks_reference
+    ON code_meeting_tasks (reference);
 
 CREATE TRIGGER IF NOT EXISTS code_meeting_tasks_go_with_their_note
 AFTER DELETE ON notes

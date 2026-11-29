@@ -51,8 +51,9 @@ pub fn prompt(title: &str, turns: &[Turn], outline: &[String], nonce: &str) -> P
         inert(&super::spec::mask_said(title))
     );
     user.push_str(&format!("<meeting id=\"{nonce}\">\n"));
-    for turn in turns {
-        let text = super::spec::mask_said(&turn.text);
+    // Each turn through the masker, over a window of two turns (third
+    // pass, b3: a key cut over two turns).
+    for (turn, text) in turns.iter().zip(super::spec::mask_turns(turns)) {
         user.push_str(&format!("[t:{}] {}\n", turn.index, inert(&text)));
     }
     user.push_str(&format!("</meeting id=\"{nonce}\">\n\n"));

@@ -45,6 +45,7 @@
 
 pub mod held;
 pub mod outline;
+pub mod prints;
 pub mod propose;
 pub mod spec;
 pub mod store;
@@ -53,6 +54,8 @@ pub mod store;
 mod gate_tests;
 #[cfg(test)]
 mod pass2_tests;
+#[cfg(test)]
+mod pass3_tests;
 #[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
@@ -205,7 +208,11 @@ pub async fn accept_with(
     }
     let print = spec::print(&spec, &task.folder, &task.note_id);
     let passage = spec::passage(&spec, turns);
-    store::accept(pool, task_id, by, &print, passage).await?;
+    let prompt = spec::render(&spec, &nonce());
+    // The spec's prints (third pass, M-a): what the person sends to the run
+    // later is the spec's wherever it is the spec, whatever put it there.
+    let prints = prints::SpecPrints::of(&prompt);
+    store::accept(pool, task_id, by, &print, passage, &prints.to_column()).await?;
     held::hold(
         task_id,
         Admitted {
@@ -216,7 +223,7 @@ pub async fn accept_with(
     Ok(Accepted {
         task_id: task.id,
         folder: task.folder,
-        prompt: spec::render(&spec, &nonce()),
+        prompt,
         spec,
         set_aside,
         print,
@@ -266,7 +273,60 @@ pub async fn bind_with(
     }
     store::launch(pool, task_id, print, &run.id, session_id).await?;
     crate::code::auto::from_meeting(&run.id);
+    crate::code::auto::meeting_spec(&run.id, spec_prints_of(Some(&task)));
     Ok(())
+}
+
+/// [`bind_with`] under the lock every start of a runtime of its own takes
+/// (third pass, b1): a start in progress ends before the binding reads
+/// whether the chat's runtime runs (`started`, read under the lock) and the
+/// task's row (read again under it); a start that comes after reads the
+/// launched row. So a runtime never starts with the notes for a chat bound
+/// meanwhile.
+pub async fn bind_guarded(
+    pool: &SqlitePool,
+    task_id: &str,
+    session_id: &str,
+    print: &str,
+    started: impl FnOnce() -> bool,
+) -> Result<(), AppError> {
+    let _start = crate::hermes_bridge::code_runtime::start_lock().await;
+    let runtime_started = started();
+    bind_with(pool, task_id, session_id, print, runtime_started).await
+}
+
+/// The spec's prints of a task's row; `None` when it has none readable
+/// (Auto then counts no word sent to the run as the person's).
+fn spec_prints_of(task: Option<&Task>) -> Option<prints::SpecPrints> {
+    task.and_then(|task| task.spec_prints.as_deref())
+        .and_then(prints::SpecPrints::from_column)
+}
+
+/// The spec's prints of the task the chat `session_id` was launched from
+/// (or inherited by a branch).
+pub async fn spec_prints_for_session(
+    pool: &SqlitePool,
+    session_id: &str,
+) -> Option<prints::SpecPrints> {
+    let task = store::launched_for_session(pool, session_id)
+        .await
+        .ok()
+        .flatten();
+    spec_prints_of(task.as_ref())
+}
+
+/// The chat `branch_session` is a branch of `source_session` (third pass,
+/// b2): a branch of a meeting's chat inherits its origin. Said by the window
+/// before the branch is opened; a branch of any other chat changes nothing.
+pub async fn branched_with(
+    pool: &SqlitePool,
+    source_session: &str,
+    branch_session: &str,
+) -> Result<bool, AppError> {
+    if source_session == branch_session {
+        return Ok(false);
+    }
+    store::branch(pool, source_session, branch_session, &new_id()).await
 }
 
 /// Whether the chat `session_id` reads its spec alone (born of a meeting):

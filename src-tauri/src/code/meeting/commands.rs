@@ -202,13 +202,39 @@ pub struct BindRequest {
 #[tauri::command]
 pub async fn code_meeting_bind(app: AppHandle, request: BindRequest) -> Result<(), AppError> {
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    let started = crate::hermes_bridge::code_runtime::runs_for(&request.session_id);
-    super::bind_with(
+    let session_id = request.session_id.clone();
+    super::bind_guarded(
         &pool,
         &request.task_id,
         &request.session_id,
         &request.print,
-        started,
+        move || crate::hermes_bridge::code_runtime::runs_for(&session_id),
     )
     .await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchedRequest {
+    pub source_session_id: String,
+    pub branch_session_id: String,
+}
+
+/// The window made `branch_session_id` a branch of `source_session_id`
+/// (third pass, b2), before it opens it: a branch of a meeting's chat
+/// inherits its origin. A branch of any other chat changes nothing.
+#[tauri::command]
+pub async fn code_meeting_branched(
+    app: AppHandle,
+    request: BranchedRequest,
+) -> Result<(), AppError> {
+    crate::hermes_bridge::session_owner::valid_session_id(&request.branch_session_id)?;
+    let pool = crate::commands::repositories(&app).await?.pool.clone();
+    super::branched_with(
+        &pool,
+        &request.source_session_id,
+        &request.branch_session_id,
+    )
+    .await
+    .map(|_| ())
 }

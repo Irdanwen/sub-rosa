@@ -730,6 +730,7 @@ pub fn run() {
             code::meeting::commands::code_meeting_for_note,
             code::meeting::commands::code_meeting_accept,
             code::meeting::commands::code_meeting_bind,
+            code::meeting::commands::code_meeting_branched,
             code::surface::files::code_file_save,
             code::surface::files::code_editors,
             code::surface::files::code_open_in_editor,

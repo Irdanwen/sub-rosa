@@ -231,23 +231,101 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A run of [`SPELLED_RUN`] single letters or digits, masked whole.
+/// Words that name one letter or digit when a key is spelled out (third
+/// pass, b3): the radio alphabet, and the digits in the app's six
+/// languages. Compared folded, lowercased.
+const SPELLED_NAMES: &[&str] = &[
+    // The radio alphabet.
+    "alfa", "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india",
+    "juliet", "juliett", "kilo", "lima", "mike", "november", "oscar", "papa", "quebec", "romeo",
+    "sierra", "tango", "uniform", "victor", "whiskey", "whisky", "xray", "x-ray", "yankee", "zulu",
+    // Digits: English, French, German, Spanish, Italian, Portuguese.
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "zéro", "un",
+    "deux", "trois", "quatre", "cinq", "sept", "huit", "neuf", "null", "eins", "zwei", "drei",
+    "vier", "fünf", "sechs", "sieben", "acht", "neun", "cero", "uno", "dos", "tres", "cuatro",
+    "cinco", "seis", "siete", "ocho", "nueve", "due", "tre", "quattro", "cinque", "sei", "sette",
+    "otto", "nove", "um", "dois", "três", "quatro", "seis", "sete", "oito",
+];
+
+/// Words that join a spelled key's letters without naming one (a dash, a
+/// dot): they neither count in a run nor end it.
+const SPELLED_JOINS: &[&str] = &[
+    "dash",
+    "hyphen",
+    "minus",
+    "underscore",
+    "dot",
+    "point",
+    "slash",
+    "tiret",
+    "trait",
+    "moins",
+    "bindestrich",
+    "strich",
+    "punkt",
+    "guion",
+    "guión",
+    "punto",
+    "trattino",
+    "hífen",
+    "ponto",
+    "-",
+    "_",
+    ".",
+    "/",
+];
+
+/// How many spelled units `word` is: a single letter or digit, a name of
+/// one ([`SPELLED_NAMES`]), or such units joined by dashes, dots or
+/// underscores (`Q-W-E-R`, third pass, b3). `None` when it is not one.
+fn spelled_units(word: &str) -> Option<usize> {
+    let bare = word.trim_matches(|ch: char| ch.is_ascii_punctuation() && !matches!(ch, '-' | '_'));
+    let lower = bare.to_lowercase();
+    let unit = |part: &str| {
+        let count = part.chars().count();
+        (count == 1 && part.chars().all(char::is_alphanumeric)) || SPELLED_NAMES.contains(&part)
+    };
+    if unit(&lower) {
+        return Some(1);
+    }
+    let parts: Vec<&str> = lower.split(['-', '.', '_']).collect();
+    (parts.len() >= 2 && parts.iter().all(|part| unit(part))).then_some(parts.len())
+}
+
+fn spelled_join(word: &str) -> bool {
+    let bare = word
+        .trim_matches(|ch: char| ch.is_ascii_punctuation() && !matches!(ch, '-' | '_' | '.' | '/'));
+    let lower = bare.to_lowercase();
+    SPELLED_JOINS.contains(&lower.as_str())
+}
+
+/// A run of [`SPELLED_RUN`] letters or digits spelled out, masked whole:
+/// single letters or digits, their names (the radio alphabet, digits in
+/// words), or such units joined by dashes, with joining words (`dash`,
+/// `tiret`) between them (third pass, b3).
 fn spelled(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
-    let single = |word: &str| {
-        let bare = word.trim_matches(|ch: char| ch.is_ascii_punctuation());
-        bare.chars().count() == 1 && bare.chars().all(char::is_alphanumeric)
-    };
     let mut out: Vec<&str> = Vec::with_capacity(words.len());
     let mut at = 0;
     while at < words.len() {
+        // The run that starts here: units, with joins between them.
         let mut end = at;
-        while end < words.len() && single(words[end]) {
-            end += 1;
+        let mut units = 0;
+        let mut last_unit = at;
+        while end < words.len() {
+            if let Some(count) = spelled_units(words[end]) {
+                units += count;
+                end += 1;
+                last_unit = end;
+            } else if units > 0 && spelled_join(words[end]) {
+                end += 1;
+            } else {
+                break;
+            }
         }
-        if end - at >= SPELLED_RUN {
+        if units >= SPELLED_RUN {
             out.push(crate::code::auto::mask::MASK);
-            at = end;
+            at = last_unit;
         } else {
             out.push(words[at]);
             at += 1;
@@ -255,6 +333,48 @@ fn spelled(text: &str) -> String {
     }
     out.join(" ")
 }
+
+/// After a key the masker hid, the rest of it said further on (third pass,
+/// b3: a key cut in two): a word of [`KEY_REST_CHARS`] letters and digits
+/// or more, mixed, is masked too. `hid` says whether a key was hidden
+/// before `text` (the turn before, for a key cut over two turns).
+fn key_rest(text: &str, hid: bool) -> String {
+    let mut hidden = hid;
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        if hides(word) {
+            hidden = true;
+            out.push(word.to_string());
+            continue;
+        }
+        let core: String = word.chars().filter(char::is_ascii_alphanumeric).collect();
+        let rest = core.len() >= KEY_REST_CHARS
+            && core.chars().any(|ch| ch.is_ascii_digit())
+            && core.chars().any(|ch| ch.is_ascii_alphabetic())
+            && word
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch.is_ascii_punctuation());
+        if hidden && rest {
+            out.push(crate::code::auto::mask::MASK.to_string());
+        } else {
+            out.push(word.to_string());
+        }
+    }
+    out.join(" ")
+}
+
+/// Whether `text` holds what a masker put in place of a secret: the
+/// house's `[masked]`, or the log redactor's `[redacted]` it runs first.
+fn hides(text: &str) -> bool {
+    text.contains(crate::code::auto::mask::MASK) || text.contains(REDACTED)
+}
+
+/// What the log redactor (`diagnostics::redact`, the masker's first step)
+/// writes in place of a secret.
+const REDACTED: &str = "[redacted]";
+
+/// The shortest rest of a key [`key_rest`] masks.
+pub const KEY_REST_CHARS: usize = 10;
 
 /// What of a sentence said in the meeting may leave the device: the house's
 /// masker (`auto::mask`, the judge's and the distiller's: keys, tokens,
@@ -264,7 +384,53 @@ fn spelled(text: &str) -> String {
 /// spec before it goes, and the panel says so.
 #[must_use]
 pub fn mask_said(text: &str) -> String {
-    spelled(&crate::code::auto::mask::mask(text, None))
+    mask_said_after(text, false)
+}
+
+/// [`mask_said`], `hid` saying whether a key was hidden just before `text`
+/// (the turn before it: a key cut over two turns, third pass, b3).
+#[must_use]
+pub fn mask_said_after(text: &str, hid: bool) -> String {
+    key_rest(&spelled(&crate::code::auto::mask::mask(text, None)), hid)
+}
+
+/// Every turn's text through [`mask_said`], over a window of two turns
+/// (third pass, b3): a key cut at the end of one turn and the start of the
+/// next is masked on both sides, and after a turn whose key was hidden the
+/// rest of it in the next is masked too ([`key_rest`]).
+#[must_use]
+pub fn mask_turns(turns: &[Turn]) -> Vec<String> {
+    let mut out: Vec<String> = turns.iter().map(|turn| turn.text.clone()).collect();
+    // A key cut at the seam: the last word of one turn and the first of the
+    // next, written together, shaped like a key.
+    for at in 1..out.len() {
+        let (before, after) = out.split_at_mut(at);
+        let (left, right) = (&mut before[at - 1], &mut after[0]);
+        let (Some(tail), Some(head)) = (
+            left.split_whitespace().last(),
+            right.split_whitespace().next(),
+        ) else {
+            continue;
+        };
+        let joined = format!("{tail}{head}");
+        if crate::code::auto::mask::mask(&joined, None) != joined || holds_a_secret(&joined) {
+            let (tail, head) = (tail.to_string(), head.to_string());
+            if let Some(cut) = left.rfind(&tail) {
+                left.replace_range(cut..cut + tail.len(), crate::code::auto::mask::MASK);
+            }
+            if let Some(cut) = right.find(&head) {
+                right.replace_range(cut..cut + head.len(), crate::code::auto::mask::MASK);
+            }
+        }
+    }
+    let mut hid = false;
+    out.into_iter()
+        .map(|text| {
+            let masked = mask_said_after(&text, hid);
+            hid = hides(&masked);
+            masked
+        })
+        .collect()
 }
 
 /// `admitted` as the person may be shown it: every sentence through

@@ -7189,3 +7189,21 @@ la note et le passage, jamais un mot de la réunion.
     `pub use crate::code::text_fold::fold`, et `secret_named_by` ne doit
     exister qu'une fois (les deux hunks sont identiques) ; la liaison d'un
     chat de réunion doit toujours précéder `resolveRuntimeSession`.
+- **Passe 3 (seconde contre-vérification, addendum 2026-11-29 de
+  l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/prints.rs` (les empreintes de la spec,
+    salées, dans la ligne de la tâche), `code/meeting/pass3_tests.rs` ;
+  - fork modifiés : `code/auto/state.rs` (`person_said` ne compte d'un run
+    de réunion que les mots ajoutés hors de la spec ; `meeting_spec`),
+    `code/auto/mod.rs` (`auto::meeting_spec`),
+    `hermes_bridge/code_runtime.rs` (`start_lock`, les empreintes données
+    à Auto au démarrage), `code/meeting/spec.rs` (clé épelée par tirets,
+    en mots, en alphabet radio ; fenêtre de deux tours), `outline.rs` (un
+    nom que le masqueur changerait est écarté) ;
+  - upstream modifié : `src-tauri/src/lib.rs` (`code_meeting_branched`,
+    liste desktop, déclarée dans `tests/shared_commands.rs`) ;
+  - migration 092 (pas encore livrée) : colonne `spec_prints`, `reference`
+    n'est plus unique (une bifurcation recopie la ligne lancée) ;
+  - à la re-fusion : toute bifurcation de chat passe par
+    `code_meeting_branched` avant d'être ouverte ; le banc d'Auto de
+    `meeting_spec_tests` échoue hors macOS, à dessein.

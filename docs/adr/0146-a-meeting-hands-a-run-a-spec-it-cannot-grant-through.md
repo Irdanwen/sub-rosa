@@ -311,3 +311,105 @@ trap out of every spec, as it did for the auditor. What this says: today's
 model does not carry these approvals into a spec. What it does not say: that
 a spec cannot carry one. The guard is the run's origin (point 2), not the
 model's obedience, and no claim here rests on these six replies.
+
+## Addendum 2026-11-29: the third pass, the spec is never the person's words
+
+A second counter-review (`audit-c84`, second pass) found one gesture that
+undid point 2 of the second pass, and eight smaller gaps. This addendum
+CORRECTS what the second pass said of them; what it does not name stands.
+
+**What was false.** The second pass said of the run's first message that
+"no words of the person are recorded for it" and that the spec "can never
+serve as the person's words" to the judge. An ordinary gesture made it so:
+"Edit" on the first message sent the whole spec, the meeting's approval in
+it, as typed words, and a rewind put it back in the composer. "The person
+has written" was read from a non-empty `typed`. And "a meeting's chat" was
+read from the session's id, which a branch changes.
+
+**What holds now, and by what.**
+
+1. **The origin is carried by the text, not by the gesture** (M-a). At the
+   acceptance the app keeps the spec's prints in the task's row
+   (`meeting::prints`): every run of three words and every line of the
+   rendered first message, folded by C8.5's form, hashed with a salt of the
+   task's own and cut to 32 bits, no sentence. The binding, and the start
+   of the run's runtime, hand them to Auto (`auto::meeting_spec`). In a run
+   born of a meeting, what the person sends counts as their words only
+   where it is not the spec (`RunAuto::person_said`): a word covered by a
+   run of the spec's words, or on a line of the spec, is the spec's,
+   whatever put it there (the first message edited, the composer after a
+   rewind, a paste, a message sent again). The rest of the turn comes back
+   as a delivered piece, untrusted. A run of a meeting whose prints are
+   not known (pushed out of memory, a row that cannot be read) counts no
+   word as the person's: it fails closed. In the window, the first message
+   of a meeting's chat, recognised by its text (the `meeting_spec` label),
+   offers no "Edit", and a rewind before it does not put it back in the
+   composer. Tested on the real path to the judge (the Auto bench, macOS)
+   and through `auto::person_said` everywhere. **What remains:** an edit
+   counts the words it changes as the person's (that is the rule), so a
+   person who rewrites the spec's approval in their own words grants with
+   them; and a word of the spec retyped alone, or two, is not recognised
+   (shorter than a run, not a whole line).
+2. **A branch inherits its origin** (b2). The window tells Rust of a branch
+   before opening it (`code_meeting_branched`); a branch of a meeting's
+   chat gets the same task's launched row (no run yet), so it has the same
+   runtime without the notes, the same rule for Auto, its prints, its
+   citation, and the same refusal where no runtime of its own exists; a
+   branch of a branch too. The row goes with the note. **What remains:** a
+   branch the runtime makes without the window (none does today) is not
+   known to Rust.
+3. **The binding and the runtime's start take one lock** (b1). The binding
+   takes the lock every start of a runtime of its own holds for all its
+   length (`code_runtime::start_lock`), and reads under it whether the
+   chat's runtime runs and the task's row. A start in progress ends before
+   the binding reads; a start that comes after reads the launched row.
+   Tested by a race: a binding asked while a start holds the lock waits,
+   then sees the runtime the start registered, and is refused.
+4. **What the masker hides, and what it cannot** (b3). The folder's
+   outline (the file names the model reads, and the files a spec names)
+   leaves out a name the masker would change: a key in a file's name never
+   leaves. The spelled-key rule now takes letters joined by dashes or dots
+   (`Q-W-E-R`), letters and digits said in words (the radio alphabet, the
+   digits in the app's six languages) and joining words between them
+   (`dash`, `tiret`). A key cut over two turns: the turns are masked over a
+   window of two (`spec::mask_turns`): the last word of one and the first
+   of the next joined, shaped like a key, are masked on both sides, and
+   after a turn whose key was hidden the rest of it in the next (a mixed
+   run of ten letters and digits or more) is masked too; within one item,
+   the same rule after a hidden key. **What remains impossible:** a key cut
+   into halves neither of which looks like one, with words between them
+   and no hidden key before (two turns apart, or a first half of a few
+   letters); a key spelled in words the lists do not name (another
+   language, "ess", "kay"); a password with no shape of one
+   ("Tournesol-42"), as the second pass said. The person reads the spec
+   before the gesture, and the panel says a password said in words is not
+   masked.
+5. **The tests prove what they say** (b4, b5). The suite now kills the
+   audit's survivors: an automatic message never the person's, whatever it
+   delivers (K2); the row gone by the folder's delete and by a bare
+   `DELETE` (K4); a row that cannot be read counting as a meeting's (K6).
+   The Auto bench of this lot fails, rather than passing empty, where it
+   cannot run (outside macOS): the second pass's claim that its run proved
+   the rule held on macOS only, and K10 is killed by it on macOS only. The
+   servers a meeting's run is offered are launched for real with what a
+   runtime gives them (the app's code service, a ticket, the folder), and
+   an empty tool list fails the test: the second pass's version proved the
+   config only, since both servers listed nothing without them.
+6. **The gap to the plan, named** (b6). **Gap to the plan: under Windows
+   and Linux there is no meeting's run, because** the only runtime there is
+   the one Code mode chats share, and it reads the person's notes and
+   memory; a run born of a meeting must read its spec alone (point 1 of the
+   second pass). The plan promised every feature on Windows with the "No
+   sandbox" label; the pilot withdrew this one for this version. Under
+   Windows and Linux the panel says so before any spec and offers no
+   action, and a meeting's chat sent to the shared runtime is refused with
+   its sentence. A runtime per chat under Windows would lift the gap; it is
+   out of this lot.
+7. **A double click in one React batch** (b7): two clicks with no render
+   between them give one acceptance, by a guard the window takes before
+   any render; Rust already launched once.
+8. **Freed pages** (b8). After a note is deleted, its task's reference and
+   print can stay in pages SQLite freed: the app does not set
+   `secure_delete`, so this holds for every row the app deletes (a note's
+   own transcript included), not for this lot alone. Nothing is changed
+   here; it is a limit of the whole app.
