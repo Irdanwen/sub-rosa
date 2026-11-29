@@ -847,3 +847,52 @@ syntax, typecheck, Biome, the catalogs (no sentence untranslated) and the
 window's tests: every exit code 0. Windows is not run before X1: its
 layout is read by `runtime_layout`, untested.
 
+
+## Addendum 2026-11-29: sixth pass, the file that hides the rule
+
+The fifth pass's counter-verification (8.5/10) found one medium defect. A
+`.hermes.md` or `HERMES.md` that is a link out of the folder is loaded
+before every file Sub Rosa writes, and the macOS jail the judge runs in
+cannot read a link's target. The runtime asked saw no such file, the rule
+went into `CLAUDE.md` and the card said it was read, while the chat loaded
+the linked file and never read it. The fifth pass's fix (a link out of the
+folder is refused before the judge) covered only the files Sub Rosa writes.
+
+### Decision
+
+1. **The rule covers every file that can hide.** `folder::before_the_judge`
+   refuses the folder when the `.hermes.md` or `HERMES.md` the runtime finds
+   is a link whose target is out of the folder, with its own cause
+   (`Unwritable::Masks`: "a link out of this folder hides the rule: the agent
+   would not read it"), in the six languages, before the judge starts. The
+   card then says the rule is not written, never that it is read. A link
+   that stays in the folder is read by the jail and is not refused.
+2. **A line that loses its scope is held (B-1).** A paragraph that opens
+   with a marker of the markdown it is lifted from (a bullet, a number, a
+   heading, a table row) loses its scope when copied alone: it is held as a
+   line that does not stand alone, whatever the model says, shown with the
+   field filled and never written by an Accept. The markers are never
+   copied as they are into the written bullet: an edit that still opens
+   with one is written without it.
+3. **The installed-runtime test says it is skipped (B-2).** Without a clone
+   of an installed runtime it is ignored, with its reason in the log, and it
+   prints that only the Mac gate exercises the installed app. With one, it
+   also asks for the linked `.hermes.md` under the runtime's real jail.
+
+### Tests and mutations
+
+`pass6_tests.rs`: a blind runtime with `.hermes.md` and `HERMES.md` linked
+out (the card, the answer, nothing written anywhere), the audit's forms of
+B-1 through `propose_with` and `answer`, and a runtime that creates an
+`AGENTS.md` while it judges its probes. The first two fail on `cdb9d9dd2`.
+One campaign on a copy of the final tree, the NUC's `mut-c85` lane, the
+jail's barrier compared by `cmp` before and after each mutant: **13 mutants,
+13 killed**, witness green (73 tests): the rule limited to written files
+and to `.hermes.md` only, a heading, a bullet and a table row not taken for
+markers, a marked line not held, an edit that keeps the markers, and the
+audit's X1a to X3b. X3b is killed only by a test that holds on Linux
+(proven there, not for the macOS jail).
+
+E 1 on the Mac, on a read-only APFS clone of the installed app's resources
+(the app not launched): the installed bundle writes, and its linked
+`.hermes.md` is refused under the real jail.
