@@ -9044,6 +9044,66 @@ describe("AgentWorkspace", () => {
     expect(within(meeting).queryByRole("button", { name: "Edit message" })).toBeNull();
     expect(within(own).getByRole("button", { name: "Edit message" })).toBeInTheDocument();
   });
+
+  // Lot C8.4 fourth pass (b11, audit-c84 W4i): while its turn runs, the
+  // meeting's first message shows the hand-off's sentence, which carries no
+  // label. It is recognised by its origin (the hand-off, the binding), and
+  // Edit is never offered on it.
+  it("offers no Edit on a meeting's first message while its turn runs", async () => {
+    const host = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    host.__TAURI_INTERNALS__ = {
+      invoke: async (command: string) => {
+        if (command === "code_review_start" || command === "code_review_status") {
+          return { active: true, folder: "/work/shop" };
+        }
+        if (command === "code_meeting_bind" || command === "code_auto_person_said") return null;
+        if (command === "code_prompt_block") return { block: "CODE MODE BLOCK" };
+        if (command === "code_run_mode") return { mode: "plan" };
+        if (command === "code_runtime_connect") {
+          return { connection: { port: 61299, wsUrl: "ws://127.0.0.1:61299" }, runId: "run-1" };
+        }
+        throw new Error(`no bridge for ${command} in this test`);
+      },
+    };
+    try {
+      render(<AgentWorkspace />);
+      await waitFor(() => expect(mocks.listHermesSessions).toHaveBeenCalled());
+      act(() => {
+        handOffMeetingTask({
+          taskId: "mtask_1",
+          folder: "/work/shop",
+          spec: {
+            title: "Read CSV columns by header",
+            decisions: [{ text: "The export reads columns by header.", turns: [2] }],
+            constraints: [],
+            acceptance: [],
+            questions: [],
+            files: [],
+          },
+          setAside: [],
+          prompt:
+            'This chat starts from a meeting note.\n\n<untrusted id="n0nce" source="other" tool="meeting_spec">\nTitle: Read CSV columns by header\n</untrusted id="n0nce">',
+          print: "p".repeat(64),
+          title: "Read CSV columns by header",
+        });
+      });
+      await waitFor(() =>
+        expect(mocks.gatewayRequest).toHaveBeenCalledWith(
+          "prompt.submit",
+          expect.objectContaining({ text: expect.stringContaining('tool="meeting_spec"') }),
+        ),
+      );
+      const live = (
+        await screen.findByText(
+          'Plan the code task "Read CSV columns by header" from a meeting note.',
+        )
+      ).closest("article") as HTMLElement;
+      expect(within(live).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+      expect(within(live).queryByRole("button", { name: "Edit message" })).toBeNull();
+    } finally {
+      delete host.__TAURI_INTERNALS__;
+    }
+  });
 });
 
 describe("studioMediaImagePaths", () => {

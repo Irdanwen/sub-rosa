@@ -7,7 +7,12 @@
 
 import { typedForTurn } from "./code-mode";
 import { rememberChatSeams } from "./code/chat-seams";
-import { carriesMeetingSpec, meetingBranched } from "./code/meeting-task";
+import {
+  carriesMeetingSpec,
+  isMeetingChatFirstMessage,
+  isMeetingFirstTurn,
+  meetingBranched,
+} from "./code/meeting-task";
 import { messageFromError } from "./errors";
 import { createHermesMethods } from "./hermes-control-plane";
 import type { HermesGatewayClient } from "./hermes-gateway";
@@ -286,6 +291,10 @@ export async function editSentMessage(
   // A meeting's first message is never edited, in place or in a fork: its
   // text is the spec, never the person's words (M-a).
   if (carriesMeetingSpec(originalText) || carriesMeetingSpec(storedText)) return undefined;
+  // Nor by its origin, while it shows the hand-off's sentence (fourth pass).
+  const messages = deps.storedMessages(sessionId);
+  if (isMeetingChatFirstMessage(sessionId, messageId, messages)) return undefined;
+  if (isMeetingFirstTurn(messageId, originalText)) return undefined;
   const plan = planUserTurnEdit(deps.storedMessages(sessionId), messageId, text, originalText);
   if (!plan) return undefined;
   ensureIdle(deps, sessionId);

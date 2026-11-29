@@ -4,7 +4,7 @@ import "../../styles/chat-reading.css";
 import { useSidePanelResize } from "./side-panel";
 import { setCodeModeDraft, setCodeModeDraftPlan, typedForTurn } from "../../lib/code-mode";
 import {
-  carriesMeetingSpec,
+  isMeetingFirstTurn,
   MEETING_HAND_OFF_EVENT,
   type MeetingHandOff,
   meetingSubmitOptions,
@@ -8695,7 +8695,7 @@ export const AgentChatTurnRow = memo(function AgentChatTurnRow({
     turn.role === "user" &&
     !turn.isScheduledRun &&
     userPromptText &&
-    !carriesMeetingSpec(userPromptText) &&
+    !isMeetingFirstTurn(turn.id, userPromptText, rewriteTargets) &&
     (onEditUserPrompt || onEditMessage) ? (
       <button
         type="button"

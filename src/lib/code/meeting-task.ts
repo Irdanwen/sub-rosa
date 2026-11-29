@@ -106,6 +106,9 @@ export function acceptMeetingSpec(taskId: string, spec: MeetingSpec): Promise<Me
 }
 
 export function bindMeetingTask(taskId: string, sessionId: string, print: string): Promise<void> {
+  // Remembered before Rust answers, failing closed: the chat this binds is a
+  // meeting's chat from now on, in the window, whatever Rust says next.
+  meetingChats.add(sessionId);
   return invoke<void>("code_meeting_bind", { request: { taskId, sessionId, print } });
 }
 
@@ -114,8 +117,21 @@ export function bindMeetingTask(taskId: string, sessionId: string, print: string
  * (third pass, b2): a fork of a meeting's chat inherits its origin, and Rust
  * decides whether the source is one (a no-op otherwise). A rejection means
  * the fork must not be opened. */
-export function meetingBranched(sourceSessionId: string, branchSessionId: string): Promise<void> {
-  return invoke<void>("code_meeting_branched", { request: { sourceSessionId, branchSessionId } });
+export async function meetingBranched(
+  sourceSessionId: string,
+  branchSessionId: string,
+): Promise<void> {
+  try {
+    await invoke<void>("code_meeting_branched", { request: { sourceSessionId, branchSessionId } });
+  } catch {
+    // Said in the person's words, never Rust's own error (a database's, an
+    // id's): what happened, and what to do (fourth pass, b10).
+    throw new Error(
+      t(
+        "The branch was not opened: Sub Rosa could not check whether this chat started from a meeting. Your conversation is unchanged. Try again in a moment.",
+      ),
+    );
+  }
 }
 
 /** The label `spec::render` opens the meeting's spec with, in the run's
@@ -129,6 +145,40 @@ const MEETING_SPEC_LABEL = /<untrusted id="[^"]*" source="other" tool="meeting_s
  * would make it words the person typed. */
 export function carriesMeetingSpec(text: string): boolean {
   return MEETING_SPEC_LABEL.test(text);
+}
+
+/** The chats a meeting's task was bound to in this process, and the text
+ * the window showed for their first message while it was live (fourth pass,
+ * b11). That message is recognised by its origin, the hand-off and the
+ * binding, not only by its label: while the turn runs it shows the hand-off's
+ * sentence, which carries none. */
+const meetingChats = new Set<string>();
+const handedOffDisplays = new Set<string>();
+
+/** Whether a chat's turn is a meeting's first message: by its label, by the
+ * hand-off's sentence, or as the first user turn of a chat a meeting's task
+ * was bound to. Such a turn is never offered to edit. */
+export function isMeetingFirstTurn(
+  turnId: string,
+  text: string,
+  targets?: { sessionId?: string; firstUser?: string },
+): boolean {
+  if (carriesMeetingSpec(text) || handedOffDisplays.has(text.trim())) return true;
+  return Boolean(
+    targets?.sessionId && meetingChats.has(targets.sessionId) && targets.firstUser === turnId,
+  );
+}
+
+/** Whether `messageId` is the first user message of a chat a meeting's task
+ * was bound to in this process (fourth pass, b11). */
+export function isMeetingChatFirstMessage(
+  sessionId: string,
+  messageId: string,
+  messages: readonly { id?: unknown; role?: unknown }[],
+): boolean {
+  if (!meetingChats.has(sessionId)) return false;
+  const first = messages.find((message) => message.role === "user");
+  return first !== undefined && String(first.id) === messageId;
 }
 
 /** What the note hands the chat workspace: the accepted spec's rendered
@@ -167,13 +217,19 @@ export function meetingSpecIsEmpty(spec: MeetingSpec): boolean {
 export function meetingSubmitOptions(handOff: MeetingHandOff) {
   return {
     content: handOff.prompt,
-    displayContent: t('Plan the code task "{title}" from a meeting note.', {
-      title: handOff.title,
-    }),
+    displayContent: handedOffDisplay(handOff.title),
     titleContent: handOff.title,
     typedContent: "",
     workingDir: handOff.folder,
     afterCodeMode: ({ storedSessionId }: { storedSessionId: string }) =>
       bindMeetingTask(handOff.taskId, storedSessionId, handOff.print),
   };
+}
+
+/** The sentence the live chat shows for the hand-off's first message,
+ * remembered as the hand-off's (fourth pass, b11). */
+function handedOffDisplay(title: string): string {
+  const display = t('Plan the code task "{title}" from a meeting note.', { title });
+  handedOffDisplays.add(display.trim());
+  return display;
 }

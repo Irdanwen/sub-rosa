@@ -492,7 +492,7 @@ describe("a fork of a chat (third pass, b2)", () => {
     expect(sent.map((turn) => turn.sessionId)).toEqual(["session-fork"]);
   });
 
-  it("opens nothing when Rust refuses the fork, and says Rust's reason", async () => {
+  it("opens nothing when Rust refuses the fork, and says why in the person's words", async () => {
     const { deps, sent } = rewriteDeps(meetingChat);
     invokeMock.mockImplementation(async (command: string) => {
       if (command === "code_meeting_branched") {
@@ -500,8 +500,11 @@ describe("a fork of a chat (third pass, b2)", () => {
       }
       return null;
     });
+    // Never Rust's own error (fourth pass, b10): the sentence is said in
+    // six languages in code-meeting-fourth-pass.test.tsx.
     await expect(branchFromMessage(deps, "session-m", "2")).rejects.toMatchObject({
-      message: "The database could not be read.",
+      message:
+        "The branch was not opened: Sub Rosa could not check whether this chat started from a meeting. Your conversation is unchanged. Try again in a moment.",
     });
     expect(deps.openBranch).not.toHaveBeenCalled();
     expect(sent).toEqual([]);

@@ -456,6 +456,7 @@ describe("what Regenerate can resend", () => {
       lastUser: "1",
       regenerateBlocked: true,
       sessionId: "s1",
+      firstUser: "1",
     });
     expect(rewriteTargetsFor([turn("1", "user"), reply]).regenerateBlocked).toBe(false);
   });
