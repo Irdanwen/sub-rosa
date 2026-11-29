@@ -413,7 +413,12 @@ pub fn mask_turns(turns: &[Turn]) -> Vec<String> {
             continue;
         };
         let joined = format!("{tail}{head}");
-        if crate::code::auto::mask::mask(&joined, None) != joined || holds_a_secret(&joined) {
+        let secret =
+            |text: &str| crate::code::auto::mask::mask(text, None) != text || holds_a_secret(text);
+        // Only a key the seam cut: neither half is one alone (a half that
+        // is one is masked by its own turn, and the next turn's rest by the
+        // window below).
+        if secret(&joined) && !secret(tail) && !secret(head) {
             let (tail, head) = (tail.to_string(), head.to_string());
             if let Some(cut) = left.rfind(&tail) {
                 left.replace_range(cut..cut + tail.len(), crate::code::auto::mask::MASK);
