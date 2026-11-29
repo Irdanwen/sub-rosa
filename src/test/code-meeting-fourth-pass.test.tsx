@@ -250,6 +250,20 @@ describe("a meeting's first message, recognised by its origin (fourth pass, b11)
     );
   });
 
+  it("remembers the chat before Rust answers the binding, and after Rust refuses it (fifth pass)", async () => {
+    const targets = (sessionId: string) => ({ sessionId, firstUser: "u1" });
+    // Before Rust answers: already a meeting's chat in the window.
+    invokeMock.mockImplementationOnce(() => new Promise(() => undefined));
+    void bindMeetingTask("mtask_1", "session-bind-pending", "p".repeat(64));
+    expect(isMeetingFirstTurn("u1", "Anything", targets("session-bind-pending"))).toBe(true);
+    // Rust refuses: still one, failing closed.
+    invokeMock.mockRejectedValueOnce({ code: "code_meeting_failed", message: "no" });
+    await expect(
+      bindMeetingTask("mtask_1", "session-bind-refused", "p".repeat(64)),
+    ).rejects.toBeTruthy();
+    expect(isMeetingFirstTurn("u1", "Anything", targets("session-bind-refused"))).toBe(true);
+  });
+
   it("is never edited while it shows the hand-off's sentence: nothing sent", async () => {
     invokeMock.mockResolvedValue(null);
     await bindMeetingTask("mtask_1", "session-live", "p".repeat(64));

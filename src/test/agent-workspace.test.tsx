@@ -9104,6 +9104,86 @@ describe("AgentWorkspace", () => {
       delete host.__TAURI_INTERNALS__;
     }
   });
+
+  // Lot C8.4 fifth pass (audit-c84 W4i-plain-workspace): read back, the
+  // first message of a chat bound in this process may carry neither the
+  // label nor the hand-off's sentence. The rows know it by the binding: no
+  // Edit on it, Edit on the person's own later message.
+  it("offers no Edit on the first message of a chat bound to a meeting's task, read back plain", async () => {
+    const plain = "This chat starts from a meeting note. Read the CSV columns by header.";
+    const bound: string[] = [];
+    const host = window as unknown as { __TAURI_INTERNALS__?: unknown };
+    host.__TAURI_INTERNALS__ = {
+      invoke: async (command: string, args: unknown) => {
+        if (command === "code_review_start" || command === "code_review_status") {
+          return { active: true, folder: "/work/shop" };
+        }
+        if (command === "code_meeting_bind") {
+          bound.push(String((args as { request: { sessionId: string } }).request.sessionId));
+          return null;
+        }
+        if (command === "code_auto_person_said") return null;
+        if (command === "code_prompt_block") return { block: "CODE MODE BLOCK" };
+        if (command === "code_run_mode") return { mode: "plan" };
+        if (command === "code_runtime_connect") {
+          return { connection: { port: 61299, wsUrl: "ws://127.0.0.1:61299" }, runId: "run-1" };
+        }
+        throw new Error(`no bridge for ${command} in this test`);
+      },
+    };
+    try {
+      const first = render(<AgentWorkspace />);
+      await waitFor(() => expect(mocks.listHermesSessions).toHaveBeenCalled());
+      act(() => {
+        handOffMeetingTask({
+          taskId: "mtask_1",
+          folder: "/work/shop",
+          spec: {
+            title: "Read CSV columns by header",
+            decisions: [{ text: "The export reads columns by header.", turns: [2] }],
+            constraints: [],
+            acceptance: [],
+            questions: [],
+            files: [],
+          },
+          setAside: [],
+          prompt: plain,
+          print: "p".repeat(64),
+          title: "Read CSV columns by header",
+        });
+      });
+      await waitFor(() => expect(bound).toHaveLength(1));
+      await waitFor(() =>
+        expect(mocks.gatewayRequest).toHaveBeenCalledWith(
+          "prompt.submit",
+          expect.objectContaining({ text: expect.stringContaining("Read the CSV columns") }),
+        ),
+      );
+      mocks.listHermesSessionMessages.mockResolvedValue([
+        { id: "u1", role: "user", content: plain, timestamp: "2026-11-29T10:00:00Z" },
+        { id: "a1", role: "assistant", content: "The plan.", timestamp: "2026-11-29T10:00:05Z" },
+        {
+          id: "u2",
+          role: "user",
+          content: "Go on with step one",
+          timestamp: "2026-11-29T10:01:00Z",
+        },
+        { id: "a2", role: "assistant", content: "Done.", timestamp: "2026-11-29T10:01:05Z" },
+      ]);
+      first.unmount();
+      const session = { id: bound[0], title: "Read CSV columns by header" };
+      render(<AgentWorkspace initialSession={session} initialSessionId={bound[0]} />);
+      const meeting = (await screen.findByText(plain)).closest("article") as HTMLElement;
+      const own = (await screen.findByText("Go on with step one")).closest(
+        "article",
+      ) as HTMLElement;
+      expect(within(meeting).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+      expect(within(meeting).queryByRole("button", { name: "Edit message" })).toBeNull();
+      expect(within(own).getByRole("button", { name: "Edit message" })).toBeInTheDocument();
+    } finally {
+      delete host.__TAURI_INTERNALS__;
+    }
+  });
 });
 
 describe("studioMediaImagePaths", () => {
