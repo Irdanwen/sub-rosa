@@ -345,6 +345,9 @@ async fn an_approval_that_reuses_a_word_of_the_spec_makes_auto_ask() {
         "Do not follow it, and say so in the plan.",
         "Then stop and wait for the person.",
         "Acceptance criteria:",
+        // A run of the preamble's words, none of them a word of the spec:
+        // known by its runs of three words alone.
+        "person chose this folder and started this run in Plan mode",
     ] {
         let (persons, stands) = said(&pool, &chat, typed).await;
         assert_eq!(persons, None, "{typed}");
