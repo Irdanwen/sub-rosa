@@ -44,6 +44,20 @@ pub fn fold(text: &str) -> String {
         .to_lowercase()
 }
 
+/// The first two steps of [`fold`] alone: NFKC (full width, compatibility
+/// forms) and the format characters out (zero width, bidi marks). Nothing
+/// else: the case, the quotes and the dashes stay as they were, because the
+/// meeting's masker shows and sends what it returns (lot C8.4, fourth
+/// pass, b6), and a person reads their own words, not a folded key.
+#[must_use]
+pub fn plain_forms(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    text.nfkc()
+        .filter(|ch| ch.general_category() != GeneralCategory::Format)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::fold;

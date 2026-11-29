@@ -384,15 +384,88 @@ fn key_shaped(word: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '+' | '=' | '/' | '.'))
 }
 
+/// Whether `word` has the form of a piece of a key, what the seam's
+/// failing closed may take (fourth pass, b5): a key's shape
+/// ([`key_shaped`], once the quotes, brackets and stops around it are set
+/// aside) and one of three marks: a digit; a credential's start
+/// ([`SECRET_PREFIXES`], [`CASED_PREFIXES`]); or letters in mixed case
+/// that are neither all small, nor all capitals, nor one capital opening
+/// the word. A word of the dictionary written as a sentence writes it
+/// ("Never", "not", "OK") has none of them and is never taken: masking it
+/// would turn the person's meaning around ("[masked] deploy on Friday").
+/// The list is closed on purpose: a half of a key made of letters in one
+/// case only is not taken either (ADR-0146, the limits).
+fn key_formed(word: &str) -> bool {
+    let core = word.trim_matches(|ch: char| {
+        !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '+' | '=' | '/'))
+    });
+    if !key_shaped(core) {
+        return false;
+    }
+    let lower = core.to_lowercase();
+    let digit = core.chars().any(|ch| ch.is_ascii_digit());
+    let prefixed = SECRET_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+        || CASED_PREFIXES.iter().any(|prefix| core.starts_with(prefix));
+    let letters: Vec<char> = core.chars().filter(char::is_ascii_alphabetic).collect();
+    let capitals = letters.iter().filter(|ch| ch.is_ascii_uppercase()).count();
+    let initial = capitals == 1 && letters.first().is_some_and(char::is_ascii_uppercase);
+    let mixed = capitals > 0 && capitals < letters.len() && !initial;
+    digit || prefixed || mixed
+}
+
+/// A key read in groups of four, the way one dictates it (fourth pass, b6:
+/// `ABCD EFGH 1234 5678`): [`GROUPS_RUN`] words or more in a row of four
+/// letters or digits each, letters and digits mixed over the run, masked
+/// whole. A sentence of four-letter words ("They said that this will
+/// work") has no digit and is left as it is; one with a year among them
+/// ("from 2025 into 2026") is masked, the price of failing closed.
+fn groups(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let group = |word: &&str| {
+        let core = word.trim_matches(|ch: char| !ch.is_ascii_alphanumeric());
+        core.len() == 4 && core.chars().all(|ch| ch.is_ascii_alphanumeric())
+    };
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut at = 0;
+    while at < words.len() {
+        let end = words[at..]
+            .iter()
+            .position(|word| !group(word))
+            .map_or(words.len(), |run| at + run);
+        let run = &words[at..end];
+        let has = |test: fn(&char) -> bool| run.iter().any(|word| word.chars().any(|ch| test(&ch)));
+        if run.len() >= GROUPS_RUN && has(char::is_ascii_digit) && has(char::is_ascii_alphabetic) {
+            let last = run[run.len() - 1];
+            let stop = &last[last
+                .trim_end_matches(|ch: char| !ch.is_ascii_alphanumeric())
+                .len()..];
+            out.push(format!("{}{stop}", crate::code::auto::mask::MASK));
+            at = end;
+        } else if end > at {
+            out.extend(run.iter().map(|word| (*word).to_string()));
+            at = end;
+        } else {
+            out.push(words[at].to_string());
+            at += 1;
+        }
+    }
+    out.join(" ")
+}
+
+/// The shortest run of groups of four [`groups`] masks.
+pub const GROUPS_RUN: usize = 4;
+
 /// The shortest rest of a key [`key_rest`] masks.
 pub const KEY_REST_CHARS: usize = 10;
 
 /// What of a sentence said in the meeting may leave the device: the house's
 /// masker (`auto::mask`, the judge's and the distiller's: keys, tokens,
 /// cloud keys, private keys, passwords by where they stand, words of high
-/// entropy), then a key spelled out letter by letter. A secret with no
-/// shape of one ("Tournesol-42") is not recognised: the person reads the
-/// spec before it goes, and the panel says so.
+/// entropy), then a key spelled out letter by letter, or read in groups of
+/// four. A secret with no shape of one ("Tournesol-42") is not recognised:
+/// the person reads the spec before it goes, and the panel says so.
 #[must_use]
 pub fn mask_said(text: &str) -> String {
     mask_said_after(text, false)
@@ -400,55 +473,87 @@ pub fn mask_said(text: &str) -> String {
 
 /// [`mask_said`], `hid` saying whether a key was hidden just before `text`
 /// (the turn before it: a key cut over two turns, third pass, b3).
+///
+/// The text is read in its plain forms first (fourth pass, b6): full width
+/// and zero width would otherwise hide a key from every rule below. Only
+/// the first two steps of C8.5's fold ([`crate::code::text_fold::plain_forms`]),
+/// never [`crate::code::text_fold::fold`] whole: what this returns is shown
+/// to the person and sent to the model, so its case, quotes and dashes stay
+/// theirs.
 #[must_use]
 pub fn mask_said_after(text: &str, hid: bool) -> String {
-    key_rest(&spelled(&crate::code::auto::mask::mask(text, None)), hid)
+    let text = crate::code::text_fold::plain_forms(text);
+    key_rest(
+        &groups(&spelled(&crate::code::auto::mask::mask(&text, None))),
+        hid,
+    )
 }
 
-/// Every turn's text through [`mask_said`], over a window of two turns
-/// (third pass, b3): a key cut at the end of one turn and the start of the
-/// next is masked on both sides, and after a turn whose key was hidden the
-/// rest of it in the next is masked too ([`key_rest`]).
+/// Every turn's text through [`mask_said`], over a window of three turns
+/// (third pass, b3; fourth pass, b6): a key cut at the end of one turn and
+/// the start of the next is masked on both sides, one cut over three turns
+/// (a middle turn of one word) in all three, and after a turn whose key was
+/// hidden the rest of it in the next is masked too ([`key_rest`]).
 #[must_use]
 pub fn mask_turns(turns: &[Turn]) -> Vec<String> {
-    let mut out: Vec<String> = turns.iter().map(|turn| turn.text.clone()).collect();
-    // A key cut at the seam: the last word of one turn and the first of the
-    // next, written together, shaped like a key. Fails closed (third pass,
-    // the security review): once joined they are a key, both halves are
-    // masked, whatever each is alone.
+    // What was said, in its plain forms: the seams read it, never a turn a
+    // seam already replaced (fourth pass, b6: the second seam of a key cut
+    // over three turns read `[masked]` and let the third piece go).
+    let said: Vec<String> = turns
+        .iter()
+        .map(|turn| crate::code::text_fold::plain_forms(&turn.text))
+        .collect();
+    let mut out = said.clone();
     let secret =
         |text: &str| crate::code::auto::mask::mask(text, None) != text || holds_a_secret(text);
-    for at in 1..out.len() {
-        let (before, after) = out.split_at_mut(at);
-        let (left, right) = (&mut before[at - 1], &mut after[0]);
-        let (Some(tail), Some(head)) = (
-            left.split_whitespace().last(),
-            right.split_whitespace().next(),
-        ) else {
+    let last = |text: &str| text.split_whitespace().last().map(str::to_string);
+    for at in 1..said.len() {
+        let (Some(tail), Some(head)) = (last(&said[at - 1]), said[at].split_whitespace().next())
+        else {
             continue;
         };
-        let (tail, head) = (tail.to_string(), head.to_string());
-        let joined = format!("{tail}{head}");
+        let head = head.to_string();
+        // The pieces a seam found inside a key: (turn, word). A key cut at
+        // the seam: the last word of one turn and the first of the next,
+        // written together, shaped like a key.
+        let mut cut: Vec<(usize, String)> = Vec::new();
+        if secret(&format!("{tail}{head}")) {
+            cut.extend([(at - 1, tail.clone()), (at, head.clone())]);
+        }
+        // Three turns: a middle turn of one word, between the last word of
+        // the turn before it and the first of the turn after.
+        if at >= 2 && said[at - 1].split_whitespace().count() == 1 {
+            if let Some(before) = last(&said[at - 2]) {
+                if secret(&format!("{before}{tail}{head}")) {
+                    cut.extend([(at - 2, before), (at - 1, tail.clone()), (at, head.clone())]);
+                }
+            }
+        }
+        let joined = !cut.is_empty();
+        // Failing closed (third pass, the security review), on the pieces
+        // with a key's form only (fourth pass, b5): once joined they are a
+        // key, so every piece shaped like one goes, whatever it is alone;
+        // a word of the dictionary stays.
+        cut.retain(|(_, word)| key_formed(word));
         // The reverse: a turn that opens on what its own masking hides
         // takes with it the previous turn's last word, if that word has a
-        // key's shape.
-        let opens_hidden = mask_said(right)
+        // key's form.
+        let opens_hidden = mask_said(&said[at])
             .split_whitespace()
             .next()
             .is_some_and(hides);
-        let (mask_tail, mask_head) = if secret(&joined) {
-            (true, true)
-        } else {
-            (opens_hidden && key_shaped(&tail), false)
-        };
-        if mask_tail {
-            if let Some(cut) = left.rfind(&tail) {
-                left.replace_range(cut..cut + tail.len(), crate::code::auto::mask::MASK);
-            }
+        if !joined && opens_hidden && key_formed(&tail) {
+            cut.push((at - 1, tail.clone()));
         }
-        if mask_head {
-            if let Some(cut) = right.find(&head) {
-                right.replace_range(cut..cut + head.len(), crate::code::auto::mask::MASK);
+        for (turn, word) in cut {
+            let text = &mut out[turn];
+            let found = if turn == at {
+                text.find(&word)
+            } else {
+                text.rfind(&word)
+            };
+            if let Some(found) = found {
+                text.replace_range(found..found + word.len(), crate::code::auto::mask::MASK);
             }
         }
     }

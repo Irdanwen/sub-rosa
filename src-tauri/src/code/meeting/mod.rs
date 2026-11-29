@@ -57,6 +57,8 @@ mod pass2_tests;
 #[cfg(test)]
 mod pass3_tests;
 #[cfg(test)]
+mod pass4_mask_tests;
+#[cfg(test)]
 mod pass4_tests;
 #[cfg(test)]
 mod probe_tests;
