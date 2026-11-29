@@ -714,3 +714,136 @@ The NUC proves the shared code. The Mac's targeted gate ran the judge under
 the real `sandbox-exec`, the runtime of July included, clippy, the shared
 commands, the iOS check, the window's checks, and the frozen loaders and
 scanner compared with the installed pinned runtime under the real home.
+
+## Addendum 2026-11-29: fifth pass, that it works in the app as shipped
+
+The fourth pass's counter-verification (4.5/10) found that in the app as
+installed, on macOS and on Windows, the judge never found the runtime:
+`Runtime::of_command` looked for an interpreter beside the command, the
+layout of a venv, while the bundle script removes `venv/bin` on purpose and
+runs `python/current/bin/python3.11` from a launcher. No rule was ever
+written, and the card and the answer gave a false cause. Every test had
+built a `Runtime` by hand.
+
+**The lesson: a test that does not go through the product's real layout
+proves nothing for the product.**
+
+### Decision
+
+1. **One way to find the runtime (E1).** `hermes_bridge::runtime_layout`
+   says where a runtime keeps its command, its interpreter and its source:
+   the bundle's launcher (`bin/hermes`, `python/current/bin/python3.11`,
+   `hermes-agent`; `bin\hermes.exe` and `python\current\python.exe` on
+   Windows) and a venv (`venv/bin/hermes`, `python3` beside it).
+   `installed_at` is the resolution: the override, then the first bundled
+   candidate that exists, then the managed runtime at the pin.
+   `resolve_hermes_command` launches from it, and the judge asks it
+   (`runtime_judge::runtime_for`); the judge deduces nothing of its own.
+   The bundle script's layout is two functions (`place_python`,
+   `lay_out_runtime`) that the build runs and that `--lay-out-only` runs
+   alone, which is how the tests build a bundled runtime: never by hand.
+2. **The messages say why (point 2, B8).** `Unjudged` names the reason
+   (not installed, an override whose layout is unknown, an interpreter or a
+   source missing where the layout puts them, a failure, a timeout); the
+   card and the answer say it in the six languages and promise nothing.
+   When the runtime cannot be asked, the card still names the file it would
+   load, by the load order ported to Rust (`folder::loaded_for_display`),
+   which serves the card only.
+3. **A line must stand alone (M1).** No comment is cut at 1 500
+   characters: whole paragraphs are kept, the one that would cross the
+   bound left out whole. A paragraph that is a code line (in a fence, a
+   fence's own line, indented), a quotation, longer than 600 characters, or
+   one the model marks `"stands_alone": false` (a strict boolean, prompt
+   `learned-rules-v6`) is proposed **held**: shown, the field filled with
+   it, and no Accept writes it; the person writes the rule with Edit.
+4. **B1.** A permission whose paragraph is held is proposed on its own,
+   with that reason (`apart`), also when the reply named the paragraph
+   twice.
+5. **B2.** What the runtime's loaders open in the folder (following links,
+   as they do) is checked before it starts: anything but a regular file,
+   and any link out of the folder (the macOS jail cannot read its target,
+   so the runtime asked would not see what the agent loads), refuses the
+   folder at once, the file named. The store's lock is never held while the
+   runtime judges: `answer` reads under it, judges and writes without it,
+   and keeps the answer only if the proposal is still the one it read.
+6. **B3.** Before writing, the folder's context files are read again; when
+   they are not what the runtime judged, it is asked again, once, and
+   nothing is ever written over a change.
+7. **B4.** The card says whether the judge ran in a jail (`jailed`): off
+   macOS it does not.
+8. **B5.** A context file the runtime may read is bounded at 96 KiB
+   (`MAX_BYTES`), refused above with its cause; the runtime is asked which
+   file it loads, then asked of that one file only, the probes sent at most
+   2 MiB per call; the judge's address space is bounded at 1 GiB
+   (`RLIMIT_AS`, enforced on Linux; macOS takes the limit and does not
+   enforce it, so there the bound on the files is the bound).
+9. **B6.** A read-only file or folder is refused and said; an `AGENTS.md`
+   that links to the `CLAUDE.md` beside it, the file the runtime loads,
+   takes the line in its target; any other link is refused and said.
+10. **B7, B9.** Tests now kill MA2 (a timeout through `answer`), MI (a file
+    only the runtime blocks is "already silenced"), MF and MG (on Linux; on
+    macOS the jail forbids the writes those mutants would allow), and K5:
+    the long s `ſ` (U+017F) reads as `f` only when the skeleton comes
+    before the case folding, one of eleven such characters a search over
+    every code point found.
+
+### Measure (one paid pass, 2026-11-29, `learned-rules-v6`)
+
+The 19 reviews, the 18 probes and the counter-verification's five probes
+on the real distiller, the bodies written by the product, replayed for free
+by the tests (`corpus/audit_probes.json`):
+
+- **Gate: 15 proposed, 15 accepted, 2 reminders**; the written lines are
+  the fourth pass's, so the bench's bodies did not change and its
+  recordings replay: 6 of 12 corrections repeated without the rules, 2
+  with them.
+- **The audit's five probes**: the quotation and the comment past 1 500
+  teach nothing; "Never do that again." and "Do it through a pull
+  request." are marked by the model as not standing alone, so they are
+  shown, never written, and the `deny` beside the first is proposed apart;
+  the long biome paragraph is held as too long, its `deny` proposed apart.
+  On the Mac the replays were judged by the runtime bundled in the
+  installed app (a clone of its resources), found by the app's resolution.
+- Cost: 42 ledger rows, 0.0075 $, equal to the balance's fall.
+- The card at the bound: 200 cards over a 96 KiB `CLAUDE.md` take 11 to
+  12.6 s in all, in calls of about 1.3 s; no call comes near the limit.
+
+### Mutations
+
+One campaign on a copy of the final tree (`git archive 2df2ea8b8`), on the
+NUC's `mut-c85` lane (its own target per slot user, no debug information),
+the jail's barrier compared by `cmp` and SHA-256 (`9f3d0b15…`) before and
+after each mutant, the lot's 69 tests green as the witness at each of the
+five runs. **67 mutants, 67 caught, none invalid**: the pilot's seven (the
+old deduction of the venv, a message that lies, a code line written, a
+fragment cut at 1 500 written, the lock held while the runtime judges, the
+write without reading again, a link followed out of the folder; the last
+failed two tests, then hung on a read through the link, and was stopped
+at its 900 s bound), nineteen more for the pass's points, and the fourth
+counter-verification's 41, MA2, MI, MJ and K5 among them, re-anchored
+where the code moved. MF, MG, B5b (the memory bound) and B4 (the card
+without a jail) are killed by tests that hold only off macOS: proven for
+Linux, not for macOS. The window's six with vitest: six killed.
+
+A first campaign on an earlier head (`25d8d4f53`) was stopped after two
+runs: the Mac's gate had found that a `CLAUDE.md` linked out of the folder
+looked absent to the runtime asked under the macOS jail, so a new
+`AGENTS.md` would have hidden it. The NUC could not see it (no jail there).
+The fix refuses such a link before the judge, a test runtime blind to a
+link's target holds it on every platform, and the whole campaign ran again
+on the final tree.
+
+### Gate
+
+The Mac's targeted gate, under the lock, on `2df2ea8b8`: format, clippy
+(`-D warnings`), the lot's and its neighbours' tests (438 green, the judge
+under the real `sandbox-exec`, the bundle laid out by the script around a
+relocatable CPython, the installed app's bundled runtime and the dev
+managed runtime asked through the app's resolution), the guard of
+`code::test_runtime_python` and the roots test under a home in
+`~/Library/Caches`, the shared commands, the iOS check, the frozen loader
+and scanner compared with the installed pinned runtime, the bundle script's
+syntax, typecheck, Biome, the catalogs (no sentence untranslated) and the
+window's tests: every exit code 0. Windows is not run before X1: its
+layout is read by `runtime_layout`, untested.
+
