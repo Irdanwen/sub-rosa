@@ -272,6 +272,32 @@ describe("a meeting's first message, recognised by its origin (fourth pass, b11)
     expect(log).toEqual([]);
   });
 
+  it("is never edited in a chat no task was bound to, when it shows the hand-off's sentence", async () => {
+    // Failing closed: a chat this process never bound (its binding never
+    // heard, say) whose first message shows the hand-off's sentence.
+    const { displayContent } = meetingSubmitOptions({ ...accepted, title: "Sort the invoices" });
+    const unbound: HermesSessionMessage[] = [
+      { id: "1", role: "user", content: displayContent },
+      { id: "2", role: "assistant", content: "The plan." },
+    ];
+    expect(isMeetingChatFirstMessage("session-unbound", "1", unbound)).toBe(false);
+    // No Edit on its row.
+    expect(
+      isMeetingFirstTurn("1", displayContent, { sessionId: "session-unbound", firstUser: "1" }),
+    ).toBe(true);
+    const { deps, sent, log } = rewriteDeps(unbound);
+    const where = await editSentMessage(
+      deps,
+      "session-unbound",
+      "1",
+      `${displayContent} Also the footer.`,
+      displayContent,
+    );
+    expect(where).toBeUndefined();
+    expect(sent).toEqual([]);
+    expect(log).toEqual([]);
+  });
+
   it("leaves the person's own message of an ordinary chat editable", async () => {
     const own: HermesSessionMessage[] = [
       { id: "1", role: "user", content: "Fix the CSV export." },
