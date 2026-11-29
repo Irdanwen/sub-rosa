@@ -310,8 +310,10 @@ fn an_orphans_grandparents_group_is_refused() {
             lead_own_group();
             let mut orphan = copy_of(&named(NAME), "orphan");
             orphan.stdout(Stdio::null()).stderr(Stdio::null());
-            // The orphan's parent ends now: it is adopted by init.
-            orphan.spawn().expect("the orphan");
+            // The orphan's parent ends now, never waiting for it: it is
+            // adopted by init, which reaps it.
+            #[allow(clippy::zombie_processes)]
+            let _orphan = orphan.spawn().expect("the orphan");
             println!("X1-ORPHAN-MID-OK");
         }
         Some("orphan") => {
