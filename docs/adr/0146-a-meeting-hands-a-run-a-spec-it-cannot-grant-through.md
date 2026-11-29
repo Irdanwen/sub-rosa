@@ -357,7 +357,10 @@ read from the session's id, which a branch changes.
    citation, and the same refusal where no runtime of its own exists; a
    branch of a branch too. The row goes with the note. **What remains:** a
    branch the runtime makes without the window (none does today) is not
-   known to Rust.
+   known to Rust; and the runtime makes the branch before the window tells
+   Rust of it, so when Rust refuses (its database unreadable), the branch
+   is not opened but exists in the runtime, and shows in the list of chats
+   at the next refresh, with no row: an ordinary chat.
 3. **The binding and the runtime's start take one lock** (b1). The binding
    takes the lock every start of a runtime of its own holds for all its
    length (`code_runtime::start_lock`), and reads under it whether the
