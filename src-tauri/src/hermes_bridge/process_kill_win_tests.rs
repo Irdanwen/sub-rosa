@@ -322,7 +322,7 @@ fn a_runs_process_cannot_leave_its_job() {
     for (mode, pid, started, closed) in left {
         assert!(
             gone_by(pid, started, closed + Duration::from_secs(3)),
-            "a run's ping ({mode}) left its job and outlived the run"
+            "a run's ping ({mode}) outlived the run: it left its job, or the job did not end with its root"
         );
     }
 }
