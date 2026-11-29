@@ -7186,6 +7186,7 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
     passe par `db::open::options` (nouveau module ; `db/mod.rs`, upstream, gagne `pub mod open;`), par nom de
     fichier, comme `code::runs::open_pool`.
   - **Oracle** : l'attente de l'espace de processus fait une pause de 50 ms entre deux regards (`read -t` sur un
-    tube qui ne livre rien) et s'arrête seule après 600 regards.
+    tube qui ne livre rien) et s'arrête seule après 30 s, à son horloge (`SECONDS`) : une borne en tours ne bornait rien
+    quand la pause ne pausait pas.
 - **À la re-fusion (seconde passe)** : tout nouveau lancement d'un processus de run passe par `spawn_held` ; ne pas
   réintroduire `SqliteConnectOptions::from_str(format!("sqlite://…"))` dans `commands.rs`.
