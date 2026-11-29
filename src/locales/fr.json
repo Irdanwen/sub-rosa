@@ -5741,7 +5741,7 @@
   "The check author runs on the builder's family of models.": "L’auteur des checks tourne sur la famille de modèles du codeur.",
   "The check author's answer is not new check files at new paths.": "La réponse de l’auteur des checks n’est pas de nouveaux fichiers de checks, à de nouveaux chemins.",
   "The check author's reply cannot be read.": "La réponse de l’auteur des checks ne peut pas être lue.",
-  "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.": "Le check écrit pour l’entrée contestée ne sépare pas les deux implémentations (il doit réussir sur l’une et échouer sur l’autre) : il ne tranche pas cette entrée.",
+  "The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input.": "Le check écrit pour l’entrée contestée réussit sur les deux implémentations, ou ne tourne pas sur l’une d’elles : il ne tranche pas cette entrée.",
   "The CLI's folder is unknown.": "Le dossier du CLI est inconnu.",
   "The clip": "Le clip",
   "The clipboard rejected the file.": "Le presse-papiers a refusé le fichier.",

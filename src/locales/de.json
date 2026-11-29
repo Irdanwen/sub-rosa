@@ -5741,7 +5741,7 @@
   "The check author runs on the builder's family of models.": "Der Prüfungsautor läuft auf der Modellfamilie des Entwicklers.",
   "The check author's answer is not new check files at new paths.": "Die Antwort des Prüfungsautors besteht nicht aus neuen Prüfungsdateien unter neuen Pfaden.",
   "The check author's reply cannot be read.": "Die Antwort des Prüfungsautors kann nicht gelesen werden.",
-  "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.": "Die für die bestrittene Eingabe geschriebene Prüfung unterscheidet die beiden Implementierungen nicht (sie muss bei der einen bestehen und bei der anderen fehlschlagen): Sie entscheidet diese Eingabe nicht.",
+  "The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input.": "Die für die bestrittene Eingabe geschriebene Prüfung besteht bei beiden Implementierungen oder läuft bei einer von ihnen nicht: Sie entscheidet diese Eingabe nicht.",
   "The CLI's folder is unknown.": "Der Ordner der CLI ist unbekannt.",
   "The clip": "Der Clip",
   "The clipboard rejected the file.": "Die Zwischenablage hat die Datei abgelehnt.",

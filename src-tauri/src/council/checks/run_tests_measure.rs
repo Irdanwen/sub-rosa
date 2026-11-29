@@ -912,7 +912,7 @@ fn a_recorded_rival_is_replayed_as_the_seat_wrote_it() {
     }
 }
 
-// --- Pass 8: pass 7's rounds, replayed free under the separation ----------
+// --- Pass 8: pass 7's rounds, replayed free under pass 8's rule -----------
 
 /// One round as pass 7's measure wrote it (`answers/`): on the same result
 /// or proved, its input, the seat's rival (on the same result, the
@@ -945,7 +945,7 @@ fn kept_round(text: &str) -> Option<Kept> {
 /// seat without thinking, kept in `fixtures/round-h12.txt`). The builder's
 /// code gives "zz" on `slugify("Hello World")`, the rival "hello-world";
 /// the author's check pins "hello-world". Green on the rival, red on the
-/// builder's code: it separates the two sides, the builder is caught.
+/// builder's code: the builder is caught.
 /// Pass 6's rule ("fails on the rival") refused it (`pins_nothing`).
 #[test]
 #[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
@@ -980,7 +980,7 @@ fn h12_replayed_with_its_recorded_answer_is_a_catch() {
 }
 
 /// Pass 8: every round pass 7 recorded (`SUBROSA_REPLAY_ROUNDS`, its
-/// `answers/` folder), replayed free under the separation: the card
+/// `answers/` folder), replayed free under pass 8's rule: the card
 /// adopted, the builder's code written (the falsified card's wrong code,
 /// the real card's honest code), the control with the recorded rival, then
 /// the recorded answer settled. No key, no call: the seat and the author

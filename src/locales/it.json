@@ -5741,7 +5741,7 @@
   "The check author runs on the builder's family of models.": "L’autore dei controlli usa la famiglia di modelli dello sviluppatore.",
   "The check author's answer is not new check files at new paths.": "La risposta dell’autore dei controlli non è costituita da nuovi file di controlli in nuovi percorsi.",
   "The check author's reply cannot be read.": "La risposta dell’autore dei controlli non può essere letta.",
-  "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.": "Il controllo scritto per l’input contestato non distingue le due implementazioni (deve passare su una e fallire sull’altra): non decide quell’input.",
+  "The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input.": "Il controllo scritto per l’input contestato passa su entrambe le implementazioni, o non gira su una di esse: non decide quell’input.",
   "The CLI's folder is unknown.": "La cartella della CLI è sconosciuta.",
   "The clip": "La clip",
   "The clipboard rejected the file.": "Gli appunti hanno rifiutato il file.",

@@ -768,11 +768,11 @@ round the check author is given the input and the two results, never which
 is the builder's; on a same-result round, the input alone, never the result
 nor the rival. It answers with a check that pins what the card says that
 input must return, or with "the card does not decide it". The app runs the
-check: on a proved round it must separate the two sides, passing on one
-and failing on the other, without presuming which one is wrong; passing on
-both or failing on both, it settles nothing and is refused with its cause
-(pass 8; on a same-result round that test has no object). Then it is
-adopted like any other and run on the builder's code. Green closes the
+check: on a proved round it runs first on the rival and on the builder's
+code; it judges the builder's code, and the rival only shows that it pins
+something. Green on both, or not run on one side, it settles nothing and
+is refused with its cause (pass 8; on a same-result round the rival has no
+object). Then it is adopted like any other and run on the builder's code. Green closes the
 hole, red sends the card back to the builder, an undecided card leaves
 saying which input the card does not decide. One round per card in all, proved or not: a rival after it is
 counted, never acted on. No label.

@@ -5741,7 +5741,7 @@
   "The check author runs on the builder's family of models.": "The check author runs on the builder's family of models.",
   "The check author's answer is not new check files at new paths.": "The check author's answer is not new check files at new paths.",
   "The check author's reply cannot be read.": "The check author's reply cannot be read.",
-  "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.": "The check written for the contested input does not tell the two implementations apart (it must pass on one and fail on the other): it does not settle that input.",
+  "The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input.": "The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input.",
   "The CLI's folder is unknown.": "The CLI's folder is unknown.",
   "The clip": "The clip",
   "The clipboard rejected the file.": "The clipboard rejected the file.",

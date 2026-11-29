@@ -1420,10 +1420,11 @@ fn a_weak_check_is_adopted_with_what_the_stubs_show() {
 /// the author once, no reason on the green report. The author's answers,
 /// run: a check pinning "a-b", red on the rival, adopted, green on the
 /// builder's code (closed); "the card does not decide" (undecided, for the
-/// pilot). Pass 8, the separation: a check that passes on both sides, or
-/// fails on both, settles nothing (refused, with its cause, nothing
-/// adopted); a builder that keeps underscores against a rival that does
-/// not is caught red by the check that passes on the rival. An input out
+/// pilot). Pass 8: the check judges the builder's code, the rival shows
+/// it pins something. Green on both sides, it settles nothing (refused,
+/// with its cause, nothing adopted); a builder that keeps underscores is
+/// caught red, whether the rival does not (`h12`'s shape) or answers a
+/// third thing (red on both). An input out
 /// of the card's domain, a rival the checks fail, the same result, an
 /// unreadable reply, a refused model: set aside. After the round, a new
 /// proof acts on nothing.
@@ -1497,7 +1498,8 @@ fn a_proved_contestation_asks_for_an_executed_answer_never_a_label() {
         "{settled:?}"
     );
     // Pass 8: the builder keeps underscores, the rival answers "x": the
-    // author pins "a-b", red on both: it settles nothing, refused.
+    // author pins "a-b", red on both. It judges the builder's code: red
+    // there, the builder was wrong, whatever the rival gives.
     let (_, settled) = round(
         "fails on both",
         ROUND_UNDERSCORE,
@@ -1505,7 +1507,7 @@ fn a_proved_contestation_asks_for_an_executed_answer_never_a_label() {
         Some(&pin("a-b")),
     );
     assert!(
-        matches!(settled, Some(Settled::Refused(ref reasons)) if reasons[0].rule == "pins_nothing" && reasons[0].detail.contains("fails on the rival and on the builder's code")),
+        matches!(settled, Some(Settled::BuilderWrong(ref red)) if red.status == super::Status::Red),
         "{settled:?}"
     );
     // Set aside, nowhere.

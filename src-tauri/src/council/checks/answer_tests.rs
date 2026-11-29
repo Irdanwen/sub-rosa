@@ -217,27 +217,24 @@ fn a_cut_reply_is_said_with_its_cause_and_proves_nothing() {
     assert_eq!(objection::cut_cause(&whole), None);
 }
 
-/// Pass 8 (the pilot's decision): on a proved round, the author's check
-/// settles E only if it separates the two sides, without presuming which
-/// one is wrong. Red on the rival and green on the builder's code: the hole
-/// is closed. Green on the rival and red on the builder's code: a real
-/// catch (`h12`: the rival right, the builder wrong). Green on both, red on
-/// both, or not run on one side: it settles nothing, said with its cause.
+/// Pass 8 (the pilot's decision): on a proved round the author's check
+/// says what E must give by the card, and it judges the builder's code;
+/// the rival only shows that it pins something. Red on the builder's code:
+/// a catch, whether the rival passes or not (`h12`: the rival right, the
+/// builder wrong; most falsified cards: both wrong). Green there and red
+/// on the rival: the hole is closed. Green on both, or not run on one
+/// side: it settles nothing, said with its cause.
 #[test]
-fn the_answer_must_separate_the_two_sides() {
+fn the_answer_judges_the_builders_code_and_the_rival_shows_it_pins() {
     use super::answer::{separates, FailsOn};
-    assert_eq!(separates(Some(false), Some(true)), Ok(FailsOn::Rival));
     assert_eq!(separates(Some(true), Some(false)), Ok(FailsOn::Builder));
+    assert_eq!(separates(Some(false), Some(false)), Ok(FailsOn::Builder));
+    assert_eq!(separates(Some(false), Some(true)), Ok(FailsOn::Rival));
     for (on_rival, on_builder, cause) in [
         (
             Some(true),
             Some(true),
             "passes on the rival and on the builder's code",
-        ),
-        (
-            Some(false),
-            Some(false),
-            "fails on the rival and on the builder's code",
         ),
         (None, Some(false), "does not run on the rival"),
         (None, Some(true), "does not run on the rival"),
