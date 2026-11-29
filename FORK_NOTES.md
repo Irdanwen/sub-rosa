@@ -7201,12 +7201,9 @@ ne rend une décision que plus stricte.
 - **Quatrième passe (2026-11-29, addendum de l'ADR-0145)** : le fichier que
   le moteur lira, jugé par le moteur lui-même.
   - `src-tauri/src/hermes_bridge.rs` (upstream) : `HERMES_AGENT_INSTALL_COMMIT`
-    devient `pub(crate)` (le runtime figé des tests est relié au pin) ; un
-    sous-module `installed_runtime` (fork, `hermes_bridge/installed_runtime.rs` :
-    la commande du runtime que l'app lancerait, sans rien installer) ; pour
-    tenir le fichier à sa taille, `#[cfg(test)] #[cfg(target_os = "macos")]`
-    de `jail_runtime_tests` tient sur une ligne. À la re-fusion : garder le
-    module et la constante visible.
+    devient `pub(crate)` (le runtime figé des tests est relié au pin), rien
+    d'autre. `hermes_bridge/headless.rs` (fork) : `installed_hermes_command`,
+    la commande du runtime que l'app lancerait, sans rien installer.
   - Fichiers fork : `code/repo_git.rs` et `repo_git_jail.rs` (`profile_for`,
     le profil de git pour un autre programme), `code/learned/runtime_judge.rs`
     et `runtime_judge.py` (le juge, lancé par l'interpréteur du runtime

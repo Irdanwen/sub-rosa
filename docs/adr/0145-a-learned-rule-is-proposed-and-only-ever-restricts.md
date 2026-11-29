@@ -597,7 +597,7 @@ person's words. This pass stops imitating.
      as git runs there, without Seatbelt: the network is not cut on Linux
      or Windows, which ship no Code mode runtime today.
    - The runtime is the one the app would run now
-     (`hermes_bridge::installed_runtime`): the developer's override, the
+     (`hermes_bridge::headless::installed_hermes_command`): the developer's override, the
      bundled runtime, or the managed one when it is the pinned version.
      Nothing is installed or updated to ask it.
    - No runtime, a call that fails, an answer off its shape, a call past its
