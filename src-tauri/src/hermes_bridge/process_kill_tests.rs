@@ -14,6 +14,11 @@ use super::*;
 #[link_section = ".drectve"]
 static COMMON_CONTROLS_6: [u8; 168] = *b" /MANIFESTDEPENDENCY:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\" ";
 
+/// The closed list of the groups the app started (lot X1, third pass).
+#[cfg(unix)]
+#[path = "process_groups_tests.rs"]
+mod groups_tests;
+
 #[cfg(unix)]
 #[test]
 fn a_group_stop_refuses_one_or_less_out_of_range_and_the_apps_own_group() {
@@ -213,27 +218,29 @@ fn the_stop_takes_its_group_alone() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    let mut doomed = Command::new("/bin/sh")
-        .args(["-c", "/bin/sleep 300 & echo $!; exec /bin/sleep 300"])
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn the group to stop");
+    let mut doomed = spawn_held(
+        Command::new("/bin/sh")
+            .args(["-c", "/bin/sleep 300 & echo $!; exec /bin/sleep 300"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null()),
+    )
+    .expect("spawn the group to stop");
     let mut line = String::new();
     std::io::BufReader::new(doomed.stdout.take().expect("its output"))
         .read_line(&mut line)
         .expect("the forked child's pid");
     let forked: libc::pid_t = line.trim().parse().expect("a pid");
-    let mut spared = Command::new("/bin/sleep")
-        .arg("300")
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("spawn the group to spare");
+    let mut spared = spawn_held(
+        Command::new("/bin/sleep")
+            .arg("300")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .expect("spawn the group to spare");
 
     // From here this process can start nothing (its own copy of the test,
     // see below): a stop that runs a program to signal, a `/bin/kill`,
@@ -466,8 +473,12 @@ fn a_failed_group_stop_is_logged_with_its_group_and_errno() {
     let sleeper: libc::pid_t = line.trim().parse().expect("a pid");
     let shell_pid = libc::pid_t::try_from(shell.id()).expect("a pid");
     let exact = Exact(vec![sleeper, shell_pid]);
+    // Written as held, its leader the sleeper itself: the stop reaches
+    // `killpg`, which finds no group of that number.
+    let held = groups::write_for_tests(u32::try_from(sleeper).expect("a pid"));
 
     let logs = logs_from(|| kill_process_group(u32::try_from(sleeper).expect("a pid")));
+    groups::release(sleeper, held);
 
     assert!(logs.contains("a process-group stop failed"), "{logs}");
     assert!(logs.contains(&format!("pgid={sleeper}")), "{logs}");

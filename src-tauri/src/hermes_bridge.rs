@@ -6108,13 +6108,16 @@ fn reap_orphaned_hermes_runtimes_in_dir(directory: &Path) -> Result<(), AppError
                 })?;
             }
             HermesOwnershipAction::Reap => {
-                kill_process_group(record.runtime_pid);
-                jail_reaper::reap_an_earlier_run(record.jail_mark.as_deref());
-                if !wait_for_recorded_hermes_runtime_exit(
-                    record.runtime_pid,
-                    &record.runtime_start,
-                    HERMES_ORPHAN_EXIT_TIMEOUT,
-                )? {
+                let ended = process_kill::while_adopted(record.runtime_pid, || {
+                    kill_process_group(record.runtime_pid);
+                    jail_reaper::reap_an_earlier_run(record.jail_mark.as_deref());
+                    wait_for_recorded_hermes_runtime_exit(
+                        record.runtime_pid,
+                        &record.runtime_start,
+                        HERMES_ORPHAN_EXIT_TIMEOUT,
+                    )
+                });
+                if !ended? {
                     return Err(AppError::new(
                         "hermes_runtime_orphan_stuck",
                         "An orphaned Hermes runtime process group would not exit.",
@@ -8084,60 +8087,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn kill_process_group_reaps_a_forked_child() {
-        use std::os::unix::process::CommandExt as _;
-
-        // A parent in its own process group that forks a long-lived grandchild.
-        // A bare kill of the parent would leave the `sleep` orphaned; the
-        // group-addressed kill must take both down.
-        let mut parent = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("/bin/sleep 300 & sleep 300")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn test process group");
-        let pid = parent.id();
-
-        kill_process_group(pid);
-
-        // The parent must be gone promptly; if the group kill missed it, this
-        // wait would hang for the full 300s sleep.
-        let start = Instant::now();
-        loop {
-            match parent.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if start.elapsed() < Duration::from_secs(5) => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Ok(None) => {
-                    let _ = parent.kill();
-                    panic!("process group was not killed");
-                }
-                Err(error) => panic!("wait failed: {error}"),
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn reap_unregistered_child_group_kills_on_post_spawn_error() {
         use std::os::unix::process::CommandExt as _;
 
         // Mirrors a runtime spawned but not yet registered when an error path
         // (poisoned lock, teardown handshake) fires: the child and any worker it
         // forked must both die rather than orphan.
-        let mut child = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("/bin/sleep 300 & sleep 300")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn unregistered child");
+        let mut child = process_kill::spawn_held(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg("/bin/sleep 300 & sleep 300")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("spawn unregistered child");
 
         reap_unregistered_child(&mut child, None);
 
@@ -8176,14 +8141,15 @@ mod tests {
     fn spawn_hermes_test_process_group() -> Child {
         use std::os::unix::process::CommandExt as _;
 
-        Command::new("/bin/sleep")
-            .arg("300")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn disposable Hermes test process group")
+        process_kill::spawn_held(
+            Command::new("/bin/sleep")
+                .arg("300")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("spawn disposable Hermes test process group")
     }
 
     #[cfg(target_os = "macos")]
@@ -8210,7 +8176,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     impl Drop for DetachedHermesTestProcessGroup {
         fn drop(&mut self) {
-            kill_process_group(self.0);
+            process_kill::while_adopted(self.0, || kill_process_group(self.0));
         }
     }
 
