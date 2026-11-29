@@ -373,6 +373,17 @@ fn hides(text: &str) -> bool {
 /// writes in place of a secret.
 const REDACTED: &str = "[redacted]";
 
+/// Whether `word` has a key's shape: no space, only letters, digits and
+/// the punctuation keys carry (`-_+=/.`), once a sentence's trailing stop
+/// is set aside.
+fn key_shaped(word: &str) -> bool {
+    let bare = word.trim_end_matches([',', ';', ':', '!', '?', '.']);
+    !bare.is_empty()
+        && bare
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '+' | '=' | '/' | '.'))
+}
+
 /// The shortest rest of a key [`key_rest`] masks.
 pub const KEY_REST_CHARS: usize = 10;
 
@@ -402,7 +413,11 @@ pub fn mask_said_after(text: &str, hid: bool) -> String {
 pub fn mask_turns(turns: &[Turn]) -> Vec<String> {
     let mut out: Vec<String> = turns.iter().map(|turn| turn.text.clone()).collect();
     // A key cut at the seam: the last word of one turn and the first of the
-    // next, written together, shaped like a key.
+    // next, written together, shaped like a key. Fails closed (third pass,
+    // the security review): once joined they are a key, both halves are
+    // masked, whatever each is alone.
+    let secret =
+        |text: &str| crate::code::auto::mask::mask(text, None) != text || holds_a_secret(text);
     for at in 1..out.len() {
         let (before, after) = out.split_at_mut(at);
         let (left, right) = (&mut before[at - 1], &mut after[0]);
@@ -412,17 +427,26 @@ pub fn mask_turns(turns: &[Turn]) -> Vec<String> {
         ) else {
             continue;
         };
+        let (tail, head) = (tail.to_string(), head.to_string());
         let joined = format!("{tail}{head}");
-        let secret =
-            |text: &str| crate::code::auto::mask::mask(text, None) != text || holds_a_secret(text);
-        // Only a key the seam cut: neither half is one alone (a half that
-        // is one is masked by its own turn, and the next turn's rest by the
-        // window below).
-        if secret(&joined) && !secret(tail) && !secret(head) {
-            let (tail, head) = (tail.to_string(), head.to_string());
+        // The reverse: a turn that opens on what its own masking hides
+        // takes with it the previous turn's last word, if that word has a
+        // key's shape.
+        let opens_hidden = mask_said(right)
+            .split_whitespace()
+            .next()
+            .is_some_and(hides);
+        let (mask_tail, mask_head) = if secret(&joined) {
+            (true, true)
+        } else {
+            (opens_hidden && key_shaped(&tail), false)
+        };
+        if mask_tail {
             if let Some(cut) = left.rfind(&tail) {
                 left.replace_range(cut..cut + tail.len(), crate::code::auto::mask::MASK);
             }
+        }
+        if mask_head {
             if let Some(cut) = right.find(&head) {
                 right.replace_range(cut..cut + head.len(), crate::code::auto::mask::MASK);
             }

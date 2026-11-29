@@ -585,7 +585,7 @@ const FILE_KEY: &str = "sk-proj-NAMEKEY0123456789abcdefNAME";
 fn said() -> Vec<Turn> {
     vec![
         turn(0, "We decided the export reads columns by header."),
-        turn(1, &format!("The new key starts {HALF_A}")),
+        turn(1, &format!("The new key starts {HALF_A} as I said")),
         turn(2, &format!("and it ends {HALF_B}, that is all of it.")),
         turn(3, &format!("Read it as {DASHED}, or in words {WORDS}.")),
         turn(4, &format!("On the radio: {NATO}. Slowly: {SINGLES}.")),
@@ -721,4 +721,43 @@ fn a_key_spelled_with_dashes_in_words_or_on_the_radio_is_masked() {
     assert!(!turns[1].contains(HALF_B), "{turns:?}");
     let turns = spec::mask_turns(&said()[5..7]);
     assert!(turns.iter().all(|turn| !turn.contains("SEAM")), "{turns:?}");
+}
+
+/// The seam of two turns fails closed (third pass, the security review):
+/// once the two halves joined are a key, both are masked, whatever each is
+/// alone; and a turn that opens on what its masking hides takes the
+/// previous turn's last word with it when that word has a key's shape.
+#[test]
+fn a_key_cut_at_the_seam_of_two_turns_is_masked_on_both_sides() {
+    let masked = crate::code::auto::mask::MASK;
+    let pair = |a: &str, b: &str| spec::mask_turns(&[turn(0, a), turn(1, b)]);
+    for (name, tail, head) in [
+        // 24 + 20: the first half a key alone, the second not.
+        ("24+20", "ABCDEFGH12345678ijklmnop", "QRSTuvwxYZabCDefGHij"),
+        // 20 + 24 the other way round.
+        ("20+24", "QRSTuvwxYZabCDefGHij", "ABCDEFGH12345678ijklmnop"),
+        // A prefixed tail, a short head.
+        ("short head", "sk-proj-SPLITKEY01", "Zq9"),
+        // A prefixed tail, a head of digits.
+        ("digit head", "sk-proj-SPLITKEY01", "48213"),
+    ] {
+        let out = pair(
+            &format!("The key is {tail}"),
+            &format!("{head} and that is it."),
+        );
+        assert!(!out[0].contains(tail), "{name}: {out:?}");
+        assert!(!out[1].contains(head), "{name}: {out:?}");
+        assert!(out[1].contains(masked), "{name}: {out:?}");
+        assert!(out[1].ends_with("and that is it."), "{name}: {out:?}");
+    }
+    // The reverse: the next turn opens on a key spelled out.
+    let out = pair(
+        "The key starts with Zq9x",
+        "Q W E R 7 7 3 1 and that is it.",
+    );
+    assert!(!out[0].contains("Zq9x"), "{out:?}");
+    assert!(out[0].starts_with("The key starts with"), "{out:?}");
+    // The witness: two ordinary turns are left as they are.
+    let out = pair("We ship on Friday", "and test on Monday.");
+    assert_eq!(out, ["We ship on Friday", "and test on Monday."]);
 }

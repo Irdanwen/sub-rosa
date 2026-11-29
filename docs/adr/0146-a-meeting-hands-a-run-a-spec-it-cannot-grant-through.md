@@ -372,8 +372,13 @@ read from the session's id, which a branch changes.
    (`Q-W-E-R`), letters and digits said in words (the radio alphabet, the
    digits in the app's six languages) and joining words between them
    (`dash`, `tiret`). A key cut over two turns: the turns are masked over a
-   window of two (`spec::mask_turns`): the last word of one and the first
-   of the next joined, shaped like a key, are masked on both sides, and
+   window of two (`spec::mask_turns`), failing closed: the last word of
+   one and the first of the next, once joined shaped like a key, are both
+   masked whatever each is alone (a first version masked them only when
+   neither was a key alone, which let the other half go: caught by a
+   security review and by the campaign's witness); a turn that opens on
+   what its masking hides takes the previous turn's last word with it
+   when that word has a key's shape (letters, digits, `-_+=/.`); and
    after a turn whose key was hidden the rest of it in the next (a mixed
    run of ten letters and digits or more) is masked too; within one item,
    the same rule after a hidden key. **What remains impossible:** a key cut
