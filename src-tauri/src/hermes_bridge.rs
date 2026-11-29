@@ -8017,12 +8017,12 @@ mod jail_reaper;
 // folder's hook at its deadline (`jailed_run`).
 #[cfg_attr(not(test), allow(dead_code))]
 mod jail_reaper_gate;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
+#[cfg(target_os = "macos")]
 mod jail_runtime_tests;
 #[allow(dead_code)]
 pub(crate) mod jailed_git;
 // A trusted folder's hooks and commands, run by the app (ADR-0126).
-pub(crate) mod installed_runtime;
 pub(crate) mod jailed_run;
 mod local_reads;
 mod mcp_login;

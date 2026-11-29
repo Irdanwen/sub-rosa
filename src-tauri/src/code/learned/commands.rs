@@ -81,7 +81,7 @@ fn failed(error: impl std::fmt::Display) -> AppError {
 /// The runtime that will load the project's context file, as installed:
 /// none when it is not (fourth pass, M1), and then nothing is written.
 fn runtime(app: &tauri::AppHandle) -> Option<super::runtime_judge::Runtime> {
-    crate::hermes_bridge::installed_runtime::installed_hermes_command(app)
+    crate::hermes_bridge::headless::installed_hermes_command(app)
         .and_then(|command| super::runtime_judge::Runtime::of_command(&command))
 }
 
