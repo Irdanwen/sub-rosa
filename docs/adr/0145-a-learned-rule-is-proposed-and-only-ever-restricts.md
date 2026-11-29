@@ -688,3 +688,29 @@ the real distiller (`e2ee-deepseek-v4-1-flash-1017`) and the bench's model
   (a reminder writes nothing), `wav` answered empty (counted repeated).
 - Cost: 49 ledger rows, 0.0227 $ (37 deepseek, 0.0069 $; 12 kimi,
   0.0158 $), equal to the balance's fall.
+
+### Mutations
+
+One campaign on a copy of the final tree (`git archive 6fa4bed86`), on the
+NUC's `mut-c85` lane (its own target per slot user, no debug information),
+the jail's barrier compared by `cmp` and SHA-256 (`9f3d0b15…`) before and
+after each mutant, the lot's 49 tests green as the witness each time. 30
+mutants, **30 killed**, none invalid: the pilot's six (the port's verdict
+taken as the decision, no runtime taken as safe, `AGENTS.md` made beside the
+`CLAUDE.md` the runtime loads, a cut at punctuation, a permission in place
+of the person's paragraph, a likeness by the skeleton taken for the same
+line) and the third counter-verification's 24, replayed (H2a, H2b, K3, K4,
+A3, N2, Q2, C2, its P2 on Python's `strip`, M3, L1, H1, D1, N1, S1x, A1, A3r,
+A4, A5) or re-expressed where their code is gone (S1, R2, A2, A6, A7). C2
+(the engines' cut never said) survived a first run: the third pass's card
+test, replaced, held the only assertion on it; a test now does
+(`the_card_says_which_engines_read_the_line`), and the whole campaign ran
+again on the final tree. The window's six with vitest: five killed; the
+audit's TR2 (an empty rule written for a reminder accepts it) survives as
+an equivalent mutant: its guard cannot be reached, the button is disabled
+on an empty draft, and the backend refuses a reminder accepted as it is.
+
+The NUC proves the shared code. The Mac's targeted gate ran the judge under
+the real `sandbox-exec`, the runtime of July included, clippy, the shared
+commands, the iOS check, the window's checks, and the frozen loaders and
+scanner compared with the installed pinned runtime under the real home.
