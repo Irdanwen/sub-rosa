@@ -131,6 +131,11 @@ impl WikiKey for Counting {
         self.asked.fetch_add(1, Ordering::SeqCst);
         self.inner.key()
     }
+    /// A keychain's key: its program is known without asking it (seventh
+    /// pass, M11), so `status` finds its folder.
+    fn account(&self) -> Option<&'static str> {
+        Some("app")
+    }
 }
 
 /// A keychain that refuses the key.
@@ -585,7 +590,7 @@ fn a_refused_key_costs_nothing() {
         embedder.texts.lock().unwrap().is_empty(),
         "vectors were paid"
     );
-    assert!(!store::path_of(&toy.data, &toy.folder).exists());
+    assert!(!store::path_of(&toy.data, &toy.folder, ctx.key.as_ref()).exists());
 }
 
 // ---------------------------------------------------------------------------
@@ -596,33 +601,38 @@ fn a_refused_key_costs_nothing() {
 fn status_and_forget_ask_no_key() {
     let toy = toy(&[("src/a.py", PY), ("src/b.py", PY)]);
     let reader = Arc::new(Scripted::new(1));
-    let (ctx, _) = ctx_with(&toy, reader.clone(), Arc::new(Held::from_bytes([8; 32])));
-    rt().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
     let counting = Arc::new(Counting {
         inner: Held::from_bytes([8; 32]),
         asked: AtomicUsize::new(0),
     });
     let (ctx, _) = ctx_with(&toy, reader.clone(), counting.clone());
+    // The reading asks the key (once), and leaves which folder it wrote in.
+    rt().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
+    counting.asked.store(0, Ordering::SeqCst);
     let calls = reader.count();
     let status = rt()
         .block_on(super::status_with(&ctx, &toy.folder))
         .unwrap();
     assert!(status.wiki.read && status.to_read == 0, "{status:?}");
     assert!(!status.wiki.claims_checked);
-    // A changed file is named without the key.
+    // Without the key, what changed is not known (seventh pass, B29: what
+    // the state could tell without the key, anyone could confirm), and the
+    // status says so rather than "up to date".
     std::fs::write(toy.folder.join("src/b.py"), PY.replace("2", "3")).unwrap();
     let status = rt()
         .block_on(super::status_with(&ctx, &toy.folder))
         .unwrap();
-    assert_eq!(
-        (status.to_read, status.wiki.stale.clone()),
-        (1, vec!["src/b.py".to_string()])
+    assert!(status.wiki.standing_unknown, "{:?}", status.wiki);
+    assert!(
+        status.wiki.read && status.wiki.pages > 0,
+        "{:?}",
+        status.wiki
     );
     rt().block_on(super::forget_with(&ctx, &toy.folder))
         .unwrap();
     assert_eq!(counting.asked.load(Ordering::SeqCst), 0, "a key was asked");
     assert_eq!(reader.count(), calls, "a model was asked");
-    assert!(!store::manifest_path(&toy.data, &toy.folder).exists());
+    assert!(!store::manifest_path(&toy.data, &toy.folder, counting.as_ref()).exists());
 }
 
 /// The CLI's own keychain key, a fresh one: `status` and `forget` never
@@ -659,7 +669,12 @@ fn the_manifest_names_nothing() {
         Arc::new(Held::from_bytes([5; 32])),
     );
     rt().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
-    let raw = std::fs::read(store::manifest_path(&toy.data, &toy.folder)).unwrap();
+    let raw = std::fs::read(store::manifest_path(
+        &toy.data,
+        &toy.folder,
+        ctx.key.as_ref(),
+    ))
+    .unwrap();
     for needle in [
         marker,
         "src/zebra.py",

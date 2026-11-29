@@ -38,6 +38,12 @@ pub trait WikiKey: Send + Sync {
     fn held(&self) -> Option<Zeroizing<[u8; 32]>> {
         None
     }
+    /// The program whose keychain keeps the key (`app`, `cli`), when one
+    /// does: `status` finds that program's wikis by it without asking the
+    /// keychain (seventh pass, M11). A key held in memory has none.
+    fn account(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 /// A key held in memory: a test's, or an ephemeral one.
@@ -112,6 +118,10 @@ impl WikiKey for Keychain {
 
     fn held(&self) -> Option<Zeroizing<[u8; 32]>> {
         self.slot().as_ref().map(|key| Zeroizing::new(**key))
+    }
+
+    fn account(&self) -> Option<&'static str> {
+        Some(self.account)
     }
 }
 

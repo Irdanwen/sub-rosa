@@ -110,8 +110,21 @@ pub struct State {
     pub damaged_parts: usize,
     pub damaged_pages: usize,
     /// The wiki is kept in an older shape: it is read again, and that
-    /// reading is paid (sixth pass, M9).
+    /// reading is paid (sixth pass, M9). Since the seventh pass, a wiki at
+    /// the older place is never touched, only said (M11).
     pub older_shape: bool,
+    /// The state was told without the key, from counts that name no file:
+    /// what changed since the last reading is not known (seventh pass,
+    /// B29).
+    pub standing_unknown: bool,
+    /// The kept wiki of this folder does not open with this key: it is left
+    /// as it is, and a reading or a question is refused until the person
+    /// forgets it (seventh pass, M11).
+    pub unopened: bool,
+    /// Wikis of this folder kept on this device under another key (another
+    /// program's, or a key made again): never opened, never touched
+    /// (seventh pass, M11).
+    pub other_wikis: usize,
 }
 
 /// An answer.
@@ -179,62 +192,33 @@ pub fn state_of(wiki: &Wiki, snapshot: &Snapshot, truncated: bool) -> State {
     state
 }
 
-/// The state `status` tells without the key, from the manifest the last
-/// kept reading left, and the files a reading would read: no citation is
-/// checked (that needs the wiki), the files changed are named, those gone
-/// only counted.
+/// The state `status` tells without the key, from the state the last
+/// save left beside the manifest (`kept`): counts that name no file
+/// (seventh pass, B29), so what changed since is not known, and nothing is
+/// pending but when nothing is kept at all (then every file to read is).
 #[must_use]
 pub fn state_of_manifest(
-    manifest: &super::store::Manifest,
-    folder: &std::path::Path,
+    kept: Option<&super::store::Manifest>,
     snapshot: &Snapshot,
     truncated: bool,
 ) -> (State, Vec<(String, usize)>) {
-    use super::store::digest;
-    let pending: Vec<(String, usize)> = snapshot
-        .iter()
-        .filter(|(path, text)| {
-            read::needs_page(text)
-                && !manifest.read.contains(&digest(
-                    folder,
-                    path,
-                    Some(&super::source::hash(text.as_bytes())),
-                ))
-        })
-        .map(|(path, text)| (path.clone(), text.len()))
-        .collect();
     let mut state = State {
-        read: manifest.pages > 0,
-        pages: manifest.pages,
         files: snapshot.len(),
         truncated,
         ..State::default()
     };
-    if state.read {
-        let here: BTreeSet<String> = snapshot
-            .keys()
-            .map(|path| digest(folder, path, None))
-            .collect();
-        let as_now: BTreeSet<String> = snapshot
+    let Some(kept) = kept else {
+        let pending = snapshot
             .iter()
-            .map(|(path, text)| digest(folder, path, Some(&super::source::hash(text.as_bytes()))))
+            .filter(|(_, text)| read::needs_page(text))
+            .map(|(path, text)| (path.clone(), text.len()))
             .collect();
-        let gone = manifest.known.difference(&here).count();
-        for sources in &manifest.derived {
-            if sources.is_empty() || sources.iter().any(|(path, _)| !here.contains(path)) {
-                state.withheld_pages += 1;
-            } else if sources.iter().any(|(_, read)| !as_now.contains(read)) {
-                state.review_pages += 1;
-            }
-        }
-        state.stale = pending
-            .iter()
-            .take(20)
-            .map(|(path, _)| path.clone())
-            .collect();
-        state.stale_count = pending.len() + gone + state.review_pages + state.withheld_pages;
-    }
-    (state, pending)
+        return (state, pending);
+    };
+    state.read = kept.pages > 0;
+    state.pages = kept.pages;
+    state.standing_unknown = true;
+    (state, Vec::new())
 }
 
 /// What the answer is given, and the lines it was shown.
@@ -440,6 +424,13 @@ pub fn note_of(state: &State) -> String {
         note.push_str(&format!(
             " {} page(s) of the wiki were written from a file that changed since, and are marked to review.",
             state.review_pages
+        ));
+    }
+    if state.other_wikis > 0 && !state.read {
+        note.push(' ');
+        note.push_str(&crate::tr!(
+            "This device keeps {count} other wiki(s) of this folder under another key (another program's, or a key made again): they are left as they are, and this one is read and paid for on its own.",
+            count = state.other_wikis
         ));
     }
     if state.damaged_parts > 0 {

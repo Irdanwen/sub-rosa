@@ -135,6 +135,11 @@ impl WikiKey for NotHeld {
     fn key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, AppError> {
         self.0.key()
     }
+    /// A keychain's key, not read yet: its program is known (seventh
+    /// pass, M11), and `status` finds its folder by what a save left.
+    fn account(&self) -> Option<&'static str> {
+        Some("app")
+    }
 }
 
 fn ctx(toy: &Toy, reader: Arc<Echo>, embedder: Arc<Kept>, seed: u8) -> Context {
@@ -191,11 +196,8 @@ fn code(canary: &str, functions: usize) -> String {
 /// Every file of the store's folder: its name, its inode and its size.
 fn listing(data: &Path) -> BTreeMap<String, (u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
-    let Ok(entries) = std::fs::read_dir(data.join(store::DIR_NAME)) else {
-        return BTreeMap::new();
-    };
-    entries
-        .flatten()
+    super::tests::store_entries(data)
+        .into_iter()
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
             meta.is_file().then(|| {
@@ -314,9 +316,8 @@ fn m9_a_save_writes_only_the_parts_that_changed() {
         .into_iter()
         .map(|(_, path, _)| path)
         .collect();
-    let on_disk: BTreeSet<PathBuf> = std::fs::read_dir(data.join(store::DIR_NAME))
-        .unwrap()
-        .flatten()
+    let on_disk: BTreeSet<PathBuf> = super::tests::store_entries(data)
+        .into_iter()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "part"))
         .collect();
@@ -391,9 +392,8 @@ fn m9_the_manifest_is_written_after_its_parts() {
         let loaded = store::load(&data, folder, &key).unwrap();
         assert_eq!(loaded, kept, "[{label}] the last wiki is not whole");
         assert!(loaded.damaged.is_empty(), "[{label}]");
-        let parts = std::fs::read_dir(data.join(store::DIR_NAME))
-            .unwrap()
-            .flatten()
+        let parts = super::tests::store_entries(&data)
+            .into_iter()
             .filter(|e| e.path().extension().is_some_and(|x| x == "part"))
             .count();
         assert_eq!(parts, parts_before, "[{label}] the parts it wrote stayed");
@@ -416,6 +416,7 @@ fn m9_a_part_missing_damaged_or_replayed_is_said_and_never_given() {
     let (reader, embedder) = (Echo::new(), Kept::new(16));
     let ctx = ctx(&toy, reader.clone(), embedder, 92);
     read_folder(&ctx, &toy.folder).unwrap();
+    store::remember_owner(&toy.data, "app", &[92; 32]).unwrap();
     let blind = Context {
         key: Arc::new(NotHeld(Held::from_bytes([92; 32]))),
         ..ctx_clone(&ctx)
@@ -509,13 +510,14 @@ fn ctx_clone(ctx: &Context) -> Context {
 fn m9_an_older_shape_is_said_and_its_reading_is_paid() {
     let toy = toy(&[("src/a.py", &code("CANARY-O", 2))]);
     no_rules(&toy);
-    let path = store::path_of(&toy.data, &toy.folder);
+    // Where shapes 1 to 5 kept it (seventh pass: never touched since).
+    let path = store::legacy_path_of(&toy.data, &toy.folder);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut old = b"SRWK".to_vec();
     old.extend_from_slice(&1u32.to_le_bytes());
     std::fs::write(&path, &old).unwrap();
     std::fs::write(
-        store::manifest_path(&toy.data, &toy.folder),
+        path.with_extension("state"),
         "{\"version\": 4, \"pages\": 3, \"spent_usd\": 0.2, \"read\": [], \"known\": []}",
     )
     .unwrap();
@@ -536,6 +538,8 @@ fn m9_an_older_shape_is_said_and_its_reading_is_paid() {
         .unwrap();
     assert!(!status.wiki.older_shape);
     assert_eq!(status.to_read, 0);
+    // The older wiki is left as it was (seventh pass, M11).
+    assert_eq!(std::fs::read(&path).unwrap(), old);
 }
 
 /// (head) A folder of more files than the wiki reads: the status says how
@@ -635,7 +639,14 @@ fn m9_a_parts_bound_holds_for_real_parts() {
     for (chunk, _, bytes) in store::part_files(&toy.data, &toy.folder, ctx.key.as_ref()) {
         let bound = match chunk.strip_prefix("file:") {
             Some(path) => store::chunk_bound(path, &snapshot[path]),
-            None => store::derived_page_bound(1),
+            None => store::page_bound(
+                1,
+                wiki.pages
+                    .iter()
+                    .find(|page| page.id == chunk)
+                    .map(|page| page.sources.keys().map(String::as_str).collect::<Vec<_>>())
+                    .unwrap_or_default(),
+            ),
         };
         eprintln!("M9 part {chunk}: {bytes} bytes, bound {bound}");
         assert!(bytes <= bound, "{chunk}: {bytes} > {bound}");

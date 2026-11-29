@@ -139,6 +139,11 @@ impl WikiKey for NotHeld {
     fn key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, AppError> {
         self.0.key()
     }
+    /// A keychain's key, not read yet: its program is known (seventh
+    /// pass, M11), and `status` finds its folder by what a save left.
+    fn account(&self) -> Option<&'static str> {
+        Some("app")
+    }
 }
 
 fn ctx(toy: &Toy, reader: Arc<Echo>, seed: u8) -> (Context, Arc<Flat>) {
@@ -495,6 +500,7 @@ fn m7_a_file_that_left_the_snapshot_leaves_nothing_of_it() {
         let status = rt()
             .block_on(super::status_with(&ctx, &toy.folder))
             .unwrap();
+        store::remember_owner(&toy.data, "app", &[62; 32]).unwrap();
         let blind = Context {
             key: Arc::new(NotHeld(Held::from_bytes([62; 32]))),
             ..ctx_clone(&ctx)
@@ -502,7 +508,10 @@ fn m7_a_file_that_left_the_snapshot_leaves_nothing_of_it() {
         let blind_status = rt()
             .block_on(super::status_with(&blind, &toy.folder))
             .unwrap();
-        for (who, state) in [("key", &status.wiki), ("manifest", &blind_status.wiki)] {
+        // Without the key the state names no file (seventh pass, B29).
+        assert!(blind_status.wiki.standing_unknown, "[{shape}]");
+        {
+            let (who, state) = ("key", &status.wiki);
             assert!(state.withheld_pages >= 2, "[{shape}, {who}] {state:?}");
             assert!(
                 state.stale_count > state.withheld_pages,
@@ -592,11 +601,23 @@ fn m7_the_pages_written_from_a_changed_file_are_to_review_and_counted() {
         "# ops\n\nHow to deploy the step, now.\nmore\n",
     )
     .unwrap();
+    store::remember_owner(&toy.data, "app", &[63; 32]).unwrap();
     let blind = Context {
         key: Arc::new(NotHeld(Held::from_bytes([63; 32]))),
         ..ctx_clone(&ctx)
     };
-    for context in [&ctx, &blind] {
+    // Without the key the state names no file (seventh pass, B29): what
+    // changed is not known, and it is said.
+    let told = rt()
+        .block_on(super::status_with(&blind, &toy.folder))
+        .unwrap();
+    assert!(
+        told.wiki.standing_unknown && told.wiki.review_pages == 0,
+        "{:?}",
+        told.wiki
+    );
+    {
+        let context = &ctx;
         let status = rt()
             .block_on(super::status_with(context, &toy.folder))
             .unwrap();
@@ -674,9 +695,8 @@ fn m8_trials_made_together_never_meet() {
         out
     });
     assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
-    let left: Vec<String> = std::fs::read_dir(toy.data.join(store::DIR_NAME))
-        .unwrap()
-        .filter_map(|entry| entry.ok())
+    let left: Vec<String> = super::tests::store_entries(&toy.data)
+        .into_iter()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name.contains("probe") || name.ends_with(".tmp"))
         .collect();
@@ -790,7 +810,8 @@ fn b18_a_save_that_fails_stops_the_reading() {
     no_rules(&toy);
     let reader = Echo::new(1);
     let (mut ctx, embedder) = ctx(&toy, reader.clone(), 65);
-    let store_dir = toy.data.join(store::DIR_NAME);
+    // The key's own folder, where its saves write (seventh pass, M11).
+    let store_dir = store::dir_of(&toy.data, &[65; 32]);
     let shut = store_dir.clone();
     let before_maps = Arc::new(Mutex::new(0usize));
     let (seen, texts) = (before_maps.clone(), embedder.clone());

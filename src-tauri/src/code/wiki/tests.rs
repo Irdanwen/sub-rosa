@@ -146,6 +146,29 @@ impl Toy {
     }
 }
 
+/// Every entry of the store under `data`: the folder of the wikis and the
+/// folder of each key in it (seventh pass, M11), never deeper.
+pub(super) fn store_entries(data: &Path) -> Vec<std::fs::DirEntry> {
+    let top = data.join(super::store::DIR_NAME);
+    let Ok(listing) = std::fs::read_dir(&top) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in listing.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            out.extend(
+                std::fs::read_dir(entry.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten(),
+            );
+        } else {
+            out.push(entry);
+        }
+    }
+    out
+}
+
 pub(super) fn toy(files: &[(&str, &str)]) -> Toy {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("repo");
@@ -271,7 +294,7 @@ fn a_secret_file_never_enters_the_wiki_its_index_or_a_model_call() {
         assert!(!wiki.passages.iter().any(|p| p.path == secret));
     }
     // The file on disk holds no plaintext.
-    let raw = std::fs::read(store::path_of(&toy.data, &toy.folder)).unwrap();
+    let raw = std::fs::read(store::path_of(&toy.data, &toy.folder, ctx.key.as_ref())).unwrap();
     assert!(!raw.windows(5).any(|w| w == b"login"));
 }
 
@@ -697,9 +720,13 @@ fn the_wiki_opens_only_with_its_key_its_folder_and_its_parts() {
     assert_eq!(store::load(data, folder, &Held::from_bytes([2; 32])), None);
     // The manifest of one folder copied in another's place does not open.
     let other = Path::new("/toy/other");
-    std::fs::copy(store::path_of(data, folder), store::path_of(data, other)).unwrap();
+    std::fs::copy(
+        store::path_of(data, folder, &key),
+        store::path_of(data, other, &key),
+    )
+    .unwrap();
     assert_eq!(store::load(data, other, &key), None);
-    let path = store::path_of(data, folder);
+    let path = store::path_of(data, folder, &key);
     let sealed = std::fs::read(&path).unwrap();
     let mut damaged = sealed.clone();
     let last = damaged.len() - 1;

@@ -41,6 +41,19 @@
 //! Before anything is paid (sixth pass, B23), the free space of the
 //! store's disk is read (`statvfs`, [`free_bytes`]) and compared with what
 //! the save will write ([`chunk_bound`]); nothing is written to find out.
+//!
+//! **Shape 6 (seventh pass).** Every key keeps its wikis in a folder of its
+//! own, `<data>/code-wiki/<k + 16 hex>/`, named by an HMAC of its key
+//! ([`key_dir`], M11): the app's and the CLI's keys never write in the same
+//! place, and a key never removes a file of another key's folder. A wiki of
+//! an older shape, kept at `<data>/code-wiki/<id>.wiki` (shapes 1 to 5), is
+//! never touched: it is said ([`older_shape`]) and left. One writer at a
+//! time per wiki, across processes: a load that leads to a save, and the
+//! save, hold `<id>.lock` in the key's folder ([`try_lock`], `flock` on
+//! Unix, `LockFileEx` on Windows, through `std::fs::File::try_lock`, M10).
+//! A part a load found damaged is written again by the next save
+//! ([`Wiki::rewrite`], B26). The state in clear names no file, even by a
+//! digest: its counts and its parts, sorted by their random names (B29).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -57,7 +70,9 @@ use crate::domain::types::AppError;
 /// page the files it was written from.
 /// 5 (sixth pass, M9): a sealed manifest and sealed parts, the vectors in
 /// binary.
-pub const STORE_VERSION: u32 = 5;
+/// 6 (seventh pass, M11, B29): a folder per key, a state in clear that
+/// names no file.
+pub const STORE_VERSION: u32 = 6;
 /// The folder of the data that holds the wikis.
 pub const DIR_NAME: &str = "code-wiki";
 /// The most one sealed envelope holds (the envelope opens up to 8 MiB).
@@ -74,15 +89,17 @@ const MAX_CHUNK_PARTS: usize = 1;
 pub const MAX_CHUNK_BYTES: u64 = (PART_BYTES * MAX_CHUNK_PARTS) as u64;
 /// The dimension of the vectors the estimates assume (BGE-M3).
 pub const EXPECTED_DIMENSION: usize = 1024;
-/// The first bytes of a sealed manifest, of a sealed part, of the single
-/// file of shapes 1 to 4.
+/// The first bytes of a sealed manifest, of a sealed part.
 const INDEX_MAGIC: &[u8; 4] = b"SRWM";
 const PART_MAGIC: &[u8; 4] = b"SRWP";
-const OLD_MAGIC: &[u8; 4] = b"SRWK";
 /// The first bytes of a part's plaintext.
 const CHUNK_MAGIC: &[u8; 4] = b"SRWC";
 /// A part no manifest names, older than this, is a leftover of a save
-/// that stopped, and is removed.
+/// that stopped, and is removed. Kept although a save holds the wiki's
+/// lock (seventh pass, M10): a lock taken on a file system whose `flock`
+/// is local to one machine (some network homes) does not keep out a
+/// writer elsewhere, and its fresh parts are not yet named; an hour is a
+/// second belt, independent of the lock.
 const LEFTOVER_AGE: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// A file of the folder as the wiki last saw it.
@@ -195,6 +212,11 @@ pub struct Wiki {
     /// How many parts were missing or did not open.
     #[serde(skip)]
     pub damaged_parts: usize,
+    /// The parts a load found missing or damaged, by key, with the file the
+    /// manifest named: the next save writes them again, even when what they
+    /// hold did not change (seventh pass, B26).
+    #[serde(skip)]
+    pub rewrite: BTreeMap<String, String>,
 }
 
 impl Wiki {
@@ -224,12 +246,99 @@ pub fn folder_id(folder: &Path) -> String {
         .collect()
 }
 
-/// Where the manifest of the wiki of `folder` lives under `data_dir`.
+/// The name of the folder where the wikis sealed with `key` live: `k` and
+/// the first 8 bytes of an HMAC of the key, hex (seventh pass, M11). It
+/// tells nothing of the key, and two keys never share one.
 #[must_use]
-pub fn path_of(data_dir: &Path, folder: &Path) -> PathBuf {
+pub fn key_dir(key: &[u8; 32]) -> String {
+    let mac = crate::account::spaces::hpke::hmac_sha256(key, b"subrosa-code-wiki-owner:v1");
+    let hex: String = mac
+        .iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("k{hex}")
+}
+
+fn is_key_dir(name: &str) -> bool {
+    name.len() == 17
+        && name.starts_with('k')
+        && name[1..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// The folder of the wikis sealed with `key` under `data_dir`.
+#[must_use]
+pub fn dir_of(data_dir: &Path, key: &[u8; 32]) -> PathBuf {
+    data_dir.join(DIR_NAME).join(key_dir(key))
+}
+
+/// The folder of the wikis of `key`, if it hands its key without asking
+/// anything, or failing that the one its program last wrote in (`account`,
+/// [`remember_owner`]): what `status` may read without a keychain.
+#[must_use]
+pub fn owner_dir(data_dir: &Path, key: &dyn WikiKey) -> Option<PathBuf> {
+    if let Some(bytes) = key.held() {
+        return Some(dir_of(data_dir, &bytes));
+    }
+    let account = key.account()?;
+    let named = std::fs::read_to_string(pointer_path(data_dir, account)).ok()?;
+    let named = named.trim();
+    is_key_dir(named).then(|| data_dir.join(DIR_NAME).join(named))
+}
+
+fn pointer_path(data_dir: &Path, account: &str) -> PathBuf {
+    data_dir.join(DIR_NAME).join(format!("{account}.owner"))
+}
+
+/// Writes which folder `account`'s key keeps its wikis in, so `status`
+/// finds them without asking the keychain. It names a folder, never a key.
+pub fn remember_owner(data_dir: &Path, account: &str, key: &[u8; 32]) -> Result<(), AppError> {
+    let name = key_dir(key);
+    let path = pointer_path(data_dir, account);
+    if std::fs::read_to_string(&path).is_ok_and(|kept| kept.trim() == name) {
+        return Ok(());
+    }
+    replace(&path, Path::new(account), name.as_bytes())
+}
+
+/// Where the manifest of the wiki of `folder` lives in the key's folder.
+fn manifest_at(dir: &Path, folder: &Path) -> PathBuf {
+    dir.join(format!("{}.wiki", folder_id(folder)))
+}
+
+/// Where the manifest of the wiki of `folder` sealed with `key` lives.
+#[must_use]
+pub fn path_of(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> PathBuf {
+    let key = key.key().map(|key| *key).unwrap_or([0; 32]);
+    manifest_at(&dir_of(data_dir, &key), folder)
+}
+
+/// Where the wiki of `folder` was kept in shapes 1 to 5, before a key had
+/// its folder: never written, never removed (seventh pass, M11).
+#[must_use]
+pub fn legacy_path_of(data_dir: &Path, folder: &Path) -> PathBuf {
     data_dir
         .join(DIR_NAME)
         .join(format!("{}.wiki", folder_id(folder)))
+}
+
+/// The other keys' folders under `data_dir` that keep a wiki of `folder`
+/// (another program's, or a key made again): never opened, never touched,
+/// counted so the person is told (seventh pass, M11).
+#[must_use]
+pub fn other_wikis(data_dir: &Path, folder: &Path, own: Option<&Path>) -> usize {
+    let Ok(listing) = std::fs::read_dir(data_dir.join(DIR_NAME)) else {
+        return 0;
+    };
+    listing
+        .flatten()
+        .filter(|entry| is_key_dir(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .filter(|dir| own != Some(dir.as_path()))
+        .filter(|dir| manifest_at(dir, folder).is_file())
+        .count()
 }
 
 // ---------------------------------------------------------------------------
@@ -531,13 +640,30 @@ struct Index {
     passage_order: Vec<String>,
 }
 
+/// The manifest of `folder` in `dir`: `Ok(None)` when none is kept,
+/// `Err(())` when one is there that does not open with `key`.
+fn read_index_at(dir: &Path, folder: &Path, key: &[u8; 32]) -> Result<Option<Index>, ()> {
+    let bytes = match std::fs::read(manifest_at(dir, folder)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    open_index(&bytes, folder, key).map(Some).ok_or(())
+}
+
+#[cfg(test)]
 fn read_index(data_dir: &Path, folder: &Path, key: &[u8; 32]) -> Option<Index> {
-    let bytes = std::fs::read(path_of(data_dir, folder)).ok()?;
+    read_index_at(&dir_of(data_dir, key), folder, key)
+        .ok()
+        .flatten()
+}
+
+fn open_index(bytes: &[u8], folder: &Path, key: &[u8; 32]) -> Option<Index> {
     let plain = open_envelopes(
         key,
         &index_label(&folder_id(folder)),
         INDEX_MAGIC,
-        &bytes,
+        bytes,
         MAX_INDEX_PARTS,
     )?;
     let index: Index = serde_json::from_slice(&plain).ok()?;
@@ -587,9 +713,28 @@ fn open_part(dir: &Path, id: &str, key: &[u8; 32], chunk: &str, part: &PartRef) 
 #[must_use]
 pub fn load(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> Option<Wiki> {
     let key = key.key().ok()?;
-    let index = read_index(data_dir, folder, &key)?;
+    load_checked(data_dir, folder, &key).ok().flatten()
+}
+
+/// A manifest kept in the key's own folder that does not open with it:
+/// damaged, or written by a key that is gone. It is never written over nor
+/// removed but by the person's `forget` (seventh pass, M11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unopened;
+
+/// The stored wiki of `folder` sealed with `key`: `Ok(None)` when none is
+/// kept, `Err(Unopened)` when its manifest is there and does not open.
+pub fn load_checked(
+    data_dir: &Path,
+    folder: &Path,
+    key: &[u8; 32],
+) -> Result<Option<Wiki>, Unopened> {
+    let dir = dir_of(data_dir, key);
+    let Some(index) = read_index_at(&dir, folder, key).map_err(|()| Unopened)? else {
+        return Ok(None);
+    };
+    let key = *key;
     let id = folder_id(folder);
-    let dir = data_dir.join(DIR_NAME);
     let mut wiki = Wiki {
         version: index.version,
         folder: index.folder.clone(),
@@ -603,6 +748,7 @@ pub fn load(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> Option<Wiki> {
         let Some(body) = open_part(&dir, &id, &key, chunk, part) else {
             wiki.damaged_parts += 1;
             wiki.damaged.extend(part.pages.iter().cloned());
+            wiki.rewrite.insert(chunk.clone(), part.file.clone());
             continue;
         };
         if let (Some(state), Some(path)) = (body.state, chunk.strip_prefix("file:")) {
@@ -638,25 +784,19 @@ pub fn load(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> Option<Wiki> {
         }
     }
     wiki.pages.extend(pages.into_values());
-    Some(wiki)
+    Ok(Some(wiki))
 }
 
 /// Whether the wiki of `folder` is kept in a shape before this one (the
 /// single sealed file of shapes 1 to 4, or a manifest of another shape):
 /// it is read again, and that reading is paid (sixth pass, M9).
 #[must_use]
+///
+/// Since shape 6 a wiki lives in its key's folder, so anything kept at the
+/// older place (`<data>/code-wiki/<id>.wiki`, any shape) is older: it is
+/// never opened, written over nor removed, only said (seventh pass, M11).
 pub fn older_shape(data_dir: &Path, folder: &Path) -> bool {
-    let mut head = [0u8; 4];
-    let opened = std::fs::File::open(path_of(data_dir, folder))
-        .and_then(|mut file| std::io::Read::read_exact(&mut file, &mut head));
-    if opened.is_ok() && &head == OLD_MAGIC {
-        return true;
-    }
-    std::fs::read(manifest_path(data_dir, folder))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|value| value.get("version").and_then(serde_json::Value::as_u64))
-        .is_some_and(|version| version < u64::from(STORE_VERSION))
+    legacy_path_of(data_dir, folder).is_file()
 }
 
 /// Each part the manifest of `folder` names: its key, its file, its size.
@@ -666,14 +806,11 @@ pub fn part_files(
     folder: &Path,
     key: &dyn WikiKey,
 ) -> Vec<(String, PathBuf, u64)> {
-    let Some(index) = key
-        .key()
-        .ok()
-        .and_then(|key| read_index(data_dir, folder, &key))
-    else {
+    let Some((index, dir)) = key.key().ok().and_then(|key| {
+        read_index(data_dir, folder, &key).map(|index| (index, dir_of(data_dir, &key)))
+    }) else {
         return Vec::new();
     };
-    let dir = data_dir.join(DIR_NAME);
     index
         .chunks
         .into_iter()
@@ -688,7 +825,7 @@ pub fn timings(data_dir: &Path, folder: &Path, wiki: &Wiki, key: &dyn WikiKey) -
     let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1000.0;
     let key = key.key().unwrap();
     let id = folder_id(folder);
-    let dir = data_dir.join(DIR_NAME);
+    let dir = dir_of(data_dir, &key);
     let t = std::time::Instant::now();
     let index = read_index(data_dir, folder, &key).unwrap();
     let index_ms = ms(t);
@@ -804,9 +941,13 @@ pub fn save(
 ) -> Result<Saved, AppError> {
     let key = key.key()?;
     let id = folder_id(folder);
-    let dir = data_dir.join(DIR_NAME);
+    let dir = dir_of(data_dir, &key);
     create_private_dir(&dir)?;
-    let previous = read_index(data_dir, folder, &key).unwrap_or_default();
+    // A manifest of its folder that does not open is never written over
+    // (seventh pass, M11): the caller refused before anything was paid.
+    let previous = read_index_at(&dir, folder, &key)
+        .map_err(|()| unopened_error())?
+        .unwrap_or_default();
     let mut index = Index {
         version: STORE_VERSION,
         folder: folder.to_string_lossy().into_owned(),
@@ -840,7 +981,10 @@ pub fn save(
         if let Some(kept) = previous.chunks.get(&chunk) {
             let on_disk = std::fs::symlink_metadata(dir.join(&kept.file))
                 .is_ok_and(|meta| meta.is_file() && meta.len() == kept.bytes);
-            if kept.digest == digest && kept.pages == pages && on_disk {
+            // A part the load found damaged is written again, even when what
+            // it holds did not change (seventh pass, B26).
+            let damaged = wiki.rewrite.get(&chunk) == Some(&kept.file);
+            if kept.digest == digest && kept.pages == pages && on_disk && !damaged {
                 index.chunks.insert(chunk, kept.clone());
                 saved.parts_kept += 1;
                 continue;
@@ -912,15 +1056,15 @@ pub fn save(
         undo(&written_now);
         return Err(error);
     }
-    if let Err(error) = replace(&path_of(data_dir, folder), folder, &sealed) {
+    if let Err(error) = replace(&manifest_at(&dir, folder), folder, &sealed) {
         undo(&written_now);
         return Err(error);
     }
     saved.written += sealed.len() as u64;
-    let manifest = serde_json::to_vec(&Manifest::of(wiki, folder, &index)).map_err(failed)?;
+    let manifest = serde_json::to_vec(&Manifest::of(wiki, &index)).map_err(failed)?;
     #[cfg(test)]
     hook(data_dir, Write::State)?;
-    replace(&manifest_path(data_dir, folder), folder, &manifest)?;
+    replace(&state_at(&dir, folder), folder, &manifest)?;
     saved.written += manifest.len() as u64;
     // The parts the new manifest does not name: those the last one named,
     // and the leftovers of saves that stopped.
@@ -936,6 +1080,17 @@ pub fn save(
     }
     remove_leftovers(&dir, &id, &named, LEFTOVER_AGE);
     Ok(saved)
+}
+
+/// The refusal of a manifest that does not open (seventh pass, M11).
+#[must_use]
+pub fn unopened_error() -> AppError {
+    AppError::new(
+        "code_wiki_unopened",
+        crate::tr!(
+            "The kept wiki of this folder cannot be opened with this device's key, so it is left as it is and nothing is read or paid. Forget the folder's wiki to read it again."
+        ),
+    )
 }
 
 /// Removes the parts of `id` no manifest names (`named`), older than `age`.
@@ -997,9 +1152,8 @@ fn sync_dir(dir: &Path) {
 /// room is [`free_bytes`]'s question. `Err` with the cause (fourth pass,
 /// B14). Its name is its own, so trials made together never meet and need
 /// no lock (fifth pass, M8).
-pub fn probe(data_dir: &Path, folder: &Path) -> Result<(), String> {
-    let dir = data_dir.join(DIR_NAME);
-    create_private_dir(&dir).map_err(|error| error.message)?;
+pub fn probe(dir: &Path, folder: &Path) -> Result<(), String> {
+    create_private_dir(dir).map_err(|error| error.message)?;
     let id = folder_id(folder);
     let unique = uuid::Uuid::new_v4().simple();
     let temporary = dir.join(format!(".{id}.{unique}.probe.tmp"));
@@ -1012,6 +1166,51 @@ pub fn probe(data_dir: &Path, folder: &Path) -> Result<(), String> {
         return Err(error.message);
     }
     std::fs::remove_file(&path).map_err(|error| error.to_string())
+}
+
+/// The file a writer of the wiki of `folder` holds in `dir` (seventh pass,
+/// M10). It is never removed: removing a lock file another process holds
+/// open would let a third one lock a new file of the same name.
+#[must_use]
+pub fn lock_path(dir: &Path, folder: &Path) -> PathBuf {
+    dir.join(format!("{}.lock", folder_id(folder)))
+}
+
+/// Takes the wiki's lock unless another holder has it (`Ok(None)`): an
+/// exclusive `flock` on Unix, `LockFileEx` on Windows
+/// (`std::fs::File::try_lock`). It is given back when the file returned is
+/// dropped, or when the process ends, however it ends.
+pub fn try_lock(dir: &Path, folder: &Path) -> Result<Option<std::fs::File>, String> {
+    create_private_dir(dir).map_err(|error| error.message)?;
+    let file = open_lock(&lock_path(dir, folder)).map_err(|error| error.to_string())?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.to_string()),
+    }
+}
+
+#[cfg(unix)]
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
 }
 
 #[cfg(test)]
@@ -1056,8 +1255,21 @@ pub fn free_bytes(data_dir: &Path) -> Result<u64, String> {
     disk_free(&at)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Where this thread last read a disk's free space (seventh pass, B30:
+    /// the free space is the store's disk's, never another's).
+    pub static STATFS_AT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+fn statfs_seen(_at: &Path) {
+    #[cfg(test)]
+    STATFS_AT.with(|seen| *seen.borrow_mut() = Some(_at.to_path_buf()));
+}
+
 #[cfg(target_os = "macos")]
 fn disk_free(at: &Path) -> Result<u64, String> {
+    statfs_seen(at);
     use std::os::unix::ffi::OsStrExt as _;
     let path = std::ffi::CString::new(at.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let mut info: libc::statfs = unsafe { std::mem::zeroed() };
@@ -1070,6 +1282,7 @@ fn disk_free(at: &Path) -> Result<u64, String> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn disk_free(at: &Path) -> Result<u64, String> {
+    statfs_seen(at);
     use std::os::unix::ffi::OsStrExt as _;
     let path = std::ffi::CString::new(at.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
     let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
@@ -1083,6 +1296,7 @@ fn disk_free(at: &Path) -> Result<u64, String> {
 
 #[cfg(windows)]
 fn disk_free(at: &Path) -> Result<u64, String> {
+    statfs_seen(at);
     use std::os::windows::ffi::OsStrExt as _;
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -1121,7 +1335,8 @@ pub fn largest_file_allowed() -> u64 {
 }
 
 /// The JSON a vector-free part takes beside its text, at most, per
-/// passage and per claim: paths, numbers, hashes and escapes.
+/// passage and per claim: numbers, hashes and the JSON's own marks; the
+/// paths are counted apart, as written (seventh pass, B27).
 const PASSAGE_OVERHEAD: u64 = 512;
 const CLAIM_OVERHEAD: u64 = 1024;
 /// What the sealing adds, per envelope, and the part's own header.
@@ -1129,9 +1344,18 @@ const SEAL_OVERHEAD: u64 = 64;
 /// The most claims one page keeps (`read::MAX_CLAIMS_PER_PAGE`).
 pub const MAX_CLAIMS_PER_PAGE: usize = 64;
 /// The most bytes a page's summary and sentences take: what the replies of
-/// its calls may write, at most 8 bytes a token.
+/// its calls may write, at most 8 bytes a token. The one part of a bound
+/// not counted from what is written: a model's reply is not known before
+/// it is paid.
 fn page_text_bound(calls: usize) -> u64 {
     (calls as u64) * u64::from(super::read::MAX_TOKENS) * 8
+}
+
+/// The bytes `text` takes written in JSON, its quotes and escapes counted
+/// as `serde_json` writes them (seventh pass, B27).
+#[must_use]
+pub fn json_len(text: &str) -> u64 {
+    serde_json::to_string(text).map_or(text.len() as u64 * 6 + 2, |json| json.len() as u64)
 }
 
 /// The bytes one vector takes in a part.
@@ -1142,7 +1366,8 @@ pub fn vector_bytes() -> u64 {
 
 /// The most a part of file `path` holding `text` takes once read and
 /// embedded, sealed: its passages, each with its text and a vector, its
-/// state, its page (its summary and its sentences, each with a vector).
+/// state, and its page when it will have one (`read::needs_page`, seventh
+/// pass, B28): its summary and its sentences, each with a vector.
 ///
 /// Asked of every file before anything is paid, so first without parsing
 /// the file: every passage but the last has at least `index::MIN_LINES`
@@ -1166,17 +1391,117 @@ pub fn chunk_bound(path: &str, text: &str) -> u64 {
 }
 
 fn bound_of(path: &str, text: &str, passages: usize, calls: usize) -> u64 {
-    let plain = (text.len() as u64).saturating_mul(2)
-        + passages as u64 * (PASSAGE_OVERHEAD + vector_bytes() + path.len() as u64)
-        + derived_page_bound(calls)
+    let page = if super::read::needs_page(text) {
+        page_plain_bound(calls, std::iter::once(path))
+    } else {
+        0
+    };
+    let plain = json_len(text).saturating_mul(2)
+        + passages as u64 * (PASSAGE_OVERHEAD + vector_bytes() + json_len(path))
+        + page
         + 1024;
     plain + SEAL_OVERHEAD * (plain / PART_BYTES as u64 + 2)
 }
 
-/// The most a page written by `calls` calls takes, sealed.
+/// The most a page written by `calls` calls from `sources` (the files it
+/// keeps with their fingerprints) takes, sealed: its text, its sentences
+/// each with a vector and a citation of one of its sources, and every
+/// source as written (seventh pass, B27: a folder's page keeps each of its
+/// files, the architecture every file of the repository).
 #[must_use]
-pub fn derived_page_bound(calls: usize) -> u64 {
-    page_text_bound(calls) + MAX_CLAIMS_PER_PAGE as u64 * (CLAIM_OVERHEAD + vector_bytes()) + 4096
+pub fn page_bound<'a>(calls: usize, sources: impl IntoIterator<Item = &'a str>) -> u64 {
+    let plain = page_plain_bound(calls, sources);
+    plain + SEAL_OVERHEAD * (plain / PART_BYTES as u64 + 2)
+}
+
+fn page_plain_bound<'a>(calls: usize, sources: impl IntoIterator<Item = &'a str>) -> u64 {
+    let (listed, longest) = listed(sources);
+    page_text_bound(calls)
+        + MAX_CLAIMS_PER_PAGE as u64 * (CLAIM_OVERHEAD + vector_bytes() + longest)
+        + listed
+        + 4 * longest
+        + 4096
+}
+
+/// Each source as a page keeps it (its path, its fingerprint of 64 hex
+/// characters, the JSON's marks), and the longest path, as written.
+fn listed<'a>(sources: impl IntoIterator<Item = &'a str>) -> (u64, u64) {
+    sources.into_iter().fold((0, 0), |(listed, longest), path| {
+        let written = json_len(path);
+        (listed + written + 64 + 8, longest.max(written))
+    })
+}
+
+/// What a page is expected to take, sealed: what the room of a reading
+/// counts for it (seventh pass, B28), never a bound. A page is expected to
+/// keep [`EXPECTED_CLAIMS_PER_PAGE`] sentences of [`EXPECTED_CLAIM_BYTES`],
+/// each with its vector, and a summary of [`EXPECTED_SUMMARY_BYTES`].
+///
+/// Why an expectation and not the bound: the bound of a page counts 64
+/// sentences and every token its calls may write, eight times what pages
+/// hold, and on this repository it asked 13 times what a reading writes
+/// (4 059 MiB for 306). What a reading writes is otherwise known before
+/// anything is paid (a file's part as it is encoded now, a vector for each
+/// one it will embed): only the pages are not. A reading short of room
+/// stops at its first save that fails and loses only the pages since its
+/// last one (fifth pass, B18, tested), so the room asks what is expected,
+/// with a margin of two on the sentences (the measure's realistic wiki
+/// keeps 8, and a page at most 64), and a single part's bound is asked
+/// apart, against what a part holds and `RLIMIT_FSIZE`.
+#[must_use]
+pub fn page_estimate<'a>(sources: impl IntoIterator<Item = &'a str>) -> u64 {
+    let (listed, longest) = listed(sources);
+    let plain = EXPECTED_SUMMARY_BYTES
+        + EXPECTED_CLAIMS_PER_PAGE as u64
+            * (EXPECTED_CLAIM_BYTES + CLAIM_JSON_BYTES + vector_bytes() + 8 + longest)
+        + listed
+        + 4 * longest
+        + 512;
+    plain + SEAL_OVERHEAD * (plain / PART_BYTES as u64 + 2)
+}
+
+/// The sentences a page is expected to keep (twice the measure's 8).
+pub const EXPECTED_CLAIMS_PER_PAGE: usize = 16;
+/// A sentence's expected text, in bytes.
+pub const EXPECTED_CLAIM_BYTES: u64 = 320;
+/// A page's expected summary, in bytes.
+pub const EXPECTED_SUMMARY_BYTES: u64 = 1536;
+/// A sentence's citation and marks in JSON beside its path: its line, the
+/// line's hash and the file's fingerprint (64 hex characters each).
+const CLAIM_JSON_BYTES: u64 = 220;
+
+/// The size, before sealing, of each part of `wiki` among `keys` as a save
+/// would write it now (absent: the wiki has no such part yet).
+#[must_use]
+pub fn plain_sizes(wiki: &Wiki, keys: &BTreeSet<String>) -> BTreeMap<String, u64> {
+    chunks_of(wiki)
+        .into_iter()
+        .filter(|(key, _)| keys.contains(key))
+        .filter_map(|(key, chunk)| encode(&chunk).ok().map(|plain| (key, plain.len() as u64)))
+        .collect()
+}
+
+/// What a sealed part takes beside its plaintext.
+#[must_use]
+pub fn sealed_size(plain: u64) -> u64 {
+    plain + SEAL_OVERHEAD * (plain / PART_BYTES as u64 + 2)
+}
+
+/// The size of the part `key` of `wiki` sealed as a save would seal it
+/// (a test's measure of what is really written, B27).
+#[cfg(test)]
+pub fn sealed_part_size(wiki: &Wiki, key: &str) -> Option<u64> {
+    let chunks = chunks_of(wiki);
+    let plain = encode(chunks.get(key)?).ok()?;
+    seal_envelopes(
+        &[7; 32],
+        &part_label("x", key, "y"),
+        PART_MAGIC,
+        &plain,
+        MAX_CHUNK_PARTS,
+    )
+    .ok()
+    .map(|sealed| sealed.len() as u64)
 }
 
 /// The most the manifests take for a wiki of `parts` parts: the sealed
@@ -1186,12 +1511,12 @@ pub fn manifest_bound(parts: usize, paths_bytes: u64) -> u64 {
     (parts as u64) * 1024 + paths_bytes * 2 + 64 * 1024
 }
 
-/// What the kept wiki of `folder` takes on disk now (0: none): its
-/// manifest, its state and every part of it in the store's folder.
+/// What the kept wiki of `folder` takes on disk now in the key's folder
+/// `dir` (0: none): its manifest, its state and every part of it.
 #[must_use]
-pub fn disk_bytes(data_dir: &Path, folder: &Path) -> u64 {
+pub fn disk_bytes(dir: &Path, folder: &Path) -> u64 {
     let id = folder_id(folder);
-    let Ok(listing) = std::fs::read_dir(data_dir.join(DIR_NAME)) else {
+    let Ok(listing) = std::fs::read_dir(dir) else {
         return 0;
     };
     listing
@@ -1202,11 +1527,14 @@ pub fn disk_bytes(data_dir: &Path, folder: &Path) -> u64 {
         .sum()
 }
 
-/// Forgets the wiki of `folder`: its manifest, its state, its parts.
-pub fn forget(data_dir: &Path, folder: &Path) -> Result<bool, AppError> {
-    let _ = std::fs::remove_file(manifest_path(data_dir, folder));
+/// Forgets the wiki of `folder` in the key's folder `dir`: its manifest,
+/// its state, its parts, a manifest that does not open included (the
+/// person asked). Another key's folder, and the older place, are never
+/// touched (seventh pass, M11).
+pub fn forget(dir: &Path, folder: &Path) -> Result<bool, AppError> {
+    let _ = std::fs::remove_file(state_at(dir, folder));
     let id = folder_id(folder);
-    if let Ok(listing) = std::fs::read_dir(data_dir.join(DIR_NAME)) {
+    if let Ok(listing) = std::fs::read_dir(dir) {
         for entry in listing.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if part_name_is_ours(&name, &id) {
@@ -1214,102 +1542,53 @@ pub fn forget(data_dir: &Path, folder: &Path) -> Result<bool, AppError> {
             }
         }
     }
-    match std::fs::remove_file(path_of(data_dir, folder)) {
+    match std::fs::remove_file(manifest_at(dir, folder)) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(failed(error)),
     }
 }
 
-/// What `status` knows of a wiki without its key.
+/// What `status` knows of a wiki without its key: counts, and its parts,
+/// never a file, not even by a digest (seventh pass, B29). Whoever could
+/// tell a file from the state without the key could confirm it as well:
+/// a guessed path, a known content. So a file's standing is the key's.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: u32,
     pub pages: usize,
     pub spent_usd: f64,
-    /// [`digest`] of each file read into a page, with the content read.
-    pub read: BTreeSet<String>,
-    /// [`digest`] of each file the wiki knows, without content.
-    pub known: BTreeSet<String>,
-    /// For each page of a folder or of the architecture, its sources: the
-    /// [`digest`] of each one's path, and of its path with the fingerprint
-    /// the page was written from. `status` without the key tells by them a
-    /// page whose source changed or left (fifth pass, M7).
-    #[serde(default)]
-    pub derived: Vec<Vec<(String, String)>>,
-    /// Each part's file, its size and how many pages it holds: `status`
-    /// without the key tells a part gone or of another size (sixth pass,
-    /// M9). A part of the right size but other bytes is told with the key.
+    /// Each part's file, its size and how many pages it holds, in the
+    /// order of the files' names (random at every write), never the
+    /// order of the paths: `status` without the key tells a part gone or
+    /// of another size (sixth pass, M9; seventh pass, B29). A part of the
+    /// right size but other bytes is told with the key.
     #[serde(default)]
     pub parts: Vec<(String, u64, usize)>,
-}
-
-/// A digest of a file of `folder`: its path, and the hash of its content
-/// when one is given.
-#[must_use]
-pub fn digest(folder: &Path, path: &str, content: Option<&str>) -> String {
-    super::source::hash(
-        format!(
-            "subrosa-code-wiki-state\0{}\0{path}\0{}",
-            folder_id(folder),
-            content.unwrap_or("")
-        )
-        .as_bytes(),
-    )
 }
 
 impl Manifest {
     /// The manifest of `wiki`, kept under `index`.
     #[must_use]
-    fn of(wiki: &Wiki, folder: &Path, index: &Index) -> Self {
+    fn of(wiki: &Wiki, index: &Index) -> Self {
+        let mut parts: Vec<(String, u64, usize)> = index
+            .chunks
+            .values()
+            .map(|part| (part.file.clone(), part.bytes, part.pages.len()))
+            .collect();
+        parts.sort();
         Self {
             version: STORE_VERSION,
             pages: wiki.pages.len(),
             spent_usd: wiki.spent_usd,
-            read: wiki
-                .files
-                .iter()
-                .filter_map(|(path, state)| {
-                    state
-                        .read
-                        .as_deref()
-                        .map(|hash| digest(folder, path, Some(hash)))
-                })
-                .collect(),
-            known: wiki
-                .files
-                .keys()
-                .map(|path| digest(folder, path, None))
-                .collect(),
-            derived: wiki
-                .pages
-                .iter()
-                .filter(|page| page.kind != PageKind::File)
-                .map(|page| {
-                    page.sources
-                        .iter()
-                        .map(|(path, fingerprint)| {
-                            (
-                                digest(folder, path, None),
-                                digest(folder, path, Some(fingerprint)),
-                            )
-                        })
-                        .collect()
-                })
-                .collect(),
-            parts: index
-                .chunks
-                .values()
-                .map(|part| (part.file.clone(), part.bytes, part.pages.len()))
-                .collect(),
+            parts,
         }
     }
 
-    /// How many parts it names are missing or of another size under
-    /// `data_dir`, and the pages they hold.
+    /// How many parts it names are missing or of another size in the key's
+    /// folder `dir`, and the pages they hold.
     #[must_use]
-    pub fn missing(&self, data_dir: &Path) -> (usize, usize) {
-        let dir = data_dir.join(DIR_NAME);
+    pub fn missing(&self, dir: &Path) -> (usize, usize) {
         self.parts
             .iter()
             .filter(|(file, bytes, _)| {
@@ -1323,18 +1602,22 @@ impl Manifest {
     }
 }
 
-/// Where the manifest of `folder` lives under `data_dir`.
-#[must_use]
-pub fn manifest_path(data_dir: &Path, folder: &Path) -> PathBuf {
-    data_dir
-        .join(DIR_NAME)
-        .join(format!("{}.state", folder_id(folder)))
+fn state_at(dir: &Path, folder: &Path) -> PathBuf {
+    dir.join(format!("{}.state", folder_id(folder)))
 }
 
-/// The manifest of `folder`, if one of this shape is kept.
+/// Where the state of the wiki of `folder` sealed with `key` lives.
 #[must_use]
-pub fn load_manifest(data_dir: &Path, folder: &Path) -> Option<Manifest> {
-    let bytes = std::fs::read(manifest_path(data_dir, folder)).ok()?;
+pub fn manifest_path(data_dir: &Path, folder: &Path, key: &dyn WikiKey) -> PathBuf {
+    let key = key.key().map(|key| *key).unwrap_or([0; 32]);
+    state_at(&dir_of(data_dir, &key), folder)
+}
+
+/// The state of `folder` in the key's folder `dir`, if one of this shape
+/// is kept.
+#[must_use]
+pub fn load_manifest(dir: &Path, folder: &Path) -> Option<Manifest> {
+    let bytes = std::fs::read(state_at(dir, folder)).ok()?;
     serde_json::from_slice::<Manifest>(&bytes)
         .ok()
         .filter(|manifest| manifest.version == STORE_VERSION)

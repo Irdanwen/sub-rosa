@@ -146,6 +146,11 @@ impl WikiKey for NotHeld {
     fn key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, AppError> {
         self.0.key()
     }
+    /// A keychain's key, not read yet: its program is known (seventh
+    /// pass, M11), and `status` finds its folder by what a save left.
+    fn account(&self) -> Option<&'static str> {
+        Some("app")
+    }
 }
 
 fn ctx(toy: &Toy, reader: Arc<Echo>, seed: u8) -> (Context, Arc<Flat>) {
@@ -554,6 +559,7 @@ fn audit4_m7_every_derived_page_keeps_all_its_sources() {
             .iter()
             .filter(|c| c.is_disjoint(&out_canaries) && !c.is_disjoint(&changed_canaries))
             .count();
+        store::remember_owner(&toy.data, "app", &[85; 32]).unwrap();
         let blind = Context {
             key: Arc::new(NotHeld(Held::from_bytes([85; 32]))),
             ..ctx_clone(&ctx)
@@ -582,11 +588,21 @@ fn audit4_m7_every_derived_page_keeps_all_its_sources() {
             leaked.is_empty(),
             "seed {seed} case {case}: what was written from files that left went out: {leaked:?} (out: {out:?})"
         );
-        for (who, state) in [
-            ("key", &status.wiki),
-            ("answer", &answer.wiki),
-            ("manifest", &blind_status.wiki),
-        ] {
+        // Without the key the state names no file (seventh pass, B29):
+        // what changed is not known, and it is said.
+        assert!(
+            blind_status.wiki.standing_unknown,
+            "seed {seed} case {case}"
+        );
+        assert_eq!(
+            (
+                blind_status.wiki.withheld_pages,
+                blind_status.wiki.review_pages
+            ),
+            (0, 0),
+            "seed {seed} case {case}: told without the key"
+        );
+        for (who, state) in [("key", &status.wiki), ("answer", &answer.wiki)] {
             assert_eq!(
                 (state.withheld_pages, state.review_pages),
                 (want_withheld, want_review),
@@ -661,7 +677,8 @@ fn audit4_b18_a_reading_of_many_files_stops_at_its_first_failed_save() {
     no_rules(&toy);
     let reader = Echo::new(1);
     let (ctx, _) = ctx(&toy, reader.clone(), 86);
-    let store_dir = toy.data.join(store::DIR_NAME);
+    // The key's own folder, where its saves write (seventh pass, M11).
+    let store_dir = store::dir_of(&toy.data, &[86; 32]);
     let shut = store_dir.clone();
     *reader.on_map.lock().unwrap() = Some(Box::new(move || chmod(&shut, 0o500)));
     let outcome = rt().block_on(super::read_with(&ctx, &toy.folder));

@@ -43,6 +43,12 @@ export type WikiState = {
   damaged_pages: number;
   /** The wiki is kept in an older form: reading it again rebuilds it, and is paid. */
   older_shape: boolean;
+  /** Told without the key, from counts that name no file: what changed since is not known. */
+  standing_unknown: boolean;
+  /** The kept wiki does not open with this key: left as it is, readings refused until it is forgotten. */
+  unopened: boolean;
+  /** Wikis of this folder kept under another key on this device: never opened, never touched. */
+  other_wikis: number;
 };
 
 export type WikiStatus = {

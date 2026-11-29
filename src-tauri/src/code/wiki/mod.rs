@@ -48,6 +48,8 @@ mod pass5_tests;
 #[cfg(test)]
 mod pass6_tests;
 #[cfg(test)]
+mod pass7_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -345,6 +347,9 @@ impl WikiKey for &'static key::Keychain {
     fn held(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
         (**self).held()
     }
+    fn account(&self) -> Option<&'static str> {
+        (**self).account()
+    }
 }
 
 /// One wiki at a time per folder: two questions at once would each save
@@ -520,6 +525,7 @@ fn unwritable(context: &Context, cause: &str) -> AppError {
 fn admissible(
     context: &Context,
     folder: &Path,
+    dir: &Path,
     snapshot: &Snapshot,
     seen: &Seen,
 ) -> Result<(), AppError> {
@@ -545,28 +551,41 @@ fn admissible(
             ));
         }
     }
-    store::probe(&context.data_dir, folder).map_err(|cause| unwritable(context, &cause))
+    store::probe(dir, folder).map_err(|cause| unwritable(context, &cause))
 }
 
-/// What a piece of work on the wiki will write, at most.
+/// What a piece of work on the wiki is expected to write, and the bound of
+/// its largest file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Room {
     /// The room it needs at once on the store's disk.
     pub needed: u64,
-    /// Its largest file.
+    /// Its largest file, at its bound.
     pub largest: u64,
 }
 
-/// The most a reading (`reading`) or a question of `wiki` over `snapshot`
-/// writes before its last save is done, the index already brought up to
-/// `snapshot` (`read::update_index`, which said what it `cut` again): the
-/// parts it may change (the files cut again, the ones to read, those its
-/// vectors land in, at most
-/// `embed_limit` within `max_usd`), each at its bound once read and
-/// embedded, the folders' pages and the architecture for a reading, and
-/// the manifests. A reading saves several times, a part's last version
-/// beside the one it replaces until the manifest moves: twice. Nothing is
-/// paid to know it (sixth pass, B23).
+/// What a reading (`reading`) or a question of `wiki` over `snapshot` is
+/// expected to write before its last save is done, the index already
+/// brought up to `snapshot` (`read::update_index`, which said what it
+/// `cut` again), and the bound of its largest file (seventh pass, B28).
+///
+/// The parts it may change: the files cut again, the ones to read, those
+/// its vectors land in (at most `embed_limit` within `max_usd`, twice for
+/// a reading, which embeds before and after its pages), and for a reading
+/// the folders' pages and the architecture. Each file's part is counted as
+/// it will be written: as it encodes now (`store::plain_sizes`), a vector
+/// for each one the work embeds there, and for a file to read its page at
+/// its expected size (`store::page_estimate`, the margin written there);
+/// a derived page at its expected size, or as it encodes now and its new
+/// vectors. Then the manifests, at their bound.
+///
+/// A reading is counted twice: a part is written beside the version it
+/// replaces, which goes only once the manifest moves, and a reading writes
+/// each part several times (its passages' vectors, its page, its
+/// sentences' vectors), so at its last save every part it changed is on
+/// disk twice. A question saves once: each part it changes is written
+/// once, beside a version that was already there. Nothing is paid to know
+/// it (sixth pass, B23).
 pub(crate) fn room_for(
     wiki: &Wiki,
     snapshot: &Snapshot,
@@ -575,26 +594,35 @@ pub(crate) fn room_for(
     max_usd: Option<f64>,
     reading: bool,
 ) -> Room {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     let mut files: BTreeSet<&str> = BTreeSet::new();
     for path in cut {
         if let Some((path, _)) = snapshot.get_key_value(path) {
             files.insert(path);
         }
     }
+    let mut to_read: BTreeSet<&str> = BTreeSet::new();
     if reading {
         for (path, _) in read::to_read(wiki, snapshot) {
             if let Some((path, _)) = snapshot.get_key_value(&path) {
                 files.insert(path);
+                to_read.insert(path);
             }
         }
     }
+    let limit = if reading {
+        embed_limit.saturating_mul(2)
+    } else {
+        embed_limit
+    };
+    let mut vectors: BTreeMap<String, u64> = BTreeMap::new();
     let mut derived: BTreeSet<&str> = BTreeSet::new();
-    for (doc, _) in read::embedding_plan(wiki, snapshot, embed_limit, max_usd) {
+    for (doc, _) in read::embedding_plan(wiki, snapshot, limit, max_usd) {
         match doc {
             index::Doc::Passage(i) => {
                 if let Some((path, _)) = snapshot.get_key_value(&wiki.passages[i].path) {
                     files.insert(path);
+                    *vectors.entry(store::chunk_of_file(path)).or_default() += 1;
                 }
             }
             index::Doc::Claim(p, _) => {
@@ -606,49 +634,122 @@ pub(crate) fn room_for(
                 {
                     Some((path, _)) => {
                         files.insert(path);
+                        *vectors.entry(store::chunk_of_file(path)).or_default() += 1;
                     }
                     None => {
                         derived.insert(&page.id);
+                        *vectors.entry(page.id.clone()).or_default() += 1;
                     }
                 }
             }
         }
     }
-    let mut parts: Vec<u64> = files
+    let keys: BTreeSet<String> = files
         .iter()
-        .map(|path| store::chunk_bound(path, &snapshot[*path]))
+        .map(|path| store::chunk_of_file(path))
+        .chain(derived.iter().map(|id| (*id).to_string()))
         .collect();
-    let pages = if reading {
-        snapshot
-            .keys()
-            .map(|path| read::module_of(path))
-            .collect::<BTreeSet<_>>()
-            .len()
-            + 1
-    } else {
-        derived.len()
+    let now = store::plain_sizes(wiki, &keys);
+    let grown = |key: &str| {
+        now.get(key).copied().unwrap_or(0)
+            + vectors.get(key).copied().unwrap_or(0) * (store::vector_bytes() + 8)
     };
-    parts.extend(std::iter::repeat_n(store::derived_page_bound(1), pages));
+    // Each part: what it is expected to take, and its bound.
+    let mut parts: Vec<(String, u64, u64)> = files
+        .iter()
+        .map(|path| {
+            let key = store::chunk_of_file(path);
+            let page = if to_read.contains(path) {
+                store::page_estimate(std::iter::once(*path))
+            } else {
+                0
+            };
+            let expected = store::sealed_size(grown(&key)) + page;
+            (key, expected, store::chunk_bound(path, &snapshot[*path]))
+        })
+        .collect();
+    if reading {
+        let mut modules: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        for (path, text) in snapshot {
+            if read::needs_page(text) {
+                modules.entry(read::module_of(path)).or_default().push(path);
+            }
+        }
+        let all: Vec<&str> = modules.values().flatten().copied().collect();
+        for (module, members) in &modules {
+            if members.len() >= 2 {
+                parts.push((
+                    format!("module:{module}"),
+                    store::page_estimate(members.iter().copied()),
+                    store::page_bound(1, members.iter().copied()),
+                ));
+            }
+        }
+        if !all.is_empty() {
+            parts.push((
+                "architecture".to_string(),
+                store::page_estimate(all.iter().copied()),
+                store::page_bound(1, all.iter().copied()),
+            ));
+        }
+    } else {
+        for id in &derived {
+            let sources = wiki
+                .pages
+                .iter()
+                .find(|page| page.id == *id)
+                .map(|page| page.sources.keys().map(String::as_str).collect::<Vec<_>>())
+                .unwrap_or_default();
+            parts.push((
+                (*id).to_string(),
+                store::sealed_size(grown(id)),
+                store::page_bound(1, sources),
+            ));
+        }
+    }
     let paths: u64 = snapshot.keys().map(|path| path.len() as u64).sum();
-    let manifests = store::manifest_bound(snapshot.len() + pages, paths);
+    // The manifests name every file's part and every derived page's.
+    let derived_parts = parts.len() - files.len();
+    let manifests = store::manifest_bound(snapshot.len() + derived_parts, paths);
     let times = if reading { 2 } else { 1 };
     #[cfg(test)]
-    ROOM_PARTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(
-            wiki.folder.clone(),
-            files
-                .iter()
-                .map(|path| store::chunk_of_file(path))
-                .chain(derived.iter().map(|id| (*id).to_string()))
-                .collect(),
-        );
+    {
+        ROOM_PARTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(wiki.folder.clone(), keys.clone());
+        ROOM_COUNTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                wiki.folder.clone(),
+                parts
+                    .iter()
+                    .map(|(key, expected, bound)| (key.clone(), (*expected, *bound)))
+                    .collect(),
+            );
+    }
     Room {
-        needed: (parts.iter().sum::<u64>() + manifests).saturating_mul(times),
-        largest: parts.iter().copied().max().unwrap_or(0).max(manifests),
+        needed: (parts.iter().map(|(_, expected, _)| expected).sum::<u64>() + manifests)
+            .saturating_mul(times),
+        largest: parts
+            .iter()
+            .map(|(_, _, bound)| *bound)
+            .max()
+            .unwrap_or(0)
+            .max(manifests),
     }
 }
+
+/// Each part the last [`room_for`] of a folder counted, by key: what it
+/// expected the part to take and the part's bound (seventh pass, B27, B28).
+#[cfg(test)]
+pub(crate) static ROOM_COUNTED: LazyLock<Mutex<HashMap<String, Counted>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// What a room counted for each part: what it expected, and its bound.
+#[cfg(test)]
+pub(crate) type Counted = std::collections::BTreeMap<String, (u64, u64)>;
 
 /// The room the work needs, asked of the disk before anything is paid
 /// (sixth pass, B23): the free space of the store's disk read
@@ -670,10 +771,10 @@ fn room(
     if free < needed.needed {
         return Err(unwritable(
             context,
-            &format!(
-                "{} MiB needed, {} MiB free",
-                needed.needed.div_ceil(1024 * 1024),
-                free / (1024 * 1024)
+            &crate::tr!(
+                "{needed} MiB needed, {free} MiB free",
+                needed = needed.needed.div_ceil(1024 * 1024),
+                free = free / (1024 * 1024)
             ),
         ));
     }
@@ -681,9 +782,10 @@ fn room(
     if largest < needed.largest {
         return Err(unwritable(
             context,
-            &format!(
-                "a file of {} bytes needed, at most {largest} allowed",
-                needed.largest
+            &crate::tr!(
+                "a file of {needed} bytes needed, at most {allowed} allowed",
+                needed = needed.largest,
+                allowed = largest
             ),
         ));
     }
@@ -709,14 +811,92 @@ fn store_room_seen(data_dir: &Path, room: Room) {
         .insert(data_dir.to_path_buf(), room);
 }
 
-fn load_or_new(context: &Context, folder: &Path, key: &key::Held) -> Wiki {
-    store::load(&context.data_dir, folder, key).unwrap_or_else(|| Wiki::new(folder))
+/// The wiki a piece of work will save: kept, or new. A manifest of the
+/// key's folder that does not open is refused before anything is paid,
+/// and left as it is (seventh pass, M11).
+fn load_for_writing(context: &Context, folder: &Path, key: &key::Held) -> Result<Wiki, AppError> {
+    let bytes = key.key()?;
+    match store::load_checked(&context.data_dir, folder, &bytes) {
+        Ok(kept) => Ok(kept.unwrap_or_else(|| Wiki::new(folder))),
+        Err(store::Unopened) => Err(store::unopened_error()),
+    }
+}
+
+/// The longest a piece of work waits for another process that holds the
+/// wiki (seventh pass, M10). A question takes about 4 s on the largest
+/// repository measured (the sixth pass's measure); a reading takes minutes,
+/// and a question waiting behind one is better refused, said, than left
+/// hanging past a minute.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What each test's store waits for, instead of [`LOCK_WAIT`].
+#[cfg(test)]
+pub(crate) static LOCK_WAITS: LazyLock<Mutex<HashMap<PathBuf, std::time::Duration>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn lock_wait(data_dir: &Path) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(wait) = LOCK_WAITS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(data_dir)
+    {
+        return *wait;
+    }
+    let _ = data_dir;
+    LOCK_WAIT
+}
+
+/// Holds the wiki of `folder` in the key's folder `dir` for one writer:
+/// taken before the manifest is read, given back once the last save is
+/// written (when the file is dropped), between processes (`flock`,
+/// `LockFileEx`) as `folder_lock` does within one. Another holder is
+/// waited for, at most [`LOCK_WAIT`], then refused before anything is paid
+/// (seventh pass, M10).
+async fn hold_store(
+    context: &Context,
+    dir: &Path,
+    folder: &Path,
+) -> Result<std::fs::File, AppError> {
+    let started = std::time::Instant::now();
+    let wait = lock_wait(&context.data_dir);
+    loop {
+        match store::try_lock(dir, folder) {
+            Ok(Some(held)) => return Ok(held),
+            Ok(None) if started.elapsed() < wait => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            Ok(None) => {
+                return Err(AppError::new(
+                    "code_wiki_busy",
+                    crate::tr!(
+                        "Another program on this device is writing this folder's code wiki, so this waited {seconds} s and stopped: nothing was read or paid. Try again once it is done.",
+                        seconds = wait.as_secs()
+                    ),
+                ))
+            }
+            Err(cause) => return Err(unwritable(context, &cause)),
+        }
+    }
 }
 
 /// Keeps the wiki; a failure is the person's to know (fifth pass, B18),
-/// with its cause.
+/// with its cause. The key's program is remembered beside, so `status`
+/// finds its folder without the keychain (seventh pass, M11).
 fn save(context: &Context, folder: &Path, wiki: &Wiki, key: &key::Held) -> Result<(), AppError> {
-    store::save(&context.data_dir, folder, wiki, key).map(|_| ()).map_err(|error| {
+    let kept = store::save(&context.data_dir, folder, wiki, key);
+    if kept.is_ok() {
+        if let (Some(account), Ok(bytes)) = (context.key.account(), key.key()) {
+            if let Err(error) = store::remember_owner(&context.data_dir, account, &bytes) {
+                // Counted, never fatal: `status` without the key says less.
+                eprintln!(
+                    "code wiki: its folder could not be remembered ({})",
+                    error.code
+                );
+            }
+        }
+    }
+    kept.map(|_| ()).map_err(|error| {
         AppError::new(
             "code_wiki_not_kept",
             crate::tr!(
@@ -771,35 +951,46 @@ pub struct Status {
 /// The folder's wiki as it stands. It never reads or writes a keychain
 /// (second pass, B3): with the key this process already holds, the wiki
 /// itself, its citations checked; without, what the last kept reading
-/// left beside it (`store::Manifest`: digests, no name, no text).
+/// left beside it in its program's folder (`store::Manifest`: counts and
+/// parts, no file, seventh pass, B29), so what changed since is not known
+/// (`standing_unknown`). It takes no lock between processes: a manifest is
+/// written whole and renamed in place (seventh pass, M10).
 pub async fn status_with(context: &Context, folder: &Path) -> Result<Status, AppError> {
     let folder = canonical(folder)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
     let (snapshot, seen) = snapshot_for(context, &folder)?;
+    let dir = store::owner_dir(&context.data_dir, context.key.as_ref());
     let (mut state, pending, spent_usd) = match context.key.held() {
         Some(bytes) => {
-            let wiki = load_or_new(context, &folder, &key::Held::from_bytes(*bytes));
+            let (wiki, unopened) = match store::load_checked(&context.data_dir, &folder, &bytes) {
+                Ok(kept) => (kept.unwrap_or_else(|| Wiki::new(&folder)), false),
+                Err(store::Unopened) => (Wiki::new(&folder), true),
+            };
             let pending = read::to_read(&wiki, &snapshot);
-            (
-                ask::state_of(&wiki, &snapshot, seen.truncated),
-                pending,
-                wiki.spent_usd,
-            )
+            let mut state = ask::state_of(&wiki, &snapshot, seen.truncated);
+            state.unopened = unopened;
+            (state, pending, wiki.spent_usd)
         }
         None => {
-            let manifest = store::load_manifest(&context.data_dir, &folder).unwrap_or_default();
+            let manifest = dir
+                .as_deref()
+                .and_then(|dir| store::load_manifest(dir, &folder));
             let (mut state, pending) =
-                ask::state_of_manifest(&manifest, &folder, &snapshot, seen.truncated);
+                ask::state_of_manifest(manifest.as_ref(), &snapshot, seen.truncated);
             // A part gone or of another size is seen without the key.
-            let (parts, pages) = manifest.missing(&context.data_dir);
-            state.damaged_parts = parts;
-            state.damaged_pages = pages;
-            state.stale_count += pages;
-            (state, pending, manifest.spent_usd)
+            if let (Some(manifest), Some(dir)) = (&manifest, &dir) {
+                let (parts, pages) = manifest.missing(dir);
+                state.damaged_parts = parts;
+                state.damaged_pages = pages;
+                state.stale_count += pages;
+            }
+            (state, pending, manifest.map_or(0.0, |kept| kept.spent_usd))
         }
     };
-    state.older_shape = store::older_shape(&context.data_dir, &folder);
+    // An older wiki is said until this one is read; it is never removed.
+    state.older_shape = !state.read && store::older_shape(&context.data_dir, &folder);
+    state.other_wikis = store::other_wikis(&context.data_dir, &folder, dir.as_deref());
     tell_names(&mut state, &seen);
     let chars: usize = pending.iter().map(|(_, chars)| chars).sum();
     Ok(Status {
@@ -837,10 +1028,14 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
     // its index brought up to the snapshot (both free), the room of what
     // the reading will write (B23). A reading it could not keep is never
     // paid.
-    admissible(context, &folder, &snapshot, &seen)?;
+    let dir = store::dir_of(&context.data_dir, &*key.key()?);
+    admissible(context, &folder, &dir, &snapshot, &seen)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let mut wiki = load_or_new(context, &folder, &key);
+    // One writer between processes too, from before the manifest is read
+    // to after the last save (M10).
+    let _store = hold_store(context, &dir, &folder).await?;
+    let mut wiki = load_for_writing(context, &folder, &key)?;
     let changes = read::update_index(&mut wiki, &snapshot);
     room(
         context,
@@ -929,6 +1124,7 @@ pub async fn ask_with(
     // store is tried once the snapshot is known, before anything is paid
     // (B14, B18).
     let key = sealing(context)?;
+    let dir = store::dir_of(&context.data_dir, &*key.key()?);
     // The agent's question holds its cost on its run's budget before any
     // paid work, atomically: questions asked together never share a
     // remainder. No run guard, or not enough left: refused.
@@ -951,14 +1147,21 @@ pub async fn ask_with(
     let prepared = snapshot_for(context, &folder).and_then(|(snapshot, seen)| {
         #[cfg(test)]
         step("snapshot");
-        admissible(context, &folder, &snapshot, &seen).map(|()| (snapshot, seen))
+        admissible(context, &folder, &dir, &snapshot, &seen).map(|()| (snapshot, seen))
     });
     #[cfg(test)]
     step("admissible");
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let prepared = prepared.and_then(|(snapshot, seen)| {
-        let mut wiki = load_or_new(context, &folder, &key);
+    // One writer between processes too, from before the manifest is read
+    // to after the save (M10).
+    let store_held = match &prepared {
+        Ok(_) => hold_store(context, &dir, &folder).await.map(Some),
+        Err(_) => Ok(None),
+    };
+    let prepared = prepared.and_then(|found| store_held.map(|held| (found, held)));
+    let prepared = prepared.and_then(|((snapshot, seen), held)| {
+        let mut wiki = load_for_writing(context, &folder, &key)?;
         #[cfg(test)]
         step("load");
         let changes = read::update_index(&mut wiki, &snapshot);
@@ -973,10 +1176,10 @@ pub async fn ask_with(
             max_usd,
             false,
         )
-        .map(|()| (snapshot, seen, wiki))
+        .map(|()| (snapshot, seen, wiki, held))
     });
     let worked = match prepared {
-        Ok((snapshot, seen, mut wiki)) => {
+        Ok((snapshot, seen, mut wiki, _store)) => {
             let before = wiki.spent_usd;
             #[cfg(test)]
             step("room");
@@ -1002,6 +1205,8 @@ pub async fn ask_with(
             .await
             .map(|mut answer| {
                 tell_names(&mut answer.wiki, &seen);
+                answer.wiki.other_wikis =
+                    store::other_wikis(&context.data_dir, &folder, Some(&dir));
                 answer.note = ask::note_of(&answer.wiki);
                 answer
             });
@@ -1064,9 +1269,15 @@ fn trace_start() -> impl FnMut(&str) {
 /// Forgets the folder's wiki.
 pub async fn forget_with(context: &Context, folder: &Path) -> Result<bool, AppError> {
     let folder = canonical(folder)?;
+    // Its own folder only, found as `status` finds it, never by asking the
+    // keychain (second pass, B3; seventh pass, M11): none, nothing kept.
+    let Some(dir) = store::owner_dir(&context.data_dir, context.key.as_ref()) else {
+        return Ok(false);
+    };
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    store::forget(&context.data_dir, &folder)
+    let _store = hold_store(context, &dir, &folder).await?;
+    store::forget(&dir, &folder)
 }
 
 /// Whether the repository map goes into the answers (ADR-0144's measure).

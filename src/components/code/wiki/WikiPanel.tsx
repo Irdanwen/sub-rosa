@@ -93,6 +93,28 @@ function heldBackNotes(wiki: WikiState): string[] {
       ),
     );
   }
+  if (wiki.unopened) {
+    notes.push(
+      t(
+        "This folder's kept wiki cannot be opened with this device's key, so it is left as it is and nothing is read. Forget it to read the folder again.",
+      ),
+    );
+  }
+  if (wiki.standing_unknown) {
+    notes.push(
+      t(
+        "What changed since the last reading is told once the wiki is opened: ask it a question, or read the folder.",
+      ),
+    );
+  }
+  if (wiki.other_wikis > 0 && !wiki.read) {
+    notes.push(
+      t(
+        "This device keeps {count} other wikis of this folder under another key (another program's, or a key made again): they are left as they are, and this one is read and paid for on its own.",
+        { count: wiki.other_wikis },
+      ),
+    );
+  }
   if (wiki.older_shape) {
     notes.push(
       t(
@@ -181,14 +203,19 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
             ? t("Reading the state of this folder's wiki.")
             : !wiki.read
               ? t("This folder has not been read into a wiki yet.")
-              : wiki.stale_count > 0
-                ? t("The wiki is out of date: {count} files or pages changed since it was read.", {
-                    count: wiki.stale_count,
-                  })
-                : t("The wiki is up to date: {pages} pages over {files} files.", {
-                    pages: wiki.pages,
-                    files: wiki.files,
-                  })}
+              : wiki.standing_unknown
+                ? t("The wiki keeps {pages} pages.", { pages: wiki.pages })
+                : wiki.stale_count > 0
+                  ? t(
+                      "The wiki is out of date: {count} files or pages changed since it was read.",
+                      {
+                        count: wiki.stale_count,
+                      },
+                    )
+                  : t("The wiki is up to date: {pages} pages over {files} files.", {
+                      pages: wiki.pages,
+                      files: wiki.files,
+                    })}
         </p>
         {status && status.to_read > 0 ? (
           <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={read}>

@@ -1230,11 +1230,12 @@ fn audit3_store_a_wiki_of_shape_2_is_read_again_without_leak() {
     bytes.extend_from_slice(&1u32.to_le_bytes());
     bytes.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&sealed);
-    let path = store::path_of(&toy.data, &toy.folder);
+    // Where shapes 1 to 5 kept it (seventh pass: never touched since).
+    let path = store::legacy_path_of(&toy.data, &toy.folder);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     std::fs::write(
-        store::manifest_path(&toy.data, &toy.folder),
+        path.with_extension("state"),
         serde_json::json!({"version": 2, "pages": 1, "spent_usd": 1.25, "read": [], "known": []})
             .to_string(),
     )

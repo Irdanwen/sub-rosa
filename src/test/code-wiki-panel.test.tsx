@@ -37,6 +37,9 @@ const STATE = {
   damaged_parts: 0,
   damaged_pages: 0,
   older_shape: false,
+  standing_unknown: false,
+  unopened: false,
+  other_wikis: 0,
 };
 
 const STATUS = {
@@ -235,5 +238,64 @@ describe("the code wiki panel", () => {
         "This folder has 4321 files the wiki would read, and it reads at most 4000. Open one of its folders instead.",
       ),
     ).toBeTruthy();
+  });
+
+  it("says a single file left out for its bytes (seventh pass, B30: t1)", async () => {
+    const status = {
+      ...STATUS,
+      wiki: { ...STATE, not_text: ["docs/huge.txt"], not_text_count: 1 },
+    };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "1 files are not text the wiki reads (larger than 192 KiB, not UTF-8, or holding a NUL byte), so it leaves them out: docs/huge.txt",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says a wiki that does not open, a state told without the key, and the other keys' wikis (seventh pass, M11, B29)", async () => {
+    const status = {
+      ...STATUS,
+      wiki: { ...STATE, unopened: true, standing_unknown: true, other_wikis: 1 },
+    };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    expect(await screen.findByText("This folder has not been read into a wiki yet.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This folder's kept wiki cannot be opened with this device's key, so it is left as it is and nothing is read. Forget it to read the folder again.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "What changed since the last reading is told once the wiki is opened: ask it a question, or read the folder.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This device keeps 1 other wikis of this folder under another key (another program's, or a key made again): they are left as they are, and this one is read and paid for on its own.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("tells a wiki read whose standing is not known without the key (seventh pass, B29)", async () => {
+    const status = {
+      ...STATUS,
+      to_read: 0,
+      wiki: { ...STATE, read: true, pages: 7, standing_unknown: true },
+    };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    expect(await screen.findByText("The wiki keeps 7 pages.")).toBeTruthy();
+    expect(screen.queryByText(/up to date/)).toBeNull();
+  });
+
+  it("says nothing of the other keys' wikis once this one is read", async () => {
+    const status = { ...STATUS, wiki: { ...STATE, read: true, pages: 2, other_wikis: 1 } };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    await screen.findByText("The wiki is up to date: 2 pages over 12 files.");
+    expect(screen.queryByText(/other wikis of this folder/)).toBeNull();
   });
 });
