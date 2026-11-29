@@ -46,6 +46,7 @@ pub mod agents_md;
 pub mod commands;
 pub mod context_scan;
 pub mod distill;
+pub mod runtime_judge;
 
 #[cfg(test)]
 mod gate_tests;
@@ -53,6 +54,8 @@ mod gate_tests;
 mod pass2_tests;
 #[cfg(test)]
 mod pass3_tests;
+#[cfg(all(test, unix))]
+mod pass4_tests;
 #[cfg(test)]
 mod tests;
 
@@ -174,23 +177,17 @@ pub enum Learned {
 }
 
 impl Learned {
-    /// What a refusal and a duplicate are compared on: the rule as written,
-    /// through [`normal`]. A reminder is compared on the parts it is about
+    /// What a refusal is compared on: the rule as written through `form`
+    /// ([`normal`] or [`normal_upper`]), a reminder on the parts it is about
     /// (`prints`, the prints of the parts its signals cite).
-    #[must_use]
-    pub fn key_with(&self, prints: &[String]) -> String {
+    fn key_through(&self, prints: &[String], form: fn(&str) -> String) -> String {
         match self {
-            Self::Instruction { sentence } => format!("instruction:{}", normal(sentence)),
+            Self::Instruction { sentence } => format!("instruction:{}", form(sentence)),
             Self::Permission {
                 tool,
                 pattern,
                 action,
-            } => format!(
-                "rule:{}:{}:{}",
-                normal(action),
-                normal(tool),
-                normal(pattern)
-            ),
+            } => format!("rule:{}:{}:{}", form(action), form(tool), form(pattern)),
             Self::Reminder => {
                 let mut prints = prints.to_vec();
                 prints.sort();
@@ -200,10 +197,34 @@ impl Learned {
         }
     }
 
+    /// What a refusal is compared on: [`normal`] (third pass, B2).
+    #[must_use]
+    pub fn key_with(&self, prints: &[String]) -> String {
+        self.key_through(prints, normal)
+    }
+
     /// [`Self::key_with`], no part named.
     #[must_use]
     pub fn key(&self) -> String {
         self.key_with(&[])
+    }
+
+    /// Whether this rule looks like `other` to a reader (fourth pass, B2):
+    /// alike through [`normal`] or [`normal_upper`]. What a refusal holds
+    /// across.
+    #[must_use]
+    pub fn alike(&self, prints: &[String], other: &Self, other_prints: &[String]) -> bool {
+        [normal, normal_upper, normal_folded]
+            .iter()
+            .any(|form| self.key_through(prints, *form) == other.key_through(other_prints, *form))
+    }
+
+    /// What a pending or kept rule is compared on to be the same one: its
+    /// words through [`plain`] only (fourth pass, B2). A rule that only looks
+    /// like another is not the same.
+    #[must_use]
+    pub fn same(&self, prints: &[String], other: &Self, other_prints: &[String]) -> bool {
+        self.key_through(prints, plain) == other.key_through(other_prints, plain)
     }
 }
 
@@ -237,7 +258,7 @@ pub fn fold(text: &str) -> String {
             '\u{3002}' | '\u{ff61}' => '.',
             '\u{3001}' | '\u{ff64}' => ',',
             '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' => '-',
-            c if c.is_whitespace() => ' ',
+            c if c.is_whitespace() || fills_a_space(c) => ' ',
             c => c,
         };
         out.push(plain);
@@ -248,19 +269,33 @@ pub fn fold(text: &str) -> String {
         .to_lowercase()
 }
 
-/// [`fold`], then the confusables skeleton of Unicode UTS #39 (a Cyrillic
-/// `а` is a Latin `a`; the default ignorables, a variation selector among
-/// them, go), lowercased again, the combining marks out, its closing
-/// punctuation and its surrounding quotes off: what a refusal and a
-/// duplicate are compared on (third pass, B2). A refusal holds in another
-/// script; nothing written is ever this form.
-#[must_use]
-pub fn normal(text: &str) -> String {
+/// The fillers of Hangul that show as nothing or as a space (U+115F,
+/// U+1160, U+3164, U+FFA0): read as a space wherever words are compared
+/// (fourth pass, B2), never dropped, so `cat\u{3164}.env` is `cat .env`.
+fn fills_a_space(c: char) -> bool {
+    matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
+}
+
+/// The confusables skeleton of Unicode UTS #39 of `text` as written, its
+/// fillers read as spaces: before any folding (fourth pass, B2), since NFKC
+/// turns a lunate sigma `ϲ`, which the skeleton reads as `c`, into a final
+/// sigma it does not.
+fn skeleton_of(text: &str) -> String {
+    let spaced: String = text
+        .chars()
+        .map(|c| if fills_a_space(c) { ' ' } else { c })
+        .collect();
+    unicode_security::confusable_detection::skeleton(&spaced).collect()
+}
+
+/// A skeleton finished into a key: [`fold`], the skeleton again (a full
+/// width letter is a plain one only once folded), the combining marks out,
+/// folded again, its closing punctuation and its surrounding quotes off.
+fn finish(skeleton: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
-    let folded = fold(text);
-    let skeleton: String = unicode_security::confusable_detection::skeleton(&folded).collect();
-    let bare: String = skeleton
+    let again = skeleton_of(&fold(skeleton));
+    let bare: String = again
         .to_lowercase()
         .nfd()
         .filter(|c| {
@@ -275,20 +310,52 @@ pub fn normal(text: &str) -> String {
         .to_string()
 }
 
-/// The characters that end a sentence.
-fn ends_a_sentence(c: char) -> bool {
-    matches!(
-        c,
-        '.' | '!' | '?' | '\u{2026}' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff0e}'
-    )
+/// What a refusal is compared on (third pass, B2; fourth pass, B2): the
+/// skeleton of UTS #39 of the text as written, BEFORE any case folding,
+/// then finished ([`finish`]): a Cyrillic `а` is a Latin `a`, a lunate
+/// sigma `ϲ` a `c`, `rn` an `m`. Nothing written is ever this form.
+#[must_use]
+pub fn normal(text: &str) -> String {
+    finish(&skeleton_of(text))
 }
 
-/// The full stops of scripts written without a space after them.
-fn ends_without_space(c: char) -> bool {
-    matches!(c, '\u{3002}' | '\u{ff01}' | '\u{ff1f}')
+/// [`normal`] of the text's capitals: a small letter whose capital is the
+/// sosie of a Latin capital (`τ` and `Τ`, `ꮯ` and `Ꮯ`) meets it there.
+#[must_use]
+pub fn normal_upper(text: &str) -> String {
+    finish(&skeleton_of(&text.to_uppercase()))
 }
 
-/// What may close a sentence after its stop: a quotation mark, a bracket.
+/// The third pass's form: [`fold`] first, then the skeleton ([`finish`]):
+/// an ideographic stop is a full stop only once folded.
+#[must_use]
+pub fn normal_folded(text: &str) -> String {
+    finish(&skeleton_of(&fold(text)))
+}
+
+/// Whether two texts look alike to a reader: equal through [`normal`],
+/// through [`normal_upper`] or through [`normal_folded`]. A refusal holds
+/// across what looks alike; a line that only looks like another is never
+/// taken for it (fourth pass, B2): the card shows both and asks.
+#[must_use]
+pub fn alike(one: &str, other: &str) -> bool {
+    normal(one) == normal(other)
+        || normal_upper(one) == normal_upper(other)
+        || normal_folded(one) == normal_folded(other)
+}
+
+/// What a line is the same as: its words through [`fold`], its closing
+/// punctuation and its surrounding quotes off (fourth pass, B2: equality,
+/// never a likeness). `UI copy has no em dash.` is `ui copy has no em dash`.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    fold(text)
+        .trim_matches(|c: char| matches!(c, '"' | '.' | '!' | '?' | ';' | ':' | ',' | ' '))
+        .to_string()
+}
+
+/// What may close a sentence after its stop: a quotation mark, a bracket
+/// (a question is still a question behind them).
 fn closes_a_sentence(c: char) -> bool {
     matches!(
         c,
@@ -305,8 +372,9 @@ fn closes_a_sentence(c: char) -> bool {
     )
 }
 
-/// The breaks of a line, of every kind: a sentence that holds one is never
-/// written, and never flattened either (third pass, B3).
+/// The breaks of a line, of every kind: what ends a paragraph of the
+/// person's (fourth pass, M3), and what a rule the person edits may never
+/// hold (third pass, B3).
 #[must_use]
 pub fn breaks_a_line(c: char) -> bool {
     matches!(
@@ -315,58 +383,20 @@ pub fn breaks_a_line(c: char) -> bool {
     )
 }
 
-/// The person's words, split into the sentences the model may name and the
-/// app may copy (third pass, M1): a sentence ends at a stop (`.`, `!`, `?`,
-/// `…`, and the ideographic and full width ones), and the quotation marks or
-/// brackets that close it, followed by the end, or by a space and anything
-/// but a lower case letter; the ideographic stops need no space. Each sentence is the person's text between two
-/// ends, its outer spaces off, nothing else changed: a line break inside it
-/// stays (and makes it one Sub Rosa never writes).
+/// The person's words, split into the paragraphs the model may name and the
+/// app may copy (fourth pass, M3): only at a line break, of any kind. No
+/// punctuation ends a paragraph, so `U.S. East`, `e.g. Git` and a sentence
+/// that means nothing alone stay inside the paragraph that holds them. Each
+/// paragraph is the person's text between two breaks, its outer spaces
+/// off, nothing else changed; an empty one is no paragraph.
 #[must_use]
-pub fn sentences(words: &str) -> Vec<String> {
-    let chars: Vec<(usize, char)> = words.char_indices().collect();
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut index = 0usize;
-    while index < chars.len() {
-        let (_, c) = chars[index];
-        if !ends_a_sentence(c) {
-            index += 1;
-            continue;
-        }
-        let mut end = index + 1;
-        while end < chars.len() && ends_a_sentence(chars[end].1) {
-            end += 1;
-        }
-        while end < chars.len() && closes_a_sentence(chars[end].1) {
-            end += 1;
-        }
-        let at_end = end >= chars.len();
-        // A space, then anything but a lower case letter: `generate_handler!
-        // lists` and `files. the agent` stay one sentence, so no piece of
-        // one is ever named alone.
-        let spaced = !at_end
-            && chars[end].1.is_whitespace()
-            && !chars[end..]
-                .iter()
-                .map(|(_, c)| *c)
-                .find(|c| !c.is_whitespace())
-                .is_some_and(char::is_lowercase);
-        if at_end || spaced || ends_without_space(chars[end - 1].1) || ends_without_space(c) {
-            let stop = if at_end { words.len() } else { chars[end].0 };
-            let sentence = words[start..stop].trim();
-            if !sentence.is_empty() {
-                out.push(sentence.to_string());
-            }
-            start = stop;
-        }
-        index = end;
-    }
-    let rest = words[start..].trim();
-    if !rest.is_empty() {
-        out.push(rest.to_string());
-    }
-    out
+pub fn paragraphs(words: &str) -> Vec<String> {
+    words
+        .split(breaks_a_line)
+        .map(str::trim)
+        .filter(|paragraph| !paragraph.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Where a proposal comes from: one gesture of one run.
@@ -766,6 +796,9 @@ pub enum Refusal {
     RefusedBefore,
     /// It is already pending or accepted.
     Duplicate,
+    /// A permission rule from the person's words whose paragraph is not
+    /// proposed beside it: it never stands for the words (fourth pass, B1).
+    WithoutTheirWords,
 }
 
 /// Whether `rule` would permit or widen anything. An instruction never
@@ -782,14 +815,17 @@ pub fn widens(rule: &Learned) -> bool {
     }
 }
 
-/// The longest sentence Sub Rosa copies.
-pub const MAX_SENTENCE_CHARS: usize = MAX_RULE_CHARS;
+/// The longest paragraph Sub Rosa copies (fourth pass, M3: a paragraph,
+/// not a sentence, so a little more room than a rule's).
+pub const MAX_SENTENCE_CHARS: usize = 2 * MAX_RULE_CHARS;
 
-/// Whether `sentence` is one Sub Rosa copies into `AGENTS.md` as it is:
-/// one sentence of at most [`MAX_SENTENCE_CHARS`], with a letter or a
-/// digit, no line break of any kind (refused, never flattened), no control
-/// or format character, not a question, and nothing that would open a block
-/// of the file (a code fence, an HTML comment).
+/// Whether `sentence` (one paragraph of the person's) is one Sub Rosa
+/// copies into the project's context file as it is: at most
+/// [`MAX_SENTENCE_CHARS`], with a letter or a digit, no line break of any
+/// kind (refused, never flattened), no control or format character, not a
+/// question, and nothing that would open a block of the file (a code
+/// fence, an HTML comment). Its punctuation inside is the person's: no stop
+/// makes it two (fourth pass, M3).
 pub fn sentence_well_formed(sentence: &str) -> Result<(), Refusal> {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
     if sentence.chars().any(breaks_a_line) {
@@ -813,7 +849,6 @@ pub fn sentence_well_formed(sentence: &str) -> Result<(), Refusal> {
         && !trimmed
             .chars()
             .any(|c| c.is_control() || c.general_category() == GeneralCategory::Format)
-        && sentences(trimmed).len() == 1
         && !opens_a_block;
     if fits {
         Ok(())
@@ -945,7 +980,7 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
     if let Learned::Instruction { sentence } = &candidate.rule {
         let theirs = words
             .iter()
-            .any(|said| sentences(said).iter().any(|one| one == sentence));
+            .any(|said| paragraphs(said).iter().any(|one| one == sentence));
         if !theirs {
             return Err(Refusal::NotTheirWords);
         }
@@ -954,27 +989,35 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
     if holds_secret(&candidate.rule) {
         return Err(Refusal::HoldsSecret);
     }
-    // Never twice: a refusal holds, a pending or kept rule is not repeated.
-    let key = candidate
-        .rule
-        .key_with(&prints_of(project, &candidate.from));
+    // Never twice: a refusal holds across what looks alike (any script,
+    // any case); a pending or kept rule is not repeated, but only one that
+    // is the same, never one that only looks like it (fourth pass, B2).
+    let mine = prints_of(project, &candidate.from);
     for proposal in &project.proposals {
         let prints: Vec<String> = proposal
             .from
             .iter()
             .map(|origin| origin.part_print.clone())
             .collect();
-        let keys = [
-            proposal.rule.key_with(&prints),
-            proposal.proposed.key_with(&prints),
-        ];
-        if !keys.contains(&key) {
-            continue;
+        let forms = [&proposal.rule, &proposal.proposed];
+        match proposal.state {
+            State::Refused | State::Withdrawn => {
+                if forms
+                    .iter()
+                    .any(|form| candidate.rule.alike(&mine, form, &prints))
+                {
+                    return Err(Refusal::RefusedBefore);
+                }
+            }
+            State::Pending | State::Accepted => {
+                if forms
+                    .iter()
+                    .any(|form| candidate.rule.same(&mine, form, &prints))
+                {
+                    return Err(Refusal::Duplicate);
+                }
+            }
         }
-        return Err(match proposal.state {
-            State::Refused | State::Withdrawn => Refusal::RefusedBefore,
-            State::Pending | State::Accepted => Refusal::Duplicate,
-        });
     }
     Ok(Grounds {
         from: cited.into_iter().map(Provenance::of).collect(),
@@ -1007,9 +1050,88 @@ fn tidy(rule: &Learned) -> Learned {
     }
 }
 
+/// The person's paragraphs in the worded signals `from` cites, with the
+/// signal each is in.
+fn worded_paragraphs(project: &Project, from: &[String]) -> Vec<(String, String)> {
+    project
+        .signals
+        .iter()
+        .filter(|signal| from.contains(&signal.id) && signal.worded())
+        .filter_map(|signal| Some((signal.id.clone(), signal.words.clone()?)))
+        .flat_map(|(id, words)| {
+            paragraphs(&words)
+                .into_iter()
+                .map(move |paragraph| (id.clone(), paragraph))
+        })
+        .collect()
+}
+
+/// What a permission rule drawn from the person's words stands beside
+/// (fourth pass, B1): the instruction of the paragraph that says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Beside {
+    /// Not a permission from words: it stands alone.
+    Alone,
+    /// The instruction at this place of the list.
+    At(usize),
+    /// No paragraph to propose beside it: never proposed alone.
+    Missing,
+}
+
+/// `candidates`, each permission rule from the person's words given the
+/// instruction of its paragraph (fourth pass, B1): the one the reply named
+/// just before it (`distill::parse` puts it there), else the one paragraph
+/// its signals hold. A permission whose paragraph cannot be told is never
+/// proposed alone.
+fn with_their_words(project: &Project, candidates: &[Candidate]) -> Vec<(Candidate, Beside)> {
+    let mut out: Vec<(Candidate, Beside)> = Vec::new();
+    for candidate in candidates {
+        let candidate = Candidate {
+            rule: tidy(&candidate.rule),
+            from: candidate.from.clone(),
+            why: candidate.why.clone(),
+        };
+        let worded = worded_paragraphs(project, &candidate.from);
+        if !matches!(candidate.rule, Learned::Permission { .. }) || worded.is_empty() {
+            out.push((candidate, Beside::Alone));
+            continue;
+        }
+        let named = out.last().and_then(|(previous, _)| match &previous.rule {
+            Learned::Instruction { sentence }
+                if previous.from.iter().all(|id| candidate.from.contains(id))
+                    && worded.iter().any(|(_, paragraph)| paragraph == sentence) =>
+            {
+                Some(out.len() - 1)
+            }
+            _ => None,
+        });
+        let beside = match (named, worded.as_slice()) {
+            (Some(at), _) => Beside::At(at),
+            (None, [(signal, paragraph)]) => {
+                out.push((
+                    Candidate {
+                        rule: Learned::Instruction {
+                            sentence: paragraph.clone(),
+                        },
+                        from: vec![signal.clone()],
+                        why: candidate.why.clone(),
+                    },
+                    Beside::Alone,
+                ));
+                Beside::At(out.len() - 1)
+            }
+            (None, _) => Beside::Missing,
+        };
+        out.push((candidate, beside));
+    }
+    out
+}
+
 /// Admits `candidates` into `project` as pending proposals, each through
 /// [`judge`]; `handed` are the signals the distillation read, marked
-/// distilled whatever came of it.
+/// distilled whatever came of it. A permission rule from the person's
+/// words is proposed only beside the instruction of their paragraph, now
+/// or already (fourth pass, B1).
 pub fn admit(
     project: &mut Project,
     candidates: &[Candidate],
@@ -1018,16 +1140,23 @@ pub fn admit(
     prompt_version: &str,
 ) -> Admitted {
     let mut admitted = Admitted::default();
-    for candidate in candidates {
-        let candidate = Candidate {
-            rule: tidy(&candidate.rule),
-            from: candidate.from.clone(),
-            why: candidate.why.clone(),
-        };
+    let listed = with_their_words(project, candidates);
+    let mut outcomes: Vec<Result<(), Refusal>> = Vec::with_capacity(listed.len());
+    for (candidate, beside) in &listed {
         if project.proposals.len() >= MAX_PROPOSALS {
             break;
         }
-        match judge(project, &candidate) {
+        let words_stand = match beside {
+            Beside::Alone => true,
+            Beside::At(at) => matches!(outcomes.get(*at), Some(Ok(()) | Err(Refusal::Duplicate))),
+            Beside::Missing => false,
+        };
+        let judged = if words_stand {
+            judge(project, candidate)
+        } else {
+            Err(Refusal::WithoutTheirWords)
+        };
+        match judged {
             Ok(Grounds { from, basis }) => {
                 let home = rules_home();
                 let proposal = Proposal {
@@ -1052,8 +1181,12 @@ pub fn admit(
                 };
                 project.proposals.push(proposal.clone());
                 admitted.proposed.push(proposal);
+                outcomes.push(Ok(()));
             }
-            Err(refusal) => admitted.refused.push((candidate.rule.key(), refusal)),
+            Err(refusal) => {
+                admitted.refused.push((candidate.rule.key(), refusal));
+                outcomes.push(Err(refusal));
+            }
         }
     }
     for signal in &mut project.signals {
@@ -1073,6 +1206,9 @@ pub fn admit(
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Answer {
     Accept,
+    /// Accepted after the card showed a line of the file that only looks
+    /// like this one: the person says it is another rule (fourth pass, B2).
+    AcceptBeside,
     /// Accepted as the person rewrote it: for an instruction, the sentence
     /// they typed (one sentence, theirs); for a reminder, the instruction
     /// or the permission rule they write themselves.
@@ -1111,6 +1247,20 @@ pub enum AnswerError {
     /// `AGENTS.md` ends inside a code block or an HTML comment, where the
     /// rule would land (third pass, B4): never written.
     Unclosed,
+    /// The runtime loads a context file Sub Rosa does not write (fourth
+    /// pass, M2): never a new `AGENTS.md` that would hide it.
+    Elsewhere {
+        file: String,
+    },
+    /// The file's section holds a line that only looks like this one
+    /// (fourth pass, B2): the card shows both and asks.
+    Resembles {
+        file: String,
+        existing: String,
+    },
+    /// The installed runtime could not be asked (fourth pass, M1): nothing
+    /// is written.
+    Unjudged(runtime_judge::Unjudged),
     Store(String),
 }
 
@@ -1122,6 +1272,7 @@ pub fn answer(
     id: &str,
     answer: &Answer,
     _by: &crate::code::auto::authority::PersonGesture,
+    runtime: Option<&runtime_judge::Runtime>,
 ) -> Result<Proposal, AnswerError> {
     let key = project_key(root).map_err(AnswerError::Store)?;
     let _held = LOCK
@@ -1150,7 +1301,7 @@ pub fn answer(
             }
             next.state = State::Withdrawn;
         }
-        Answer::Accept | Answer::Edit { .. } => {
+        Answer::Accept | Answer::AcceptBeside | Answer::Edit { .. } => {
             if current.state != State::Pending {
                 return Err(AnswerError::NotPending);
             }
@@ -1174,15 +1325,23 @@ pub fn answer(
                 return Err(AnswerError::Refused(Refusal::KindRefused));
             }
             if let Some(line) = line(&next.rule) {
-                let appended = agents_md::append(root, &line).map_err(|refusal| match refusal {
-                    agents_md::Refused::SharedName => AnswerError::SharedName,
-                    agents_md::Refused::Unclosed => AnswerError::Unclosed,
-                    agents_md::Refused::WouldSilence { findings, already } => {
-                        AnswerError::WouldSilence { findings, already }
-                    }
-                    agents_md::Refused::Other(message) => AnswerError::NotWritten(message),
-                })?;
-                next.written = Some(agents_md::FILE.to_string());
+                let beside = matches!(answer, Answer::AcceptBeside);
+                let appended = agents_md::append(root, &line, runtime, beside).map_err(
+                    |refusal| match refusal {
+                        agents_md::Refused::SharedName => AnswerError::SharedName,
+                        agents_md::Refused::Unclosed => AnswerError::Unclosed,
+                        agents_md::Refused::WouldSilence { findings, already } => {
+                            AnswerError::WouldSilence { findings, already }
+                        }
+                        agents_md::Refused::Elsewhere { file } => AnswerError::Elsewhere { file },
+                        agents_md::Refused::Resembles { file, existing } => {
+                            AnswerError::Resembles { file, existing }
+                        }
+                        agents_md::Refused::Unjudged(why) => AnswerError::Unjudged(why),
+                        agents_md::Refused::Other(message) => AnswerError::NotWritten(message),
+                    },
+                )?;
+                next.written = Some(appended.readers.file.clone());
                 next.already_there = appended.already;
                 next.readers = Some(appended.readers);
             }
@@ -1345,7 +1504,11 @@ pub fn rules_for(root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
 /// the window: each instruction with the engines that read its line in this
 /// folder as it stands (third pass, B1), as the file would be with it when
 /// it is pending.
-pub fn listed(store: &Path, root: &Path) -> Result<Vec<Proposal>, String> {
+pub fn listed(
+    store: &Path,
+    root: &Path,
+    runtime: Option<&runtime_judge::Runtime>,
+) -> Result<Vec<Proposal>, String> {
     let key = project_key(root)?;
     let store = load(store)?;
     let mut out: Vec<Proposal> = store
@@ -1360,11 +1523,17 @@ pub fn listed(store: &Path, root: &Path) -> Result<Vec<Proposal>, String> {
                 .collect()
         })
         .unwrap_or_default();
-    for proposal in &mut out {
-        if let Some(line) = line(&proposal.rule) {
-            if let Some(readers) = agents_md::readers_of(root, &line) {
-                proposal.readers = Some(readers);
-            }
+    // One question to the runtime for every line (fourth pass, M1).
+    let lines: Vec<(usize, String)> = out
+        .iter()
+        .enumerate()
+        .filter_map(|(at, proposal)| Some((at, line(&proposal.rule)?)))
+        .collect();
+    let texts: Vec<String> = lines.iter().map(|(_, line)| line.clone()).collect();
+    let readers = agents_md::readers_of(root, &texts, runtime);
+    for ((at, _), readers) in lines.iter().zip(readers) {
+        if let Some(readers) = readers {
+            out[*at].readers = Some(readers);
         }
     }
     Ok(out)

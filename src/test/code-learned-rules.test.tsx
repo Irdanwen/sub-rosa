@@ -91,7 +91,7 @@ describe("learned rules", () => {
     };
     const accepted = learnedReadersText({ state: "accepted", readers: none });
     expect(accepted).toBe(
-      "In AGENTS.md, but no engine reads it in this folder. The agent reads .hermes.md first in this folder, not AGENTS.md. Claude Code and opencode read only the start of AGENTS.md, and this line is past it.",
+      "In AGENTS.md, but no engine reads it in this folder. The agent reads .hermes.md in this folder, a file Sub Rosa does not write. Claude Code and opencode read only the start of AGENTS.md, and this line is past it.",
     );
     expect(accepted).not.toContain("Accepted, written in");
     expect(
@@ -101,6 +101,67 @@ describe("learned rules", () => {
         readers: { runtime: yes, engines: yes },
       }),
     ).toBe("Already in AGENTS.md: nothing was written.");
+  });
+
+  it("names the file the agent's runtime loads, and says when it cannot be asked", () => {
+    const yes = { reads: "yes" as const };
+    expect(
+      learnedReadersText({
+        state: "pending",
+        readers: { file: "CLAUDE.md", runtime: yes, engines: yes },
+      }),
+    ).toBe("The agent and the command-line engines read CLAUDE.md in this folder.");
+    expect(
+      learnedReadersText({
+        state: "accepted",
+        written: "CLAUDE.md",
+        readers: { file: "CLAUDE.md", runtime: yes, engines: yes },
+      }),
+    ).toBe("Accepted, written in CLAUDE.md. Sub Rosa asks again whether you trust this folder.");
+    expect(
+      learnedReadersText({
+        state: "pending",
+        readers: {
+          file: ".hermes.md",
+          runtime: { reads: "cut" },
+          engines: { reads: "not_read" },
+        },
+      }),
+    ).toBe(
+      "No engine would read this line in this folder. The agent reads only the start and the end of .hermes.md, and this line is in the middle. Claude Code and opencode do not read .hermes.md.",
+    );
+    expect(
+      learnedReadersText({
+        state: "pending",
+        readers: { runtime: { reads: "unjudged" }, engines: { reads: "not_read" } },
+      }),
+    ).toContain(
+      "Sub Rosa cannot ask the agent's runtime right now, so it writes nothing until it can.",
+    );
+  });
+
+  it("shows a line that only looks like the rule, and writes the rule only when told", async () => {
+    const alike: LearnedProposal = {
+      ...pending,
+      readers: {
+        file: "CLAUDE.md",
+        runtime: { reads: "yes" },
+        engines: { reads: "yes" },
+        resembles: "Never put a semicolon in a migration comment!",
+      },
+    };
+    invoke.mockResolvedValue([alike]);
+    render(createElement(LearnedRules, { sessionId: "chat-1" }));
+    await screen.findByText(
+      "CLAUDE.md already has a line that looks like this one: Never put a semicolon in a migration comment! Write yours only if it is another rule.",
+    );
+    expect(screen.queryByRole("button", { name: "Accept and write CLAUDE.md" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Write mine too" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("code_learned_rules", {
+        request: { action: "answer", sessionId: "chat-1", id: "r-1", answer: "accept_beside" },
+      }),
+    );
   });
 
   it("attributes a rule to a comment only when Rust does", () => {
@@ -135,7 +196,7 @@ describe("learned rules", () => {
     expect(screen.getByRole("button", { name: "Accept and write AGENTS.md" })).toBeTruthy();
     expect(
       screen.getByText(
-        "Accepting copies your sentence into AGENTS.md as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
+        "Accepting copies your paragraph into AGENTS.md as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
       ),
     ).toBeTruthy();
     // A permission rule writes no file: its button says only "Accept".

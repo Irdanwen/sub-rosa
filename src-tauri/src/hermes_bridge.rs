@@ -41,7 +41,7 @@ const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
 // the audited pin-to-tag compatibility delta. (The fork bundles the pinned
 // runtime unpatched, so upstream's HERMES_RUNTIME_PATCH_SET / patched-source
 // hashes are intentionally absent.)
-const HERMES_AGENT_INSTALL_COMMIT: &str = "3ef6bbd201263d354fd83ec55b3c306ded2eb72a";
+pub(crate) const HERMES_AGENT_INSTALL_COMMIT: &str = "3ef6bbd201263d354fd83ec55b3c306ded2eb72a";
 /// The fork's patches a managed runtime carries (`scripts/patch-hermes-*.sh`,
 /// mirrored in `hermes_bridge/managed_install.*`). Recorded in `runtime.json`:
 /// a runtime installed before a patch was added is reinstalled, not kept.
@@ -8017,12 +8017,12 @@ mod jail_reaper;
 // folder's hook at its deadline (`jailed_run`).
 #[cfg_attr(not(test), allow(dead_code))]
 mod jail_reaper_gate;
-#[cfg(test)]
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 mod jail_runtime_tests;
 #[allow(dead_code)]
 pub(crate) mod jailed_git;
 // A trusted folder's hooks and commands, run by the app (ADR-0126).
+pub(crate) mod installed_runtime;
 pub(crate) mod jailed_run;
 mod local_reads;
 mod mcp_login;

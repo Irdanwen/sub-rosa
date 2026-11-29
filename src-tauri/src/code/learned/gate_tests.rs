@@ -270,6 +270,7 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
                     &proposal.id,
                     &given,
                     &PersonGesture::for_tests(),
+                    Some(super::tests::frozen_runtime()),
                 )
             });
             let kept = match kept {

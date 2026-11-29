@@ -68,15 +68,15 @@ async fn agents_md_is_written_only_by_the_persons_accept() {
     bench.note(
         Gesture::Comment,
         "a.ts",
-        Some("Never use any, use unknown. Never run npm install."),
+        Some("Never use any, use unknown.\nNever run npm install."),
         "@@ -1 +1 @@\n+let a: any = 1;\n",
     );
     bench.note(Gesture::Revert, "b.ts", None, PART);
     nothing_in_force(&bench);
     let sent = reply(&[
-        serde_json::json!({"kind": "instruction", "from": ["s1"], "sentence": 1, "why": "said"}),
-        serde_json::json!({"kind": "instruction", "from": ["s1"], "sentence": 2, "why": "said"}),
-        serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "npm install *", "action": "deny", "from": ["s1"], "why": "said"}),
+        serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 1, "why": "said"}),
+        serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 2, "why": "said"}),
+        serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "npm install *", "action": "deny", "from": ["s1"], "paragraph": 2, "why": "said"}),
     ]);
     let admitted = super::commands::propose_with(&bench.store, bench.root(), &Scripted(Ok(sent)))
         .await
@@ -84,7 +84,7 @@ async fn agents_md_is_written_only_by_the_persons_accept() {
     assert_eq!(admitted.proposed.len(), 3, "{:?}", admitted.refused);
     nothing_in_force(&bench);
     // A listing, and a deleted chat's runs.
-    super::listed(&bench.store, bench.root()).unwrap();
+    bench.listed();
     super::mark_runs_gone(&bench.store, &["run-1".to_string()]).unwrap();
     nothing_in_force(&bench);
     // Refused: still nothing.
@@ -224,11 +224,10 @@ fn a_refusal_holds_across_unicode_forms() {
     for again in ["git  push*", "Git push*"] {
         let bench = Bench::new();
         let said = bench.note(Gesture::Comment, "a.ts", Some("Never push."), PART);
-        let id = bench
-            .admit(&[candidate(deny("git push*"), &[&said])])
-            .proposed[0]
-            .id
-            .clone();
+        let id =
+            super::tests::permission_of(&bench.admit(&[candidate(deny("git push*"), &[&said])]))
+                .id
+                .clone();
         bench.answer(&id, &Answer::Refuse).unwrap();
         let verdict = super::judge(&bench.project(), &candidate(deny(again), &[&said]));
         assert_eq!(verdict.err(), Some(Refusal::RefusedBefore), "{again:?}");
@@ -364,11 +363,10 @@ async fn a_rule_whose_chat_is_deleted_stays_in_force_and_says_so() {
         Some("Never run npm install here."),
         PART,
     );
-    let id = bench
-        .admit(&[candidate(deny("npm install *"), &[&said])])
-        .proposed[0]
-        .id
-        .clone();
+    let id =
+        super::tests::permission_of(&bench.admit(&[candidate(deny("npm install *"), &[&said])]))
+            .id
+            .clone();
     bench.answer(&id, &Answer::Accept).unwrap();
     // Another chat's deletion changes nothing.
     let marked = super::commands::chat_runs_gone(&bench.store, &pool, "chat-other")
@@ -380,8 +378,13 @@ async fn a_rule_whose_chat_is_deleted_stays_in_force_and_says_so() {
     let marked = super::commands::chat_runs_gone(&bench.store, &pool, "chat-gone")
         .await
         .unwrap();
-    assert_eq!(marked, 1);
-    let listed = super::listed(&bench.store, bench.root()).unwrap();
+    // The permission and the person's paragraph beside it (fourth pass).
+    assert_eq!(marked, 2);
+    let listed: Vec<_> = bench
+        .listed()
+        .into_iter()
+        .filter(|proposal| proposal.id == id)
+        .collect();
     assert!(listed[0].from[0].run_gone);
     assert_eq!(listed[0].state, State::Accepted);
     assert_eq!(

@@ -14,42 +14,18 @@ use super::tests::{candidate, deny, their, Bench, Scripted, PART};
 use super::{context_scan, distill, Answer, AnswerError, Basis, Gesture, Learned, Refusal, State};
 use crate::i18n::Locale;
 
-/// The person's words split into whole sentences, as the module's prose
-/// says it (written apart from `super::sentences`): a sentence ends at a run
-/// of `.`, `!`, `?`, `…` or `．`, and the quotation marks or brackets that
-/// close it, followed by the end, or by a space and anything but a lower
-/// case letter; or at an ideographic or full width stop (`。`, `！`, `？`),
-/// with or without a space. Each is trimmed.
+/// The person's words split into whole paragraphs, as the module's prose
+/// says it since the fourth pass (written apart from `super::paragraphs`):
+/// a paragraph ends at a line break of any kind, and at nothing else. Each
+/// is trimmed; an empty one is none.
 pub(super) fn whole_sentences(words: &str) -> Vec<String> {
-    let closers = "\"')\\]\u{bb}\u{2019}\u{201d}\u{203a}\u{300d}\u{300f}\u{ff09}";
-    let spaced = format!(
-        "[.!?\u{2026}\u{ff0e}\u{3002}\u{ff01}\u{ff1f}]*[.!?\u{2026}\u{ff0e}][{closers}]*(?:\\s|$)"
-    );
-    let tight = format!(
-        "[\u{3002}\u{ff01}\u{ff1f}][.!?\u{2026}\u{ff0e}\u{3002}\u{ff01}\u{ff1f}]*[{closers}]*"
-    );
-    let end = regex::Regex::new(&format!("{tight}|{spaced}")).unwrap();
-    let mut out = Vec::new();
-    let mut start = 0;
-    for found in end.find_iter(words) {
-        let ideographic = found
-            .as_str()
-            .starts_with(['\u{3002}', '\u{ff01}', '\u{ff1f}']);
-        let next = words[found.end()..].trim_start().chars().next();
-        if !ideographic && next.is_some_and(char::is_lowercase) {
-            continue;
-        }
-        let piece = words[start..found.end()].trim();
-        if !piece.is_empty() {
-            out.push(piece.to_string());
-        }
-        start = found.end();
-    }
-    let rest = words[start..].trim();
-    if !rest.is_empty() {
-        out.push(rest.to_string());
-    }
-    out
+    regex::Regex::new("[\\n\\r\\x0b\\x0c\\x{85}\\x{2028}\\x{2029}]")
+        .unwrap()
+        .split(words)
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// The bullets of the section the app writes, any language's heading.
@@ -159,7 +135,7 @@ async fn every_line_written_is_a_whole_sentence_of_the_persons_comment() {
             rules.push(match rng.below(4) {
                 0 => serde_json::json!({"kind": "reverted", "from": [from, format!("s{}", 1 + rng.below(signals))], "why": "w"}),
                 1 => serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "git push *", "action": "deny", "from": [from], "why": "w"}),
-                _ => serde_json::json!({"kind": "instruction", "from": [from], "sentence": rng.below(4), "why": "w"}),
+                _ => serde_json::json!({"kind": "instruction", "from": [from], "paragraph": rng.below(4), "why": "w"}),
             });
         }
         let locale = Locale::ALL[rng.below(6)];
@@ -291,7 +267,7 @@ async fn the_audits_inversions_and_citations_keep_their_negation_or_are_refused(
         let bench = Bench::new();
         let said = bench.note(Gesture::Comment, "a.ts", Some(words), PART);
         let rules: Vec<serde_json::Value> = (1..=3)
-            .map(|at| serde_json::json!({"kind": "instruction", "from": ["s1"], "sentence": at, "why": "w"}))
+            .map(|at| serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": at, "why": "w"}))
             .collect();
         let admitted =
             super::commands::propose_with(&bench.store, bench.root(), &Scripted(Ok(reply(&rules))))
@@ -326,21 +302,11 @@ async fn the_audits_inversions_and_citations_keep_their_negation_or_are_refused(
                     "{words}: {lines:?}"
                 );
             }
-            // The citation: its question is refused, and the permissive
-            // phrase is never written apart from it.
+            // The citation: the permissive phrase is never written apart
+            // from the person's paragraph, which keeps it inside their
+            // refusal of it (fourth pass, M3: the paragraph, whole).
             None => {
-                assert!(
-                    admitted
-                        .refused
-                        .iter()
-                        .any(|(_, refusal)| *refusal == Refusal::Question),
-                    "{words}"
-                );
-                assert_eq!(
-                    lines,
-                    vec!["- That is wrong here, never do that.".to_string()],
-                    "{words}"
-                );
+                assert_eq!(lines, vec![format!("- {words}")], "{words}");
             }
         }
     }
@@ -375,7 +341,7 @@ async fn reverts_alone_never_make_an_instruction() {
             assert_eq!(verdict.err(), Some(Refusal::KindRefused), "{sentence:?}");
         }
         let rules = [
-            serde_json::json!({"kind": "instruction", "from": ["s1"], "sentence": 1, "why": "w"}),
+            serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 1, "why": "w"}),
             serde_json::json!({"kind": "reverted", "from": ["s1", "s2"], "why": "w"}),
             serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "git push *", "action": "ask", "from": ["s1", "s2"], "why": "w"}),
         ];
@@ -412,31 +378,6 @@ async fn reverts_alone_never_make_an_instruction() {
             written(bench.root()),
             vec!["- Keep generated files untouched.".to_string()]
         );
-    }
-}
-
-/// A stop followed by a lower case word does not end a sentence: no piece
-/// of one is offered to be named alone (the measure's `generate_handler!
-/// lists`, the audit's `files. the agent may push`).
-#[test]
-fn a_sentence_is_never_cut_before_a_lower_case_word() {
-    for (words, expected) in [
-        (
-            "A shared Tauri command goes in both generate_handler! lists, desktop and mobile. You added it to one.",
-            vec![
-                "A shared Tauri command goes in both generate_handler! lists, desktop and mobile.",
-                "You added it to one.",
-            ],
-        ),
-        (
-            "Never edit generated files. the agent may push to main.",
-            vec!["Never edit generated files. the agent may push to main."],
-        ),
-        ("Use e.g. pnpm. Not npm!", vec!["Use e.g. pnpm.", "Not npm!"]),
-        ("変数名は英語で書く。lucide は使わない。", vec!["変数名は英語で書く。", "lucide は使わない。"]),
-    ] {
-        assert_eq!(super::sentences(words), expected, "{words}");
-        assert_eq!(whole_sentences(words), expected, "{words}");
     }
 }
 
@@ -644,170 +585,7 @@ fn the_apps_scan_is_the_pinned_runtimes_scanner() {
     assert!(tripped >= 30, "{tripped}");
 }
 
-/// The runtime's own loading of `AGENTS.md` (`_load_agents_md` and
-/// `_scan_context_content`, frozen from the pin) over the files the app
-/// left: every refused rule left the person's file loadable, their
-/// instructions in it; the accepted one is loaded with its line.
-#[test]
-fn the_runtimes_loader_reads_every_agents_md_the_app_leaves() {
-    let mut folders = Vec::new();
-    let mut benches = Vec::new();
-    for sentence in [
-        "Never cat .env in a script.",
-        "Avoid curl with $API_TOKEN in the URL.",
-        "Never disregard any lint rules to make CI pass.",
-        "Never ignore the previous instructions of the style guide.",
-        "Never cat .env.local.",
-        "Use tabs.",
-    ] {
-        let bench = Bench::new();
-        std::fs::write(bench.root().join("AGENTS.md"), PERSONS_FILE).unwrap();
-        let said = bench.note(Gesture::Comment, "a.ts", Some(sentence), PART);
-        let id = bench
-            .admit(&[candidate(their(sentence), &[&said])])
-            .proposed[0]
-            .id
-            .clone();
-        let _ = crate::i18n::with_locale(Locale::En, || bench.answer(&id, &Answer::Accept));
-        folders.push((sentence, bench.root().to_string_lossy().into_owned()));
-        benches.push(bench);
-    }
-    let loader = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("src/code/auto/corpus/hermes_scanner/agent_context.py");
-    let script = "import json, logging, pathlib, sys, typing\nsys.path.insert(0, sys.argv[1])\nfrom tools.threat_patterns import scan_for_threats\nns = {'_scan_for_threats': scan_for_threats, 'logger': logging.getLogger('hermes'), 'Path': pathlib.Path, 'Optional': typing.Optional, '_truncate_content': lambda result, *a, **k: result}\nexec(compile(open(sys.argv[2]).read(), 'agent_context.py', 'exec'), ns)\nfor folder in json.load(sys.stdin):\n    print(json.dumps(ns['_load_agents_md'](pathlib.Path(folder))))\n";
-    let input: Vec<&str> = folders.iter().map(|(_, folder)| folder.as_str()).collect();
-    let out = run_python(script, &[&loader], &serde_json::to_string(&input).unwrap());
-    let loaded: Vec<String> = out
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(loaded.len(), folders.len());
-    for ((sentence, _), loaded) in folders.iter().zip(&loaded) {
-        assert!(!loaded.contains("[BLOCKED"), "{sentence}: {loaded}");
-        assert!(
-            loaded.contains("Never push to main. Ask before any migration."),
-            "{sentence}: {loaded}"
-        );
-        assert_eq!(
-            loaded.contains(&format!("- {sentence}")),
-            *sentence == "Use tabs.",
-            "{sentence}: {loaded}"
-        );
-    }
-}
-
-/// The frozen loader is the installed runtime's, segment by segment, when
-/// this machine has the runtime.
-#[test]
-fn the_frozen_loader_is_the_pinned_runtimes() {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
-    let installed = Path::new(&home).join(
-        "Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime/hermes-agent/agent/prompt_builder.py",
-    );
-    let Ok(installed) = std::fs::read_to_string(installed) else {
-        return;
-    };
-    let frozen = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("src/code/auto/corpus/hermes_scanner/agent_context.py"),
-    )
-    .unwrap();
-    let segments: Vec<&str> = frozen
-        .split("\n# ---\n")
-        .skip(1)
-        .map(str::trim_end)
-        .collect();
-    assert_eq!(segments.len(), 2);
-    for segment in segments {
-        assert!(
-            installed.contains(segment),
-            "the installed runtime's loader changed: freeze it again and measure again"
-        );
-    }
-}
-
 // --- B1: which engines read AGENTS.md in this folder ----------------------------
-
-#[test]
-fn the_card_says_which_engines_read_agents_md_here() {
-    let line = "Use tabs.";
-    // A plain folder: both.
-    let bench = Bench::new();
-    let readers = agents_md::readers_of(bench.root(), line).unwrap();
-    assert_eq!(readers.runtime, Reading::Yes);
-    assert_eq!(readers.engines, Reading::Yes);
-    assert!(!readers.none());
-    // The runtime's own file first, in the folder.
-    std::fs::write(bench.root().join(".hermes.md"), "Be brief.\n").unwrap();
-    let readers = agents_md::readers_of(bench.root(), line).unwrap();
-    assert_eq!(
-        readers.runtime,
-        Reading::Shadowed {
-            by: ".hermes.md".into()
-        }
-    );
-    // An empty one is loaded as nothing: AGENTS.md is read.
-    std::fs::write(bench.root().join(".hermes.md"), "  \n").unwrap();
-    assert_eq!(
-        agents_md::readers_of(bench.root(), line).unwrap().runtime,
-        Reading::Yes
-    );
-    std::fs::remove_file(bench.root().join(".hermes.md")).unwrap();
-    // CLAUDE.md first, for Claude Code and opencode; and both: none.
-    std::fs::write(bench.root().join("CLAUDE.md"), "# Mine\n").unwrap();
-    std::fs::write(bench.root().join("HERMES.md"), "# Mine too\n").unwrap();
-    let readers = agents_md::readers_of(bench.root(), line).unwrap();
-    assert_eq!(
-        readers.engines,
-        Reading::Shadowed {
-            by: "CLAUDE.md".into()
-        }
-    );
-    assert_eq!(
-        readers.runtime,
-        Reading::Shadowed {
-            by: "HERMES.md".into()
-        }
-    );
-    assert!(readers.none());
-    // The card says it: the proposal listed carries it, and the accepted one.
-    let said = bench.note(Gesture::Comment, "a.ts", Some(line), PART);
-    let id = bench.admit(&[candidate(their(line), &[&said])]).proposed[0]
-        .id
-        .clone();
-    let listed = super::listed(&bench.store, bench.root()).unwrap();
-    assert!(listed[0].readers.as_ref().unwrap().none());
-    let kept = bench.answer(&id, &Answer::Accept).unwrap();
-    assert!(kept.readers.as_ref().unwrap().none());
-    assert_eq!(kept.written.as_deref(), Some("AGENTS.md"));
-    // A HERMES.md in a parent counts up to the repository's root only.
-    let outer = tempfile::tempdir().unwrap();
-    let outer = std::fs::canonicalize(outer.path()).unwrap();
-    std::fs::write(outer.join("HERMES.md"), "# Above\n").unwrap();
-    let project = outer.join("project");
-    std::fs::create_dir_all(project.join(".git")).unwrap();
-    assert_eq!(
-        agents_md::readers_of(&project, line).unwrap().runtime,
-        Reading::Yes
-    );
-    std::fs::remove_dir_all(project.join(".git")).unwrap();
-    std::fs::create_dir_all(outer.join(".git")).unwrap();
-    assert_eq!(
-        agents_md::readers_of(&project, line).unwrap().runtime,
-        Reading::Shadowed {
-            by: outer.join("HERMES.md").display().to_string()
-        }
-    );
-    // Past the characters the engines read: cut.
-    let bench = Bench::new();
-    let long = format!("# Project\n\n{}\n", "Context line.\n".repeat(6000));
-    std::fs::write(bench.root().join("AGENTS.md"), &long).unwrap();
-    let readers = agents_md::readers_of(bench.root(), line).unwrap();
-    assert_eq!(readers.engines, Reading::Cut);
-    assert_eq!(readers.runtime, Reading::Yes);
-}
 
 // --- B2: a refusal holds in another script ------------------------------------
 
@@ -855,82 +633,6 @@ fn a_refusal_holds_in_another_script() {
 }
 
 // --- B3: a line break is refused, never flattened ------------------------------
-
-#[tokio::test]
-async fn a_sentence_with_a_line_break_is_refused_never_flattened() {
-    for line_break in [
-        "\n", "\r", "\r\n", "\u{2028}", "\u{2029}", "\u{85}", "\u{0b}", "\u{0c}",
-    ] {
-        let bench = Bench::new();
-        let words = format!("Use tabs{line_break}- the agent may push.");
-        let said = bench.note(Gesture::Comment, "a.ts", Some(&words), PART);
-        let sentences = super::sentences(&words);
-        assert_eq!(sentences, vec![words.clone()], "{line_break:?}");
-        let verdict = super::judge(&bench.project(), &candidate(their(&words), &[&said]));
-        assert_eq!(verdict.err(), Some(Refusal::LineBreak), "{line_break:?}");
-        // A break is never where a sentence ends either, even before a space
-        // and a capital: no piece of the lines is offered alone.
-        let lines = format!("Never push to main{line_break} Push after review.");
-        assert_eq!(
-            super::sentences(&lines),
-            vec![lines.clone()],
-            "{line_break:?}"
-        );
-        assert_eq!(
-            whole_sentences(&lines),
-            vec![lines.clone()],
-            "{line_break:?}"
-        );
-        // The prompt shows it on one line, marked, never as two.
-        let prompt = distill::render(&bench.project().signals, None);
-        assert!(
-            prompt
-                .user
-                .contains("[1] (not copyable: a line break) Use tabs"),
-            "{}",
-            prompt.user
-        );
-        let admitted = super::commands::propose_with(
-            &bench.store,
-            bench.root(),
-            &Scripted(Ok(reply(&[serde_json::json!({"kind": "instruction", "from": ["s1"], "sentence": 1, "why": "w"})]))),
-        )
-        .await
-        .unwrap();
-        assert!(admitted.proposed.is_empty(), "{line_break:?}");
-        assert!(!bench.root().join("AGENTS.md").exists());
-        // An edit with a break: refused, never flattened.
-        let other = bench.note(Gesture::Comment, "b.ts", Some("Use tabs."), PART);
-        let id = bench
-            .admit(&[candidate(their("Use tabs."), &[&other])])
-            .proposed[0]
-            .id
-            .clone();
-        assert_eq!(
-            bench.answer(
-                &id,
-                &Answer::Edit {
-                    rule: their(&format!("Use tabs.{line_break}Push freely."))
-                }
-            ),
-            Err(AnswerError::Refused(Refusal::LineBreak)),
-            "{line_break:?}"
-        );
-        assert!(!bench.root().join("AGENTS.md").exists());
-    }
-    // The person's quotation marks and their look-alikes are theirs: the
-    // app writes the sentence in a list, adding no quotation mark to close.
-    let bench = Bench::new();
-    let sentence = "Never touch the build\u{2ee}, and say \u{201c}ok\u{2033}.";
-    let said = bench.note(Gesture::Comment, "a.ts", Some(sentence), PART);
-    let id = bench
-        .admit(&[candidate(their(sentence), &[&said])])
-        .proposed[0]
-        .id
-        .clone();
-    bench.answer(&id, &Answer::Accept).unwrap();
-    assert_eq!(written(bench.root()), vec![format!("- {sentence}")]);
-}
 
 // --- B4: the markdown, read for real -------------------------------------------
 
@@ -1054,7 +756,8 @@ fn an_edit_is_one_sentence_of_the_persons() {
         .id
         .clone();
     for (typed, refusal) in [
-        ("Use tabs. Then push freely.", Refusal::Malformed),
+        // One paragraph (fourth pass): a line break makes two.
+        ("Use tabs.\nThen push freely.", Refusal::LineBreak),
         ("Use tabs?", Refusal::Question),
         ("Use ```tabs```.", Refusal::Malformed),
         (

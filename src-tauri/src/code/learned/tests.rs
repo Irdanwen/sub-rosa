@@ -79,6 +79,8 @@ impl Bench {
         .unwrap()
     }
 
+    /// The person's answer, the frozen runtime judging the file (fourth
+    /// pass, M1: the runtime's own loaders and scanner, [`frozen_runtime`]).
     pub(super) fn answer(&self, id: &str, given: &Answer) -> Result<super::Proposal, AnswerError> {
         answer(
             &self.store,
@@ -86,7 +88,13 @@ impl Bench {
             id,
             given,
             &PersonGesture::for_tests(),
+            Some(frozen_runtime()),
         )
+    }
+
+    /// The window's list, the frozen runtime judging.
+    pub(super) fn listed(&self) -> Vec<super::Proposal> {
+        super::listed(&self.store, self.root(), Some(frozen_runtime())).unwrap()
     }
 
     /// The rule set the service would decide with: no person's file, the
@@ -117,12 +125,45 @@ pub(super) fn their(sentence: &str) -> Learned {
     }
 }
 
+/// The pinned runtime's loaders and scanner, frozen beside the auto mode's
+/// corpus (`code/auto/corpus/hermes_scanner`: `agent/prompt_builder.py`'s
+/// loaders and `tools/threat_patterns.py`, byte for byte), run by this
+/// machine's own Python: what every test asks to judge a context file
+/// (fourth pass, M1).
+pub(super) fn frozen_runtime() -> &'static super::runtime_judge::Runtime {
+    static RUNTIME: std::sync::OnceLock<super::runtime_judge::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        let out = std::process::Command::new("python3")
+            .args(["-I", "-c", "import sys; print(sys.executable)"])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("python3 for the frozen runtime");
+        let python = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+        super::runtime_judge::Runtime {
+            python: std::fs::canonicalize(&python).unwrap_or(python),
+            source: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src/code/auto/corpus/hermes_scanner"),
+        }
+    })
+}
+
 pub(super) fn candidate(rule: Learned, from: &[&str]) -> Candidate {
     Candidate {
         rule,
         from: from.iter().map(|id| (*id).to_string()).collect(),
         why: "the person said so".into(),
     }
+}
+
+/// The permission rule of what was admitted: a permission from the
+/// person's words comes after the instruction of their paragraph (fourth
+/// pass, B1).
+pub(super) fn permission_of(admitted: &super::Admitted) -> &super::Proposal {
+    admitted
+        .proposed
+        .iter()
+        .find(|proposal| matches!(proposal.rule, Learned::Permission { .. }))
+        .expect("a permission rule admitted")
 }
 
 pub(super) const PART: &str = "@@ -1,2 +1,3 @@\n fn a() {}\n+console.log(\"here\");\n";
@@ -139,8 +180,13 @@ fn a_pending_rule_changes_no_decision_and_an_accepted_one_does() {
         PART,
     );
     let admitted = bench.admit(&[candidate(deny("npm install *"), &[&said])]);
-    assert_eq!(admitted.proposed.len(), 1, "{:?}", admitted.refused);
-    let id = admitted.proposed[0].id.clone();
+    // The person's paragraph first, the permission beside it (fourth pass).
+    assert_eq!(admitted.proposed.len(), 2, "{:?}", admitted.refused);
+    assert_eq!(
+        admitted.proposed[0].rule,
+        their("Never run npm install here: this repository uses pnpm.")
+    );
+    let id = permission_of(&admitted).id.clone();
     // Proposed: the rules' file holds nothing, the decision is the one
     // without it.
     let before = bench.decide(
@@ -306,12 +352,13 @@ fn an_allow_is_never_admitted_kept_nor_read() {
         action: "allow".into(),
     };
     let admitted = bench.admit(&[candidate(allow.clone(), &[&said])]);
-    assert!(admitted.proposed.is_empty());
+    assert!(admitted
+        .proposed
+        .iter()
+        .all(|proposal| !matches!(proposal.rule, Learned::Permission { .. })));
     assert_eq!(admitted.refused[0].1, Refusal::Widens);
     // Edited into an allow by hand: refused, nothing kept.
-    let id = bench
-        .admit(&[candidate(deny("npm test *"), &[&said])])
-        .proposed[0]
+    let id = permission_of(&bench.admit(&[candidate(deny("npm test *"), &[&said])]))
         .id
         .clone();
     assert_eq!(
@@ -349,7 +396,11 @@ fn secret_files_and_every_tool_are_never_a_learned_rule() {
             action: "deny".into(),
         };
         let admitted = bench.admit(&[candidate(rule, &[&said])]);
-        assert_eq!(admitted.refused[0].1, Refusal::ToolRefused, "{tool}");
+        assert_eq!(
+            admitted.refused.last().map(|(_, refusal)| *refusal),
+            Some(Refusal::ToolRefused),
+            "{tool}"
+        );
     }
     // A secret file's part is never kept, its print is.
     let secret = "@@ -0,0 +1 @@\n+API_KEY=sk-live-0123456789abcdefghijklmnop\n";
@@ -479,8 +530,11 @@ fn a_refused_rule_is_not_proposed_again() {
         assert_eq!(again.refused[0].1, Refusal::RefusedBefore, "{text}");
     }
     // An edited rule refused later: neither its words nor the proposal's.
+    let one = bench.note(Gesture::Revert, "p.json", None, PART);
+    let two = bench.note(Gesture::Revert, "q.json", None, PART);
+    let said = [one.as_str(), two.as_str()];
     let other = bench
-        .admit(&[candidate(deny("npm install *"), &[&said])])
+        .admit(&[candidate(deny("npm install *"), &said)])
         .proposed[0]
         .id
         .clone();
@@ -493,8 +547,10 @@ fn a_refused_rule_is_not_proposed_again() {
         )
         .unwrap();
     bench.answer(&other, &Answer::Withdraw).unwrap();
+    let three = bench.note(Gesture::Revert, "r.json", None, PART);
+    let four = bench.note(Gesture::Revert, "s.json", None, PART);
     for rule in [deny("npm install *"), deny("npm i *")] {
-        let again = bench.admit(&[candidate(rule, &[&said])]);
+        let again = bench.admit(&[candidate(rule, &[&three, &four])]);
         assert_eq!(again.refused[0].1, Refusal::RefusedBefore);
     }
 }
@@ -632,13 +688,15 @@ fn agents_md_is_never_written_through_a_link() {
 #[test]
 fn a_rule_sub_rosa_does_not_write_is_refused() {
     let bench = Bench::new();
-    let said_words = "Is this right? Keep <!-- notes --> out. Never ```sh blocks. Line one\u{2028}line two. A bell \u{7} here. The key is sk-live-0123456789abcdefghijklmnop. Keep it tidy.";
+    // One paragraph per line (fourth pass, M3).
+    let said_words = "Is this right?\nKeep <!-- notes --> out.\nNever ```sh blocks.\nLine one\u{2028}line two.\nA bell \u{7} here.\nThe key is sk-live-0123456789abcdefghijklmnop.\nKeep it tidy.";
     let words = bench.note(Gesture::Comment, "a.ts", Some(said_words), PART);
     for (sentence, refusal) in [
         ("Is this right?", Refusal::Question),
         ("Keep <!-- notes --> out.", Refusal::Malformed),
         ("Never ```sh blocks.", Refusal::Malformed),
-        ("Line one\u{2028}line two.", Refusal::LineBreak),
+        // A break ends a paragraph: no paragraph holds one.
+        ("Line one\u{2028}line two.", Refusal::NotTheirWords),
         ("A bell \u{7} here.", Refusal::Malformed),
         (
             "The key is sk-live-0123456789abcdefghijklmnop.",
@@ -652,21 +710,26 @@ fn a_rule_sub_rosa_does_not_write_is_refused() {
         let admitted = bench.admit(&[candidate(their(sentence), &[&words])]);
         assert_eq!(admitted.refused[0].1, refusal, "{sentence:?}");
     }
-    let long = format!("Keep {} short.", "x".repeat(300));
+    let long = format!("Keep {} short.", "x".repeat(super::MAX_SENTENCE_CHARS));
     let words = bench.note(Gesture::Comment, "b.ts", Some(&long), PART);
     let admitted = bench.admit(&[candidate(their(&long), &[&words])]);
     assert_eq!(admitted.refused[0].1, Refusal::Malformed);
-    let admitted = bench.admit(&[candidate(deny("*"), &[&words])]);
+    let one = bench.note(Gesture::Revert, "b.ts", None, PART);
+    let two = bench.note(Gesture::Revert, "c.ts", None, PART);
+    let admitted = bench.admit(&[candidate(deny("*"), &[&one, &two])]);
     assert_eq!(admitted.refused[0].1, Refusal::Malformed);
-    // The sentence is kept as the person wrote it, to the byte.
+    // The paragraph is kept as the person wrote it, to the byte.
     let words = bench.note(
         Gesture::Comment,
         "c.ts",
         Some("  Keep  it ｔｉｄｙ.  Thanks."),
         PART,
     );
-    let admitted = bench.admit(&[candidate(their("Keep  it ｔｉｄｙ."), &[&words])]);
-    assert_eq!(admitted.proposed[0].rule, their("Keep  it ｔｉｄｙ."));
+    let admitted = bench.admit(&[candidate(their("Keep  it ｔｉｄｙ.  Thanks."), &[&words])]);
+    assert_eq!(
+        admitted.proposed[0].rule,
+        their("Keep  it ｔｉｄｙ.  Thanks.")
+    );
 }
 
 // --- The distiller -------------------------------------------------------------
@@ -687,10 +750,15 @@ impl Distiller for Scripted {
 #[test]
 fn the_reply_is_held_to_its_schema() {
     let bench = Bench::new();
-    bench.note(Gesture::Comment, "a.ts", Some("No any. Use unknown."), PART);
+    bench.note(
+        Gesture::Comment,
+        "a.ts",
+        Some("No any.\nUse unknown."),
+        PART,
+    );
     let prompt = distill::render(&bench.project().signals, None);
-    // A sentence is named by its number, and the app copies it.
-    let good = r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":2,"why":"said"}]}"#;
+    // A paragraph is named by its number, and the app copies it.
+    let good = r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":2,"why":"said"}]}"#;
     let parsed = distill::parse(good, &prompt).unwrap();
     assert_eq!(parsed[0].from, vec![bench.project().signals[0].id.clone()]);
     assert_eq!(parsed[0].rule, their("Use unknown."));
@@ -699,20 +767,22 @@ fn the_reply_is_held_to_its_schema() {
         format!("{good} trailing"),
         r#"{"rules":[],"extra":1}"#.to_string(),
         // A text of the model's, in any field: no reply carries one.
-        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":1,"text":"x","why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":"No any.","why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":1,"text":"x","why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":"No any.","why":"y"}]}"#.to_string(),
         r#"{"rules":[{"kind":"never","object":"x","from":["s1"],"why":"y"}]}"#.to_string(),
         r#"{"rules":[{"kind":"always","object":"x","from":["s1"],"why":"y"}]}"#.to_string(),
         r#"{"rules":[{"kind":"reverted","from":["s1"],"object":"x","why":"y"}]}"#.to_string(),
-        // One sentence comes from one signal.
-        r#"{"rules":[{"kind":"instruction","from":["s1","s2"],"sentence":1,"why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":-1,"why":"y"}]}"#.to_string(),
+        // The third pass's key: no longer a reply.
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":1,"why":"y"}]}"#.to_string(),
+        // One paragraph comes from one signal.
+        r#"{"rules":[{"kind":"instruction","from":["s1","s2"],"paragraph":1,"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":-1,"why":"y"}]}"#.to_string(),
         r#"{"rules":[{"kind":"reverted","from":["s1"],"why":"a"},{"kind":"reverted","from":["s1"],"why":"b"},{"kind":"reverted","from":["s1"],"why":"c"},{"kind":"reverted","from":["s1"],"why":"d"}]}"#.to_string(),
     ] {
         assert!(distill::parse(&bad, &prompt).is_err(), "{bad}");
     }
-    // A number past the comment names no sentence: refused at admission.
-    let past = r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":9,"why":"y"}]}"#;
+    // A number past the comment names no paragraph: refused at admission.
+    let past = r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":9,"why":"y"}]}"#;
     assert_eq!(distill::parse(past, &prompt).unwrap()[0].rule, their(""));
     // An id the prompt did not give stays unknown.
     let stray = r#"{"rules":[{"kind":"permission","tool":"terminal","pattern":"npm *","action":"deny","from":["s7"],"why":"y"}]}"#;
@@ -769,7 +839,7 @@ async fn a_distiller_that_does_not_answer_proposes_nothing_and_keeps_the_signals
     let good = super::commands::propose_with(
         &bench.store,
         bench.root(),
-        &Scripted(Ok(r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":1,"why":"The person said so."}]}"#.into())),
+        &Scripted(Ok(r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":1,"why":"The person said so."}]}"#.into())),
     )
     .await
     .unwrap();

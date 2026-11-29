@@ -78,6 +78,26 @@ fn failed(error: impl std::fmt::Display) -> AppError {
     )
 }
 
+/// The runtime that will load the project's context file, as installed:
+/// none when it is not (fourth pass, M1), and then nothing is written.
+fn runtime(app: &tauri::AppHandle) -> Option<super::runtime_judge::Runtime> {
+    crate::hermes_bridge::installed_runtime::installed_hermes_command(app)
+        .and_then(|command| super::runtime_judge::Runtime::of_command(&command))
+}
+
+/// [`super::listed`] off the async threads: it asks the runtime.
+async fn listed(
+    store: &Path,
+    root: &Path,
+    runtime: Option<super::runtime_judge::Runtime>,
+) -> Result<Vec<Proposal>, AppError> {
+    let (store, root) = (store.to_path_buf(), root.to_path_buf());
+    tokio::task::spawn_blocking(move || super::listed(&store, &root, runtime.as_ref()))
+        .await
+        .map_err(failed)?
+        .map_err(failed)
+}
+
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
     crate::app_paths::app_data_dir(app).map_err(failed)
 }
@@ -163,6 +183,7 @@ pub async fn code_learned_rules(
 ) -> Result<Vec<Proposal>, AppError> {
     let dir = data_dir(&app)?;
     let store = dir.join(super::STORE);
+    let runtime = runtime(&app);
     match request {
         Request::Note { session_id, noted } => {
             let (root, run_id) = chat_run(&dir, &session_id)?;
@@ -170,16 +191,16 @@ pub async fn code_learned_rules(
                 super::note(&store, &root, &run_id, one).map_err(failed)?;
             }
             propose(&store, &root).await;
-            super::listed(&store, &root).map_err(failed)
+            listed(&store, &root, runtime).await
         }
         Request::Propose { session_id } => {
             let (root, _) = chat_run(&dir, &session_id)?;
             propose(&store, &root).await;
-            super::listed(&store, &root).map_err(failed)
+            listed(&store, &root, runtime).await
         }
         Request::List { session_id } => {
             let (root, _) = chat_run(&dir, &session_id)?;
-            super::listed(&store, &root).map_err(failed)
+            listed(&store, &root, runtime).await
         }
         Request::Answer {
             session_id,
@@ -194,40 +215,72 @@ pub async fn code_learned_rules(
             let answered = tokio::task::spawn_blocking({
                 let store = store.clone();
                 let root = root.clone();
-                move || super::answer(&store, &root, &id, &answer, &gesture)
+                let runtime = runtime.clone();
+                move || super::answer(&store, &root, &id, &answer, &gesture, runtime.as_ref())
             })
             .await
             .map_err(failed)?;
             match answered {
-                Ok(_) => super::listed(&store, &root).map_err(failed),
+                Ok(_) => listed(&store, &root, runtime).await,
                 Err(AnswerError::Refused(refusal)) => Err(refused(refusal)),
                 Err(AnswerError::WouldSilence { findings, already }) => {
-                    tracing::warn!(?findings, already, "a learned rule would silence AGENTS.md");
+                    tracing::warn!(?findings, already, "a learned rule would silence the context file");
                     Err(if already {
                         AppError::new(
                             "code_learned_already_silenced",
-                            "The agent already ignores this AGENTS.md: its scanner reads part of it as an injection. Sub Rosa does not write in it until that part is changed.",
+                            "The agent already ignores this project's context file: its scanner reads part of it as an injection. Sub Rosa does not write in it until that part is changed.",
                         )
                     } else {
                         AppError::new(
                             "code_learned_would_silence",
-                            "This sentence would make the agent ignore all of AGENTS.md, so Sub Rosa did not write it. Reword it with Edit.",
+                            "With this rule, the agent would ignore all of the project's context file, so Sub Rosa did not write it. Reword it with Edit.",
                         )
+                    })
+                }
+                Err(AnswerError::Elsewhere { file }) => {
+                    tracing::warn!(%file, "the runtime loads a context file Sub Rosa does not write");
+                    Err(AppError::new(
+                        "code_learned_elsewhere",
+                        "The agent reads a context file Sub Rosa does not write here, so the rule was not written. Add it to that file yourself.",
+                    ))
+                }
+                Err(AnswerError::Resembles { file, existing }) => {
+                    tracing::info!(%file, %existing, "a learned rule looks like a line already there");
+                    Err(AppError::new(
+                        "code_learned_resembles",
+                        "The file already has a line that looks like this one. Compare them, then write yours only if it is another rule.",
+                    ))
+                }
+                Err(AnswerError::Unjudged(why)) => {
+                    tracing::warn!(?why, "the runtime could not judge the context file");
+                    Err(match why {
+                        super::runtime_judge::Unjudged::Absent => AppError::new(
+                            "code_learned_no_runtime",
+                            "The agent's runtime is not installed, so Sub Rosa cannot check that the agent will read this rule. Nothing was written. Start a Code mode chat once, then accept again.",
+                        ),
+                        super::runtime_judge::Unjudged::TimedOut => AppError::new(
+                            "code_learned_runtime_slow",
+                            "The agent's runtime did not answer in time, so Sub Rosa cannot check that the agent will read this rule. Nothing was written. Accept again in a moment.",
+                        ),
+                        super::runtime_judge::Unjudged::Failed(_) => AppError::new(
+                            "code_learned_runtime_failed",
+                            "The agent's runtime could not check this rule, so nothing was written. Accept again, or write the rule into the file yourself.",
+                        ),
                     })
                 }
                 Err(AnswerError::Unclosed) => Err(AppError::new(
                     "code_learned_unclosed",
-                    "AGENTS.md ends inside a code block or a comment, so Sub Rosa does not write it. Close the block, then accept again.",
+                    "The project's context file ends inside a code block or a comment, so Sub Rosa does not write it. Close the block, then accept again.",
                 )),
                 Err(AnswerError::SharedName) => Err(AppError::new(
                     "code_learned_shared_name",
-                    "AGENTS.md has another name on this disk (a hard link), so Sub Rosa does not write it. The rule was not kept.",
+                    "The project's context file has another name on this disk (a hard link), so Sub Rosa does not write it. The rule was not kept.",
                 )),
                 Err(AnswerError::NotWritten(message)) => {
                     tracing::warn!(%message, "a learned rule was not written");
                     Err(AppError::new(
                         "code_learned_not_written",
-                        "AGENTS.md could not be written, so the rule was not kept.",
+                        "The project's context file could not be written, so the rule was not kept.",
                     ))
                 }
                 Err(AnswerError::Unknown | AnswerError::NotPending) => Err(AppError::new(

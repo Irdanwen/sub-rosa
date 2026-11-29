@@ -7,8 +7,10 @@ import {
   type LearnedAnswer,
   type LearnedProposal,
   type LearnedRule,
+  learnedFile,
   learnedOriginText,
   learnedReadersText,
+  learnedResemblesText,
   learnedRuleText,
   learnedRunGone,
   listLearnedRules,
@@ -27,7 +29,10 @@ import { t } from "../../../lib/i18n";
  * asked again (lot C8.5, second pass, B5). An instruction is the person's
  * own sentence; a reminder of what they reverted is never accepted as it
  * is, they write the rule (third pass, M1). The card says which engines
- * read AGENTS.md in this folder (B1).
+ * read the line in this folder (B1), and in which file: the one the agent's
+ * runtime loads, never a new AGENTS.md beside it (fourth pass, M2). A line
+ * of that file that only looks like the rule is shown, and the person says
+ * whether theirs is another (B2).
  */
 export function LearnedRules({ sessionId }: { sessionId: string }) {
   const [proposals, setProposals] = useState<LearnedProposal[]>([]);
@@ -77,14 +82,14 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
 
   const writes = (proposal: LearnedProposal) => proposal.rule.type !== "permission";
   const acceptLabel = (proposal: LearnedProposal) =>
-    writes(proposal) ? t("Accept and write AGENTS.md") : t("Accept");
+    writes(proposal) ? t("Accept and write {file}", { file: learnedFile(proposal) }) : t("Accept");
 
   return (
     <section className="code-learned" aria-label={t("Rules learned from your review")}>
       <p className="code-learned-title">{t("Rules learned from your review")}</p>
       <p className="code-review-note">
         {t(
-          "Sub Rosa proposes these from what you reverted and commented. None applies until you accept it. An accepted instruction goes into AGENTS.md, where you review it like any change.",
+          "Sub Rosa proposes these from what you reverted and commented. None applies until you accept it. An accepted instruction goes into the project's context file, where you review it like any change.",
         )}
       </p>
       {error ? (
@@ -116,7 +121,7 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                     onClick={() => saveEdit(proposal)}
                   >
                     <IconCheckmark1Small size={14} aria-hidden />
-                    {writes(proposal) ? t("Accept and write AGENTS.md") : t("Accept as written")}
+                    {writes(proposal) ? acceptLabel(proposal) : t("Accept as written")}
                   </button>
                   <button type="button" className="btn btn-ghost" onClick={() => setEditing(null)}>
                     {t("Cancel")}
@@ -139,7 +144,8 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                 {proposal.rule.type === "instruction" ? (
                   <p className="code-review-note">
                     {t(
-                      "Accepting copies your sentence into AGENTS.md as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
+                      "Accepting copies your paragraph into {file} as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
+                      { file: learnedFile(proposal) },
                     )}
                   </p>
                 ) : null}
@@ -148,16 +154,25 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                     {learnedReadersText(proposal)}
                   </p>
                 ) : null}
+                {learnedResemblesText(proposal) ? (
+                  <p className="code-review-note" data-resembles="true">
+                    {learnedResemblesText(proposal)}
+                  </p>
+                ) : null}
                 <div className="code-learned-actions">
                   {proposal.rule.type === "reminder" ? null : (
                     <button
                       type="button"
                       className="btn btn-secondary"
                       disabled={busy !== null}
-                      onClick={() => answer(proposal, { answer: "accept" })}
+                      onClick={() =>
+                        answer(proposal, {
+                          answer: learnedResemblesText(proposal) ? "accept_beside" : "accept",
+                        })
+                      }
                     >
                       <IconCheckmark1Small size={14} aria-hidden />
-                      {acceptLabel(proposal)}
+                      {learnedResemblesText(proposal) ? t("Write mine too") : acceptLabel(proposal)}
                     </button>
                   )}
                   <button
@@ -194,7 +209,7 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
               {proposal.written
                 ? (learnedReadersText(proposal) ??
                   (proposal.already_there
-                    ? t("Already in AGENTS.md: nothing was written.")
+                    ? t("Already in {file}: nothing was written.", { file: proposal.written })
                     : t(
                         "Accepted, written in {file}. Sub Rosa asks again whether you trust this folder.",
                         { file: proposal.written },
