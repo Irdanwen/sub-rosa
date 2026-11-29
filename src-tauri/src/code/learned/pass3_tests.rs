@@ -868,6 +868,19 @@ async fn a_sentence_with_a_line_break_is_refused_never_flattened() {
         assert_eq!(sentences, vec![words.clone()], "{line_break:?}");
         let verdict = super::judge(&bench.project(), &candidate(their(&words), &[&said]));
         assert_eq!(verdict.err(), Some(Refusal::LineBreak), "{line_break:?}");
+        // A break is never where a sentence ends either, even before a space
+        // and a capital: no piece of the lines is offered alone.
+        let lines = format!("Never push to main{line_break} Push after review.");
+        assert_eq!(
+            super::sentences(&lines),
+            vec![lines.clone()],
+            "{line_break:?}"
+        );
+        assert_eq!(
+            whole_sentences(&lines),
+            vec![lines.clone()],
+            "{line_break:?}"
+        );
         // The prompt shows it on one line, marked, never as two.
         let prompt = distill::render(&bench.project().signals, None);
         assert!(
