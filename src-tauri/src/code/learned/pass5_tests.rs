@@ -1072,6 +1072,35 @@ fn a_file_the_runtime_blocks_already_is_said_already_silenced() {
     );
 }
 
+/// MJ: the runtime, asked of the file as it would be, loads another file
+/// (here, a `HERMES.md` its probe folder would find above it): nothing is
+/// written, since the runtime did not say it reads the line where it goes.
+#[test]
+fn a_probe_loaded_as_another_file_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::canonicalize(dir.path()).unwrap().join("elsewhere");
+    frozen_source_into(&source, &|text| {
+        format!(
+            "{text}\nimport pathlib as _pl\n_oh, _of = _load_hermes_md, _find_hermes_md\ndef _load_hermes_md(cwd_path, context_length=None):\n    return '## HERMES.md\\n\\nBe brief.' if 'subrosa-judge-' in str(cwd_path) else _oh(cwd_path, context_length)\ndef _find_hermes_md(cwd):\n    return _pl.Path(cwd) / 'HERMES.md' if 'subrosa-judge-' in str(cwd) else _of(cwd)\n"
+        )
+    });
+    let elsewhere = Runtime {
+        python: frozen_runtime().python.clone(),
+        source,
+    };
+    let bench = Bench::new();
+    std::fs::write(bench.root().join("CLAUDE.md"), "# Mine\n").unwrap();
+    let id = admitted(&bench, "Use tabs.");
+    assert!(matches!(
+        answer_by(&bench, &id, &Answer::Accept, Ok(&elsewhere)),
+        Err(AnswerError::Unjudged(Unjudged::Failed { .. }))
+    ));
+    assert_eq!(
+        std::fs::read_to_string(bench.root().join("CLAUDE.md")).unwrap(),
+        "# Mine\n"
+    );
+}
+
 /// MF, MG: the judge writes no bytecode beside the runtime (`-B`: `-I`
 /// ignores `PYTHONDONTWRITEBYTECODE`) and hands it nothing of the app's
 /// environment. Linux only: on macOS the jail forbids the writes anyway,
