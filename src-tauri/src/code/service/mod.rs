@@ -1305,6 +1305,19 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     json!({"tracked": false, "action": "allow", "reason": "another runtime"}),
                 );
             }
+            if begins {
+                // The oracle's call names its caller here (lot C8.6).
+                let run_id = lookup(&lineage)
+                    .map(|run| run.run_id.clone())
+                    .or_else(|| crate::code::guard::run_following(&lineage));
+                let spawn = spawn_of(request, own_token).flatten();
+                crate::code::router::window::note_check(
+                    &request.body,
+                    run_id.as_deref(),
+                    &lineage,
+                    spawn.as_deref(),
+                );
+            }
             crate::code::guard::route(&request.method, path, &request.body)
                 .await
                 .unwrap_or_else(|| (404, json!({"error": "no such route"})))

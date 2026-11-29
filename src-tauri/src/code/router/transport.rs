@@ -41,13 +41,11 @@ impl CarpeOperator {
 impl Operator for CarpeOperator {
     fn catalog(&self) -> Boxed<'_, Option<Vec<Candidate>>> {
         Box::pin(async {
-            let models = tokio::time::timeout(
-                Duration::from_secs(8),
-                crate::june_api::list_models("text"),
-            )
-            .await
-            .ok()?
-            .ok()?;
+            let models =
+                tokio::time::timeout(Duration::from_secs(8), crate::june_api::list_models("text"))
+                    .await
+                    .ok()?
+                    .ok()?;
             Some(models.iter().map(Candidate::from_dto).collect())
         })
     }

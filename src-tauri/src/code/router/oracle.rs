@@ -62,8 +62,13 @@ pub enum Error {
     NoBudget,
     NoCatalog,
     TooMany,
-    TooLarge { ceiling_usd: f64, cap_usd: f64 },
-    NotEnoughLeft { ceiling_usd: f64 },
+    TooLarge {
+        ceiling_usd: f64,
+        cap_usd: f64,
+    },
+    NotEnoughLeft {
+        ceiling_usd: f64,
+    },
     NoModel(Refusal),
     /// The operator refused the model (its cause, no other model tried).
     ModelRefused(String),
@@ -190,7 +195,10 @@ pub async fn ask(
     let user = if request.context.trim().is_empty() {
         question.to_string()
     } else {
-        format!("{question}\n\n--- context the agent chose to send ---\n{}", request.context)
+        format!(
+            "{question}\n\n--- context the agent chose to send ---\n{}",
+            request.context
+        )
     };
     let mut body = serde_json::json!({
         "model": "",
@@ -229,14 +237,19 @@ pub async fn ask(
     // The call count first (a flood is refused before any hold), then the
     // hold, atomically on the guard: nothing leaves without it.
     {
-        let mut calls = CALLS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut calls = CALLS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let used = calls.entry(run_id.to_string()).or_insert(0);
         if *used >= rule.max_calls_per_run {
             return Err(Error::TooMany);
         }
         *used += 1;
     }
-    let Some(held) = guard.try_reserve_side(ceiling, ceiling).filter(|h| *h >= ceiling) else {
+    let Some(held) = guard
+        .try_reserve_side(ceiling, ceiling)
+        .filter(|h| *h >= ceiling)
+    else {
         if let Some(used) = CALLS
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -244,13 +257,25 @@ pub async fn ask(
         {
             *used = used.saturating_sub(1);
         }
-        return Err(Error::NotEnoughLeft { ceiling_usd: ceiling });
+        return Err(Error::NotEnoughLeft {
+            ceiling_usd: ceiling,
+        });
     };
     body["model"] = decision.model.clone().into();
     match operator.chat(body).await {
         Ok(reply) => {
-            let cost = if reply.cost_usd.is_finite() { reply.cost_usd.max(0.0) } else { ceiling };
-            feed_ledger(guard, cost, reply.prompt_tokens, reply.completion_tokens, reply.estimated);
+            let cost = if reply.cost_usd.is_finite() {
+                reply.cost_usd.max(0.0)
+            } else {
+                ceiling
+            };
+            feed_ledger(
+                guard,
+                cost,
+                reply.prompt_tokens,
+                reply.completion_tokens,
+                reply.estimated,
+            );
             guard.settle_side(held, cost);
             let text: String = reply.content.chars().take(32_000).collect();
             let header = crate::tr!(

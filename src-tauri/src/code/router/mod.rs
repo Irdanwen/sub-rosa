@@ -20,6 +20,7 @@ pub mod oracle;
 pub mod rules;
 pub mod service_route;
 pub mod transport;
+pub mod window;
 
 #[cfg(test)]
 mod tests;
@@ -255,13 +256,15 @@ pub fn route(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
         } else {
             match estimate(candidate, rule) {
                 None => Some(Cause::NotPriced),
-                Some(needs) => facts
-                    .left_usd
-                    .filter(|left| needs > *left)
-                    .map(|left_usd| Cause::TooDear {
-                        needs_usd: needs,
-                        left_usd,
-                    }),
+                Some(needs) => {
+                    facts
+                        .left_usd
+                        .filter(|left| needs > *left)
+                        .map(|left_usd| Cause::TooDear {
+                            needs_usd: needs,
+                            left_usd,
+                        })
+                }
             }
         };
         if let Some(cause) = cause {

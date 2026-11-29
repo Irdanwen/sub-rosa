@@ -58,10 +58,8 @@ fn the_written_rules_parse_and_name_models_the_catalog_has() {
         assert!(table.steps.contains_key(step));
         assert!(step == "plan" || step == "debug", "the oracle only advises");
     }
-    let snapshot: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../website/src/models/snapshot.json"
-    ))
-    .unwrap();
+    let snapshot: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../website/src/models/snapshot.json")).unwrap();
     let known: std::collections::HashSet<&str> = snapshot["models"]
         .as_array()
         .unwrap()
@@ -70,7 +68,10 @@ fn the_written_rules_parse_and_name_models_the_catalog_has() {
         .collect();
     for (key, rule) in &table.steps {
         for id in &rule.models {
-            assert!(known.contains(id.as_str()), "{key}: {id} is not a model of the snapshot");
+            assert!(
+                known.contains(id.as_str()),
+                "{key}: {id} is not a model of the snapshot"
+            );
         }
     }
 }
@@ -83,7 +84,13 @@ fn a_run_on_a_private_model_never_reaches_a_less_private_oracle() {
     assert_eq!(decision.floor, Privacy::Private);
     // The cheaper, stronger-looking Opus is named, with why it was passed over.
     assert!(decision.skipped.iter().any(|s| s.model == "claude-opus-5-5"
-        && matches!(s.cause, Cause::BelowFloor { needs: Privacy::Private, has: Privacy::Anonymized })));
+        && matches!(
+            s.cause,
+            Cause::BelowFloor {
+                needs: Privacy::Private,
+                has: Privacy::Anonymized
+            }
+        )));
 }
 
 #[test]
@@ -94,7 +101,12 @@ fn a_run_on_an_anonymized_model_may_ask_opus() {
     // floor is a TEE (fail closed).
     assert_eq!(decision.unwrap().model, "e2ee-kimi-k3-p");
     let mut with_haiku = catalog.clone();
-    with_haiku.push(cand("claude-haiku-5-5", Privacy::Anonymized, true, (0.05, 0.22)));
+    with_haiku.push(cand(
+        "claude-haiku-5-5",
+        Privacy::Anonymized,
+        true,
+        (0.05, 0.22),
+    ));
     let decision = route(Step::Plan, &facts(&with_haiku, "claude-haiku-5-5", false)).unwrap();
     assert_eq!(decision.model, "claude-opus-5-5");
 }
@@ -104,13 +116,20 @@ fn a_secret_sends_every_step_to_a_tee_whatever_the_run_uses() {
     let catalog = catalog();
     for step in [Step::Explore, Step::Plan, Step::Debug, Step::Edit] {
         let decision = route(step, &facts(&catalog, "claude-opus-5-5", true)).unwrap();
-        assert_eq!(decision.privacy, Privacy::Tee, "{step:?} -> {}", decision.model);
+        assert_eq!(
+            decision.privacy,
+            Privacy::Tee,
+            "{step:?} -> {}",
+            decision.model
+        );
     }
 }
 
 /// A deterministic spread of catalogs, authors and flags.
 fn lcg(seed: &mut u64) -> u64 {
-    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    *seed = seed
+        .wrapping_mul(6_364_136_223_846_793_005)
+        .wrapping_add(1_442_695_040_888_963_407);
     *seed >> 33
 }
 
@@ -118,25 +137,33 @@ fn lcg(seed: &mut u64) -> u64 {
 fn the_router_never_goes_below_the_floor_over_generated_catalogs() {
     let base = catalog();
     let privacies = [Privacy::Anonymized, Privacy::Private, Privacy::Tee];
-    let steps = [Step::Explore, Step::Plan, Step::Debug, Step::Edit, Step::Verdict];
+    let steps = [
+        Step::Explore,
+        Step::Plan,
+        Step::Debug,
+        Step::Edit,
+        Step::Verdict,
+    ];
     let mut seed = 7;
     let mut chosen = 0;
     for _ in 0..4000 {
         let mut catalog: Vec<Candidate> = Vec::new();
         for original in &base {
-            if lcg(&mut seed) % 5 == 0 {
+            if lcg(&mut seed).is_multiple_of(5) {
                 continue;
             }
             let mut c = original.clone();
             c.privacy = privacies[(lcg(&mut seed) % 3) as usize];
-            c.tools = lcg(&mut seed) % 6 != 0;
+            c.tools = !lcg(&mut seed).is_multiple_of(6);
             catalog.push(c);
         }
         if catalog.is_empty() {
             catalog.push(base[0].clone());
         }
-        let author = catalog[(lcg(&mut seed) as usize) % catalog.len()].id.clone();
-        let sensitive = lcg(&mut seed) % 3 == 0;
+        let author = catalog[(lcg(&mut seed) as usize) % catalog.len()]
+            .id
+            .clone();
+        let sensitive = lcg(&mut seed).is_multiple_of(3);
         let step = steps[(lcg(&mut seed) % 5) as usize];
         let facts = Facts {
             catalog: &catalog,
@@ -147,15 +174,16 @@ fn the_router_never_goes_below_the_floor_over_generated_catalogs() {
         let own = catalog.iter().find(|c| c.id == author).unwrap().privacy;
         if let Ok(decision) = route(step, &facts) {
             chosen += 1;
-            assert!(decision.privacy >= own, "{decision:?} under the run's {own:?}");
+            assert!(
+                decision.privacy >= own,
+                "{decision:?} under the run's {own:?}"
+            );
             if sensitive {
                 assert_eq!(decision.privacy, Privacy::Tee);
             }
             if step == Step::Verdict {
-                assert!(
-                    !crate::council::seats::model_family(&decision.model)
-                        .eq_ignore_ascii_case(&crate::council::seats::model_family(&author))
-                );
+                assert!(!crate::council::seats::model_family(&decision.model)
+                    .eq_ignore_ascii_case(&crate::council::seats::model_family(&author)));
             }
             if let Some(left) = facts.left_usd {
                 assert!(decision.est_usd <= left);
@@ -318,7 +346,12 @@ fn the_ceiling_is_held_before_the_call_and_the_cost_counted_after() {
     let guard = guard(Some(2.0));
     *operator.guard.lock().unwrap() = Some(guard.clone());
     let answer = run(oracle::ask(
-        &operator, "run-c86-a", &guard, "kimi-k2-7-code", &[], &ask_req("How do I split the parser?"),
+        &operator,
+        "run-c86-a",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("How do I split the parser?"),
     ))
     .unwrap();
     assert_eq!(operator.calls.load(Ordering::SeqCst), 1);
@@ -347,12 +380,36 @@ fn without_a_budget_or_enough_left_nothing_leaves() {
     let (_held, _dir) = marks_folder();
     let operator = Scripted::new(Script::Answer(0.01));
     let none = guard(None);
-    let refused = run(oracle::ask(&operator, "run-c86-b", &none, "kimi-k2-7-code", &[], &ask_req("Why?")));
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-b",
+        &none,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
     assert!(matches!(refused, Err(Error::NoBudget)));
     let small = guard(Some(0.001));
-    let refused = run(oracle::ask(&operator, "run-c86-c", &small, "kimi-k2-7-code", &[], &ask_req("Why?")));
-    assert!(matches!(refused, Err(Error::NoModel(_) | Error::NotEnoughLeft { .. })), "{refused:?}");
-    assert_eq!(operator.calls.load(Ordering::SeqCst), 0, "no call without its hold");
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-c",
+        &small,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
+    assert!(
+        matches!(
+            refused,
+            Err(Error::NoModel(_) | Error::NotEnoughLeft { .. })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        operator.calls.load(Ordering::SeqCst),
+        0,
+        "no call without its hold"
+    );
     assert!(small.spent_usd().abs() < f64::EPSILON);
 }
 
@@ -363,8 +420,21 @@ fn a_hold_the_run_cannot_cover_is_refused_by_the_guard_itself() {
     // Plenty by the router's estimate, but another side call holds nearly all.
     let busy = guard(Some(0.3));
     let held = busy.try_reserve_side(0.29, 0.0).unwrap();
-    let refused = run(oracle::ask(&operator, "run-c86-d", &busy, "kimi-k2-7-code", &[], &ask_req("Why?")));
-    assert!(matches!(refused, Err(Error::NotEnoughLeft { .. } | Error::NoModel(_))), "{refused:?}");
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-d",
+        &busy,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
+    assert!(
+        matches!(
+            refused,
+            Err(Error::NotEnoughLeft { .. } | Error::NoModel(_))
+        ),
+        "{refused:?}"
+    );
     assert_eq!(operator.calls.load(Ordering::SeqCst), 0);
     busy.settle_side(held, 0.0);
 }
@@ -374,13 +444,23 @@ fn a_refused_model_ends_the_call_with_its_cause_and_no_other_is_tried() {
     let (_held, _dir) = marks_folder();
     let operator = Scripted::new(Script::Fail(Failure::ModelRefused));
     let guard = guard(Some(2.0));
-    let refused = run(oracle::ask(&operator, "run-c86-e", &guard, "kimi-k2-7-code", &[], &ask_req("Why?")));
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-e",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
     match refused {
         Err(Error::ModelRefused(model)) => assert_eq!(model, "kimi-k3"),
         other => panic!("{other:?}"),
     }
     assert_eq!(operator.calls.load(Ordering::SeqCst), 1, "no second model");
-    assert!(guard.spent_usd().abs() < f64::EPSILON, "a refusal costs nothing");
+    assert!(
+        guard.spent_usd().abs() < f64::EPSILON,
+        "a refusal costs nothing"
+    );
 }
 
 #[test]
@@ -388,7 +468,14 @@ fn a_call_that_timed_out_is_counted_at_its_ceiling() {
     let (_held, _dir) = marks_folder();
     let operator = Scripted::new(Script::Fail(Failure::Timeout));
     let guard = guard(Some(2.0));
-    let refused = run(oracle::ask(&operator, "run-c86-f", &guard, "kimi-k2-7-code", &[], &ask_req("Why?")));
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-f",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
     assert!(matches!(refused, Err(Error::Failed(Failure::Timeout))));
     assert!(guard.spent_usd() > 0.0, "the operator may have billed it");
 }
@@ -398,8 +485,19 @@ fn a_question_that_carries_a_secret_goes_to_a_tee_only() {
     let (_held, _dir) = marks_folder();
     let operator = Scripted::new(Script::Answer(0.01));
     let guard = guard(Some(2.0));
-    let question = format!("{} DATABASE_URL=postgres://u:p@h/db", crate::code::rules::secret_sessions::MARK);
-    let answer = run(oracle::ask(&operator, "run-c86-g", &guard, "kimi-k2-7-code", &[], &ask_req(&question))).unwrap();
+    let question = format!(
+        "{} DATABASE_URL=postgres://u:p@h/db",
+        crate::code::rules::secret_sessions::MARK
+    );
+    let answer = run(oracle::ask(
+        &operator,
+        "run-c86-g",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req(&question),
+    ))
+    .unwrap();
     assert_eq!(answer.model, "e2ee-kimi-k3-p");
     assert_eq!(*operator.models.lock().unwrap(), ["e2ee-kimi-k3-p"]);
 }
@@ -410,7 +508,14 @@ fn a_catalog_that_cannot_be_read_asks_nothing() {
     let mut operator = Scripted::new(Script::Answer(0.01));
     operator.catalog = None;
     let guard = guard(Some(2.0));
-    let refused = run(oracle::ask(&operator, "run-c86-h", &guard, "kimi-k2-7-code", &[], &ask_req("Why?")));
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-h",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
     assert!(matches!(refused, Err(Error::NoCatalog)));
     assert_eq!(operator.calls.load(Ordering::SeqCst), 0);
 }
@@ -422,9 +527,24 @@ fn a_run_has_a_bounded_number_of_questions() {
     let guard = guard(Some(50.0));
     let max = super::rules::table().unwrap().oracle.max_calls_per_run;
     for _ in 0..max {
-        run(oracle::ask(&operator, "run-c86-i", &guard, "kimi-k2-7-code", &[], &ask_req("Why?"))).unwrap();
+        run(oracle::ask(
+            &operator,
+            "run-c86-i",
+            &guard,
+            "kimi-k2-7-code",
+            &[],
+            &ask_req("Why?"),
+        ))
+        .unwrap();
     }
-    let refused = run(oracle::ask(&operator, "run-c86-i", &guard, "kimi-k2-7-code", &[], &ask_req("Why?")));
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-i",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req("Why?"),
+    ));
     assert!(matches!(refused, Err(Error::TooMany)));
 }
 
@@ -434,12 +554,29 @@ fn an_oversized_question_is_refused_before_anything() {
     let operator = Scripted::new(Script::Answer(0.01));
     let guard = guard(Some(2.0));
     let huge = "x".repeat(super::rules::table().unwrap().oracle.max_question_bytes + 1);
-    let refused = run(oracle::ask(&operator, "run-c86-j", &guard, "kimi-k2-7-code", &[], &ask_req(&huge)));
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-j",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &ask_req(&huge),
+    ));
     assert!(matches!(refused, Err(Error::Invalid(_))));
     let mut verdict = ask_req("Is this check right?");
     verdict.kind = "verdict".into();
-    let refused = run(oracle::ask(&operator, "run-c86-j", &guard, "kimi-k2-7-code", &[], &verdict));
-    assert!(matches!(refused, Err(Error::Invalid(_))), "the oracle gives no verdict");
+    let refused = run(oracle::ask(
+        &operator,
+        "run-c86-j",
+        &guard,
+        "kimi-k2-7-code",
+        &[],
+        &verdict,
+    ));
+    assert!(
+        matches!(refused, Err(Error::Invalid(_))),
+        "the oracle gives no verdict"
+    );
     assert_eq!(operator.calls.load(Ordering::SeqCst), 0);
 }
 
@@ -465,6 +602,7 @@ fn the_oracle_names_no_approval_no_rule_writer_and_no_run_start() {
     for (name, source) in [
         ("oracle.rs", include_str!("oracle.rs")),
         ("service_route.rs", include_str!("service_route.rs")),
+        ("window.rs", include_str!("window.rs")),
         ("mod.rs", include_str!("mod.rs")),
     ] {
         let code = code_lines(source);
@@ -490,7 +628,9 @@ fn no_verdict_of_the_council_or_a_check_asks_the_oracle_or_the_router() {
     for folder in ["council", "code/checks", "code/auto"] {
         let mut stack = vec![root.join(folder)];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
@@ -516,65 +656,205 @@ fn the_mcp_tool_and_the_route_exist_together() {
     assert!(include_str!("../structure/mod.rs").contains("\"/structure/oracle\""));
 }
 
-#[test]
-fn a_folder_with_no_live_run_gets_a_refusal_not_a_charge() {
-    let dir = tempfile::tempdir().unwrap();
-    let (status, body) = run(super::service_route::ask(dir.path(), br#"{"question":"Why?"}"#));
-    assert_eq!(status, 409);
-    assert!(body["error"].as_str().unwrap().contains("none is live"));
-    let (status, _) = run(super::service_route::ask(dir.path(), b"{}"));
-    assert_eq!(status, 400);
-}
+// --- who is asking ------------------------------------------------------------
 
-/// The whole path the tool takes: the folder token the MCP server claims,
-/// the one live run of that folder, its guard and author, the operator.
-#[test]
-fn the_tool_reaches_the_run_of_its_folder_through_the_real_route() {
-    use crate::code::timeline::{RunTimeline, Store};
-    let (_held, _marks) = marks_folder();
-    let folder = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let store = Store::open(data.path(), folder.path()).unwrap();
-    let timeline = Arc::new(RunTimeline::start("run-c86-route", store).unwrap());
-    let session = "session-c86-route";
-    crate::code::service::register(session, timeline.clone());
-    let guard = guard_named("run-c86-route", Some(2.0));
-    crate::code::guard::register(session, guard.clone());
-    super::author::note("run-c86-route", "kimi-k2-7-code");
-    super::transport::install(Arc::new(Scripted::new(Script::Answer(0.02))));
+use super::window::{self, Caller};
 
-    let ticket = crate::code::structure::issue_ticket(&folder.path().canonicalize().unwrap());
+/// A folder token bought for `spawn`, as the MCP server claims it.
+fn token_for(folder: &std::path::Path, spawn: &str) -> String {
+    let ticket = crate::code::structure::issue_ticket_for(
+        &folder.canonicalize().unwrap(),
+        Some(spawn.into()),
+    );
     let claim = run(crate::code::structure::route(
         "POST",
         "/structure/claim",
-        serde_json::json!({ "ticket": ticket }).to_string().as_bytes(),
+        serde_json::json!({ "ticket": ticket })
+            .to_string()
+            .as_bytes(),
         None,
         false,
     ))
     .unwrap();
-    let bearer = format!("Bearer {}", claim.1["token"].as_str().unwrap());
-    let (status, body) = run(crate::code::structure::route(
+    format!("Bearer {}", claim.1["token"].as_str().unwrap())
+}
+
+fn call_oracle(bearer: &str) -> (u16, serde_json::Value) {
+    run(crate::code::structure::route(
         "POST",
         "/structure/oracle",
         br#"{"question":"How do I split the parser?","kind":"plan"}"#,
-        Some(&bearer),
+        Some(bearer),
         false,
     ))
-    .unwrap();
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["model"], "kimi-k3");
-    assert_eq!(body["label"], "agent");
-    assert!((guard.spent_usd() - 0.02).abs() < 1e-9, "charged to the run of the folder");
-    // Without the folder's token nothing is answered.
-    let refused = run(crate::code::structure::route(
-        "POST", "/structure/oracle", b"{}", Some("Bearer nope"), false,
-    ))
-    .unwrap();
-    assert_eq!(refused.0, 401);
-    crate::code::service::unregister(session);
-    crate::code::guard::unregister(session);
+    .unwrap()
 }
 
-fn guard_named(run_id: &str, budget: Option<f64>) -> Arc<RunGuard> {
-    Arc::new(RunGuard::new(run_id, Driver::App, budget, 0.0))
+fn caller(run_id: &str, session: &str) -> Caller {
+    Caller {
+        run_id: run_id.into(),
+        lineage: vec![session.into()],
+    }
+}
+
+fn live_guard(run_id: &str, session: &str) -> Arc<RunGuard> {
+    let guard = Arc::new(RunGuard::new(run_id, Driver::App, Some(2.0), 0.0));
+    crate::code::guard::register(session, guard.clone());
+    super::author::note(run_id, "kimi-k2-7-code");
+    guard
+}
+
+#[test]
+fn two_runs_in_one_folder_never_take_each_others_call() {
+    let (_held, _marks) = marks_folder();
+    let folder = tempfile::tempdir().unwrap();
+    let (guard_a, guard_b) = (
+        live_guard("run-c86-A", "sess-c86-A"),
+        live_guard("run-c86-B", "sess-c86-B"),
+    );
+    super::transport::install(Arc::new(Scripted::new(Script::Answer(0.02))));
+    let (token_a, token_b) = (
+        token_for(folder.path(), "spawn-A"),
+        token_for(folder.path(), "spawn-B"),
+    );
+    // The plugin of spawn B reported B's call: only B's token reaches B.
+    assert!(window::open(
+        "spawn-B",
+        "call-1",
+        caller("run-c86-B", "sess-c86-B")
+    ));
+    let (status, _) = call_oracle(&token_a);
+    assert_eq!(status, 409, "A's token finds no call of its own");
+    assert!(guard_a.spent_usd().abs() < f64::EPSILON && guard_b.spent_usd().abs() < f64::EPSILON);
+    let (status, _) = call_oracle(&token_b);
+    assert_eq!(status, 200);
+    assert!((guard_b.spent_usd() - 0.02).abs() < 1e-9);
+    assert!(
+        guard_a.spent_usd().abs() < f64::EPSILON,
+        "never charged to the other run"
+    );
+    // A window serves once.
+    assert_eq!(call_oracle(&token_b).0, 409);
+    // And A's own call, reported by A's spawn, is A's.
+    assert!(window::open(
+        "spawn-A",
+        "call-2",
+        caller("run-c86-A", "sess-c86-A")
+    ));
+    assert_eq!(call_oracle(&token_a).0, 200);
+    assert!((guard_a.spent_usd() - 0.02).abs() < 1e-9);
+    assert!((guard_b.spent_usd() - 0.02).abs() < 1e-9);
+    for s in ["sess-c86-A", "sess-c86-B"] {
+        crate::code::guard::unregister(s);
+    }
+}
+
+#[test]
+fn an_unknown_caller_asks_nothing_and_charges_nothing() {
+    let (_held, _marks) = marks_folder();
+    let folder = tempfile::tempdir().unwrap();
+    let guard = live_guard("run-c86-U", "sess-c86-U");
+    let operator = Arc::new(Scripted::new(Script::Answer(0.02)));
+    super::transport::install(operator.clone());
+    // A token without a spawn, a token with no window, a refused token.
+    let no_spawn = {
+        let ticket = crate::code::structure::issue_ticket(&folder.path().canonicalize().unwrap());
+        let claim = run(crate::code::structure::route(
+            "POST",
+            "/structure/claim",
+            serde_json::json!({"ticket": ticket}).to_string().as_bytes(),
+            None,
+            false,
+        ))
+        .unwrap();
+        format!("Bearer {}", claim.1["token"].as_str().unwrap())
+    };
+    assert_eq!(call_oracle(&no_spawn).0, 409);
+    assert_eq!(call_oracle(&token_for(folder.path(), "spawn-U")).0, 409);
+    assert_eq!(call_oracle("Bearer nope").0, 401);
+    // Two calls open at once: which is asking cannot be told, none is consumed.
+    window::open("spawn-U2", "c1", caller("run-c86-U", "sess-c86-U"));
+    window::open("spawn-U2", "c2", caller("run-c86-U", "sess-c86-U"));
+    let token = token_for(folder.path(), "spawn-U2");
+    assert_eq!(call_oracle(&token).0, 409);
+    assert_eq!(window::take("spawn-U2"), Err(window::Unknown::Several));
+    assert_eq!(operator.calls.load(Ordering::SeqCst), 0);
+    assert!(guard.spent_usd().abs() < f64::EPSILON);
+    window::close_spawn("spawn-U2");
+    crate::code::guard::unregister("sess-c86-U");
+}
+
+#[test]
+fn a_sensitive_session_always_gets_a_tee() {
+    let (_held, _marks) = marks_folder();
+    let folder = tempfile::tempdir().unwrap();
+    let guard = live_guard("run-c86-S", "sess-c86-S");
+    let operator = Arc::new(Scripted::new(Script::Answer(0.02)));
+    super::transport::install(operator.clone());
+    // The caller's own session read a secret.
+    crate::code::rules::secret_sessions::mark("sess-c86-S");
+    assert!(window::open(
+        "spawn-S",
+        "c1",
+        caller("run-c86-S", "sess-c86-S")
+    ));
+    let (status, body) = call_oracle(&token_for(folder.path(), "spawn-S"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["model"], "e2ee-kimi-k3-p");
+    // A child session of the caller's lineage that read one, too.
+    crate::code::rules::secret_sessions::forget(&["sess-c86-S"]);
+    crate::code::rules::secret_sessions::mark("sess-c86-child");
+    assert!(window::open(
+        "spawn-S",
+        "c2",
+        Caller {
+            run_id: "run-c86-S".into(),
+            lineage: vec!["sess-c86-X".into(), "sess-c86-child".into()]
+        }
+    ));
+    let (status, body) = call_oracle(&token_for(folder.path(), "spawn-S"));
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["model"], "e2ee-kimi-k3-p");
+    assert_eq!(
+        *operator.models.lock().unwrap(),
+        ["e2ee-kimi-k3-p", "e2ee-kimi-k3-p"]
+    );
+    drop(guard);
+    crate::code::rules::secret_sessions::forget(&["sess-c86-child"]);
+    crate::code::guard::unregister("sess-c86-S");
+}
+
+#[test]
+fn only_the_oracles_own_call_opens_a_window() {
+    window::close_spawn("spawn-W");
+    let body =
+        |tool: &str| serde_json::json!({"tool_name": tool, "tool_call_id": "c9"}).to_string();
+    window::note_check(
+        body("read_file").as_bytes(),
+        Some("run-W"),
+        &["s".into()],
+        Some("spawn-W"),
+    );
+    assert_eq!(window::take("spawn-W"), Err(window::Unknown::None));
+    // No run, or no spawn, is no window.
+    window::note_check(
+        body(window::TOOL).as_bytes(),
+        None,
+        &["s".into()],
+        Some("spawn-W"),
+    );
+    window::note_check(
+        body(window::TOOL).as_bytes(),
+        Some("run-W"),
+        &["s".into()],
+        None,
+    );
+    assert_eq!(window::take("spawn-W"), Err(window::Unknown::None));
+    window::note_check(
+        body(window::TOOL).as_bytes(),
+        Some("run-W"),
+        &["s".into()],
+        Some("spawn-W"),
+    );
+    assert_eq!(window::take("spawn-W").unwrap().run_id, "run-W");
 }
