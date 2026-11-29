@@ -109,6 +109,28 @@ export function bindMeetingTask(taskId: string, sessionId: string, print: string
   return invoke<void>("code_meeting_bind", { request: { taskId, sessionId, print } });
 }
 
+/** Tells Rust that `branchSessionId` is a fork of `sourceSessionId`, before
+ * the fork is opened, sent anything, or given its source's mode and folder
+ * (third pass, b2): a fork of a meeting's chat inherits its origin, and Rust
+ * decides whether the source is one (a no-op otherwise). A rejection means
+ * the fork must not be opened. */
+export function meetingBranched(sourceSessionId: string, branchSessionId: string): Promise<void> {
+  return invoke<void>("code_meeting_branched", { request: { sourceSessionId, branchSessionId } });
+}
+
+/** The label `spec::render` opens the meeting's spec with, in the run's
+ * first message (`<untrusted id=… source="other" tool="meeting_spec">`). */
+const MEETING_SPEC_LABEL = /<untrusted id="[^"]*" source="other" tool="meeting_spec">/;
+
+/** Whether a message's text is a meeting's first message (third pass, M-a).
+ * Read from the text itself, never from a state in memory, so it holds
+ * after a restart: such a message is never offered to edit, and going back
+ * before it never puts the spec in the composer, where sending it again
+ * would make it words the person typed. */
+export function carriesMeetingSpec(text: string): boolean {
+  return MEETING_SPEC_LABEL.test(text);
+}
+
 /** What the note hands the chat workspace: the accepted spec's rendered
  * message, its folder and its print. */
 export type MeetingHandOff = MeetingAccepted & { title: string };

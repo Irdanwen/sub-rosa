@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+
+// A fork is told to Rust before it opens (`code_meeting_branched`, lot C8.4).
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => undefined) }));
 import type { AgentChatTurn } from "../lib/agent-chat-runtime";
 import type { HermesGatewayClient } from "../lib/hermes-gateway";
 import {

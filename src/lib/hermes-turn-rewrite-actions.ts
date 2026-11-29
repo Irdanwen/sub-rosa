@@ -7,6 +7,7 @@
 
 import { typedForTurn } from "./code-mode";
 import { rememberChatSeams } from "./code/chat-seams";
+import { carriesMeetingSpec, meetingBranched } from "./code/meeting-task";
 import { messageFromError } from "./errors";
 import { createHermesMethods } from "./hermes-control-plane";
 import type { HermesGatewayClient } from "./hermes-gateway";
@@ -108,6 +109,9 @@ async function sendAfterRewind(
   try {
     await deps.send(sessionId, text, model, images, typed);
   } catch (error) {
+    // A meeting's first message never goes back in the composer, where
+    // sending it would make the spec words the person typed (M-a).
+    if (carriesMeetingSpec(text)) throw new TurnRewriteError(messageFromError(error));
     deps.restoreDraft(sessionId, text);
     throw new TurnRewriteError(
       t("Your message is back in the composer. {reason}", { reason: messageFromError(error) }),
@@ -162,6 +166,9 @@ async function branchSession(deps: TurnRewriteDeps, sourceSessionId: string, und
   if (!storedSessionId) {
     throw new TurnRewriteError(t("Hermes did not return a branched session."));
   }
+  // Rust hears of the fork before it is opened or sent anything, so a fork
+  // of a meeting's chat inherits its origin (b2); a refusal opens nothing.
+  await meetingBranched(sourceSessionId, storedSessionId);
   await deps.openBranch({ storedSessionId, runtimeSessionId, sourceSessionId });
   if (modelSwitchFailed && sourceModel) {
     deps.notice(
@@ -274,6 +281,11 @@ export async function editSentMessage(
   text: string,
   originalText: string,
 ): Promise<string | undefined> {
+  const stored = deps.storedMessages(sessionId).find((message) => String(message.id) === messageId);
+  const storedText = typeof stored?.content === "string" ? stored.content : "";
+  // A meeting's first message is never edited, in place or in a fork: its
+  // text is the spec, never the person's words (M-a).
+  if (carriesMeetingSpec(originalText) || carriesMeetingSpec(storedText)) return undefined;
   const plan = planUserTurnEdit(deps.storedMessages(sessionId), messageId, text, originalText);
   if (!plan) return undefined;
   ensureIdle(deps, sessionId);
@@ -300,7 +312,10 @@ export async function rewindConversation(
   ensureIdle(deps, sessionId);
   if (turns <= 0) return undefined;
   const text = await undoTurns(deps, sessionId, turns);
-  if (text) deps.restoreDraft(sessionId, text);
+  // A meeting's first message is not put back: the composer keeps what the
+  // person had in it (M-a).
+  if (!text || carriesMeetingSpec(text)) return undefined;
+  deps.restoreDraft(sessionId, text);
   return text;
 }
 

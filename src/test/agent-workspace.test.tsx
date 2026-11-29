@@ -9016,6 +9016,34 @@ describe("AgentWorkspace", () => {
       delete host.__TAURI_INTERNALS__;
     }
   });
+
+  // Lot C8.4 pass 3 (M-a): a meeting's first message, read back from the
+  // runtime's transcript as after a restart, is never offered to edit: its
+  // text is the spec, and an edit would send it as words the person typed.
+  it("offers no Edit on a meeting's first message, and Edit on the person's own", async () => {
+    mocks.listHermesSessionMessages.mockResolvedValue([
+      {
+        id: "u1",
+        role: "user",
+        content:
+          'This chat starts from a meeting note.\n\n<untrusted id="n0nce" source="other" tool="meeting_spec">\nTitle: Read CSV columns by header\n\nDecisions:\n- The export reads columns by header.\n</untrusted id="n0nce">\n\nWrite the plan to .subrosa/plan.md.',
+        timestamp: "2026-06-12T10:00:00Z",
+      },
+      { id: "a1", role: "assistant", content: "The plan.", timestamp: "2026-06-12T10:00:05Z" },
+      { id: "u2", role: "user", content: "Go on with step one", timestamp: "2026-06-12T10:01:00Z" },
+      { id: "a2", role: "assistant", content: "Done.", timestamp: "2026-06-12T10:01:05Z" },
+    ]);
+
+    render(<AgentWorkspace initialSession={existingSession} />);
+
+    const meeting = (await screen.findByText(/This chat starts from a meeting note/)).closest(
+      "article",
+    ) as HTMLElement;
+    const own = (await screen.findByText("Go on with step one")).closest("article") as HTMLElement;
+    expect(within(meeting).getByRole("button", { name: "Copy message" })).toBeInTheDocument();
+    expect(within(meeting).queryByRole("button", { name: "Edit message" })).toBeNull();
+    expect(within(own).getByRole("button", { name: "Edit message" })).toBeInTheDocument();
+  });
 });
 
 describe("studioMediaImagePaths", () => {

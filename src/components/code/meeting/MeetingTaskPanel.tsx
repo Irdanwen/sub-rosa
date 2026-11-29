@@ -1,7 +1,7 @@
 import { IconCode } from "central-icons/IconCode";
 import { IconTrashCan } from "central-icons/IconTrashCan";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AGENT_OPEN_EVENT } from "../../../lib/agent-events";
 import { recentWorkingDirs, workingDirDisplayName } from "../../../lib/agent-session-working-dir";
 import {
@@ -82,6 +82,9 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
   const [busy, setBusy] = useState<"propose" | "start" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
+  // Held synchronously: two clicks in one React batch see no render between
+  // them, so `busy` alone would let both through (third pass, b7).
+  const acting = useRef(false);
 
   useEffect(() => {
     let live = true;
@@ -124,7 +127,8 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
   }, []);
 
   const propose = useCallback(async () => {
-    if (!folder) return;
+    if (!folder || acting.current) return;
+    acting.current = true;
     setBusy("propose");
     setError(null);
     try {
@@ -136,12 +140,14 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
     } catch (err) {
       setError(messageFromError(err));
     } finally {
+      acting.current = false;
       setBusy(null);
     }
   }, [folder, noteId]);
 
   const start = useCallback(async () => {
-    if (!task || !spec) return;
+    if (!task || !spec || acting.current) return;
+    acting.current = true;
     setBusy("start");
     setError(null);
     try {
@@ -159,6 +165,7 @@ export function MeetingTaskPanel({ noteId }: { noteId: string }) {
     } catch (err) {
       setError(messageFromError(err));
     } finally {
+      acting.current = false;
       setBusy(null);
     }
   }, [spec, task]);
