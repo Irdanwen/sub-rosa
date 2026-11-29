@@ -308,19 +308,17 @@ pub(super) fn run_blocking_in(
         Some((stdout, stderr)) => cmd.stdout(stdout).stderr(stderr),
         None => cmd.stdout(Stdio::null()).stderr(Stdio::null()),
     };
+    // A session of its own, jailed or not: its group is its stop (lot X1,
+    // third pass, B-H), the only one a stop reaches on macOS and Linux.
+    super::sandbox_profile::own_session(&mut cmd);
     if let Some(mark) = &mark {
-        super::sandbox_profile::own_session(&mut cmd);
         cmd.env(super::jail_reaper::JAIL_MARK_ENV, mark);
         super::sandbox_profile::apply_jail_env(
             &mut cmd,
             super::sandbox_profile::jail_tmp_for_env().as_deref(),
         );
     }
-    let mut child = cmd.spawn().map_err(|error| failed(error.to_string()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(request.to_string().as_bytes());
-    }
-    let finished = wait_with_timeout(child, ADMIN_TIMEOUT);
+    let finished = spawn_and_wait(&mut cmd, request, ADMIN_TIMEOUT);
     // Nothing the jailed reader started outlives it: what carries its mark,
     // and the jail's orphans (a reader runs when no sandboxed runtime is up
     // to own one).
@@ -340,6 +338,30 @@ pub(super) fn run_blocking_in(
         serde_json::from_str(&text).map_err(|error| failed(error.to_string()))?;
     Ok(AdminResultFile(result))
 }
+
+/// Starts the one-off run `cmd`, held for its stop (its job on Windows, its
+/// group on macOS and Linux), gives it `request` on its input, and waits up
+/// to `timeout`: past it, the whole run goes (`kill_process_group`), so a
+/// package manager it started neither outlives it nor keeps its pipes open
+/// (lot X1, third pass, B-H).
+fn spawn_and_wait(
+    cmd: &mut Command,
+    request: &Value,
+    timeout: Duration,
+) -> Result<super::bounded_wait::BoundedOutput, AppError> {
+    let mut child =
+        super::process_kill::spawn_held(cmd).map_err(|error| failed(error.to_string()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(request.to_string().as_bytes());
+    }
+    wait_with_timeout(child, timeout, true)
+}
+
+/// A settings change and a sign-in past their deadline (lot X1, third pass).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "held_run_tests.rs"]
+mod held_run_tests;
 
 /// What the script reported, opaque outside this module.
 pub(super) struct AdminResultFile(AdminResult);

@@ -18,20 +18,31 @@
 //! started it): macOS and Linux alike. A `killpg` that fails is logged with
 //! its group and its errno.
 //!
-//! **Windows** has no process groups: every process the app starts for a
-//! run ([`spawn_held`]) is created suspended, put in a Job Object of its own
-//! marked `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then let run, so what it
-//! starts is in the job before it can start anything, and no flag lets a
-//! process leave it. The stop ends the job, a process whose parent already
-//! ended included (a `start /b`, a shell's `&`); a crash of the app closes
-//! the job and ends them as well. Then, as a second line, `TerminateProcess`
-//! on the tree, walked from one snapshot of the processes
-//! (`CreateToolhelp32Snapshot`), for a process started some other way: a
-//! process is a child when its parent's pid names the parent AND it started
-//! no earlier than the parent, so a reused pid is never taken for a child;
-//! each is opened, its start read again on the handle that ends it. Refused
-//! the same way: the idle and System processes (pid 4 or less), the app
-//! itself, and any tree the app belongs to.
+//! **Windows** has no process groups: the equivalent of a group is the Job
+//! Object of a run. Every process the app starts for a run ([`spawn_held`])
+//! is created suspended, put in a Job Object of its own marked
+//! `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and no breakaway limit (no flag, no
+//! nested job lets a process of it out), then let run, so what it starts is
+//! in the job before it can start anything. The job is entered in the app's
+//! table (`windows_job::jobs`) by the pid of the process the app started,
+//! its root, with that root's start (`GetProcessTimes`). The stop
+//! ([`kill_process_group`]) acts only on a pid of that table whose start is
+//! still the one entered: any other pid is refused, logged with why
+//! ([`Refused::NotHeld`], [`Refused::LeaderChanged`]), and nothing is ended,
+//! neither a job nor a tree. For a pid it holds, the stop ends the job, a
+//! process whose parent already ended included (a `start /b`, a shell's
+//! `&`), then, as a second line, `TerminateProcess` on the tree, walked from
+//! one snapshot of the processes (`CreateToolhelp32Snapshot`): a process is
+//! a child when its parent's pid names the parent AND it started no earlier
+//! than the parent, so a reused pid is never taken for a child; each is
+//! opened, its start read again on the handle that ends it; the idle and
+//! System processes (pid 4 or less), the app itself and any tree the app
+//! belongs to are refused. A run whose root ends by itself leaves nothing
+//! behind it (lot X1, third pass, B-G): a thread per held job waits for that
+//! root's end, on a `SYNCHRONIZE` handle opened at its start, then ends the
+//! job and takes it out of the table when the table still holds that run (the
+//! same root, the same start). A crash of the app closes every job and ends
+//! what they hold.
 
 /// Why a stop was refused.
 #[cfg_attr(windows, allow(dead_code))]
@@ -51,6 +62,23 @@ pub(crate) enum Refused {
     /// Its leader is no longer the process the app started: a pid given
     /// again.
     LeaderChanged,
+}
+
+/// Whether the root a stop names may be stopped (lot X1, third pass): it
+/// must be in the app's table of the runs it started (`recorded`, the start
+/// the table entered for it), and still be that process (`now`, its start as
+/// read now; `None` when it cannot be read). Pure, so its refusals are
+/// tested on every system.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn held_verdict(recorded: Option<u64>, now: Option<u64>) -> Result<(), Refused> {
+    let Some(recorded) = recorded else {
+        // Not a run the app started, or one whose end was already seen.
+        return Err(Refused::NotHeld);
+    };
+    if now != Some(recorded) {
+        return Err(Refused::LeaderChanged);
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -323,18 +351,35 @@ pub(crate) fn tree_of(entries: &[Entry], root: u32, own: u32) -> Result<Vec<u32>
     Ok(tree.into_iter().map(|entry| entry.pid).collect())
 }
 
-/// The stop on Windows (see the module): `pid`'s job, when the app made
-/// one, then `TerminateProcess` on the tree it leads, the root first, so it
-/// starts nothing more, then each child, each checked again to be the
-/// process the snapshot saw.
+/// The stop on Windows (see the module): refused, and logged, for a pid the
+/// app's table does not hold or whose start is no longer the one it entered;
+/// else the run's job, then the tree its root leads.
 #[cfg(windows)]
 pub(crate) fn kill_process_group(pid: u32) {
+    if let Err(refused) = stop_held(pid) {
+        tracing::warn!(pid, ?refused, "a process-tree stop was refused");
+    }
+}
+
+/// [`kill_process_group`], saying what it refused: the table first (nothing
+/// is ended for a pid it refuses), then the tree.
+#[cfg(windows)]
+fn stop_held(pid: u32) -> Result<(), Refused> {
+    windows_job::take(pid)?;
+    stop_tree(pid)
+}
+
+/// The second line of a stop, only ever for a root the table held
+/// ([`stop_held`]): `TerminateProcess` on the tree `pid` leads, the root
+/// first, so it starts nothing more, then each child, each checked again to
+/// be the process the snapshot saw.
+#[cfg(windows)]
+fn stop_tree(pid: u32) -> Result<(), Refused> {
     // SAFETY: GetCurrentProcessId only reads.
     let own = unsafe { windows::Win32::System::Threading::GetCurrentProcessId() };
     let entries = windows_tree::snapshot();
     match tree_of(&entries, pid, own) {
         Ok(tree) => {
-            windows_job::stop(pid);
             for member in tree {
                 let started = entries
                     .iter()
@@ -342,10 +387,9 @@ pub(crate) fn kill_process_group(pid: u32) {
                     .and_then(|entry| entry.started);
                 windows_tree::terminate(member, started);
             }
+            Ok(())
         }
-        Err(refused) => {
-            tracing::warn!(pid, ?refused, "a process-tree stop was refused");
-        }
+        Err(refused) => Err(refused),
     }
 }
 
@@ -357,7 +401,7 @@ mod windows_job {
     use std::sync::{Mutex, OnceLock};
 
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
@@ -368,7 +412,8 @@ mod windows_job {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
     use windows::Win32::System::Threading::{
-        OpenThread, ResumeThread, CREATE_SUSPENDED, THREAD_SUSPEND_RESUME,
+        OpenProcess, OpenThread, ResumeThread, WaitForSingleObject, CREATE_SUSPENDED, INFINITE,
+        PROCESS_SYNCHRONIZE, THREAD_SUSPEND_RESUME,
     };
 
     /// No console window for what a run starts (`win_console`): the flags
@@ -416,13 +461,79 @@ mod windows_job {
         }
     }
 
-    /// The jobs of the processes the app started, by the pid of the one it
-    /// started (its root).
-    fn jobs() -> std::sync::MutexGuard<'static, HashMap<u32, Job>> {
-        static JOBS: OnceLock<Mutex<HashMap<u32, Job>>> = OnceLock::new();
+    /// A run the app started: its job, and the start of the process the app
+    /// started in it, its root (`GetProcessTimes`, 100 ns since 1601).
+    struct Held {
+        job: Job,
+        started: u64,
+    }
+
+    /// The runs the app started, by the pid of their root: the only pids a
+    /// stop acts on (see the module).
+    fn jobs() -> std::sync::MutexGuard<'static, HashMap<u32, Held>> {
+        static JOBS: OnceLock<Mutex<HashMap<u32, Held>>> = OnceLock::new();
         JOBS.get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// A handle that can only wait for a process's end, closed when dropped.
+    struct Waitable(HANDLE);
+
+    // SAFETY: a process handle is a kernel handle, valid from any thread;
+    // only its one owner uses it.
+    unsafe impl Send for Waitable {}
+
+    impl Drop for Waitable {
+        fn drop(&mut self) {
+            // SAFETY: the handle `waitable` opened, closed once.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    /// A handle that waits for the end of `pid`, opened while the `Child`
+    /// that started it still holds its pid: it is that process.
+    fn waitable(pid: u32) -> std::io::Result<Waitable> {
+        // SAFETY: a handle that can only wait, closed by its owner.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }?;
+        Ok(Waitable(handle))
+    }
+
+    /// Waits, on a thread of its own, for the end of the root `pid` of a run
+    /// (started at `started`), then ends the run ([`ended_alone`]).
+    fn watch(pid: u32, started: u64, end: Waitable) -> std::io::Result<()> {
+        std::thread::Builder::new()
+            .name(format!("run-{pid}-end"))
+            .spawn(move || {
+                // SAFETY: the handle this thread owns, opened to wait.
+                let waited = unsafe { WaitForSingleObject(end.0, INFINITE) };
+                if waited.0 == WAIT_OBJECT_0.0 {
+                    ended_alone(pid, started);
+                } else {
+                    tracing::warn!(
+                        pid,
+                        "the end of a run's first process could not be awaited; its job stays until its stop"
+                    );
+                }
+                drop(end);
+            })
+            .map(drop)
+    }
+
+    /// The root `pid` of a run ended by itself: when the table still holds
+    /// that run (the same root, the same start), its job is ended, with what
+    /// the root left in it, and the run goes from the table (B-G).
+    fn ended_alone(pid: u32, started: u64) {
+        let mut jobs = jobs();
+        let ours = jobs.get(&pid).is_some_and(|held| held.started == started);
+        let ended = if ours { jobs.remove(&pid) } else { None };
+        if let Some(held) = &ended {
+            // SAFETY: the run's own job; it ends only what the app put in
+            // it, and what that started.
+            if let Err(error) = unsafe { TerminateJobObject(held.job.0, 1) } {
+                tracing::warn!(pid, %error, "a finished run's job could not be ended; closing it ends it");
+            }
+        }
     }
 
     /// A new job that ends what it holds when it is closed.
@@ -492,46 +603,94 @@ mod windows_job {
         ))
     }
 
-    /// Starts `command` suspended, puts it in a job of its own, then lets
-    /// it run. A process that cannot be put in its job is ended before it
-    /// ran.
+    /// Starts `command` suspended, puts it in a job of its own, enters the
+    /// run in the table with its root's start, watches the root's end, then
+    /// lets it run. A process that cannot be held so is ended before it ran.
     pub(super) fn spawn(
         command: &mut std::process::Command,
     ) -> std::io::Result<std::process::Child> {
         let job = new_job().map_err(not_held)?;
         command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED.0);
         let mut child = command.spawn()?;
+        let pid = child.id();
         let process = HANDLE(child.as_raw_handle());
         // SAFETY: the job above and the process this call created, still
         // suspended, by the handle its `Child` holds.
-        let held = unsafe { AssignProcessToJobObject(job.0, process) }
+        let entered = unsafe { AssignProcessToJobObject(job.0, process) }
             .map_err(std::io::Error::from)
-            .and_then(|()| resume(child.id()));
-        if let Err(error) = held {
+            .and_then(|()| {
+                let started = super::windows_tree::started_of(process)
+                    .ok_or_else(|| std::io::Error::other("its start could not be read"))?;
+                Ok((started, waitable(pid)?))
+            });
+        let (started, end) = match entered {
+            Ok(entered) => entered,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(not_held(error));
+            }
+        };
+        {
+            let mut jobs = jobs();
+            // A job left with nothing in it goes (closing it ends nothing); one
+            // of a reused pid is replaced, which ends what it still held.
+            jobs.retain(|_, held| held.job.active() > 0);
+            jobs.insert(pid, Held { job, started });
+        }
+        let watching = watch(pid, started, end);
+        if let Err(error) = watching.and_then(|()| resume(pid)) {
+            // Its job closed ends it, still suspended.
+            drop(jobs().remove(&pid));
             let _ = child.kill();
             let _ = child.wait();
             return Err(not_held(error));
         }
-        let mut jobs = jobs();
-        // A job left with nothing in it goes (closing it ends nothing); one
-        // of a reused pid is replaced, which ends what it still held.
-        jobs.retain(|_, job| job.active() > 0);
-        jobs.insert(child.id(), job);
         Ok(child)
     }
 
-    /// Ends the job of the process `pid` the app started, when it made one,
-    /// and everything in it.
+    /// Takes the run of the root `pid` out of the table for its stop and
+    /// ends its job, or says why not ([`super::held_verdict`]): a pid the
+    /// table does not hold, or whose start is no longer the one it entered.
+    /// A refusal ends nothing and leaves the table as it was.
+    pub(super) fn take(pid: u32) -> Result<(), super::Refused> {
+        let mut jobs = jobs();
+        let recorded = jobs.get(&pid).map(|held| held.started);
+        super::held_verdict(recorded, super::windows_tree::start_of(pid))?;
+        if let Some(held) = jobs.remove(&pid) {
+            // SAFETY: the job's own handle; what it ends is only what the app
+            // put in it, and what that started.
+            if let Err(error) = unsafe { TerminateJobObject(held.job.0, 1) } {
+                tracing::warn!(pid, %error, "a run's job could not be ended; closing it ends it");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the table holds a run whose root is `pid` (tests).
+    #[cfg(test)]
+    pub(super) fn held(pid: u32) -> bool {
+        jobs().contains_key(&pid)
+    }
+
+    /// Writes another start for the run of `pid`, as if its pid had been
+    /// given again (tests).
+    #[cfg(test)]
+    pub(super) fn forge_start(pid: u32, started: u64) {
+        if let Some(held) = jobs().get_mut(&pid) {
+            held.started = started;
+        }
+    }
+
+    /// Ends the job of `pid` whatever its entry says: the tests' own guard
+    /// (`Leftovers`), never a stop.
+    #[cfg(test)]
     pub(super) fn stop(pid: u32) {
-        let Some(job) = jobs().remove(&pid) else {
+        let Some(held) = jobs().remove(&pid) else {
             return;
         };
-        // SAFETY: the job's own handle; what it ends is only what the app
-        // put in it, and what that started.
-        if let Err(error) = unsafe { TerminateJobObject(job.0, 1) } {
-            tracing::warn!(pid, %error, "a run's job could not be ended; closing it ends it");
-        }
-        drop(job);
+        // SAFETY: the job's own handle, as in `take`.
+        let _ = unsafe { TerminateJobObject(held.job.0, 1) };
     }
 }
 
@@ -550,7 +709,7 @@ mod windows_tree {
     use super::Entry;
 
     /// When the process behind `handle` started, in 100 ns since 1601.
-    fn started_of(handle: HANDLE) -> Option<u64> {
+    pub(super) fn started_of(handle: HANDLE) -> Option<u64> {
         let (mut created, mut exited, mut kernel, mut user) = (
             FILETIME::default(),
             FILETIME::default(),
@@ -561,6 +720,16 @@ mod windows_tree {
         unsafe { GetProcessTimes(handle, &mut created, &mut exited, &mut kernel, &mut user) }
             .ok()?;
         Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+
+    /// When `pid` started, read now; `None` when it cannot be opened.
+    pub(super) fn start_of(pid: u32) -> Option<u64> {
+        // SAFETY: a query handle, closed at once.
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+        let started = started_of(handle);
+        // SAFETY: the handle opened just above.
+        let _ = unsafe { CloseHandle(handle) };
+        started
     }
 
     /// Every process of the machine now, with its start where it can be read.
@@ -577,20 +746,10 @@ mod windows_tree {
         // SAFETY: an entry sized as the API asks, on the snapshot above.
         let mut more = unsafe { Process32FirstW(snap, &mut entry) }.is_ok();
         while more {
-            let pid = entry.th32ProcessID;
-            // SAFETY: a query handle, closed at once.
-            let started = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-                .ok()
-                .and_then(|handle| {
-                    let started = started_of(handle);
-                    // SAFETY: the handle opened just above.
-                    let _ = unsafe { CloseHandle(handle) };
-                    started
-                });
             entries.push(Entry {
-                pid,
+                pid: entry.th32ProcessID,
                 parent: entry.th32ParentProcessID,
-                started,
+                started: start_of(entry.th32ProcessID),
             });
             // SAFETY: as for the first entry.
             more = unsafe { Process32NextW(snap, &mut entry) }.is_ok();
@@ -631,6 +790,13 @@ pub(crate) fn not_on_windows() -> std::io::Error {
         crate::tr!("This is not available on Windows: it needs the process groups and file locks of macOS and Linux."),
     )
 }
+
+/// A fake run that leaves a grandchild, and a watch on it, for the tests
+/// of the runs other modules start (lot X1, third pass).
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+#[path = "process_kill_test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
