@@ -532,3 +532,37 @@ What this does not show:
 - One answer per task and condition, at temperature 0: a direction, not a
   rate. The real gate, a person over real reviews, stays to be measured.
 
+### Mutations
+
+One campaign on copies of the final tree (`git archive`), on the NUC's
+`mut-c85` lane (its own target per slot user, no debug information), the
+jail's barrier compared by `cmp` and SHA-256 (`9f3d0b15…`) before and after
+each mutant, the lot's tests only (`code::learned::`, 41, green as the
+witness each time). 29 mutants, **29 killed**, none invalid:
+
+- the pilot's eight: a sentence taken as any piece of the person's words; an
+  instruction born of reverts; the runtime's scanner skipped; every engine
+  said to read; the confusables skeleton forgotten; a line break flattened;
+  a heading read inside a code block; CRLF rewritten as LF;
+- the counter-verification's 21, replayed where their code still exists
+  (L1, H1, D1, N1, S1, A1, A2, A3r, A4, A5, A6, A7) and re-expressed where
+  the kinds and the excerpt they aimed at are gone: K1 (the app's words
+  around the sentence), F1 (the duplicate without the normalization), F2
+  (the parser reading a text of the reply's), R1 (a reminder admitted
+  beside words), B1, B1a, B1b (the break check removed, a broken sentence
+  shown as copyable, a splitter that cuts at a break), W2 (a sentence not
+  checked against the words), T1 (two sentences in one).
+
+B1b survived the first run: no test had a break followed by a space and a
+capital. The test now holds one (`3be0986c0`), and the mutant was killed on
+a copy of that head with the remaining ten; the other eighteen ran on
+`7c767b2f3`, which differs only by that test. The window's four (the card
+ignoring the readers, the app's words around the sentence on the card, a
+reminder offered Accept, "written" said of a sentence already there) ran
+with vitest on a copy: 4 killed.
+
+The NUC proves the shared code; the Mac's targeted gate ran the lot's
+tests, clippy, fmt, the shared commands, the iOS check and the window's
+checks, and the two comparisons with the installed runtime (scanner and
+loader) under the real home.
+
