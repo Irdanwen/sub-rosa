@@ -419,13 +419,23 @@ pub async fn code_github_act(
             "This repository has no remote on github.com.",
         )
     })?;
+    // A pull request of a chat born of a meeting cites the note and the
+    // passage (lot C8.4, ADR-0146): on the card the person confirms too.
+    let library = crate::commands::repositories(&app).await?.pool.clone();
+    let ask = crate::code::meeting::ask_for_action(
+        &library,
+        &request.session_id,
+        request.action,
+        request.ask,
+    )
+    .await?;
     let pool = crate::connectors::pool(&app).await?;
     github::act(
         &pool,
         &repository,
         branch.as_deref(),
         request.action,
-        &request.ask,
+        &ask,
         request.confirmed.as_deref(),
     )
     .await

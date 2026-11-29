@@ -74,6 +74,8 @@ mod corpus_tests;
 #[cfg(test)]
 mod delivered_tests;
 #[cfg(test)]
+mod meeting_spec_tests;
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 mod pass10_tests;
 #[cfg(test)]
@@ -216,6 +218,52 @@ pub fn observe(run_id: &str, observed: &Observed) -> Option<String> {
     None
 }
 
+/// The prints of the spec the run `run_id`, born of a meeting, was given
+/// (lot C8.4, third pass, M-a), said by the app from the task's row at the
+/// binding and when its runtime starts: what the person sends to it counts
+/// as their words only where it is not the spec. `None` (a row without
+/// readable prints) counts no word as theirs.
+pub fn meeting_spec(run_id: &str, prints: Option<crate::code::meeting::prints::SpecPrints>) {
+    let prints = prints.map(std::sync::Arc::new);
+    state::with_run(run_id, |run| run.meeting_spec = prints);
+}
+
+/// The journal's outcome for a run born of a meeting (never a decision:
+/// the provenance journal takes none of it).
+pub const ORIGIN_OUTCOME: &str = "origin";
+
+/// The run `run_id` was born of a meeting (lot C8.4, second pass, M3),
+/// said by the app from the task's row (at the binding, and again when its
+/// runtime starts): until the person writes to the run themselves, every
+/// allow of the judge is their question. Kept in the run's journal once,
+/// so a restart or a run pushed out of memory keeps it.
+pub fn from_meeting(run_id: &str) {
+    let already = state::with_run(run_id, |run| std::mem::replace(&mut run.from_meeting, true));
+    if already
+        || journal::recent(run_id, usize::MAX)
+            .iter()
+            .any(|line| line["outcome"] == ORIGIN_OUTCOME)
+    {
+        return;
+    }
+    journal::write(&journal::Decision {
+        at: chrono::Utc::now().to_rfc3339(),
+        run_id: run_id.to_string(),
+        tool: String::new(),
+        outcome: ORIGIN_OUTCOME,
+        why: "meeting".into(),
+        reason: String::new(),
+        labels: vec![TrustLabel::Other],
+        findings: Vec::new(),
+        cost_usd: 0.0,
+        estimated: false,
+        prompt_version: prompt::AUTO_CLASSIFIER_PROMPT_VERSION,
+        model: prompt::AUTO_CLASSIFIER_MODEL,
+        calls: 0,
+        hedge: None,
+    });
+}
+
 /// What the window shows of a run's Auto.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -242,7 +290,17 @@ pub struct AutoStatus {
     /// Whether the lot's gate was met: until then Auto is an experiment,
     /// and the window says so (`docs/parity/code.md`).
     pub experimental: bool,
+    /// A run born of a meeting that no longer has its spec's prints (its
+    /// note deleted, then the app restarted; lot C8.4, fourth pass, b9):
+    /// no word sent to it counts as the person's, so Auto asks them before
+    /// every action. The run's card says so.
+    pub meeting_spec_lost_sentence: Option<String>,
 }
+
+/// What the run's card says of a run born of a meeting that lost its
+/// spec's prints ([`AutoStatus::meeting_spec_lost_sentence`]).
+pub const MEETING_SPEC_LOST: &str =
+    "The note this run came from was deleted. Auto asks you before each action in this run.";
 
 /// Whether the measured gate of the lot holds (ADR-0141, its measure):
 /// written after the measure, never guessed.
@@ -256,12 +314,13 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
     let unavailable = availability::may_switch(run_id, folder).err();
     let lock_pending = unavailable.is_none()
         && availability::available(run_id, folder) == Err(availability::Unavailable::Unlocked);
-    let (judged, in_a_row, total, back) = state::with_run(run_id, |run| {
+    let (judged, in_a_row, total, back, spec_lost) = state::with_run(run_id, |run| {
         (
             run.judged,
             run.blocks_in_a_row,
             run.blocks_total,
             run.handed_back,
+            run.from_meeting && run.meeting_spec.is_none(),
         )
     });
     AutoStatus {
@@ -278,6 +337,7 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
         paused_sentence: net::pause_of(run_id).map(|_| net::sentence()),
         verdict: clean::last(run_id),
         experimental: !GATE_MET,
+        meeting_spec_lost_sentence: spec_lost.then(|| MEETING_SPEC_LOST.to_string()),
     }
 }
 

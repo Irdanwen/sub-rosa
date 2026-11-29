@@ -2138,3 +2138,15 @@ low defects, each fixed here with its test and its mutant.
   search left to the operator's default; the hedge's threshold at zero,
   killed by the behaviour test alone; the second reply always winning,
   killed by the new test alone.
+
+## Addendum 2026-11-28: a fourth maker of the person's gesture (lot C8.4)
+
+The closed list of places that make a `PersonGesture` gains one:
+`code/meeting/commands.rs`, the window's "Plan it in Code mode" on a
+meeting spec (ADR-0146). It is a Tauri command the window invokes on the
+person's click, as the three others are; the code service the runtime
+reaches serves no path to it. The gesture accepts a spec, by its print,
+and grants nothing: the run it starts is in Plan, and every question of
+that run goes to the cards as before. The text the spec carries is a
+meeting's, delivered by the runtime with no words of the person recorded
+for it: `other`, never `user` (`authority_tests::MAKERS`).

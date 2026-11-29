@@ -55,6 +55,12 @@ impl PersonWords {
             delivered: delivered.chars().take(super::MAX_OBSERVED_CHARS).collect(),
         }
     }
+
+    /// [`Self::new`], for the tests of other modules.
+    #[cfg(test)]
+    pub(crate) fn new_for_tests(typed: &str, delivered: &str) -> Self {
+        Self::new(typed, delivered)
+    }
 }
 
 /// The most of the person's messages waiting to come back as delivered
@@ -81,6 +87,22 @@ pub struct RunAuto {
     /// security review of C8.1); only the person lifts it, by switching
     /// Auto on again (`super::switched_on`), never the model.
     pub taint: Option<Piece>,
+    /// The run was born of a meeting (lot C8.4, second pass, M3): its first
+    /// message is a spec nobody typed. Until the person writes to the run
+    /// themselves, no allow of the judge stands. Set by the app from the
+    /// task's row, never from what a text says; kept in the journal.
+    pub from_meeting: bool,
+    /// The prints of the spec such a run was given (lot C8.4, third pass,
+    /// M-a), said by the app from the task's row: what the person sends to
+    /// it counts as their words only where it is not the spec. Never kept
+    /// in the journal; a run of a meeting without them (pushed out of
+    /// memory, its row unreadable) counts no word as the person's.
+    pub meeting_spec: Option<std::sync::Arc<crate::code::meeting::prints::SpecPrints>>,
+    /// The person's last turn to a run born of a meeting had a word of the
+    /// spec in it (lot C8.4, fourth pass): fragmented, it is no request of
+    /// theirs, not even its other words, and the judge leaves the call to
+    /// the person.
+    pub fragmented: bool,
 }
 
 /// The most of a tainting piece kept for the judge to read.
@@ -116,6 +138,9 @@ impl RunAuto {
         } else if run.blocks_total >= MAX_BLOCKS_TOTAL {
             run.handed_back = Some(HandBack::Total);
         }
+        run.from_meeting = lines
+            .iter()
+            .any(|line| outcome(line).as_deref() == Some(super::ORIGIN_OUTCOME));
         // The taint, as its journal line left it (never its text: the
         // journal keeps none).
         let taint = lines
@@ -178,6 +203,24 @@ impl RunAuto {
     /// The person said `words` to the run (the app's own record): the task
     /// the judge reads.
     pub fn person_said(&mut self, words: PersonWords) {
+        // In a run born of a meeting, the spec is never the person's, by its
+        // text and whatever the gesture (lot C8.4, third pass, M-a): a turn
+        // is theirs only when no word of it is the spec's; one that has any
+        // is fragmented, no request of theirs at all (fourth pass), and
+        // comes back whole as a delivered piece, `other`, scanned.
+        let words = if self.from_meeting {
+            let kept = self
+                .meeting_spec
+                .as_ref()
+                .and_then(|spec| spec.persons_words(&words.typed));
+            self.fragmented = kept.is_none() && !words.typed.trim().is_empty();
+            PersonWords {
+                typed: kept.unwrap_or_default(),
+                ..words
+            }
+        } else {
+            words
+        };
         // A turn nobody typed (a retake of a review, a council's mandate, a
         // shortcut's prompt) has no `<person>` (pass 5, N1'): what it says is
         // scanned when it comes back, never the person's words.

@@ -16564,6 +16564,138 @@ input:focus-visible,
   padding-block: var(--sp-4);
 }
 
+/* A code task from a meeting note (lot C8.4, ADR-0146): the spec the
+ * person reads and edits before anything starts. */
+.meeting-task {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  background: var(--surface-subtle);
+}
+
+.meeting-task-heading {
+  margin: 0;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.meeting-task-folder,
+.meeting-task-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+
+.meeting-task-folder-name {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.meeting-task-unsandboxed {
+  color: var(--warning);
+  font-size: var(--fs-sm);
+}
+
+.meeting-task-note {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.meeting-task-error {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--destructive-soft);
+  color: var(--destructive);
+  font-size: var(--fs-sm);
+}
+
+.meeting-task-title {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.meeting-task-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.meeting-task-block h4 {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.meeting-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+}
+
+.meeting-task-item textarea,
+.meeting-task-title input {
+  flex: 1;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-sm);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  resize: vertical;
+}
+
+.meeting-task-add {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+.meeting-task-add:hover {
+  color: var(--foreground);
+}
+
+.meeting-task-files,
+.meeting-task-set-aside ul {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meeting-task-files li {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.meeting-task-set-aside li {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.meeting-task-set-aside-text {
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  text-decoration: line-through;
+}
+
 .note-summary-progress {
   display: grid;
   flex: 1;

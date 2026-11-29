@@ -91,7 +91,10 @@ fn emit(app: &AppHandle, summary: &NoteSummaryDto) {
 }
 
 /// Build the turn list for a note from its persisted transcripts.
-async fn turns_for_note(repos: &Repositories, note_id: &str) -> Result<Vec<Turn>, AppError> {
+pub(crate) async fn turns_for_note(
+    repos: &Repositories,
+    note_id: &str,
+) -> Result<Vec<Turn>, AppError> {
     let note = repos.get_note(note_id).await?;
     // Source transcripts are the turn-shaped rows and carry the times that
     // make chapters possible. The flat `transcript` is the fallback for a

@@ -41,7 +41,25 @@ export type AutoStatus = {
   experimental?: boolean;
   /** The run's last clean verdict (C8.1 pass 3). */
   verdict?: CleanVerdict | null;
+  /** A run born of a meeting whose note was deleted, then the app restarted
+   * (lot C8.4, fourth pass, b9): no word sent to it counts as the person's,
+   * so Auto asks them before every action. Rust's English sentence. */
+  meetingSpecLostSentence?: string | null;
 };
+
+/** Rust's sentence for a run that lost its meeting's spec, in the person's
+ * language. Rust keeps it as a constant (`code::auto::MEETING_SPEC_LOST`),
+ * not a `tr!`, so it is written here as well for the catalogs to hold it;
+ * any other sentence Rust sends is still said, through the catalog. */
+export function meetingSpecLostNote(sentence: string | null | undefined): string | null {
+  if (!sentence) return null;
+  return sentence === MEETING_SPEC_LOST
+    ? t("The note this run came from was deleted. Auto asks you before each action in this run.")
+    : t(sentence);
+}
+
+const MEETING_SPEC_LOST =
+  "The note this run came from was deleted. Auto asks you before each action in this run.";
 
 /** The project's tests run by Sub Rosa in a clean tree (C8.1 pass 3,
  * `code::auto::clean::Verdict`): the run's start, its source code alone. */

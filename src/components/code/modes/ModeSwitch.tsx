@@ -7,6 +7,7 @@ import {
   type CleanVerdict,
   codeAutoVerdict,
   MODES,
+  meetingSpecLostNote,
   offersRunFiles,
   redAtTheStart,
   type RunModeName,
@@ -52,6 +53,8 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
   const [autoNote, setAutoNote] = useState(false);
   const blocked = autoBlocked(mode);
   const auto = mode.auto;
+  // A run from a meeting whose note was deleted: Auto asks before each action.
+  const specLost = meetingSpecLostNote(auto?.meetingSpecLostSentence);
   return (
     <span className="code-modes">
       {/* biome-ignore lint/a11y/useSemanticElements: a segmented control */}
@@ -117,6 +120,11 @@ export function ModeSwitch({ sessionId }: { sessionId: string }) {
       {mode.mode === "auto" && auto?.handedBackSentence ? (
         <span className="code-modes-note" data-tone="warning" role="status">
           {t(auto.handedBackSentence)}
+        </span>
+      ) : null}
+      {(mode.mode === "auto" || autoNote) && specLost ? (
+        <span className="code-modes-note" data-tone="warning" role="status">
+          {specLost}
         </span>
       ) : null}
       {mode.mode === "auto" && auto?.pausedSentence ? (

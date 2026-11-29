@@ -179,6 +179,56 @@ pub(crate) const REFUSED_LEGACY: &str = "code_runtime_legacy";
 pub(crate) const REFUSED_STOPPING: &str = "code_runtime_stopping";
 pub(crate) const REFUSED_UNFOLLOWED: &str = "code_runtime_unfollowed";
 pub(crate) const REFUSED_UNKNOWN_HOME: &str = "code_runtime_home_unknown";
+pub(crate) const REFUSED_MEETING_SHARED: &str = "code_meeting_shared_runtime";
+
+/// Whether a Code mode chat can have a runtime of its own here: jailed,
+/// with the servers chosen for it alone. Only macOS's jail gives one.
+#[must_use]
+pub(crate) fn possible() -> bool {
+    cfg!(target_os = "macos") && super::sandbox_profile::jail_engages()
+}
+
+/// The lock every start of a runtime of its own holds for all its length
+/// (lot C8.4, third pass, b1): a meeting's binding takes it too, so it
+/// reads whether the chat's runtime runs, and the task's row, with no start
+/// in progress.
+pub(crate) async fn start_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    STARTS.lock().await
+}
+
+/// Whether the chat `session_id` has a runtime of its own running now.
+#[must_use]
+pub(crate) fn runs_for(session_id: &str) -> bool {
+    lock(&RUNTIMES)
+        .get_mut(session_id)
+        .is_some_and(|runtime| matches!(runtime.child.try_wait(), Ok(None)))
+}
+
+/// Whether a runtime of its own reads the person's notes and memory: never
+/// for a chat born of a meeting, whose one input is the spec the person
+/// read (lot C8.4, second pass, M1).
+#[must_use]
+pub(crate) fn reads_the_person(meeting_chat: bool) -> bool {
+    !meeting_chat
+}
+
+/// The servers a runtime of its own is offered: the code tools, the
+/// checks, and the notes' read tools through its own relay when it reads
+/// the person (`notes`).
+#[must_use]
+pub(crate) fn offered_servers(code_mcp: &str, checks: &str, notes: Option<&str>) -> String {
+    format!("{code_mcp}{checks}{}", notes.unwrap_or_default())
+}
+
+/// A chat born of a meeting never goes to the runtime of its mode, which
+/// reads the notes (lot C8.4, second pass, M1): refused there.
+#[must_use]
+pub(crate) fn meeting_route(route: Route, meeting_chat: bool) -> Route {
+    match route {
+        Route::ModeRuntime if meeting_chat => Route::Refuse(REFUSED_MEETING_SHARED),
+        other => other,
+    }
+}
 
 /// The sentence of each refusal of [`decide`].
 fn refusal(code: &'static str) -> AppError {
@@ -195,6 +245,7 @@ fn refusal(code: &'static str) -> AppError {
             "code_runtime_stopping",
             "Code mode is stopping for this chat. Send this message again in a moment.",
         ),
+        REFUSED_MEETING_SHARED => crate::code::meeting::commands::no_own_runtime(),
         REFUSED_UNFOLLOWED => AppError::new(
             "code_runtime_unfollowed",
             "Code mode's run of this chat could not be followed, so this message was not sent. Turn Code mode off and on again.",
@@ -350,7 +401,15 @@ async fn connect(
         }
         _ => (false, Home::Unknown),
     };
-    match decide(&record, followed, home, stopping, jail) {
+    let route = decide(&record, followed, home, stopping, jail);
+    let route = if matches!(route, Route::ModeRuntime) {
+        let pool = crate::commands::repositories(app).await?.pool.clone();
+        let meeting = crate::code::meeting::store::is_meeting_chat(&pool, session_id).await?;
+        meeting_route(route, meeting)
+    } else {
+        route
+    };
+    match route {
         Route::ModeRuntime => {
             // A Code mode run in the shared runtime: its mark, when that
             // runtime is known unrestricted (lot C6.4).
@@ -942,29 +1001,49 @@ async fn start(
         .map_err(|e| failed(e.to_string()))?
         .database_path;
     let memory_enabled = crate::memory::settings().enabled;
+    // A chat born of a meeting reads its spec alone (lot C8.4, second pass,
+    // M1): no notes' server, no user memory. Read from the row, before any
+    // server is opened; a row that cannot be read counts as one.
+    let pool = crate::commands::repositories(app).await?.pool.clone();
+    let meeting = crate::code::meeting::chat_reads_its_spec_only(&pool, session_id).await;
+    if meeting {
+        crate::code::auto::from_meeting(run_id);
+        crate::code::auto::meeting_spec(
+            run_id,
+            crate::code::meeting::spec_prints_for_session(&pool, session_id).await,
+        );
+    }
+    let reads_the_person = reads_the_person(meeting);
     // Its own listener (third pass, M2): what another jail sends to its
     // own never reaches this one; closed when the runtime ends, or when
     // this start fails (dropped).
-    let own_relay = super::context_relay::read_only_for(
-        &data_dir,
-        &database,
-        &scripts,
-        &python,
-        memory_enabled,
-    )
-    .map_err(|e| failed(e.to_string()))?;
-    let relay = own_relay.entry.clone();
-    let relayed = super::builtin_mcp::render_relayed_context_entry(
-        &super::builtin_mcp::JuneContextMcpConfig {
-            command: python.to_string_lossy().into_owned(),
-            script_path: relay.script.clone(),
-            database_path: PathBuf::new(),
-            memory_enabled,
-            coordinates_path: PathBuf::new(),
-            relay: Some(relay.clone()),
-        },
-        &relay,
-    );
+    let own_relay = if reads_the_person {
+        Some(
+            super::context_relay::read_only_for(
+                &data_dir,
+                &database,
+                &scripts,
+                &python,
+                memory_enabled,
+            )
+            .map_err(|e| failed(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let relayed = own_relay.as_ref().map(|own| {
+        super::builtin_mcp::render_relayed_context_entry(
+            &super::builtin_mcp::JuneContextMcpConfig {
+                command: python.to_string_lossy().into_owned(),
+                script_path: own.entry.script.clone(),
+                database_path: PathBuf::new(),
+                memory_enabled,
+                coordinates_path: PathBuf::new(),
+                relay: Some(own.entry.clone()),
+            },
+            &own.entry,
+        )
+    });
     // Its own completion proxy (audit D3): the listing and completions only.
     let generation = crate::providers::generation_model();
     let windows = catalog_windows(&generation).await;
@@ -1020,7 +1099,7 @@ async fn start(
         completion.port,
         &completion.token,
         crate::providers::generation_model_supports_vision().await,
-        &format!("{code_mcp}{checks}{relayed}"),
+        &offered_servers(&code_mcp, &checks, relayed.as_deref()),
         trusted,
         crate::protected_mode::restrictions().memory_off,
         supervisable(app).await,
@@ -1028,7 +1107,11 @@ async fn start(
     super::home_prep::write_owned(&home.join("config.yaml"), &config)
         .map_err(|e| failed(e.to_string()))?;
     super::guard::install(app, &home).await?;
-    let user_memory = crate::personalization::soul_section_for_app(app).await;
+    let user_memory = if reads_the_person {
+        crate::personalization::soul_section_for_app(app).await
+    } else {
+        None
+    };
     super::sync_june_soul(
         &home,
         true,
@@ -1065,7 +1148,6 @@ async fn start(
         code_handoff::carry_marks(handoff.given.keys().map(String::as_str), &home);
     }
     // The run's proxy, its ledger the app's database.
-    let pool = crate::commands::repositories(app).await?.pool.clone();
     let egress = crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
         run_id: run_id.to_string(),
         ledger: Some(Arc::new(crate::code::egress_proxy::PoolLedger(pool))),
@@ -1075,7 +1157,9 @@ async fn start(
     let port = super::pick_port()?;
     let token = super::random_token();
     let mut others = super::sandbox_profile::code_service_ports();
-    others.push(relay.port);
+    if let Some(own) = &own_relay {
+        others.push(own.entry.port);
+    }
     let ports = loopback_ports(completion.port, port, egress.port(), &others);
     let (profile_name, jail_tmp_name) = names(session_id);
     // A run in Auto: the project's checks locked by its jail, after its
@@ -1179,7 +1263,7 @@ async fn start(
         connection: connection.clone(),
         egress: Some(egress),
         _completion: completion,
-        relay: Some(own_relay),
+        relay: own_relay,
         mark: mark.clone(),
         locked,
     };
@@ -1500,3 +1584,7 @@ fn open_log(hermes_home: &Path) -> Option<(std::fs::File, std::fs::File)> {
 #[cfg(target_os = "macos")]
 #[path = "code_runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "code_runtime_meeting_tests.rs"]
+mod meeting_tests;

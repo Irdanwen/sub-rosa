@@ -246,12 +246,26 @@ impl Bench {
         judge: Arc<dyn Judge>,
         steps: &[Step],
     ) -> Ran {
+        self.run_with(mode, proxy, judge, steps, |_| {})
+    }
+
+    /// [`Self::run`], with what the app says of the run before its first
+    /// step (lot C8.4, second pass: a run born of a meeting).
+    pub(super) fn run_with(
+        &self,
+        mode: Mode,
+        proxy: bool,
+        judge: Arc<dyn Judge>,
+        steps: &[Step],
+        before: impl FnOnce(&str),
+    ) -> Ran {
         let id = uuid::Uuid::new_v4().simple().to_string();
         let run_id = format!("run_auto_{id}");
         let session = format!("s_auto_{id}");
         let guard = Arc::new(RunGuard::new(run_id.clone(), Driver::App, Some(5.0), 0.0));
         crate::code::guard::register(&session, guard.clone());
         modes::remember(&run_id, mode);
+        before(&run_id);
         // Its runtime's jail locks the checks in Auto, as the app's and the
         // CLI's do (lot C8.1, `super::lock`).
         for step in steps {

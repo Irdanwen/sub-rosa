@@ -7127,3 +7127,101 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
   `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
   `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
 - **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
+
+## De la réunion à la PR (lot C8.4, 2026-11-28, ADR-0146)
+
+Une note de réunion propose une spec en blocs (décisions, contraintes,
+critères d'acceptation, questions ouvertes, fichiers), que la personne lit,
+modifie et accepte sur un dossier choisi ; un nouveau chat en mode Code, en
+Plan, la reçoit comme premier message, et la PR ouverte depuis ce chat cite
+la note et le passage, jamais un mot de la réunion.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/meeting/` (`mod.rs`,
+  `commands.rs`, `spec.rs`, `outline.rs`, `propose.rs`, `store.rs`,
+  `prompt.md`, `tests.rs`, `gate_tests.rs`, `corpus/`),
+  `src-tauri/migrations/092_code_meeting_tasks.sql`,
+  `src/lib/code/meeting-task.ts`,
+  `src/components/code/meeting/MeetingTaskPanel.tsx`,
+  `src/test/code-meeting-task.test.tsx`, `docs/adr/0146-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : les quatre commandes `code::meeting::commands::*`
+    dans la liste desktop seulement (déclarées dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, les commentaires de single-instance (7 lignes en 4) et de
+    launch-at-login (5 en 4) sont resserrés.
+  - `src-tauri/src/db/migrations.rs` : 092 rejouée après 086.
+  - `src/components/note-editor/NoteEditor.tsx` : le panneau sous le
+    résumé, au bureau seulement et quand la note a une transcription.
+  - `src/components/agent/AgentWorkspace.tsx` : `startMeetingTask` (sur le
+    modèle de `continuePortableConversation`) et l'option `workingDir` de
+    `submitHermesSession` (un dossier donné par l'appelant, jamais remplacé
+    par l'espace par défaut s'il manque).
+  - `src/styles/app.css` : `.meeting-task*`, jetons seulement.
+  - `CONTEXT.md` (« Meeting spec »), `docs/index.md` (ADR-0146,
+    migration 092), `docs/parity/code.md` (une ligne `partial`).
+- **Fichiers fork modifiés** : `longform/mod.rs` (`turns_for_note` visible
+  dans le crate), `code/git_panel/mod.rs` (`code_github_act` passe par
+  `meeting::ask_for_action`), `code/auto/authority_tests.rs` (un 4e faiseur
+  de `PersonGesture`, addendum 2026-11-28 de l'ADR-0141), `code/mod.rs`,
+  les catalogues `src/locales/*.json`.
+- **À la re-fusion** : avec C8.5, la liste `MAKERS` gagne deux entrées
+  (les garder triées) ; une nouvelle commande du lot va dans la liste
+  desktop et dans `platform_specific` ; ne jamais faire passer le premier
+  message d'un chat de réunion par `typedContent` (il deviendrait les mots
+  de la personne pour Auto).
+- **Passe 2 (contre-vérification `audit-c84`, addendum de l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/held.rs` (la spec en mémoire, jamais
+    sur disque), `pass2_tests.rs`, `probe_tests.rs`, `propose_tests.rs`,
+    `corpus/recorded/probe_replies.jsonl`, `code/text_fold.rs` (le corps de
+    `learned::fold` de C8.5), `code/auto/meeting_spec_tests.rs`,
+    `hermes_bridge/code_runtime_meeting_tests.rs` ;
+  - fork modifiés : `hermes_bridge/code_runtime.rs` (pas de serveur des
+    notes ni de mémoire pour un chat de réunion, refus vers le runtime du
+    mode), `code/auto/{arbiter,state,mod,path_tests}.rs` (`from_meeting`,
+    `Why::Meeting`, `Bench::run_with`), `code/rules/secret_index.rs`
+    (`secret_named_by`, hunk identique à celui de C8.5) ;
+  - upstream modifié : `AgentWorkspace.tsx` (option `afterCodeMode` de
+    `submitHermesSession`, appelée après `adoptCodeModeDraft` et avant le
+    démarrage du runtime) ;
+  - migration 092 réécrite (pas encore livrée) : `DROP TABLE` du brouillon,
+    plus aucune colonne de texte, un déclencheur sur `notes` ;
+  - à la fusion de C8.5 : `learned::fold` devient
+    `pub use crate::code::text_fold::fold`, et `secret_named_by` ne doit
+    exister qu'une fois (les deux hunks sont identiques) ; la liaison d'un
+    chat de réunion doit toujours précéder `resolveRuntimeSession`.
+- **Passe 3 (seconde contre-vérification, addendum 2026-11-29 de
+  l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/prints.rs` (les empreintes de la spec,
+    salées, dans la ligne de la tâche), `code/meeting/pass3_tests.rs` ;
+  - fork modifiés : `code/auto/state.rs` (`person_said` ne compte d'un run
+    de réunion que les mots ajoutés hors de la spec ; `meeting_spec`),
+    `code/auto/mod.rs` (`auto::meeting_spec`),
+    `hermes_bridge/code_runtime.rs` (`start_lock`, les empreintes données
+    à Auto au démarrage), `code/meeting/spec.rs` (clé épelée par tirets,
+    en mots, en alphabet radio ; fenêtre de deux tours), `outline.rs` (un
+    nom que le masqueur changerait est écarté) ;
+  - upstream modifié : `src-tauri/src/lib.rs` (`code_meeting_branched`,
+    liste desktop, déclarée dans `tests/shared_commands.rs`) ;
+  - migration 092 (pas encore livrée) : colonne `spec_prints`, `reference`
+    n'est plus unique (une bifurcation recopie la ligne lancée) ;
+  - à la re-fusion : toute bifurcation de chat passe par
+    `code_meeting_branched` avant d'être ouverte ; le banc d'Auto de
+    `meeting_spec_tests` échoue hors macOS, à dessein.
+- **Passe 4 (troisième contre-vérification, addendum 2026-11-29 de
+  l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/pass4_tests.rs`,
+    `code/meeting/pass4_mask_tests.rs`,
+    `src/test/code-meeting-fourth-pass.test.tsx` ;
+  - fork modifiés : `code/meeting/prints.rs` (format `p2` : les mots de la
+    spec, pliés avant d'être découpés ; un tour qui en contient un est
+    fragmenté), `code/auto/state.rs` (`fragmented`), `code/auto/mod.rs`
+    (`meeting_spec_lost_sentence`), `code/surface/modes.rs` (les empreintes
+    relues avant la carte), `code/meeting/spec.rs` (forme de clé à la
+    couture, formes simples, groupes de quatre, trois tours),
+    `code/text_fold.rs` (`plain_forms`), `hermes_bridge/home_split.rs`
+    (`LISTED_HOMES` et son alarme), la fenêtre (`modes.ts`,
+    `ModeSwitch.tsx`, `meeting-task.ts`, `hermes-turn-rewrite*.ts`,
+    `AgentWorkspace.tsx`) ;
+  - à la re-fusion : `home_split::merged_sessions` ne lit jamais le home
+    d'un run (le test d'alarme le dit) ; la phrase `MEETING_SPEC_LOST` est
+    copiée à l'identique dans `modes.ts` (un test Rust le vérifie).
