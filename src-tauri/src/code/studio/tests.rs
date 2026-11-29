@@ -540,6 +540,31 @@ fn nothing_is_spent_without_the_persons_generate() {
     assert!(!run.root.join("ios").exists());
 }
 
+/// A call the runtime gave up on (its step ended while the card waited)
+/// writes nothing, even on a Generate: the files would belong to no step.
+#[test]
+fn a_call_that_ended_before_the_answer_writes_nothing() {
+    let run = run_of("ended", Driver::App, 1.0);
+    let prompt = "A purple moon icon, answered after its call ended";
+    let id = run.quote(icon_request(prompt, "z-image-turbo")).1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(run.step("begin", "call-ended", &id)["tracked"], true);
+    let waiting = run.generate(&id);
+    let card = run.card();
+    let _ = run.step("end", "call-ended", &id);
+    assert!(super::answer(
+        &card.id,
+        super::Answer::Generate(PersonGesture::for_tests())
+    ));
+    let (_, answer) = waiting.join().unwrap();
+    assert_eq!(answer["generated"], false, "{answer}");
+    assert!(!run.root.join("ios").exists());
+    // What was bought is still counted.
+    assert!((run.guard.spent_usd() - 0.0055).abs() < 1e-9);
+}
+
 /// The quote must fit what the run has left, before the card is shown.
 #[test]
 fn a_quote_over_the_runs_budget_is_never_shown_nor_sent() {
