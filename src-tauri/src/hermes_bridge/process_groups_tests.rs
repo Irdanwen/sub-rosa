@@ -107,6 +107,64 @@ fn kill_process_group_reaps_a_forked_child() {
     drop(exact);
 }
 
+/// A group an earlier launch of the app started (its leader not this
+/// process's child, so no thread watches its end) is held for its stop
+/// alone: the stop takes the leader and the child it forked, by `killpg`
+/// (a `kill` of the leader alone would leave the child), then the group
+/// leaves the list.
+#[test]
+fn an_adopted_group_is_stopped_whole_then_let_go() {
+    // A leader in a session of its own, with a child, whose parent ends at
+    // once: adopted by init, as a runtime whose app crashed.
+    let mut outer = Command::new("/usr/bin/perl")
+        .args([
+            "-MPOSIX",
+            "-e",
+            "$| = 1; if (fork() == 0) { POSIX::setsid(); my $c = fork(); if ($c == 0) { exec '/bin/sleep', '120' } print \"$$ $c\\n\"; exec '/bin/sleep', '120' } exit 0",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("the outer perl");
+    let mut line = String::new();
+    std::io::BufReader::new(outer.stdout.take().expect("its output"))
+        .read_line(&mut line)
+        .expect("the leader's and its child's pids");
+    let _ = outer.wait();
+    let pids: Vec<libc::pid_t> = line
+        .split_whitespace()
+        .map(|pid| pid.parse().expect("a pid"))
+        .collect();
+    let (leader, child) = (pids[0], pids[1]);
+    let exact = Exact(vec![child, leader]);
+    // SAFETY: getpgid only reads.
+    assert_eq!(
+        unsafe { libc::getpgid(leader) },
+        leader,
+        "the leader leads its group"
+    );
+    let value = u32::try_from(leader).expect("a pid");
+    assert_eq!(
+        decide(value),
+        Err(Refused::NotHeld),
+        "not held before its record is checked"
+    );
+    while_adopted(value, || kill_process_group(value));
+    let start = Instant::now();
+    while alive(child) || alive(leader) {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "an adopted group outlived its stop (leader {}, child {})",
+            alive(leader),
+            alive(child)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!groups::held(value), "an adopted group stayed in the list");
+    drop(exact);
+}
+
 /// A group the app did not start is refused, and lives: a shell this test
 /// started by a plain `spawn`, in a group of its own.
 #[test]
