@@ -343,6 +343,10 @@ pub enum Unwritable {
     /// A link Sub Rosa does not write through: only an `AGENTS.md` that
     /// links to the `CLAUDE.md` beside it is (B6).
     Link { file: String },
+    /// A file the runtime loads BEFORE the one written (`.hermes.md`,
+    /// `HERMES.md`) that links out of the folder: the judge's jail cannot
+    /// read its target but the chat does, so it hides the rule (M-A).
+    Masks { file: String },
 }
 
 impl Unwritable {
@@ -353,7 +357,8 @@ impl Unwritable {
             Self::NotAFile { file }
             | Self::TooLarge { file }
             | Self::ReadOnly { file }
-            | Self::Link { file } => file.clone(),
+            | Self::Link { file }
+            | Self::Masks { file } => file.clone(),
             Self::FolderReadOnly => FILE.to_string(),
         }
     }

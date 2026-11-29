@@ -27,7 +27,7 @@ use crate::i18n::Locale;
 
 /// A copy of the frozen runtime's source (`agent/`, `tools/`) in `dir`,
 /// without bytecode; `patch` rewrites its `prompt_builder.py`.
-fn frozen_source_into(dir: &Path, patch: &dyn Fn(String) -> String) {
+pub(super) fn frozen_source_into(dir: &Path, patch: &dyn Fn(String) -> String) {
     fn copy(from: &Path, to: &Path) {
         std::fs::create_dir_all(to).unwrap();
         for entry in std::fs::read_dir(from).unwrap().flatten() {
@@ -217,14 +217,14 @@ fn managed_data(dir: &Path) -> PathBuf {
 }
 
 /// One instruction of the person's admitted in `bench`; its id.
-fn admitted(bench: &Bench, words: &str) -> String {
+pub(super) fn admitted(bench: &Bench, words: &str) -> String {
     let said = bench.note(Gesture::Comment, "a.ts", Some(words), PART);
     let made = bench.admit(&[candidate(their(words), &[&said])]);
     assert_eq!(made.proposed.len(), 1, "{:?}", made.refused);
     made.proposed[0].id.clone()
 }
 
-fn answer_by(
+pub(super) fn answer_by(
     bench: &Bench,
     id: &str,
     given: &Answer,
@@ -340,8 +340,12 @@ fn the_judge_asks_the_runtime_the_app_launches() {
 /// app's `Contents/Resources`, built by the release's own script) and a
 /// real managed runtime (`SUBROSA_MANAGED_DATA`: a clone of a data folder
 /// holding `hermes-runtime`): the app's resolution finds each, and each
-/// writes. Where neither is named, said and nothing more.
+/// writes, and a `.hermes.md` linked out of the folder hides the rule for
+/// each, under the runtime's real jail (sixth pass, M-A). Where neither is
+/// named the test is IGNORED, with its reason in the log: only the Mac's
+/// gate, which clones the installed app, runs it (`--include-ignored`).
 #[test]
+#[ignore = "skipped unless SUBROSA_BUNDLE_RESOURCES or SUBROSA_MANAGED_DATA names a clone of an installed runtime: only the Mac gate exercises the installed app"]
 fn the_installed_runtimes_write_through_their_own_layout() {
     let mut asked = 0;
     if let Some(resources) = std::env::var_os("SUBROSA_BUNDLE_RESOURCES") {
@@ -351,16 +355,24 @@ fn the_installed_runtimes_write_through_their_own_layout() {
         let runtime = runtime_judge::runtime_for(Some(&installed)).unwrap();
         assert!(runtime.python.ends_with("python/current/bin/python3.11"));
         writes_through(&runtime, "the installed bundle");
+        super::pass6_tests::a_linked_hermes_md_hides_the_rule(&runtime, "the installed bundle");
         asked += 1;
     }
     if let Some(data) = std::env::var_os("SUBROSA_MANAGED_DATA") {
         let installed = runtime_layout::installed_at(None, None, Some(Path::new(&data))).unwrap();
         assert_eq!(installed.from, InstalledFrom::Managed);
-        writes_through(
-            &runtime_judge::runtime_for(Some(&installed)).unwrap(),
+        let runtime = runtime_judge::runtime_for(Some(&installed)).unwrap();
+        writes_through(&runtime, "the installed managed runtime");
+        super::pass6_tests::a_linked_hermes_md_hides_the_rule(
+            &runtime,
             "the installed managed runtime",
         );
         asked += 1;
+    }
+    if asked == 0 {
+        eprintln!(
+            "SKIPPED: no installed runtime was exercised (neither SUBROSA_BUNDLE_RESOURCES nor SUBROSA_MANAGED_DATA is set): only the Mac gate runs this against the installed app"
+        );
     }
     eprintln!("installed runtimes asked: {asked}");
 }

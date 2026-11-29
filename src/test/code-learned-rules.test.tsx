@@ -18,6 +18,7 @@ import {
   learnedReadersText,
   learnedRuleText,
   unjudgedText,
+  unwritableText,
 } from "../lib/code/learned-rules";
 
 const origin = (gesture: "revert" | "comment" | "fix_request", path: string) => ({
@@ -427,5 +428,13 @@ describe("learned rules", () => {
       expect(sentence).not.toMatch(/Start a Code mode chat/);
     }
     expect(said[2]).toContain("/x/python3.11");
+  });
+
+  it("says a linked file that hides the rule, and writes nothing (sixth pass, M-A)", () => {
+    const said = unwritableText({ kind: "masks", file: ".hermes.md" });
+    expect(said).toContain(".hermes.md");
+    expect(said).toContain("hides the rule");
+    expect(said).toContain("Sub Rosa writes nothing");
+    expect(said).not.toBe(unwritableText({ kind: "link", file: ".hermes.md" }));
   });
 });

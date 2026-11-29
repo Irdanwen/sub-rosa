@@ -541,6 +541,7 @@
   "The connector sent back more than Sub Rosa can read at once.",
   "The context file changed while Sub Rosa checked the rule, so nothing was written over it.",
   "The context file is a link Sub Rosa does not write through: only an AGENTS.md that links to the CLAUDE.md beside it is. Nothing was written.",
+  "A file the agent loads first is a link out of this folder and hides the rule: the agent would not read it. Nothing was written.",
   "The context file is read-only, so Sub Rosa does not write it.",
   "The conversation cannot be compressed from the editor.",
   "The credits response is missing availableCredits.",

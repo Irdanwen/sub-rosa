@@ -158,6 +158,10 @@ pub(super) fn unwritable(why: &super::agents_md::Unwritable) -> AppError {
             "code_learned_link",
             "The context file is a link Sub Rosa does not write through: only an AGENTS.md that links to the CLAUDE.md beside it is. Nothing was written.",
         ),
+        Unwritable::Masks { .. } => AppError::new(
+            "code_learned_masked",
+            "A file the agent loads first is a link out of this folder and hides the rule: the agent would not read it. Nothing was written.",
+        ),
     }
 }
 

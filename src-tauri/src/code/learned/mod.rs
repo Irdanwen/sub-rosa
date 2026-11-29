@@ -59,6 +59,8 @@ mod pass3_tests;
 mod pass4_tests;
 #[cfg(all(test, unix))]
 mod pass5_tests;
+#[cfg(all(test, unix))]
+mod pass6_tests;
 #[cfg(test)]
 mod tests;
 
@@ -937,6 +939,69 @@ pub fn sentence_well_formed(sentence: &str) -> Result<(), Refusal> {
 /// paragraph of the person's too long to copy is shown whole, to be
 /// rewritten, never refused for its length alone.
 pub fn sentence_shape(sentence: &str) -> Result<(), Refusal> {
+    if opens_with_a_marker(sentence) {
+        return Err(Refusal::Malformed);
+    }
+    sentence_shape_marked(sentence)
+}
+
+/// Whether `sentence` opens with a marker of the markdown it is lifted
+/// from: a bullet (`- `, `* `, `+ `, a bullet sign), a number (`1. `,
+/// `1) `), a heading (`## `) or a table row (`|`). Copied into a bullet,
+/// the marker would double ("- - Never push") and its scope (the nested
+/// bullet's parent line, the heading's section) would be lost (sixth
+/// pass, B-1): such a line is shown, never written as it is.
+#[must_use]
+pub fn opens_with_a_marker(sentence: &str) -> bool {
+    marker_len(sentence.trim_start()).is_some()
+}
+
+/// The length in bytes of the marker `text` opens with, the spaces after it
+/// included. `text` is already trimmed at its start.
+fn marker_len(text: &str) -> Option<usize> {
+    let first = text.chars().next()?;
+    let after_marker = |end: usize| {
+        let rest = &text[end..];
+        (rest.is_empty() || rest.starts_with(char::is_whitespace))
+            .then(|| end + (rest.len() - rest.trim_start().len()))
+    };
+    match first {
+        '-' | '*' | '+' | '\u{2022}' | '\u{2023}' | '\u{25e6}' | '\u{2043}' | '\u{2219}' => {
+            after_marker(first.len_utf8())
+        }
+        '|' => Some(1 + (text.len() - 1 - text[1..].trim_start().len())),
+        '#' => {
+            let hashes = text.chars().take_while(|c| *c == '#').count();
+            (1..=6)
+                .contains(&hashes)
+                .then(|| after_marker(hashes))
+                .flatten()
+        }
+        digit if digit.is_ascii_digit() => {
+            let digits = text.chars().take_while(char::is_ascii_digit).count();
+            let stop = text[digits..].chars().next();
+            (digits < 10 && matches!(stop, Some('.' | ')')))
+                .then(|| after_marker(digits + 1))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// `sentence` without the markers it opens with, as the person's edit is
+/// kept: the field is prefilled with the marked line, and saved as it is
+/// it must not double the bullet (sixth pass, B-1).
+fn without_markers(sentence: &str) -> String {
+    let mut text = sentence.trim_start();
+    while let Some(length) = marker_len(text) {
+        text = text[length..].trim_start();
+    }
+    text.to_string()
+}
+
+/// [`sentence_shape`] without its refusal of a marker: what the judge
+/// checks before it holds a marked line instead (sixth pass, B-1).
+fn sentence_shape_marked(sentence: &str) -> Result<(), Refusal> {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
     if sentence.chars().any(breaks_a_line) {
         return Err(Refusal::LineBreak);
@@ -1107,7 +1172,7 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
         if kinds.is_empty() {
             return Err(Refusal::NotTheirWords);
         }
-        sentence_shape(sentence)?;
+        sentence_shape_marked(sentence)?;
         held = if kinds.contains(&None) {
             None
         } else {
@@ -1116,7 +1181,7 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
         if held.is_none() && sentence.trim().chars().count() > MAX_SENTENCE_CHARS {
             held = Some(Held::TooLong);
         }
-        if held.is_none() && !candidate.alone {
+        if held.is_none() && (!candidate.alone || opens_with_a_marker(sentence)) {
             held = Some(Held::NotAlone);
         }
     } else {
@@ -1518,7 +1583,10 @@ fn answered(current: &Proposal, answer: &Answer) -> Result<Proposal, AnswerError
                 return Err(AnswerError::NotPending);
             }
             if let Answer::Edit { rule } = answer {
-                let rule = tidy(rule);
+                let mut rule = tidy(rule);
+                if let Learned::Instruction { sentence } = &mut rule {
+                    *sentence = without_markers(sentence).trim_end().to_string();
+                }
                 if widens(&rule) {
                     return Err(AnswerError::Refused(Refusal::Widens));
                 }

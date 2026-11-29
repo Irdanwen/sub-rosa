@@ -62,6 +62,12 @@ fn check(path: &Path, shown: &str) -> Result<(), Unwritable> {
     }
 }
 
+/// Whether `path` is a link whose target is out of the folder `real`.
+fn links_out(path: &Path, real: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        && std::fs::canonicalize(path).is_ok_and(|target| !target.starts_with(real))
+}
+
 /// Whether the folder's own mode lets its owner write in it.
 #[cfg(unix)]
 fn folder_writable(root: &Path) -> bool {
@@ -89,9 +95,7 @@ pub fn before_the_judge(root: &Path) -> Result<(), Unwritable> {
         // A link out of the folder (B6): on macOS the judge's jail cannot
         // read its target, so the runtime asked would not see the file the
         // agent loads, and a new AGENTS.md could hide it. Refused, said.
-        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
-            && std::fs::canonicalize(&path).is_ok_and(|target| !target.starts_with(&real))
-        {
+        if links_out(&path, &real) {
             return Err(Unwritable::Link {
                 file: (*name).to_string(),
             });
@@ -114,7 +118,10 @@ pub fn before_the_judge(root: &Path) -> Result<(), Unwritable> {
         }
     }
     // `.hermes.md` and `HERMES.md` are found with `is_file()`: anything but
-    // a regular file is passed over, but one found is read whole.
+    // a regular file is passed over, but one found is read whole. The one
+    // found is read BEFORE every file Sub Rosa writes, so a link out of the
+    // folder there masks the rule whether or not Sub Rosa wrote it: the
+    // judge's jail cannot read its target, the chat does (M-A).
     for dir in hermes_dirs(root) {
         for name in HERMES_NAMES {
             let path = dir.join(name);
@@ -125,7 +132,11 @@ pub fn before_the_judge(root: &Path) -> Result<(), Unwritable> {
                 } else {
                     path.to_string_lossy().into_owned()
                 };
-                return check(&path, &shown);
+                check(&path, &shown)?;
+                if links_out(&path, &real) {
+                    return Err(Unwritable::Masks { file: shown });
+                }
+                return Ok(());
             }
         }
     }

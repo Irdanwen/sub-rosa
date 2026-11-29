@@ -34,7 +34,8 @@ export type LearnedUnwritable =
   | { kind: "too_large"; file: string }
   | { kind: "read_only"; file: string }
   | { kind: "folder_read_only" }
-  | { kind: "link"; file: string };
+  | { kind: "link"; file: string }
+  | { kind: "masks"; file: string };
 
 /** Why a paragraph is shown and never copied as it is (fifth pass, M1). */
 export type LearnedHeld = "code_line" | "quote" | "too_long" | "not_alone";
@@ -269,6 +270,11 @@ export function unwritableText(why: LearnedUnwritable): string {
     case "link":
       return t(
         "{file} is a link Sub Rosa does not write through: only an AGENTS.md that links to the CLAUDE.md beside it is.",
+        { file: why.file },
+      );
+    case "masks":
+      return t(
+        "{file} is a link out of this folder and hides the rule: the agent would not read it. Sub Rosa writes nothing.",
         { file: why.file },
       );
   }
