@@ -4,13 +4,19 @@
 //! started in a session of its own, `sandbox_profile::own_session`, so its
 //! pid is its group). Never `/bin/kill -KILL -<pid>`: procps-ng 4.0.2
 //! (Debian 12) took that for every process of the account, and a test
-//! killed them all, twice (2026-11-28). The group is refused when it is 1 or
-//! less (`killpg(0)` is the caller's own group, 1 is init's, and nothing
-//! below), when it does not fit a `pid_t` (it would wrap negative), when it
-//! is the app's own group, and when it is the group of one of the app's
-//! ancestors (its parent, its parent's parent, up to init: the terminal or
-//! the launcher that started it): macOS and Linux alike, the same code. A
-//! `killpg` that fails is logged with its group and its errno.
+//! killed them all, twice (2026-11-28). Only a group the app started
+//! itself is ever signalled (lot X1, third pass): [`spawn_held`] writes it
+//! in a closed list with its leader's start (`process_groups`), and a stop
+//! is refused for a group not in it, or whose leader is no longer the
+//! process written; a held group whose leader ends alone is stopped then,
+//! and leaves the list. As a second guard, nothing depending on it, a
+//! group is refused when it is 1 or less (`killpg(0)` is the caller's own
+//! group, 1 is init's, and nothing below), when it does not fit a `pid_t`
+//! (it would wrap negative), when it is the app's own group, and when it is
+//! the group of one of the app's ancestors (its parent, its parent's
+//! parent, up to init or 64 of them: the terminal or the launcher that
+//! started it): macOS and Linux alike. A `killpg` that fails is logged with
+//! its group and its errno.
 //!
 //! **Windows** has no process groups: the equivalent of a group is the Job
 //! Object of a run. Every process the app starts for a run ([`spawn_held`])
@@ -50,9 +56,11 @@ pub(crate) enum Refused {
     Ancestor,
     /// A pid that does not fit the system's type.
     OutOfRange,
-    /// A group or tree the app did not start itself, or whose end was already seen.
+    /// A group or tree the app did not start itself, or whose end was
+    /// already seen.
     NotHeld,
-    /// Its leader is no longer the process the app started: a pid given again.
+    /// Its leader is no longer the process the app started: a pid given
+    /// again.
     LeaderChanged,
 }
 
@@ -72,6 +80,10 @@ pub(crate) fn held_verdict(recorded: Option<u64>, now: Option<u64>) -> Result<()
     }
     Ok(())
 }
+
+#[cfg(unix)]
+#[path = "process_groups.rs"]
+pub(crate) mod groups;
 
 /// The group to signal for the leader `pid`, or why not: never 1 or less,
 /// never `own_group` (the app's), never one of `ancestors` (the groups of
@@ -107,44 +119,55 @@ const MAX_ANCESTORS: usize = 64;
 #[cfg(unix)]
 pub(crate) fn ancestor_groups() -> Vec<libc::pid_t> {
     let mut groups = Vec::new();
-    // SAFETY: getppid(2) only reads and cannot fail.
-    let mut pid = unsafe { libc::getppid() };
-    let mut walked = 0;
-    while pid > 1 && walked < MAX_ANCESTORS {
-        // SAFETY: getpgid(2) only reads; -1 when the process is gone.
-        let group = unsafe { libc::getpgid(pid) };
+    for (_, group) in ancestor_chain() {
         if group > 0 && !groups.contains(&group) {
             groups.push(group);
         }
-        match parent_of(pid) {
-            Some(parent) if parent != pid => pid = parent,
-            _ => break,
-        }
-        walked += 1;
     }
     groups
 }
 
-/// The parent of `pid`, as the process table says (macOS).
+/// The app's ancestors, its parent first, each with its group: up to the
+/// first whose parent is init (or none), [`MAX_ANCESTORS`] at most.
+#[cfg(unix)]
+pub(crate) fn ancestor_chain() -> Vec<(libc::pid_t, libc::pid_t)> {
+    let mut chain = Vec::new();
+    // SAFETY: getppid(2) only reads and cannot fail.
+    let mut pid = unsafe { libc::getppid() };
+    while pid > 1 && chain.len() < MAX_ANCESTORS {
+        // SAFETY: getpgid(2) only reads; -1 when the process is gone.
+        chain.push((pid, unsafe { libc::getpgid(pid) }));
+        match parent_of(pid) {
+            Some(parent) if parent != pid => pid = parent,
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// The parent of `pid`, as the process table says (macOS): its short BSD
+/// info, which macOS gives for a process of another user too (`login`,
+/// root's, between a terminal and its shell), where the full one is
+/// refused (lot X1, third pass, M-A).
 #[cfg(target_os = "macos")]
 fn parent_of(pid: libc::pid_t) -> Option<libc::pid_t> {
-    // SAFETY: an all-zero `proc_bsdinfo` is a valid value of a plain C struct.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
-    // SAFETY: the buffer is one `proc_bsdinfo`, of `size` bytes.
+    // SAFETY: an all-zero `proc_bsdshortinfo` is a valid value of a plain C struct.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_bsdshortinfo>()).ok()?;
+    // SAFETY: the buffer is one `proc_bsdshortinfo`, of `size` bytes.
     let read = unsafe {
         libc::proc_pidinfo(
             pid,
-            libc::PROC_PIDTBSDINFO,
+            libc::PROC_PIDT_SHORTBSDINFO,
             0,
-            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            (&mut info as *mut libc::proc_bsdshortinfo).cast(),
             size,
         )
     };
     if read != size {
         return None;
     }
-    libc::pid_t::try_from(info.pbi_ppid).ok()
+    libc::pid_t::try_from(info.pbsi_ppid).ok()
 }
 
 /// The parent of `pid`, from `/proc/<pid>/stat` (Linux): the fourth field,
@@ -165,6 +188,65 @@ fn parent_of(_pid: libc::pid_t) -> Option<libc::pid_t> {
     None
 }
 
+/// The group a stop of `pid` signals, or why not, sending nothing: the
+/// second guard (1 or less, out of range, the app's own group, an
+/// ancestor's), then the closed list of the groups the app started.
+#[cfg(unix)]
+pub(crate) fn decide(pid: u32) -> Result<libc::pid_t, Refused> {
+    let group = second_guard(pid)?;
+    groups::check(group)?;
+    Ok(group)
+}
+
+/// The second guard alone, on the real process: the app's own group
+/// (`getpgrp`) and its ancestors' ([`ancestor_groups`]).
+#[cfg(unix)]
+fn second_guard(pid: u32) -> Result<libc::pid_t, Refused> {
+    // SAFETY: getpgrp(2) only reads and cannot fail.
+    let own = unsafe { libc::getpgrp() };
+    let ancestors = ancestor_groups();
+    group_of(pid, own, &ancestors)
+}
+
+/// The leader of the held `group` ended alone: what the group still holds
+/// is stopped, when it is still that group, and the group leaves the list.
+#[cfg(unix)]
+fn stop_ended(group: libc::pid_t, held: groups::Held) {
+    let still = u32::try_from(group)
+        .ok()
+        .and_then(|pid| decide(pid).ok())
+        .is_some_and(|_| groups::check(group) == Ok(held));
+    if still {
+        // SAFETY: killpg(2) on a group the app started, its leader ended
+        // but not reaped: its pid is not given again.
+        if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                tracing::warn!(
+                    pgid = group,
+                    errno = error.raw_os_error().unwrap_or(0),
+                    "an ended group's stop failed: {error}"
+                );
+            }
+        }
+    }
+    groups::release(group, held);
+}
+
+/// Runs `stop` with the group `pid` leads held, for a runtime an earlier
+/// run of the app started and recorded (its record checked by the caller
+/// on the process's start and group), then lets the group go.
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn while_adopted<T>(pid: u32, stop: impl FnOnce() -> T) -> T {
+    let adopted = groups::adopt(pid);
+    let done = stop();
+    if let Some((group, held)) = adopted {
+        groups::release(group, held);
+    }
+    done
+}
+
 /// Best-effort SIGKILL to the process group `pid` leads, and to what its
 /// jail started outside the group (ADR-0140, D5). Only meaningful for a
 /// child started in its own session (`sandbox_profile::own_session`).
@@ -173,12 +255,10 @@ pub(crate) fn kill_process_group(pid: u32) {
     // What a jailed runtime started outside its group, gathered while the
     // parent links still lead there (ADR-0140, D5).
     let doomed = super::jail_reaper::doomed_with(pid);
-    // SAFETY: getpgrp(2) only reads and cannot fail.
-    let own = unsafe { libc::getpgrp() };
-    let ancestors = ancestor_groups();
-    match group_of(pid, own, &ancestors) {
+    match decide(pid) {
         Ok(group) => {
-            // SAFETY: killpg(2) on a group checked above: above 1, not the
+            // SAFETY: killpg(2) on a group checked above: one the app
+            // started, its leader the one it started, above 1, not the
             // app's own, not an ancestor's.
             if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
                 let error = std::io::Error::last_os_error();
@@ -197,8 +277,9 @@ pub(crate) fn kill_process_group(pid: u32) {
 }
 
 /// Spawns `command`, held for its stop: on Windows in a Job Object of its
-/// own (see the module), elsewhere as it is (its group is its stop,
-/// `sandbox_profile::own_session`).
+/// own (see the module); on macOS and Linux, the group it leads
+/// (`sandbox_profile::own_session`) is written in the closed list of the
+/// groups the app started (`process_groups`), the only ones it stops.
 ///
 /// # Errors
 /// When it does not start, or (Windows) when it cannot be put in its job:
@@ -212,7 +293,10 @@ pub(crate) fn spawn_held(
     }
     #[cfg(not(windows))]
     {
-        command.spawn()
+        let child = command.spawn()?;
+        #[cfg(unix)]
+        groups::hold(&child);
+        Ok(child)
     }
 }
 
@@ -706,6 +790,13 @@ pub(crate) fn not_on_windows() -> std::io::Error {
         crate::tr!("This is not available on Windows: it needs the process groups and file locks of macOS and Linux."),
     )
 }
+
+/// A fake run that leaves a grandchild, and a watch on it, for the tests
+/// of the runs other modules start (lot X1, third pass).
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+#[path = "process_kill_test_support.rs"]
+pub(crate) mod test_support;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]

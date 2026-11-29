@@ -430,7 +430,9 @@ pub(crate) fn spawn_with_secrets(
     key: &str,
 ) -> std::io::Result<Backend> {
     use std::io::Write;
-    let mut child = command.spawn()?;
+    // Held for its stop (a group of its own on macOS and Linux, its job on
+    // Windows): the only processes a group stop reaches (lot X1).
+    let mut child = crate::hermes_bridge::process_kill::spawn_held(&mut command)?;
     // Hand the credentials over on the pipe and close it: the backend reads
     // to EOF before it binds. A child that cannot take them is a child that
     // will not start, which is the failure the caller already handles.

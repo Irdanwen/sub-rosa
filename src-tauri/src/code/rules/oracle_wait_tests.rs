@@ -131,3 +131,30 @@ fn the_wait_for_a_lines_space_pauses_between_two_looks() {
         seen.len()
     );
 }
+
+/// The wait has a bound of its own, 30 s on its clock, whatever the
+/// oracle's stall allows (lot X1, third pass, B-K): the stall set past it,
+/// a line that leaves a process alive 100 s and costing nothing ends at
+/// about 30 s, never by the stall.
+#[test]
+fn the_wait_for_a_lines_space_ends_by_its_own_bound() {
+    if macos_sandbox() || !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    world.stall.set(Duration::from_secs(60));
+    let started = Instant::now();
+    let (_, errors) = world.run(
+        "( read -r -t 100 _ <> <(:) ) & echo late",
+        &world.next_tag(),
+    );
+    let elapsed = started.elapsed();
+    assert!(
+        !errors.contains("[oracle] killed after a stall"),
+        "the wait had no bound of its own: the stall ended it at {elapsed:?}\n{errors}"
+    );
+    assert!(
+        elapsed >= Duration::from_secs(29) && elapsed < Duration::from_secs(45),
+        "the wait's own bound is not about 30 s: {elapsed:?}\n{errors}"
+    );
+}

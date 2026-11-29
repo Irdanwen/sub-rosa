@@ -7190,3 +7190,17 @@ aléatoire de 256 bits passée hors bande) que le destinataire rejoue
     quand la pause ne pausait pas.
 - **À la re-fusion (seconde passe)** : tout nouveau lancement d'un processus de run passe par `spawn_held` ; ne pas
   réintroduire `SqliteConnectOptions::from_str(format!("sqlite://…"))` dans `commands.rs`.
+- **Troisième passe (2026-11-29, contre-vérification `_pilot/audit-x1/rapport-pass2.md`)** :
+  - **Unix : une liste fermée remplace la liste d'exclusion.** `kill_process_group` n'arrête QUE un groupe que
+    l'app a lancé par `spawn_held` (nouveau `hermes_bridge/process_groups.rs`) : à son lancement, le groupe y est
+    inscrit avec le pid de son meneur et son heure de départ (`/proc/<pid>/stat`, champ 22, sous Linux ;
+    `proc_pidinfo(PROC_PIDTBSDINFO, arg 1)` sous macOS) ; l'arrêt est refusé pour un groupe absent (`NotHeld`) ou
+    dont le meneur a changé (`LeaderChanged`). Un fil par groupe attend la fin du meneur sans le récolter
+    (`waitid`, `WNOWAIT`), arrête ce que le groupe tient encore (le petit-enfant laissé par un meneur qui a fini
+    seul) et retire le groupe. La remontée des ancêtres reste en seconde garde ; le parent y est lu par
+    `PROC_PIDT_SHORTBSDINFO` sous macOS (le `login` de root, entre le terminal et son shell, refusait l'autre).
+    Le runtime d'un lancement antérieur, repris par son enregistrement de propriété, est tenu le temps de son
+    arrêt (`process_kill::while_adopted`). Le backend du CLI (`carpe_diem/sidecar.rs::spawn_with_secrets`,
+    fichier du fork) passe aussi par `spawn_held`.
+- **À la re-fusion (troisième passe)** : un groupe lancé autrement que par `spawn_held` n'est plus jamais
+  arrêté par `kill_process_group` (refus journalisé) : tout nouveau lancement qui attend cet arrêt passe par lui.
