@@ -739,6 +739,57 @@ fn b23_the_room_asked_is_what_is_written() {
     assert_eq!(reader.calls().len(), calls, "paid");
 }
 
+/// Every part a question writes is one its room counted, by key, even when
+/// its vectors do not fit the question's bound: a changed file whose
+/// passages come after the 1 024 the question embeds is counted for being
+/// cut again (d8 in its new form: the room without the files changed).
+#[test]
+fn b23_every_part_a_question_writes_is_counted() {
+    let mut owned: Vec<(String, String)> = (0..super::read::MAX_EMBEDDED_PER_ASK + 60)
+        .map(|i| (format!("d{}/f{i:04}.py", i / 400), format!("x_{i} = {i}\n")))
+        .collect();
+    // Two lines: no page, so no sentence of it the question would embed.
+    owned.push(("zz/changed.py".to_string(), "a = 1\nb = 2\n".to_string()));
+    let borrowed: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let toy = toy(&borrowed);
+    no_rules(&toy);
+    let (reader, embedder) = (Echo::new(), Kept::new(8));
+    let unembedded = Context {
+        embedder: None,
+        ..ctx(&toy, reader.clone(), embedder.clone(), 89)
+    };
+    read_folder(&unembedded, &toy.folder).unwrap();
+    std::fs::write(toy.folder.join("zz/changed.py"), "a = 1\nb = 3\n").unwrap();
+    let ctx = ctx(&toy, reader, embedder, 89);
+    let before: BTreeMap<String, PathBuf> =
+        store::part_files(&toy.data, &toy.folder, ctx.key.as_ref())
+            .into_iter()
+            .map(|(key, path, _)| (key, path))
+            .collect();
+    ask(&ctx, &toy.folder, "what is x_3").unwrap();
+    let after = store::part_files(&toy.data, &toy.folder, ctx.key.as_ref());
+    let written: BTreeSet<String> = after
+        .into_iter()
+        .filter(|(key, path, _)| before.get(key) != Some(path))
+        .map(|(key, _, _)| key)
+        .collect();
+    let counted = super::ROOM_PARTS
+        .lock()
+        .unwrap()
+        .get(&toy.folder.to_string_lossy().into_owned())
+        .cloned()
+        .expect("no room asked");
+    assert!(
+        written.contains("file:zz/changed.py"),
+        "control: {written:?}"
+    );
+    let missed: Vec<&String> = written.difference(&counted).collect();
+    assert!(missed.is_empty(), "written, not counted: {missed:?}");
+}
+
 /// The free space read is the disk's: within a quarter of what `df` says
 /// for the same folder (the disk moves while it is read; a unit mistaken
 /// is a factor of 512 or 4 096).

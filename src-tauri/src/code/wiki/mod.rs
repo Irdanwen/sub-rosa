@@ -632,6 +632,18 @@ pub(crate) fn room_for(
     let paths: u64 = snapshot.keys().map(|path| path.len() as u64).sum();
     let manifests = store::manifest_bound(snapshot.len() + pages, paths);
     let times = if reading { 2 } else { 1 };
+    #[cfg(test)]
+    ROOM_PARTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            wiki.folder.clone(),
+            files
+                .iter()
+                .map(|path| store::chunk_of_file(path))
+                .chain(derived.iter().map(|id| (*id).to_string()))
+                .collect(),
+        );
     Room {
         needed: (parts.iter().sum::<u64>() + manifests).saturating_mul(times),
         largest: parts.iter().copied().max().unwrap_or(0).max(manifests),
@@ -677,6 +689,12 @@ fn room(
     }
     Ok(())
 }
+
+/// The parts each folder's last [`room_for`] counted, by key: what a test
+/// holds against the parts the work wrote.
+#[cfg(test)]
+pub(crate) static ROOM_PARTS: LazyLock<Mutex<HashMap<String, std::collections::BTreeSet<String>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// The last [`Room`] each test's store was asked for.
 #[cfg(test)]
