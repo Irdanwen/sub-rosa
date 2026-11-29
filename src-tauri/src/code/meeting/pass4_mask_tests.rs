@@ -299,3 +299,63 @@ fn a_key_cut_over_three_turns_is_masked_in_all_three() {
     let out = turns(&["We ship on Friday", "maybe", "Monday then."]);
     assert_eq!(out, ["We ship on Friday", "maybe", "Monday then."]);
 }
+
+// ---------------------------------------------------------------------------
+// Fifth pass (counter-review `audit-c84`, fourth pass)
+// ---------------------------------------------------------------------------
+
+/// b1, the audit's `n-two-turns-apart`: the rest of a key said two turns
+/// after it, another turn between them, is masked too; the turn between
+/// is left as it was said.
+#[test]
+fn the_rest_of_a_key_said_two_turns_later_is_masked() {
+    let said = [
+        "The key is sk-proj-APART0123",
+        "We also talked about lunch.",
+        "the end of it is 4567abcdefAPARTXYZ.",
+    ];
+    assert_eq!(
+        left(&said, &["APART0123", "4567abcdefAPARTXYZ"]),
+        Vec::<&str>::new()
+    );
+    let out = turns(&said);
+    assert_eq!(out[1], "We also talked about lunch.");
+    assert!(out[2].contains(MASK), "{out:?}");
+    // The memory holds the key's turn and the two after it; a mixed word
+    // three turns later is ordinary speech again.
+    let out = turns(&[
+        "The key is sk-proj-APART0123",
+        "We also talked about lunch.",
+        "And the weather.",
+        "Ticket ABC123DEF456 is closed.",
+    ]);
+    assert!(out[3].contains("ABC123DEF456"), "{out:?}");
+}
+
+/// b5, the audit's MS1: at a seam whose joint is a key, a word of the
+/// dictionary in capitals stays whole ("NEVER", "NOT", "OK").
+#[test]
+fn the_seam_keeps_a_word_of_the_dictionary_in_capitals() {
+    let key = "The staging key is sk-proj-ABCDEFGH12345678";
+    for said in [
+        "NEVER deploy on Friday.",
+        "NOT on main.",
+        "OK then.",
+        "DON'T deploy.",
+    ] {
+        let out = turns(&[key, said]);
+        assert_eq!(out[1], said, "{out:?}");
+        assert!(!out[0].contains("ABCDEFGH12345678"), "{out:?}");
+    }
+}
+
+/// b5, the audit's MS3: the word of the dictionary just BEFORE a key cut at
+/// the seam stays whole, and the key goes.
+#[test]
+fn the_seam_keeps_the_word_of_the_dictionary_before_a_key() {
+    for tail in ["Remember, never", "Remember, NEVER", "We do not"] {
+        let out = turns(&[tail, "sk-proj-ABCDEFGH12345678 must not leak."]);
+        assert_eq!(out[0], tail, "{out:?}");
+        assert!(!out[1].contains("ABCDEFGH12345678"), "{out:?}");
+    }
+}

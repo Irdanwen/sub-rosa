@@ -337,7 +337,8 @@ fn spelled(text: &str) -> String {
 /// After a key the masker hid, the rest of it said further on (third pass,
 /// b3: a key cut in two): a word of [`KEY_REST_CHARS`] letters and digits
 /// or more, mixed, is masked too. `hid` says whether a key was hidden
-/// before `text` (the turn before, for a key cut over two turns).
+/// before `text` (in one of the two turns before it, for a key cut over
+/// turns).
 fn key_rest(text: &str, hid: bool) -> String {
     let mut hidden = hid;
     let mut out: Vec<String> = Vec::new();
@@ -457,6 +458,10 @@ fn groups(text: &str) -> String {
 /// The shortest run of groups of four [`groups`] masks.
 pub const GROUPS_RUN: usize = 4;
 
+/// How many turns after a hidden key its rest is still looked for
+/// ([`mask_turns`]): the key's turn and the two after it.
+pub const KEY_MEMORY: usize = 2;
+
 /// The shortest rest of a key [`key_rest`] masks.
 pub const KEY_REST_CHARS: usize = 10;
 
@@ -557,11 +562,18 @@ pub fn mask_turns(turns: &[Turn]) -> Vec<String> {
             }
         }
     }
-    let mut hid = false;
+    // A hidden key arms the two turns after it (fifth pass, b1): the rest of
+    // a key said two turns further on ("We also talked about lunch." between
+    // them) is masked too, over the same window of three turns as the seams.
+    let mut since: Option<usize> = None;
     out.into_iter()
         .map(|text| {
-            let masked = mask_said_after(&text, hid);
-            hid = hides(&masked);
+            let masked = mask_said_after(&text, since.is_some_and(|turns| turns < KEY_MEMORY));
+            since = if hides(&masked) {
+                Some(0)
+            } else {
+                since.map(|turns| turns + 1)
+            };
             masked
         })
         .collect()

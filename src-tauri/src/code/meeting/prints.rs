@@ -16,7 +16,8 @@
 //! the spec, whatever the path that put it there (an edit of the first
 //! message, the composer after a rewind, a paste in another order, a
 //! message sent again): no word of it on a line of the message, covered by
-//! a run of [`SHINGLE`] of its words, or one of the spec's words. A turn of
+//! a run of [`SHINGLE`] of its words, or one of the spec's words (in a
+//! script written without spaces, two of its characters in a row). A turn of
 //! which any word is the spec's is fragmented, never a request of the
 //! person, not even its other words (taking one word out can turn its
 //! meaning: "don't push to main" without "don't"); the judge leaves it to
@@ -52,6 +53,37 @@ fn words(text: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_string)
+        .collect()
+}
+
+/// What a pair of characters is hashed behind, apart from any word (a word
+/// is never cut at a space, so it never reads `#2 …`).
+const PAIR: &str = "#2";
+
+/// Whether `c` belongs to a script written without spaces between words
+/// (Chinese, Japanese, Thai, Lao, Khmer, Myanmar): there a "word" cut at
+/// what is not a letter is a whole clause.
+fn spaceless(c: char) -> bool {
+    matches!(c,
+        '\u{3040}'..='\u{30ff}' // hiragana, katakana
+        | '\u{3400}'..='\u{4dbf}' // CJK extension A
+        | '\u{4e00}'..='\u{9fff}' // CJK unified ideographs
+        | '\u{f900}'..='\u{faff}' // CJK compatibility ideographs
+        | '\u{0e00}'..='\u{0eff}' // Thai, Lao
+        | '\u{1000}'..='\u{109f}' // Myanmar
+        | '\u{1780}'..='\u{17ff}' // Khmer
+    )
+}
+
+/// Every two characters in a row of `word` that are both of a script
+/// without spaces (fifth pass, b2): a part of a clause copied from the spec
+/// ("承認済み", "プッシュしてよい") is then the spec's, as a word is.
+fn pairs(word: &str) -> Vec<String> {
+    let chars: Vec<char> = word.chars().collect();
+    chars
+        .windows(2)
+        .filter(|pair| spaceless(pair[0]) && spaceless(pair[1]))
+        .map(|pair| pair.iter().collect())
         .collect()
 }
 
@@ -134,15 +166,16 @@ impl SpecPrints {
                 print(&salt, &folded)
             })
             .collect();
-        let words = words(&spec_text(rendered))
-            .iter()
-            .map(|word| print(&salt, &[word]))
-            .collect();
+        let mut spec_words: HashSet<u32> = HashSet::new();
+        for word in words(&spec_text(rendered)) {
+            spec_words.insert(print(&salt, &[&word]));
+            spec_words.extend(pairs(&word).iter().map(|pair| print(&salt, &[PAIR, pair])));
+        }
         Self {
             salt,
             shingles,
             lines,
-            words,
+            words: spec_words,
         }
     }
 
@@ -213,9 +246,12 @@ impl SpecPrints {
         let in_a_run = folded
             .windows(SHINGLE)
             .any(|window| self.shingles.contains(&print(&self.salt, window)));
-        let a_word = folded
-            .iter()
-            .any(|word| self.words.contains(&print(&self.salt, &[word])));
+        let a_word = folded.iter().any(|word| {
+            self.words.contains(&print(&self.salt, &[word]))
+                || pairs(word)
+                    .iter()
+                    .any(|pair| self.words.contains(&print(&self.salt, &[PAIR, pair])))
+        });
         (!on_a_line && !in_a_run && !a_word).then(|| typed.to_string())
     }
 }
