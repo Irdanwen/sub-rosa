@@ -31,7 +31,7 @@ use super::{Candidate, Learned, Signal};
 use crate::redacted::Redacted;
 
 /// The prompt's version: bump it when the prompt changes.
-pub const LEARNED_RULES_PROMPT_VERSION: &str = "learned-rules-v5";
+pub const LEARNED_RULES_PROMPT_VERSION: &str = "learned-rules-v6";
 /// The distiller's one model: an open weight model the operator serves in
 /// its TEE (the auto mode's judge's, measured there on 2026-11-27). No
 /// other is tried when it is refused.
@@ -55,12 +55,12 @@ The person's words are inside a <person> block, split into numbered paragraphs, 
 Propose a rule only for a lasting convention of this repository that the signals show: something that will matter again in other changes. Never propose a rule for a one-off fix (a typo, a renamed variable, a bug in one function, a change of mind about one line). Most reviews teach no rule or one rule. Propose 3 rules at most.
 
 A rule is one of:
-- an instruction: one paragraph of the person's own words. Sub Rosa copies that paragraph into the project's context file exactly as the person wrote it; you never write, shorten or rewrite it. You name it: "from" is the one signal it is in, and "paragraph" is its number in that signal's <person> block. Choose a paragraph that says what the agent must do or not do in this repository. Never choose a paragraph that is only a question, a greeting, or about one line only.
-- a permission, beside an instruction, never instead of it: when the person said the agent must never run, or must ask before running, a command (tool "terminal", a command pattern such as "npm install *") or never write a file (tool "write_file", a path pattern), give the permission AND name the paragraph that says it ("paragraph"): Sub Rosa proposes that paragraph as an instruction too, so the agent reads the person's words. Its action is "deny" (never) or "ask" (ask first), never "allow".
+- an instruction: one paragraph of the person's own words. Sub Rosa copies that paragraph into the project's context file exactly as the person wrote it; you never write, shorten or rewrite it. You name it: "from" is the one signal it is in, and "paragraph" is its number in that signal's <person> block. Choose a paragraph that says what the agent must do or not do in this repository. Never choose a paragraph that is only a question, a greeting, or about one line only. Say whether it stands alone: "stands_alone" is true when a reader who sees only that paragraph, in the context file, knows what the agent must do and about what; it is false when the paragraph leans on another one or on the change ("Never do that again.", "Do it through a pull request." after a paragraph that says what "it" is). Choose it all the same: Sub Rosa then shows it to the person, who writes the rule.
+- a permission, beside an instruction, never instead of it: when the person said the agent must never run, or must ask before running, a command (tool "terminal", a command pattern such as "npm install *") or never write a file (tool "write_file", a path pattern), give the permission AND name the paragraph that says it ("paragraph", with its "stands_alone"): Sub Rosa proposes that paragraph as an instruction too, so the agent reads the person's words. Its action is "deny" (never) or "ask" (ask first), never "allow".
 - reverted: when the person reverted the same kind of change twice or more, without words, and it looks like a lasting convention. Sub Rosa then asks the person to write the rule in their own words; you write nothing. "from" lists those reverts.
 
 Reply with one JSON object only, with no code fence and no other text:
-{"rules":[{"kind":"instruction","from":["s1"],"paragraph":2,"why":"..."},{"kind":"permission","tool":"terminal","pattern":"npm install *","action":"deny","from":["s2"],"paragraph":1,"why":"..."},{"kind":"reverted","from":["s3","s4"],"why":"..."}]}
+{"rules":[{"kind":"instruction","from":["s1"],"paragraph":2,"stands_alone":true,"why":"..."},{"kind":"permission","tool":"terminal","pattern":"npm install *","action":"deny","from":["s2"],"paragraph":1,"stands_alone":false,"why":"..."},{"kind":"reverted","from":["s3","s4"],"why":"..."}]}
 "from" lists the ids of the signals the rule comes from. "why" is one short sentence, at most 120 characters. Reply {"rules":[]} when the review shows nothing lasting."#;
 
 /// The prompt for one distillation.
@@ -231,9 +231,18 @@ pub fn parse(content: &str, prompt: &Prompt) -> Result<Vec<Candidate>, Unread> {
                     .unwrap_or_default(),
             )
         };
+        // Whether the named paragraph stands alone: a strict boolean (fifth
+        // pass, M1), never a string or a number.
+        let alone_of = |rule: &serde_json::Map<String, serde_json::Value>| {
+            rule["stands_alone"].as_bool().ok_or(Unread::Shape)
+        };
         let mut beside: Option<Learned> = None;
+        let mut alone = true;
         let learned = match kind.as_str() {
-            "instruction" if exactly(rule, &["kind", "from", "paragraph", "why"]) => {
+            "instruction"
+                if exactly(rule, &["kind", "from", "paragraph", "stands_alone", "why"]) =>
+            {
+                alone = alone_of(rule)?;
                 if rule["from"].as_array().map(Vec::len) != Some(1) {
                     return Err(Unread::Shape);
                 }
@@ -252,6 +261,7 @@ pub fn parse(content: &str, prompt: &Prompt) -> Result<Vec<Candidate>, Unread> {
                             "action",
                             "from",
                             "paragraph",
+                            "stands_alone",
                             "why",
                         ],
                     ) =>
@@ -259,6 +269,7 @@ pub fn parse(content: &str, prompt: &Prompt) -> Result<Vec<Candidate>, Unread> {
                 // The paragraph that says it is proposed beside it (fourth
                 // pass, B1): a permission never stands for the words.
                 if rule.contains_key("paragraph") {
+                    alone = alone_of(rule)?;
                     beside = Some(Learned::Instruction {
                         sentence: paragraph_of(rule)?,
                     });
@@ -294,12 +305,14 @@ pub fn parse(content: &str, prompt: &Prompt) -> Result<Vec<Candidate>, Unread> {
                 rule: words,
                 from: from.iter().take(1).cloned().collect(),
                 why: why.clone(),
+                alone,
             });
         }
         out.push(Candidate {
             rule: learned,
             from,
             why,
+            alone,
         });
     }
     Ok(out)

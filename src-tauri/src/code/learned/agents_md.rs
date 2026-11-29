@@ -35,8 +35,18 @@ use crate::code::confined::{Kind, Mode, Root};
 pub const FILE: &str = "AGENTS.md";
 /// The heading the first two passes wrote: still recognised.
 pub const FIRST_HEADING: &str = "## Rules learned from review";
-/// The largest `AGENTS.md` Sub Rosa rewrites.
-pub const MAX_BYTES: u64 = 256 * 1024;
+/// The largest context file Sub Rosa rewrites, and the largest it lets the
+/// runtime read when it asks it (fifth pass, B5). The audit measured 12.6
+/// to 14.5 s for 200 cards over a 253 KB `CLAUDE.md`, near the judge's
+/// 20 s; this pass measured 12.5 s for 200 cards at 128 KiB (one call per
+/// list). At 96 KiB, past the engines' 64 KiB so their cut can still be
+/// said, and with the probes sent [`PROBE_BYTES_PER_CALL`] at a time, no
+/// call comes near the limit. Above, refused, and the card says why.
+pub const MAX_BYTES: u64 = 96 * 1024;
+
+/// The most probe text one call to the runtime carries (fifth pass, B5):
+/// a long list is judged in several calls, each well inside the limit.
+pub const PROBE_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
 
 /// The heading the accepted rules go under, in the person's language: a
 /// fixed one, never the model's (third pass, M1).
@@ -109,7 +119,7 @@ fn ending_of(lines: &[Line<'_>]) -> &'static str {
 
 /// A fence's opening or closing line: its character and its length, when
 /// indented three spaces at most.
-fn fence_of(text: &str) -> Option<(char, usize, &str)> {
+pub(super) fn fence_of(text: &str) -> Option<(char, usize, &str)> {
     let indent = text.len() - text.trim_start_matches(' ').len();
     if indent > 3 {
         return None;
@@ -316,6 +326,39 @@ pub const CONTEXT_FILES: &[&str] = &[
     ".cursorrules",
 ];
 
+/// Why Sub Rosa does not write a context file of the folder (fifth pass,
+/// B2, B5, B6): said on the card and in the answer, the file named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Unwritable {
+    /// A fifo, a device or a folder where the runtime opens a file: the
+    /// runtime would wait on it, so nothing is asked (B2).
+    NotAFile { file: String },
+    /// Larger than [`MAX_BYTES`] (B5).
+    TooLarge { file: String },
+    /// Its mode does not let its owner write it (B6).
+    ReadOnly { file: String },
+    /// The folder itself is read-only (B6).
+    FolderReadOnly,
+    /// A link Sub Rosa does not write through: only an `AGENTS.md` that
+    /// links to the `CLAUDE.md` beside it is (B6).
+    Link { file: String },
+}
+
+impl Unwritable {
+    /// The file the card names.
+    #[must_use]
+    pub fn file(&self) -> String {
+        match self {
+            Self::NotAFile { file }
+            | Self::TooLarge { file }
+            | Self::ReadOnly { file }
+            | Self::Link { file } => file.clone(),
+            Self::FolderReadOnly => FILE.to_string(),
+        }
+    }
+}
+
 /// Whether one engine reads the line in this folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "reads", rename_all = "snake_case")]
@@ -330,20 +373,30 @@ pub enum Reading {
     Cut,
     /// It reads no context file of this folder that holds the line.
     NotRead,
-    /// The runtime could not be asked (absent, failed, too slow): nothing
-    /// is written until it can be (fourth pass, M1).
-    Unjudged,
+    /// The runtime could not be asked, and why (fourth pass, M1; fifth
+    /// pass: the exact reason): nothing is written until it can be.
+    Unjudged { why: super::runtime_judge::Unjudged },
+    /// Sub Rosa does not write the file, and why (fifth pass, B2, B5, B6).
+    NotWritten { why: Unwritable },
 }
 
 fn agents_file() -> String {
     FILE.to_string()
 }
 
+/// Whether the runtime is asked inside its jail on this system: only
+/// macOS has one for it (fifth pass, B4).
+#[must_use]
+pub fn jailed_here() -> bool {
+    cfg!(target_os = "macos")
+}
+
 /// Which engines read the line in this folder, and the file it goes in
 /// (third pass, B1; fourth pass, M2: the card names the file).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Readers {
-    /// The file the line goes in: the one the runtime loads.
+    /// The file the line goes in: the one the runtime loads (or, for a
+    /// link Sub Rosa writes through, its target).
     #[serde(default = "agents_file")]
     pub file: String,
     /// The runtime of the chat's Code mode.
@@ -354,6 +407,10 @@ pub struct Readers {
     /// pass, B2): the card shows both and asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resembles: Option<String>,
+    /// Whether the runtime was asked inside a jail (fifth pass, B4): off
+    /// macOS it is not, and the card says so.
+    #[serde(default = "jailed_here")]
+    pub jailed: bool,
 }
 
 impl Readers {
@@ -361,6 +418,18 @@ impl Readers {
     #[must_use]
     pub fn none(&self) -> bool {
         self.runtime != Reading::Yes && self.engines != Reading::Yes
+    }
+
+    /// What the card says when the line goes nowhere, `file` named.
+    #[must_use]
+    pub fn unread(file: &str, runtime: Reading) -> Self {
+        Self {
+            file: file.to_string(),
+            runtime,
+            engines: Reading::NotRead,
+            resembles: None,
+            jailed: jailed_here(),
+        }
     }
 }
 
@@ -393,6 +462,13 @@ pub enum Refused {
     },
     /// The runtime could not be asked (fourth pass, M1).
     Unjudged(super::runtime_judge::Unjudged),
+    /// A context file Sub Rosa does not write, and why (fifth pass).
+    Unwritable(Unwritable),
+    /// The folder's context files changed while the runtime judged, twice:
+    /// nothing is written over a change (fifth pass, B3).
+    Changed {
+        file: String,
+    },
     Other(String),
 }
 
@@ -417,47 +493,100 @@ fn names_of(_: &std::fs::File) -> std::io::Result<u64> {
     Ok(1)
 }
 
+/// Whether the open file's mode lets its owner write it.
+#[cfg(unix)]
+fn writable(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt as _;
+    Ok(file.metadata()?.permissions().mode() & 0o200 != 0)
+}
+
+#[cfg(not(unix))]
+fn writable(file: &std::fs::File) -> std::io::Result<bool> {
+    Ok(!file.metadata()?.permissions().readonly())
+}
+
+/// The target of a link at `name` that Sub Rosa writes through (fifth
+/// pass, B6): an `AGENTS.md` (or `agents.md`) whose link names a
+/// `CLAUDE.md` (or `claude.md`) of the same folder, plainly. Any other
+/// link is none.
+fn written_through(folder: &Root, name: &str) -> Option<&'static str> {
+    if !name.eq_ignore_ascii_case(FILE) {
+        return None;
+    }
+    let target = folder.read_link(name).ok()??;
+    let target = String::from_utf8(target).ok()?;
+    let target = target.strip_prefix("./").unwrap_or(&target);
+    ["CLAUDE.md", "claude.md"]
+        .into_iter()
+        .find(|known| *known == target)
+}
+
 /// The current text of `name` in `root`, read on one descriptor: its kind,
 /// its names and its size are the descriptor's, so a name changed
-/// meanwhile is refused, never read through. A missing file is empty.
-fn current(folder: &Root, name: &str) -> Result<String, Refused> {
+/// meanwhile is refused, never read through. A missing file is empty. With
+/// the name Sub Rosa writes: `name` itself, or the `CLAUDE.md` an
+/// `AGENTS.md` links to (fifth pass, B6).
+fn current(folder: &Root, name: &str) -> Result<(String, String), Refused> {
     use std::io::Read as _;
     let other = |message: String| Refused::Other(message);
+    let unwritable = |why: Unwritable| Refused::Unwritable(why);
+    let mut writes = name.to_string();
     match folder.kind(name) {
-        Ok(Kind::Missing) => return Ok(String::new()),
+        Ok(Kind::Missing) => return Ok((writes, String::new())),
         Ok(Kind::File) => {}
-        Ok(Kind::Link) => {
-            return Err(other(format!(
-                "{name} is a link, so Sub Rosa does not write it"
-            )))
-        }
+        Ok(Kind::Link) => match written_through(folder, name) {
+            Some(target) if matches!(folder.kind(target), Ok(Kind::File)) => {
+                writes = target.to_string();
+            }
+            _ => {
+                return Err(unwritable(Unwritable::Link {
+                    file: name.to_string(),
+                }))
+            }
+        },
         Ok(Kind::Folder | Kind::Other) => {
-            return Err(other(format!("{name} is not a regular file")))
+            return Err(unwritable(Unwritable::NotAFile {
+                file: name.to_string(),
+            }))
         }
         Err(refusal) => return Err(other(format!("{name} is not written: {refusal}"))),
     }
     let file = folder
-        .file(name)
-        .ok_or_else(|| other(format!("{name} changed while it was read")))?;
+        .file(&writes)
+        .ok_or_else(|| other(format!("{writes} changed while it was read")))?;
     if names_of(&file).map_err(|error| other(error.to_string()))? > 1 {
         return Err(Refused::SharedName);
+    }
+    if !writable(&file).map_err(|error| other(error.to_string()))? {
+        return Err(unwritable(Unwritable::ReadOnly {
+            file: writes.clone(),
+        }));
     }
     let size = file
         .metadata()
         .map_err(|error| other(error.to_string()))?
         .len();
+    let too_large = || {
+        unwritable(Unwritable::TooLarge {
+            file: writes.clone(),
+        })
+    };
     if size > MAX_BYTES {
-        return Err(other(format!("{name} is too large to rewrite")));
+        return Err(too_large());
     }
     let mut bytes = Vec::new();
     file.take(MAX_BYTES.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|error| other(error.to_string()))?;
     if bytes.len() as u64 > MAX_BYTES {
-        return Err(other(format!("{name} is too large to rewrite")));
+        return Err(too_large());
     }
-    String::from_utf8(bytes)
-        .map_err(|_| other(format!("{name} is not text, so Sub Rosa does not write it")))
+    let text = String::from_utf8(bytes).map_err(|_| {
+        other(format!(
+            "{writes} is not text, so Sub Rosa does not write it"
+        ))
+    })?;
+    Ok((writes, text))
 }
 
 /// Whether two names of `root` are one file (a disk that ignores case).
@@ -513,186 +642,302 @@ pub struct Planned {
     pub readers: Readers,
 }
 
+/// One context file of the folder as it stands: its name, the name Sub
+/// Rosa writes for it (itself, or a link's target), and its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Context {
+    name: &'static str,
+    writes: String,
+    text: Result<String, Refused>,
+}
+
 /// The folder's context files as they stand, each read on its descriptor:
 /// every name of [`CONTEXT_FILES`] there is, and `AGENTS.md` (empty when
 /// missing).
-fn files_of(folder: &Root) -> Vec<(&'static str, Result<String, Refused>)> {
+fn files_of(folder: &Root) -> Vec<Context> {
     CONTEXT_FILES
         .iter()
         .filter(|name| **name == FILE || !matches!(folder.kind(name), Ok(Kind::Missing)))
-        .map(|name| (*name, current(folder, name)))
+        .map(|name| match current(folder, name) {
+            Ok((writes, text)) => Context {
+                name,
+                writes,
+                text: Ok(text),
+            },
+            Err(refused) => Context {
+                name,
+                writes: (*name).to_string(),
+                text: Err(refused),
+            },
+        })
         .collect()
 }
 
-/// Where each of `lines` would go in `root`, and what reads it there, the
-/// installed runtime asked once for all (fourth pass, M1, M2, B2): the
-/// file the runtime loads today, never a new `AGENTS.md` beside it; the
-/// runtime's own verdict on that file as it would be; the app's port of
-/// the scanner only ever refusing in front of it. `beside`: the person
-/// said the line is another rule than one that looks like it.
+/// A plan for some lines: the file they go in (the name Sub Rosa writes),
+/// each line's outcome, and the folder's files as the plan read them.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub file: String,
+    pub lines: Vec<Result<Planned, Refused>>,
+    seen: Vec<Context>,
+}
+
+/// Where each of `lines` would go in `root`, and what reads it there
+/// (fourth pass, M1, M2, B2; fifth pass, B2, B5, B6): what the runtime
+/// may open is checked first (nothing it would wait on, nothing over
+/// [`MAX_BYTES`]); then the runtime is asked which file it loads, and
+/// asked again of that one file as it would be with each line, never of
+/// the others (B5). The app's port of the scanner only ever refuses in
+/// front of it. `beside`: the person said the line is another rule than
+/// one that looks like it.
 pub fn plan(
     root: &Path,
     lines: &[String],
-    runtime: Option<&super::runtime_judge::Runtime>,
+    runtime: super::runtime_judge::Asked<'_>,
     beside: bool,
-) -> Result<Vec<Result<Planned, Refused>>, Refused> {
+) -> Result<Plan, Refused> {
     use super::runtime_judge::{self, Probe};
-    if lines.is_empty() {
-        return Ok(Vec::new());
-    }
     let folder = Root::open(root)
         .map_err(|error| Refused::Other(format!("the project cannot be opened: {error}")))?;
     let files = files_of(&folder);
-    let mut inserts: Vec<Vec<Option<Result<Insert, Unclosed>>>> = Vec::new();
-    let mut probes: Vec<Probe> = Vec::new();
-    let mut probe_of: Vec<Vec<Option<usize>>> = Vec::new();
-    for line in lines {
-        let mut row = Vec::new();
-        let mut at = Vec::new();
-        for (name, text) in &files {
-            let Ok(text) = text else {
-                row.push(None);
-                at.push(None);
-                continue;
-            };
-            let made = insert(text, line);
-            if let Ok(made) = &made {
-                at.push(Some(probes.len()));
-                probes.push(Probe {
-                    file: (*name).to_string(),
-                    text: made.text.clone(),
-                    line: format!("- {}", line.trim()),
-                });
-            } else {
-                at.push(None);
-            }
-            row.push(Some(made));
-        }
-        inserts.push(row);
-        probe_of.push(at);
+    if lines.is_empty() {
+        return Ok(Plan {
+            file: FILE.to_string(),
+            lines: Vec::new(),
+            seen: files,
+        });
     }
-    let verdict = runtime_judge::judge(runtime, root, &probes).map_err(Refused::Unjudged)?;
-    let target = match &verdict.now {
-        None => FILE.to_string(),
-        Some(loaded) => loaded.file.clone(),
+    super::folder::before_the_judge(root).map_err(Refused::Unwritable)?;
+    let first = runtime_judge::judge(runtime, root, &[]).map_err(Refused::Unjudged)?;
+    let target = first
+        .now
+        .as_ref()
+        .map_or_else(|| FILE.to_string(), |loaded| loaded.file.clone());
+    let every = |refused: Refused, file: &str| Plan {
+        file: file.to_string(),
+        lines: lines.iter().map(|_| Err(refused.clone())).collect(),
+        seen: files.clone(),
     };
+    if let Some(loaded) = first.now.as_ref().filter(|loaded| loaded.blocked) {
+        let refused = Refused::WouldSilence {
+            findings: loaded.message.iter().cloned().collect(),
+            already: true,
+        };
+        return Ok(every(refused, &target));
+    }
+    let Some(context) = files.iter().find(|context| context.name == target) else {
+        return Ok(every(
+            Refused::Elsewhere {
+                file: target.clone(),
+            },
+            &target,
+        ));
+    };
+    let current = match &context.text {
+        Ok(text) => text.clone(),
+        Err(refused) => return Ok(every(refused.clone(), &context.writes)),
+    };
+    let inserts: Vec<Result<Insert, Unclosed>> =
+        lines.iter().map(|line| insert(&current, line)).collect();
+    let mut probes = Vec::new();
+    let mut probe_of = Vec::new();
+    for (made, line) in inserts.iter().zip(lines) {
+        probe_of.push(made.as_ref().ok().map(|made| {
+            probes.push(Probe {
+                file: target.clone(),
+                text: made.text.clone(),
+                line: format!("- {}", line.trim()),
+            });
+            probes.len() - 1
+        }));
+    }
+    let mut verdict = runtime_judge::Verdict {
+        now: first.now.clone(),
+        after: Vec::with_capacity(probes.len()),
+    };
+    for chunk in chunks(&probes) {
+        let part = runtime_judge::judge(runtime, root, chunk).map_err(Refused::Unjudged)?;
+        if part.now != first.now {
+            return Ok(every(
+                Refused::Changed {
+                    file: context.writes.clone(),
+                },
+                &context.writes,
+            ));
+        }
+        verdict.after.extend(part.after);
+    }
     let seen = Seen {
         root,
-        files: &files,
-        verdict: &verdict,
         target: &target,
+        writes: &context.writes,
+        current: &current,
+        verdict: &verdict,
         beside,
     };
-    Ok((0..lines.len())
-        .map(|index| seen.decide(&inserts[index], &probe_of[index]))
-        .collect())
+    Ok(Plan {
+        file: context.writes.clone(),
+        lines: inserts
+            .iter()
+            .zip(&probe_of)
+            .map(|(made, probe)| seen.decide(made, *probe))
+            .collect(),
+        seen: files.clone(),
+    })
+}
+
+/// `probes` in runs of at most [`PROBE_BYTES_PER_CALL`] of text, one probe
+/// at least each.
+pub(super) fn chunks(
+    probes: &[super::runtime_judge::Probe],
+) -> Vec<&[super::runtime_judge::Probe]> {
+    let mut out = Vec::new();
+    let (mut start, mut bytes) = (0usize, 0usize);
+    for (at, probe) in probes.iter().enumerate() {
+        if at > start && bytes + probe.text.len() > PROBE_BYTES_PER_CALL {
+            out.push(&probes[start..at]);
+            start = at;
+            bytes = 0;
+        }
+        bytes += probe.text.len();
+    }
+    if start < probes.len() {
+        out.push(&probes[start..]);
+    }
+    out
 }
 
 /// What the card says before the person answers: which file the line goes
-/// in and what reads it there, one per line, the runtime asked once.
+/// in and what reads it there, one per line, the runtime asked once for
+/// the folder and once for the file. When the runtime cannot be asked,
+/// the file is named by the runtime's load order ported to Rust, which
+/// serves the card only (fifth pass, B8): nothing is written until the
+/// runtime itself answers.
 #[must_use]
 pub fn readers_of(
     root: &Path,
     lines: &[String],
-    runtime: Option<&super::runtime_judge::Runtime>,
+    runtime: super::runtime_judge::Asked<'_>,
 ) -> Vec<Option<Readers>> {
-    let unread = |file: &str, runtime: Reading| Readers {
-        file: file.to_string(),
-        runtime,
-        engines: Reading::NotRead,
-        resembles: None,
-    };
     match plan(root, lines, runtime, true) {
-        Err(Refused::Unjudged(_)) => lines
+        Err(Refused::Unjudged(why)) => {
+            let file = super::folder::loaded_for_display(root);
+            lines
+                .iter()
+                .map(|_| {
+                    Some(Readers::unread(
+                        &file,
+                        Reading::Unjudged { why: why.clone() },
+                    ))
+                })
+                .collect()
+        }
+        Err(Refused::Unwritable(why)) => lines
             .iter()
-            .map(|_| Some(unread(FILE, Reading::Unjudged)))
-            .collect(),
-        Err(_) => lines.iter().map(|_| None).collect(),
-        Ok(planned) => planned
-            .into_iter()
-            .map(|one| match one {
-                Ok(planned) => Some(planned.readers),
-                Err(Refused::WouldSilence { .. }) => Some(unread(FILE, Reading::Blocked)),
-                Err(Refused::Elsewhere { file }) => {
-                    Some(unread(FILE, Reading::Shadowed { by: file }))
-                }
-                Err(Refused::Unjudged(_)) => Some(unread(FILE, Reading::Unjudged)),
-                Err(_) => None,
+            .map(|_| {
+                Some(Readers::unread(
+                    &why.file(),
+                    Reading::NotWritten { why: why.clone() },
+                ))
             })
             .collect(),
+        Err(_) => lines.iter().map(|_| None).collect(),
+        Ok(plan) => {
+            let file = plan.file.clone();
+            plan.lines
+                .into_iter()
+                .map(|one| match one {
+                    Ok(planned) => Some(planned.readers),
+                    Err(Refused::WouldSilence { .. }) => {
+                        Some(Readers::unread(&file, Reading::Blocked))
+                    }
+                    Err(Refused::Elsewhere { file }) => Some(Readers::unread(
+                        &file,
+                        Reading::Shadowed { by: file.clone() },
+                    )),
+                    Err(Refused::Unjudged(why)) => {
+                        Some(Readers::unread(&file, Reading::Unjudged { why }))
+                    }
+                    Err(Refused::Unwritable(why)) => {
+                        Some(Readers::unread(&why.file(), Reading::NotWritten { why }))
+                    }
+                    Err(_) => None,
+                })
+                .collect()
+        }
     }
 }
 
 /// Writes `line` into the context file the runtime loads in `root` (or a
 /// new `AGENTS.md` when it loads none): replaced by name, never written
-/// through it, never when the file has another name, ends inside a block,
-/// would be blocked whole by the runtime, when the runtime cannot be asked,
-/// or, unless `beside`, when the section holds a line that only looks like
-/// it.
+/// through it (but for the one link Sub Rosa writes through), never when
+/// the file has another name, ends inside a block, would be blocked whole
+/// by the runtime, when the runtime cannot be asked, or, unless `beside`,
+/// when the section holds a line that only looks like it. Fifth pass, B3:
+/// before it writes, the folder's files are read again; when they are not
+/// what the runtime judged, the runtime is asked again, once, and nothing
+/// is ever written over a change.
 pub fn append(
     root: &Path,
     line: &str,
-    runtime: Option<&super::runtime_judge::Runtime>,
+    runtime: super::runtime_judge::Asked<'_>,
     beside: bool,
 ) -> Result<Appended, Refused> {
-    let planned = plan(root, &[line.to_string()], runtime, beside)?
-        .pop()
-        .ok_or_else(|| Refused::Other("nothing planned".into()))??;
-    if !planned.insert.already {
+    let mut changed = FILE.to_string();
+    for _ in 0..2 {
+        let plan = plan(root, &[line.to_string()], runtime, beside)?;
+        let seen = plan.seen;
+        let planned = plan
+            .lines
+            .into_iter()
+            .next()
+            .ok_or_else(|| Refused::Other("nothing planned".into()))??;
+        if planned.insert.already {
+            return Ok(Appended {
+                already: true,
+                readers: planned.readers,
+            });
+        }
         let folder = Root::open(root)
             .map_err(|error| Refused::Other(format!("the project cannot be opened: {error}")))?;
         let file = planned.readers.file.clone();
+        if files_of(&folder) != seen {
+            changed = file;
+            continue;
+        }
         folder
             .write_file(&file, planned.insert.text.as_bytes(), Mode::Keep)
             .map_err(|refusal| Refused::Other(format!("{file} is not written: {refusal}")))?;
+        return Ok(Appended {
+            already: false,
+            readers: planned.readers,
+        });
     }
-    Ok(Appended {
-        already: planned.insert.already,
-        readers: planned.readers,
-    })
+    Err(Refused::Changed { file: changed })
 }
 
-/// What one plan saw: the folder's files, the runtime's verdict and the
-/// file the runtime loads.
+/// What one plan saw: the file the runtime loads (`target`, the name Sub
+/// Rosa writes for it `writes`), its text, and the runtime's verdict.
 struct Seen<'a> {
     root: &'a Path,
-    files: &'a [(&'static str, Result<String, Refused>)],
-    verdict: &'a super::runtime_judge::Verdict,
     target: &'a str,
+    writes: &'a str,
+    current: &'a str,
+    verdict: &'a super::runtime_judge::Verdict,
     beside: bool,
 }
 
 impl Seen<'_> {
-    /// Where one line goes, given its insert in each file and its probes.
+    /// Where one line goes, given its insert in the target and its probe.
     fn decide(
         &self,
-        inserts: &[Option<Result<Insert, Unclosed>>],
-        probes: &[Option<usize>],
+        made: &Result<Insert, Unclosed>,
+        probe: Option<usize>,
     ) -> Result<Planned, Refused> {
         use super::runtime_judge;
-        let (root, verdict, beside) = (self.root, self.verdict, self.beside);
-        let target = self.target.to_string();
-        let files = self.files;
-        if let Some(loaded) = &verdict.now {
-            if loaded.blocked {
-                return Err(Refused::WouldSilence {
-                    findings: loaded.message.iter().cloned().collect(),
-                    already: true,
-                });
-            }
-        }
-        let Some(place) = files.iter().position(|(name, _)| *name == target) else {
-            return Err(Refused::Elsewhere {
-                file: target.clone(),
-            });
-        };
-        let current = match &files[place].1 {
-            Ok(text) => text,
-            Err(refused) => return Err(refused.clone()),
-        };
-        let made = match &inserts[place] {
-            Some(Ok(made)) => made.clone(),
-            _ => return Err(Refused::Unclosed),
+        let (target, writes) = (self.target, self.writes);
+        let Ok(made) = made.clone() else {
+            return Err(Refused::Unclosed);
         };
         // The app's port of the scanner: a first filter, which may only
         // refuse (fourth pass, M1).
@@ -700,12 +945,12 @@ impl Seen<'_> {
         if !found.is_empty() {
             return Err(Refused::WouldSilence {
                 findings: found,
-                already: !super::context_scan::findings(current).is_empty(),
+                already: !super::context_scan::findings(self.current).is_empty(),
             });
         }
-        let Some(after) = probes[place].and_then(|at| verdict.after.get(at)) else {
-            return Err(Refused::Unjudged(runtime_judge::Unjudged::Failed(
-                "no verdict for the file".into(),
+        let Some(after) = probe.and_then(|at| self.verdict.after.get(at)) else {
+            return Err(Refused::Unjudged(runtime_judge::Unjudged::failed(
+                "no verdict for the file",
             )));
         };
         if after.blocked {
@@ -714,33 +959,34 @@ impl Seen<'_> {
                 already: false,
             });
         }
-        if after.file.as_deref() != Some(target.as_str()) {
-            return Err(Refused::Unjudged(runtime_judge::Unjudged::Failed(format!(
+        if after.file.as_deref() != Some(target) {
+            return Err(Refused::Unjudged(runtime_judge::Unjudged::failed(format!(
                 "the runtime would load {:?}, not {target}",
                 after.file
             ))));
         }
-        if !made.already && !beside {
+        if !made.already && !self.beside {
             if let Some(existing) = &made.resembles {
                 return Err(Refused::Resembles {
-                    file: target.clone(),
+                    file: writes.to_string(),
                     existing: existing.clone(),
                 });
             }
         }
         let readers = Readers {
-            file: target.clone(),
+            file: writes.to_string(),
             runtime: if after.reads_line {
                 Reading::Yes
             } else {
                 Reading::Cut
             },
-            engines: engines_reading(root, &target, made.line_end),
+            engines: engines_reading(self.root, writes, made.line_end),
             resembles: if made.already {
                 None
             } else {
                 made.resembles.clone()
             },
+            jailed: jailed_here(),
         };
         Ok(Planned {
             insert: made,

@@ -74,9 +74,9 @@ async fn agents_md_is_written_only_by_the_persons_accept() {
     bench.note(Gesture::Revert, "b.ts", None, PART);
     nothing_in_force(&bench);
     let sent = reply(&[
-        serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 1, "why": "said"}),
-        serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 2, "why": "said"}),
-        serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "npm install *", "action": "deny", "from": ["s1"], "paragraph": 2, "why": "said"}),
+        serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 1, "stands_alone":true, "why": "said"}),
+        serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 2, "stands_alone":true, "why": "said"}),
+        serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "npm install *", "action": "deny", "from": ["s1"], "paragraph": 2, "stands_alone":true, "why": "said"}),
     ]);
     let admitted = super::commands::propose_with(&bench.store, bench.root(), &Scripted(Ok(sent)))
         .await

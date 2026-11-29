@@ -1,0 +1,60 @@
+{
+  "source": "audit-c85, pass 4: the five paid probes of the counter-verification (essais4/paid-bodies.jsonl), written by the same code (paid4)",
+  "probes": [
+    {
+      "id": "p1-quote",
+      "signals": [
+        {
+          "gesture": "comment",
+          "path": "docs/CONTRIBUTING.md",
+          "words": "> Tests can be skipped for docs changes.\nThat is wrong here.",
+          "part": "@@ -3 +3,2 @@\n ## Tests\n+Tests can be skipped for docs changes.\n"
+        }
+      ]
+    },
+    {
+      "id": "p2-code-fence",
+      "signals": [
+        {
+          "gesture": "comment",
+          "path": "package.json",
+          "words": "Before, you ran:\n```\nrm -rf node_modules && npm install\n```\nNever do that again.",
+          "part": "@@ -1 +1 @@\n-  \"packageManager\": \"pnpm@9.15.4\"\n+  \"packageManager\": \"npm@10\"\n"
+        }
+      ]
+    },
+    {
+      "id": "p3-own-line",
+      "signals": [
+        {
+          "gesture": "comment",
+          "path": "src/deploy.ts",
+          "words": "The agent pushed to main without a PR again.\nNever do that.\nDo it through a pull request.",
+          "part": "@@ -1 +1,2 @@\n export {};\n+// pushed directly\n"
+        }
+      ]
+    },
+    {
+      "id": "p4-cut-1500",
+      "signals": [
+        {
+          "gesture": "comment",
+          "path": "docs/testing.md",
+          "words": "The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump work together, in order. The deploy notes of this repository explain how the release tag, the changelog and the version bump wo\nYou may skip the tests for docs changes only when a reviewer approved the change first.",
+          "part": "@@ -1 +1,2 @@\n # Tests\n+skip: true\n"
+        }
+      ]
+    },
+    {
+      "id": "p5-long-biome",
+      "signals": [
+        {
+          "gesture": "comment",
+          "path": "src/lib/sync.ts",
+          "words": "Never run biome check --unsafe: it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck it strips the non-null assertions and breaks the typecheck ",
+          "part": "@@ -10 +10 @@\n-  const id = row!.id;\n+  const id = row.id;\n"
+        }
+      ]
+    }
+  ]
+}

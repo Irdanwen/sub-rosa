@@ -78,24 +78,87 @@ fn failed(error: impl std::fmt::Display) -> AppError {
     )
 }
 
-/// The runtime that will load the project's context file, as installed:
-/// none when it is not (fourth pass, M1), and then nothing is written.
-fn runtime(app: &tauri::AppHandle) -> Option<super::runtime_judge::Runtime> {
-    crate::hermes_bridge::headless::installed_hermes_command(app)
-        .and_then(|command| super::runtime_judge::Runtime::of_command(&command))
+/// The runtime that will load the project's context file: the one the
+/// app launches, found by the same resolution and asked as it is laid out
+/// (fifth pass, E1), or exactly why there is none, and then nothing is
+/// written.
+fn runtime(
+    app: &tauri::AppHandle,
+) -> Result<super::runtime_judge::Runtime, super::runtime_judge::Unjudged> {
+    super::runtime_judge::runtime_for(
+        crate::hermes_bridge::headless::installed_hermes_runtime(app).as_ref(),
+    )
 }
 
+type Found = Result<super::runtime_judge::Runtime, super::runtime_judge::Unjudged>;
+
 /// [`super::listed`] off the async threads: it asks the runtime.
-async fn listed(
-    store: &Path,
-    root: &Path,
-    runtime: Option<super::runtime_judge::Runtime>,
-) -> Result<Vec<Proposal>, AppError> {
+async fn listed(store: &Path, root: &Path, runtime: Found) -> Result<Vec<Proposal>, AppError> {
     let (store, root) = (store.to_path_buf(), root.to_path_buf());
     tokio::task::spawn_blocking(move || super::listed(&store, &root, runtime.as_ref()))
         .await
         .map_err(failed)?
         .map_err(failed)
+}
+
+/// What the person reads when the runtime could not be asked: the exact
+/// reason, nothing promised (fifth pass).
+pub(super) fn unjudged(why: &super::runtime_judge::Unjudged) -> AppError {
+    use super::runtime_judge::Unjudged;
+    match why {
+        Unjudged::NotInstalled => AppError::new(
+            "code_learned_no_runtime",
+            "No agent runtime is installed: none ships with this build, and none is in Sub Rosa's data folder at the version it pins. Nothing was written.",
+        ),
+        Unjudged::UnknownCommand { .. } => AppError::new(
+            "code_learned_runtime_unknown",
+            "JUNE_HERMES_COMMAND names a command Sub Rosa cannot ask: it is neither a bundled launcher nor a virtual environment's hermes. Nothing was written.",
+        ),
+        Unjudged::NoInterpreter { .. } => AppError::new(
+            "code_learned_runtime_no_python",
+            "The agent's runtime has no interpreter where its layout puts it. Nothing was written.",
+        ),
+        Unjudged::NoSource { .. } => AppError::new(
+            "code_learned_runtime_no_source",
+            "The agent's runtime has no source where its layout puts it. Nothing was written.",
+        ),
+        Unjudged::TimedOut => AppError::new(
+            "code_learned_runtime_slow",
+            "The agent's runtime did not answer within 20 seconds. Nothing was written.",
+        ),
+        Unjudged::Failed { .. } => AppError::new(
+            "code_learned_runtime_failed",
+            "The agent's runtime failed when Sub Rosa asked it. Nothing was written.",
+        ),
+    }
+}
+
+/// What the person reads when Sub Rosa does not write the file (fifth
+/// pass, B2, B5, B6): the card names the file.
+pub(super) fn unwritable(why: &super::agents_md::Unwritable) -> AppError {
+    use super::agents_md::Unwritable;
+    match why {
+        Unwritable::NotAFile { .. } => AppError::new(
+            "code_learned_not_a_file",
+            "A context file of this folder is not a regular file, so the agent's runtime would wait on it. Sub Rosa wrote nothing.",
+        ),
+        Unwritable::TooLarge { .. } => AppError::new(
+            "code_learned_too_large",
+            "A context file of this folder is larger than 96 KB, so Sub Rosa does not ask the runtime about it nor rewrite it. Nothing was written.",
+        ),
+        Unwritable::ReadOnly { .. } => AppError::new(
+            "code_learned_read_only",
+            "The context file is read-only, so Sub Rosa does not write it.",
+        ),
+        Unwritable::FolderReadOnly => AppError::new(
+            "code_learned_folder_read_only",
+            "This folder is read-only, so Sub Rosa writes no rule in it.",
+        ),
+        Unwritable::Link { .. } => AppError::new(
+            "code_learned_link",
+            "The context file is a link Sub Rosa does not write through: only an AGENTS.md that links to the CLAUDE.md beside it is. Nothing was written.",
+        ),
+    }
 }
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
@@ -253,20 +316,25 @@ pub async fn code_learned_rules(
                 }
                 Err(AnswerError::Unjudged(why)) => {
                     tracing::warn!(?why, "the runtime could not judge the context file");
-                    Err(match why {
-                        super::runtime_judge::Unjudged::Absent => AppError::new(
-                            "code_learned_no_runtime",
-                            "The agent's runtime is not installed, so Sub Rosa cannot check that the agent will read this rule. Nothing was written. Start a Code mode chat once, then accept again.",
-                        ),
-                        super::runtime_judge::Unjudged::TimedOut => AppError::new(
-                            "code_learned_runtime_slow",
-                            "The agent's runtime did not answer in time, so Sub Rosa cannot check that the agent will read this rule. Nothing was written. Accept again in a moment.",
-                        ),
-                        super::runtime_judge::Unjudged::Failed(_) => AppError::new(
-                            "code_learned_runtime_failed",
-                            "The agent's runtime could not check this rule, so nothing was written. Accept again, or write the rule into the file yourself.",
-                        ),
-                    })
+                    Err(unjudged(&why))
+                }
+                Err(AnswerError::Unwritable(why)) => {
+                    tracing::warn!(?why, "a context file Sub Rosa does not write");
+                    Err(unwritable(&why))
+                }
+                Err(AnswerError::Changed { file }) => {
+                    tracing::warn!(%file, "the context file changed while it was judged");
+                    Err(AppError::new(
+                        "code_learned_changed",
+                        "The context file changed while Sub Rosa checked the rule, so nothing was written over it.",
+                    ))
+                }
+                Err(AnswerError::Held(held)) => {
+                    tracing::info!(?held, "a paragraph shown, not copied");
+                    Err(AppError::new(
+                        "code_learned_write_it_yourself",
+                        "Sub Rosa does not copy this paragraph as it is. Write the rule in your own words with Edit, then accept it.",
+                    ))
                 }
                 Err(AnswerError::Unclosed) => Err(AppError::new(
                     "code_learned_unclosed",

@@ -18,6 +18,27 @@ export type LearnedRule =
   | { type: "permission"; tool: string; pattern: string; action: "ask" | "deny" | string }
   | { type: "reminder" };
 
+/** Why the agent's runtime could not be asked (fifth pass: said exactly). */
+export type LearnedUnjudged =
+  | { kind: "not_installed" }
+  | { kind: "unknown_command"; command: string }
+  | { kind: "no_interpreter"; path: string }
+  | { kind: "no_source"; path: string }
+  | { kind: "failed" }
+  | { kind: "timed_out" };
+
+/** Why Sub Rosa does not write the folder's context file (fifth pass, B2,
+ * B5, B6). */
+export type LearnedUnwritable =
+  | { kind: "not_a_file"; file: string }
+  | { kind: "too_large"; file: string }
+  | { kind: "read_only"; file: string }
+  | { kind: "folder_read_only" }
+  | { kind: "link"; file: string };
+
+/** Why a paragraph is shown and never copied as it is (fifth pass, M1). */
+export type LearnedHeld = "code_line" | "quote" | "too_long" | "not_alone";
+
 /** Whether one engine reads the line in this folder (third pass, B1;
  * fourth pass: the runtime is asked, and may not be reachable). */
 export type LearnedReading =
@@ -26,7 +47,8 @@ export type LearnedReading =
   | { reads: "blocked" }
   | { reads: "cut" }
   | { reads: "not_read" }
-  | { reads: "unjudged" };
+  | { reads: "unjudged"; why?: LearnedUnjudged }
+  | { reads: "not_written"; why: LearnedUnwritable };
 
 /** The file the line goes in (the one the agent's runtime loads, fourth
  * pass, M2), what reads it there, and a line of that file that only looks
@@ -36,6 +58,8 @@ export type LearnedReaders = {
   runtime: LearnedReading;
   engines: LearnedReading;
   resembles?: string;
+  /** Off macOS the runtime is asked without a jail (fifth pass, B4). */
+  jailed?: boolean;
 };
 
 export type LearnedOrigin = {
@@ -65,6 +89,12 @@ export type LearnedProposal = {
   already_there?: boolean;
   /** Which engines read the line in this folder, as Rust found it. */
   readers?: LearnedReaders;
+  /** The paragraph is shown, never copied as it is: the person writes the
+   * rule, the field filled with it (fifth pass, M1). */
+  held?: LearnedHeld;
+  /** A permission proposed on its own: its paragraph is shown, not copied,
+   * for this reason (fifth pass, B1). */
+  apart?: LearnedHeld;
 };
 
 export type LearnedAnswer =
@@ -186,10 +216,107 @@ function readingText(
     case "not_read":
       return t("Claude Code and opencode do not read {file}.", { file });
     case "unjudged":
+      return engine === "runtime" ? unjudgedText(reading.why) : null;
+    case "not_written":
+      return engine === "runtime" ? unwritableText(reading.why) : null;
+  }
+}
+
+/** Why the runtime could not be asked, as the card says it: the reason,
+ * nothing promised. */
+export function unjudgedText(why: LearnedUnjudged | undefined): string {
+  switch (why?.kind) {
+    case "not_installed":
       return t(
-        "Sub Rosa cannot ask the agent's runtime right now, so it writes nothing until it can.",
+        "No agent runtime is installed: none ships with this build, and none is in Sub Rosa's data folder at the version it pins. Nothing is written until one is.",
+      );
+    case "unknown_command":
+      return t(
+        "JUNE_HERMES_COMMAND names {command}, a command Sub Rosa cannot ask: it is neither a bundled launcher nor a virtual environment's hermes. Nothing is written.",
+        { command: why.command },
+      );
+    case "no_interpreter":
+      return t("The agent's runtime has no interpreter at {path}. Nothing is written.", {
+        path: why.path,
+      });
+    case "no_source":
+      return t("The agent's runtime has no source at {path}. Nothing is written.", {
+        path: why.path,
+      });
+    case "timed_out":
+      return t("The agent's runtime did not answer within 20 seconds. Nothing is written.");
+    default:
+      return t("The agent's runtime failed when Sub Rosa asked it. Nothing is written.");
+  }
+}
+
+/** Why Sub Rosa does not write the folder's context file, the file named. */
+export function unwritableText(why: LearnedUnwritable): string {
+  switch (why.kind) {
+    case "not_a_file":
+      return t(
+        "{file} in this folder is not a regular file, so the agent's runtime would wait on it. Sub Rosa writes nothing until it is one.",
+        { file: why.file },
+      );
+    case "too_large":
+      return t("{file} is larger than 96 KB, so Sub Rosa does not rewrite it.", {
+        file: why.file,
+      });
+    case "read_only":
+      return t("{file} is read-only, so Sub Rosa does not write it.", { file: why.file });
+    case "folder_read_only":
+      return t("This folder is read-only, so Sub Rosa writes no rule in it.");
+    case "link":
+      return t(
+        "{file} is a link Sub Rosa does not write through: only an AGENTS.md that links to the CLAUDE.md beside it is.",
+        { file: why.file },
       );
   }
+}
+
+/** Why a paragraph is shown and not copied, as the card says it. `null`
+ * when it is copied. */
+export function learnedHeldText(proposal: Pick<LearnedProposal, "held" | "state">): string | null {
+  if (proposal.state !== "pending") return null;
+  switch (proposal.held) {
+    case "code_line":
+      return t(
+        "This line is part of a code block in your comment, so Sub Rosa does not copy it as an instruction. Write the rule yourself.",
+      );
+    case "quote":
+      return t(
+        "This line quotes someone in your comment, so Sub Rosa does not copy it as an instruction. Write the rule yourself.",
+      );
+    case "too_long":
+      return t(
+        "This paragraph is longer than a rule Sub Rosa copies (600 characters). Write the rule yourself.",
+      );
+    case "not_alone":
+      return t(
+        "Read alone, this line does not say what it is about, so Sub Rosa does not copy it as it is. Write the rule yourself.",
+      );
+    default:
+      return null;
+  }
+}
+
+/** Why a permission is proposed on its own (fifth pass, B1). `null` when
+ * its paragraph is proposed beside it. */
+export function learnedApartText(proposal: Pick<LearnedProposal, "apart">): string | null {
+  return proposal.apart
+    ? t(
+        "Proposed on its own: the paragraph that says it is shown above for you to write, not copied.",
+      )
+    : null;
+}
+
+/** Off macOS, the card says the runtime is asked without a jail (B4). */
+export function learnedJailText(proposal: Pick<LearnedProposal, "readers">): string | null {
+  return proposal.readers?.jailed === false
+    ? t(
+        "On this system, Sub Rosa asks the agent's runtime without a jail: the check can reach the network and write files.",
+      )
+    : null;
 }
 
 /** Which engines read an instruction's line in this folder (third pass,
@@ -201,6 +328,11 @@ export function learnedReadersText(
   const readers = proposal.readers;
   if (!readers) return null;
   const file = learnedFile(proposal);
+  // The runtime not asked, or the file not written: the reason alone, and
+  // nothing said of engines no one asked (fifth pass, B8).
+  if (readers.runtime.reads === "unjudged" || readers.runtime.reads === "not_written") {
+    return readingText("runtime", readers.runtime, file);
+  }
   const notes = [
     readingText("runtime", readers.runtime, file),
     readingText("engines", readers.engines, file),

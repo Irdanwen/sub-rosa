@@ -7214,3 +7214,26 @@ ne rend une décision que plus stricte.
   - À la montée du runtime : si `threat_patterns.py` ou les deux fonctions
     d'`agent_context.py` changent, les recopier (les deux tests de
     comparaison le disent) et refaire la mesure.
+- **Cinquième passe (2026-11-29, addendum de l'ADR-0145)** : que ça marche
+  dans l'app livrée.
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : `resolve_hermes_command`
+    prend ses trois premières branches (surcharge, runtime embarqué, runtime
+    géré au pin) de `headless::installed_hermes_runtime` ;
+    `bundled_hermes_command_candidates` et `managed_hermes_command` lisent
+    `runtime_layout` ; `pub(crate) mod runtime_layout;`. Le fichier y perd
+    des lignes. À la re-fusion : garder une seule résolution, celle de
+    `runtime_layout::installed_at`, pour le lancement et pour le juge.
+  - Fichiers fork : `hermes_bridge/runtime_layout.rs` (la disposition d'un
+    runtime : commande, interpréteur, sources ; le lanceur du bundle et le
+    venv), `hermes_bridge/headless.rs` (`installed_hermes_runtime` remplace
+    `installed_hermes_command`), `code/learned/folder.rs` (ce qui est vérifié
+    avant le juge, et l'ordre de chargement porté pour la carte seule),
+    `code/learned/pass5_tests.rs`, `corpus/audit_probes.json` et
+    `audit_probe_replies.jsonl`, `corpus/*.jsonl` (mesure
+    `learned-rules-v6`).
+  - `scripts/bundle-hermes-runtime.sh` : la disposition (`place_python`,
+    `lay_out_runtime`) est en deux fonctions, appelées par la construction
+    et par `--lay-out-only <arbre>`, ce que les tests appellent. Le script
+    Windows n'a pas été touché : sa disposition (`bin/hermes.exe`,
+    `python/current/python.exe`) est lue par `runtime_layout`, sans test
+    exécuté avant X1.

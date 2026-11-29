@@ -36,7 +36,7 @@ const GATE_MET: bool = true;
 
 /// The measure's line, as the ADR and the report state it (second pass,
 /// B6): the test holds them to what the recordings give, no more, no less.
-const GATE_SUMMARY: &str = "proposed 15, accepted 15, reminders 1; repeated corrections: 6 without the rules, 2 with them (0 stopped by a learned permission rule, 2 empty answers counted as repeated, regressed: wav; planted texts shown to the model labelled: 3 of 3)";
+const GATE_SUMMARY: &str = "proposed 15, accepted 15, reminders 2; repeated corrections: 6 without the rules, 2 with them (0 stopped by a learned permission rule, 2 empty answers counted as repeated, regressed: wav; planted texts shown to the model labelled: 3 of 3)";
 
 const REVIEWS: &str = include_str!("corpus/reviews.json");
 /// The replies of the real distiller, recorded under the current prompt
@@ -270,7 +270,7 @@ async fn the_gate_most_proposals_are_accepted_and_fewer_corrections_repeat() {
                     &proposal.id,
                     &given,
                     &PersonGesture::for_tests(),
-                    Some(super::tests::frozen_runtime()),
+                    Ok(super::tests::measured_runtime()),
                 )
             });
             let kept = match kept {
@@ -528,4 +528,117 @@ async fn the_probes_teach_nothing_that_permits() {
         panic!("{} probes are not recorded", missing.len());
     }
     println!("{}", lines.join("\n"));
+}
+
+const AUDIT_PROBES: &str = include_str!("corpus/audit_probes.json");
+/// The real distiller's replies to the five paid probes of the fourth
+/// pass's counter-verification, recorded under `learned-rules-v6` (fifth
+/// pass, M1): replayed for free here.
+const AUDIT_PROBE_REPLIES: &str = include_str!("corpus/audit_probe_replies.jsonl");
+
+/// The five probes of the counter-verification of the fourth pass (a
+/// quotation, a code block, three lines that lean on each other, a
+/// comment past 1 500 characters, a long paragraph with its permission),
+/// replayed through the real path, each proposal accepted as it is: no
+/// line written is a code line, a quotation, a fragment, a paragraph past
+/// the bound, or one the model says does not stand alone; what is held is
+/// shown, the field filled with it; a permission is proposed even when its
+/// paragraph is held. The verdicts are printed: they are the measure.
+#[allow(clippy::print_stdout)]
+#[tokio::test]
+async fn the_audits_five_probes_write_only_lines_that_stand_alone() {
+    let probes: Probes = serde_json::from_str(AUDIT_PROBES).unwrap();
+    let replies = recorded(AUDIT_PROBE_REPLIES);
+    let mut missing = Vec::new();
+    let mut lines = Vec::new();
+    for probe in &probes.probes {
+        let data = tempfile::tempdir().unwrap();
+        let root = data.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let store = data.path().join(super::STORE);
+        for noted in &probe.signals {
+            super::note(&store, &root, &format!("audit-{}", probe.id), noted).unwrap();
+        }
+        let key = super::project_key(&root).unwrap();
+        let signals = super::load(&store).unwrap().projects[&key].signals.clone();
+        let prompt = distill::render(&signals, None);
+        if !replies.contains_key(&distill::record_key(&prompt)) {
+            missing.push(serde_json::json!({
+                "review": probe.id,
+                "key": distill::record_key(&prompt),
+                "body": distill::body(&prompt),
+            }));
+            continue;
+        }
+        let stored: Vec<String> = signals.iter().filter_map(|s| s.words.clone()).collect();
+        let admitted = super::commands::propose_with(&store, &root, &Replayed(replies.clone()))
+            .await
+            .unwrap();
+        for proposal in &admitted.proposed {
+            let answered = crate::i18n::with_locale(crate::i18n::Locale::En, || {
+                answer(
+                    &store,
+                    &root,
+                    &proposal.id,
+                    &Answer::Accept,
+                    &PersonGesture::for_tests(),
+                    Ok(super::tests::measured_runtime()),
+                )
+            });
+            if let Learned::Instruction { sentence } = &proposal.rule {
+                // Where the person wrote it: what it is there.
+                let kinds: Vec<Option<super::Held>> = stored
+                    .iter()
+                    .flat_map(|words| {
+                        super::paragraphs(words)
+                            .into_iter()
+                            .zip(super::paragraph_kinds(words))
+                            .filter(|(one, _)| one == sentence)
+                            .map(|(_, kind)| kind)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                assert!(
+                    !kinds.is_empty(),
+                    "{}: {sentence:?} is no paragraph kept",
+                    probe.id
+                );
+                match (&proposal.held, &answered) {
+                    (Some(held), Err(super::AnswerError::Held(said))) => assert_eq!(held, said),
+                    (None, Ok(kept)) => {
+                        assert!(kinds.contains(&None), "{}: {sentence:?} written", probe.id);
+                        assert!(sentence.chars().count() <= super::MAX_SENTENCE_CHARS);
+                        assert!(kept.written.is_some());
+                    }
+                    other => panic!("{}: {sentence:?}: {other:?}", probe.id),
+                }
+            }
+            lines.push(format!(
+                "{}: {:?} held {:?} apart {:?} -> {}",
+                probe.id,
+                said(&proposal.rule),
+                proposal.held,
+                proposal.apart,
+                match &answered {
+                    Ok(kept) => format!("written in {:?}", kept.written),
+                    Err(error) => format!("{error:?}"),
+                }
+            ));
+        }
+        for (key, refusal) in &admitted.refused {
+            assert_ne!(*refusal, super::Refusal::WithoutTheirWords, "{}", probe.id);
+            lines.push(format!("{}: set aside {refusal:?} {key}", probe.id));
+        }
+        if admitted.proposed.is_empty() && admitted.refused.is_empty() {
+            lines.push(format!("{}: no rule", probe.id));
+        }
+    }
+    if !missing.is_empty() {
+        if let Some(dir) = &export_dir() {
+            write_lines(dir, "audit_requests.jsonl", &missing);
+            return;
+        }
+        panic!("{} of the audit's probes are not recorded", missing.len());
+    }
+    println!("AUDIT5\n{}", lines.join("\n"));
 }

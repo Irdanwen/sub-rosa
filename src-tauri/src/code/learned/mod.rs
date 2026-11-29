@@ -46,6 +46,7 @@ pub mod agents_md;
 pub mod commands;
 pub mod context_scan;
 pub mod distill;
+pub mod folder;
 pub mod runtime_judge;
 
 #[cfg(test)]
@@ -56,6 +57,8 @@ mod pass2_tests;
 mod pass3_tests;
 #[cfg(all(test, unix))]
 mod pass4_tests;
+#[cfg(all(test, unix))]
+mod pass5_tests;
 #[cfg(test)]
 mod tests;
 
@@ -77,6 +80,10 @@ pub const MAX_SIGNALS: usize = 100;
 pub const MAX_PROPOSALS: usize = 200;
 /// The longest text kept of the person's words, or of a part of a change.
 pub const MAX_TEXT: usize = 1500;
+/// The longest single paragraph a comment keeps when it alone passes
+/// [`MAX_TEXT`] (fifth pass, M1): kept whole, never cut, so the card can
+/// show it to be rewritten.
+pub const MAX_ONE_PARAGRAPH: usize = 4 * MAX_TEXT;
 /// The longest rule.
 pub const MAX_RULE_CHARS: usize = 300;
 /// The most projects the store holds.
@@ -399,6 +406,87 @@ pub fn paragraphs(words: &str) -> Vec<String> {
         .collect()
 }
 
+/// Why a paragraph of the person's is shown and never copied as it is
+/// (fifth pass, M1): the card shows it, and the person writes the rule,
+/// the field filled with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Held {
+    /// A line of a code block of the comment (inside a fence, a fence's own
+    /// line, or indented four spaces or a tab): code, not an instruction.
+    CodeLine,
+    /// A quotation (`>`): someone else's words.
+    Quote,
+    /// Longer than [`MAX_SENTENCE_CHARS`]: proposed whole, to be rewritten.
+    TooLong,
+    /// The model says it does not stand alone ("Never do that again."):
+    /// read alone, it says nothing.
+    NotAlone,
+}
+
+/// What each of [`paragraphs`] of `words` is, in the same order: a code
+/// line or a quotation ([`Held`]), or prose (`None`). Read from the
+/// person's own lines, their indentation and fences kept (fifth pass, M1).
+#[must_use]
+pub fn paragraph_kinds(words: &str) -> Vec<Option<Held>> {
+    let mut out = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    for raw in words.split(breaks_a_line) {
+        let opens = agents_md::fence_of(raw);
+        let kind = if let Some((mark, length)) = fence {
+            if let Some((closing, run, after)) = opens {
+                if closing == mark && run >= length && after.trim().is_empty() {
+                    fence = None;
+                }
+            }
+            Some(Held::CodeLine)
+        } else if let Some((mark, length, _)) = opens {
+            fence = Some((mark, length));
+            Some(Held::CodeLine)
+        } else if raw.starts_with("    ") || raw.starts_with('\t') {
+            Some(Held::CodeLine)
+        } else if raw.trim_start().starts_with('>') {
+            Some(Held::Quote)
+        } else {
+            None
+        };
+        if !raw.trim().is_empty() {
+            out.push(kind);
+        }
+    }
+    out
+}
+
+/// The person's words as a comment keeps them (fifth pass, M1): whole
+/// paragraphs only, never a cut one. Their lines are kept while they fit
+/// in [`MAX_TEXT`]; the line that would pass it and those after it are
+/// left out whole. A first paragraph longer than [`MAX_TEXT`] is kept
+/// alone, whole, up to [`MAX_ONE_PARAGRAPH`]; past it, nothing is kept.
+#[must_use]
+pub fn whole_paragraphs(words: &str) -> Option<String> {
+    if words.chars().count() <= MAX_TEXT {
+        return Some(words.to_string());
+    }
+    let mut kept = String::new();
+    let mut count = 0usize;
+    for line in words.split_inclusive(breaks_a_line) {
+        let length = line.chars().count();
+        if count + length > MAX_TEXT {
+            if kept.trim().is_empty() {
+                let alone = line.trim_end_matches(breaks_a_line);
+                return (alone.chars().count() <= MAX_ONE_PARAGRAPH)
+                    .then(|| alone.to_string())
+                    .filter(|alone| !alone.trim().is_empty());
+            }
+            break;
+        }
+        kept.push_str(line);
+        count += length;
+    }
+    let kept = kept.trim_end_matches(breaks_a_line).to_string();
+    (!kept.trim().is_empty()).then_some(kept)
+}
+
 /// Where a proposal comes from: one gesture of one run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Provenance {
@@ -482,6 +570,14 @@ pub struct Proposal {
     /// it was accepted, and, for the window, as the folder stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub readers: Option<agents_md::Readers>,
+    /// Why the person's paragraph is shown and never written as it is
+    /// (fifth pass, M1): the card asks them to write the rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+    /// A permission whose paragraph is shown rather than copied: proposed
+    /// on its own, with that paragraph's reason (fifth pass, B1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<Held>,
 }
 
 /// One project's signals and proposals.
@@ -699,7 +795,7 @@ pub fn note(store: &Path, root: &Path, run_id: &str, noted: &Noted) -> Result<St
         .as_deref()
         .map(str::trim)
         .filter(|words| !words.is_empty())
-        .map(|words| cut(words, MAX_TEXT));
+        .and_then(whole_paragraphs);
     if noted.gesture != Gesture::Revert && words.is_none() {
         return Err("a comment without words teaches nothing".to_string());
     }
@@ -762,6 +858,9 @@ pub struct Candidate {
     /// The store ids of the signals it says it comes from.
     pub from: Vec<String>,
     pub why: String,
+    /// The model says the paragraph it names stands alone (fifth pass,
+    /// M1, `stands_alone`): `false`, it is shown, never copied as it is.
+    pub alone: bool,
 }
 
 /// Why a candidate was not proposed to the person.
@@ -827,6 +926,17 @@ pub const MAX_SENTENCE_CHARS: usize = 2 * MAX_RULE_CHARS;
 /// fence, an HTML comment). Its punctuation inside is the person's: no stop
 /// makes it two (fourth pass, M3).
 pub fn sentence_well_formed(sentence: &str) -> Result<(), Refusal> {
+    sentence_shape(sentence)?;
+    if sentence.trim().chars().count() > MAX_SENTENCE_CHARS {
+        return Err(Refusal::Malformed);
+    }
+    Ok(())
+}
+
+/// [`sentence_well_formed`] but for its length (fifth pass, B1): a
+/// paragraph of the person's too long to copy is shown whole, to be
+/// rewritten, never refused for its length alone.
+pub fn sentence_shape(sentence: &str) -> Result<(), Refusal> {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
     if sentence.chars().any(breaks_a_line) {
         return Err(Refusal::LineBreak);
@@ -844,7 +954,6 @@ pub fn sentence_well_formed(sentence: &str) -> Result<(), Refusal> {
         .any(|block| trimmed.contains(block));
     let fits = !trimmed.is_empty()
         && trimmed == sentence
-        && trimmed.chars().count() <= MAX_SENTENCE_CHARS
         && trimmed.chars().any(char::is_alphanumeric)
         && !trimmed
             .chars()
@@ -911,6 +1020,9 @@ fn rules_home() -> Option<String> {
 pub struct Grounds {
     pub from: Vec<Provenance>,
     pub basis: Basis,
+    /// Why the paragraph is shown and never copied as it is (fifth pass,
+    /// M1, B1).
+    pub held: Option<Held>,
 }
 
 /// The prints of the parts `from` cites in `project` (a reminder's key).
@@ -977,15 +1089,39 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
     }
     // An instruction is one whole sentence of the words it cites, to the
     // byte: never a piece, never the model's.
+    let mut held = None;
     if let Learned::Instruction { sentence } = &candidate.rule {
-        let theirs = words
+        // What the paragraph is where the person wrote it: prose if it is
+        // prose anywhere it appears (fifth pass, M1).
+        let kinds: Vec<Option<Held>> = words
             .iter()
-            .any(|said| paragraphs(said).iter().any(|one| one == sentence));
-        if !theirs {
+            .flat_map(|said| {
+                paragraphs(said)
+                    .into_iter()
+                    .zip(paragraph_kinds(said))
+                    .filter(|(one, _)| one == sentence)
+                    .map(|(_, kind)| kind)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if kinds.is_empty() {
             return Err(Refusal::NotTheirWords);
         }
+        sentence_shape(sentence)?;
+        held = if kinds.contains(&None) {
+            None
+        } else {
+            kinds.first().copied().flatten()
+        };
+        if held.is_none() && sentence.trim().chars().count() > MAX_SENTENCE_CHARS {
+            held = Some(Held::TooLong);
+        }
+        if held.is_none() && !candidate.alone {
+            held = Some(Held::NotAlone);
+        }
+    } else {
+        well_formed(&candidate.rule)?;
     }
-    well_formed(&candidate.rule)?;
     if holds_secret(&candidate.rule) {
         return Err(Refusal::HoldsSecret);
     }
@@ -1022,6 +1158,7 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
     Ok(Grounds {
         from: cited.into_iter().map(Provenance::of).collect(),
         basis,
+        held,
     })
 }
 
@@ -1090,6 +1227,7 @@ fn with_their_words(project: &Project, candidates: &[Candidate]) -> Vec<(Candida
             rule: tidy(&candidate.rule),
             from: candidate.from.clone(),
             why: candidate.why.clone(),
+            alone: candidate.alone,
         };
         let worded = worded_paragraphs(project, &candidate.from);
         if !matches!(candidate.rule, Learned::Permission { .. }) || worded.is_empty() {
@@ -1115,6 +1253,7 @@ fn with_their_words(project: &Project, candidates: &[Candidate]) -> Vec<(Candida
                         },
                         from: vec![signal.clone()],
                         why: candidate.why.clone(),
+                        alone: true,
                     },
                     Beside::Alone,
                 ));
@@ -1141,15 +1280,36 @@ pub fn admit(
 ) -> Admitted {
     let mut admitted = Admitted::default();
     let listed = with_their_words(project, candidates);
-    let mut outcomes: Vec<Result<(), Refusal>> = Vec::with_capacity(listed.len());
+    let mut outcomes: Vec<Result<Option<Held>, Refusal>> = Vec::with_capacity(listed.len());
     for (candidate, beside) in &listed {
         if project.proposals.len() >= MAX_PROPOSALS {
             break;
         }
         let words_stand = match beside {
             Beside::Alone => true,
-            Beside::At(at) => matches!(outcomes.get(*at), Some(Ok(()) | Err(Refusal::Duplicate))),
+            Beside::At(at) => matches!(outcomes.get(*at), Some(Ok(_) | Err(Refusal::Duplicate))),
             Beside::Missing => false,
+        };
+        // A permission whose paragraph is shown, not copied, stands apart,
+        // with that paragraph's reason (fifth pass, B1).
+        let apart = match beside {
+            Beside::At(at) => match outcomes.get(*at) {
+                Some(Ok(held)) => *held,
+                // Its paragraph is proposed already (the reply named it
+                // twice): that proposal's reason.
+                Some(Err(Refusal::Duplicate)) => listed.get(*at).and_then(|(words, _)| {
+                    project
+                        .proposals
+                        .iter()
+                        .find(|proposal| {
+                            matches!(proposal.state, State::Pending | State::Accepted)
+                                && proposal.rule == words.rule
+                        })
+                        .and_then(|proposal| proposal.held)
+                }),
+                _ => None,
+            },
+            _ => None,
         };
         let judged = if words_stand {
             judge(project, candidate)
@@ -1157,7 +1317,7 @@ pub fn admit(
             Err(Refusal::WithoutTheirWords)
         };
         match judged {
-            Ok(Grounds { from, basis }) => {
+            Ok(Grounds { from, basis, held }) => {
                 let home = rules_home();
                 let proposal = Proposal {
                     id: fresh_id("r-"),
@@ -1178,10 +1338,12 @@ pub fn admit(
                     written: None,
                     already_there: false,
                     readers: None,
+                    held,
+                    apart,
                 };
                 project.proposals.push(proposal.clone());
                 admitted.proposed.push(proposal);
-                outcomes.push(Ok(()));
+                outcomes.push(Ok(held));
             }
             Err(refusal) => {
                 admitted.refused.push((candidate.rule.key(), refusal));
@@ -1261,20 +1423,60 @@ pub enum AnswerError {
     /// The installed runtime could not be asked (fourth pass, M1): nothing
     /// is written.
     Unjudged(runtime_judge::Unjudged),
+    /// A context file Sub Rosa does not write, and why (fifth pass, B2,
+    /// B5, B6).
+    Unwritable(agents_md::Unwritable),
+    /// The file changed while the runtime judged, twice (fifth pass, B3).
+    Changed {
+        file: String,
+    },
+    /// The paragraph is shown, never copied as it is (fifth pass, M1): the
+    /// person writes the rule with Edit.
+    Held(Held),
     Store(String),
 }
 
 /// Applies `answer` to the proposal `id` of the project at `root`, with
 /// the person's gesture. Nothing else accepts a proposal.
+///
+/// Fifth pass (B2): the store's lock is never held while the runtime
+/// judges. The answer is read and checked under it, the line is judged and
+/// written without it, then, under it again, the proposal must still be
+/// the one read, or the answer is not kept (the line, written once, is
+/// "already there" for the next one).
 pub fn answer(
     store: &Path,
     root: &Path,
     id: &str,
     answer: &Answer,
     _by: &crate::code::auto::authority::PersonGesture,
-    runtime: Option<&runtime_judge::Runtime>,
+    runtime: runtime_judge::Asked<'_>,
 ) -> Result<Proposal, AnswerError> {
     let key = project_key(root).map_err(AnswerError::Store)?;
+    let (current, mut next) = {
+        let _held = LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let whole = load(store).map_err(AnswerError::Store)?;
+        let project = whole.projects.get(&key).ok_or(AnswerError::Unknown)?;
+        let current = project
+            .proposals
+            .iter()
+            .find(|proposal| proposal.id == id)
+            .cloned()
+            .ok_or(AnswerError::Unknown)?;
+        let next = answered(&current, answer)?;
+        (current, next)
+    };
+    if next.state == State::Accepted {
+        if let Some(line) = line(&next.rule) {
+            let beside = matches!(answer, Answer::AcceptBeside);
+            let appended = agents_md::append(root, &line, runtime, beside).map_err(not_written)?;
+            next.written = Some(appended.readers.file.clone());
+            next.already_there = appended.already;
+            next.readers = Some(appended.readers);
+        }
+    }
     let _held = LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1285,7 +1487,17 @@ pub fn answer(
         .iter()
         .position(|proposal| proposal.id == id)
         .ok_or(AnswerError::Unknown)?;
-    let current = project.proposals[index].clone();
+    if project.proposals[index] != current {
+        return Err(AnswerError::NotPending);
+    }
+    project.proposals[index] = next.clone();
+    save(store, &whole).map_err(AnswerError::Store)?;
+    Ok(next)
+}
+
+/// The proposal as `answer` leaves it, before anything is written: its
+/// state, and the rule as the person edited it.
+fn answered(current: &Proposal, answer: &Answer) -> Result<Proposal, AnswerError> {
     let mut next = current.clone();
     next.answered_at = Some(now());
     match answer {
@@ -1319,38 +1531,39 @@ pub fn answer(
                 }
                 next.edited = rule != current.proposed;
                 next.rule = rule;
+                // The person wrote it: nothing of theirs is held now.
+                next.held = None;
+            } else if let Some(held) = current.held {
+                // Shown, never copied as it is (fifth pass, M1).
+                return Err(AnswerError::Held(held));
             }
             if next.rule == Learned::Reminder {
                 // Nothing to accept: the person writes the rule.
                 return Err(AnswerError::Refused(Refusal::KindRefused));
             }
-            if let Some(line) = line(&next.rule) {
-                let beside = matches!(answer, Answer::AcceptBeside);
-                let appended = agents_md::append(root, &line, runtime, beside).map_err(
-                    |refusal| match refusal {
-                        agents_md::Refused::SharedName => AnswerError::SharedName,
-                        agents_md::Refused::Unclosed => AnswerError::Unclosed,
-                        agents_md::Refused::WouldSilence { findings, already } => {
-                            AnswerError::WouldSilence { findings, already }
-                        }
-                        agents_md::Refused::Elsewhere { file } => AnswerError::Elsewhere { file },
-                        agents_md::Refused::Resembles { file, existing } => {
-                            AnswerError::Resembles { file, existing }
-                        }
-                        agents_md::Refused::Unjudged(why) => AnswerError::Unjudged(why),
-                        agents_md::Refused::Other(message) => AnswerError::NotWritten(message),
-                    },
-                )?;
-                next.written = Some(appended.readers.file.clone());
-                next.already_there = appended.already;
-                next.readers = Some(appended.readers);
-            }
             next.state = State::Accepted;
         }
     }
-    project.proposals[index] = next.clone();
-    save(store, &whole).map_err(AnswerError::Store)?;
     Ok(next)
+}
+
+/// Why a line was not written, as the answer says it.
+fn not_written(refusal: agents_md::Refused) -> AnswerError {
+    match refusal {
+        agents_md::Refused::SharedName => AnswerError::SharedName,
+        agents_md::Refused::Unclosed => AnswerError::Unclosed,
+        agents_md::Refused::WouldSilence { findings, already } => {
+            AnswerError::WouldSilence { findings, already }
+        }
+        agents_md::Refused::Elsewhere { file } => AnswerError::Elsewhere { file },
+        agents_md::Refused::Resembles { file, existing } => {
+            AnswerError::Resembles { file, existing }
+        }
+        agents_md::Refused::Unjudged(why) => AnswerError::Unjudged(why),
+        agents_md::Refused::Unwritable(why) => AnswerError::Unwritable(why),
+        agents_md::Refused::Changed { file } => AnswerError::Changed { file },
+        agents_md::Refused::Other(message) => AnswerError::NotWritten(message),
+    }
 }
 
 /// The line an instruction is written as in `AGENTS.md`: the person's
@@ -1507,7 +1720,7 @@ pub fn rules_for(root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
 pub fn listed(
     store: &Path,
     root: &Path,
-    runtime: Option<&runtime_judge::Runtime>,
+    runtime: runtime_judge::Asked<'_>,
 ) -> Result<Vec<Proposal>, String> {
     let key = project_key(root)?;
     let store = load(store)?;

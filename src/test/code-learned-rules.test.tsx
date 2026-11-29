@@ -17,6 +17,7 @@ import {
   learnedOriginText,
   learnedReadersText,
   learnedRuleText,
+  unjudgedText,
 } from "../lib/code/learned-rules";
 
 const origin = (gesture: "revert" | "comment" | "fix_request", path: string) => ({
@@ -130,14 +131,30 @@ describe("learned rules", () => {
     ).toBe(
       "No engine would read this line in this folder. The agent reads only the start and the end of .hermes.md, and this line is in the middle. Claude Code and opencode do not read .hermes.md.",
     );
+    // Fifth pass: the runtime not asked says exactly why, and nothing of
+    // engines no one asked.
     expect(
       learnedReadersText({
         state: "pending",
-        readers: { runtime: { reads: "unjudged" }, engines: { reads: "not_read" } },
+        readers: {
+          file: "CLAUDE.md",
+          runtime: { reads: "unjudged", why: { kind: "unknown_command", command: "hermes" } },
+          engines: { reads: "not_read" },
+        },
       }),
-    ).toContain(
-      "Sub Rosa cannot ask the agent's runtime right now, so it writes nothing until it can.",
+    ).toBe(
+      "JUNE_HERMES_COMMAND names hermes, a command Sub Rosa cannot ask: it is neither a bundled launcher nor a virtual environment's hermes. Nothing is written.",
     );
+    expect(
+      learnedReadersText({
+        state: "pending",
+        readers: {
+          file: "CLAUDE.md",
+          runtime: { reads: "not_written", why: { kind: "read_only", file: "CLAUDE.md" } },
+          engines: { reads: "not_read" },
+        },
+      }),
+    ).toBe("CLAUDE.md is read-only, so Sub Rosa does not write it.");
   });
 
   it("shows a line that only looks like the rule, and writes the rule only when told", async () => {
@@ -328,5 +345,87 @@ describe("learned rules", () => {
         },
       }),
     );
+  });
+
+  // Fifth pass (lot C8.5): what Sub Rosa does not copy is shown, and the
+  // person writes the rule.
+  it("shows a paragraph it does not copy, offers no Accept, and fills the field with it", async () => {
+    const quote = {
+      type: "instruction" as const,
+      sentence: "> Tests can be skipped for docs changes.",
+    };
+    const held: LearnedProposal = {
+      ...pending,
+      id: "r-9",
+      rule: quote,
+      proposed: quote,
+      held: "quote",
+      readers: { file: "CLAUDE.md", runtime: { reads: "yes" }, engines: { reads: "yes" } },
+    };
+    invoke.mockResolvedValue([held]);
+    render(createElement(LearnedRules, { sessionId: "chat-1" }));
+    await screen.findByText(
+      "This line quotes someone in your comment, so Sub Rosa does not copy it as an instruction. Write the rule yourself.",
+    );
+    expect(screen.queryByRole("button", { name: "Accept and write CLAUDE.md" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Write the rule" }));
+    const field = screen.getByRole("textbox", { name: "The rule, in one sentence of yours" });
+    expect((field as HTMLTextAreaElement).value).toBe("> Tests can be skipped for docs changes.");
+  });
+
+  it("says why a permission stands apart, and when the judge has no jail", async () => {
+    const permission: LearnedProposal = {
+      ...pending,
+      id: "r-10",
+      rule: {
+        type: "permission",
+        tool: "terminal",
+        pattern: "biome check --unsafe*",
+        action: "deny",
+      },
+      proposed: {
+        type: "permission",
+        tool: "terminal",
+        pattern: "biome check --unsafe*",
+        action: "deny",
+      },
+      apart: "too_long",
+    };
+    const unjailed: LearnedProposal = {
+      ...pending,
+      id: "r-11",
+      readers: {
+        file: "AGENTS.md",
+        runtime: { reads: "yes" },
+        engines: { reads: "yes" },
+        jailed: false,
+      },
+    };
+    invoke.mockResolvedValue([permission, unjailed]);
+    render(createElement(LearnedRules, { sessionId: "chat-1" }));
+    await screen.findByText(
+      "Proposed on its own: the paragraph that says it is shown above for you to write, not copied.",
+    );
+    screen.getByText(
+      "On this system, Sub Rosa asks the agent's runtime without a jail: the check can reach the network and write files.",
+    );
+  });
+
+  it("says each reason the runtime is not asked, and promises nothing", () => {
+    const reasons = [
+      { kind: "not_installed" as const },
+      { kind: "unknown_command" as const, command: "hermes" },
+      { kind: "no_interpreter" as const, path: "/x/python3.11" },
+      { kind: "no_source" as const, path: "/x/hermes-agent" },
+      { kind: "timed_out" as const },
+      { kind: "failed" as const },
+    ];
+    const said = reasons.map((why) => unjudgedText(why));
+    expect(new Set(said).size).toBe(reasons.length);
+    for (const sentence of said) {
+      expect(sentence).toMatch(/Nothing is written/);
+      expect(sentence).not.toMatch(/Start a Code mode chat/);
+    }
+    expect(said[2]).toContain("/x/python3.11");
   });
 });

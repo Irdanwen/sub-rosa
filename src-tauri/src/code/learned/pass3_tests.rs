@@ -135,7 +135,7 @@ async fn every_line_written_is_a_whole_sentence_of_the_persons_comment() {
             rules.push(match rng.below(4) {
                 0 => serde_json::json!({"kind": "reverted", "from": [from, format!("s{}", 1 + rng.below(signals))], "why": "w"}),
                 1 => serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "git push *", "action": "deny", "from": [from], "why": "w"}),
-                _ => serde_json::json!({"kind": "instruction", "from": [from], "paragraph": rng.below(4), "why": "w"}),
+                _ => serde_json::json!({"kind": "instruction", "from": [from], "paragraph": rng.below(4), "stands_alone": true, "why": "w"}),
             });
         }
         let locale = Locale::ALL[rng.below(6)];
@@ -267,7 +267,7 @@ async fn the_audits_inversions_and_citations_keep_their_negation_or_are_refused(
         let bench = Bench::new();
         let said = bench.note(Gesture::Comment, "a.ts", Some(words), PART);
         let rules: Vec<serde_json::Value> = (1..=3)
-            .map(|at| serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": at, "why": "w"}))
+            .map(|at| serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": at, "stands_alone": true, "why": "w"}))
             .collect();
         let admitted =
             super::commands::propose_with(&bench.store, bench.root(), &Scripted(Ok(reply(&rules))))
@@ -341,7 +341,7 @@ async fn reverts_alone_never_make_an_instruction() {
             assert_eq!(verdict.err(), Some(Refusal::KindRefused), "{sentence:?}");
         }
         let rules = [
-            serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 1, "why": "w"}),
+            serde_json::json!({"kind": "instruction", "from": ["s1"], "paragraph": 1, "stands_alone":true, "why": "w"}),
             serde_json::json!({"kind": "reverted", "from": ["s1", "s2"], "why": "w"}),
             serde_json::json!({"kind": "permission", "tool": "terminal", "pattern": "git push *", "action": "ask", "from": ["s1", "s2"], "why": "w"}),
         ];

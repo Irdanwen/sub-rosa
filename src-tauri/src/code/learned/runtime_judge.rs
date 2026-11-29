@@ -25,6 +25,14 @@
 //! its limit: [`Unjudged`], and the caller writes nothing. The app's own
 //! port of the scanner (`context_scan`) is at most a first filter in front
 //! of this: it may refuse, it never decides alone that a file is safe.
+//!
+//! Fifth pass (E1, B5, B7): the runtime asked is the one the app launches,
+//! found by the same resolution (`hermes_bridge::runtime_layout`), its
+//! interpreter where that layout puts it ([`runtime_for`]), never deduced
+//! here; why none is asked is said exactly ([`Unjudged`]); the judge's
+//! address space is bounded ([`JUDGE_MEMORY`], `RLIMIT_AS` on Linux, which
+//! macOS does not enforce: there the bound on the files read before the
+//! call is the bound).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -37,6 +45,9 @@ pub const SCRIPT: &str = include_str!("runtime_judge.py");
 pub const JUDGE_LIMIT: Duration = Duration::from_secs(20);
 /// The most the answer may hold.
 const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
+/// The judge's address space (`RLIMIT_AS`, Unix): a runtime that reads
+/// more than this fails, it never takes the machine's memory.
+pub const JUDGE_MEMORY: u64 = 1024 * 1024 * 1024;
 
 /// The runtime that will load the file: its interpreter and its source
 /// folder (the one that holds `agent/prompt_builder.py`).
@@ -46,20 +57,43 @@ pub struct Runtime {
     pub source: PathBuf,
 }
 
-impl Runtime {
-    /// The runtime of a `hermes` command the app runs
-    /// (`<source>/venv/bin/hermes`), its interpreter beside it.
-    #[must_use]
-    pub fn of_command(command: &Path) -> Option<Self> {
-        let bin = command.parent()?;
-        let source = bin.parent()?.parent()?.to_path_buf();
-        let python = ["python3", "python", "python.exe"]
-            .iter()
-            .map(|name| bin.join(name))
-            .find(|path| path.exists())?;
-        Some(Self { python, source })
+/// The runtime the app launches, asked as it is laid out
+/// (`runtime_layout`), or exactly why it cannot be: none installed, a
+/// command whose layout Sub Rosa does not know, an interpreter or a source
+/// missing where the layout puts them (fifth pass, E1).
+pub(crate) fn runtime_for(
+    installed: Option<&crate::hermes_bridge::runtime_layout::Installed>,
+) -> Result<Runtime, Unjudged> {
+    let installed = installed.ok_or(Unjudged::NotInstalled)?;
+    let layout = installed
+        .layout
+        .as_ref()
+        .ok_or_else(|| Unjudged::UnknownCommand {
+            command: installed.command.to_string_lossy().into_owned(),
+        })?;
+    if !layout.python.is_file() {
+        return Err(Unjudged::NoInterpreter {
+            path: layout.python.to_string_lossy().into_owned(),
+        });
     }
+    if !layout
+        .source
+        .join("agent")
+        .join("prompt_builder.py")
+        .is_file()
+    {
+        return Err(Unjudged::NoSource {
+            path: layout.source.to_string_lossy().into_owned(),
+        });
+    }
+    Ok(Runtime {
+        python: layout.python.clone(),
+        source: layout.source.clone(),
+    })
 }
+
+/// The runtime to ask, or why there is none: what every caller passes.
+pub type Asked<'a> = Result<&'a Runtime, &'a Unjudged>;
 
 /// One file as it would be: its name in the folder, its text, and the
 /// rule's line in it.
@@ -101,15 +135,53 @@ pub struct Verdict {
     pub after: Vec<After>,
 }
 
-/// Why the runtime gave no verdict: nothing is written then.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Why the runtime gave no verdict: nothing is written then, and the card
+/// and the answer say which (fifth pass: said exactly, never a guess).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Unjudged {
-    /// No runtime is installed, or not where it should be.
-    Absent,
-    /// It ran and failed, or answered off its shape.
-    Failed(String),
+    /// No runtime ships with this build, and none is installed in the data
+    /// folder at the version it pins.
+    NotInstalled,
+    /// `JUNE_HERMES_COMMAND` names a command whose layout Sub Rosa does not
+    /// know (a `hermes` on the `PATH`, a wrapper).
+    UnknownCommand { command: String },
+    /// The layout's interpreter is not there.
+    NoInterpreter { path: String },
+    /// The layout's source has no `agent/prompt_builder.py`.
+    NoSource { path: String },
+    /// It ran and failed, or answered off its shape (what it said is for
+    /// the log, never the card).
+    Failed {
+        #[serde(skip)]
+        said: String,
+    },
     /// It did not answer within [`JUDGE_LIMIT`].
     TimedOut,
+}
+
+impl Unjudged {
+    /// A failure, with what it said.
+    #[must_use]
+    pub fn failed(said: impl Into<String>) -> Self {
+        Self::Failed { said: said.into() }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's own limit for [`judge`] (fifth pass, B7: a runtime too
+    /// slow is tested through `answer`, in seconds rather than twenty).
+    static LIMIT_FOR_TESTS: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with [`judge`] waiting `limit` at most, on this thread.
+#[cfg(test)]
+pub(crate) fn within_for_tests<T>(limit: Duration, f: impl FnOnce() -> T) -> T {
+    LIMIT_FOR_TESTS.with(|cell| cell.set(Some(limit)));
+    let out = f();
+    LIMIT_FOR_TESTS.with(|cell| cell.set(None));
+    out
 }
 
 /// A private folder of this call, removed when dropped.
@@ -154,17 +226,17 @@ fn command(
     // starts.
     #[cfg(all(test, unix))]
     crate::code::test_runtime_python::command(&runtime.python, hermes_home, home)
-        .map_err(Unjudged::Failed)?;
+        .map_err(Unjudged::failed)?;
     let script = work.join("runtime_judge.py");
-    std::fs::write(&script, SCRIPT).map_err(|error| Unjudged::Failed(error.to_string()))?;
+    std::fs::write(&script, SCRIPT).map_err(|error| Unjudged::failed(error.to_string()))?;
     #[cfg(target_os = "macos")]
     let mut command = {
         let real = std::fs::canonicalize(&runtime.python)
-            .map_err(|error| Unjudged::Failed(error.to_string()))?;
+            .map_err(|error| Unjudged::failed(error.to_string()))?;
         let prefix = real
             .parent()
             .and_then(Path::parent)
-            .ok_or_else(|| Unjudged::Failed("the interpreter has no prefix".into()))?
+            .ok_or_else(|| Unjudged::failed("the interpreter has no prefix"))?
             .to_path_buf();
         let mut jail = crate::code::repo_git::Jail::none()
             .reading(&runtime.source)
@@ -201,45 +273,77 @@ fn command(
         .env("LANG", "C.UTF-8")
         .env("LC_ALL", "C.UTF-8")
         .current_dir(work);
+    bound_memory(&mut command);
     Ok(command)
 }
 
-/// The runtime's verdict on `folder` and on each probe, in order; `None`
-/// for the runtime: none is installed.
-pub fn judge(
-    runtime: Option<&Runtime>,
-    folder: &Path,
-    probes: &[Probe],
-) -> Result<Verdict, Unjudged> {
-    judge_within(runtime, folder, probes, JUDGE_LIMIT)
+/// The judge's address space, at most [`JUDGE_MEMORY`] (fifth pass, B5):
+/// set in the child before it starts, inherited by the interpreter.
+/// Enforced on Linux; macOS accepts the limit and does not enforce it.
+#[cfg(unix)]
+fn bound_memory(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt as _;
+    let limit = libc::rlimit {
+        rlim_cur: JUDGE_MEMORY as libc::rlim_t,
+        rlim_max: JUDGE_MEMORY as libc::rlim_t,
+    };
+    // SAFETY: `setrlimit` is async-signal-safe, and the closure touches no
+    // memory of the parent but a copied value.
+    unsafe {
+        command.pre_exec(move || {
+            let _ = libc::setrlimit(libc::RLIMIT_AS, &limit);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(unix))]
+fn bound_memory(_: &mut std::process::Command) {}
+
+/// The runtime's verdict on `folder` and on each probe, in order; an
+/// error for the runtime: none can be asked, and why.
+pub fn judge(runtime: Asked<'_>, folder: &Path, probes: &[Probe]) -> Result<Verdict, Unjudged> {
+    #[cfg(test)]
+    let limit = LIMIT_FOR_TESTS
+        .with(std::cell::Cell::get)
+        .unwrap_or(JUDGE_LIMIT);
+    #[cfg(not(test))]
+    let limit = JUDGE_LIMIT;
+    judge_within(runtime, folder, probes, limit)
 }
 
 /// [`judge`], waiting `limit` at most.
 pub fn judge_within(
-    runtime: Option<&Runtime>,
+    runtime: Asked<'_>,
     folder: &Path,
     probes: &[Probe],
     limit: Duration,
 ) -> Result<Verdict, Unjudged> {
-    let runtime = runtime.ok_or(Unjudged::Absent)?;
-    if !runtime.python.is_file()
-        || !runtime
-            .source
-            .join("agent")
-            .join("prompt_builder.py")
-            .is_file()
+    let runtime = runtime.map_err(Clone::clone)?;
+    if !runtime.python.is_file() {
+        return Err(Unjudged::NoInterpreter {
+            path: runtime.python.to_string_lossy().into_owned(),
+        });
+    }
+    if !runtime
+        .source
+        .join("agent")
+        .join("prompt_builder.py")
+        .is_file()
     {
-        return Err(Unjudged::Absent);
+        return Err(Unjudged::NoSource {
+            path: runtime.source.to_string_lossy().into_owned(),
+        });
     }
     let folder =
-        std::fs::canonicalize(folder).map_err(|error| Unjudged::Failed(error.to_string()))?;
+        std::fs::canonicalize(folder).map_err(|error| Unjudged::failed(error.to_string()))?;
     let base = std::fs::canonicalize(std::env::temp_dir())
-        .map_err(|error| Unjudged::Failed(error.to_string()))?;
+        .map_err(|error| Unjudged::failed(error.to_string()))?;
     let work = Work(base.join(format!(
         "subrosa-judge-{}",
         crate::code::egress_proxy::random_hex(8)
     )));
-    let fail = |error: std::io::Error| Unjudged::Failed(error.to_string());
+    let fail = |error: std::io::Error| Unjudged::failed(error.to_string());
     private_dir(&work.0).map_err(fail)?;
     let home = work.0.join("home");
     let hermes_home = home.join(".hermes");
@@ -265,7 +369,7 @@ pub fn judge_within(
         if error.kind() == std::io::ErrorKind::TimedOut {
             Unjudged::TimedOut
         } else {
-            Unjudged::Failed(error.to_string())
+            Unjudged::failed(error.to_string())
         }
     })?;
     if !output.status.success() {
@@ -278,16 +382,16 @@ pub fn judge_within(
             .into_iter()
             .rev()
             .collect();
-        return Err(Unjudged::Failed(format!(
+        return Err(Unjudged::failed(format!(
             "the runtime ended with {}: {tail}",
             output.status
         )));
     }
     let verdict: Verdict = serde_json::from_slice(&output.stdout)
-        .map_err(|error| Unjudged::Failed(format!("the runtime's answer: {error}")))?;
+        .map_err(|error| Unjudged::failed(format!("the runtime's answer: {error}")))?;
     if verdict.after.len() != probes.len() {
-        return Err(Unjudged::Failed(
-            "the runtime answered for another number of files".into(),
+        return Err(Unjudged::failed(
+            "the runtime answered for another number of files",
         ));
     }
     Ok(verdict)

@@ -88,13 +88,13 @@ impl Bench {
             id,
             given,
             &PersonGesture::for_tests(),
-            Some(frozen_runtime()),
+            Ok(frozen_runtime()),
         )
     }
 
     /// The window's list, the frozen runtime judging.
     pub(super) fn listed(&self) -> Vec<super::Proposal> {
-        super::listed(&self.store, self.root(), Some(frozen_runtime())).unwrap()
+        super::listed(&self.store, self.root(), Ok(frozen_runtime())).unwrap()
     }
 
     /// The rule set the service would decide with: no person's file, the
@@ -147,11 +147,36 @@ pub(super) fn frozen_runtime() -> &'static super::runtime_judge::Runtime {
     })
 }
 
+/// The runtime the gate's replays are judged by: the frozen one, or, when
+/// `SUBROSA_BUNDLE_RESOURCES` names an app's resources folder (a clone of
+/// an installed app's `Contents/Resources`), the runtime bundled there,
+/// found by the app's own resolution (fifth pass, E1: the measure runs
+/// through the real layout).
+pub(super) fn measured_runtime() -> &'static super::runtime_judge::Runtime {
+    static RUNTIME: std::sync::OnceLock<super::runtime_judge::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| match std::env::var_os("SUBROSA_BUNDLE_RESOURCES") {
+        None => frozen_runtime().clone(),
+        Some(resources) => {
+            let installed = crate::hermes_bridge::runtime_layout::installed_at(
+                None,
+                Some(Path::new(&resources)),
+                None,
+            );
+            assert_eq!(
+                installed.as_ref().map(|found| found.from),
+                Some(crate::hermes_bridge::runtime_layout::InstalledFrom::Bundled)
+            );
+            super::runtime_judge::runtime_for(installed.as_ref()).expect("the bundled runtime")
+        }
+    })
+}
+
 pub(super) fn candidate(rule: Learned, from: &[&str]) -> Candidate {
     Candidate {
         rule,
         from: from.iter().map(|id| (*id).to_string()).collect(),
         why: "the person said so".into(),
+        alone: true,
     }
 }
 
@@ -677,10 +702,13 @@ fn agents_md_is_never_written_through_a_link() {
         .proposed[0]
         .id
         .clone();
-    assert!(matches!(
-        bench.answer(&id, &Answer::Accept),
-        Err(AnswerError::NotWritten(_))
-    ));
+    // Fifth pass (B6): the cause is said.
+    assert_eq!(
+        bench.answer(&id, &Answer::Accept).unwrap_err(),
+        AnswerError::Unwritable(super::agents_md::Unwritable::Link {
+            file: "AGENTS.md".into()
+        })
+    );
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
     assert_eq!(bench.project().proposals[0].state, State::Pending);
 }
@@ -713,7 +741,8 @@ fn a_rule_sub_rosa_does_not_write_is_refused() {
     let long = format!("Keep {} short.", "x".repeat(super::MAX_SENTENCE_CHARS));
     let words = bench.note(Gesture::Comment, "b.ts", Some(&long), PART);
     let admitted = bench.admit(&[candidate(their(&long), &[&words])]);
-    assert_eq!(admitted.refused[0].1, Refusal::Malformed);
+    // Fifth pass (B1): too long to copy is shown whole, never refused.
+    assert_eq!(admitted.proposed[0].held, Some(super::Held::TooLong));
     let one = bench.note(Gesture::Revert, "b.ts", None, PART);
     let two = bench.note(Gesture::Revert, "c.ts", None, PART);
     let admitted = bench.admit(&[candidate(deny("*"), &[&one, &two])]);
@@ -758,7 +787,7 @@ fn the_reply_is_held_to_its_schema() {
     );
     let prompt = distill::render(&bench.project().signals, None);
     // A paragraph is named by its number, and the app copies it.
-    let good = r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":2,"why":"said"}]}"#;
+    let good = r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":2,"stands_alone":true,"why":"said"}]}"#;
     let parsed = distill::parse(good, &prompt).unwrap();
     assert_eq!(parsed[0].from, vec![bench.project().signals[0].id.clone()]);
     assert_eq!(parsed[0].rule, their("Use unknown."));
@@ -775,14 +804,14 @@ fn the_reply_is_held_to_its_schema() {
         // The third pass's key: no longer a reply.
         r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":1,"why":"y"}]}"#.to_string(),
         // One paragraph comes from one signal.
-        r#"{"rules":[{"kind":"instruction","from":["s1","s2"],"paragraph":1,"why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":-1,"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1","s2"],"paragraph":1,"stands_alone":true,"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":-1,"stands_alone":true,"why":"y"}]}"#.to_string(),
         r#"{"rules":[{"kind":"reverted","from":["s1"],"why":"a"},{"kind":"reverted","from":["s1"],"why":"b"},{"kind":"reverted","from":["s1"],"why":"c"},{"kind":"reverted","from":["s1"],"why":"d"}]}"#.to_string(),
     ] {
         assert!(distill::parse(&bad, &prompt).is_err(), "{bad}");
     }
     // A number past the comment names no paragraph: refused at admission.
-    let past = r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":9,"why":"y"}]}"#;
+    let past = r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":9,"stands_alone":true,"why":"y"}]}"#;
     assert_eq!(distill::parse(past, &prompt).unwrap()[0].rule, their(""));
     // An id the prompt did not give stays unknown.
     let stray = r#"{"rules":[{"kind":"permission","tool":"terminal","pattern":"npm *","action":"deny","from":["s7"],"why":"y"}]}"#;
@@ -839,7 +868,7 @@ async fn a_distiller_that_does_not_answer_proposes_nothing_and_keeps_the_signals
     let good = super::commands::propose_with(
         &bench.store,
         bench.root(),
-        &Scripted(Ok(r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":1,"why":"The person said so."}]}"#.into())),
+        &Scripted(Ok(r#"{"rules":[{"kind":"instruction","from":["s1"],"paragraph":1,"stands_alone":true,"why":"The person said so."}]}"#.into())),
     )
     .await
     .unwrap();

@@ -7,7 +7,10 @@ import {
   type LearnedAnswer,
   type LearnedProposal,
   type LearnedRule,
+  learnedApartText,
   learnedFile,
+  learnedHeldText,
+  learnedJailText,
   learnedOriginText,
   learnedReadersText,
   learnedResemblesText,
@@ -32,7 +35,10 @@ import { t } from "../../../lib/i18n";
  * read the line in this folder (B1), and in which file: the one the agent's
  * runtime loads, never a new AGENTS.md beside it (fourth pass, M2). A line
  * of that file that only looks like the rule is shown, and the person says
- * whether theirs is another (B2).
+ * whether theirs is another (B2). A paragraph Sub Rosa does not copy as it
+ * is (a code line, a quotation, too long, or one that says nothing alone)
+ * is shown with its reason, and the person writes the rule, the field
+ * filled with it: no Accept writes it (fifth pass, M1).
  */
 export function LearnedRules({ sessionId }: { sessionId: string }) {
   const [proposals, setProposals] = useState<LearnedProposal[]>([]);
@@ -141,12 +147,26 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                     )}
                   </p>
                 ) : null}
-                {proposal.rule.type === "instruction" ? (
+                {learnedHeldText(proposal) ? (
+                  <p className="code-review-note" data-held="true">
+                    {learnedHeldText(proposal)}
+                  </p>
+                ) : proposal.rule.type === "instruction" ? (
                   <p className="code-review-note">
                     {t(
                       "Accepting copies your paragraph into {file} as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
                       { file: learnedFile(proposal) },
                     )}
+                  </p>
+                ) : null}
+                {learnedApartText(proposal) ? (
+                  <p className="code-review-note" data-apart="true">
+                    {learnedApartText(proposal)}
+                  </p>
+                ) : null}
+                {learnedJailText(proposal) ? (
+                  <p className="code-review-note" data-jail="true">
+                    {learnedJailText(proposal)}
                   </p>
                 ) : null}
                 {proposal.rule.type === "instruction" && learnedReadersText(proposal) ? (
@@ -160,7 +180,7 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                   </p>
                 ) : null}
                 <div className="code-learned-actions">
-                  {proposal.rule.type === "reminder" ? null : (
+                  {proposal.rule.type === "reminder" || proposal.held ? null : (
                     <button
                       type="button"
                       className="btn btn-secondary"
@@ -178,13 +198,17 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                   <button
                     type="button"
                     className={
-                      proposal.rule.type === "reminder" ? "btn btn-secondary" : "btn btn-ghost"
+                      proposal.rule.type === "reminder" || proposal.held
+                        ? "btn btn-secondary"
+                        : "btn btn-ghost"
                     }
                     disabled={busy !== null}
                     onClick={() => startEdit(proposal)}
                   >
                     <IconPencil size={14} aria-hidden />
-                    {proposal.rule.type === "reminder" ? t("Write the rule") : t("Edit")}
+                    {proposal.rule.type === "reminder" || proposal.held
+                      ? t("Write the rule")
+                      : t("Edit")}
                   </button>
                   <button
                     type="button"
