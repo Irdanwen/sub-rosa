@@ -28,12 +28,7 @@
       "out_tokens": 4000
     },
     "verdict": {
-      "models": [
-        "e2ee-gpt-oss-120b-p",
-        "e2ee-deepseek-v4-flash",
-        "kimi-k2-7-code",
-        "kimi-k3"
-      ],
+      "models": ["e2ee-gpt-oss-120b-p", "e2ee-deepseek-v4-flash", "kimi-k2-7-code", "kimi-k3"],
       "tools": false,
       "in_tokens": 20000,
       "out_tokens": 2000

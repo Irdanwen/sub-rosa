@@ -20,6 +20,7 @@ pub const TOOLS: &[&str] = &[
     "symbols",
     "find_symbol",
     "git_read",
+    "ask_oracle",
 ];
 
 /// Writes the script into `dir`, a folder the runtime's jail cannot write
