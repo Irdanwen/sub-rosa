@@ -380,7 +380,14 @@ async fn run_of(
     session_id: &str,
 ) -> Result<Option<crate::code::runs::CodeRun>, AppError> {
     let pool = crate::commands::repositories(app).await?.pool.clone();
-    crate::code::runs::latest_for_session(&pool, session_id).await
+    let run = crate::code::runs::latest_for_session(&pool, session_id).await?;
+    if let Some(run) = &run {
+        // A run of a meeting the app restarted on: its prints from the row
+        // before the card reads it, so it says the spec is lost only when
+        // the row has none (lot C8.4, fourth pass, b9).
+        crate::code::meeting::spec_prints_again(&pool, &run.id, session_id).await;
+    }
+    Ok(run)
 }
 
 fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {

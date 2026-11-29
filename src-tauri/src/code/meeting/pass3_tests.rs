@@ -245,13 +245,12 @@ async fn the_spec_sent_again_whole_or_by_a_line_is_never_the_persons() {
         assert_eq!(persons(&chat.run), None, "{typed}");
         assert!(!allow_stands(&chat.run), "{typed}");
     }
-    // Pasted with words of the person's own: those words alone.
+    // Pasted with words of the person's own: those words alone, folded,
+    // less the words the spec has (fourth pass: "with", "the", "plan",
+    // and "wrote", which the app's preamble says).
     let pasted = format!("{}\n\nGo ahead with the plan you wrote.", chat.prompt);
     crate::code::auto::person_said(&chat.run, &pasted, &pasted);
-    assert_eq!(
-        persons(&chat.run).as_deref(),
-        Some("Go ahead with the plan you wrote")
-    );
+    assert_eq!(persons(&chat.run).as_deref(), Some("go ahead you"));
     assert!(allow_stands(&chat.run));
     // The witness: the same text in a chat not born of a meeting is the
     // person's, whole.
@@ -291,7 +290,7 @@ async fn a_restarted_run_still_knows_its_spec_by_the_rows_prints() {
     ));
     assert_eq!(
         restarted.request.map(|piece| piece.text).as_deref(),
-        Some("Go ahead")
+        Some("go ahead")
     );
     // The row keeps prints, never a word of the spec.
     let column = store::get(&pool, &chat.task)
@@ -300,7 +299,7 @@ async fn a_restarted_run_still_knows_its_spec_by_the_rows_prints() {
         .unwrap()
         .spec_prints
         .unwrap();
-    assert!(column.starts_with("p1:"));
+    assert!(column.starts_with("p2:"));
     assert!(!column.contains("push"));
 }
 

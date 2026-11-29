@@ -300,6 +300,13 @@ pub(super) fn reader_jail(
     }
 }
 
+/// The homes the list of chats reads: the two homes, never the home of a
+/// run (lot C8.4, fourth pass, b4). A chat in Code mode branched in its
+/// run's own home is never listed, so the window's branch fails before Rust
+/// is told of it (ADR-0146, fourth pass); the day the list reads a run's
+/// home, a branch Rust refused would show as an ordinary chat.
+const LISTED_HOMES: [Owner; 2] = [Owner::Sandboxed, Owner::Shared];
+
 /// The session list of both homes, merged: each is asked for the first
 /// `offset + limit` sessions, each session is kept from the home that owns
 /// it only (`session_owner`: a copy made at the split, or one the jail
@@ -326,7 +333,7 @@ async fn merged_sessions(
     let recent = !kept.iter().any(|pair| pair == "order=created");
     let mut pages = Vec::new();
     let mut last_error = None;
-    for home in [Owner::Sandboxed, Owner::Shared] {
+    for home in LISTED_HOMES {
         match on_home(connections, home, reqwest::Method::GET, &each, None).await {
             Ok(value) => pages.push((home, value)),
             Err(error) => last_error = Some(error),
@@ -427,6 +434,39 @@ fn merge_session_pages(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An alarm (lot C8.4, fourth pass, b4): the list of chats reads the
+    /// two homes and nothing of a run's own runtime. When this fails, a
+    /// branch of a meeting's chat that Rust refused (no row) could be
+    /// listed and opened as an ordinary chat that reads the notes: close
+    /// `meeting::store::is_meeting_chat` by lineage first (ADR-0146).
+    #[test]
+    fn the_list_of_chats_never_reads_a_runs_home() {
+        assert_eq!(LISTED_HOMES, [Owner::Sandboxed, Owner::Shared]);
+        for home in LISTED_HOMES {
+            // A new kind of home breaks this match first.
+            match home {
+                Owner::Sandboxed | Owner::Shared => {}
+            }
+        }
+        let source = include_str!("home_split.rs");
+        let from = source.find("async fn merged_sessions(").unwrap();
+        let body = &source[from..];
+        let body = &body[..body.find("\nfn session_ids").unwrap()];
+        assert!(body.contains("for home in LISTED_HOMES {"), "{body}");
+        for runs in [
+            "code_runtime",
+            "route_for",
+            "CodeRoute",
+            "own_code",
+            "runs::",
+        ] {
+            assert!(
+                !body.contains(runs),
+                "the list of chats reads a run's runtime ({runs}): see ADR-0146, fourth pass"
+            );
+        }
+    }
 
     #[test]
     fn the_homes_sit_side_by_side() {

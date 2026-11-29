@@ -290,7 +290,17 @@ pub struct AutoStatus {
     /// Whether the lot's gate was met: until then Auto is an experiment,
     /// and the window says so (`docs/parity/code.md`).
     pub experimental: bool,
+    /// A run born of a meeting that no longer has its spec's prints (its
+    /// note deleted, then the app restarted; lot C8.4, fourth pass, b9):
+    /// no word sent to it counts as the person's, so Auto asks them before
+    /// every action. The run's card says so.
+    pub meeting_spec_lost_sentence: Option<String>,
 }
+
+/// What the run's card says of a run born of a meeting that lost its
+/// spec's prints ([`AutoStatus::meeting_spec_lost_sentence`]).
+pub const MEETING_SPEC_LOST: &str =
+    "The note this run came from was deleted. Auto asks you before each action in this run.";
 
 /// Whether the measured gate of the lot holds (ADR-0141, its measure):
 /// written after the measure, never guessed.
@@ -304,12 +314,13 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
     let unavailable = availability::may_switch(run_id, folder).err();
     let lock_pending = unavailable.is_none()
         && availability::available(run_id, folder) == Err(availability::Unavailable::Unlocked);
-    let (judged, in_a_row, total, back) = state::with_run(run_id, |run| {
+    let (judged, in_a_row, total, back, spec_lost) = state::with_run(run_id, |run| {
         (
             run.judged,
             run.blocks_in_a_row,
             run.blocks_total,
             run.handed_back,
+            run.from_meeting && run.meeting_spec.is_none(),
         )
     });
     AutoStatus {
@@ -326,6 +337,7 @@ pub fn status(run_id: &str, folder: Option<&std::path::Path>) -> AutoStatus {
         paused_sentence: net::pause_of(run_id).map(|_| net::sentence()),
         verdict: clean::last(run_id),
         experimental: !GATE_MET,
+        meeting_spec_lost_sentence: spec_lost.then(|| MEETING_SPEC_LOST.to_string()),
     }
 }
 

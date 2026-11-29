@@ -57,6 +57,8 @@ mod pass2_tests;
 #[cfg(test)]
 mod pass3_tests;
 #[cfg(test)]
+mod pass4_tests;
+#[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
 mod tests;
@@ -313,6 +315,20 @@ pub async fn spec_prints_for_session(
         .ok()
         .flatten();
     spec_prints_of(task.as_ref())
+}
+
+/// The prints of a run born of a meeting that has none in memory (the app
+/// restarted, the run pushed out), read again from its row (fourth pass,
+/// b9). A run whose row has none (its note deleted) stays without: no word
+/// counts as the person's, and the run's card says so.
+pub async fn spec_prints_again(pool: &SqlitePool, run_id: &str, session_id: &str) {
+    let lost = crate::code::auto::state::with_run(run_id, |run| {
+        run.from_meeting && run.meeting_spec.is_none()
+    });
+    if lost {
+        let prints = spec_prints_for_session(pool, session_id).await;
+        crate::code::auto::meeting_spec(run_id, prints);
+    }
 }
 
 /// The chat `branch_session` is a branch of `source_session` (third pass,
