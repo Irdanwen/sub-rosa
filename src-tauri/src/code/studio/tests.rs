@@ -550,6 +550,11 @@ fn nothing_is_spent_without_the_persons_generate() {
     assert!(super::answer(&card.id, super::Answer::Decline));
     let (_, answer) = waiting.join().unwrap();
     assert_eq!(answer["generated"], false);
+    // A decline says so: it is not the silence of a card nobody answered.
+    assert!(
+        answer["message"].as_str().unwrap().contains("declined"),
+        "{answer}"
+    );
     let _ = run.step("end", "call-decline", &id);
     // The same quote is gone: a decline is not asked again by replaying.
     let (_, again) = post(
@@ -566,6 +571,17 @@ fn nothing_is_spent_without_the_persons_generate() {
         .as_str()
         .unwrap()
         .to_string();
+    // Another call's step is open meanwhile: its window is not this quote's.
+    let other = run
+        .quote(icon_request(
+            "A green leaf icon, another call",
+            "z-image-turbo",
+        ))
+        .1["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(run.step("begin", "call-other", &other)["tracked"], true);
     let (status, refused) = post(
         run.service.tools_port,
         "/structure/studio/generate",
@@ -577,6 +593,7 @@ fn nothing_is_spent_without_the_persons_generate() {
         (400, Some("code_studio_not_followed"))
     );
     assert!(super::cards_for(&run.session).is_empty());
+    let _ = run.step("end", "call-other", &other);
     // Not answered: the card goes, nothing is sent.
     let prompt_late = "A green leaf icon, never answered";
     let id = run.quote(icon_request(prompt_late, "z-image-turbo")).1["id"]
