@@ -82,8 +82,20 @@ pub fn before_the_judge(root: &Path) -> Result<(), Unwritable> {
     if !folder_writable(root) {
         return Err(Unwritable::FolderReadOnly);
     }
+    let real = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     for name in OPENED {
-        check(&root.join(name), name)?;
+        let path = root.join(name);
+        check(&path, name)?;
+        // A link out of the folder (B6): on macOS the judge's jail cannot
+        // read its target, so the runtime asked would not see the file the
+        // agent loads, and a new AGENTS.md could hide it. Refused, said.
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+            && std::fs::canonicalize(&path).is_ok_and(|target| !target.starts_with(&real))
+        {
+            return Err(Unwritable::Link {
+                file: (*name).to_string(),
+            });
+        }
     }
     let rules = root.join(".cursor").join("rules");
     if rules.is_dir() {

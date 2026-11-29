@@ -962,6 +962,32 @@ fn read_only_files_and_links_are_said_and_one_link_is_written_through() {
         );
         assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "# Theirs\n");
     }
+    // A runtime that cannot read a link's target, as the macOS jail cannot
+    // read one out of the folder: a CLAUDE.md link out is still refused,
+    // never hidden behind a new AGENTS.md.
+    let blind_dir = tempfile::tempdir().unwrap();
+    let blind_source = std::fs::canonicalize(blind_dir.path())
+        .unwrap()
+        .join("blind");
+    frozen_source_into(&blind_source, &|text| {
+        format!(
+            "{text}\nimport pathlib as _pl\n_read = _pl.Path.read_text\ndef _blind(self, *a, **k):\n    if self.is_symlink():\n        raise PermissionError(str(self))\n    return _read(self, *a, **k)\n_pl.Path.read_text = _blind\n"
+        )
+    });
+    let blind = Runtime {
+        python: frozen_runtime().python.clone(),
+        source: blind_source,
+    };
+    let bench = Bench::new();
+    std::os::unix::fs::symlink(&theirs, bench.root().join("CLAUDE.md")).unwrap();
+    let id = admitted(&bench, "Use tabs.");
+    assert_eq!(
+        answer_by(&bench, &id, &Answer::Accept, Ok(&blind)).unwrap_err(),
+        AnswerError::Unwritable(Unwritable::Link {
+            file: "CLAUDE.md".into()
+        })
+    );
+    assert!(!bench.root().join("AGENTS.md").exists());
     // AGENTS.md -> CLAUDE.md, itself a link out: refused.
     let bench = Bench::new();
     std::os::unix::fs::symlink(&theirs, bench.root().join("CLAUDE.md")).unwrap();
