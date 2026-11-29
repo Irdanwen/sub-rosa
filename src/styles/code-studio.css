@@ -56,6 +56,10 @@
   color: var(--warning);
 }
 
+.code-studio-card-watermark {
+  color: var(--warning);
+}
+
 .code-studio-card-label {
   color: var(--muted-foreground);
   font-size: var(--fs-xs);

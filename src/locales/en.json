@@ -6606,6 +6606,7 @@
   "This model takes {count} images at most, the one retouched included.": "This model takes {count} images at most, the one retouched included.",
   "This model takes fewer images.": "This model takes fewer images.",
   "This model takes references or an opening image, not both. Your opening image is not sent with references.": "This model takes references or an opening image, not both. Your opening image is not sent with references.",
+  "This model's pictures carry the operator's watermark. For an icon your app ships, decline and ask for a premium model.": "This model's pictures carry the operator's watermark. For an icon your app ships, decline and ask for a premium model.",
   "This music model sets its own length.": "This music model sets its own length.",
   "This name stays refused: it points at this machine or its local network.": "This name stays refused: it points at this machine or its local network.",
   "This note changed since you published it. Publish the changes to update the page.": "This note changed since you published it. Publish the changes to update the page.",

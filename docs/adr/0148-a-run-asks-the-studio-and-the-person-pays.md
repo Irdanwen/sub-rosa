@@ -93,6 +93,14 @@ Doing it from the run raises four questions the plan's pilot named:
    (`/image/generate`, `/image/edit`): a model the operator serves only
    through its queue fails on the edge cap and is said so. A key that is
    not Carpe Diem's has no price table: refused.
+4b. **A watermark is said before it is paid for.** Measured on the gate's
+   first run: a `standard` tier picture comes back with the operator's
+   watermark in a corner, `hide_watermark` notwithstanding, which an icon a
+   person ships cannot carry. The quote reads the model's tier from the
+   operator's catalog (`/v1/models`, never guessed: unreadable means
+   nothing is claimed), tells the agent to quote a premium model for
+   something the app ships, and the card says it in the person's words.
+   Nothing is refused for it: a draft may be cheap.
 5. **Nothing secret goes to the Studio.** A place or a picture whose path
    is not plain, sits in `.git` (in any case), is a credential or a secret
    file by either of the app's lists (`path_confinement::is_secret_file`,

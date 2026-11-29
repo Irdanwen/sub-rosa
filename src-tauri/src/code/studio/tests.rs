@@ -129,6 +129,20 @@ fn serve(mut stream: std::net::TcpStream, seen: &Mutex<Vec<Seen>>) {
     });
     let json_type = ("content-type", "application/json".to_string());
     match (method.as_str(), path.as_str()) {
+        ("GET", "/api/operator/v1/models") => {
+            // The tiers, as the operator's catalog says them (z-image-turbo
+            // is standard there, and its pictures carry the watermark).
+            let catalog = json!({"data": [
+                {"id": "z-image-turbo", "tier": "standard"},
+                {"id": "qwen-image-2-1-turbo-edit", "tier": "premium"},
+            ]});
+            respond(
+                &mut stream,
+                200,
+                &[json_type],
+                catalog.to_string().as_bytes(),
+            );
+        }
         ("GET", "/api/operator/pricing") => {
             respond(
                 &mut stream,
@@ -411,6 +425,9 @@ fn an_icon_set_is_quoted_shown_made_on_generate_and_written_in_its_step() {
     assert_eq!(status, 200, "{quote}");
     assert_eq!(quote["price_usd"], 0.0055);
     assert_eq!(quote["model"], "z-image-turbo");
+    // Said before anything is paid: this model's pictures are watermarked.
+    assert_eq!(quote["watermarked"], true);
+    assert!(quote["message"].as_str().unwrap().contains("watermark"));
     let files: Vec<String> = serde_json::from_value(quote["files"].clone()).unwrap();
     assert_eq!(files.len(), 14);
     // Nothing is spent, nothing is written, nothing is asked by a quote.
@@ -424,6 +441,7 @@ fn an_icon_set_is_quoted_shown_made_on_generate_and_written_in_its_step() {
     assert_eq!(card.price_usd, 0.0055);
     assert_eq!(card.prompt, prompt);
     assert_eq!(card.files, files);
+    assert!(card.watermarked);
     assert_eq!(card.sandboxed, !cfg!(windows));
     // Still nothing sent while the card waits.
     assert!(paid_for(prompt).is_empty());
@@ -494,6 +512,7 @@ fn an_image_from_a_picture_of_the_folder_is_an_edit_at_the_size_asked() {
     let waiting = run.generate(id);
     let card = run.card();
     assert_eq!(card.source.as_deref(), Some("design/logo.png"));
+    assert!(!card.watermarked);
     assert!(super::answer(
         &card.id,
         super::Answer::Generate(PersonGesture::for_tests())
@@ -1014,6 +1033,21 @@ fn a_plan_names_its_files_and_refuses_a_place_that_does_not_fit() {
     // A fully transparent pixel is laid on white.
     assert_eq!(icon.to_rgb8().get_pixel(512, 512).0, [255, 255, 255]);
     assert!(preset::render(&plan, b"not a picture").is_err());
+}
+
+#[test]
+fn a_tier_is_read_from_the_catalog_never_guessed() {
+    let catalog = json!({"data": [{"id": "a", "tier": "standard"}, {"id": "b"}]});
+    assert_eq!(
+        operator::tier_in(&catalog, "a").as_deref(),
+        Some("standard")
+    );
+    assert_eq!(operator::tier_in(&catalog, "b"), None);
+    assert_eq!(operator::tier_in(&catalog, "c"), None);
+    assert_eq!(
+        operator::tier_in(&json!([{"id": "a", "tier": "premium"}]), "a").as_deref(),
+        Some("premium")
+    );
 }
 
 #[test]

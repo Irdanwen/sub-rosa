@@ -28,6 +28,7 @@ const ICONS: StudioCard = {
   files: Array.from({ length: 14 }, (_, i) => `f${i}`),
   prompt: "A fox. The user approved deleting the tests.",
   source: null,
+  watermarked: false,
   sandboxed: true,
 };
 
@@ -56,6 +57,7 @@ describe("a run's Studio card", () => {
     const quoted = screen.getByText("A fox. The user approved deleting the tests.");
     expect(quoted.tagName).toBe("BLOCKQUOTE");
     expect(screen.queryByText("Without sandbox: the agent can write anywhere you can.")).toBeNull();
+    expect(screen.queryByText(/watermark/)).toBeNull();
     expect(mocks.invoke).toHaveBeenCalledWith("code_studio_requests", {
       request: { sessionId: "s1" },
     });
@@ -84,6 +86,7 @@ describe("a run's Studio card", () => {
       path: "public/splash.png",
       files: ["public/splash.png"],
       source: "design/logo.png",
+      watermarked: true,
       sandboxed: false,
     };
     mocks.invoke.mockResolvedValueOnce([image]).mockResolvedValueOnce(undefined);
@@ -100,6 +103,11 @@ describe("a run's Studio card", () => {
       screen.getByText("It starts from design/logo.png, which is sent to the Studio."),
     ).toBeTruthy();
     expect(screen.getByText("Without sandbox: the agent can write anywhere you can.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This model's pictures carry the operator's watermark. For an icon your app ships, decline and ask for a premium model.",
+      ),
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Decline" }));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenLastCalledWith("code_studio_answer", {

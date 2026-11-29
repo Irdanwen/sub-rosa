@@ -152,6 +152,42 @@ pub async fn table(operator: &Operator) -> Result<Value, String> {
         .map_err(|error| format!("the price table could not be read ({error})"))
 }
 
+/// The tier the operator's catalog gives `model` (`standard`, `premium`),
+/// or `None` when it cannot be read: never guessed. A `standard` picture
+/// carries the operator's watermark (measured on the gate's run, lot C8.9:
+/// `hide_watermark` did not lift it), which an icon a person ships cannot.
+pub async fn tier(operator: &Operator, model: &str) -> Option<String> {
+    let url = format!(
+        "{}/models",
+        crate::carpe_diem::settings::catalog_base_url_of(&operator.base)
+    );
+    let response = crate::carpe_diem::media::media_http_client()
+        .get(&url)
+        .bearer_auth(operator.key.expose_str())
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let catalog = response.json::<Value>().await.ok()?;
+    tier_in(&catalog, model)
+}
+
+/// [`tier`]'s reading of the catalog (`data` or a bare list).
+#[must_use]
+pub fn tier_in(catalog: &Value, model: &str) -> Option<String> {
+    catalog
+        .get("data")
+        .unwrap_or(catalog)
+        .as_array()?
+        .iter()
+        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(model))?
+        .get("tier")?
+        .as_str()
+        .map(str::to_string)
+}
+
 /// What one request asks.
 #[derive(Clone, Debug)]
 pub struct Ask {

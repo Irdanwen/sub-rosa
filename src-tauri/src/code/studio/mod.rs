@@ -95,6 +95,9 @@ struct Quote {
     prompt: String,
     model: String,
     price_usd: f64,
+    /// The operator's catalog says the model's pictures carry its
+    /// watermark (its `standard` tier).
+    watermarked: bool,
     /// An edit's picture, relative to the folder.
     source: Option<String>,
     at: Instant,
@@ -164,6 +167,9 @@ pub struct Card {
     /// write.
     pub prompt: String,
     pub source: Option<String>,
+    /// The model's pictures carry the operator's watermark: said before
+    /// the person pays.
+    pub watermarked: bool,
     /// The run's jail holds (never on Windows: "No sandbox").
     pub sandboxed: bool,
 }
@@ -457,6 +463,7 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
         Ok(price) => price,
         Err(message) => return refused("code_studio_model", message),
     };
+    let watermarked = operator::tier(&operator, &model).await.as_deref() == Some("standard");
     let id = format!("studio_{}", random());
     let files = plan.files.clone();
     {
@@ -480,6 +487,7 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
                 prompt,
                 model: model.clone(),
                 price_usd,
+                watermarked,
                 source,
                 at: Instant::now(),
             },
@@ -491,9 +499,15 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             "id": id,
             "model": model,
             "price_usd": price_usd,
+            "watermarked": watermarked,
             "files": files,
             "message": format!(
-                "This costs about ${price_usd:.4} with {model}, counted in the run's budget. Nothing is spent yet: studio_asset_generate with this id shows the person this price, and the picture is made only if they choose Generate. Tell them what you are asking for."
+                "This costs about ${price_usd:.4} with {model}, counted in the run's budget. Nothing is spent yet: studio_asset_generate with this id shows the person this price, and the picture is made only if they choose Generate. Tell them what you are asking for.{}",
+                if watermarked {
+                    " This model's pictures carry the operator's watermark: for an icon or an image the app ships, quote a premium model instead."
+                } else {
+                    ""
+                }
             ),
         }),
     )
@@ -587,6 +601,7 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
         files: quote.plan.files.clone(),
         prompt: quote.prompt.clone(),
         source: quote.source.clone(),
+        watermarked: quote.watermarked,
         sandboxed: !cfg!(windows),
     };
     lock(&CARDS).insert(id.to_string(), Waiting { card, reply });

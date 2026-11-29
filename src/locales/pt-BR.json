@@ -6606,6 +6606,7 @@
   "This model takes {count} images at most, the one retouched included.": "Este modelo aceita no máximo {count} imagens, incluindo a retocada.",
   "This model takes fewer images.": "Este modelo aceita menos imagens.",
   "This model takes references or an opening image, not both. Your opening image is not sent with references.": "Este modelo aceita referências ou uma imagem inicial, não as duas. Sua imagem inicial não é enviada com as referências.",
+  "This model's pictures carry the operator's watermark. For an icon your app ships, decline and ask for a premium model.": "As imagens deste modelo trazem a marca d'água do operador. Para um ícone que seu app publica, recuse e peça um modelo premium.",
   "This music model sets its own length.": "Este modelo de música define a própria duração.",
   "This name stays refused: it points at this machine or its local network.": "Este nome continua recusado: aponta para esta máquina ou sua rede local.",
   "This note changed since you published it. Publish the changes to update the page.": "Esta nota mudou desde que você a publicou. Publique as alterações para atualizar a página.",

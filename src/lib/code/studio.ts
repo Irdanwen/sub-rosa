@@ -29,6 +29,9 @@ export type StudioCard = {
   /** The agent's words: shown framed, as words the person did not write. */
   prompt: string;
   source: string | null;
+  /** The model's pictures carry the operator's watermark (its catalog says
+   * so): said before the person pays. */
+  watermarked: boolean;
   sandboxed: boolean;
 };
 

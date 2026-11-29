@@ -63,6 +63,13 @@ function StudioRequest({ card, onGone }: { card: StudioCard; onGone: () => void 
           {t("It starts from {path}, which is sent to the Studio.", { path: card.source })}
         </span>
       ) : null}
+      {card.watermarked ? (
+        <span className="code-studio-card-body code-studio-card-watermark">
+          {t(
+            "This model's pictures carry the operator's watermark. For an icon your app ships, decline and ask for a premium model.",
+          )}
+        </span>
+      ) : null}
       <span className="code-studio-card-label">{t("Description written by the assistant")}</span>
       <blockquote className="code-studio-card-prompt">{card.prompt}</blockquote>
       {card.sandboxed ? null : (
