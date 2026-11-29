@@ -171,10 +171,11 @@ pub(super) fn plan(
 /// timeout on a pipe that never delivers (`9<> <(:)`, opened once, after
 /// the line, so nothing of the line holds it), where a loop with no pause
 /// burnt a whole core until the line's stall. And it stops on its own
-/// after 600 looks (30 s, past the oracle's own stall of 20 s), exit 124.
+/// after 30 s (`SECONDS`, a builtin clock, so a pause that cannot pause
+/// shortens nothing: past the oracle's own stall of 20 s), exit 124.
 pub(super) const WAIT_FOR_THE_SPACE: &str = r#""$@"; s=$?
 exec 9<> <(:)
-n=0
+SECONDS=0
 while :; do
   alive=
   for d in /proc/[0-9]*; do
@@ -188,8 +189,7 @@ while :; do
     break
   done
   [ -z "$alive" ] && exit $s
-  n=$((n+1))
-  [ $n -ge 600 ] && exit 124
+  [ "$SECONDS" -ge 30 ] && exit 124
   read -r -t 0.05 -u 9 _
 done"#;
 

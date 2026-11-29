@@ -485,8 +485,9 @@ fn a_failed_group_stop_is_logged_with_its_group_and_errno() {
 /// What a Windows test started, ended however the test ends, a failed
 /// assertion included (lot X1, second pass, B10). It owns the children the
 /// test spawned, so their pids cannot be given to another process while it
-/// ends them: each one's job, then its tree while it runs, then itself;
-/// and the processes it holds by their exact pid and start. A test that
+/// ends them: each one's job, itself, and what it started (by a walk of the
+/// guard's own, [`descendants_of`]); and the processes it holds by their
+/// exact pid and start. A test that
 /// fails before its own cleanup leaves nothing running (a `ping` left alive
 /// once held the suite's output file).
 #[cfg(windows)]
@@ -518,19 +519,52 @@ impl Leftovers {
     }
 }
 
+/// What `roots` started, by a walk of the guard's own over `entries`
+/// (a child names its parent and started no earlier), never through the
+/// stop under test: a broken stop must not keep the guard from ending
+/// what it left.
+#[cfg(windows)]
+fn descendants_of(entries: &[Entry], roots: &[u32]) -> Vec<(u32, Option<u64>)> {
+    let mut found: Vec<Entry> = entries
+        .iter()
+        .filter(|entry| roots.contains(&entry.pid))
+        .copied()
+        .collect();
+    let mut at = 0;
+    while let Some(parent) = found.get(at).copied() {
+        at += 1;
+        for entry in entries {
+            let child = entry.parent == parent.pid
+                && entry.pid != parent.pid
+                && entry
+                    .started
+                    .zip(parent.started)
+                    .is_some_and(|(c, p)| c >= p)
+                && !found.iter().any(|known| known.pid == entry.pid);
+            if child {
+                found.push(*entry);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|entry| !roots.contains(&entry.pid))
+        .map(|entry| (entry.pid, entry.started))
+        .collect()
+}
+
 #[cfg(windows)]
 impl Drop for Leftovers {
     fn drop(&mut self) {
+        // Their handles are still open here: their pids are still theirs.
+        let roots: Vec<u32> = self.children.iter().map(std::process::Child::id).collect();
+        let below = descendants_of(&windows_tree::snapshot(), &roots);
         for child in &mut self.children {
-            // Its handle is still open here: its pid is still its own.
             windows_job::stop(child.id());
-            if matches!(child.try_wait(), Ok(None)) {
-                kill_process_group(child.id());
-            }
             let _ = child.kill();
             let _ = child.wait();
         }
-        for (pid, started) in &self.exact {
+        for (pid, started) in below.iter().chain(&self.exact) {
             windows_tree::terminate(*pid, *started);
         }
     }
@@ -629,6 +663,24 @@ fn a_tree_stop_takes_the_tree_and_no_other() {
         std::thread::sleep(Duration::from_millis(50));
     };
     leftovers.hold(child.pid);
+    // The spared tree's `ping` too, by its exact pid: a stop that left it
+    // would leave it to the guard.
+    let spared_pid = leftovers.child(spared).id();
+    let start = Instant::now();
+    let spared_child = loop {
+        let found = windows_tree::snapshot()
+            .into_iter()
+            .find(|entry| entry.parent == spared_pid && entry.started.is_some());
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the second cmd started no child"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    leftovers.hold(spared_child.pid);
 
     kill_process_group(doomed_pid);
 
