@@ -38,11 +38,15 @@ pub mod store;
 #[cfg(test)]
 mod audit3_tests;
 #[cfg(test)]
+mod audit4_tests;
+#[cfg(test)]
 mod pass2_tests;
 #[cfg(test)]
 mod pass4_tests;
 #[cfg(test)]
 mod pass5_tests;
+#[cfg(test)]
+mod pass6_tests;
 #[cfg(test)]
 mod tests;
 
@@ -404,6 +408,21 @@ pub struct Seen {
     /// The project's rules fell since the person trusted it (fifth pass,
     /// B19).
     pub project_rules_lapsed: bool,
+    /// The files left out for their bytes: larger than the bound, not
+    /// UTF-8, or holding a NUL (sixth pass, B25).
+    pub not_text: Vec<String>,
+    /// How many files the walk found the wiki would take: past
+    /// [`source::MAX_FILES`], a reading and a question are refused before
+    /// anything is paid (sixth pass, M9).
+    pub found: usize,
+}
+
+impl Seen {
+    /// The files found, when they are more than the wiki reads.
+    #[must_use]
+    pub fn too_many(&self) -> Option<usize> {
+        (self.found > source::MAX_FILES).then_some(self.found)
+    }
 }
 
 /// The folder's files the wiki takes in `scope`, as text, and what it saw
@@ -414,11 +433,13 @@ pub fn snapshot(folder: &Path, scope: &Scope) -> Result<(Snapshot, Seen), AppErr
     let marks = source::Marks::effective(scope, folder)?;
     let opened = crate::code::structure::walk::Folder::open(folder)?;
     let deadline = crate::code::structure::walk::Deadline::after(WALK_BUDGET);
-    let (files, truncated) = source::list(&opened, &marks, deadline);
+    let (files, truncated, found) = source::list(&opened, &marks, deadline);
     let mut seen = Seen {
         truncated,
         several_names: Vec::new(),
         project_rules_lapsed: marks.project_rules_lapsed,
+        not_text: Vec::new(),
+        found,
     };
     let mut out = Snapshot::new();
     for relative in files {
@@ -431,6 +452,7 @@ pub fn snapshot(folder: &Path, scope: &Scope) -> Result<(Snapshot, Seen), AppErr
                 out.insert(source::name_of(&relative), text);
             }
             Ok(source::Taken::SeveralNames) => seen.several_names.push(source::name_of(&relative)),
+            Ok(source::Taken::NotText) => seen.not_text.push(source::name_of(&relative)),
             Ok(source::Taken::Skipped) | Err(_) => {}
         }
     }
@@ -448,6 +470,10 @@ fn tell_names(state: &mut ask::State, seen: &Seen) {
     state.several_names_count = seen.several_names.len();
     state.several_names = seen.several_names.iter().take(20).cloned().collect();
     state.project_rules_lapsed = seen.project_rules_lapsed;
+    state.not_text_count = seen.not_text.len();
+    state.not_text = seen.not_text.iter().take(20).cloned().collect();
+    state.too_many_files = seen.too_many().unwrap_or(0);
+    state.max_files = source::MAX_FILES;
 }
 
 /// The same account on a reading (fifth pass, B19, B21).
@@ -455,6 +481,8 @@ fn tell_reading(reading: &mut read::Reading, seen: &Seen) {
     reading.several_names_count = seen.several_names.len();
     reading.several_names = seen.several_names.iter().take(20).cloned().collect();
     reading.project_rules_lapsed = seen.project_rules_lapsed;
+    reading.not_text_count = seen.not_text.len();
+    reading.not_text = seen.not_text.iter().take(20).cloned().collect();
 }
 
 fn canonical(folder: &Path) -> Result<PathBuf, AppError> {
@@ -471,27 +499,196 @@ fn sealing(context: &Context) -> Result<key::Held, AppError> {
     Ok(key::Held::from_bytes(*context.key.key()?))
 }
 
-/// Whether the folder's wiki can be kept: a trial write of the size it is
-/// expected to take over `snapshot` (fifth pass, B18), atomic as a save is,
-/// under a name of its own (M8), then removed (fourth pass, B14). Refused
-/// with the cause, before anything is paid.
-fn keepable(context: &Context, folder: &Path, snapshot: &Snapshot) -> Result<(), AppError> {
-    let text: u64 = snapshot.values().map(|text| text.len() as u64).sum();
-    let bytes = store::expected_bytes(
-        store::kept_bytes(&context.data_dir, folder),
-        text,
-        snapshot.len(),
-    );
-    store::probe(&context.data_dir, folder, bytes).map_err(|cause| {
-        AppError::new(
-            "code_wiki_store_unwritable",
+fn unwritable(context: &Context, cause: &str) -> AppError {
+    AppError::new(
+        "code_wiki_store_unwritable",
+        crate::tr!(
+            "The code wiki cannot keep what it reads in {place} ({cause}), so it reads nothing and nothing is paid.",
+            place = context.data_dir.join(store::DIR_NAME).display(),
+            cause = cause
+        ),
+    )
+}
+
+/// What can be told before the folder's lock and before anything is paid
+/// (sixth pass, M9): a folder of more files than the wiki reads is
+/// refused, the count said; a file whose part would be larger than a part
+/// holds is refused, named; a store that cannot be written (its folder a
+/// file, a folder that refuses writing) is refused with the cause, by an
+/// empty file made and renamed under a name of its own (fourth pass, B14;
+/// fifth pass, M8). No byte is written to find out (B23).
+fn admissible(
+    context: &Context,
+    folder: &Path,
+    snapshot: &Snapshot,
+    seen: &Seen,
+) -> Result<(), AppError> {
+    if let Some(count) = seen.too_many() {
+        return Err(AppError::new(
+            "code_wiki_too_many_files",
             crate::tr!(
-                "The code wiki cannot keep what it reads in {place} ({cause}), so it reads nothing and nothing is paid.",
-                place = context.data_dir.join(store::DIR_NAME).display(),
-                cause = cause
+                "This folder has {count} files the code wiki would read, and it reads at most {max}, so it reads nothing and nothing is paid. Open one of its folders instead.",
+                count = count,
+                max = source::MAX_FILES
             ),
-        )
-    })
+        ));
+    }
+    for (path, text) in snapshot {
+        if store::chunk_bound(path, text) > store::MAX_CHUNK_BYTES {
+            return Err(AppError::new(
+                "code_wiki_too_large",
+                crate::tr!(
+                    "The file {file} would take more room in the code wiki than one of its parts holds ({max} MiB), so it reads nothing and nothing is paid. Mark it as a secret file to leave it out.",
+                    file = path,
+                    max = store::MAX_CHUNK_BYTES / (1024 * 1024)
+                ),
+            ));
+        }
+    }
+    store::probe(&context.data_dir, folder).map_err(|cause| unwritable(context, &cause))
+}
+
+/// What a piece of work on the wiki will write, at most.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Room {
+    /// The room it needs at once on the store's disk.
+    pub needed: u64,
+    /// Its largest file.
+    pub largest: u64,
+}
+
+/// The most a reading (`reading`) or a question of `wiki` over `snapshot`
+/// writes before its last save is done, the index already brought up to
+/// `snapshot` (`read::update_index`, which said what it `cut` again): the
+/// parts it may change (the files cut again, the ones to read, those its
+/// vectors land in, at most
+/// `embed_limit` within `max_usd`), each at its bound once read and
+/// embedded, the folders' pages and the architecture for a reading, and
+/// the manifests. A reading saves several times, a part's last version
+/// beside the one it replaces until the manifest moves: twice. Nothing is
+/// paid to know it (sixth pass, B23).
+pub(crate) fn room_for(
+    wiki: &Wiki,
+    snapshot: &Snapshot,
+    cut: &[String],
+    embed_limit: usize,
+    max_usd: Option<f64>,
+    reading: bool,
+) -> Room {
+    use std::collections::BTreeSet;
+    let mut files: BTreeSet<&str> = BTreeSet::new();
+    for path in cut {
+        if let Some((path, _)) = snapshot.get_key_value(path) {
+            files.insert(path);
+        }
+    }
+    if reading {
+        for (path, _) in read::to_read(wiki, snapshot) {
+            if let Some((path, _)) = snapshot.get_key_value(&path) {
+                files.insert(path);
+            }
+        }
+    }
+    let mut derived: BTreeSet<&str> = BTreeSet::new();
+    for (doc, _) in read::embedding_plan(wiki, snapshot, embed_limit, max_usd) {
+        match doc {
+            index::Doc::Passage(i) => {
+                if let Some((path, _)) = snapshot.get_key_value(&wiki.passages[i].path) {
+                    files.insert(path);
+                }
+            }
+            index::Doc::Claim(p, _) => {
+                let page = &wiki.pages[p];
+                match page
+                    .id
+                    .strip_prefix("file:")
+                    .and_then(|path| snapshot.get_key_value(path))
+                {
+                    Some((path, _)) => {
+                        files.insert(path);
+                    }
+                    None => {
+                        derived.insert(&page.id);
+                    }
+                }
+            }
+        }
+    }
+    let mut parts: Vec<u64> = files
+        .iter()
+        .map(|path| store::chunk_bound(path, &snapshot[*path]))
+        .collect();
+    let pages = if reading {
+        snapshot
+            .keys()
+            .map(|path| read::module_of(path))
+            .collect::<BTreeSet<_>>()
+            .len()
+            + 1
+    } else {
+        derived.len()
+    };
+    parts.extend(std::iter::repeat_n(store::derived_page_bound(1), pages));
+    let paths: u64 = snapshot.keys().map(|path| path.len() as u64).sum();
+    let manifests = store::manifest_bound(snapshot.len() + pages, paths);
+    let times = if reading { 2 } else { 1 };
+    Room {
+        needed: (parts.iter().sum::<u64>() + manifests).saturating_mul(times),
+        largest: parts.iter().copied().max().unwrap_or(0).max(manifests),
+    }
+}
+
+/// The room the work needs, asked of the disk before anything is paid
+/// (sixth pass, B23): the free space of the store's disk read
+/// (`store::free_bytes`) against [`room_for`], and this process's largest
+/// file (`RLIMIT_FSIZE`) against its largest file.
+fn room(
+    context: &Context,
+    wiki: &Wiki,
+    snapshot: &Snapshot,
+    cut: &[String],
+    embed_limit: usize,
+    max_usd: Option<f64>,
+    reading: bool,
+) -> Result<(), AppError> {
+    let needed = room_for(wiki, snapshot, cut, embed_limit, max_usd, reading);
+    #[cfg(test)]
+    store_room_seen(&context.data_dir, needed);
+    let free = store::free_bytes(&context.data_dir).map_err(|cause| unwritable(context, &cause))?;
+    if free < needed.needed {
+        return Err(unwritable(
+            context,
+            &format!(
+                "{} MiB needed, {} MiB free",
+                needed.needed.div_ceil(1024 * 1024),
+                free / (1024 * 1024)
+            ),
+        ));
+    }
+    let largest = store::largest_file_allowed();
+    if largest < needed.largest {
+        return Err(unwritable(
+            context,
+            &format!(
+                "a file of {} bytes needed, at most {largest} allowed",
+                needed.largest
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The last [`Room`] each test's store was asked for.
+#[cfg(test)]
+pub(crate) static ROOMS: LazyLock<Mutex<HashMap<PathBuf, Room>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn store_room_seen(data_dir: &Path, room: Room) {
+    ROOMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(data_dir.to_path_buf(), room);
 }
 
 fn load_or_new(context: &Context, folder: &Path, key: &key::Held) -> Wiki {
@@ -501,7 +698,7 @@ fn load_or_new(context: &Context, folder: &Path, key: &key::Held) -> Wiki {
 /// Keeps the wiki; a failure is the person's to know (fifth pass, B18),
 /// with its cause.
 fn save(context: &Context, folder: &Path, wiki: &Wiki, key: &key::Held) -> Result<(), AppError> {
-    store::save(&context.data_dir, folder, wiki, key).map_err(|error| {
+    store::save(&context.data_dir, folder, wiki, key).map(|_| ()).map_err(|error| {
         AppError::new(
             "code_wiki_not_kept",
             crate::tr!(
@@ -574,11 +771,17 @@ pub async fn status_with(context: &Context, folder: &Path) -> Result<Status, App
         }
         None => {
             let manifest = store::load_manifest(&context.data_dir, &folder).unwrap_or_default();
-            let (state, pending) =
+            let (mut state, pending) =
                 ask::state_of_manifest(&manifest, &folder, &snapshot, seen.truncated);
+            // A part gone or of another size is seen without the key.
+            let (parts, pages) = manifest.missing(&context.data_dir);
+            state.damaged_parts = parts;
+            state.damaged_pages = pages;
+            state.stale_count += pages;
             (state, pending, manifest.spent_usd)
         }
     };
+    state.older_shape = store::older_shape(&context.data_dir, &folder);
     tell_names(&mut state, &seen);
     let chars: usize = pending.iter().map(|(_, chars)| chars).sum();
     Ok(Status {
@@ -611,13 +814,25 @@ pub async fn read_with(context: &Context, folder: &Path) -> Result<read::Reading
     let folder = canonical(folder)?;
     let key = sealing(context)?;
     let (snapshot, seen) = snapshot_for(context, &folder)?;
-    // The store before anything is paid, at the size the wiki will take:
-    // a reading it could not keep is never paid (B14, B18). The trial
-    // needs no lock (M8).
-    keepable(context, &folder, &snapshot)?;
+    // Before anything is paid: the folder's count, each part's bound and a
+    // store that can be written (B14, M8, M9); then, the wiki loaded and
+    // its index brought up to the snapshot (both free), the room of what
+    // the reading will write (B23). A reading it could not keep is never
+    // paid.
+    admissible(context, &folder, &snapshot, &seen)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
     let mut wiki = load_or_new(context, &folder, &key);
+    let changes = read::update_index(&mut wiki, &snapshot);
+    room(
+        context,
+        &wiki,
+        &snapshot,
+        &changes.cut,
+        read::MAX_EMBEDDED_PER_READ,
+        None,
+        true,
+    )?;
     let before = wiki.spent_usd;
     // What was paid is counted even when the reading stops on a save.
     let stopped = |wiki: &Wiki, error: AppError| {
@@ -709,17 +924,44 @@ pub async fn ask_with(
         ),
     };
     let max_usd = Some(held.map_or(PERSON_QUESTION_CAP_USD, |held| held - ANSWER_RESERVE_USD));
-    // The snapshot, then the store's trial at the size the wiki takes,
-    // outside the folder's lock: the trial's name is its own (M8).
+    // The snapshot, then what can be told outside the folder's lock (the
+    // count, the parts' bounds, a store that can be written: M8, M9), then
+    // under it, the wiki loaded and indexed (free), the room of what the
+    // question will write (B23): all before anything is paid.
+    #[cfg(test)]
+    let mut step = trace_start();
     let prepared = snapshot_for(context, &folder).and_then(|(snapshot, seen)| {
-        keepable(context, &folder, &snapshot).map(|()| (snapshot, seen))
+        #[cfg(test)]
+        step("snapshot");
+        admissible(context, &folder, &snapshot, &seen).map(|()| (snapshot, seen))
     });
+    #[cfg(test)]
+    step("admissible");
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
+    let prepared = prepared.and_then(|(snapshot, seen)| {
+        let mut wiki = load_or_new(context, &folder, &key);
+        #[cfg(test)]
+        step("load");
+        let changes = read::update_index(&mut wiki, &snapshot);
+        #[cfg(test)]
+        step("update_index");
+        room(
+            context,
+            &wiki,
+            &snapshot,
+            &changes.cut,
+            read::MAX_EMBEDDED_PER_ASK,
+            max_usd,
+            false,
+        )
+        .map(|()| (snapshot, seen, wiki))
+    });
     let worked = match prepared {
-        Ok((snapshot, seen)) => {
-            let mut wiki = load_or_new(context, &folder, &key);
+        Ok((snapshot, seen, mut wiki)) => {
             let before = wiki.spent_usd;
+            #[cfg(test)]
+            step("room");
             indexed(
                 context,
                 &mut wiki,
@@ -728,6 +970,8 @@ pub async fn ask_with(
                 max_usd,
             )
             .await;
+            #[cfg(test)]
+            step("indexed");
             let outcome = ask::answer(
                 &mut wiki,
                 &snapshot,
@@ -745,7 +989,11 @@ pub async fn ask_with(
             });
             // An answer paid is given even when what it added could not be
             // kept; the note says so (fifth pass, B18).
+            #[cfg(test)]
+            step("answer");
             let kept = save(context, &folder, &wiki, &key);
+            #[cfg(test)]
+            step("save");
             let outcome = outcome.map(|mut answer| {
                 if let Err(error) = &kept {
                     answer.kept = false;
@@ -776,6 +1024,23 @@ pub async fn ask_with(
     })?;
     answer.cost_usd = cost;
     Ok(answer)
+}
+
+/// Under `SUBROSA_WIKI_TRACE`, each step of a question and its time, on
+/// stderr (the measure of point 1, sixth pass).
+#[cfg(test)]
+fn trace_start() -> impl FnMut(&str) {
+    let mut at = std::time::Instant::now();
+    let on = std::env::var_os("SUBROSA_WIKI_TRACE").is_some();
+    move |label: &str| {
+        if on {
+            eprintln!(
+                "WIKI TRACE {label}: {:.0} ms",
+                at.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        at = std::time::Instant::now();
+    }
 }
 
 /// Forgets the folder's wiki.

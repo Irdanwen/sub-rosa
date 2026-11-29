@@ -94,6 +94,24 @@ pub struct State {
     /// The project's rules fell since the person trusted it: what they
     /// marked is read like any other file (fifth pass, B19).
     pub project_rules_lapsed: bool,
+    /// Files left out for their bytes: larger than the bound, not UTF-8,
+    /// or holding a NUL (at most 20 named; sixth pass, B25).
+    pub not_text: Vec<String>,
+    pub not_text_count: usize,
+    /// The files the folder holds that the wiki would read, when they are
+    /// more than it reads ([`Self::max_files`]): a reading and a question
+    /// are refused (sixth pass, M9). 0 otherwise.
+    pub too_many_files: usize,
+    pub max_files: usize,
+    /// Parts of the kept wiki that are missing or damaged, and the pages
+    /// they held: to review, never given, read again at the next reading
+    /// (sixth pass, M9). Without the key, a part of the right size but
+    /// other bytes is not seen.
+    pub damaged_parts: usize,
+    pub damaged_pages: usize,
+    /// The wiki is kept in an older shape: it is read again, and that
+    /// reading is paid (sixth pass, M9).
+    pub older_shape: bool,
 }
 
 /// An answer.
@@ -155,7 +173,9 @@ pub fn state_of(wiki: &Wiki, snapshot: &Snapshot, truncated: bool) -> State {
             }
         }
     }
-    state.stale_count += state.review_pages + state.withheld_pages;
+    state.damaged_parts = wiki.damaged_parts;
+    state.damaged_pages = wiki.damaged.len();
+    state.stale_count += state.review_pages + state.withheld_pages + state.damaged_pages;
     state
 }
 
@@ -388,7 +408,7 @@ pub fn note_of(state: &State) -> String {
         // The files; the pages written from them are said below.
         let files = state
             .stale_count
-            .saturating_sub(state.review_pages + state.withheld_pages);
+            .saturating_sub(state.review_pages + state.withheld_pages + state.damaged_pages);
         if files > 0 {
             note.push_str(&format!(
                 " The wiki is out of date: {files} file(s) changed since it was read ({}).",
@@ -422,12 +442,36 @@ pub fn note_of(state: &State) -> String {
             state.review_pages
         ));
     }
+    if state.damaged_parts > 0 {
+        note.push(' ');
+        note.push_str(&crate::tr!(
+            "{parts} part(s) of the kept wiki are missing or damaged: the {pages} page(s) they held are to review and are not used until the folder is read again.",
+            parts = state.damaged_parts,
+            pages = state.damaged_pages
+        ));
+    }
     note.push_str(&left_out_note(
         &state.several_names,
         state.several_names_count,
         state.project_rules_lapsed,
     ));
+    note.push_str(&not_text_note(&state.not_text, state.not_text_count));
     note
+}
+
+/// What the wiki left out for its bytes, said in an answer's note and on
+/// the CLI's reading (sixth pass, B25).
+#[must_use]
+pub fn not_text_note(files: &[String], count: usize) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    " ".to_string()
+        + &crate::tr!(
+        "{count} file(s) are not text the wiki reads (larger than 192 KiB, not UTF-8, or holding a NUL byte), so it left them out: {files}.",
+        count = count,
+        files = files.join(", ")
+    )
 }
 
 /// What the wiki left out for a rule a person may not expect, said in an

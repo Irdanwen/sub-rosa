@@ -371,12 +371,12 @@ fn the_index_cuts_again_only_a_changed_file() {
     // A vector given to a.py's passage stays while a.py does not change.
     wiki.passages
         .iter_mut()
-        .for_each(|p| p.vector = Some("kept".into()));
+        .for_each(|p| p.vector = Some(vec![0.5, -1.0]));
     snapshot.insert("b.py".into(), "def b():\n    return 3\n".into());
     let second = read::update_index(&mut wiki, &snapshot);
     assert_eq!(second.cut, vec!["b.py"]);
     let a: Vec<_> = wiki.passages.iter().filter(|p| p.path == "a.py").collect();
-    assert_eq!(a[0].vector.as_deref(), Some("kept"));
+    assert_eq!(a[0].vector.as_deref(), Some(&[0.5f32, -1.0][..]));
     let b: Vec<_> = wiki.passages.iter().filter(|p| p.path == "b.py").collect();
     assert_eq!(b[0].vector, None);
     assert!(b[0].text.contains("return 3"));
@@ -604,7 +604,7 @@ fn passages_wiki(texts: &[(&str, &str)], embed: bool) -> Wiki {
     for (path, text) in texts {
         let mut passage = index::passages_of(path, text, &[]).remove(0);
         if embed {
-            passage.vector = Some(index::quantize(&bag_of(text)));
+            passage.vector = Some(bag_of(text));
         }
         wiki.passages.push(passage);
     }
@@ -674,37 +674,42 @@ fn a_file_is_cut_before_a_definition_near_the_end() {
     }
     assert_eq!(index::cut(&text, &[40]), vec![(1, 39), (40, 60)]);
     assert_eq!(index::cut(&text, &[]), vec![(1, 48), (49, 60)]);
-    let vector = vec![0.5, -1.0, 0.25, 0.0];
-    let back = index::dequantize(&index::quantize(&vector)).unwrap();
-    for (a, b) in vector.iter().zip(&back) {
-        assert!((a - b).abs() < 0.01, "{vector:?} {back:?}");
-    }
 }
 
 // ---------------------------------------------------------------------------
 // The store
 // ---------------------------------------------------------------------------
 
+/// The wiki opens only with its key and under its folder: its manifest
+/// and its parts are sealed, their additional data naming the folder; the
+/// vectors come back whole (sixth pass, M9).
 #[test]
 fn the_wiki_opens_only_with_its_key_its_folder_and_its_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
     let folder = Path::new("/toy/folder");
     let mut wiki = Wiki::new(folder);
     wiki.passages = index::passages_of("a.rs", "fn a() {}\n", &[]);
+    wiki.passages[0].vector = Some(vec![0.25, -1.5, 3.75, 0.0]);
     let key = Held::from_bytes([1; 32]);
-    let sealed = store::seal(&wiki, folder, &key).unwrap();
-    assert_eq!(store::open(&sealed, folder, &key), Some(wiki.clone()));
-    assert_eq!(
-        store::open(&sealed, folder, &Held::from_bytes([2; 32])),
-        None
-    );
-    assert_eq!(store::open(&sealed, Path::new("/toy/other"), &key), None);
+    store::save(data, folder, &wiki, &key).unwrap();
+    assert_eq!(store::load(data, folder, &key), Some(wiki.clone()));
+    assert_eq!(store::load(data, folder, &Held::from_bytes([2; 32])), None);
+    // The manifest of one folder copied in another's place does not open.
+    let other = Path::new("/toy/other");
+    std::fs::copy(store::path_of(data, folder), store::path_of(data, other)).unwrap();
+    assert_eq!(store::load(data, other, &key), None);
+    let path = store::path_of(data, folder);
+    let sealed = std::fs::read(&path).unwrap();
     let mut damaged = sealed.clone();
     let last = damaged.len() - 1;
     damaged[last] ^= 1;
-    assert_eq!(store::open(&damaged, folder, &key), None);
+    std::fs::write(&path, &damaged).unwrap();
+    assert_eq!(store::load(data, folder, &key), None);
     let mut longer = sealed;
     longer.push(0);
-    assert_eq!(store::open(&longer, folder, &key), None);
+    std::fs::write(&path, &longer).unwrap();
+    assert_eq!(store::load(data, folder, &key), None);
 }
 
 // ---------------------------------------------------------------------------

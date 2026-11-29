@@ -36,7 +36,7 @@ use crate::code::structure::{lang::Lang, symbols};
 use crate::domain::types::AppError;
 
 /// Largest part of a file one map call reads, in characters.
-const PART_CHARS: usize = 16_000;
+pub(super) const PART_CHARS: usize = 16_000;
 /// Fewest non-blank lines a file needs to get a page of its own.
 const MIN_LINES_FOR_PAGE: usize = 3;
 /// Most tokens a reading's call may write: the TEE models reason before
@@ -215,20 +215,17 @@ pub fn embedding_estimate(text: &str) -> f64 {
     (text.len() as f64 / 3.5 + 8.0) * 0.0825 * 2.0 / 1_000_000.0
 }
 
-/// Embeds what has no vector yet, at most `limit` texts, the pages'
-/// sentences first, then the passages spread over the files (every file's
-/// first passage before any file's second), so a bounded pass covers the
-/// whole folder thinly rather than its first folders fully; returns what
-/// it cost. Stops at the first failure: what is not embedded is still
-/// found by its words. Nothing of a file out of `snapshot`, nor of a page
-/// withheld ([`standing`]), is ever sent.
-pub async fn embed_missing(
-    wiki: &mut Wiki,
+/// What [`embed_missing`] would send, in order: the documents without a
+/// vector, at most `limit`, within `max_usd`, each with its outgoing text.
+/// Nothing is paid to know it, so the store's room is asked of it before
+/// anything is (sixth pass, B23).
+#[must_use]
+pub fn embedding_plan(
+    wiki: &Wiki,
     snapshot: &Snapshot,
-    embedder: &dyn Embedder,
     limit: usize,
     max_usd: Option<f64>,
-) -> (usize, f64) {
+) -> Vec<(index::Doc, String)> {
     let now = fingerprints(snapshot);
     let mut order: Vec<(usize, index::Doc)> = Vec::new();
     let mut seen_in_file: HashMap<&str, usize> = HashMap::new();
@@ -261,7 +258,7 @@ pub async fn embed_missing(
     }
     order.sort();
     let mut estimate = 0.0;
-    let wanted: Vec<(index::Doc, String)> = order
+    order
         .into_iter()
         .take(limit)
         .map(|(_, doc)| (doc, outgoing(&index::text_of(wiki, doc))))
@@ -269,7 +266,24 @@ pub async fn embed_missing(
             estimate += embedding_estimate(text);
             max_usd.is_none_or(|max| estimate <= max)
         })
-        .collect();
+        .collect()
+}
+
+/// Embeds what has no vector yet, at most `limit` texts, the pages'
+/// sentences first, then the passages spread over the files (every file's
+/// first passage before any file's second), so a bounded pass covers the
+/// whole folder thinly rather than its first folders fully; returns what
+/// it cost. Stops at the first failure: what is not embedded is still
+/// found by its words. Nothing of a file out of `snapshot`, nor of a page
+/// withheld ([`standing`]), is ever sent.
+pub async fn embed_missing(
+    wiki: &mut Wiki,
+    snapshot: &Snapshot,
+    embedder: &dyn Embedder,
+    limit: usize,
+    max_usd: Option<f64>,
+) -> (usize, f64) {
+    let wanted = embedding_plan(wiki, snapshot, limit, max_usd);
     let mut done = 0;
     let mut cost = 0.0;
     for batch in wanted.chunks(EMBED_BATCH) {
@@ -279,7 +293,7 @@ pub async fn embed_missing(
         };
         cost += spent;
         for ((doc, _), vector) in batch.iter().zip(vectors.iter()) {
-            let kept = Some(index::quantize(vector));
+            let kept = Some(vector.clone());
             match *doc {
                 index::Doc::Passage(i) => wiki.passages[i].vector = kept,
                 index::Doc::Claim(p, c) => wiki.pages[p].claims[c].vector = kept,
@@ -315,7 +329,7 @@ pub fn parse_page(
                 continue;
             };
             let text = cite::sentence(trimmed);
-            if !text.is_empty() {
+            if !text.is_empty() && claims.len() < super::store::MAX_CLAIMS_PER_PAGE {
                 claims.push(Claim {
                     text,
                     cite,
@@ -392,6 +406,9 @@ async fn map_file(
         }
         claims.extend(found);
     }
+    // A page keeps at most its bound of sentences, so its part's size is
+    // known before anything is paid (sixth pass, M9).
+    claims.truncate(super::store::MAX_CLAIMS_PER_PAGE);
     if summaries.is_empty() && claims.is_empty() {
         return Err(("the reply held no page".to_string(), cost));
     }
@@ -529,6 +546,9 @@ pub struct Reading {
     /// The project's rules fell since the person trusted it (fifth pass,
     /// B19).
     pub project_rules_lapsed: bool,
+    /// Files left out for their bytes (at most 20 named; sixth pass, B25).
+    pub not_text: Vec<String>,
+    pub not_text_count: usize,
 }
 
 /// A reading stopped because what it read could not be kept: what it did

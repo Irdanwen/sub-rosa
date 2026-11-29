@@ -30,6 +30,13 @@ const STATE = {
   several_names: [] as string[],
   several_names_count: 0,
   project_rules_lapsed: false,
+  not_text: [] as string[],
+  not_text_count: 0,
+  too_many_files: 0,
+  max_files: 4000,
+  damaged_parts: 0,
+  damaged_pages: 0,
+  older_shape: false,
 };
 
 const STATUS = {
@@ -187,6 +194,45 @@ describe("the code wiki panel", () => {
     expect(
       await screen.findByText(
         "2 files have more than one name (hard links), so the wiki leaves them out without reading them: src/twin.py, docs/notes.md",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("says the files left out for their bytes, the parts lost, an older form and a folder too large (sixth pass, M9, B25)", async () => {
+    const status = {
+      ...STATUS,
+      wiki: {
+        ...STATE,
+        read: true,
+        pages: 3,
+        not_text: ["docs/huge.txt", "src/latin.py"],
+        not_text_count: 2,
+        damaged_parts: 1,
+        damaged_pages: 1,
+        older_shape: true,
+        too_many_files: 4321,
+      },
+    };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "2 files are not text the wiki reads (larger than 192 KiB, not UTF-8, or holding a NUL byte), so it leaves them out: docs/huge.txt, src/latin.py",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "1 pages of the wiki were kept in a part that is missing or damaged, so they are not used until the folder is read again.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This folder's wiki was kept in an older form: reading it again rebuilds it, and that reading is paid.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "This folder has 4321 files the wiki would read, and it reads at most 4000. Open one of its folders instead.",
       ),
     ).toBeTruthy();
   });

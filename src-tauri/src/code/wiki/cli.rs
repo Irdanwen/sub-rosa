@@ -167,6 +167,7 @@ fn tell(reading: &super::read::Reading) {
         reading.several_names_count,
         reading.project_rules_lapsed,
     );
+    let note = note + &super::ask::not_text_note(&reading.not_text, reading.not_text_count);
     if !note.is_empty() {
         eprintln!("{}", note.trim());
     }

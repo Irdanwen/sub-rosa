@@ -635,7 +635,7 @@ fn m8_trials_made_together_never_meet() {
                 let (data, folder, gate) = (toy.data.clone(), toy.folder.clone(), gate.clone());
                 std::thread::spawn(move || {
                     gate.wait();
-                    store::probe(&data, &folder, 8 * 1024)
+                    store::probe(&data, &folder)
                 })
             })
             .collect();
@@ -824,16 +824,6 @@ fn b18_a_save_that_fails_stops_the_reading() {
     // The store open again: the reading keeps what it reads.
     rt().block_on(super::read_with(&ctx, &toy.folder)).unwrap();
     assert!(store::load(&toy.data, &toy.folder, ctx.key.as_ref()).is_some());
-}
-
-/// The trial is the size the wiki is expected to take: never less than
-/// what is kept now, nor than the folder's text.
-#[test]
-fn b18_the_trial_is_the_wikis_size() {
-    assert!(store::expected_bytes(0, 0, 0) >= 64 * 1024);
-    assert!(store::expected_bytes(5_000_000, 10, 1) >= 5_000_000);
-    assert!(store::expected_bytes(0, 3_000_000, 100) >= 6_000_000);
-    assert!(store::expected_bytes(u64::MAX, u64::MAX, usize::MAX) <= 97 * 1024 * 1024);
 }
 
 // ---------------------------------------------------------------------------

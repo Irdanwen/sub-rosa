@@ -77,6 +77,37 @@ function heldBackNotes(wiki: WikiState): string[] {
       ),
     );
   }
+  if (wiki.not_text_count > 0) {
+    notes.push(
+      t(
+        "{count} files are not text the wiki reads (larger than 192 KiB, not UTF-8, or holding a NUL byte), so it leaves them out: {names}",
+        { count: wiki.not_text_count, names: wiki.not_text.join(", ") },
+      ),
+    );
+  }
+  if (wiki.damaged_pages > 0 || wiki.damaged_parts > 0) {
+    notes.push(
+      t(
+        "{count} pages of the wiki were kept in a part that is missing or damaged, so they are not used until the folder is read again.",
+        { count: wiki.damaged_pages },
+      ),
+    );
+  }
+  if (wiki.older_shape) {
+    notes.push(
+      t(
+        "This folder's wiki was kept in an older form: reading it again rebuilds it, and that reading is paid.",
+      ),
+    );
+  }
+  if (wiki.too_many_files > 0) {
+    notes.push(
+      t(
+        "This folder has {count} files the wiki would read, and it reads at most {max}. Open one of its folders instead.",
+        { count: wiki.too_many_files, max: wiki.max_files },
+      ),
+    );
+  }
   if (wiki.project_rules_lapsed) {
     notes.push(
       t(

@@ -9,8 +9,8 @@
 //!   counted whole and by its parts (`parse_config`, `parseConfig`: `parse`
 //!   and `config` too), so a question that names a function finds it and
 //!   one that describes it finds its words.
-//! - **Meaning.** BGE-M3 vectors (`model::Embedder`), kept quantized to one
-//!   byte a component (a scale and 1 024 bytes), compared by cosine.
+//! - **Meaning.** BGE-M3 vectors (`model::Embedder`), kept whole (`f32`,
+//!   in each part's binary blob, sixth pass, M9), compared by cosine.
 //! - **Fusion.** Reciprocal rank fusion of the two lists (ADR-0046's
 //!   `k = 60`): a document both rank comes first, one only meaning finds
 //!   still comes in. Without vectors (no key, offline, nothing embedded
@@ -18,14 +18,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use base64::Engine as _;
-
 use super::store::{Passage, Wiki};
 
 /// Most lines of a passage.
 pub const MAX_LINES: usize = 48;
 /// Fewest lines before a passage may end early at a good place.
-const MIN_LINES: usize = 16;
+pub(super) const MIN_LINES: usize = 16;
 /// Reciprocal rank fusion's constant (ADR-0046).
 pub const RRF_K: f64 = 60.0;
 const BM25_K1: f64 = 1.2;
@@ -209,35 +207,6 @@ pub fn keyword_ranking(wiki: &Wiki, query: &str) -> Vec<Doc> {
     scored.into_iter().map(|(_, doc)| doc).collect()
 }
 
-/// A vector kept in one byte a component: `[scale f32 LE][i8 ...]`, base64.
-#[must_use]
-pub fn quantize(vector: &[f32]) -> String {
-    let max = vector.iter().fold(0.0f32, |max, v| max.max(v.abs()));
-    let scale = if max > 0.0 { max / 127.0 } else { 1.0 };
-    let mut bytes = scale.to_le_bytes().to_vec();
-    bytes.extend(
-        vector
-            .iter()
-            .map(|v| (v / scale).round().clamp(-127.0, 127.0) as i8 as u8),
-    );
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-/// The vector [`quantize`] kept.
-#[must_use]
-pub fn dequantize(text: &str) -> Option<Vec<f32>> {
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text)
-        .ok()?;
-    let scale = f32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
-    Some(
-        bytes[4..]
-            .iter()
-            .map(|b| f32::from(*b as i8) * scale)
-            .collect(),
-    )
-}
-
 fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
     if a.len() != b.len() || a.is_empty() {
         return None;
@@ -251,7 +220,7 @@ fn cosine(a: &[f32], b: &[f32]) -> Option<f32> {
     (na > 0.0 && nb > 0.0).then(|| dot / (na.sqrt() * nb.sqrt()))
 }
 
-fn vector_of(wiki: &Wiki, doc: Doc) -> Option<&str> {
+fn vector_of(wiki: &Wiki, doc: Doc) -> Option<&[f32]> {
     match doc {
         Doc::Passage(index) => wiki.passages.get(index)?.vector.as_deref(),
         Doc::Claim(page, claim) => wiki.pages.get(page)?.claims.get(claim)?.vector.as_deref(),
@@ -263,10 +232,7 @@ fn vector_of(wiki: &Wiki, doc: Doc) -> Option<&str> {
 pub fn vector_ranking(wiki: &Wiki, query: &[f32], limit: usize) -> Vec<Doc> {
     let mut scored: Vec<(f32, Doc)> = docs(wiki)
         .into_iter()
-        .filter_map(|doc| {
-            let vector = dequantize(vector_of(wiki, doc)?)?;
-            Some((cosine(query, &vector)?, doc))
-        })
+        .filter_map(|doc| Some((cosine(query, vector_of(wiki, doc)?)?, doc)))
         .collect();
     scored.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)

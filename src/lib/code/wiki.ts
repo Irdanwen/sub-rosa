@@ -32,6 +32,17 @@ export type WikiState = {
   several_names_count: number;
   /** The project's rules no longer count: it changed since the person trusted it. */
   project_rules_lapsed: boolean;
+  /** Files left out for their bytes: too large, not UTF-8, or holding a NUL (at most 20 named). */
+  not_text: string[];
+  not_text_count: number;
+  /** The files the wiki would read, when more than `max_files`: reading and asking are refused (0 otherwise). */
+  too_many_files: number;
+  max_files: number;
+  /** Parts of the kept wiki missing or damaged, and the pages they held: not used until read again. */
+  damaged_parts: number;
+  damaged_pages: number;
+  /** The wiki is kept in an older form: reading it again rebuilds it, and is paid. */
+  older_shape: boolean;
 };
 
 export type WikiStatus = {
@@ -51,6 +62,8 @@ export type WikiReading = {
   several_names: string[];
   several_names_count: number;
   project_rules_lapsed: boolean;
+  not_text: string[];
+  not_text_count: number;
 };
 
 export type WikiCheck = { state: "holds" } | { state: "review" } | { state: "gone" };

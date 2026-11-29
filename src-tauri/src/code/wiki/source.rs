@@ -167,17 +167,21 @@ pub fn readable_name(relative: &Path) -> bool {
         .is_some_and(|(_, extension)| EXTENSIONS.contains(&extension))
 }
 
-/// The files of the folder the wiki takes, and whether the list was cut.
+/// The files of the folder the wiki takes (at most [`MAX_FILES`]), whether
+/// the list was cut, and how many the walk found (sixth pass, M9: past
+/// [`MAX_FILES`], a reading and a question are refused before anything
+/// is paid, the count said).
 #[must_use]
-pub fn list(folder: &Folder, marks: &Marks, deadline: Deadline) -> (Vec<PathBuf>, bool) {
+pub fn list(folder: &Folder, marks: &Marks, deadline: Deadline) -> (Vec<PathBuf>, bool, usize) {
     let (mut files, mut truncated) = folder.every_file(deadline, &mut |relative| {
         readable_name(relative) && !excluded(relative, marks)
     });
+    let found = files.len();
     if files.len() > MAX_FILES {
         files.truncate(MAX_FILES);
         truncated = true;
     }
-    (files, truncated)
+    (files, truncated, found)
 }
 
 /// What reading one file of the folder gave.
@@ -187,7 +191,10 @@ pub enum Taken {
     Text(String),
     /// A file of more than one name, left out unread.
     SeveralNames,
-    /// Missing, too large, not UTF-8, or excluded.
+    /// Left out for its bytes (sixth pass, B25): larger than
+    /// [`MAX_FILE_BYTES`], not UTF-8, or holding a NUL. Said, with its name.
+    NotText,
+    /// Missing (gone since it was listed, or a link), or excluded.
     Skipped,
 }
 
@@ -277,7 +284,7 @@ pub fn taken(file: &std::fs::File, relative: &Path) -> Result<Taken, AppError> {
     }
     let meta = file.metadata().map_err(read_failed)?;
     if meta.len() > MAX_FILE_BYTES as u64 {
-        return Ok(Taken::Skipped);
+        return Ok(Taken::NotText);
     }
     #[cfg(test)]
     run_hook(&BETWEEN_FSTATS, relative);
@@ -292,7 +299,7 @@ pub fn taken(file: &std::fs::File, relative: &Path) -> Result<Taken, AppError> {
     Ok(String::from_utf8(bytes)
         .ok()
         .filter(|text| text.len() <= MAX_FILE_BYTES && !text.contains('\0'))
-        .map_or(Taken::Skipped, Taken::Text))
+        .map_or(Taken::NotText, Taken::Text))
 }
 
 /// SHA-256 of `bytes`, hex.
