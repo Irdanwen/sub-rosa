@@ -1107,3 +1107,46 @@ fn the_frozen_loader_is_the_pinned_runtimes() {
         std::fs::read_to_string(frozen_dir.join("tools/threat_patterns.py")).unwrap();
     assert_eq!(scanner, frozen_scanner);
 }
+
+/// What the card says of Claude Code and opencode, which the app hands the
+/// first of `CLAUDE.md` and `AGENTS.md` it finds, and only its first
+/// characters: the line past them is cut for them while the runtime, whose
+/// truncation keeps the tail, still reads it; a `.hermes.md` the runtime
+/// loads is a file they do not read, beside the `CLAUDE.md` they do.
+#[test]
+fn the_card_says_which_engines_read_the_line() {
+    let line = "Use tabs.".to_string();
+    let bench = Bench::new();
+    let long = format!(
+        "# Project\n\n{}\n",
+        "Context line.\n".repeat(crate::code::cli::MAX_INSTRUCTIONS / 10)
+    );
+    std::fs::write(bench.root().join("AGENTS.md"), &long).unwrap();
+    let readers = agents_md::readers_of(
+        bench.root(),
+        std::slice::from_ref(&line),
+        Some(frozen_runtime()),
+    );
+    let readers = readers[0].as_ref().unwrap();
+    assert_eq!(readers.file, "AGENTS.md");
+    assert_eq!(readers.engines, Reading::Cut);
+    assert_eq!(readers.runtime, Reading::Yes);
+    assert!(!readers.none());
+    let bench = Bench::new();
+    std::fs::write(bench.root().join("CLAUDE.md"), "# Mine\n").unwrap();
+    std::fs::write(bench.root().join(".hermes.md"), "Be brief.\n").unwrap();
+    let readers = agents_md::readers_of(
+        bench.root(),
+        std::slice::from_ref(&line),
+        Some(frozen_runtime()),
+    );
+    let readers = readers[0].as_ref().unwrap();
+    assert_eq!(readers.file, ".hermes.md");
+    assert_eq!(readers.runtime, Reading::Yes);
+    assert_eq!(
+        readers.engines,
+        Reading::Shadowed {
+            by: "CLAUDE.md".into()
+        }
+    );
+}
