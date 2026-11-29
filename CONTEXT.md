@@ -2202,8 +2202,10 @@ the passage's times, never the note's id nor a word of the meeting. The
 whole spec is untrusted text: it reaches the run inside C8.1's labels, and
 Auto asks the person for every action of such a run until they write to it
 themselves; the spec typed back to the run (an edit, a rewind, a paste)
-is never their words, known by the **spec's prints** (runs of three words
-and lines, salted hashes kept in the task's row), and a branch of the chat
+is never their words, known by the **spec's prints** (its words, and the
+runs of three words and lines of its message, folded then salted hashes
+kept in the task's row); a turn with any of it is **fragmented**, no
+request of the person at all, and a branch of the chat
 inherits its origin. A line that approves, allows or asks for a mode is
 **set aside** as hygiene, and so is a line copied word for word. The spec
 lives in the app's memory while it is read; the task's row keeps prints and

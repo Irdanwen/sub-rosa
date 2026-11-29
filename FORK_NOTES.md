@@ -7207,3 +7207,21 @@ la note et le passage, jamais un mot de la réunion.
   - à la re-fusion : toute bifurcation de chat passe par
     `code_meeting_branched` avant d'être ouverte ; le banc d'Auto de
     `meeting_spec_tests` échoue hors macOS, à dessein.
+- **Passe 4 (troisième contre-vérification, addendum 2026-11-29 de
+  l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/pass4_tests.rs`,
+    `code/meeting/pass4_mask_tests.rs`,
+    `src/test/code-meeting-fourth-pass.test.tsx` ;
+  - fork modifiés : `code/meeting/prints.rs` (format `p2` : les mots de la
+    spec, pliés avant d'être découpés ; un tour qui en contient un est
+    fragmenté), `code/auto/state.rs` (`fragmented`), `code/auto/mod.rs`
+    (`meeting_spec_lost_sentence`), `code/surface/modes.rs` (les empreintes
+    relues avant la carte), `code/meeting/spec.rs` (forme de clé à la
+    couture, formes simples, groupes de quatre, trois tours),
+    `code/text_fold.rs` (`plain_forms`), `hermes_bridge/home_split.rs`
+    (`LISTED_HOMES` et son alarme), la fenêtre (`modes.ts`,
+    `ModeSwitch.tsx`, `meeting-task.ts`, `hermes-turn-rewrite*.ts`,
+    `AgentWorkspace.tsx`) ;
+  - à la re-fusion : `home_split::merged_sessions` ne lit jamais le home
+    d'un run (le test d'alarme le dit) ; la phrase `MEETING_SPEC_LOST` est
+    copiée à l'identique dans `modes.ts` (un test Rust le vérifie).

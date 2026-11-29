@@ -421,3 +421,122 @@ read from the session's id, which a branch changes.
    `secure_delete`, so this holds for every row the app deletes (a note's
    own transcript included), not for this lot alone. Nothing is changed
    here; it is a limit of the whole app.
+
+## Addendum 2026-11-29: the fourth pass, word by word
+
+A third counter-review (`audit-c84`, third pass) found no high or medium
+defect and twelve low ones. This addendum CORRECTS what the third pass said
+of them; what it does not name stands.
+
+**What was false.** Point 2 of the third pass said that a branch Rust
+refused "shows in the list of chats at the next refresh, with no row: an
+ordinary chat". In the app as it is, it does not: a meeting's chat runs in
+Code mode on its run's own runtime, so the runtime makes the branch in the
+run's home; the list of chats reads the two homes only, never a run's
+(`home_split::LISTED_HOMES`), so the window does not find the branch and
+its branching fails ("Hermes did not return a branched session") before
+`code_meeting_branched` is called; and the run's export at its end is its
+compression lineage, which the pinned runtime builds without the branch,
+so the branch goes with the run's home. Point 2's inheritance (b2) is
+therefore proven against a fake list only: the branching of a chat in Code
+mode fails before Rust everywhere, a defect older than this lot (C4.1b),
+out of its scope. A test of the lot fails the day the list reads a run's
+home (`the_list_of_chats_never_reads_a_runs_home`): before that change,
+`is_meeting_chat` must close by lineage, or a refused branch would be an
+ordinary chat that reads the notes.
+
+**What holds now, and by what.**
+
+1. **The spec is compared word by word, after folding, and a turn that
+   has any of it is no request** (b1, b2, b3, and a security review of this
+   pass). `meeting::prints` folds the text with C8.5's form (NFKC, no
+   format character, lowercased) BEFORE it cuts it into words, on both
+   sides: a decomposed accent (NFD, as some macOS copies give it), full
+   width or a zero width never cuts a word. The row's prints (format `p2`)
+   now keep every word of the spec itself (its title and items, the app's
+   fixed preamble, headings and instruction left out), beside the runs of
+   three words and the lines of the whole rendered message. A turn the
+   person sends is theirs only when none of it is the spec: no line, no
+   run of three words, no word of it. A turn with any is **fragmented**:
+   none of it is a request of the person, not even its other words, and
+   the judge leaves the call to the person. A first version of this pass
+   took the spec's words out one by one and kept the rest as the person's;
+   a security review showed that taking one word out can turn a sentence
+   ("don't push to main" without "don't" reads "push to main"), so the
+   pilot chose the fragment. A word of the spec moved, the spec pasted in
+   another order or decomposed, and the app's fixed text are never the
+   person's; a word of the preamble alone does not fragment a turn ("Okay,
+   wait for me" stays theirs). **The price, chosen:** an approval that
+   reuses a word of the spec ("Yes, you can push to main now", "the"
+   included) makes Auto ask; the person answers that question in one
+   click. Tested through `auto::person_said` everywhere and on the real
+   path to the judge (the Auto bench, macOS).
+2. **The seam of two turns masks only what has a key's shape** (b5).
+   The third pass masked both halves at the seam once joined they were a
+   key, whatever each was: "Never deploy on Friday." after a key went out
+   as "[masked] deploy on Friday.", its negation lost. Now a half is taken
+   only when it has a key's form (`spec::key_formed`): a key's characters
+   (`key_shaped`, the quotes and brackets around it set aside) and a digit,
+   or a credential's start, or letters in mixed case that are neither all
+   lower, all upper, nor one capital first. A word of the dictionary made
+   of letters only ("Never", "Not") is never masked; the reverse rule (a
+   turn that opens on what its masking hides takes the last word before
+   it) takes the same form. The cuts 24+20, 20+24, a short head, a head of
+   digits and the reverse stay masked. **The price:** at a seam whose
+   joint is a key, a word in mixed case ("iPhone", "TypeScript") is masked
+   too.
+3. **More forms of a key are masked** (b6).
+   The masker reads the plain forms (`text_fold::plain_forms`: NFKC and
+   the format characters out, never lowercased, since the masked text is
+   what the person reads and the model gets): a key in full width or cut
+   by zero widths is masked; "…" reads "...", "ﬁ" reads "fi", and a file's
+   name with such a character leaves the outline (failing closed). A key
+   read in groups of four (four words or more of four letters or digits,
+   letters and digits mixed over the run) is masked whole; ordinary
+   sentences of four-letter words stay ("They said that this will work"),
+   but "from 2025 into 2026" is masked. A key cut over three turns: the
+   seams read what was said, and when the middle turn is one word the
+   joint of the three is tested too, so its third piece is masked.
+   **The honest limit, now written:** the rest of a key said after a
+   masked one is masked only when it mixes letters and digits over ten
+   characters or more, and at the seam of two turns a half is taken only
+   when it has a key's form: a rest made only of digits ("8842719305") or
+   only of letters ("QRSTuvwxyzabcdefgh"), and a half made only of
+   letters in one case ("abcdefghij", "QRSTUVWXYZ"), are not recognised,
+   because a number or a word said after a key cannot be told from the
+   rest of it without masking ordinary speech. The limits the third pass
+   wrote stand (letters' names, another language's digits, halves with no
+   shape apart, a password with no shape).
+4. **The binding holds the lock while it reads** (b7). The audit's M1d is
+   in the lot: from inside `started` the start lock is not free, so a
+   start cannot begin between the read and the row's write (mutant N3, the
+   lock taken and let go before the read, is killed by the lot).
+5. **A run whose note was deleted stays closed, and says so** (b9). After
+   the note is deleted and the app restarts, the run keeps its origin (the
+   journal) and has no prints (no row): no word counts as the person's, and
+   Auto asks them before each action. The run's Auto note says so
+   (`AutoStatus::meeting_spec_lost_sentence`, six languages). The app reads
+   the prints again from the row before the card reads them, so a run whose
+   note still exists never says it. A run still live when its note is
+   deleted keeps its prints in memory until the app restarts.
+6. **The window** (b10, b11, b12). A refusal of `code_meeting_branched`
+   is one sentence in six languages ("The branch was not opened: Sub Rosa
+   could not check whether this chat started from a meeting. Your
+   conversation is unchanged. Try again in a moment."), never Rust's own
+   error. "Edit" is never offered on a meeting's first message, during its
+   turn included: the window knows it by its origin (the hand-off's
+   sentence, or the first turn of the chat the task was bound to), not only
+   by its label, and `editSentMessage` refuses it the same way. Tests now
+   prove that a refused start lets the person click again and that the
+   stored row guards an edit whose shown text has no label (the audit's
+   `M-acting-stuck` and `M-stored-guard`, killed).
+7. **What the prints let a reader of the row learn** (b8). The row keeps
+   the salt beside the prints, in the same column. Whoever reads the row
+   (the app's process, the macOS user's processes and backups of
+   `notes.sqlite3`; never a jail, whose `data_reads` leave the database
+   out) can confirm a guess: a word of the spec, now by its own print, a
+   run of three words, a line. So what the person added to the spec and
+   the meeting never said (a budget, "4200") is found by trying every
+   value. The salt stays local, and the transcript the spec came from is
+   in clear in the same database anyway; nothing is changed here, and the
+   row goes with its note.
