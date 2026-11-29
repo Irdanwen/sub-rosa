@@ -10,6 +10,8 @@
 //! names the copy's source folder. The checks below run that runtime's own
 //! code apart from the app's `runtime_judge.py`.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use std::path::{Path, PathBuf};
 
 use super::agents_md::{self, Reading};

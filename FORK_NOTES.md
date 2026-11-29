@@ -7198,6 +7198,22 @@ ne rend une décision que plus stricte.
     `code/auto/corpus/hermes_scanner/agent_context.py` (le chargement
     d'`AGENTS.md` du runtime figé, fixture de test). Retiré :
     `corpus/system-v2.txt`.
+- **Quatrième passe (2026-11-29, addendum de l'ADR-0145)** : le fichier que
+  le moteur lira, jugé par le moteur lui-même.
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : `HERMES_AGENT_INSTALL_COMMIT`
+    devient `pub(crate)` (le runtime figé des tests est relié au pin) ; un
+    sous-module `installed_runtime` (fork, `hermes_bridge/installed_runtime.rs` :
+    la commande du runtime que l'app lancerait, sans rien installer) ; pour
+    tenir le fichier à sa taille, `#[cfg(test)] #[cfg(target_os = "macos")]`
+    de `jail_runtime_tests` tient sur une ligne. À la re-fusion : garder le
+    module et la constante visible.
+  - Fichiers fork : `code/repo_git.rs` et `repo_git_jail.rs` (`profile_for`,
+    le profil de git pour un autre programme), `code/learned/runtime_judge.rs`
+    et `runtime_judge.py` (le juge, lancé par l'interpréteur du runtime
+    installé), `code/learned/pass4_tests.rs`,
+    `code/auto/corpus/hermes_scanner/agent/` (les chargeurs de
+    `prompt_builder.py` figés au pin, fixture de test ; remplace
+    `agent_context.py`), `corpus/*.jsonl` (mesure `learned-rules-v5`).
   - À la montée du runtime : si `threat_patterns.py` ou les deux fonctions
     d'`agent_context.py` changent, les recopier (les deux tests de
     comparaison le disent) et refaire la mesure.

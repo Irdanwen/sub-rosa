@@ -133,6 +133,7 @@ fn private_dir(path: &Path) -> std::io::Result<()> {
 
 /// The folder's repository root, as the runtime looks for it
 /// (`_find_git_root`: the first ancestor holding `.git`).
+#[cfg(target_os = "macos")]
 fn git_root(folder: &Path) -> Option<PathBuf> {
     folder
         .ancestors()

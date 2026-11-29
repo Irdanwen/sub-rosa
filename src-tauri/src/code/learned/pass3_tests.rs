@@ -9,9 +9,9 @@
 
 use std::path::Path;
 
-use super::agents_md::{self, Reading};
+use super::agents_md;
 use super::tests::{candidate, deny, their, Bench, Scripted, PART};
-use super::{context_scan, distill, Answer, AnswerError, Basis, Gesture, Learned, Refusal, State};
+use super::{context_scan, Answer, AnswerError, Basis, Gesture, Learned, Refusal, State};
 use crate::i18n::Locale;
 
 /// The person's words split into whole paragraphs, as the module's prose

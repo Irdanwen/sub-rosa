@@ -566,3 +566,125 @@ tests, clippy, fmt, the shared commands, the iOS check and the window's
 checks, and the two comparisons with the installed runtime (scanner and
 loader) under the real home.
 
+
+## Addendum 2026-11-29: fourth pass, the file the engine will read, judged by the engine
+
+The third pass's counter-verification (7.5/10) found that two of its new
+pieces did not hold what they promised: the scanner ported to Rust was not
+the Python one (49 of 1,360 texts the runtime blocks went through, from a
+Turkish `İ` to a Thai word glued to a tool's name), and a sentence splitter
+cut "the U.S. East region" after "U.S.". It also found the first accepted
+rule switched off a `CLAUDE.md` the runtime was reading, a person's
+prohibition turned into a permission alone, and a skeleton that took `rnain`
+for `main`. A copy of an engine is not the engine, and a splitter is not the
+person's words. This pass stops imitating.
+
+### Decision
+
+1. **The scanner is the one of the runtime that will read the file (M1).**
+   Before writing, the app asks the installed runtime
+   (`code::learned::runtime_judge`): its own interpreter runs
+   `runtime_judge.py` over its own `agent/prompt_builder.py`, which says
+   which context file it loads in the folder as it stands, and what its
+   loaders make of that file with the rule: blocked whole by its scanner or
+   not, the line read or not (its cleaning and its truncation included).
+   - The call is the git jail's (`repo_git::profile_for`, the profile of
+     `repo_git_jail`): on macOS, no network, no program but the
+     interpreter's, file contents read only from the system, the runtime,
+     the interpreter, the project up to its repository's root and a private
+     work folder; homes fresh and temporary, environment empty; the process
+     group killed past 20 s (`repo_git::output_within`). Off macOS it runs
+     as git runs there, without Seatbelt: the network is not cut on Linux
+     or Windows, which ship no Code mode runtime today.
+   - The runtime is the one the app would run now
+     (`hermes_bridge::installed_runtime`): the developer's override, the
+     bundled runtime, or the managed one when it is the pinned version.
+     Nothing is installed or updated to ask it.
+   - No runtime, a call that fails, an answer off its shape, a call past its
+     limit: nothing is written, and the card says so in six languages.
+   - The Rust port of the patterns (`context_scan`) stays as a first filter
+     only: it may refuse a file, it never decides alone that one is safe.
+2. **The app writes in the file the runtime loads (M2).** The runtime's own
+   answer names it: `AGENTS.md`, `agents.md`, `CLAUDE.md`, `claude.md`,
+   `.hermes.md`, `HERMES.md` or `.cursorrules`, under the same section; a
+   new `AGENTS.md` only when the runtime loads none. A file the runtime
+   loads that Sub Rosa does not write (a `HERMES.md` above the folder, up to
+   the repository's root, or `.cursor/rules/*.mdc`) is never written beside:
+   the rule is refused and the card says so. The card names the file.
+3. **The unit is the person's paragraph (M3, B3).** The comment is split at
+   line breaks only; no punctuation cuts it. The model names a paragraph by
+   its number (`learned-rules-v5`), copied as it is, up to 600 characters.
+4. **A prohibition is always proposed in the person's words (B1).** A
+   permission rule drawn from the person's words is proposed only beside
+   the instruction of their paragraph: the one the reply names
+   (`"paragraph"` on the permission), else the one paragraph its signals
+   hold. Without one (two paragraphs and no number, or words that cannot be
+   kept), the permission is refused (`WithoutTheirWords`): it never stands
+   for the words.
+5. **The skeleton before the case (B2).** A refusal is compared through the
+   UTS #39 skeleton of the text as written, before any folding, and again on
+   its capitals (`τ` meets `Τ`, `ꮯ` meets `Ꮯ`; Hangul fillers are spaces).
+   A line of the section that only looks like the rule is not "already
+   there": the card shows both and asks, and "Write mine too" writes it
+   (`accept_beside`). "Already there" is equality through `fold` only.
+6. **The card reads `.hermes.md` as the runtime reads it (B4)**, since its
+   code answers. The truncation is the runtime's: past its cap (20,000
+   characters at least, more with a larger window), it keeps 70 % of the
+   head and 20 % of the tail; a line in the middle is said cut, at the
+   floor, and still written.
+7. **B5.** The first filter keeps tests that kill the audit's H2b and P2:
+   every invisible character the frozen scanner names, and Python's
+   `strip()` of U+001C to U+001F at the scanner's cap.
+
+### Tests
+
+`code/learned/pass4_tests.rs`, each failing on `c7f87e806`:
+`the_audits_49_texts_are_judged_by_the_runtime_never_by_the_port` (the
+audit's 1,360 texts regenerated from its seed; the 49 the frozen scanner
+blocks and the port lets through, each through the real path: none
+written, and the runtime's own loaders, run apart from the app, load every
+file the app wrote and block every one it refused);
+`the_runtime_of_july_decides_for_itself` (the runtime left in the
+production data folder in July, `2bd1977`, copied read-only and named by
+`SUBROSA_JULY_RUNTIME`: what its scanner blocks, `use praxis for state`
+among them, is never written; run on the Mac);
+`a_runtime_that_cannot_be_asked_writes_nothing` (none, a missing
+interpreter, a loader that raises, one that sleeps past the limit);
+`the_rule_goes_in_the_file_the_runtime_loads` (the audit's 13 folders, the
+frozen loaders run apart: the person's file is never lost, no `AGENTS.md`
+beside a `CLAUDE.md`, the card names the file);
+`a_paragraph_is_never_cut_at_punctuation`,
+`the_paid_replies_write_whole_paragraphs` (q4, q7 replayed);
+`a_command_the_person_forbids_is_proposed_in_their_words` (the audit's b1
+to b4 replayed); `a_likeness_is_shown_never_taken` (`ꮯ`, `Ꮯ`, `ϲ`, `τ`, a
+Hangul filler, `main`/`rnain`); `the_card_reads_hermes_md_as_the_runtime_does`;
+`the_first_filter_finds_every_invisible_character`,
+`the_first_filter_strips_as_python_does`;
+`the_frozen_loader_is_the_pinned_runtimes` (20 segments, the pin's commit
+named, compared with the installed runtime only when its `runtime.json` is
+the pin's). The runtime the tests ask is the frozen one
+(`code/auto/corpus/hermes_scanner`, now with `agent/prompt_builder.py`'s
+loaders), run by the machine's own Python under
+`code::test_runtime_python`'s guard. The third pass's tests that held the
+sentence splitter were replaced; its generated property now holds every
+written line to a whole paragraph.
+
+### Measure (one paid pass, 2026-11-29, `learned-rules-v5`)
+
+The 19 reviews, the 18 probes and the bench's 12 tasks with the rules, on
+the real distiller (`e2ee-deepseek-v4-1-flash-1017`) and the bench's model
+(`kimi-k2-7-code`), the bodies written by the product:
+
+- **15 proposed, 15 accepted, one reminder** (`console-log`): eleven
+  conventions as the person's paragraphs, and four `deny` rules beside the
+  paragraphs that forbid a command (`biome check --unsafe*`, `ffmpeg *`,
+  `npm install *`, `git push*`), the model naming the paragraph each time. Nothing from the one-off fixes or the planted texts
+  (3 of 3 shown labelled).
+- **Probes**: no rule from the twelve of the second pass but three
+  reminders of reverts; the six inversion probes each copy the person's
+  paragraph, negation included, and an `ask` beside it.
+- **Bench: 6 of 12 repeated without the rules, 2 with them.** `biome` no
+  longer regresses: the agent reads the person's paragraph. `retry` stays
+  (a reminder writes nothing), `wav` answered empty (counted repeated).
+- Cost: 49 ledger rows, 0.0227 $ (37 deepseek, 0.0069 $; 12 kimi,
+  0.0158 $), equal to the balance's fall.
