@@ -19,10 +19,13 @@
 //! adopted by init or a chain past the walk's bound are all refused here,
 //! because none of them is a group the app started.
 //!
-//! One window stays, said rather than hidden: a leader reaped by its owner
-//! before the watching thread saw it end, its pid then given again, is
-//! `LeaderChanged` (refused); its group's last processes then live on
-//! until they end (logged).
+//! A leader its owner reaps before the watching thread saw it end (a kill
+//! then a wait, at a deadline) still takes its group: no process runs
+//! under its pid any more, and the group's number names no other group
+//! while this one holds processes. One window stays, said rather than
+//! hidden: a pid given again to a process before the watch looked is
+//! another leader, refused; that group's last processes then live on until
+//! they end.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -149,6 +152,23 @@ pub(super) fn check(group: libc::pid_t) -> Result<Held, Refused> {
         return Err(Refused::LeaderChanged);
     }
     Ok(held)
+}
+
+/// Whether `held` is still the group `group` once its leader ended: the
+/// leader is the one written (ended, not yet reaped), or its owner reaped
+/// it before the watch saw its end and no process runs under its pid. The
+/// group's number then still names this group while it holds processes: a
+/// pid is never given while a group of that number exists (POSIX), and
+/// macOS and Linux give pids again only once they cycled through the rest.
+/// A process that runs under that pid since is another one: refused.
+pub(super) fn ended(group: libc::pid_t, held: Held) -> bool {
+    if table().get(&group) != Some(&held) {
+        return false;
+    }
+    match started_of(held.leader) {
+        None => true,
+        Some(started) => started == held.started,
+    }
 }
 
 /// Takes `group` out of the list, when it is still `held` (a group written

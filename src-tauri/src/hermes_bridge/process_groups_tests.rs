@@ -277,6 +277,28 @@ fn a_child_left_by_a_leader_that_ended_alone_dies_with_its_group() {
     let _ = leader.wait();
 }
 
+/// A leader its owner reaps at once (a kill, then a wait, as a deadline
+/// does) still takes its group: the watch often sees its end only once it
+/// was reaped. Five rounds; each child is dead 2 s after at most.
+#[test]
+fn a_child_left_by_a_leader_its_owner_reaped_at_once_dies_with_its_group() {
+    for round in 0..5 {
+        let (mut leader, left) = a_group(true);
+        let exact = Exact(vec![left]);
+        let _ = leader.kill();
+        let _ = leader.wait();
+        let ended = Instant::now();
+        while alive(left) {
+            assert!(
+                ended.elapsed() < Duration::from_secs(2),
+                "round {round}: the child of a reaped leader outlived it by 2 s"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(exact);
+    }
+}
+
 /// The parent of `pid` as this test reads it, apart from the code tested.
 fn parent(pid: libc::pid_t) -> Option<libc::pid_t> {
     super::super::parent_of(pid)

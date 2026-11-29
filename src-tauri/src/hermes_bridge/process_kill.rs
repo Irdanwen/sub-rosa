@@ -209,16 +209,18 @@ fn second_guard(pid: u32) -> Result<libc::pid_t, Refused> {
 }
 
 /// The leader of the held `group` ended alone: what the group still holds
-/// is stopped, when it is still that group, and the group leaves the list.
+/// is stopped, when it is still that group (its leader ended, reaped or
+/// not, `groups::ended`), and the group leaves the list.
 #[cfg(unix)]
 fn stop_ended(group: libc::pid_t, held: groups::Held) {
-    let still = u32::try_from(group)
+    let ours = u32::try_from(group)
         .ok()
-        .and_then(|pid| decide(pid).ok())
-        .is_some_and(|_| groups::check(group) == Ok(held));
-    if still {
-        // SAFETY: killpg(2) on a group the app started, its leader ended
-        // but not reaped: its pid is not given again.
+        .and_then(|pid| second_guard(pid).ok())
+        .is_some()
+        && groups::ended(group, held);
+    if ours {
+        // SAFETY: killpg(2) on a group the app started, its leader ended:
+        // its number names no other group while this one holds processes.
         if unsafe { libc::killpg(group, libc::SIGKILL) } == -1 {
             let error = std::io::Error::last_os_error();
             if error.raw_os_error() != Some(libc::ESRCH) {
