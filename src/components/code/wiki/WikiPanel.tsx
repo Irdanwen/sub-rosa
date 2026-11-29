@@ -4,6 +4,7 @@ import { openDock } from "../../../lib/code/dock";
 import {
   codeWikiAsk,
   codeWikiForget,
+  codeWikiForgetOthers,
   codeWikiRead,
   codeWikiStatus,
   sourceHolds,
@@ -194,6 +195,13 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
       .catch((cause) => setError(messageFromError(cause)));
   };
 
+  const forgetOthers = () => {
+    setError(null);
+    codeWikiForgetOthers(sessionId)
+      .then(load)
+      .catch((cause) => setError(messageFromError(cause)));
+  };
+
   const wiki = status?.wiki;
   return (
     <div className="code-wiki">
@@ -230,6 +238,16 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
         {wiki?.read ? (
           <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={forget}>
             {t("Forget the wiki")}
+          </button>
+        ) : null}
+        {wiki && wiki.other_wikis > 0 ? (
+          <button
+            type="button"
+            className="btn btn-ghost"
+            disabled={busy !== null}
+            onClick={forgetOthers}
+          >
+            {t("Forget the other wikis of this folder ({count})", { count: wiki.other_wikis })}
           </button>
         ) : null}
       </div>

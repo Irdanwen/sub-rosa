@@ -432,6 +432,10 @@ pub fn note_of(state: &State) -> String {
             "This device keeps {count} other wiki(s) of this folder under another key (another program's, or a key made again): they are left as they are, and this one is read and paid for on its own.",
             count = state.other_wikis
         ));
+        note.push(' ');
+        note.push_str(&crate::tr!(
+            "To forget them, ask for it with `subrosa-code wiki forget --others` or in the dock: nothing forgets them on its own."
+        ));
     }
     if state.damaged_parts > 0 {
         note.push(' ');

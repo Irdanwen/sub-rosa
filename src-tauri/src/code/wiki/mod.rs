@@ -50,6 +50,8 @@ mod pass6_tests;
 #[cfg(test)]
 mod pass7_tests;
 #[cfg(test)]
+mod pass8_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -730,8 +732,10 @@ pub(crate) fn room_for(
             );
     }
     Room {
-        needed: (parts.iter().map(|(_, expected, _)| expected).sum::<u64>() + manifests)
-            .saturating_mul(times),
+        needed: margin(
+            (parts.iter().map(|(_, expected, _)| expected).sum::<u64>() + manifests)
+                .saturating_mul(times),
+        ),
         largest: parts
             .iter()
             .map(|(_, _, bound)| *bound)
@@ -739,6 +743,25 @@ pub(crate) fn room_for(
             .unwrap_or(0)
             .max(manifests),
     }
+}
+
+/// The margin on the room asked, in percent of what the work is expected
+/// to write (eighth pass, B33). Measured on the worst page the store takes
+/// (64 sentences a page, 200 files, a reading): the expectation fell
+/// 0.26 % over the store's real peak, the margin of a rounding. 12 % is
+/// asked: the 10 % the pilot set as a floor, for the one term the room
+/// guesses (a model's text, bounded at 8 bytes a token), and 2 % for the
+/// blocks a disk rounds every file up to (1.3 % measured on the same case).
+/// More would cost the person a refusal for room they have: on this
+/// repository a first reading asks 2.6 times the wiki it leaves, and 12 %
+/// keeps it under the three times its test holds. It is a ratchet: a test
+/// holds it at 10 % or more and the worst case over the peak by that much.
+pub const ROOM_MARGIN_PERCENT: u64 = 12;
+
+/// `needed` and the margin of [`ROOM_MARGIN_PERCENT`].
+fn margin(needed: u64) -> u64 {
+    let more = u128::from(needed) * u128::from(ROOM_MARGIN_PERCENT) / 100;
+    needed.saturating_add(u64::try_from(more).unwrap_or(u64::MAX))
 }
 
 /// Each part the last [`room_for`] of a folder counted, by key: what it
@@ -1278,6 +1301,21 @@ pub async fn forget_with(context: &Context, folder: &Path) -> Result<bool, AppEr
     let _held = lock.lock().await;
     let _store = hold_store(context, &dir, &folder).await?;
     store::forget(&dir, &folder)
+}
+
+/// Forgets the wikis of this folder the other keys' folders keep (another
+/// program's, or a key made again), never this key's own. The person's to
+/// ask, never done on its own (eighth pass, B32); it needs no keychain, as
+/// [`status_with`] and [`forget_with`] need none.
+pub async fn forget_others_with(
+    context: &Context,
+    folder: &Path,
+) -> Result<store::Others, AppError> {
+    let folder = canonical(folder)?;
+    let own = store::owner_dir(&context.data_dir, context.key.as_ref());
+    let lock = folder_lock(&folder);
+    let _held = lock.lock().await;
+    store::forget_others(&context.data_dir, &folder, own.as_deref())
 }
 
 /// Whether the repository map goes into the answers (ADR-0144's measure).

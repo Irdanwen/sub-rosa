@@ -42,22 +42,32 @@ use crate::domain::types::AppError;
 /// pages of the size a page is expected to take: a summary of 1.4 KiB and
 /// sixteen sentences of about 300 bytes, each citing a line it was shown.
 #[derive(Default)]
-struct Echo {
+pub(super) struct Echo {
     rich: bool,
+    /// Pages of the most a page may keep: 64 sentences (`MAX_CLAIMS_PER_PAGE`).
+    wide: bool,
     calls: Mutex<Vec<(String, String)>>,
 }
 
 impl Echo {
-    fn new() -> Arc<Self> {
+    pub(super) fn new() -> Arc<Self> {
         Arc::new(Self::default())
     }
-    fn rich() -> Arc<Self> {
+    pub(super) fn rich() -> Arc<Self> {
         Arc::new(Self {
             rich: true,
             ..Self::default()
         })
     }
-    fn count(&self) -> usize {
+    /// Pages of the most a page may keep (eighth pass, B33).
+    pub(super) fn wide() -> Arc<Self> {
+        Arc::new(Self {
+            rich: true,
+            wide: true,
+            ..Self::default()
+        })
+    }
+    pub(super) fn count(&self) -> usize {
         self.calls.lock().unwrap().len()
     }
 }
@@ -86,7 +96,7 @@ impl Reader for Echo {
         } else if system == super::prompts::MAP_SYSTEM {
             if self.rich {
                 let mut page = format!("SUMMARY: A file about {found}. {}\n", "S".repeat(1400));
-                for line in 1..=16 {
+                for line in 1..=(if self.wide { 64 } else { 16 }) {
                     page.push_str(&format!("- Fact {line} {SENTENCE} [L{line}]\n"));
                 }
                 page
@@ -99,7 +109,11 @@ impl Reader for Echo {
                 .filter_map(|w| w.path.map(|path| format!("[{path}:{}]", w.line)))
                 .collect::<BTreeSet<_>>()
                 .into_iter()
-                .take(if self.rich { 16 } else { 1 })
+                .take(match (self.rich, self.wide) {
+                    (true, true) => 64,
+                    (true, false) => 16,
+                    _ => 1,
+                })
                 .collect();
             if self.rich {
                 let mut page = format!(
@@ -126,19 +140,19 @@ impl Reader for Echo {
 }
 
 /// An embedder that keeps every text it was given.
-struct Kept {
+pub(super) struct Kept {
     dimension: usize,
     texts: Mutex<Vec<String>>,
 }
 
 impl Kept {
-    fn new(dimension: usize) -> Arc<Self> {
+    pub(super) fn new(dimension: usize) -> Arc<Self> {
         Arc::new(Self {
             dimension,
             texts: Mutex::new(Vec::new()),
         })
     }
-    fn count(&self) -> usize {
+    pub(super) fn count(&self) -> usize {
         self.texts.lock().unwrap().len()
     }
 }
@@ -160,7 +174,7 @@ impl Embedder for Kept {
 
 /// A keychain's key not read yet in this process: `status` and `forget`
 /// find its folder by its program's name.
-struct NotHeld(Held);
+pub(super) struct NotHeld(pub(super) Held);
 
 impl WikiKey for NotHeld {
     fn key(&self) -> Result<zeroize::Zeroizing<[u8; 32]>, AppError> {
@@ -173,10 +187,10 @@ impl WikiKey for NotHeld {
 
 /// A folder and a data folder, in a temporary folder of the test's or
 /// under `root` (the two-process test's).
-struct Fx {
+pub(super) struct Fx {
     _dir: Option<tempfile::TempDir>,
-    folder: PathBuf,
-    data: PathBuf,
+    pub(super) folder: PathBuf,
+    pub(super) data: PathBuf,
 }
 
 fn write_files(folder: &Path, files: &[(String, String)]) {
@@ -193,14 +207,14 @@ macro_rules! files {
     };
 }
 
-fn fx(files: &[(String, String)]) -> Fx {
+pub(super) fn fx(files: &[(String, String)]) -> Fx {
     let dir = tempfile::tempdir().unwrap();
     let mut made = fx_at(dir.path(), files);
     made._dir = Some(dir);
     made
 }
 
-fn fx_at(root: &Path, files: &[(String, String)]) -> Fx {
+pub(super) fn fx_at(root: &Path, files: &[(String, String)]) -> Fx {
     let folder = root.join("repo");
     let data = root.join("data");
     std::fs::create_dir_all(&folder).unwrap();
@@ -216,7 +230,7 @@ fn fx_at(root: &Path, files: &[(String, String)]) -> Fx {
     }
 }
 
-fn ctx_key(
+pub(super) fn ctx_key(
     data: &Path,
     reader: Arc<Echo>,
     embedder: Option<Arc<Kept>>,
@@ -234,7 +248,7 @@ fn ctx_key(
     }
 }
 
-fn ctx(f: &Fx, reader: Arc<Echo>, embedder: Arc<Kept>, seed: u8) -> Context {
+pub(super) fn ctx(f: &Fx, reader: Arc<Echo>, embedder: Arc<Kept>, seed: u8) -> Context {
     ctx_key(
         &f.data,
         reader,
@@ -243,14 +257,18 @@ fn ctx(f: &Fx, reader: Arc<Echo>, embedder: Arc<Kept>, seed: u8) -> Context {
     )
 }
 
-fn rt() -> tokio::runtime::Runtime {
+pub(super) fn rt() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
 }
 
-fn ask(ctx: &Context, folder: &Path, question: &str) -> Result<super::ask::Answer, AppError> {
+pub(super) fn ask(
+    ctx: &Context,
+    folder: &Path,
+    question: &str,
+) -> Result<super::ask::Answer, AppError> {
     rt().block_on(super::ask_with(
         ctx,
         folder,
@@ -260,16 +278,16 @@ fn ask(ctx: &Context, folder: &Path, question: &str) -> Result<super::ask::Answe
     ))
 }
 
-fn read_folder(ctx: &Context, folder: &Path) -> Result<read::Reading, AppError> {
+pub(super) fn read_folder(ctx: &Context, folder: &Path) -> Result<read::Reading, AppError> {
     rt().block_on(super::read_with(ctx, folder))
 }
 
-fn status(ctx: &Context, folder: &Path) -> super::Status {
+pub(super) fn status(ctx: &Context, folder: &Path) -> super::Status {
     rt().block_on(super::status_with(ctx, folder)).unwrap()
 }
 
 /// A file of `functions` small functions, with `canary` on its first line.
-fn code(canary: &str, functions: usize) -> String {
+pub(super) fn code(canary: &str, functions: usize) -> String {
     let mut text = format!("# {canary}\n");
     for i in 0..functions {
         text.push_str(&format!(
@@ -281,7 +299,7 @@ fn code(canary: &str, functions: usize) -> String {
 
 /// A file of `lines` one-line functions and no blank line: every line can
 /// be cited.
-fn dense(canary: &str, lines: usize) -> String {
+pub(super) fn dense(canary: &str, lines: usize) -> String {
     let mut text = format!("# {canary} module of steps\n");
     for i in 1..lines {
         text.push_str(&format!("def step_{i}(value): return value + {i} * 2\n"));
@@ -290,12 +308,12 @@ fn dense(canary: &str, lines: usize) -> String {
 }
 
 /// The folder where `key`'s wikis are kept.
-fn kdir(f: &Fx, key: &dyn WikiKey) -> PathBuf {
+pub(super) fn kdir(f: &Fx, key: &dyn WikiKey) -> PathBuf {
     store::dir_of(&f.data, &key.key().unwrap())
 }
 
 /// Every file of a folder, name to bytes.
-fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return BTreeMap::new();
     };
@@ -311,11 +329,11 @@ fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-fn dir_bytes(dir: &Path) -> u64 {
+pub(super) fn dir_bytes(dir: &Path) -> u64 {
     files_of(dir).values().map(|b| b.len() as u64).sum()
 }
 
-fn part_of(f: &Fx, key: &dyn WikiKey, chunk: &str) -> PathBuf {
+pub(super) fn part_of(f: &Fx, key: &dyn WikiKey, chunk: &str) -> PathBuf {
     store::part_files(&f.data, &f.folder, key)
         .into_iter()
         .find(|(k, _, _)| k == chunk)
@@ -342,7 +360,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 // M10: one writer between processes
 // ---------------------------------------------------------------------------
 
-fn eight(tag: &str) -> Vec<(String, String)> {
+pub(super) fn eight(tag: &str) -> Vec<(String, String)> {
     (0..8)
         .map(|i| {
             (
@@ -1333,7 +1351,7 @@ fn b30_the_fresh_parts_of_a_save_under_way_are_never_leftovers() {
 }
 
 /// (e15) Without the key, a part of another size than the manifest names
-/// (a byte cut off) is seen, as a part gone is.
+/// (a block longer) is seen, as a part gone is.
 #[test]
 fn b30_a_part_of_another_size_is_seen_without_the_key() {
     let f = fx(&files![
@@ -1353,7 +1371,9 @@ fn b30_a_part_of_another_size_is_seen_without_the_key() {
     assert_eq!(status(&blind, &f.folder).wiki.damaged_parts, 0, "control");
     let part = part_of(&f, ctx.key.as_ref(), "file:src/a.py");
     let mut bytes = std::fs::read(&part).unwrap();
-    bytes.pop();
+    // The state in clear rounds a size up to a block (eighth pass, B31):
+    // a part of another size by a whole block is seen.
+    bytes.resize(bytes.len() + store::SIZE_BLOCK as usize, 0);
     std::fs::write(&part, &bytes).unwrap();
     let told = status(&blind, &f.folder).wiki;
     assert_eq!((told.damaged_parts, told.damaged_pages), (1, 1), "{told:?}");

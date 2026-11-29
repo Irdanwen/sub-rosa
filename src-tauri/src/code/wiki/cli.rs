@@ -7,7 +7,7 @@
 //! subrosa-code wiki read   --dir DIR [--data-dir DIR] [--model ID]
 //! subrosa-code wiki ask    --dir DIR [--data-dir DIR] [--model ID] [--read]
 //!                          [--map off|on|both] (--question TEXT | --questions FILE [--out FILE])
-//! subrosa-code wiki forget --dir DIR [--data-dir DIR]
+//! subrosa-code wiki forget --dir DIR [--data-dir DIR] [--others]
 //! ```
 //!
 //! The key is the run's (`SUBROSA_DEV_API_KEY`, else the app's); the wiki
@@ -24,6 +24,8 @@ pub struct WikiArgs {
     pub data_dir: Option<PathBuf>,
     pub model: Option<String>,
     pub read_first: bool,
+    /// `forget --others`: the wikis of the other keys' folders, not this key's.
+    pub others: bool,
     /// `off`, `on` or `both`.
     pub map: String,
     pub question: Option<String>,
@@ -33,7 +35,8 @@ pub struct WikiArgs {
 
 pub const USAGE: &str =
     "usage: subrosa-code wiki status|read|ask|forget --dir DIR [--data-dir DIR] \
-[--model ID] [--read] [--map off|on|both] [--question TEXT | --questions FILE [--out FILE]]";
+[--model ID] [--read] [--map off|on|both] [--question TEXT | --questions FILE [--out FILE]]\n\
+       subrosa-code wiki forget --dir DIR [--data-dir DIR] --others";
 
 /// Parses what follows `wiki`.
 pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
@@ -48,6 +51,7 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
         data_dir: None,
         model: None,
         read_first: false,
+        others: false,
         map: "off".to_string(),
         question: None,
         questions: None,
@@ -60,6 +64,7 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
             "--data-dir" => parsed.data_dir = Some(PathBuf::from(value()?)),
             "--model" => parsed.model = Some(value()?),
             "--read" => parsed.read_first = true,
+            "--others" => parsed.others = true,
             "--map" => {
                 let map = value()?;
                 if !["off", "on", "both"].contains(&map.as_str()) {
@@ -75,6 +80,9 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
     }
     if parsed.dir.as_os_str().is_empty() {
         return Err(format!("--dir is needed\n{USAGE}"));
+    }
+    if parsed.others && parsed.action != "forget" {
+        return Err(format!("--others goes with forget\n{USAGE}"));
     }
     if parsed.action == "ask" && parsed.question.is_none() == parsed.questions.is_none() {
         return Err(format!("ask takes --question or --questions\n{USAGE}"));
@@ -178,7 +186,7 @@ fn print(value: &serde_json::Value, out: &mut dyn std::io::Write) {
     let _ = out.flush();
 }
 
-async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
+pub(super) async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
     let failed = |error: crate::domain::types::AppError| {
         eprintln!("{}: {}", error.code, error.message);
         crate::code::cli::EXIT_FAILED
@@ -188,6 +196,13 @@ async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
         "status" => match super::status_with(context, &args.dir).await {
             Ok(status) => print(
                 &serde_json::to_value(status).unwrap_or_default(),
+                &mut stdout,
+            ),
+            Err(error) => return failed(error),
+        },
+        "forget" if args.others => match super::forget_others_with(context, &args.dir).await {
+            Ok(others) => print(
+                &serde_json::json!({"forgot_others": others.forgotten, "busy": others.busy}),
                 &mut stdout,
             ),
             Err(error) => return failed(error),

@@ -113,6 +113,14 @@ export function codeWikiForget(sessionId: string): Promise<boolean> {
   return invoke<boolean>("code_wiki", { request: { action: "forget", sessionId } });
 }
 
+/** What forgetting the other keys' wikis of the folder did (eighth pass, B32). */
+export type WikiOthers = { forgotten: number; busy: number };
+
+/** The person's gesture alone: the wikis of this folder that other keys' folders keep. */
+export function codeWikiForgetOthers(sessionId: string): Promise<WikiOthers> {
+  return invoke<WikiOthers>("code_wiki", { request: { action: "forget_others", sessionId } });
+}
+
 /** A source is shown as trustworthy only when the answer was shown its
  * line and the line still says what it said. */
 export function sourceHolds(source: WikiSource): boolean {

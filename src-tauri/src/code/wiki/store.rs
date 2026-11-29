@@ -1549,6 +1549,52 @@ pub fn forget(dir: &Path, folder: &Path) -> Result<bool, AppError> {
     }
 }
 
+/// What forgetting the other keys' wikis of a folder did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Others {
+    /// Wikis removed, one for each other key's folder that kept one.
+    pub forgotten: usize,
+    /// Wikis left because another process was writing them at that moment.
+    pub busy: usize,
+}
+
+/// Forgets the wikis of `folder` the other keys' folders keep (another
+/// program's, or a key made again), `own` excepted: the manifest, the
+/// state and the parts of each, as [`forget`] removes one. It is the
+/// person's to ask and nothing calls it on its own (eighth pass, B32). A
+/// wiki another process holds the lock of is left, and counted. The older
+/// place and the other folders of the same key are never touched.
+pub fn forget_others(
+    data_dir: &Path,
+    folder: &Path,
+    own: Option<&Path>,
+) -> Result<Others, AppError> {
+    let mut done = Others::default();
+    let Ok(listing) = std::fs::read_dir(data_dir.join(DIR_NAME)) else {
+        return Ok(done);
+    };
+    let mut dirs: Vec<PathBuf> = listing
+        .flatten()
+        .filter(|entry| is_key_dir(&entry.file_name().to_string_lossy()))
+        .map(|entry| entry.path())
+        .filter(|dir| own != Some(dir.as_path()))
+        .filter(|dir| manifest_at(dir, folder).is_file())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        match try_lock(&dir, folder) {
+            Ok(Some(_held)) => {
+                if forget(&dir, folder)? {
+                    done.forgotten += 1;
+                }
+            }
+            Ok(None) => done.busy += 1,
+            Err(cause) => return Err(failed(cause)),
+        }
+    }
+    Ok(done)
+}
+
 /// What `status` knows of a wiki without its key: counts, and its parts,
 /// never a file, not even by a digest (seventh pass, B29). Whoever could
 /// tell a file from the state without the key could confirm it as well:
@@ -1558,13 +1604,27 @@ pub struct Manifest {
     pub version: u32,
     pub pages: usize,
     pub spent_usd: f64,
-    /// Each part's file, its size and how many pages it holds, in the
-    /// order of the files' names (random at every write), never the
-    /// order of the paths: `status` without the key tells a part gone or
-    /// of another size (sixth pass, M9; seventh pass, B29). A part of the
-    /// right size but other bytes is told with the key.
+    /// Each part's file, its size rounded up to a whole [`SIZE_BLOCK`] and
+    /// how many pages it holds, in the order of the files' names (random at
+    /// every write), never the order of the paths: `status` without the key
+    /// tells a part gone or of another size by a block or more (sixth pass,
+    /// M9; seventh pass, B29, B31). A part of the same block but other
+    /// bytes is told with the key.
     #[serde(default)]
     pub parts: Vec<(String, u64, usize)>,
+}
+
+/// The block the state in clear rounds a part's size up to (eighth pass,
+/// B31). An exact size confirms a file guessed whole: the same path and
+/// content sealed by anyone's key weigh as many bytes. A block of 4 KiB, a
+/// file system's own, hides every small file among the others of its block,
+/// and `status` still sees a part that grew or shrank by a block, or went.
+pub const SIZE_BLOCK: u64 = 4096;
+
+/// `bytes` rounded up to the next multiple of [`SIZE_BLOCK`].
+#[must_use]
+pub fn block_up(bytes: u64) -> u64 {
+    bytes.div_ceil(SIZE_BLOCK).saturating_mul(SIZE_BLOCK)
 }
 
 impl Manifest {
@@ -1574,7 +1634,7 @@ impl Manifest {
         let mut parts: Vec<(String, u64, usize)> = index
             .chunks
             .values()
-            .map(|part| (part.file.clone(), part.bytes, part.pages.len()))
+            .map(|part| (part.file.clone(), block_up(part.bytes), part.pages.len()))
             .collect();
         parts.sort();
         Self {
@@ -1594,7 +1654,7 @@ impl Manifest {
             .filter(|(file, bytes, _)| {
                 file.contains('/')
                     || !std::fs::symlink_metadata(dir.join(file))
-                        .is_ok_and(|meta| meta.is_file() && meta.len() == *bytes)
+                        .is_ok_and(|meta| meta.is_file() && block_up(meta.len()) == *bytes)
             })
             .fold((0, 0), |(parts, pages), (_, _, held)| {
                 (parts + 1, pages + held)

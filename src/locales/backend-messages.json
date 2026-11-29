@@ -907,6 +907,7 @@
   "Those captions had nothing readable in them.",
   "Title generation did not return text.",
   "Title generation returned an empty title.",
+  "To forget them, ask for it with `subrosa-code wiki forget --others` or in the dock: nothing forgets them on its own.",
   "To review: {summary}",
   "Too many attempts in a row. Wait a minute, then try again.",
   "Too many attempts in a short time. Wait a minute, then try again.",

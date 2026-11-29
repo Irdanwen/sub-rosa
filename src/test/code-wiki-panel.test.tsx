@@ -296,6 +296,61 @@ describe("the code wiki panel", () => {
     mocks.invoke.mockImplementation(async () => status);
     render(<WikiPanel sessionId="s1" />);
     await screen.findByText("The wiki is up to date: 2 pages over 12 files.");
-    expect(screen.queryByText(/other wikis of this folder/)).toBeNull();
+    expect(screen.queryByText(/under another key/)).toBeNull();
+  });
+  it("forgets the other keys' wikis only when the person asks (eighth pass, B32)", async () => {
+    const withOthers = { ...STATUS, wiki: { ...STATE, read: true, pages: 2, other_wikis: 2 } };
+    let status = withOthers;
+    mocks.invoke.mockImplementation(
+      async (_command: string, args: { request: { action: string } }) => {
+        if (args.request.action === "forget_others") {
+          status = { ...STATUS, wiki: { ...STATE, read: true, pages: 2, other_wikis: 0 } };
+          return { forgotten: 2, busy: 0 };
+        }
+        return status;
+      },
+    );
+    render(<WikiPanel sessionId="s1" />);
+    const button = await screen.findByText("Forget the other wikis of this folder (2)");
+    // Never alone: only the state was asked until the click.
+    const actions = () =>
+      mocks.invoke.mock.calls.map(
+        (call) => (call[1] as { request: { action: string } }).request.action,
+      );
+    expect(actions()).toEqual(["status"]);
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenCalledWith("code_wiki", {
+        request: { action: "forget_others", sessionId: "s1" },
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByText(/Forget the other wikis of this folder/)).toBeNull(),
+    );
+    // Its own wiki was never forgotten by that.
+    expect(actions()).not.toContain("forget");
+  });
+
+  it("offers no forgetting of other wikis when there are none", async () => {
+    const status = { ...STATUS, wiki: { ...STATE, read: true, pages: 2, other_wikis: 0 } };
+    mocks.invoke.mockImplementation(async () => status);
+    render(<WikiPanel sessionId="s1" />);
+    await screen.findByText("The wiki is up to date: 2 pages over 12 files.");
+    expect(screen.queryByText(/Forget the other wikis/)).toBeNull();
+  });
+
+  it("says the way to forget them in the six languages (eighth pass, B32)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const sentence = "Forget the other wikis of this folder ({count})";
+    for (const locale of ["en", "fr", "de", "es", "it", "pt-BR"]) {
+      const catalog = JSON.parse(readFileSync(`src/locales/${locale}.json`, "utf8")) as Record<
+        string,
+        string
+      >;
+      const said = catalog[sentence];
+      expect(said, locale).toBeTruthy();
+      expect(said, locale).toContain("{count}");
+      if (locale !== "en") expect(said, locale).not.toBe(sentence);
+    }
   });
 });

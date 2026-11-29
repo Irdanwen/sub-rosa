@@ -1,6 +1,6 @@
 //! The window's one command for the code wiki (lot C8.3): the Code mode's
 //! dock asks the state, starts a reading (the person's gesture, with its
-//! estimate shown first), asks a question, or forgets the wiki.
+//! estimate shown first), asks a question, forgets the wiki, or forgets the other keys' wikis of the folder.
 //!
 //! The window never names a folder: it names its chat, and the folder is
 //! the one the chat's code run was granted, validated again as every
@@ -22,6 +22,7 @@ pub enum WikiAction {
     Read,
     Ask,
     Forget,
+    ForgetOthers,
 }
 
 /// What the dock asks: an action on the wiki of its chat's run's folder.
@@ -61,13 +62,23 @@ pub async fn code_wiki(
     let folder = granted(&run.folder, Some(&data_dir))?;
     super::install_app(&data_dir);
     let context = super::installed().ok_or_else(super::unavailable)?;
+    dispatch(&context, &folder, &request).await
+}
+
+/// What the dock's request does to the folder's wiki, the folder already
+/// granted (the command above, and the tests, call it).
+pub(super) async fn dispatch(
+    context: &super::Context,
+    folder: &Path,
+    request: &WikiRequest,
+) -> Result<serde_json::Value, AppError> {
     let value = match request.action {
-        WikiAction::Status => serde_json::to_value(super::status_with(&context, &folder).await?),
-        WikiAction::Read => serde_json::to_value(super::read_with(&context, &folder).await?),
+        WikiAction::Status => serde_json::to_value(super::status_with(context, folder).await?),
+        WikiAction::Read => serde_json::to_value(super::read_with(context, folder).await?),
         WikiAction::Ask => serde_json::to_value(
             super::ask_with(
-                &context,
-                &folder,
+                context,
+                folder,
                 request.question.as_deref().unwrap_or_default(),
                 super::ask::Options {
                     repo_map: super::REPO_MAP_IN_ANSWERS,
@@ -76,7 +87,10 @@ pub async fn code_wiki(
             )
             .await?,
         ),
-        WikiAction::Forget => serde_json::to_value(super::forget_with(&context, &folder).await?),
+        WikiAction::Forget => serde_json::to_value(super::forget_with(context, folder).await?),
+        WikiAction::ForgetOthers => {
+            serde_json::to_value(super::forget_others_with(context, folder).await?)
+        }
     };
     value.map_err(|error| AppError::new("code_wiki_store", error.to_string()))
 }
