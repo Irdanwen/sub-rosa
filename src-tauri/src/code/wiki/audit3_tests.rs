@@ -859,11 +859,13 @@ fn audit3_b11_a_fifo_in_the_files_place() {
         if reader.is_finished() {
             break;
         }
+        // Each opening of the FIFO for reading waits for a writer: one is
+        // made for every one, until the reading ends (sixth pass: a single
+        // writer left the test hanging when the file was opened again).
         let fd = unsafe { libc::open(c.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
         if fd >= 0 {
             unsafe { libc::close(fd) };
             unblocked = true;
-            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
