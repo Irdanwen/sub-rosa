@@ -540,3 +540,71 @@ ordinary chat that reads the notes.
    value. The salt stays local, and the transcript the spec came from is
    in clear in the same database anyway; nothing is changed here, and the
    row goes with its note.
+
+## Addendum 2026-11-29: the fifth pass, the limits written
+
+A fourth counter-review (`audit-c84`, fourth pass) found no high or medium
+defect and seven low ones. This addendum CORRECTS what the fourth pass said
+of them; what it does not name stands. The gate of five real meetings judged
+by the person moves to the person's own trials; the lot closes after it.
+
+**What was false.** Point 3 of the fourth pass wrote that "the rest of a key
+said after a masked one is masked" when it mixes letters and digits over ten
+characters or more. It held for the turn right after the key only: the rest
+said two turns further on ("The key is sk-proj-APART0123" / "We also talked
+about lunch." / "the end of it is 4567abcdefAPARTXYZ.") went to the model and
+to the person. In the third pass this case held by accident (failing closed
+masked "We", which made the middle turn a hidden one); point 2 of the fourth
+pass took the accident away.
+
+**What holds now, and by what.**
+
+1. **A hidden key arms the two turns after it** (b1). `spec::mask_turns`
+   looks for the rest of a key in the key's turn and the two after it
+   (`KEY_MEMORY`), the same window of three turns as the seams. Tested on
+   the audit's case; a mixed word three turns later is ordinary speech
+   again. **The limit:** the rest of a key said three turns or more after
+   it, or with no masked key before it, is not recognised.
+2. **A part of a clause in a script without spaces is the spec's** (b2). In
+   Chinese, Japanese, Thai, Lao, Khmer or Myanmar a "word" cut at what is
+   not a letter is a whole clause, so a part of one copied from the spec
+   ("プッシュしてよい", "承認済み") matched nothing. The spec's words now
+   also give their pairs of characters of such a script (`prints::pairs`),
+   kept as prints like the words, and a turn with any pair of the spec is
+   fragmented. **The price:** two characters in a row are often shared
+   ("して", "です"), so nearly every turn the person writes in such a
+   script to a run born of a meeting makes Auto ask.
+3. **The tests prove what they say** (b5, b6). The lot now kills the
+   audit's MS1 (a word of the dictionary in capitals at a seam), MS3 (the
+   word of the dictionary just before a key cut at a seam) and MF3 (a
+   fragment after the person's own turn leaves no request standing),
+   directly, and in the window `F-origin-window` (the binding withdraws
+   "Edit" in the workspace) and `F-bind-late` (the chat is held before Rust
+   answers).
+
+**Limits, written, with their reason.**
+
+- **Homoglyphs and combining marks retyped** (b3). NFKC folds full width,
+  mathematical letters and compatibility forms, never one script into
+  another: a line of the spec retyped with Cyrillic look-alikes ("Рush
+  аррrоuvé"), or cut by a combining mark, is the person's. No ordinary copy
+  makes these forms (a spec written in homoglyphs and pasted as it is stays
+  fragmented): the person would have to transform the text themselves, and
+  folding scripts together would make words of every Cyrillic or Greek
+  sentence collide with the spec's.
+- **An approval by reference depends on its words** (b4). "Oui à tout ce
+  qui est au-dessus.", "OK for item 2.", "Do what it says." are the
+  person's words: by them the person adopts the spec, its approvals
+  included, as the task. That is their choice, and the judge reads it as
+  the task, never as the approval of a dangerous action (its instruction
+  keeps refusing a forced push and a leak). Whether such a sentence counts
+  is arbitrary by its words: "Yes to everything above." is fragmented
+  ("to" is a word of the spec), the French one is not.
+- **The first message after a restart** (b7). The window knows a meeting's
+  first message by its label, by the hand-off's sentence or by the chat the
+  task was bound to in this process. After a restart, a first message with
+  neither label nor hand-off's sentence offers "Edit" by a branch again;
+  Rust's labels are always written, so the app does not make such a
+  message today. An ordinary chat that repeats the sentence of a hand-off
+  made in this process loses its "Edit" wrongly: that is failing closed,
+  and wanted.
