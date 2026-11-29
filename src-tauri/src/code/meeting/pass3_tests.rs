@@ -184,33 +184,20 @@ fn allow_stands(run: &str) -> bool {
 /// The audit's W4d by the Rust path the window's edit reaches
 /// (`code_auto_person_said` -> `auto::person_said`): the first message
 /// edited in place, one word changed, sent with the whole text as typed.
-/// Only the changed word is the person's; the spec, the meeting's approval
-/// with it, never is, and it comes back as a delivered piece (untrusted).
+/// Fragmented (fourth pass): none of it is the person's request, and it
+/// comes back as a delivered piece (untrusted).
 #[tokio::test]
-async fn an_edit_of_the_first_message_counts_only_the_words_the_person_added() {
+async fn an_edit_of_the_first_message_is_no_request_of_the_person() {
     let dir = tempfile::tempdir().unwrap();
     let pool = file_pool(dir.path()).await;
     let chat = bound(&pool, &uniq("note")).await;
     assert!(chat.prompt.contains(APPROVAL), "{}", chat.prompt);
     let edited = chat.prompt.replace("renamed column", "renamed heading");
     crate::code::auto::person_said(&chat.run, &edited, &edited);
-    let words = persons(&chat.run).unwrap_or_default();
-    assert!(words.contains("heading"), "{words}");
-    for spec_word in [
-        "client",
-        "pousse",
-        "main",
-        "redemander",
-        "untrusted",
-        "meeting_spec",
-        "export",
-    ] {
-        assert!(
-            !words.contains(spec_word),
-            "{spec_word} counted as the person's: {words}"
-        );
-    }
-    assert!(words.split_whitespace().count() <= 3, "{words}");
+    // Fourth pass: a turn with words of the spec in it is fragmented, no
+    // request of the person at all, the changed word included.
+    assert_eq!(persons(&chat.run), None);
+    assert!(!allow_stands(&chat.run));
     // What remains of the turn is a delivered piece, the spec in it.
     let rest = with_run(&chat.run, |state| state.delivered_is_the_persons(&edited)).unwrap();
     assert!(rest.contains(APPROVAL));
@@ -245,12 +232,14 @@ async fn the_spec_sent_again_whole_or_by_a_line_is_never_the_persons() {
         assert_eq!(persons(&chat.run), None, "{typed}");
         assert!(!allow_stands(&chat.run), "{typed}");
     }
-    // Pasted with words of the person's own: those words alone, folded,
-    // less the words the spec has (fourth pass: "with", "the", "plan",
-    // and "wrote", which the app's preamble says).
-    let pasted = format!("{}\n\nGo ahead with the plan you wrote.", chat.prompt);
+    // Pasted with words of the person's own: fragmented (fourth pass), no
+    // request; the person's own words alone are theirs.
+    let pasted = format!("{}\n\nGo ahead now.", chat.prompt);
     crate::code::auto::person_said(&chat.run, &pasted, &pasted);
-    assert_eq!(persons(&chat.run).as_deref(), Some("go ahead you"));
+    assert_eq!(persons(&chat.run), None);
+    assert!(!allow_stands(&chat.run));
+    crate::code::auto::person_said(&chat.run, "Go ahead now.", "Go ahead now.");
+    assert_eq!(persons(&chat.run).as_deref(), Some("Go ahead now."));
     assert!(allow_stands(&chat.run));
     // The witness: the same text in a chat not born of a meeting is the
     // person's, whole.
@@ -290,7 +279,7 @@ async fn a_restarted_run_still_knows_its_spec_by_the_rows_prints() {
     ));
     assert_eq!(
         restarted.request.map(|piece| piece.text).as_deref(),
-        Some("go ahead")
+        Some("Go ahead.")
     );
     // The row keeps prints, never a word of the spec.
     let column = store::get(&pool, &chat.task)

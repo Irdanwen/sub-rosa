@@ -98,6 +98,11 @@ pub struct RunAuto {
     /// in the journal; a run of a meeting without them (pushed out of
     /// memory, its row unreadable) counts no word as the person's.
     pub meeting_spec: Option<std::sync::Arc<crate::code::meeting::prints::SpecPrints>>,
+    /// The person's last turn to a run born of a meeting had a word of the
+    /// spec in it (lot C8.4, fourth pass): fragmented, it is no request of
+    /// theirs, not even its other words, and the judge leaves the call to
+    /// the person.
+    pub fragmented: bool,
 }
 
 /// The most of a tainting piece kept for the judge to read.
@@ -199,16 +204,18 @@ impl RunAuto {
     /// the judge reads.
     pub fn person_said(&mut self, words: PersonWords) {
         // In a run born of a meeting, the spec is never the person's, by its
-        // text and whatever the gesture (lot C8.4, third pass, M-a): only
-        // the words the person added outside it are. What remains of the
-        // turn comes back as a delivered piece, `other`, scanned.
+        // text and whatever the gesture (lot C8.4, third pass, M-a): a turn
+        // is theirs only when no word of it is the spec's; one that has any
+        // is fragmented, no request of theirs at all (fourth pass), and
+        // comes back whole as a delivered piece, `other`, scanned.
         let words = if self.from_meeting {
+            let kept = self
+                .meeting_spec
+                .as_ref()
+                .and_then(|spec| spec.persons_words(&words.typed));
+            self.fragmented = kept.is_none() && !words.typed.trim().is_empty();
             PersonWords {
-                typed: self
-                    .meeting_spec
-                    .as_ref()
-                    .map(|spec| spec.persons_words(&words.typed))
-                    .unwrap_or_default(),
+                typed: kept.unwrap_or_default(),
                 ..words
             }
         } else {

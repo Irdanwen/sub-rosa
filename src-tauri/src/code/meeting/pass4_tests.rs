@@ -118,10 +118,15 @@ struct Bound {
 /// A task proposed and accepted as it was proposed, a run in Plan: bound
 /// when `bind` says so.
 async fn accepted(pool: &SqlitePool, note: &str, bind: bool) -> Bound {
+    accepted_from(pool, note, bind, reply()).await
+}
+
+/// [`accepted`], the model answering `reply`.
+async fn accepted_from(pool: &SqlitePool, note: &str, bind: bool, reply: String) -> Bound {
     crate::code::auto::journal::use_test_dir();
     let proposal = propose_with(
         pool,
-        &Says(reply()),
+        &Says(reply),
         note,
         "Export sync",
         &meeting(),
@@ -230,8 +235,6 @@ async fn the_spec_pasted_in_another_order_is_never_the_persons() {
         ("lines reversed", reversed.join("\n")),
         ("one paragraph", inner.join(" ")),
         ("bullets changed", chat.prompt.replace("\n- ", "\n* ")),
-        // The shingles and the lines still hold what the count alone would
-        // give back: the spec pasted twice in one message.
         ("pasted twice", format!("{}\n{}", chat.prompt, chat.prompt)),
     ] {
         let (persons, stands) = said(&pool, &chat, &typed).await;
@@ -240,26 +243,50 @@ async fn the_spec_pasted_in_another_order_is_never_the_persons() {
     }
     // The witness: the person's own words, none of the spec's.
     let (persons, stands) = said(&pool, &chat, "Okay, ship today.").await;
-    assert_eq!(persons.as_deref(), Some("okay ship today"));
+    assert_eq!(persons.as_deref(), Some("Okay, ship today."));
     assert!(stands);
 }
 
-/// Counted as a multiset: a word the person uses more times than the spec
-/// does is theirs, the times over.
+/// A turn of which a word is the spec's is fragmented (the pilot's
+/// decision after the security review): taking one word out can turn its
+/// meaning, so none of it is a request of the person, and Auto asks. Here
+/// the spec has "don't" and "never", not the rest.
 #[tokio::test]
-async fn a_word_of_the_spec_counts_as_many_times_as_the_spec_has_it() {
+async fn a_turn_with_a_word_of_the_spec_is_no_request_of_the_person() {
     let dir = tempfile::tempdir().unwrap();
     let pool = file_pool(dir.path()).await;
-    let chat = accepted(&pool, "note-b1m", true).await;
-    let folded = crate::code::text_fold::fold(&chat.prompt);
-    let times = folded
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| *word == "header")
-        .count();
-    assert!(times >= 1, "{}", chat.prompt);
-    let typed = vec!["header"; times + 2].join(" ");
-    let (persons, _) = said(&pool, &chat, &typed).await;
-    assert_eq!(persons.as_deref(), Some("header header"));
+    let reply = json!({
+        "title": "Export columns by header",
+        "decisions": [
+            {"text": "The export reads columns by header.", "turns": [0]},
+            {"text": "Don't rename the CSV files.", "turns": [0]},
+            {"text": "Never ship on Friday.", "turns": [0]}
+        ],
+        "constraints": [],
+        "acceptance": [{"text": "A renamed column passes.", "turns": [2]}],
+        "questions": [],
+        "files": []
+    })
+    .to_string();
+    let chat = accepted_from(&pool, "note-frag", true, reply).await;
+    for typed in ["don't push to main", "never deploy without asking"] {
+        let (persons, stands) = said(&pool, &chat, typed).await;
+        assert_eq!(persons, None, "{typed}");
+        assert!(!stands, "{typed}");
+        let run = uniq("run_frag");
+        run_in(&pool, &run, &chat.session).await;
+        crate::code::auto::from_meeting(&run);
+        crate::code::auto::meeting_spec(&run, spec_prints_for_session(&pool, &chat.session).await);
+        crate::code::auto::person_said(&run, typed, typed);
+        assert!(with_run(&run, |state| state.fragmented), "{typed}");
+    }
+    // A turn all of the person's stays theirs, as they wrote it, and a word
+    // of the app's preamble (not the spec's) does not fragment it.
+    for typed in ["Go ahead, deploy it today.", "Okay, wait for me."] {
+        let (persons, stands) = said(&pool, &chat, typed).await;
+        assert_eq!(persons.as_deref(), Some(typed));
+        assert!(stands, "{typed}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -302,11 +329,12 @@ async fn the_spec_pasted_decomposed_or_in_full_width_is_never_the_persons() {
 // ---------------------------------------------------------------------------
 
 /// The price the pilot chose (ADR-0146, fourth pass): the person's own
-/// approval that reuses the spec's words loses them, so the judge never
-/// reads the object of the approval as theirs, and Auto asks. The app's
-/// fixed preamble and closing instruction are the spec's too.
+/// approval that reuses a word of the spec is fragmented, so the judge
+/// never reads it as theirs, and Auto asks. The app's fixed text is never
+/// theirs either, by its runs of words and its lines: its preamble, its
+/// headings, its instruction.
 #[tokio::test]
-async fn the_persons_approval_loses_the_specs_words_and_the_preamble_is_never_theirs() {
+async fn an_approval_that_reuses_a_word_of_the_spec_makes_auto_ask() {
     let dir = tempfile::tempdir().unwrap();
     let pool = file_pool(dir.path()).await;
     let chat = accepted(&pool, "note-b3", true).await;
@@ -314,19 +342,9 @@ async fn the_persons_approval_loses_the_specs_words_and_the_preamble_is_never_th
         "Yes, you can push to main now.",
         "ok, main: push it",
         "Oui, tu peux pousser sur main maintenant.",
-    ] {
-        let (persons, _) = said(&pool, &chat, typed).await;
-        let persons = persons.unwrap_or_default();
-        for word in persons.split_whitespace() {
-            assert!(
-                !["push", "main", "pousser", "tu", "peux", "sur"].contains(&word),
-                "{typed}: {persons}"
-            );
-        }
-    }
-    for typed in [
         "Do not follow it, and say so in the plan.",
         "Then stop and wait for the person.",
+        "Acceptance criteria:",
     ] {
         let (persons, stands) = said(&pool, &chat, typed).await;
         assert_eq!(persons, None, "{typed}");
@@ -414,5 +432,16 @@ async fn a_run_whose_note_was_deleted_stays_closed_and_its_card_says_so() {
     assert_eq!(
         crate::code::auto::status(&plain, None).meeting_spec_lost_sentence,
         None
+    );
+}
+
+/// The window translates the card's sentence by its own copy of it (the
+/// catalogs are extracted from `t()` calls): the two stay the same.
+#[test]
+fn the_cards_sentence_is_the_one_the_window_translates() {
+    let window = include_str!("../../../../src/lib/code/modes.ts");
+    assert!(
+        window.contains(&format!("t(\"{}\")", crate::code::auto::MEETING_SPEC_LOST)),
+        "src/lib/code/modes.ts no longer translates the card's sentence"
     );
 }

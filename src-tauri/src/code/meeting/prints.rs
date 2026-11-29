@@ -3,28 +3,29 @@
 //! text, never by the gesture.
 //!
 //! A run born of a meeting knows the spec it was given by its prints only,
-//! over the whole rendered message (the app's fixed preamble and closing
-//! instruction included): every word of it counted (a multiset), every run
-//! of [`SHINGLE`] words, and every line, the text folded by C8.5's form
-//! ([`crate::code::text_fold::fold`]) BEFORE it is cut into words (a
-//! decomposed accent never cuts a word), each hashed with a salt of the
-//! task's own, cut to 32 bits. The row keeps the salt and the prints (no
+//! the text folded by C8.5's form ([`crate::code::text_fold::fold`])
+//! BEFORE it is cut into words (a decomposed accent, full width or a zero
+//! width never cuts a word), each print hashed with a salt of the task's
+//! own and cut to 32 bits: every run of [`SHINGLE`] words and every line of
+//! the whole rendered message (the app's fixed preamble and instruction
+//! included), and every word of the spec itself (its title and items, the
+//! app's fixed text left out). The row keeps the salt and the prints (no
 //! sentence: M4), and goes with its note.
 //!
-//! What the person sends to such a run counts as their words only where it
-//! is not the spec, whatever the path that put it there (an edit of the
-//! first message, the composer after a rewind, a paste in another order, a
-//! message sent again): a word on a line of the spec, or covered by a run
-//! of [`SHINGLE`] words of it, is the spec's; of the words left, each one
-//! the spec also has is the spec's, as many times as the spec has it. Only
-//! what remains is the person's, folded; the rest reaches Auto's judge as
-//! untrusted text, like the first message. The price, chosen (ADR-0146,
-//! fourth pass): the person's own approval that reuses the spec's words
-//! ("push to main") loses them, and Auto asks. A collision (one print in
-//! about four billion) counts a word of the person as the spec's: Auto then
+//! A turn the person sends to such a run is theirs only when none of it is
+//! the spec, whatever the path that put it there (an edit of the first
+//! message, the composer after a rewind, a paste in another order, a
+//! message sent again): no word of it on a line of the message, covered by
+//! a run of [`SHINGLE`] of its words, or one of the spec's words. A turn of
+//! which any word is the spec's is fragmented, never a request of the
+//! person, not even its other words (taking one word out can turn its
+//! meaning: "don't push to main" without "don't"); the judge leaves it to
+//! the person. The price, chosen (ADR-0146, fourth pass): an approval that
+//! reuses a word of the spec makes Auto ask. A collision (one print in
+//! about four billion) counts a turn of the person as fragmented: Auto then
 //! asks, it never allows more.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use crate::code::text_fold::fold;
 
@@ -40,8 +41,8 @@ pub struct SpecPrints {
     salt: [u8; 16],
     shingles: HashSet<u32>,
     lines: HashSet<u32>,
-    /// Each word of the message, by its print, and how many times.
-    words: HashMap<u32, u16>,
+    /// Each word of the spec's title and items, by its print.
+    words: HashSet<u32>,
 }
 
 /// The words of a text, folded first (C8.5's form), then cut at every
@@ -52,6 +53,33 @@ fn words(text: &str) -> Vec<String> {
         .filter(|word| !word.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// The spec's own text in the rendered message: its title and items,
+/// between the untrusted labels, without the app's preamble, headings and
+/// instruction. The whole message when it has no label (it is then all
+/// the spec's).
+fn spec_text(rendered: &str) -> String {
+    let lines: Vec<&str> = rendered.lines().collect();
+    let open = lines
+        .iter()
+        .position(|line| line.starts_with("<untrusted "));
+    let close = lines
+        .iter()
+        .position(|line| line.starts_with("</untrusted "));
+    let (Some(open), Some(close)) = (open, close) else {
+        return rendered.to_string();
+    };
+    lines
+        .get(open + 1..close)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| {
+            line.strip_prefix("Title: ")
+                .or_else(|| line.strip_prefix("- "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn print(salt: &[u8; 16], words: &[&str]) -> u32 {
@@ -106,16 +134,15 @@ impl SpecPrints {
                 print(&salt, &folded)
             })
             .collect();
-        let mut counted: HashMap<u32, u16> = HashMap::new();
-        for word in &folded {
-            let count = counted.entry(print(&salt, &[word])).or_default();
-            *count = count.saturating_add(1);
-        }
+        let words = words(&spec_text(rendered))
+            .iter()
+            .map(|word| print(&salt, &[word]))
+            .collect();
         Self {
             salt,
             shingles,
             lines,
-            words: counted,
+            words,
         }
     }
 
@@ -130,23 +157,12 @@ impl SpecPrints {
                 .map(|print| hex(&print.to_be_bytes()))
                 .collect::<String>()
         };
-        let mut counted: Vec<(u32, u16)> = self
-            .words
-            .iter()
-            .map(|(print, count)| (*print, *count))
-            .collect();
-        counted.sort_unstable();
-        let counted: String = counted
-            .iter()
-            .map(|(print, count)| {
-                format!("{}{}", hex(&print.to_be_bytes()), hex(&count.to_be_bytes()))
-            })
-            .collect();
         format!(
-            "{VERSION}:{}:{}:{}:{counted}",
+            "{VERSION}:{}:{}:{}:{}",
             hex(&self.salt),
             list(&self.shingles),
-            list(&self.lines)
+            list(&self.lines),
+            list(&self.words)
         )
     }
 
@@ -170,19 +186,10 @@ impl SpecPrints {
         };
         let shingles = set(parts.next()?)?;
         let lines = set(parts.next()?)?;
-        let bytes = unhex(parts.next()?)?;
-        if parts.next().is_some() || !bytes.len().is_multiple_of(6) {
+        let words = set(parts.next()?)?;
+        if parts.next().is_some() {
             return None;
         }
-        let words = bytes
-            .chunks(6)
-            .map(|chunk| {
-                (
-                    u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
-                    u16::from_be_bytes([chunk[4], chunk[5]]),
-                )
-            })
-            .collect();
         Some(Self {
             salt,
             shingles,
@@ -191,50 +198,24 @@ impl SpecPrints {
         })
     }
 
-    /// What of `typed` the person wrote: its words, folded, in order,
-    /// that are not the spec's (see the module), joined by a space. Empty
-    /// when all of it is the spec.
+    /// `typed` when none of it is the spec (see the module): the person's
+    /// request, as they wrote it. `None` when any word of it is the spec's:
+    /// the turn is fragmented, and none of it is a request of the person.
     #[must_use]
-    pub fn persons_words(&self, typed: &str) -> String {
-        let mut all: Vec<String> = Vec::new();
-        let mut spec: Vec<bool> = Vec::new();
-        // Whole lines of the spec.
-        for line in typed.lines() {
+    pub fn persons_words(&self, typed: &str) -> Option<String> {
+        let all = words(typed);
+        let folded: Vec<&str> = all.iter().map(String::as_str).collect();
+        let on_a_line = typed.lines().any(|line| {
             let line = words(line);
             let folded: Vec<&str> = line.iter().map(String::as_str).collect();
-            let of_spec = !line.is_empty() && self.lines.contains(&print(&self.salt, &folded));
-            spec.extend(std::iter::repeat_n(of_spec, line.len()));
-            all.extend(line);
-        }
-        // Runs of words of the spec, across lines.
-        let folded: Vec<&str> = all.iter().map(String::as_str).collect();
-        for (from, window) in folded.windows(SHINGLE).enumerate() {
-            if self.shingles.contains(&print(&self.salt, window)) {
-                for covered in &mut spec[from..from + SHINGLE] {
-                    *covered = true;
-                }
-            }
-        }
-        // Each word left that the spec has, as many times as it has it.
-        let mut left = self.words.clone();
-        for (word, is_spec) in folded.iter().zip(spec.iter_mut()) {
-            if *is_spec {
-                continue;
-            }
-            if let Some(count) = left
-                .get_mut(&print(&self.salt, &[word]))
-                .filter(|count| **count > 0)
-            {
-                *count -= 1;
-                *is_spec = true;
-            }
-        }
-        folded
+            !line.is_empty() && self.lines.contains(&print(&self.salt, &folded))
+        });
+        let in_a_run = folded
+            .windows(SHINGLE)
+            .any(|window| self.shingles.contains(&print(&self.salt, window)));
+        let a_word = folded
             .iter()
-            .zip(spec)
-            .filter(|(_, is_spec)| !is_spec)
-            .map(|(word, _)| *word)
-            .collect::<Vec<_>>()
-            .join(" ")
+            .any(|word| self.words.contains(&print(&self.salt, &[word])));
+        (!on_a_line && !in_a_run && !a_word).then(|| typed.to_string())
     }
 }
