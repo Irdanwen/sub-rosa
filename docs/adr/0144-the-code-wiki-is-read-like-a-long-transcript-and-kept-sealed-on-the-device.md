@@ -589,3 +589,149 @@ times in 100.
 **No paid measure.** None was needed: the rules are proved by their
 properties, examples and mutants, and by the real CLI with a fake operator,
 with played models.
+
+## Addendum 2026-11-29: a wiki that holds on a large repository, sixth pass
+
+The fourth counter-review (`_pilot/audit-c83/rapport-pass4.md`) found that
+the wiki of a large repository could no longer be kept once complete (M9):
+a realistic wiki of this repository's copy (3 981 files, 43.4 MiB of text)
+took 143 MiB of JSON, past the 96 MiB the single sealed file held, and the
+trial write, sized by an estimate that ignored the vectors, passed anyway,
+so every question paid its vectors and its answer, kept nothing, took 34 s
+and wrote 146 MiB. It found the trial write doubled every question's writes
+(B23), four of its ten mutants alive in the lot (B24), and a file left out
+for its bytes never said (B25).
+
+**This corrects the fifth addendum.** It said "a disk with room for a trial
+and not for the wiki is refused before anything is paid". That held for the
+disk, not for the format: a wiki past the single file's bound was refused
+only by the save, after the spending. With this pass, nothing has a format
+bound the spending can reach: a part's bound and the folder's count are
+asked before anything is paid, and the room is the disk's.
+
+**Store shape 5: a sealed manifest and sealed parts (M9).** The wiki is
+cut in parts, **one per file of the folder** (its state, its passages, its
+page) and **one per page of a folder or of the architecture**: per file,
+because a file is what a change touches, what a reading reads again, and
+what a vector belongs to; a derived page on its own, because it is rewritten
+when any of its files changes. Each part holds its JSON without a vector and
+its vectors as a binary blob, little-endian `f32` (the pattern of
+`memory/recall.rs`), sealed with the account's envelope under the wiki's
+key, its additional data naming the folder, the part and the file it was
+written to (a new name at every write: an older envelope of the same part, put
+in the place of the one the manifest names, does not open, and nothing needs
+hashing to tell it). The manifest (`<id>.wiki`) is sealed the same way and
+names, for each part, its file, its size, the digest of its content (a part
+whose content did not change is not written again), and its pages.
+
+- **A save** writes only the parts whose content changed (by the digest of
+  their plaintext), each beside its place and renamed, then the manifest,
+  beside its place and renamed over the last, **last**; until that rename
+  the wiki on disk is the last one, whole. A save that fails at any write
+  removes the parts it wrote. The parts no manifest names any more go after
+  it (and leftovers of a stopped save after an hour).
+- **A manifest that names a part missing, of another size, of other bytes,
+  or that does not open** says so: `damaged_parts` and `damaged_pages` in the
+  state, a sentence in the note and the dock; those pages are to review,
+  never given (they are not loaded at all), and the next reading reads
+  their files again (paid, the file's part being gone). Without the key the
+  status sees a part gone or of another size (the state beside the manifest
+  lists each part's file and size); a part of the right size and other bytes
+  only with the key.
+- **An older shape is read again, and that reading is paid.** A wiki of
+  shapes 1 to 4 (the single sealed file) does not open as a manifest: it is a
+  wiki that is not there. The status says `older_shape`, and the dock that a
+  reading rebuilds it and is paid.
+- **The bounds, before anything is paid.** A part holds at most 6 MiB (one
+  envelope; on this repository's copy the largest part written is 0.8 MiB).
+  Its bound is known from the file alone (`store::chunk_bound`: at most one
+  passage per 16 lines, each with its text and a vector of BGE-M3's
+  dimension, and its page, whose sentences are now capped at 64 and whose
+  text at what its calls may write; a file past the bound that way is cut,
+  its definitions found, for its exact count): a file whose part would pass
+  it (a 192 KiB file of one-letter lines takes 10.8 MiB) is refused, named,
+  before any call, in the six languages. A folder of more files than the wiki reads (M = 4 000,
+  `source::MAX_FILES`) is refused before any call, its count said ("this
+  folder has N files the code wiki would read, and it reads at most M");
+  the status says it without refusing. M is set on the measure below.
+
+**The room, read, never written (B23).** The trial write of the wiki's size
+is removed. Before anything is paid, the wiki loaded and its index brought
+up to the snapshot (both free), the work's room is computed (`room_for`: the
+parts it may change, those of files cut again, read again, or where its
+vectors land, each at its bound, the folders' pages and the architecture for
+a reading, and the manifests; twice for a reading, which saves several
+times) and compared with the free space of the store's disk (`statfs` on
+macOS, `statvfs` elsewhere, `GetDiskFreeSpaceExW` on Windows), and its
+largest file with the process's `RLIMIT_FSIZE`. What can be told without the
+wiki (the count, each part's bound, a store that can be written: an empty
+file made and renamed under a name of its own, M8) is told before the
+folder's lock. A save that fails still stops the reading (fifth pass). "A
+full disk, nothing paid" is a test, with the free space read as 0; d8's new
+form (the free space compared with something else than what is written) is
+killed by a test that takes what a reading and a question leave on disk as
+the oracle: the room asked is never less, a disk one byte short of it is
+refused with nothing paid, and a disk with the room asked is not.
+
+**What is left out for its bytes is said (B25).** A file larger than
+192 KiB, not UTF-8, or holding a NUL is now `NotText`, not `Skipped`: the
+status, a reading's output (`not_text`, `not_text_count`, a sentence on
+stderr), an answer's note and the dock name it, as they name the files of
+several names; a file read, then turned Latin-1, is named in the note and
+its pages withheld.
+
+**The audit's tests in the lot (B24).** The fourth counter-review's tests of
+a big file changed far from its cited line (d1), a file at the top of the
+folder marked after the reading (d2), the property of M7 with its own oracle,
+and a reading of many files that stops at its first failed periodic save
+(d4a) are in the lot as written (`audit4_tests.rs`).
+
+**The measure (MEASURE_2026-11-29, the copy of this repository at b0edba342, no
+call: a wiki as a full reading leaves it, every passage and sentence with a
+1 024-dimension vector, then whole questions through the real path with a
+played model).**
+
+The wiki reads 3 978 files (3 994 found, the rest left out for their bytes
+or their names), 43.3 MiB of text, 61 357 vectors. Built with the app's
+crate and the crypto and JSON crates at `opt-level` 3 (the other
+dependencies unoptimized), the fourth counter-review's tool on b0edba342 in
+the same build beside it:
+
+| | b0edba342 (shape 4) | shape 5 |
+|---|---|---|
+| The wiki kept | no: 143.1 MiB of JSON, refused by the format | yes: 305.7 MiB on disk in 4 058 parts, the largest 0.8 MiB (its bound asked before anything is paid: 3.3 MiB, under 6 MiB) |
+| A question, nothing changed | 2.5 s, 145.6 MiB written (a trial of 97 MiB and a wiki it cannot keep), every vector paid again | 3.6 s, 3.2 MiB written (the manifest and the state), nothing paid again |
+| A question after one file changed | as above | 3.5 s, 3.3 MiB written (that file's part and the manifests) |
+| First save of the whole wiki | refused | 13.3 s (a synced write per part) |
+
+The vectors are kept whole: `f32` takes four times the bytes of the one-byte
+quantization of shape 4, hence most of the 305.7 MiB. A question's time goes
+to ranking every passage by its words (1.7 s), loading the parts (0.7 s,
+their opening 0.3 s), the snapshot (0.5 s) and the save (0.4 s). In a build
+whose crate is unoptimized, opening the parts alone takes 31 s; a release
+build of the same envelope opens the 306 MiB in 0.16 s. So M, the most files
+the wiki reads, stays 4 000: the largest repository the measure covers
+answers in under 4 s and writes only what changed.
+
+**Mutants (on the final code, a copy with its own target and os-june without
+debug information).** Two passages, the copy's own target (an APFS clone of the
+shared one, removed after), `CARGO_BUILD_JOBS=2`, the barrier identical
+before and after each, the lot's wiki tests as witnesses (101, then 102,
+green at each base). The pass's nine: a part written again while the
+manifest kept its old reference, a manifest written before its parts, an
+older version of a part opened in its place (the envelope no longer naming
+its file), a part missing or damaged not counted, the bounds asked after the
+first vectors, the free space compared with 23 bytes, the free space read in
+blocks rather than bytes, a file left out for its bytes not said: killed.
+The room counted without the files cut again survived the first passage (the
+test compared totals, and the parts' bounds are loose enough to hide one);
+a test now holds the parts a question writes, by key, against those its room
+counted, and it is killed. The fourth counter-review's ten: d1, d2 and d4a,
+which lived in the fifth pass's lot, are killed by its tests now in the lot;
+d2b, d3, d5, d6 and d7 killed; d4b killed by the test of the first failed save (its first run took its 1 200 s bound on a FIFO test of the third counter-review that made one writer for a file opened twice; the test now makes one for every opening, and d4b, run again, is killed in 137 s); d8, the trial written at
+23 bytes, has nothing left to mutate (no trial is written) and is replaced by
+the three forms above.
+
+**No paid measure.** None was needed: the store's size, time and writes do
+not depend on what a model writes, and the measure builds the wiki a reading
+would leave.

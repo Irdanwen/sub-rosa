@@ -1883,11 +1883,21 @@ a model, until a reading writes it again), and both are counted as stale. A
 **file of several names** (French *fichier à plusieurs noms*: a hard link,
 more than one name for one file, asked of the open descriptor) never enters
 the wiki, whatever it is; the status, a reading and an answer's note say
-which. `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
+which, as they say a file **not text** (French *pas du texte*: larger than
+192 KiB, not UTF-8, or holding a NUL byte), left out by name. It is kept as
+one sealed **manifest** and sealed **parts** (French *morceaux*: one per file
+of the folder, one per page of a folder or of the architecture, the vectors
+in binary): a save writes the parts that changed, then the manifest last; a
+part the manifest names that is missing or damaged makes its pages **to
+review**, never given until the next reading. A folder of more files than
+the wiki reads (4 000) is refused before anything is paid, its count said.
+`code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
 dock's Wiki tab the person's. An answer is the repository's text (trust label
 `repo`), never the person's word.
 _Avoid:_ "documentation" (the repository's own), "summary" (the long-form
-summary's), "memory" (the person's facts), "moved" (French *déplacée*) and
+summary's), "memory" (the person's facts), "chunk" in prose for a part (the
+code's word, not the reader's), "trial write" for what is asked before
+anything is paid (the free space is read, nothing is written, sixth pass), "moved" (French *déplacée*) and
 "ambiguous" for a citation, and "window" or "context" for what it keeps
 (the fourth and second passes' words, removed by the fifth: no citation is
 ever moved to another line), "stale"
