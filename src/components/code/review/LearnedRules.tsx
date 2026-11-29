@@ -4,13 +4,11 @@ import { IconPencil } from "central-icons/IconPencil";
 import { useEffect, useState } from "react";
 import {
   answerLearnedRule,
-  INSTRUCTION_KINDS,
-  type InstructionKind,
-  instructionKindLabel,
   type LearnedAnswer,
   type LearnedProposal,
   type LearnedRule,
   learnedOriginText,
+  learnedReadersText,
   learnedRuleText,
   learnedRunGone,
   listLearnedRules,
@@ -26,14 +24,15 @@ import { t } from "../../../lib/i18n";
  * AGENTS.md, where it shows as a change, and a permission rule asks first
  * or refuses from then on. A refused rule is not proposed again. The
  * button says that it writes AGENTS.md, and that the folder's trust is then
- * asked again (lot C8.5, second pass, B5).
+ * asked again (lot C8.5, second pass, B5). An instruction is the person's
+ * own sentence; a reminder of what they reverted is never accepted as it
+ * is, they write the rule (third pass, M1). The card says which engines
+ * read AGENTS.md in this folder (B1).
  */
 export function LearnedRules({ sessionId }: { sessionId: string }) {
   const [proposals, setProposals] = useState<LearnedProposal[]>([]);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-  const [draftKind, setDraftKind] = useState<InstructionKind>("never");
-  const [draftOver, setDraftOver] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -59,37 +58,26 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
   };
 
   const startEdit = (proposal: LearnedProposal) => {
-    if (proposal.rule.type === "instruction") {
-      setDraft(proposal.rule.object);
-      setDraftKind(proposal.rule.kind);
-      setDraftOver(proposal.rule.over ?? "");
-    } else {
-      setDraft(proposal.rule.pattern);
-    }
+    if (proposal.rule.type === "instruction") setDraft(proposal.rule.sentence);
+    else if (proposal.rule.type === "permission") setDraft(proposal.rule.pattern);
+    else setDraft("");
     setEditing(proposal.id);
   };
 
-  const draftReady = (proposal: LearnedProposal) =>
-    draft.trim() !== "" &&
-    (proposal.rule.type !== "instruction" || draftKind !== "prefer" || draftOver.trim() !== "");
-
   const saveEdit = (proposal: LearnedProposal) => {
-    if (!draftReady(proposal)) return;
-    const object = draft.trim();
+    const text = draft.trim();
+    if (text === "") return;
+    // A rule written for a reminder is the person's own sentence.
     const rule: LearnedRule =
-      proposal.rule.type === "instruction"
-        ? {
-            type: "instruction",
-            kind: draftKind,
-            object,
-            ...(draftKind === "prefer" ? { over: draftOver.trim() } : {}),
-          }
-        : { ...proposal.rule, pattern: object };
+      proposal.rule.type === "permission"
+        ? { ...proposal.rule, pattern: text }
+        : { type: "instruction", sentence: text };
     answer(proposal, { answer: "edit", rule });
   };
 
+  const writes = (proposal: LearnedProposal) => proposal.rule.type !== "permission";
   const acceptLabel = (proposal: LearnedProposal) =>
-    proposal.rule.type === "instruction" ? t("Accept and write AGENTS.md") : t("Accept");
+    writes(proposal) ? t("Accept and write AGENTS.md") : t("Accept");
 
   return (
     <section className="code-learned" aria-label={t("Rules learned from your review")}>
@@ -109,51 +97,26 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
           <li key={proposal.id} className="code-learned-item">
             {editing === proposal.id ? (
               <div className="code-learned-edit">
-                {proposal.rule.type === "instruction" ? (
-                  <select
-                    className="code-learned-input"
-                    aria-label={t("What the agent does")}
-                    value={draftKind}
-                    onChange={(event) => setDraftKind(event.target.value as InstructionKind)}
-                  >
-                    {INSTRUCTION_KINDS.map((kind) => (
-                      <option key={kind} value={kind}>
-                        {instructionKindLabel(kind)}
-                      </option>
-                    ))}
-                  </select>
-                ) : null}
                 <textarea
                   className="code-learned-input"
                   aria-label={
-                    proposal.rule.type === "instruction"
-                      ? t("What it applies to, in your words")
+                    writes(proposal)
+                      ? t("The rule, in one sentence of yours")
                       : t("The command or file pattern, as you want it")
                   }
                   value={draft}
                   rows={2}
                   onChange={(event) => setDraft(event.target.value)}
                 />
-                {proposal.rule.type === "instruction" && draftKind === "prefer" ? (
-                  <textarea
-                    className="code-learned-input"
-                    aria-label={t("What it is preferred to")}
-                    value={draftOver}
-                    rows={1}
-                    onChange={(event) => setDraftOver(event.target.value)}
-                  />
-                ) : null}
                 <div className="code-learned-actions">
                   <button
                     type="button"
                     className="btn btn-secondary"
-                    disabled={busy !== null || !draftReady(proposal)}
+                    disabled={busy !== null || draft.trim() === ""}
                     onClick={() => saveEdit(proposal)}
                   >
                     <IconCheckmark1Small size={14} aria-hidden />
-                    {proposal.rule.type === "instruction"
-                      ? t("Accept and write AGENTS.md")
-                      : t("Accept as written")}
+                    {writes(proposal) ? t("Accept and write AGENTS.md") : t("Accept as written")}
                   </button>
                   <button type="button" className="btn btn-ghost" onClick={() => setEditing(null)}>
                     {t("Cancel")}
@@ -162,7 +125,9 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
               </div>
             ) : (
               <>
-                <p className="code-learned-rule">{learnedRuleText(proposal.rule)}</p>
+                <p className="code-learned-rule">
+                  {learnedRuleText(proposal.rule, proposal.from.length)}
+                </p>
                 <p className="code-learned-origin">{learnedOriginText(proposal)}</p>
                 {learnedRunGone(proposal) ? (
                   <p className="code-learned-origin">
@@ -174,28 +139,37 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
                 {proposal.rule.type === "instruction" ? (
                   <p className="code-review-note">
                     {t(
-                      "Accepting writes this line into AGENTS.md. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
+                      "Accepting copies your sentence into AGENTS.md as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
                     )}
                   </p>
                 ) : null}
+                {proposal.rule.type === "instruction" && learnedReadersText(proposal) ? (
+                  <p className="code-review-note" data-readers="true">
+                    {learnedReadersText(proposal)}
+                  </p>
+                ) : null}
                 <div className="code-learned-actions">
+                  {proposal.rule.type === "reminder" ? null : (
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      disabled={busy !== null}
+                      onClick={() => answer(proposal, { answer: "accept" })}
+                    >
+                      <IconCheckmark1Small size={14} aria-hidden />
+                      {acceptLabel(proposal)}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn btn-secondary"
-                    disabled={busy !== null}
-                    onClick={() => answer(proposal, { answer: "accept" })}
-                  >
-                    <IconCheckmark1Small size={14} aria-hidden />
-                    {acceptLabel(proposal)}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
+                    className={
+                      proposal.rule.type === "reminder" ? "btn btn-secondary" : "btn btn-ghost"
+                    }
                     disabled={busy !== null}
                     onClick={() => startEdit(proposal)}
                   >
                     <IconPencil size={14} aria-hidden />
-                    {t("Edit")}
+                    {proposal.rule.type === "reminder" ? t("Write the rule") : t("Edit")}
                   </button>
                   <button
                     type="button"
@@ -213,13 +187,18 @@ export function LearnedRules({ sessionId }: { sessionId: string }) {
         ))}
         {kept.map((proposal) => (
           <li key={proposal.id} className="code-learned-item" data-kept="true">
-            <p className="code-learned-rule">{learnedRuleText(proposal.rule)}</p>
+            <p className="code-learned-rule">
+              {learnedRuleText(proposal.rule, proposal.from.length)}
+            </p>
             <p className="code-learned-origin">
               {proposal.written
-                ? t(
-                    "Accepted, written in {file}. Sub Rosa asks again whether you trust this folder.",
-                    { file: proposal.written },
-                  )
+                ? (learnedReadersText(proposal) ??
+                  (proposal.already_there
+                    ? t("Already in AGENTS.md: nothing was written.")
+                    : t(
+                        "Accepted, written in {file}. Sub Rosa asks again whether you trust this folder.",
+                        { file: proposal.written },
+                      )))
                 : t("Accepted, in force for this project.")}
             </p>
             {learnedRunGone(proposal) ? (

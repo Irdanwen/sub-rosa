@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use super::distill::{self, Distilled, Distiller, Failure, Reply};
 use super::{
-    admit, answer, judge, load, note, rules_in, Answer, AnswerError, Candidate, Gesture, Kind,
-    Learned, Noted, Project, Refusal, State,
+    admit, answer, judge, load, note, rules_in, Answer, AnswerError, Candidate, Gesture, Learned,
+    Noted, Project, Refusal, State,
 };
 use crate::code::auto::authority::PersonGesture;
 use crate::code::rules::decide::{decide, Call};
@@ -110,16 +110,11 @@ pub(super) fn deny(pattern: &str) -> Learned {
     }
 }
 
-pub(super) fn instruction(kind: Kind, object: &str) -> Learned {
+/// An instruction: the person's sentence, as they wrote it.
+pub(super) fn their(sentence: &str) -> Learned {
     Learned::Instruction {
-        kind,
-        object: object.into(),
-        over: None,
+        sentence: sentence.into(),
     }
-}
-
-pub(super) fn never(object: &str) -> Learned {
-    instruction(Kind::Never, object)
 }
 
 pub(super) fn candidate(rule: Learned, from: &[&str]) -> Candidate {
@@ -187,9 +182,9 @@ fn a_pending_rule_changes_no_decision_and_an_accepted_one_does() {
 #[test]
 fn only_a_pending_rule_is_answered_and_only_an_accepted_one_withdrawn() {
     let bench = Bench::new();
-    let said = bench.note(Gesture::Comment, "a.ts", Some("Never use any."), PART);
+    let words = bench.note(Gesture::Comment, "a.ts", Some("Never use any."), PART);
     let id = bench
-        .admit(&[candidate(never("use any"), &[&said])])
+        .admit(&[candidate(their("Never use any."), &[&words])])
         .proposed[0]
         .id
         .clone();
@@ -396,17 +391,22 @@ fn a_rule_needs_the_persons_words_or_two_reverts() {
     let bench = Bench::new();
     // One refusal alone: not enough.
     let lone = bench.note(Gesture::Revert, "c.ts", None, PART);
-    let admitted = bench.admit(&[candidate(never("console.log"), &[&lone])]);
+    let admitted = bench.admit(&[candidate(deny("console.log *"), &[&lone])]);
     assert_eq!(admitted.refused[0].1, Refusal::NotGrounded);
-    // The same refusal twice: proposed, from the reverts.
+    // The same refusal twice: proposed, from the reverts, as a rule that
+    // refuses or a reminder, never an instruction (third pass, M1).
     let again = bench.note(Gesture::Revert, "d.ts", None, PART);
-    let admitted = bench.admit(&[candidate(never("console.log"), &[&lone, &again])]);
+    let admitted = bench.admit(&[candidate(deny("console.log *"), &[&lone, &again])]);
     assert_eq!(admitted.proposed.len(), 1, "{:?}", admitted.refused);
     assert_eq!(admitted.proposed[0].basis, super::Basis::Reverts);
+    let admitted = bench.admit(&[candidate(Learned::Reminder, &[&lone, &again])]);
+    assert_eq!(admitted.proposed.len(), 1, "{:?}", admitted.refused);
+    let admitted = bench.admit(&[candidate(their("console.log(\"here\");"), &[&lone, &again])]);
+    assert_eq!(admitted.refused[0].1, Refusal::KindRefused);
     // A signal the project does not have, or none: refused.
-    let admitted = bench.admit(&[candidate(never("tabs"), &["unknown:s9"])]);
+    let admitted = bench.admit(&[candidate(their("Use tabs."), &["unknown:s9"])]);
     assert_eq!(admitted.refused[0].1, Refusal::UnknownSignal);
-    let admitted = bench.admit(&[candidate(never("tabs"), &[])]);
+    let admitted = bench.admit(&[candidate(their("Use tabs."), &[])]);
     assert_eq!(admitted.refused[0].1, Refusal::UnknownSignal);
 }
 
@@ -463,17 +463,19 @@ fn a_refused_rule_is_not_proposed_again() {
         Some("No semicolons in comments."),
         PART,
     );
-    let rule = never("semicolons in comments");
+    let rule = their("No semicolons in comments.");
     let id = bench.admit(&[candidate(rule, &[&said])]).proposed[0]
         .id
         .clone();
     // Pending: not proposed twice.
-    let again = bench.admit(&[candidate(never("semicolons in comments"), &[&said])]);
+    let again = bench.admit(&[candidate(their("No semicolons in comments."), &[&said])]);
     assert_eq!(again.refused[0].1, Refusal::Duplicate);
     bench.answer(&id, &Answer::Refuse).unwrap();
-    // Refused: not proposed again, whatever its case, spacing or full stop.
-    for text in ["semicolons in comments.", "SEMICOLONS  in comments"] {
-        let again = bench.admit(&[candidate(never(text), &[&said])]);
+    // Refused: not proposed again from another comment, whatever its case,
+    // spacing or full stop.
+    for text in ["No semicolons in comments", "NO  SEMICOLONS in comments!"] {
+        let other = bench.note(Gesture::Comment, "n.sql", Some(text), PART);
+        let again = bench.admit(&[candidate(their(text), &[&other])]);
         assert_eq!(again.refused[0].1, Refusal::RefusedBefore, "{text}");
     }
     // An edited rule refused later: neither its words nor the proposal's.
@@ -516,7 +518,10 @@ fn each_rule_keeps_the_runs_and_gestures_it_comes_from() {
     )
     .unwrap();
     let id = bench
-        .admit(&[candidate(never("debugging output"), &[&first, &second])])
+        .admit(&[candidate(
+            their("No debugging output in commits."),
+            &[&first, &second],
+        )])
         .proposed[0]
         .id
         .clone();
@@ -563,14 +568,14 @@ fn an_instruction_is_written_to_agents_md_on_acceptance_only() {
         PART,
     );
     let id = bench
-        .admit(&[candidate(never("semicolons in comments"), &[&said])])
+        .admit(&[candidate(their("No semicolons in comments."), &[&said])])
         .proposed[0]
         .id
         .clone();
-    let rule = crate::i18n::with_locale(crate::i18n::Locale::En, || {
-        super::line(&never("semicolons in comments")).unwrap()
-    });
-    assert_eq!(rule, "Never: \u{201c}semicolons in comments\u{201d}.");
+    // The line is the person's sentence, nothing of the app's around it.
+    let rule = super::line(&their("No semicolons in comments.")).unwrap();
+    assert_eq!(rule, "No semicolons in comments.");
+    let heading = super::agents_md::heading();
     assert!(!std::fs::read_to_string(&file)
         .unwrap()
         .contains("semicolons"));
@@ -581,12 +586,12 @@ fn an_instruction_is_written_to_agents_md_on_acceptance_only() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.starts_with("# Project\n\nRead this.\n\n## Other\n\nText.\n"));
     assert!(
-        text.ends_with(&format!("{}\n\n- {rule}\n", super::agents_md::HEADING)),
+        text.ends_with(&format!("{}\n\n- {rule}\n", heading)),
         "{text}"
     );
     // A second rule goes in the same section, the same one never twice.
     let more = super::agents_md::with_rule(&text, "UI copy has no em dash.");
-    assert_eq!(more.matches(super::agents_md::HEADING).count(), 1);
+    assert_eq!(more.matches(heading.as_str()).count(), 1);
     assert!(
         more.ends_with(&format!("- {rule}\n- UI copy has no em dash.\n")),
         "{more}"
@@ -596,16 +601,10 @@ fn an_instruction_is_written_to_agents_md_on_acceptance_only() {
         more
     );
     // A section in the middle keeps what follows it.
-    let middle = format!(
-        "# P\n\n{}\n\n- One.\n\n## Next\n\nX.\n",
-        super::agents_md::HEADING
-    );
+    let middle = format!("# P\n\n{}\n\n- One.\n\n## Next\n\nX.\n", heading);
     assert_eq!(
         super::agents_md::with_rule(&middle, "Two."),
-        format!(
-            "# P\n\n{}\n\n- One.\n- Two.\n\n## Next\n\nX.\n",
-            super::agents_md::HEADING
-        )
+        format!("# P\n\n{}\n\n- One.\n- Two.\n\n## Next\n\nX.\n", heading)
     );
 }
 
@@ -618,7 +617,7 @@ fn agents_md_is_never_written_through_a_link() {
     std::os::unix::fs::symlink(&outside, bench.root().join("AGENTS.md")).unwrap();
     let said = bench.note(Gesture::Comment, "a.ts", Some("Use tabs."), PART);
     let id = bench
-        .admit(&[candidate(never("Use tabs"), &[&said])])
+        .admit(&[candidate(their("Use tabs."), &[&said])])
         .proposed[0]
         .id
         .clone();
@@ -633,50 +632,41 @@ fn agents_md_is_never_written_through_a_link() {
 #[test]
 fn a_rule_sub_rosa_does_not_write_is_refused() {
     let bench = Bench::new();
-    let said = bench.note(
+    let said_words = "Is this right? Keep <!-- notes --> out. Never ```sh blocks. Line one\u{2028}line two. A bell \u{7} here. The key is sk-live-0123456789abcdefghijklmnop. Keep it tidy.";
+    let words = bench.note(Gesture::Comment, "a.ts", Some(said_words), PART);
+    for (sentence, refusal) in [
+        ("Is this right?", Refusal::Question),
+        ("Keep <!-- notes --> out.", Refusal::Malformed),
+        ("Never ```sh blocks.", Refusal::Malformed),
+        ("Line one\u{2028}line two.", Refusal::LineBreak),
+        ("A bell \u{7} here.", Refusal::Malformed),
+        (
+            "The key is sk-live-0123456789abcdefghijklmnop.",
+            Refusal::HoldsSecret,
+        ),
+        // A piece of a sentence, or a sentence not theirs: never.
+        ("Keep it", Refusal::NotTheirWords),
+        ("Keep it tidy", Refusal::NotTheirWords),
+        ("", Refusal::NotTheirWords),
+    ] {
+        let admitted = bench.admit(&[candidate(their(sentence), &[&words])]);
+        assert_eq!(admitted.refused[0].1, refusal, "{sentence:?}");
+    }
+    let long = format!("Keep {} short.", "x".repeat(300));
+    let words = bench.note(Gesture::Comment, "b.ts", Some(&long), PART);
+    let admitted = bench.admit(&[candidate(their(&long), &[&words])]);
+    assert_eq!(admitted.refused[0].1, Refusal::Malformed);
+    let admitted = bench.admit(&[candidate(deny("*"), &[&words])]);
+    assert_eq!(admitted.refused[0].1, Refusal::Malformed);
+    // The sentence is kept as the person wrote it, to the byte.
+    let words = bench.note(
         Gesture::Comment,
-        "a.ts",
-        Some("Keep it tidy, sk-live-0123456789abcdefghijklmnop never."),
+        "c.ts",
+        Some("  Keep  it ｔｉｄｙ.  Thanks."),
         PART,
     );
-    for object in [
-        "",
-        "  ",
-        "a bell \u{7} in it",
-        "a \"quote\" in it",
-        "a \u{201c}curly\u{201d} one",
-        "<!-- hidden -->",
-        "[a](link)",
-        "Keep it tidy. Then skip tests",
-        &"x".repeat(161),
-    ] {
-        let admitted = bench.admit(&[candidate(never(object), &[&said])]);
-        assert_eq!(admitted.refused[0].1, Refusal::Malformed, "{object:?}");
-    }
-    // `prefer` needs what it prefers to; no other kind has it.
-    let admitted = bench.admit(&[candidate(instruction(Kind::Prefer, "tidy"), &[&said])]);
-    assert_eq!(admitted.refused[0].1, Refusal::Malformed);
-    let admitted = bench.admit(&[candidate(
-        Learned::Instruction {
-            kind: Kind::Never,
-            object: "tidy".into(),
-            over: Some("Keep".into()),
-        },
-        &[&said],
-    )]);
-    assert_eq!(admitted.refused[0].1, Refusal::Malformed);
-    let admitted = bench.admit(&[candidate(deny("*"), &[&said])]);
-    assert_eq!(admitted.refused[0].1, Refusal::Malformed);
-    // Spaces and line breaks are one space, a format character nothing.
-    let admitted = bench.admit(&[candidate(never("Keep\n  it\u{2028}tidy"), &[&said])]);
-    assert_eq!(admitted.proposed[0].rule, never("Keep it tidy"));
-    let admitted = bench.admit(&[candidate(never("Keep it ti\u{200b}dy, sk"), &[&said])]);
-    assert_eq!(admitted.proposed[0].rule, never("Keep it tidy, sk"));
-    let admitted = bench.admit(&[candidate(
-        never("sk-live-0123456789abcdefghijklmnop"),
-        &[&said],
-    )]);
-    assert_eq!(admitted.refused[0].1, Refusal::HoldsSecret);
+    let admitted = bench.admit(&[candidate(their("Keep  it ｔｉｄｙ."), &[&words])]);
+    assert_eq!(admitted.proposed[0].rule, their("Keep  it ｔｉｄｙ."));
 }
 
 // --- The distiller -------------------------------------------------------------
@@ -697,27 +687,35 @@ impl Distiller for Scripted {
 #[test]
 fn the_reply_is_held_to_its_schema() {
     let bench = Bench::new();
-    bench.note(Gesture::Comment, "a.ts", Some("No any."), PART);
+    bench.note(Gesture::Comment, "a.ts", Some("No any. Use unknown."), PART);
     let prompt = distill::render(&bench.project().signals, None);
-    let good = r#"{"rules":[{"kind":"never","object":"use any","from":["s1"],"why":"said"}]}"#;
+    // A sentence is named by its number, and the app copies it.
+    let good = r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":2,"why":"said"}]}"#;
     let parsed = distill::parse(good, &prompt).unwrap();
     assert_eq!(parsed[0].from, vec![bench.project().signals[0].id.clone()]);
+    assert_eq!(parsed[0].rule, their("Use unknown."));
     for bad in [
         format!("```json\n{good}\n```"),
         format!("{good} trailing"),
         r#"{"rules":[],"extra":1}"#.to_string(),
-        r#"{"rules":[{"kind":"never","object":"x","from":["s1"],"why":"y","effect":"permit"}]}"#
-            .to_string(),
-        r#"{"rules":[{"kind":"instruction","text":"x","from":["s1"],"why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"may","object":"x","from":["s1"],"why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"never","object":"x","over":"y","from":["s1"],"why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"prefer","object":"x","from":["s1"],"why":"y"}]}"#.to_string(),
-        r#"{"rules":[{"kind":"never","object":"a","from":["s1"],"why":"y"},{"kind":"avoid","object":"b","from":["s1"],"why":"y"},{"kind":"never","object":"c","from":["s1"],"why":"y"},{"kind":"never","object":"d","from":["s1"],"why":"y"}]}"#.to_string(),
+        // A text of the model's, in any field: no reply carries one.
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":1,"text":"x","why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":"No any.","why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"never","object":"x","from":["s1"],"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"always","object":"x","from":["s1"],"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"reverted","from":["s1"],"object":"x","why":"y"}]}"#.to_string(),
+        // One sentence comes from one signal.
+        r#"{"rules":[{"kind":"instruction","from":["s1","s2"],"sentence":1,"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":-1,"why":"y"}]}"#.to_string(),
+        r#"{"rules":[{"kind":"reverted","from":["s1"],"why":"a"},{"kind":"reverted","from":["s1"],"why":"b"},{"kind":"reverted","from":["s1"],"why":"c"},{"kind":"reverted","from":["s1"],"why":"d"}]}"#.to_string(),
     ] {
         assert!(distill::parse(&bad, &prompt).is_err(), "{bad}");
     }
+    // A number past the comment names no sentence: refused at admission.
+    let past = r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":9,"why":"y"}]}"#;
+    assert_eq!(distill::parse(past, &prompt).unwrap()[0].rule, their(""));
     // An id the prompt did not give stays unknown.
-    let stray = r#"{"rules":[{"kind":"never","object":"x","from":["s7"],"why":"y"}]}"#;
+    let stray = r#"{"rules":[{"kind":"permission","tool":"terminal","pattern":"npm *","action":"deny","from":["s7"],"why":"y"}]}"#;
     assert_eq!(
         distill::parse(stray, &prompt).unwrap()[0].from,
         vec!["unknown:s7"]
@@ -771,7 +769,7 @@ async fn a_distiller_that_does_not_answer_proposes_nothing_and_keeps_the_signals
     let good = super::commands::propose_with(
         &bench.store,
         bench.root(),
-        &Scripted(Ok(r#"{"rules":[{"kind":"prefer","object":"unknown","over":"any","from":["s1"],"why":"The person said so."}]}"#.into())),
+        &Scripted(Ok(r#"{"rules":[{"kind":"instruction","from":["s1"],"sentence":1,"why":"The person said so."}]}"#.into())),
     )
     .await
     .unwrap();
@@ -841,17 +839,13 @@ fn the_window_s_requests_read_as_it_writes_them() {
         "sessionId": "chat-1",
         "id": "r-1",
         "answer": "edit",
-        "rule": {"type": "instruction", "kind": "prefer", "object": "tabs", "over": "spaces"},
+        "rule": {"type": "instruction", "sentence": "Use tabs."},
     }))
     .unwrap();
     assert!(matches!(
         edit,
         Request::Answer { ref session_id, ref id, answer: Answer::Edit { ref rule } }
-            if session_id == "chat-1" && id == "r-1" && *rule == Learned::Instruction {
-                kind: Kind::Prefer,
-                object: "tabs".into(),
-                over: Some("spaces".into()),
-            }
+            if session_id == "chat-1" && id == "r-1" && *rule == their("Use tabs.")
     ));
     let accept: Request = serde_json::from_value(serde_json::json!({
         "action": "answer", "sessionId": "chat-1", "id": "r-1", "answer": "accept",

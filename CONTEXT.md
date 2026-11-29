@@ -2126,24 +2126,30 @@ copy.
 **Learned rule** (French *règle apprise*) — a rule Sub Rosa proposes from
 the person's review of a code run (lot C8.5, ADR-0145): the parts they
 reverted, the comments they wrote and the fixes they asked for. Either an
-**instruction** or a **code rule** that asks first or denies, never allows,
-applied as an overlay that only makes an answer stricter. An instruction is
-never free text: it is an **instruction kind** (`never`, `ask_before`,
-`avoid`, `prefer`, `always`, a closed list where none permits; `always`, a
-convention to follow, only from the person's comment) and an object, and the
-app writes its line into the project's `AGENTS.md`, quoted in its own
-sentence, in the person's language (second pass, 2026-11-28). Its
-**basis** is what its card attributes it to: the person's comment (its
-object is then an excerpt of their words) or their reverts (`never` and
-`avoid` only, the object an excerpt of what was undone). It is proposed,
-never applied in silence: the person accepts, edits or refuses it, and a
-refused one is not proposed again. It comes from the person's words, or
-from the same refusal twice; text the agent or the repository wrote never
-makes one. Each keeps the runs and gestures it comes from. A **review
+**instruction**, a **code rule** that asks first or denies, never allows
+(applied as an overlay that only makes an answer stricter), or a
+**reminder**. An instruction is one whole sentence of the person's comment,
+copied into the project's `AGENTS.md` exactly as they wrote it, negations
+and all, as a bullet under a fixed heading ("From your reviews", in the
+person's language): the model only names the sentence by its number in the
+comment as the app split it, and never writes or rewrites it (third pass,
+2026-11-28). It is never written when the runtime's injection scanner would
+then ignore the whole file, and its card says which engines read
+`AGENTS.md` in that folder. Its **basis** is what its card attributes it
+to: the person's comment, or their reverts. Reverts alone never make an
+instruction: the same refusal twice proposes a code rule that asks or
+denies, or a reminder ("you reverted this twice; write the rule if you want
+one"), which the person answers by writing the rule themselves. A rule is
+proposed, never applied in silence: the person accepts, edits or refuses
+it, and a refused one is not proposed again (compared after `fold` and the
+confusables skeleton of UTS #39). Text the agent or the repository wrote
+never makes one. Each keeps the runs and gestures it comes from. A **review
 signal** is one such gesture as the app recorded it. A rule whose chat was
 deleted stays as the person answered it, and its card says so. _Avoid:_
-"learned permission", "auto-rule", "learned text" (an instruction has no
-text of its own), and "memory" (the person's facts, ADR-0009).
+"learned permission", "auto-rule", "instruction kind" (the kinds `never`,
+`ask_before`, `avoid`, `prefer` and `always` were removed in the third
+pass), "learned text" (an instruction has no text but the person's), and
+"memory" (the person's facts, ADR-0009).
 
 **Path out of the project** (`external_directory`) — a path a call names
 that, once `..`, `~` and links are followed, lies outside the working

@@ -7180,3 +7180,24 @@ ne rend une décision que plus stricte.
     `code/learned/pass2_tests.rs`, `corpus/probes.json` et
     `probe_replies.jsonl`, `file-size-ratchet.json` (`held`),
     `scripts/file-size-ratchet.mjs`, `src/test/file-size-rules.ts`.
+- **Troisième passe (2026-11-28, addendum de l'ADR-0145)** : une
+  instruction est une phrase entière de la personne, recopiée ; le modèle ne
+  fait que la désigner.
+  - `src-tauri/Cargo.toml` : dépendance directe `unicode-security` 0.1.3
+    (squelette des confusables UTS #39, MIT/Apache ; tire `unicode-script`).
+  - `src-tauri/src/i18n.rs` (fork) : `Locale::ALL` devient public (les six
+    titres de la section d'`AGENTS.md`).
+  - `src-tauri/src/code/cli/engine_run.rs`, `cli/mod.rs` (fork) :
+    `MAX_INSTRUCTIONS` et `INSTRUCTION_FILES` exportés dans le crate (la
+    carte dit si Claude Code et opencode liront la ligne).
+  - Fichiers fork ajoutés : `code/learned/context_scan.rs` (le scanner de
+    Hermes, ses motifs lus par `include_str!` dans
+    `code/auto/corpus/hermes_scanner/tools/threat_patterns.py`, livré
+    compilé dans l'app sous la licence MIT de Nous Research, voir le
+    `__init__.py` de ce dossier), `code/learned/pass3_tests.rs`,
+    `code/auto/corpus/hermes_scanner/agent_context.py` (le chargement
+    d'`AGENTS.md` du runtime figé, fixture de test). Retiré :
+    `corpus/system-v2.txt`.
+  - À la montée du runtime : si `threat_patterns.py` ou les deux fonctions
+    d'`agent_context.py` changent, les recopier (les deux tests de
+    comparaison le disent) et refaire la mesure.

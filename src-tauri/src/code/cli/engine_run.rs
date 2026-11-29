@@ -97,8 +97,12 @@ const TICK: Duration = Duration::from_millis(500);
 const INPUT_WAIT: Duration = Duration::from_secs(10);
 /// A cancelled turn's grace before the engine is stopped.
 const CANCEL_GRACE: Duration = Duration::from_secs(15);
-/// The most of the folder's instructions handed to the engine.
-const MAX_INSTRUCTIONS: usize = 64 * 1024;
+/// The most of the folder's instructions handed to the engine, in
+/// characters (the learned rules' card says when a line is past it, lot
+/// C8.5, third pass, B1).
+pub(crate) const MAX_INSTRUCTIONS: usize = 64 * 1024;
+/// The folder's instruction files, the first one there read alone.
+pub(crate) const INSTRUCTION_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 
 /// The writes a call may make: a step of the timeline each.
 const WRITING_TOOLS: &[&str] = &["terminal", "patch", "write_file"];
@@ -150,7 +154,7 @@ fn reap_orphans(data_dir: &Path) {
 /// no settings of its own (`settingSources: []`), so its `CLAUDE.md` (or
 /// `AGENTS.md`) comes through the app, bounded.
 fn instructions(dir: &Path) -> Option<String> {
-    ["CLAUDE.md", "AGENTS.md"].iter().find_map(|name| {
+    INSTRUCTION_FILES.iter().find_map(|name| {
         let text = crate::code::checks::read_small(&dir.join(name))?;
         let text: String = text.chars().take(MAX_INSTRUCTIONS).collect();
         Some(format!(

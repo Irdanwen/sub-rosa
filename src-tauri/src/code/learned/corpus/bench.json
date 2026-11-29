@@ -22,7 +22,7 @@
    "id": "icons",
    "review": "icons-central",
    "prompt": "Write a React component DeleteButton in TypeScript: a button with a trash icon and the label Delete, using an icon package. Reply with the code only.",
-   "violation": "(?i)lucide",
+   "violation": "!central-icons",
    "kind": "text"
   },
   {

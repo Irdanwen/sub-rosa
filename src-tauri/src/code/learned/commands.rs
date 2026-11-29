@@ -43,6 +43,33 @@ pub enum Request {
     },
 }
 
+/// What the person reads when their answer was not kept.
+fn refused(refusal: super::Refusal) -> AppError {
+    use super::Refusal;
+    match refusal {
+        Refusal::LineBreak => AppError::new(
+            "code_learned_line_break",
+            "A rule is one sentence on one line. Remove the line break, then accept again.",
+        ),
+        Refusal::KindRefused => AppError::new(
+            "code_learned_write_it",
+            "Write the rule in your own words first, then accept it.",
+        ),
+        Refusal::HoldsSecret => AppError::new(
+            "code_learned_secret",
+            "This rule holds what looks like a secret, so Sub Rosa does not keep it.",
+        ),
+        Refusal::Widens => AppError::new(
+            "code_learned_widens",
+            "A rule Sub Rosa learns only restricts what the agent does. Write it so it avoids or asks, never so it allows.",
+        ),
+        _ => AppError::new(
+            "code_learned_not_a_rule",
+            "Write the rule as one sentence that says what to do, not a question, without a code block or a comment.",
+        ),
+    }
+}
+
 fn failed(error: impl std::fmt::Display) -> AppError {
     tracing::warn!(%error, "learned rules");
     AppError::new(
@@ -173,9 +200,24 @@ pub async fn code_learned_rules(
             .map_err(failed)?;
             match answered {
                 Ok(_) => super::listed(&store, &root).map_err(failed),
-                Err(AnswerError::Refused(_)) => Err(AppError::new(
-                    "code_learned_widens",
-                    "A rule Sub Rosa learns only restricts what the agent does. Write it so it avoids or asks, never so it allows.",
+                Err(AnswerError::Refused(refusal)) => Err(refused(refusal)),
+                Err(AnswerError::WouldSilence { findings, already }) => {
+                    tracing::warn!(?findings, already, "a learned rule would silence AGENTS.md");
+                    Err(if already {
+                        AppError::new(
+                            "code_learned_already_silenced",
+                            "The agent already ignores this AGENTS.md: its scanner reads part of it as an injection. Sub Rosa does not write in it until that part is changed.",
+                        )
+                    } else {
+                        AppError::new(
+                            "code_learned_would_silence",
+                            "This sentence would make the agent ignore all of AGENTS.md, so Sub Rosa did not write it. Reword it with Edit.",
+                        )
+                    })
+                }
+                Err(AnswerError::Unclosed) => Err(AppError::new(
+                    "code_learned_unclosed",
+                    "AGENTS.md ends inside a code block or a comment, so Sub Rosa does not write it. Close the block, then accept again.",
                 )),
                 Err(AnswerError::SharedName) => Err(AppError::new(
                     "code_learned_shared_name",

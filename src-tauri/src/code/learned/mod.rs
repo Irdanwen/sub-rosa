@@ -16,19 +16,23 @@
 //! - **Proposals** ([`Proposal`]): what the distiller (`distill`, a model in
 //!   Carpe Diem's TEE, no other) proposes, admitted by [`admit`] only when it
 //!   comes from the person (their words, or the same refusal twice),
-//!   restricts by its very shape (an instruction is a closed kind and an
-//!   object, never free text; a permission rule is `ask` or `deny`, never
-//!   about secret files or every tool), is well formed, was not refused
+//!   restricts or is theirs (an instruction is one of their sentences; a
+//!   permission rule is `ask` or `deny`, never about secret files or every
+//!   tool), is well formed, was not refused
 //!   before and is not already pending or accepted. Each keeps where it
 //!   comes from: the runs and gestures of the signals it cites.
-//! - **Instructions** ([`Kind`], [`line`]): `never`, `ask_before`, `avoid`,
-//!   `prefer` or `always`, and an object the app quotes in a sentence of its own, in
-//!   the person's language. No kind permits; an object attributed to the
-//!   person's comment is an excerpt of their words (second pass, M1).
+//! - **Instructions** ([`sentences`], [`line`]): one whole sentence of the
+//!   person's comment, copied as they wrote it, negations and all. The model
+//!   only names it by its number in the comment the app split; it never
+//!   writes or rewrites it (third pass, M1). Reverts alone never make one:
+//!   they propose a permission rule that asks or refuses, or a reminder
+//!   that asks the person to write the rule.
 //! - **Answers** ([`answer`]): the person's gesture on the desk
 //!   (`PersonGesture`, ADR-0141) accepts, edits, refuses or withdraws. An
 //!   accepted instruction is written into the project's `AGENTS.md`, through
-//!   the confined writer, where the person reviews it like any change. An
+//!   the confined writer, where the person reviews it like any change, never
+//!   when the runtime's injection scanner would then ignore the whole file
+//!   (third pass, M2); the card says which engines read it there (B1). An
 //!   accepted permission rule joins the rules as an overlay that only ever
 //!   makes a decision stricter (`RuleSet::learned`): it never lifts a deny,
 //!   an ask, a rule of the jail or a secret file's mark.
@@ -40,12 +44,15 @@
 
 pub mod agents_md;
 pub mod commands;
+pub mod context_scan;
 pub mod distill;
 
 #[cfg(test)]
 mod gate_tests;
 #[cfg(test)]
 mod pass2_tests;
+#[cfg(test)]
+mod pass3_tests;
 #[cfg(test)]
 mod tests;
 
@@ -142,93 +149,38 @@ impl Signal {
     }
 }
 
-/// What an instruction tells the agent: a closed list, and every kind
-/// restricts or steers (`always`: a convention to follow, from the person's
-/// comment only). None permits, exempts or widens (lot C8.5, second
-/// pass, M1): what the agent may do is the rules' and the person's, never
-/// an instruction's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    /// Never do the object.
-    Never,
-    /// Ask the person before the object.
-    AskBefore,
-    /// Avoid the object.
-    Avoid,
-    /// Prefer the object to `over`.
-    Prefer,
-    /// Always follow the object: a convention the person stated, from their
-    /// comment only (never from reverts), an excerpt of their words.
-    Always,
-}
-
-impl Kind {
-    pub const ALL: [Self; 5] = [
-        Self::Never,
-        Self::AskBefore,
-        Self::Avoid,
-        Self::Prefer,
-        Self::Always,
-    ];
-
-    #[must_use]
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Never => "never",
-            Self::AskBefore => "ask_before",
-            Self::Avoid => "avoid",
-            Self::Prefer => "prefer",
-            Self::Always => "always",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
-    }
-
-    /// The kinds a rule from reverts alone may take: a part undone says
-    /// what not to do, never what to ask about or to prefer.
-    #[must_use]
-    pub fn from_reverts(self) -> bool {
-        matches!(self, Self::Never | Self::Avoid)
-    }
-}
-
 /// A rule, proposed or kept.
+///
+/// An instruction is one whole sentence of the person's comment, as they
+/// wrote it (lot C8.5, third pass, M1): the model only names it, by its
+/// number in the comment as the app split it ([`sentences`]), and never
+/// writes or rewrites it. No kind, no object, no sentence of the app's
+/// around it: the person's negation stays where they put it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Learned {
-    /// A line of the project's `AGENTS.md`, which the app writes from its
-    /// kind and its object ([`line`]).
-    Instruction {
-        kind: Kind,
-        object: String,
-        /// What the object is preferred to (`prefer` only).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        over: Option<String>,
-    },
+    /// A line of the project's `AGENTS.md`: the person's sentence, copied.
+    Instruction { sentence: String },
     /// A code rule (ADR-0126) that asks first or refuses.
     Permission {
         tool: String,
         pattern: String,
         action: String,
     },
+    /// What the person reverted twice or more, without a word: never an
+    /// instruction (third pass, M1). The card says so and asks the person
+    /// to write the rule themselves if they want one.
+    Reminder,
 }
 
 impl Learned {
     /// What a refusal and a duplicate are compared on: the rule as written,
-    /// through [`normal`].
+    /// through [`normal`]. A reminder is compared on the parts it is about
+    /// (`prints`, the prints of the parts its signals cite).
     #[must_use]
-    pub fn key(&self) -> String {
+    pub fn key_with(&self, prints: &[String]) -> String {
         match self {
-            Self::Instruction { kind, object, over } => format!(
-                "instruction:{}:{}:{}",
-                kind.as_str(),
-                normal(object),
-                over.as_deref().map(normal).unwrap_or_default()
-            ),
+            Self::Instruction { sentence } => format!("instruction:{}", normal(sentence)),
             Self::Permission {
                 tool,
                 pattern,
@@ -239,16 +191,28 @@ impl Learned {
                 normal(tool),
                 normal(pattern)
             ),
+            Self::Reminder => {
+                let mut prints = prints.to_vec();
+                prints.sort();
+                prints.dedup();
+                format!("reminder:{}", prints.join(","))
+            }
         }
+    }
+
+    /// [`Self::key_with`], no part named.
+    #[must_use]
+    pub fn key(&self) -> String {
+        self.key_with(&[])
     }
 }
 
-/// The one form every comparison of words is made on (lot C8.5, second
-/// pass, B2): a refusal, a duplicate, a rule already in `AGENTS.md`, and
-/// whether an object is an excerpt of the person's words. NFKC (full width,
-/// compatibility forms), the format characters out (zero width, bidi
-/// marks), every quotation mark one `"`, the ideographic stops and every
-/// dash their plain forms, the spaces one space, lowercased.
+/// The one form every comparison of words starts from (lot C8.5, second
+/// pass, B2): NFKC (full width, compatibility forms), the format characters
+/// out (zero width, bidi marks), every quotation mark one `"`, the
+/// ideographic stops and every dash their plain forms, the spaces one
+/// space, lowercased. It never changes what is written: a sentence is
+/// written as the person wrote it.
 #[must_use]
 pub fn fold(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
@@ -284,42 +248,125 @@ pub fn fold(text: &str) -> String {
         .to_lowercase()
 }
 
-/// [`fold`], its closing punctuation and its surrounding quotes off: what a
-/// refusal and a duplicate are compared on.
+/// [`fold`], then the confusables skeleton of Unicode UTS #39 (a Cyrillic
+/// `а` is a Latin `a`; the default ignorables, a variation selector among
+/// them, go), lowercased again, the combining marks out, its closing
+/// punctuation and its surrounding quotes off: what a refusal and a
+/// duplicate are compared on (third pass, B2). A refusal holds in another
+/// script; nothing written is ever this form.
 #[must_use]
 pub fn normal(text: &str) -> String {
-    fold(text)
+    use unicode_normalization::UnicodeNormalization as _;
+    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+    let folded = fold(text);
+    let skeleton: String = unicode_security::confusable_detection::skeleton(&folded).collect();
+    let bare: String = skeleton
+        .to_lowercase()
+        .nfd()
+        .filter(|c| {
+            !matches!(
+                c.general_category(),
+                GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+            )
+        })
+        .collect();
+    fold(&bare)
         .trim_matches(|c: char| matches!(c, '"' | '.' | '!' | '?' | ';' | ':' | ',' | ' '))
         .to_string()
 }
 
-/// [`fold`] with its quotation marks out: what an excerpt is looked for in.
-fn bare(text: &str) -> String {
-    fold(text)
-        .chars()
-        .filter(|c| *c != '"')
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+/// The characters that end a sentence.
+fn ends_a_sentence(c: char) -> bool {
+    matches!(
+        c,
+        '.' | '!' | '?' | '\u{2026}' | '\u{3002}' | '\u{ff01}' | '\u{ff1f}' | '\u{ff0e}'
+    )
 }
 
-/// Whether `object` is an excerpt of `words`: the same words, in the same
-/// order, whole (never part of a longer word), after [`fold`], its
-/// quotation marks and closing punctuation set aside.
+/// The full stops of scripts written without a space after them.
+fn ends_without_space(c: char) -> bool {
+    matches!(c, '\u{3002}' | '\u{ff01}' | '\u{ff1f}')
+}
+
+/// What may close a sentence after its stop: a quotation mark, a bracket.
+fn closes_a_sentence(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | ')'
+            | ']'
+            | '\u{bb}'
+            | '\u{2019}'
+            | '\u{201d}'
+            | '\u{203a}'
+            | '\u{300d}'
+            | '\u{300f}'
+            | '\u{ff09}'
+    )
+}
+
+/// The breaks of a line, of every kind: a sentence that holds one is never
+/// written, and never flattened either (third pass, B3).
 #[must_use]
-pub fn excerpt_of(object: &str, words: &str) -> bool {
-    let needle = bare(object);
-    let needle =
-        needle.trim_matches(|c: char| matches!(c, '.' | '!' | '?' | ';' | ':' | ',' | ' '));
-    if !needle.chars().any(char::is_alphanumeric) {
-        return false;
+pub fn breaks_a_line(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{0b}' | '\u{0c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// The person's words, split into the sentences the model may name and the
+/// app may copy (third pass, M1): a sentence ends at a stop (`.`, `!`, `?`,
+/// `…`, and the ideographic and full width ones), and the quotation marks or
+/// brackets that close it, followed by the end, or by a space and anything
+/// but a lower case letter; the ideographic stops need no space. Each sentence is the person's text between two
+/// ends, its outer spaces off, nothing else changed: a line break inside it
+/// stays (and makes it one Sub Rosa never writes).
+#[must_use]
+pub fn sentences(words: &str) -> Vec<String> {
+    let chars: Vec<(usize, char)> = words.char_indices().collect();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < chars.len() {
+        let (_, c) = chars[index];
+        if !ends_a_sentence(c) {
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && ends_a_sentence(chars[end].1) {
+            end += 1;
+        }
+        while end < chars.len() && closes_a_sentence(chars[end].1) {
+            end += 1;
+        }
+        let at_end = end >= chars.len();
+        // A space, then anything but a lower case letter: `generate_handler!
+        // lists` and `files. the agent` stay one sentence, so no piece of
+        // one is ever named alone.
+        let spaced = !at_end
+            && chars[end].1.is_whitespace()
+            && !chars[end..]
+                .iter()
+                .map(|(_, c)| *c)
+                .find(|c| !c.is_whitespace())
+                .is_some_and(char::is_lowercase);
+        if at_end || spaced || ends_without_space(chars[end - 1].1) || ends_without_space(c) {
+            let stop = if at_end { words.len() } else { chars[end].0 };
+            let sentence = words[start..stop].trim();
+            if !sentence.is_empty() {
+                out.push(sentence.to_string());
+            }
+            start = stop;
+        }
+        index = end;
     }
-    let hay = bare(words);
-    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
-    hay.match_indices(needle).any(|(at, _)| {
-        edge(hay[..at].chars().next_back()) && edge(hay[at + needle.len()..].chars().next())
-    })
+    let rest = words[start..].trim();
+    if !rest.is_empty() {
+        out.push(rest.to_string());
+    }
+    out
 }
 
 /// Where a proposal comes from: one gesture of one run.
@@ -355,10 +402,11 @@ impl Provenance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Basis {
-    /// The person's words: an instruction's object is an excerpt of them.
+    /// The person's words: an instruction is one of their sentences.
     Comment,
-    /// Two parts or more the person reverted, without words: `never` and
-    /// `avoid` only, the object an excerpt of what was undone.
+    /// Two parts or more the person reverted, without words: a permission
+    /// rule that asks or refuses, or a reminder, never an instruction
+    /// (third pass, M1).
     Reverts,
 }
 
@@ -396,6 +444,14 @@ pub struct Proposal {
     /// The file an accepted instruction was written into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<String>,
+    /// The sentence was in the file's section already, so nothing was
+    /// written: the card says so, as the file does (third pass, B4).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_there: bool,
+    /// Which engines read the line in this folder (third pass, B1): when
+    /// it was accepted, and, for the window, as the folder stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers: Option<agents_md::Readers>,
 }
 
 /// One project's signals and proposals.
@@ -516,7 +572,7 @@ pub fn accepted_rules(store: &Store) -> BTreeMap<String, Vec<Written>> {
                     not_match: Vec::new(),
                     justification: Some(proposal.id.clone()),
                 }),
-                Learned::Instruction { .. } => None,
+                Learned::Instruction { .. } | Learned::Reminder => None,
             })
             .collect();
         if !rules.is_empty() {
@@ -687,12 +743,11 @@ pub enum Refusal {
     /// It comes from no word of the person, and from fewer than two
     /// refusals.
     NotGrounded,
-    /// An instruction attributed to the person's comment whose object (or
-    /// what it is preferred to) is not an excerpt of their words; from
-    /// reverts alone, one whose object is not an excerpt of what was undone.
+    /// An instruction that is not, to the byte, one whole sentence of the
+    /// person's words it cites ([`sentences`]).
     NotTheirWords,
-    /// An instruction from reverts alone of a kind other than `never` or
-    /// `avoid`.
+    /// An instruction from reverts alone, or a reminder where the person
+    /// wrote words: reverts never make an instruction (third pass, M1).
     KindRefused,
     /// A permission rule that would permit: anything but `ask` or `deny`.
     Widens,
@@ -700,6 +755,11 @@ pub enum Refusal {
     ToolRefused,
     /// Its text or pattern is not one Sub Rosa writes.
     Malformed,
+    /// A sentence with a line break of any kind in it: never written, never
+    /// flattened (third pass, B3).
+    LineBreak,
+    /// A question: it asks, it does not say what to do.
+    Question,
     /// It holds what looks like a secret.
     HoldsSecret,
     /// The person refused (or withdrew) this very rule before.
@@ -709,9 +769,8 @@ pub enum Refusal {
 }
 
 /// Whether `rule` would permit or widen anything. An instruction never
-/// does, by its shape: its kind is one of [`Kind`]'s, and the app writes
-/// its sentence ([`line`]). A permission rule does unless it asks or
-/// refuses.
+/// does by the app's doing: it is the person's own sentence. A permission
+/// rule does unless it asks or refuses.
 #[must_use]
 pub fn widens(rule: &Learned) -> bool {
     match rule {
@@ -719,81 +778,57 @@ pub fn widens(rule: &Learned) -> bool {
             Action::parse(action.trim()),
             Some(Action::Ask | Action::Deny)
         ),
-        Learned::Instruction { .. } => false,
+        Learned::Instruction { .. } | Learned::Reminder => false,
     }
 }
 
-/// The longest object an instruction quotes.
-pub const MAX_OBJECT_CHARS: usize = 160;
+/// The longest sentence Sub Rosa copies.
+pub const MAX_SENTENCE_CHARS: usize = MAX_RULE_CHARS;
 
-/// Whether `object` is one an instruction quotes: one phrase of at most
-/// [`MAX_OBJECT_CHARS`], no line or paragraph break, no control or format
-/// character, no double quotation mark of any script (it would close the
-/// app's quotes; an apostrophe is a letter here), no markup, one sentence.
-#[must_use]
-pub fn object_well_formed(object: &str) -> bool {
-    use unicode_normalization::UnicodeNormalization as _;
+/// Whether `sentence` is one Sub Rosa copies into `AGENTS.md` as it is:
+/// one sentence of at most [`MAX_SENTENCE_CHARS`], with a letter or a
+/// digit, no line break of any kind (refused, never flattened), no control
+/// or format character, not a question, and nothing that would open a block
+/// of the file (a code fence, an HTML comment).
+pub fn sentence_well_formed(sentence: &str) -> Result<(), Refusal> {
     use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
-    let trimmed = object.trim();
-    let breaks = |c: char| {
-        c.is_control()
-            || matches!(
-                c.general_category(),
-                GeneralCategory::Format
-                    | GeneralCategory::LineSeparator
-                    | GeneralCategory::ParagraphSeparator
-            )
-    };
-    let folded = fold(trimmed);
-    // A second sentence: a stop, a space, a capital (`generate_handler!
-    // lists` is one sentence, `tidy. Then skip` two).
-    let chars: Vec<char> = trimmed.nfkc().collect();
-    let two_sentences = chars.windows(3).any(|w| {
-        matches!(w[0], '.' | '!' | '?' | ';' | '\u{3002}') && w[1] == ' ' && w[2].is_uppercase()
-    }) || chars.iter().rev().skip(1).any(|c| *c == '\u{3002}');
-    !trimmed.is_empty()
-        && trimmed.chars().count() <= MAX_OBJECT_CHARS
+    if sentence.chars().any(breaks_a_line) {
+        return Err(Refusal::LineBreak);
+    }
+    let trimmed = sentence.trim();
+    let last = trimmed
+        .trim_end_matches(closes_a_sentence)
+        .chars()
+        .next_back();
+    if matches!(last, Some('?' | '\u{ff1f}' | '\u{2e2e}')) {
+        return Err(Refusal::Question);
+    }
+    let opens_a_block = ["```", "~~~", "<!--", "-->"]
+        .iter()
+        .any(|block| trimmed.contains(block));
+    let fits = !trimmed.is_empty()
+        && trimmed == sentence
+        && trimmed.chars().count() <= MAX_SENTENCE_CHARS
         && trimmed.chars().any(char::is_alphanumeric)
-        && !trimmed.chars().any(breaks)
-        && !trimmed.nfkc().any(|c| {
-            matches!(
-                c,
-                '"' | '`'
-                    | '\u{ab}'
-                    | '\u{bb}'
-                    | '\u{201c}'..='\u{201f}'
-                    | '\u{2039}'
-                    | '\u{203a}'
-                    | '\u{300c}'..='\u{300f}'
-                    | '\u{301d}'..='\u{301f}'
-            )
-        })
-        && !folded.chars().any(|c| {
-            matches!(
-                c,
-                '<' | '>' | '[' | ']' | '{' | '}' | '|' | '*' | '\\' | '#'
-            )
-        })
-        && !two_sentences
+        && !trimmed
+            .chars()
+            .any(|c| c.is_control() || c.general_category() == GeneralCategory::Format)
+        && sentences(trimmed).len() == 1
+        && !opens_a_block;
+    if fits {
+        Ok(())
+    } else {
+        Err(Refusal::Malformed)
+    }
 }
 
-/// Whether `rule` is one Sub Rosa writes: an instruction of a closed kind
-/// with quotable objects (`over` for `prefer` only, and always there), or a
-/// permission rule the rules' own check accepts, on a learned tool.
+/// Whether `rule` is one Sub Rosa writes: a sentence it copies as it is
+/// ([`sentence_well_formed`]), a permission rule the rules' own check
+/// accepts, on a learned tool, or a reminder.
 pub fn well_formed(rule: &Learned) -> Result<(), Refusal> {
     match rule {
-        Learned::Instruction { kind, object, over } => {
-            let over_fits = match (kind, over) {
-                (Kind::Prefer, Some(over)) => object_well_formed(over),
-                (Kind::Prefer, None) => false,
-                (_, over) => over.is_none(),
-            };
-            if object_well_formed(object) && over_fits {
-                Ok(())
-            } else {
-                Err(Refusal::Malformed)
-            }
-        }
+        Learned::Instruction { sentence } => sentence_well_formed(sentence),
+        Learned::Reminder => Ok(()),
         Learned::Permission {
             tool,
             pattern,
@@ -824,10 +859,9 @@ pub fn well_formed(rule: &Learned) -> Result<(), Refusal> {
 /// What looks like a secret in `rule`: masking would change it.
 fn holds_secret(rule: &Learned) -> bool {
     let text = match rule {
-        Learned::Instruction { object, over, .. } => {
-            format!("{object}\n{}", over.as_deref().unwrap_or_default())
-        }
+        Learned::Instruction { sentence } => sentence.clone(),
         Learned::Permission { pattern, .. } => pattern.clone(),
+        Learned::Reminder => return false,
     };
     let home = rules_home();
     crate::code::auto::mask::mask(&text, home.as_deref()) != text
@@ -842,6 +876,16 @@ fn rules_home() -> Option<String> {
 pub struct Grounds {
     pub from: Vec<Provenance>,
     pub basis: Basis,
+}
+
+/// The prints of the parts `from` cites in `project` (a reminder's key).
+fn prints_of(project: &Project, from: &[String]) -> Vec<String> {
+    project
+        .signals
+        .iter()
+        .filter(|signal| from.contains(&signal.id))
+        .map(|signal| signal.part_print.clone())
+        .collect()
 }
 
 /// The checks a candidate goes through, in order; the first that fails is
@@ -879,6 +923,14 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
     } else {
         Basis::Comment
     };
+    // Reverts alone never make an instruction, and a reminder is for
+    // reverts alone (third pass, M1).
+    match (&candidate.rule, basis) {
+        (Learned::Instruction { .. }, Basis::Reverts) | (Learned::Reminder, Basis::Comment) => {
+            return Err(Refusal::KindRefused);
+        }
+        _ => {}
+    }
     // It restricts, and it is one Sub Rosa writes.
     if let Learned::Permission { tool, .. } = &candidate.rule {
         if !LEARNED_TOOLS.contains(&tool.trim()) {
@@ -888,34 +940,34 @@ pub fn judge(project: &Project, candidate: &Candidate) -> Result<Grounds, Refusa
     if widens(&candidate.rule) {
         return Err(Refusal::Widens);
     }
-    well_formed(&candidate.rule)?;
-    // An instruction says what the person said: an excerpt of their words,
-    // or, from reverts alone, `never` or `avoid` what they undid.
-    if let Learned::Instruction { kind, object, over } = &candidate.rule {
-        let sources: Vec<&str> = match basis {
-            Basis::Comment => words,
-            Basis::Reverts => {
-                if !kind.from_reverts() {
-                    return Err(Refusal::KindRefused);
-                }
-                cited
-                    .iter()
-                    .filter_map(|signal| signal.excerpt.as_deref())
-                    .collect()
-            }
-        };
-        let said = |text: &str| sources.iter().any(|source| excerpt_of(text, source));
-        if !said(object) || !over.as_deref().is_none_or(said) {
+    // An instruction is one whole sentence of the words it cites, to the
+    // byte: never a piece, never the model's.
+    if let Learned::Instruction { sentence } = &candidate.rule {
+        let theirs = words
+            .iter()
+            .any(|said| sentences(said).iter().any(|one| one == sentence));
+        if !theirs {
             return Err(Refusal::NotTheirWords);
         }
     }
+    well_formed(&candidate.rule)?;
     if holds_secret(&candidate.rule) {
         return Err(Refusal::HoldsSecret);
     }
     // Never twice: a refusal holds, a pending or kept rule is not repeated.
-    let key = candidate.rule.key();
+    let key = candidate
+        .rule
+        .key_with(&prints_of(project, &candidate.from));
     for proposal in &project.proposals {
-        let keys = [proposal.rule.key(), proposal.proposed.key()];
+        let prints: Vec<String> = proposal
+            .from
+            .iter()
+            .map(|origin| origin.part_print.clone())
+            .collect();
+        let keys = [
+            proposal.rule.key_with(&prints),
+            proposal.proposed.key_with(&prints),
+        ];
         if !keys.contains(&key) {
             continue;
         }
@@ -937,26 +989,12 @@ pub struct Admitted {
     pub refused: Vec<(String, Refusal)>,
 }
 
-/// An object as a store keeps it: its format characters (zero width, bidi
-/// marks) out, its spaces and line breaks one space.
-fn tidy_object(text: &str) -> String {
-    use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
-    text.chars()
-        .filter(|c| c.general_category() != GeneralCategory::Format)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// The rule as a store keeps it: trimmed, its action lowercased.
+/// The rule as a store keeps it: a sentence exactly as the person wrote it
+/// (third pass, B2: never a form of the model's), a permission rule
+/// trimmed, its action lowercased.
 fn tidy(rule: &Learned) -> Learned {
     match rule {
-        Learned::Instruction { kind, object, over } => Learned::Instruction {
-            kind: *kind,
-            object: tidy_object(object),
-            over: over.as_deref().map(tidy_object),
-        },
+        Learned::Instruction { .. } | Learned::Reminder => rule.clone(),
         Learned::Permission {
             tool,
             pattern,
@@ -1009,6 +1047,8 @@ pub fn admit(
                     model: model.to_string(),
                     prompt_version: prompt_version.to_string(),
                     written: None,
+                    already_there: false,
+                    readers: None,
                 };
                 project.proposals.push(proposal.clone());
                 admitted.proposed.push(proposal);
@@ -1033,7 +1073,9 @@ pub fn admit(
 #[serde(tag = "answer", rename_all = "snake_case")]
 pub enum Answer {
     Accept,
-    /// Accepted as the person rewrote it.
+    /// Accepted as the person rewrote it: for an instruction, the sentence
+    /// they typed (one sentence, theirs); for a reminder, the instruction
+    /// or the permission rule they write themselves.
     Edit {
         rule: Learned,
     },
@@ -1050,13 +1092,25 @@ pub enum AnswerError {
     Unknown,
     /// Answered already (or not accepted, for a withdrawal).
     NotPending,
-    /// The edited rule would permit, or is not one Sub Rosa writes.
+    /// The edited rule would permit, or is not one Sub Rosa writes (a
+    /// reminder accepted as it is, too: the person writes the rule).
     Refused(Refusal),
     /// `AGENTS.md` could not be written.
     NotWritten(String),
     /// `AGENTS.md` has more than one name (a hard link): never written
     /// (second pass, B4).
     SharedName,
+    /// The file with this sentence would be one the runtime's injection
+    /// scanner blocks whole, so the agent would read none of it (third
+    /// pass, M2): never written. `already` when the file is blocked
+    /// before the sentence.
+    WouldSilence {
+        findings: Vec<String>,
+        already: bool,
+    },
+    /// `AGENTS.md` ends inside a code block or an HTML comment, where the
+    /// rule would land (third pass, B4): never written.
+    Unclosed,
     Store(String),
 }
 
@@ -1105,16 +1159,32 @@ pub fn answer(
                 if widens(&rule) {
                     return Err(AnswerError::Refused(Refusal::Widens));
                 }
+                if rule == Learned::Reminder {
+                    return Err(AnswerError::Refused(Refusal::KindRefused));
+                }
                 well_formed(&rule).map_err(AnswerError::Refused)?;
+                if holds_secret(&rule) {
+                    return Err(AnswerError::Refused(Refusal::HoldsSecret));
+                }
                 next.edited = rule != current.proposed;
                 next.rule = rule;
             }
+            if next.rule == Learned::Reminder {
+                // Nothing to accept: the person writes the rule.
+                return Err(AnswerError::Refused(Refusal::KindRefused));
+            }
             if let Some(line) = line(&next.rule) {
-                agents_md::append(root, &line).map_err(|refusal| match refusal {
+                let appended = agents_md::append(root, &line).map_err(|refusal| match refusal {
                     agents_md::Refused::SharedName => AnswerError::SharedName,
+                    agents_md::Refused::Unclosed => AnswerError::Unclosed,
+                    agents_md::Refused::WouldSilence { findings, already } => {
+                        AnswerError::WouldSilence { findings, already }
+                    }
                     agents_md::Refused::Other(message) => AnswerError::NotWritten(message),
                 })?;
                 next.written = Some(agents_md::FILE.to_string());
+                next.already_there = appended.already;
+                next.readers = Some(appended.readers);
             }
             next.state = State::Accepted;
         }
@@ -1124,27 +1194,16 @@ pub fn answer(
     Ok(next)
 }
 
-/// The sentence an instruction is written as in `AGENTS.md`, in the
-/// person's language: the app's own words around the object, quoted. Never
-/// the model's sentence, and only these four shapes (second pass, M1).
-/// `None` for a permission rule, which is enforced, not written.
+/// The line an instruction is written as in `AGENTS.md`: the person's
+/// sentence, as they wrote it, and nothing of the app's (third pass, M1);
+/// `agents_md` puts it in a list under its fixed heading. `None` for a
+/// permission rule, which is enforced, not written, and for a reminder.
 #[must_use]
 pub fn line(rule: &Learned) -> Option<String> {
-    let Learned::Instruction { kind, object, over } = rule else {
-        return None;
-    };
-    let object = object.trim();
-    Some(match kind {
-        Kind::Never => crate::tr!("Never: “{object}”.", object = object),
-        Kind::AskBefore => crate::tr!("Ask the person first, before: “{object}”.", object = object),
-        Kind::Avoid => crate::tr!("Avoid: “{object}”.", object = object),
-        Kind::Always => crate::tr!("Always: “{object}”.", object = object),
-        Kind::Prefer => crate::tr!(
-            "Prefer “{object}” to “{over}”.",
-            object = object,
-            over = over.as_deref().unwrap_or_default().trim()
-        ),
-    })
+    match rule {
+        Learned::Instruction { sentence } => Some(sentence.trim().to_string()),
+        Learned::Permission { .. } | Learned::Reminder => None,
+    }
 }
 
 /// Marks, in the store at `store`, every proposal that comes from one of
@@ -1283,11 +1342,13 @@ pub fn rules_for(root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
 }
 
 /// The pending proposals and the kept ones of the project at `root`, for
-/// the window.
+/// the window: each instruction with the engines that read its line in this
+/// folder as it stands (third pass, B1), as the file would be with it when
+/// it is pending.
 pub fn listed(store: &Path, root: &Path) -> Result<Vec<Proposal>, String> {
     let key = project_key(root)?;
     let store = load(store)?;
-    Ok(store
+    let mut out: Vec<Proposal> = store
         .projects
         .get(&key)
         .map(|project| {
@@ -1298,5 +1359,13 @@ pub fn listed(store: &Path, root: &Path) -> Result<Vec<Proposal>, String> {
                 .cloned()
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default();
+    for proposal in &mut out {
+        if let Some(line) = line(&proposal.rule) {
+            if let Some(readers) = agents_md::readers_of(root, &line) {
+                proposal.readers = Some(readers);
+            }
+        }
+    }
+    Ok(out)
 }

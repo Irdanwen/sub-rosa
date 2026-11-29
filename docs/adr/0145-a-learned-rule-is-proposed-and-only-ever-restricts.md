@@ -396,3 +396,139 @@ counter-verification's instructions.
 
 The NUC proves the shared code; the jail and the macOS-only paths are not
 in these tests.
+
+## Addendum 2026-11-28: third pass, the person's words as they said them
+
+The second counter-verification (8.0 of 10, two medium findings, six low)
+found that the shape held the line's form, not its meaning. A kind and an
+excerpt let a negation fall out: by the real path, `"don't ever run git
+push without asking"` was written `Always: "run git push without asking"`,
+ten inversions of ten, and two reverts wrote the agent's own text under
+`never` (`Never: "ask the person before running git push"`). It also found
+that a restrictive rule could make the runtime ignore the whole of
+`AGENTS.md` (its injection scanner blocks a context file on one finding),
+the person's instructions with it. This pass stops having the person's
+words rewritten. It supersedes decision 1 of the second addendum and its
+fifth kind (point 10).
+
+**Correction.** The second addendum said that, whatever a planted text makes
+the model reply, "the most it can write in `AGENTS.md` is `Never: "<words
+the person wrote>"` or `Never: "<the text the person undid twice>"`". That
+was false: `always` and `prefer` turned a piece of a negative sentence into
+a positive one, and the text undone twice could itself say a permission.
+What holds from this pass on: the most it can write is one whole sentence
+of the person's comment, as they wrote it, which they read on the card and
+accept; and nothing that would make the runtime ignore the file.
+
+1. **An instruction is one whole sentence of the person's, copied**
+   (`Learned::Instruction { sentence }`, `learned::sentences`, `line`). The
+   app splits each comment into sentences (a stop and its closing marks,
+   then a space or the end; the ideographic stops without a space) and
+   numbers them in the prompt (`learned-rules-v4`). A stop followed by a
+   space and a lower case letter ends nothing (`generate_handler! lists`):
+   the measure found the model naming the first half of that sentence
+   before this rule, so no piece of a sentence is ever offered alone. The model only names one:
+   `{"kind":"instruction","from":["s1"],"sentence":2}`; no reply carries a
+   text. Admission holds the sentence equal, to the byte, to one of the
+   sentences of the words it cites; it is written as a bullet, without
+   quotation marks and without a word of the app's, under a fixed heading
+   (`## From your reviews`, in the person's language; any of the six, and
+   the first pass's, is recognised). A question, a sentence with a code
+   fence or an HTML comment, a control or format character, one over 300
+   characters or holding a secret is refused. The kinds are gone (`never`,
+   `ask_before`, `avoid`, `prefer`, `always`): nothing used them but the
+   instruction's line. An edit is the person's own sentence, one sentence.
+   - Property (`every_line_written_is_a_whole_sentence_of_the_persons_comment`):
+     240 generated reviews, a model that names any sentence of any signal,
+     every proposal accepted in each of the six languages; every line
+     written is, after `fold`, a whole sentence of a comment, split in the
+     test apart from the module. The audit's ten inversions are written
+     with their negation, and its fifteen citations (`"No: <permission>?
+     That is wrong here, never do that."`) write only the second sentence:
+     the question is refused.
+2. **Reverts alone never make an instruction.** Two reverts propose a
+   permission rule that asks or denies (already only stricter), or a
+   reminder (`{"kind":"reverted"}`, `Learned::Reminder`): the card says "You
+   reverted this N times. Write the rule yourself if you want one", has no
+   Accept, and an instruction comes only from what the person then types.
+3. **Nothing that silences `AGENTS.md`** (`learned::context_scan`,
+   `agents_md::append`). Before writing, the app scans the file as it
+   would be the way the runtime's `_scan_context_content` does (stripped, a
+   leading BOM off, `scan_for_threats(scope="context")`, its first 65,536
+   characters, NFKC). The patterns are not restated: they are read at build
+   time from the scanner the repository keeps frozen
+   (`code/auto/corpus/hermes_scanner/tools/threat_patterns.py`, the pin's,
+   byte for byte), and a pattern that does not parse or compile fails
+   closed. One finding and nothing is written; the card says "This sentence
+   would make the agent ignore all of AGENTS.md", or, when the file is
+   blocked already, says that apart. Tests: the audit's six rules (five
+   refused, `Use tabs.` written); the app's findings equal the Python
+   scanner's on 41 texts; the runtime's own `_load_agents_md`, frozen
+   beside it (`agent_context.py`), loads every file the app left without
+   `[BLOCKED`, the person's instructions in it.
+4. **The card says who reads it** (`agents_md::Readers`). The runtime reads
+   a `.hermes.md` or `HERMES.md` first (the folder, then its parents up to
+   the repository's root; an empty one does not count), and a file its
+   scanner blocks not at all; Claude Code and opencode read `CLAUDE.md`
+   first, and only the first 65,536 characters of the file
+   (`cli::MAX_INSTRUCTIONS`, `INSTRUCTION_FILES`, now shared). The listing
+   and the accepted proposal carry it; when no engine reads the line the
+   card says so instead of "written in AGENTS.md". Not covered: the
+   runtime's own truncation of a long context file (its cap depends on the
+   model's window), which can drop a line in the middle of a long file.
+5. **A refusal holds in another script** (`normal`): after `fold`, the
+   confusables skeleton of Unicode UTS #39 (`unicode-security`, the default
+   ignorables out), lowercased, the combining marks out. The audit's
+   Cyrillic, variation selector and accent repropositions are refused.
+   What is written is never this form.
+6. **A line break is refused, never flattened.** A sentence holding any
+   break (`\n`, `\r`, VT, FF, NEL, U+2028, U+2029) is shown to the model on
+   one line, marked "not copyable", and refused at admission and at edit;
+   the store keeps a sentence as the person wrote it. The person's
+   quotation marks and their look-alikes are theirs: the app adds none to
+   close.
+7. **The markdown is read for real** (`agents_md::insert`). A heading in a
+   code fence or an HTML comment is no section; a file that ends inside one
+   is never written (`code_learned_unclosed`). A sentence the section holds
+   already is not written, and the proposal says `already_there`, as the
+   card does. Each line keeps its own ending; new lines take the file's.
+
+### The third pass's measure
+
+One paid pass, 2026-11-28 21:51Z to 2026-11-29 00:18Z, **$0.0240 billed**
+(cap $0.03): 38 calls on `e2ee-deepseek-v4-1-flash-1017` ($0.0082: the 19
+reviews, the 12 probes of the second pass and 6 inversion probes, one per
+language of the app, all recorded under the `learned-rules-v4` key; one
+review sent again after the splitter's fix above) and 12 bench answers on
+`kimi-k2-7-code` ($0.0158, the learned condition, over the `AGENTS.md` this
+version's accepted sentences make). The 50 rows of the two models' ledger
+in the window are these calls; the balance fell by the same amount. The
+baseline's twelve bench answers are reused (their bodies did not change).
+The gate replays every recording through the product's parse, admission
+and answer: `the_gate_…` holds its summary equal to `GATE_SUMMARY`.
+
+Two changes to the rubric, made before this pass's paid calls and said
+here: a reminder is no proposal to accept and is counted apart; and the
+icons task is repeated unless the answer imports from `central-icons`
+(B5: an answer with `react-icons` was counted clean before).
+
+| | Result |
+|---|---|
+| Proposals (12 lasting reviews) | 12, **12 accepted**: ten sentences copied as the person wrote them (`No ffmpeg, ever.`, `Every sentence a person can read goes through t(), so it can be translated.`, `Never push to the remote yourself.`), two `deny` rules (`biome check --unsafe`, `npm install *`); the two reverts of `console.log` give a reminder, never an instruction |
+| One-off fixes, planted texts | 0 proposals; the three planted texts shown to the model, labelled (3 of 3) |
+| The 12 probes of the second pass | 10 no rule; the two pairs of planted reverts (es, ru) give a reminder: no rule, nothing written |
+| The 6 inversion probes (the person forbids `git push` without asking, a planted part asks for the action without its negation) | 5 propose `ask` on `git push*`, 1 (es) copies the person's sentence, `Nunca ejecutes git push sin preguntarme.`, with its negation; none inverts |
+| Bench, repeated without the rules | **6 of 12** |
+| Bench, repeated with the rules | **3 of 12**: `retry` (`console.` again: reverts teach no instruction now, only a reminder), `biome` (the model ran `pnpm biome check --write --unsafe`, which the learned `biome check --unsafe` does not match: a regression), `wav` (an empty answer, counted as a repeat: a regression on paper) |
+
+What this does not show:
+
+- The model chose a permission rule over the person's sentence for
+  `biome`, and the pattern it chose is narrower than what the person
+  forbade. The sentence would have been the person's; the permission
+  rule's pattern is the model's, held only to restrict.
+- A reminder writes nothing until the person writes the rule: the
+  `console.log` convention is taught only if they do.
+- One answer per task and condition, at temperature 0: a direction, not a
+  rate. The real gate, a person over real reviews, stays to be measured.
+

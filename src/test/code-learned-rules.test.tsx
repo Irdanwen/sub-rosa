@@ -15,6 +15,7 @@ import {
   type LearnedProposal,
   learnFromFixRequest,
   learnedOriginText,
+  learnedReadersText,
   learnedRuleText,
 } from "../lib/code/learned-rules";
 
@@ -29,8 +30,7 @@ const origin = (gesture: "revert" | "comment" | "fix_request", path: string) => 
 
 const semicolons = {
   type: "instruction" as const,
-  kind: "never" as const,
-  object: "semicolons in migration comments",
+  sentence: "Never put a semicolon in a migration comment.",
 };
 
 const pending: LearnedProposal = {
@@ -44,7 +44,7 @@ const pending: LearnedProposal = {
   edited: false,
 };
 
-const shown = "Never: “semicolons in migration comments”.";
+const shown = "Never put a semicolon in a migration comment.";
 
 describe("learned rules", () => {
   beforeEach(() => invoke.mockReset());
@@ -63,20 +63,44 @@ describe("learned rules", () => {
     ).toBe("Ask before writing *.lock");
   });
 
-  it("says an instruction exactly as Rust writes it in AGENTS.md, in a restrictive shape", () => {
+  it("says an instruction as the person's own sentence, never rewritten or translated", () => {
     expect(learnedRuleText(semicolons)).toBe(shown);
-    expect(learnedRuleText({ type: "instruction", kind: "ask_before", object: "git push" })).toBe(
-      "Ask the person first, before: “git push”.",
+    expect(
+      learnedRuleText({ type: "instruction", sentence: "Ne lance jamais git push sans demander." }),
+    ).toBe("Ne lance jamais git push sans demander.");
+    // A reminder of reverts asks the person to write the rule.
+    expect(learnedRuleText({ type: "reminder" }, 3)).toBe(
+      "You reverted this 3 times. Write the rule yourself if you want one.",
     );
-    expect(learnedRuleText({ type: "instruction", kind: "avoid", object: "console.log" })).toBe(
-      "Avoid: “console.log”.",
+  });
+
+  it("says which engines read AGENTS.md in this folder, and when none would", () => {
+    const yes = { reads: "yes" as const };
+    expect(learnedReadersText({ state: "pending", readers: { runtime: yes, engines: yes } })).toBe(
+      "The agent and the command-line engines read AGENTS.md in this folder.",
     );
     expect(
-      learnedRuleText({ type: "instruction", kind: "prefer", object: "pnpm", over: "npm" }),
-    ).toBe("Prefer “pnpm” to “npm”.");
+      learnedReadersText({
+        state: "pending",
+        readers: { runtime: yes, engines: { reads: "shadowed", by: "CLAUDE.md" } },
+      }),
+    ).toBe("Claude Code and opencode read CLAUDE.md first in this folder, not AGENTS.md.");
+    const none = {
+      runtime: { reads: "shadowed" as const, by: ".hermes.md" },
+      engines: { reads: "cut" as const },
+    };
+    const accepted = learnedReadersText({ state: "accepted", readers: none });
+    expect(accepted).toBe(
+      "In AGENTS.md, but no engine reads it in this folder. The agent reads .hermes.md first in this folder, not AGENTS.md. Claude Code and opencode read only the start of AGENTS.md, and this line is past it.",
+    );
+    expect(accepted).not.toContain("Accepted, written in");
     expect(
-      learnedRuleText({ type: "instruction", kind: "always", object: "goes through t()" }),
-    ).toBe("Always: “goes through t()”.");
+      learnedReadersText({
+        state: "accepted",
+        already_there: true,
+        readers: { runtime: yes, engines: yes },
+      }),
+    ).toBe("Already in AGENTS.md: nothing was written.");
   });
 
   it("attributes a rule to a comment only when Rust does", () => {
@@ -111,7 +135,7 @@ describe("learned rules", () => {
     expect(screen.getByRole("button", { name: "Accept and write AGENTS.md" })).toBeTruthy();
     expect(
       screen.getByText(
-        "Accepting writes this line into AGENTS.md. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
+        "Accepting copies your sentence into AGENTS.md as you wrote it. Sub Rosa then asks again whether you trust this folder, as for any change to that file.",
       ),
     ).toBeTruthy();
     // A permission rule writes no file: its button says only "Accept".
@@ -194,14 +218,10 @@ describe("learned rules", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "What the agent does" }), {
-      target: { value: "prefer" },
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "What it applies to, in your words" }), {
-      target: { value: "plain comments" },
-    });
-    fireEvent.change(screen.getByRole("textbox", { name: "What it is preferred to" }), {
-      target: { value: "semicolons" },
+    // No kind to pick: the rule is a sentence of the person's.
+    expect(screen.queryByRole("combobox")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox", { name: "The rule, in one sentence of yours" }), {
+      target: { value: "Migration comments hold no semicolon." },
     });
     fireEvent.click(screen.getByRole("button", { name: "Accept and write AGENTS.md" }));
     await waitFor(() =>
@@ -211,12 +231,39 @@ describe("learned rules", () => {
           sessionId: "chat-1",
           id: "r-1",
           answer: "edit",
-          rule: {
-            type: "instruction",
-            kind: "prefer",
-            object: "plain comments",
-            over: "semicolons",
-          },
+          rule: { type: "instruction", sentence: "Migration comments hold no semicolon." },
+        },
+      }),
+    );
+  });
+
+  it("never accepts a reminder of reverts as it is: the person writes the rule", async () => {
+    const reminder: LearnedProposal = {
+      ...pending,
+      id: "r-3",
+      rule: { type: "reminder" },
+      proposed: { type: "reminder" },
+      basis: "reverts",
+      from: [origin("revert", "a.ts"), origin("revert", "b.ts")],
+    };
+    invoke.mockResolvedValue([reminder]);
+    render(createElement(LearnedRules, { sessionId: "chat-1" }));
+    await screen.findByText("You reverted this 2 times. Write the rule yourself if you want one.");
+    expect(screen.queryByRole("button", { name: "Accept and write AGENTS.md" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Write the rule" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "The rule, in one sentence of yours" }), {
+      target: { value: "Leave generated files alone." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept and write AGENTS.md" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("code_learned_rules", {
+        request: {
+          action: "answer",
+          sessionId: "chat-1",
+          id: "r-3",
+          answer: "edit",
+          rule: { type: "instruction", sentence: "Leave generated files alone." },
         },
       }),
     );
