@@ -48,6 +48,7 @@ import logging
 import os
 import re
 import sqlite3
+import urllib.parse
 from pathlib import Path
 from typing import Any, Optional
 
@@ -136,14 +137,49 @@ def _ledger(home: Path) -> dict:
     return value
 
 
+class UnreadablePath(ValueError):
+    """A path no `file:` URI names safely: the read is refused, never taken
+    for an empty answer such as "no parent" (lot X1, third pass, B-J)."""
+
+
+def _quoted(text: str) -> str:
+    try:
+        return urllib.parse.quote(text.replace("\\", "/"), safe="/", errors="strict")
+    except UnicodeEncodeError as error:
+        raise UnreadablePath(f"Sub Rosa cannot read the database at {text!r}: its name is not valid text.") from error
+
+
+def windows_uri(text: str) -> str:
+    r"""The `file:` URI of the absolute Windows path `text`, built by hand so
+    its test runs on every system (lot X1, third pass, B-J). `\\?\C:\x` and
+    `C:\x` give `file:///C:/x`; `\\?\UNC\server\share\x` and
+    `\\server\share\x` give `file:////server/share/x`, an empty authority
+    then the share, which SQLite opens as `\\server\share\x` (it refuses
+    any authority but `localhost`, which would drop the server). Every
+    character a URI reads (`?`, `#`, `%`, a space, any non-ASCII) is
+    escaped from its UTF-8 bytes. Any other form (a device path `\\.\`, a
+    volume `\\?\Volume{...}\`, a relative path) raises `UnreadablePath`."""
+    text = text.replace("/", "\\")
+    if text.startswith("\\\\?\\UNC\\"):
+        text = "\\\\" + text[8:]
+    elif text.startswith("\\\\?\\"):
+        text = text[4:]
+    if len(text) >= 3 and text[0].isascii() and text[0].isalpha() and text[1:3] == ":\\":
+        return "file:///" + text[:2] + _quoted(text[2:])
+    parts = text[2:].split("\\")
+    if text.startswith("\\\\") and len(parts) >= 2 and parts[0] not in ("", ".", "?") and parts[1]:
+        return "file:////" + _quoted(text[2:])
+    raise UnreadablePath(f"Sub Rosa cannot read the database at {text!r}: a path of this form cannot be opened safely.")
+
+
 def _read_only_uri(path: Path) -> str:
     r"""The `file:` URI that opens `path` read-only. Every character a URI
-    reads (`?`, `#`, `%`) is escaped by `Path.as_uri`, never pasted into it:
-    a home whose path held one opened another file (lot X1, second pass).
-    Windows' verbatim prefix (`\\?\`), which a URI cannot hold, goes first."""
+    reads (`?`, `#`, `%`) is escaped, never pasted into it: a home whose
+    path held one opened another file (lot X1, second pass). On Windows the
+    URI is `windows_uri`'s, a share's included (third pass, B-J)."""
     text = os.path.abspath(str(path))
-    if os.name == "nt" and text.startswith("\\\\?\\") and not text.startswith("\\\\?\\UNC\\"):
-        text = text[4:]
+    if os.name == "nt":
+        return windows_uri(text) + "?mode=ro"
     return Path(text).as_uri() + "?mode=ro"
 
 
