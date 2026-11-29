@@ -7255,6 +7255,9 @@ l'étape de l'appel, comme des changements à relire.
   `hermes/subrosa_code.py` (`STUDIO_TOOL`, `studio_refusal`, le devis non
   encadré), `src/lib/code/trust-sources.json` (les deux outils `other`),
   `code/auto/authority_tests.rs` (un 5e faiseur de `PersonGesture`),
+  `code/guard/mod.rs` (`reserved_usd`, `SpentReader`, `try_reserve_side`,
+  `settle_side` : **hunks identiques** à ceux de C8.3, à ne garder qu'une
+  fois à la fusion ; `guard_of_run` de C8.3 n'est pas repris),
   `code/mod.rs`, `code/service/tests.rs`,
   `src/components/agent/CodeModeControls.tsx`, `src/locales/*.json`.
 - **À la re-fusion** : la liste `MAKERS` gagne `studio/commands.rs` (la

@@ -69,13 +69,21 @@ Doing it from the run raises four questions the plan's pilot named:
    Build and Auto alike wait for the person: Auto's judge is never asked,
    because the rules see an MCP tool as mode-only and the card is the
    app's, not the runtime's approval.
-3. **The cost is the run's, said before.** The quote states it; the card
-   repeats it; the quote must fit what the run's budget has left before the
-   card is shown and again before sending. What is counted
-   (`RunGuard::record_side_cost`) is the operator's
-   `x-carpe-cost-usdc-micro`; without it, the quote, on a success or a
-   server error (the operator may have charged), and nothing on a request
-   it refused (4xx). Counted whatever the picture became.
+3. **The cost is the run's, said before, held before it is spent.** The
+   quote states it; the card repeats it; the quote must fit what the run's
+   budget has left before the card is shown. After the person's Generate,
+   and before anything is sent, the quote is **held** of the budget in one
+   step under the guard's lock (`RunGuard::try_reserve_side`, lot C8.3's
+   hold for the code wiki, the same hunk): requests answered together
+   never pass on the same remainder, and one that does not fit is refused
+   unsent. The hold then **settles** at what the request cost
+   (`settle_side`): the operator's `x-carpe-cost-usdc-micro`, counted even
+   above the quote; without it, the quote, on a success or a server error
+   (the operator may have charged); nothing on a request it refused (4xx),
+   whose hold is given back whole. Nothing returns between the hold and
+   its settling. (A check of the budget apart from its adding was the
+   first version; the coordinator's security review of 2026-11-29 found
+   that two generations answered together both passed it.)
 4. **No fallback, fail closed.** The model is the agent's choice, sent
    exactly; a model the table does not price for that kind (an edit model
    for a picture from nothing, a picture model for an edit) is refused with
@@ -99,7 +107,10 @@ Doing it from the run raises four questions the plan's pilot named:
    alpha channel) and writes each size with Lanczos; the files go through
    the timeline store's fenced root (descriptors, no link followed, no git
    folder the store knows written into) inside `while_call_open` of the
-   generate call: the step records them, the provenance journal with it
+   generate call, on the blocking pool (the code service answers every
+   runtime from one thread: a render or the secret index's walk there
+   would stall every run's step, measured as a 30 s timeout of another
+   call's `/step/begin`): the step records them, the provenance journal with it
    (ADR-0131), the review lists them, the timeline undoes them. Nothing is
    written by the model or the agent.
 7. **What the Studio returns is untrusted text.** Both tools are labelled

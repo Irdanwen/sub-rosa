@@ -58,6 +58,8 @@ fn pricing() -> Value {
         {"model": "cheap-image", "type": "image", "costCredits": 0.3},
         {"model": "refused-model", "type": "image", "costUsd": 0.01},
         {"model": "boom-model", "type": "image", "costUsd": 0.02},
+        {"model": "slow-image", "type": "image", "costUsd": 0.0055},
+        {"model": "dearer-image", "type": "image", "costUsd": 0.004},
         {"model": "qwen-image-2-1-turbo-edit", "type": "imageEdit", "costUsd": 0.011},
     ]})
 }
@@ -143,6 +145,26 @@ fn serve(mut stream: std::net::TcpStream, seen: &Mutex<Vec<Seen>>) {
                 br#"{"error":"this model is not available"}"#,
             ),
             Some("boom-model") => respond(&mut stream, 503, &[json_type], br#"{"error":"busy"}"#),
+            // Slow enough that requests answered together are all in flight
+            // at once; or billed above its quote.
+            Some(model @ ("slow-image" | "dearer-image")) => {
+                if model == "slow-image" {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                let encoded = base64::engine::general_purpose::STANDARD.encode(&*PICTURE);
+                let answer = json!({"id": "x", "images": [encoded]});
+                let cost = if model == "slow-image" {
+                    "5500"
+                } else {
+                    "9000"
+                };
+                respond(
+                    &mut stream,
+                    200,
+                    &[json_type, (operator::COST_HEADER, cost.into())],
+                    answer.to_string().as_bytes(),
+                );
+            }
             _ => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&*PICTURE);
                 let answer = json!({"id": "x", "images": [encoded]});
@@ -198,7 +220,9 @@ fn paid_for(prompt: &str) -> Vec<Seen> {
         .lock()
         .unwrap()
         .iter()
-        .filter(|seen| seen.path.contains("/image/") && seen.body["prompt"] == prompt)
+        .filter(|seen| {
+            seen.method == "POST" && seen.path.contains("/image/") && seen.body["prompt"] == prompt
+        })
         .cloned()
         .collect()
 }
@@ -337,6 +361,19 @@ impl Run {
                 return card;
             }
             assert!(Instant::now() < until, "no card was shown");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The `count` cards the window would read, once they all wait.
+    fn cards(&self, count: usize) -> Vec<super::Card> {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let cards = super::cards_for(&self.session);
+            if cards.len() >= count {
+                return cards;
+            }
+            assert!(Instant::now() < until, "{} of {count} cards", cards.len());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -563,6 +600,126 @@ fn a_call_that_ended_before_the_answer_writes_nothing() {
     assert!(!run.root.join("ios").exists());
     // What was bought is still counted.
     assert!((run.guard.spent_usd() - 0.0055).abs() < 1e-9);
+}
+
+// --- the budget, held before anything is sent --------------------------------
+
+/// Generates answered together never pass the run's budget: each quote is
+/// held of it in one step under the guard's lock before its request goes,
+/// so of five answered at once with room for two, two are sent.
+#[test]
+fn generations_answered_together_never_pass_the_budget() {
+    let run = run_of("together", Driver::App, 0.012);
+    let prompts: Vec<String> = (0..5)
+        .map(|n| format!("A slow icon number {n}, answered together"))
+        .collect();
+    let mut waiting = Vec::new();
+    for (n, prompt) in prompts.iter().enumerate() {
+        let (status, quote) = run.quote(icon_request(prompt, "slow-image"));
+        assert_eq!(status, 200, "{quote}");
+        let id = quote["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            run.step("begin", &format!("call-together-{n}"), &id)["tracked"],
+            true
+        );
+        waiting.push((id.clone(), run.generate(&id)));
+    }
+    let cards = run.cards(5);
+    let barrier = Arc::new(std::sync::Barrier::new(cards.len()));
+    let answering: Vec<_> = cards
+        .into_iter()
+        .map(|card| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                super::answer(
+                    &card.id,
+                    super::Answer::Generate(PersonGesture::for_tests()),
+                )
+            })
+        })
+        .collect();
+    for answered in answering {
+        assert!(answered.join().unwrap());
+    }
+    let mut made = 0;
+    for (n, (id, thread)) in waiting.into_iter().enumerate() {
+        let (_, answer) = thread.join().unwrap();
+        if answer["generated"] == true {
+            made += 1;
+        } else {
+            assert_eq!(answer["code"], "code_studio_budget", "{answer}");
+        }
+        let _ = run.step("end", &format!("call-together-{n}"), &id);
+    }
+    let sent: usize = prompts.iter().map(|p| paid_for(p).len()).sum();
+    assert_eq!((made, sent), (2, 2));
+    assert!(
+        run.guard.spent_usd() <= 0.012 + 1e-9,
+        "{}",
+        run.guard.spent_usd()
+    );
+    assert!((run.guard.spent_usd() - 0.011).abs() < 1e-9);
+}
+
+/// A request the operator refused, and did not charge, gives its hold
+/// back: the budget it held is there for the next ones.
+#[test]
+fn a_hold_is_given_back_when_nothing_was_charged() {
+    let run = run_of("released", Driver::App, 0.012);
+    let one = |prompt: &str, model: &str, call: &str| {
+        let id = run.quote(icon_request(prompt, model)).1["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(run.step("begin", call, &id)["tracked"], true);
+        let waiting = run.generate(&id);
+        let card = run.card();
+        assert!(super::answer(
+            &card.id,
+            super::Answer::Generate(PersonGesture::for_tests())
+        ));
+        let (_, answer) = waiting.join().unwrap();
+        let _ = run.step("end", call, &id);
+        answer
+    };
+    let refused = one(
+        "An owl icon, refused and not charged",
+        "refused-model",
+        "call-r0",
+    );
+    assert_eq!(refused["generated"], false, "{refused}");
+    assert_eq!(run.guard.spent_usd(), 0.0);
+    for (n, prompt) in ["An owl icon, first after", "An owl icon, second after"]
+        .iter()
+        .enumerate()
+    {
+        let made = one(prompt, "z-image-turbo", &format!("call-r{}", n + 1));
+        assert_eq!(made["generated"], true, "{prompt}: {made}");
+    }
+    assert!((run.guard.spent_usd() - 0.011).abs() < 1e-9);
+}
+
+/// A request billed above its quote is counted at what it cost.
+#[test]
+fn a_cost_above_the_quote_is_counted_as_billed() {
+    let run = run_of("dearer", Driver::App, 1.0);
+    let prompt = "A lighthouse icon, billed above its quote";
+    let (_, quote) = run.quote(icon_request(prompt, "dearer-image"));
+    assert_eq!(quote["price_usd"], 0.004);
+    let id = quote["id"].as_str().unwrap();
+    assert_eq!(run.step("begin", "call-dearer", id)["tracked"], true);
+    let waiting = run.generate(id);
+    let card = run.card();
+    assert!(super::answer(
+        &card.id,
+        super::Answer::Generate(PersonGesture::for_tests())
+    ));
+    let (_, made) = waiting.join().unwrap();
+    assert_eq!(made["generated"], true, "{made}");
+    assert_eq!(made["cost_usd"], 0.009);
+    assert!((run.guard.spent_usd() - 0.009).abs() < 1e-9);
+    let _ = run.step("end", "call-dearer", id);
 }
 
 /// The quote must fit what the run has left, before the card is shown.
@@ -936,7 +1093,7 @@ made = plugin._execution(tool_name=plugin.STUDIO_TOOL, args={'id': quote['id']},
 print(json.dumps({'quote': quote, 'made': json.loads(made), 'refusal': plugin.studio_refusal({'tracked': False})}))
 "#;
     let ticket = crate::code::structure::issue_ticket(&run.root);
-    let child = std::process::Command::new("python3")
+    let mut child = std::process::Command::new("python3")
         .arg("-c")
         .arg(script)
         .arg(home.path().join("plugins/subrosa_code/__init__.py"))
@@ -952,7 +1109,23 @@ print(json.dumps({'quote': quote, 'made': json.loads(made), 'refusal': plugin.st
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let card = run.card();
+    // The card, or why the runtime's side stopped before showing one.
+    let until = Instant::now() + Duration::from_secs(90);
+    let card = loop {
+        if let Some(card) = super::cards_for(&run.session).into_iter().next() {
+            break card;
+        }
+        if child.try_wait().unwrap().is_some() {
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "the runtime's side ended before a card: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        assert!(Instant::now() < until, "no card was shown");
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_eq!(card.prompt, prompt);
     assert!(paid_for(prompt).is_empty());
     assert!(super::answer(

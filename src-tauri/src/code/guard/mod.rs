@@ -172,6 +172,21 @@ struct State {
     events: VecDeque<CodeEvent>,
     /// The driver should stop the turn now.
     stop: bool,
+    /// What side calls hold of the budget until they settle (lot C8.3).
+    reserved_usd: f64,
+    /// Where a run of the CLI reads what it spent (its process ledger).
+    spent_reader: Option<SpentReader>,
+}
+
+/// What a run spent, read where its budget is metered (a CLI run's process
+/// ledger); an app run's guard counts its own.
+#[derive(Clone)]
+pub struct SpentReader(pub Arc<dyn Fn() -> f64 + Send + Sync>);
+
+impl std::fmt::Debug for SpentReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SpentReader")
+    }
 }
 
 /// The guards of one run.
@@ -355,6 +370,46 @@ impl RunGuard {
         if let Some(spent) = reached {
             self.reach_budget(spent);
         }
+    }
+
+    /// A run of the CLI reads its spending from its ledger through `reader`.
+    pub fn read_spent_with(&self, reader: SpentReader) {
+        self.lock().spent_reader = Some(reader);
+    }
+
+    /// Holds up to `wanted_usd` of the budget for a side call (the code
+    /// wiki's question, lot C8.3), at once and under the guard's lock, so
+    /// questions asked together never pass on the same remainder: `None`
+    /// when the run has less than `floor_usd` left or is wrapping up. The
+    /// call then settles what it held ([`Self::settle_side`]).
+    pub fn try_reserve_side(&self, wanted_usd: f64, floor_usd: f64) -> Option<f64> {
+        let mut state = self.lock();
+        if state.wrap_up.is_some() || state.stop || !wanted_usd.is_finite() || wanted_usd <= 0.0 {
+            return None;
+        }
+        let spent = state
+            .spent_reader
+            .as_ref()
+            .map_or(state.spent_usd, |reader| (reader.0)().max(state.spent_usd));
+        let left = state
+            .budget_usd
+            .map_or(wanted_usd, |budget| budget - spent - state.reserved_usd);
+        if left < floor_usd {
+            return None;
+        }
+        let held = wanted_usd.min(left);
+        state.reserved_usd += held;
+        Some(held)
+    }
+
+    /// A side call held `held_usd` and cost `cost_usd`: the cost is counted
+    /// first (an app run's spending; a CLI run's ledger is fed by the
+    /// caller), then the hold is given back, so the budget never sees less
+    /// than was spent.
+    pub fn settle_side(&self, held_usd: f64, cost_usd: f64) {
+        self.record_side_cost(cost_usd);
+        let mut state = self.lock();
+        state.reserved_usd = (state.reserved_usd - held_usd).max(0.0);
     }
 
     /// A completion of an app run, priced when the table is there: what

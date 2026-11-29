@@ -22,9 +22,11 @@
 //!   window's Generate or Decline (`commands`), at most [`ANSWER_WAIT`].
 //!   Generate makes the person's `PersonGesture` (a fifth maker of
 //!   ADR-0141's closed list): the one value [`operator::make`] takes. The
-//!   quote must still fit the run's budget, then and before sending. The
-//!   cost is the run's (`RunGuard::record_side_cost`), whatever the
-//!   picture became. The files are made by the app (`preset`) and written
+//!   quote must fit the run's budget before the card, and is held of it
+//!   under the guard's lock before sending (`try_reserve_side`, C8.3's
+//!   hold): requests answered together never pass on one remainder. The
+//!   hold settles at the cost (`settle_side`), whatever the picture
+//!   became. The files are made by the app (`preset`) and written
 //!   through the folder's descriptors, fenced from its git folders, only
 //!   while the call is open (`RunTimeline::while_call_open`): the timeline
 //!   records them in that step, the provenance journal with it, and the
@@ -338,6 +340,19 @@ fn read_source(root: &Path, relative: &str) -> Result<(Vec<u8>, &'static str), (
     Ok((bytes, mime))
 }
 
+/// `work` on the blocking pool, with its own copy of `root`: the code
+/// service answers every runtime from one thread, which nothing here may
+/// hold on the disk or the CPU.
+async fn blocking<T: Send + 'static>(
+    root: &Path,
+    work: impl FnOnce(&Path) -> Result<T, (u16, Value)> + Send + 'static,
+) -> Result<T, (u16, Value)> {
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || work(&root))
+        .await
+        .unwrap_or_else(|_| Err((500, json!({"error": "the request did not finish"}))))
+}
+
 #[derive(Deserialize)]
 struct QuoteBody {
     asset: String,
@@ -392,31 +407,32 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             "The description holds what looks like a key, a token or a password: it is not sent to the Studio. Describe the picture without it.",
         );
     }
-    let dest = match plain_inside(root, &request.path, "place to write") {
-        Ok(dest) => dest,
-        Err(answer) => return answer,
-    };
-    let plan = match preset::plan(&request.asset, &dest, request.width, request.height) {
-        Ok(plan) => plan,
-        Err(message) => return refused("code_studio_asset", message),
-    };
-    let source = match request
-        .source
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(written) => {
-            let relative = match plain_inside(root, written, "picture to start from") {
-                Ok(relative) => relative,
-                Err(answer) => return answer,
-            };
-            if let Err(answer) = read_source(root, &relative) {
-                return answer;
+    // The disk is read off the code service's one thread (the index of
+    // secrets walks the folder, a picture is decoded): every other run's
+    // step waits on that thread.
+    let checked = blocking(root, move |root| {
+        let dest = plain_inside(root, &request.path, "place to write")?;
+        let plan = preset::plan(&request.asset, &dest, request.width, request.height)
+            .map_err(|message| refused("code_studio_asset", message))?;
+        let source = match request
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(written) => {
+                let relative = plain_inside(root, written, "picture to start from")?;
+                read_source(root, &relative)?;
+                Some(relative)
             }
-            Some(relative)
-        }
-        None => None,
+            None => None,
+        };
+        Ok((plan, source, request.model))
+    })
+    .await;
+    let (plan, source, model) = match checked {
+        Ok(checked) => checked,
+        Err(answer) => return answer,
     };
     let kind = if source.is_some() {
         operator::EDIT_KIND
@@ -436,7 +452,7 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             )
         }
     };
-    let model = request.model.trim().to_string();
+    let model = model.trim().to_string();
     let price_usd = match operator::price_of(&table, &model, kind) {
         Ok(price) => price,
         Err(message) => return refused("code_studio_model", message),
@@ -604,20 +620,20 @@ async fn made(
     guard: &RunGuard,
     quote: &Quote,
 ) -> (u16, Value) {
-    // The budget may have moved while the card waited.
-    if !fits(guard, quote.price_usd) {
-        return over_budget(guard, quote.price_usd);
-    }
-    let source = match &quote.source {
+    let source = match quote.source.clone() {
         // Read again, and judged again: what is sent is what is there now.
         Some(relative) => {
-            if is_secret(&quote.root, relative) {
-                return refused(
-                    "code_studio_secret",
-                    "The picture to start from is a secret file: nothing of it goes to the Studio.",
-                );
-            }
-            match read_source(&quote.root, relative) {
+            let read = blocking(&quote.root, move |root| {
+                if is_secret(root, &relative) {
+                    return Err(refused(
+                        "code_studio_secret",
+                        "The picture to start from is a secret file: nothing of it goes to the Studio.",
+                    ));
+                }
+                read_source(root, &relative)
+            })
+            .await;
+            match read {
                 Ok(read) => Some(read),
                 Err(answer) => return answer,
             }
@@ -634,9 +650,18 @@ async fn made(
         source,
         quoted_usd: quote.price_usd,
     };
+    // The quote is held of the budget in one step under the guard's lock,
+    // before anything is sent: requests answered together never pass on
+    // the same remainder (the code wiki's hold, lot C8.3). Nothing can
+    // return between the hold and its settling.
+    let Some(held) = guard.try_reserve_side(quote.price_usd, quote.price_usd) else {
+        return over_budget(guard, quote.price_usd);
+    };
     let answer = operator::make(gesture, &operator, &ask).await;
-    // Counted in the run, whatever the picture became.
-    guard.record_side_cost(answer.cost_usd);
+    // Settled at what it cost, whatever the picture became: the operator's
+    // figure counted (above the quote too), then the hold given back; a
+    // request it did not charge costs nothing.
+    guard.settle_side(held, answer.cost_usd);
     let cost = json!(answer.cost_usd);
     let picture = match answer.picture {
         Ok(picture) => picture,
@@ -647,21 +672,18 @@ async fn made(
             )
         }
     };
-    let files = match preset::render(&quote.plan, &picture) {
-        Ok(files) => files,
-        Err(message) => {
-            return (
-                200,
-                json!({"generated": false, "message": format!("The files could not be made: {message}. Nothing was written."), "cost_usd": cost}),
-            )
-        }
-    };
-    let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
-    let written = window
-        .run
-        .while_call_open(&window.call_id, || -> Result<(), String> {
-            let root = window
-                .run
+    // Made and written off the service's thread; written only while the
+    // call is open, in its step.
+    let (plan, run, call_id) = (
+        quote.plan.clone(),
+        window.run.clone(),
+        window.call_id.clone(),
+    );
+    let done = tokio::task::spawn_blocking(move || {
+        let files = preset::render(&plan, &picture)?;
+        let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
+        let written = run.while_call_open(&call_id, || -> Result<(), String> {
+            let root = run
                 .store()
                 .fenced_root()
                 .map_err(|error| error.to_string())?;
@@ -671,6 +693,24 @@ async fn made(
             }
             Ok(())
         });
+        Ok::<_, String>((names, written))
+    })
+    .await;
+    let (names, written) = match done {
+        Ok(Ok(done)) => done,
+        Ok(Err(message)) => {
+            return (
+                200,
+                json!({"generated": false, "message": format!("The files could not be made: {message}. Nothing was written."), "cost_usd": cost}),
+            )
+        }
+        Err(_) => {
+            return (
+                200,
+                json!({"generated": false, "message": "The files could not be made. Nothing was written.", "cost_usd": cost}),
+            )
+        }
+    };
     match written {
         Some(Ok(())) => (
             200,
