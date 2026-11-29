@@ -839,6 +839,7 @@
   "This request carries a kind of content this run cannot count. Send text, images and PDF documents only.",
   "This request carries an image or a document whose size this run cannot read, so it cannot count it. Attach a PNG, JPEG, GIF, WebP or PDF instead.",
   "This request is no longer here.",
+  "This request is no longer waiting: the run stopped asking or asked again.",
   "This request is too large to send. Shorten it, then try again.",
   "This request may cost up to {cost}, more than what is left of this run's budget ({left}). Raise the run budget.",
   "This request needs a model.",

@@ -67,6 +67,9 @@
 //! - `meeting` (desktop): a meeting note's spec, proposed by a model and
 //!   accepted by the person, starting a run in Plan whose pull request
 //!   cites the note (lot C8.4, ADR-0146).
+//! - `studio` (desktop): an icon or an image a run asks the Studio for,
+//!   quoted, made on the person's Generate and written as changes to
+//!   review (lot C8.9, ADR-0148).
 
 pub mod approvals;
 pub mod event;
@@ -128,6 +131,8 @@ pub mod server;
 pub mod service;
 #[cfg(desktop)]
 pub mod structure;
+#[cfg(desktop)]
+pub mod studio;
 #[cfg(desktop)]
 pub mod surface;
 #[cfg(desktop)]

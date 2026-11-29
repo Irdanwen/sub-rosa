@@ -14,8 +14,10 @@ const COMPETITOR = new Set(["yes", "partial", "no"]);
 // added a row the plan's fifty did not have (a run's signed provenance,
 // idea 1), open for what it does not cover yet: a new row, not a reopened
 // one. 38 since lot C8.8 did the same (a run shared and replayed, idea 11):
-// open for the trial on a second Mac and what it does not record yet.
-const OPEN_CEILING = 38;
+// open for the trial on a second Mac and what it does not record yet. 39
+// since lot C8.9 did the same (assets made in the run, idea 12): open for
+// the person's review of a real app's set and the CLI's road.
+const OPEN_CEILING = 39;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 

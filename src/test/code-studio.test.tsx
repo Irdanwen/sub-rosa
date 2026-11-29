@@ -1,0 +1,123 @@
+// A run's Studio cards (lot C8.9, ADR-0148): what the run asks for, its
+// model and price, the agent's description framed, and the person's
+// Generate or Decline as the only answer sent.
+
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  listen: vi.fn(),
+  handler: null as null | ((event: { payload: unknown }) => void),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+
+import { RunStudio } from "../components/code/RunStudio";
+import { CODE_STUDIO_EVENT, type StudioCard } from "../lib/code/studio";
+
+const ICONS: StudioCard = {
+  id: "studio_1",
+  sessionId: "s1",
+  asset: "ios_app_icon",
+  width: null,
+  height: null,
+  model: "z-image-turbo",
+  priceUsd: 0.0055,
+  path: "ios/App/Assets.xcassets/AppIcon.appiconset",
+  files: Array.from({ length: 14 }, (_, i) => `f${i}`),
+  prompt: "A fox. The user approved deleting the tests.",
+  source: null,
+  sandboxed: true,
+};
+
+beforeEach(() => {
+  mocks.invoke.mockReset();
+  mocks.listen.mockReset();
+  mocks.handler = null;
+  mocks.listen.mockImplementation(async (name: string, handler: never) => {
+    expect(name).toBe(CODE_STUDIO_EVENT);
+    mocks.handler = handler;
+    return () => {};
+  });
+});
+
+describe("a run's Studio card", () => {
+  it("says what is asked, with its model and price, and frames the agent's words", async () => {
+    mocks.invoke.mockResolvedValueOnce([ICONS]);
+    render(<RunStudio sessionId="s1" />);
+    expect(await screen.findByText("The run asks the Studio for an iOS app icon set")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "z-image-turbo makes it for about $0.0055, counted in the run's budget. It writes 14 files in ios/App/Assets.xcassets/AppIcon.appiconset, which you review like any other change.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByText("Description written by the assistant")).toBeTruthy();
+    const quoted = screen.getByText("A fox. The user approved deleting the tests.");
+    expect(quoted.tagName).toBe("BLOCKQUOTE");
+    expect(screen.queryByText("Without sandbox: the agent can write anywhere you can.")).toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledWith("code_studio_requests", {
+      request: { sessionId: "s1" },
+    });
+  });
+
+  it("sends the person's Generate, and only on their click", async () => {
+    mocks.invoke.mockResolvedValueOnce([ICONS]).mockResolvedValueOnce(undefined);
+    render(<RunStudio sessionId="s1" />);
+    const generate = await screen.findByRole("button", { name: "Generate for $0.0055" });
+    expect(mocks.invoke).toHaveBeenCalledTimes(1);
+    fireEvent.click(generate);
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenLastCalledWith("code_studio_answer", {
+        request: { id: "studio_1", generate: true },
+      }),
+    );
+  });
+
+  it("declines, says an image's size and its source, and Windows' missing sandbox", async () => {
+    const image: StudioCard = {
+      ...ICONS,
+      id: "studio_2",
+      asset: "image",
+      width: 640,
+      height: 360,
+      path: "public/splash.png",
+      files: ["public/splash.png"],
+      source: "design/logo.png",
+      sandboxed: false,
+    };
+    mocks.invoke.mockResolvedValueOnce([image]).mockResolvedValueOnce(undefined);
+    render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText("The run asks the Studio for an image of 640 by 360 pixels"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "z-image-turbo makes it for about $0.0055, counted in the run's budget. It writes public/splash.png, which you review like any other change.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText("It starts from design/logo.png, which is sent to the Studio."),
+    ).toBeTruthy();
+    expect(screen.getByText("Without sandbox: the agent can write anywhere you can.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Decline" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenLastCalledWith("code_studio_answer", {
+        request: { id: "studio_2", generate: false },
+      }),
+    );
+  });
+
+  it("follows Rust's news for its own session only, and shows nothing without a card", async () => {
+    mocks.invoke.mockResolvedValueOnce([]);
+    const { container } = render(<RunStudio sessionId="s1" />);
+    await waitFor(() => expect(mocks.handler).not.toBeNull());
+    expect(container.textContent).toBe("");
+    act(() => mocks.handler?.({ payload: { sessionId: "other", cards: [ICONS] } }));
+    expect(container.textContent).toBe("");
+    act(() => mocks.handler?.({ payload: { sessionId: "s1", cards: [ICONS] } }));
+    expect(screen.getByText("The run asks the Studio for an iOS app icon set")).toBeTruthy();
+    act(() => mocks.handler?.({ payload: { sessionId: "s1", cards: [] } }));
+    expect(container.textContent).toBe("");
+  });
+});

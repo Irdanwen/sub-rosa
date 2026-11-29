@@ -363,6 +363,11 @@ pub async fn route(
     let Some(root) = folder else {
         return Some((401, json!({"error": "unauthorized"})));
     };
+    // The Studio's two routes (lot C8.9): a quote, and a generate that waits
+    // for the person.
+    if let Some(answer) = crate::code::studio::route(path, raw, &root).await {
+        return Some(answer);
+    }
     let deadline = walk::Deadline::after(walk::REQUEST_BUDGET);
     Some(match path {
         "/structure/search" => match body::<SearchBody>(raw) {

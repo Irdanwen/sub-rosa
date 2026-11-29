@@ -263,9 +263,8 @@ pub fn run() {
     }
 
     let builder = builder
-        // deep-link registers immediately after single-instance to keep the
-        // single-instance -> deep-link handoff (documented above) adjacent and
-        // obvious; process/updater are order-independent so they follow.
+        // deep-link right after single-instance: their handoff (above) stays
+        // adjacent; process/updater are order-independent so they follow.
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -277,10 +276,9 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // Launch-at-login. LaunchAgent (not AppleScript) so the entry
-        // survives macOS upgrades and shows in System Settings -> General ->
-        // Login Items. Turning it on stays the person's action in Settings
-        // and onboarding: registering the plugin alone changes nothing.
+        // Launch-at-login. LaunchAgent (not AppleScript): it survives macOS
+        // upgrades and shows in System Settings -> General -> Login Items.
+        // Turning it on stays the person's action: registering changes nothing.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -755,6 +753,8 @@ pub fn run() {
             code::egress_proxy::commands::code_run_network,
             code::provenance::code_run_provenance,
             code::bundle::commands::code_bundle_share,
+            code::studio::commands::code_studio_requests,
+            code::studio::commands::code_studio_answer,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,

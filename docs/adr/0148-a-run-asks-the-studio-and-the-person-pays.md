@@ -1,0 +1,156 @@
+# ADR-0148: A run asks the Studio, and the person pays
+
+Date: 2026-11-29. Status: accepted. Lot C8.9 of the Code plan (idea 12,
+"the Studio at the service of the code"). Builds on
+[ADR-0008](0008-studio-media-proxy-in-tauri.md) (Studio requests leave from
+the app, with the key it holds),
+[ADR-0084](0084-protected-mode-is-a-local-pin-guard-enforced-where-requests-leave.md)
+(protected mode where media requests leave),
+[ADR-0120](0120-the-assistant-proposes-workflows-and-never-runs-them.md)
+(running something that costs stays a person's gesture that sees the
+price), [ADR-0124](0124-the-code-timeline-observes-and-attributes-every-write-it-never-intercepts.md)
+(the timeline, and the structural rewrite's apply window in the addendum of
+ADR-0125), [ADR-0126](0126-code-rules-judge-each-command-and-ask-what-they-cannot-read.md)
+(secret files), [ADR-0127](0127-a-run-reaches-the-network-only-through-its-own-proxy.md)
+(the run's network), [ADR-0131](0131-a-run-s-provenance-is-a-signed-hash-chain-exported-as-a-git-note.md)
+(provenance), [ADR-0140](0140-the-jail-writes-nothing-read-outside-it.md)
+(the jail) and [ADR-0141](0141-the-auto-mode-judge-answers-only-what-the-rules-leave-to-the-person.md)
+(trust labels, who may grant). No migration: number 093 stays unused.
+
+## Context
+
+The app a person builds in Code mode needs an icon, a splash image, a
+picture for its store page. The agent cannot make one: a code run's runtime
+has no Studio server (`june_media` is left out of its configuration), and
+its completion proxy serves completions alone. So the person leaves the run,
+generates in the Studio, exports, renames, resizes by hand and drops the
+files into the right folder of an asset catalog, where a missing size or an
+alpha channel is found at upload time.
+
+Doing it from the run raises four questions the plan's pilot named:
+
+- **Who spends.** A picture costs real money. A run in Auto has nobody
+  watching; a model choosing to spend is a model deciding a price
+  (ADR-0120 refused exactly that for workflows).
+- **What the Studio's answer is worth.** It comes back into the agent's
+  context. If any of it could approve a call or widen a permission, the
+  Studio would be a way around C8.1.
+- **What leaves.** A picture to start from is a file of the folder; the
+  description is the agent's text. Either can carry a secret.
+- **Where it lands.** The app, not the jailed agent, writes the files, in a
+  folder the agent can also write: the same race the timeline's writer and
+  the structural apply already close.
+
+## Decision
+
+1. **Two tools of the `subrosa_code` MCP server, the rewrite's shape.**
+   `studio_asset_quote` costs nothing and writes nothing: the kind (a closed
+   list: `ios_app_icon`, a complete iPhone and iPad icon set with its
+   `Contents.json`; `image`, one PNG of a width and height between 16 and
+   2048), the place (a folder named `*.appiconset`, or a path ending in
+   `.png`), the model named by the agent, the price from the operator's
+   public table, the files it would write; an id kept 30 minutes.
+   `studio_asset_generate` takes that id. The plugin frames it like an
+   apply: its `/step/begin` names the quote, and the app opens a window for
+   that quote and that call only (`code::studio::open_window`). Without the
+   step (a request on the folder token by the agent's own command, a
+   session no run follows), it is refused before anything is shown.
+2. **The person's Generate is the only way to spend, in the types.** The
+   app shows the quote on a card in the run bar (`subrosa://code-studio`,
+   read on mount, never polled): what is asked, the model, the price, the
+   files and their place, the picture it starts from, the agent's
+   description framed as words the person did not write, and "Without
+   sandbox" on Windows. The window's Generate (`code_studio_answer`) makes
+   the person's `PersonGesture`, a **fifth maker** of ADR-0141's closed
+   list (`authority_tests::MAKERS`), and `operator::make`, the one function
+   that reaches the paid routes, takes it. Decline, no answer within 8
+   minutes, a closed step: nothing sent, nothing spent, the quote gone.
+   A card is answered once. Plan refuses the tool (a tool off its list);
+   Build and Auto alike wait for the person: Auto's judge is never asked,
+   because the rules see an MCP tool as mode-only and the card is the
+   app's, not the runtime's approval.
+3. **The cost is the run's, said before.** The quote states it; the card
+   repeats it; the quote must fit what the run's budget has left before the
+   card is shown and again before sending. What is counted
+   (`RunGuard::record_side_cost`) is the operator's
+   `x-carpe-cost-usdc-micro`; without it, the quote, on a success or a
+   server error (the operator may have charged), and nothing on a request
+   it refused (4xx). Counted whatever the picture became.
+4. **No fallback, fail closed.** The model is the agent's choice, sent
+   exactly; a model the table does not price for that kind (an edit model
+   for a picture from nothing, a picture model for an edit) is refused with
+   the ten cheapest of the kind named, never one picked for the agent. A
+   refusal or an error of the operator is said, "No other model was
+   tried", and nothing is written. One request, the sync routes only
+   (`/image/generate`, `/image/edit`): a model the operator serves only
+   through its queue fails on the edge cap and is said so. A key that is
+   not Carpe Diem's has no price table: refused.
+5. **Nothing secret goes to the Studio.** A place or a picture whose path
+   is not plain, sits in `.git` (in any case), is a credential or a secret
+   file by either of the app's lists (`path_confinement::is_secret_file`,
+   C3.5's `secret_named_by` with its index: a hard link to a secret
+   included) is refused; the picture is read through the folder's
+   descriptors (a link refused, at most 5 MB, PNG, JPEG or WebP only) at
+   the quote and again at the person's Generate, so what is sent is what is
+   there then. A description holding a key's shape or what the house's
+   masker hides is refused, never masked and sent.
+6. **The app makes and writes the files.** `preset` decodes the picture,
+   cuts it from its centre, lays an icon on white (the store refuses an
+   alpha channel) and writes each size with Lanczos; the files go through
+   the timeline store's fenced root (descriptors, no link followed, no git
+   folder the store knows written into) inside `while_call_open` of the
+   generate call: the step records them, the provenance journal with it
+   (ADR-0131), the review lists them, the timeline undoes them. Nothing is
+   written by the model or the agent.
+7. **What the Studio returns is untrusted text.** Both tools are labelled
+   `other` by name in `trust-sources.json`; the result holds only what the
+   app wrote (made or not, the files, the model, the cost, a sentence of the
+   app's). A refusal quotes at most 300 characters of the operator's error,
+   inside that untrusted result. A result that claims an approval taints an
+   Auto run like any other (C8.1). The module that answers the agent names
+   no rule's writer and makes no gesture (tested).
+8. **The CLI is not asked.** A run of the command line has no window: its
+   Studio tools refuse ("no window for the person to answer"). A budget
+   given to the CLI in advance would be the other road the plan allows; it
+   is left for a later lot.
+9. **The egress is the Studio's.** The request leaves from the app, with
+   the media proxy's client (`studio-media`, already declared) and
+   protected mode's guard, the key read from the keychain at the line that
+   sends it. The run's own proxy (C4.1) is not involved: the jailed agent
+   reaches nothing new.
+
+## Consequences
+
+- The plan's gate, measured once (see the addendum below): a complete iOS
+  icon set generated by the real operator through this path, written in
+  the step of its call, compiled by Xcode's `actool` without a warning.
+  "Accepted at review" by the person remains theirs to say.
+- The MCP server's deadline grows from 120 to 600 seconds (the card waits 8
+  minutes); every other tool keeps its own shorter deadline.
+- A Studio card answered after the call gave up does nothing: the quote is
+  gone with the call.
+- Not a durable row (ADR-0018 is about work that must outlive the
+  process): a request lives exactly as long as its call, in memory. An app
+  that quits takes the card with it, and nothing was spent; the run asks
+  again. Desktop only, as Code mode is.
+- Windows: the function makes sense there (the app writes through its
+  path-checking writer); the card says "Without sandbox".
+
+## Alternatives rejected
+
+- **The runtime's approval card as the gesture.** The window answers the
+  runtime directly, so the app would trust a call that arrives as
+  "approved"; an agent's command holding the folder token could call the
+  route during an approved call. The app's own card, answered by a command
+  only the window invokes, puts the gesture where the spending is.
+- **Spend within the run's budget without asking.** The run budget caps
+  completions the person launched; it was not set as consent to buy
+  pictures. A Studio allowance of its own may come with the CLI's road.
+- **Give the code runtime `june_media`.** Its tools spend on the model's
+  word (the chat's soul asks it to confirm), write into the gallery, not the
+  folder, at no size an asset catalog wants.
+- **Let the agent resize and write.** The agent would run image tools in
+  the jail on files the app cannot vouch for; the sizes, the opacity and
+  `Contents.json` are facts the app can write itself.
+- **Fall back to the cheapest model when the asked one fails.** A price the
+  person did not see.

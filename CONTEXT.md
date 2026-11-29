@@ -2212,6 +2212,22 @@ lives in the app's memory while it is read; the task's row keeps prints and
 places only, and goes with its note. Still one note: no meeting object.
 _Avoid:_ "ticket", "meeting task" as a thing of its own, "issue".
 
+**Studio request** — an asset a code run asks the Studio for (lot C8.9,
+ADR-0148): an **iOS app icon set** (every size an iPhone and iPad app
+wants, opaque, with its `Contents.json`, in a folder named `*.appiconset`)
+or one **image** (a PNG of a width and height). The agent first gets a
+**quote** (`studio_asset_quote`: the model it names, the price from the
+operator's table, the files; free, nothing written), then asks for it
+(`studio_asset_generate`); the app shows the quote on a **Studio card** in
+the run bar, and only the person's **Generate** spends, within what the
+run's budget has left, the cost counted in the run. The files are made and
+written by the app, in the step of the call that asked, as changes to
+review. What comes back to the agent is untrusted text (`other`). A secret
+file never goes to the Studio, the CLI is never asked, and no other model
+is ever tried. Not a Studio job: nothing reaches the gallery.
+_Avoid:_ "generated asset" for the request, "the agent generates an image",
+"media" for it (media is the Studio's own, ADR-0008).
+
 ### Connectors and skill packs (fork)
 
 **Connector** — another service the assistant may read and act in: a remote

@@ -115,6 +115,10 @@ fn platform_specific(name: &str) -> bool {
         // A run shared as a bundle (lot C8.8, ADR-0143): the run, its
         // shadow store, its recording and the save dialog are the desktop's.
         "code::bundle::commands::code_bundle_share",
+        // A run's Studio cards (lot C8.9, ADR-0148) answer a desktop code
+        // run, which a phone has not.
+        "code::studio::commands::code_studio_requests",
+        "code::studio::commands::code_studio_answer",
         // The Shortcuts app is an iPhone app; the command only exists in the
         // phone's list.
         "open_url::open_shortcuts_app",

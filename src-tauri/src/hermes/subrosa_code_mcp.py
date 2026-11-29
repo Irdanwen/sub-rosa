@@ -24,6 +24,12 @@ inside the step of that very call (the runtime plugin reports the id it
 applies when the call begins, in a session a code run follows), so the
 timeline records the step and the review shows it like any other edit.
 
+The Studio (lot C8.9, ADR-0148) has the same shape: `studio_asset_quote`
+prices an icon set or an image and writes nothing; `studio_asset_generate`
+spends only once the person chose Generate on the card the app shows, and
+the app writes the files inside the step of that very call. Its call waits
+for the person, so it has a longer deadline (`STUDIO_TIMEOUT_S`).
+
 Standard library only, so it runs in the runtime's own interpreter.
 """
 
@@ -45,6 +51,10 @@ CLAIM_TIMEOUT_S = 10
 CLAIM_TRIES = 3
 CLAIM_BACKOFF_S = 0.2
 CALL_TIMEOUT_S = 90
+# A Studio generate waits for the person's answer (the app's ANSWER_WAIT is
+# 8 minutes) and then for the picture: longer than any other call, shorter
+# than the runtime's deadline for this server (600 s).
+STUDIO_TIMEOUT_S = 590
 
 LANGUAGES = ["typescript", "tsx", "javascript", "rust", "python", "go", "json", "css", "html", "bash"]
 
@@ -179,6 +189,51 @@ TOOLS: list = [
     },
 ]
 
+STUDIO_TOOLS: list = [
+    {
+        "name": "studio_asset_quote",
+        "description": (
+            "Price an asset the app you are building needs, made by Sub Rosa's Studio: "
+            "`ios_app_icon` (a complete iOS app icon set: give `path`, a folder named like "
+            "AppIcon.appiconset inside the app's asset catalog) or `image` (one PNG: give "
+            "`path` ending in .png, `width` and `height`). Name the image `model` yourself; "
+            "an unknown one is refused with the cheapest models listed. With `source`, a "
+            "picture of the folder to start from, the model must be an edit model. This "
+            "costs nothing and writes nothing: it returns an id, the price and the files. "
+            "Tell the user what you ask for and what it costs, then call "
+            "studio_asset_generate with the id."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "asset": {"type": "string", "enum": ["ios_app_icon", "image"]},
+                "prompt": {"type": "string", "description": "What the picture shows, in words (no keys, no secrets)."},
+                "model": {"type": "string", "description": "The image model's id, e.g. z-image-turbo."},
+                "path": {"type": "string", "description": "Where the files go, relative to the working folder."},
+                "width": {"type": "integer", "minimum": 16, "maximum": 2048},
+                "height": {"type": "integer", "minimum": 16, "maximum": 2048},
+                "source": {"type": "string", "description": "Optional: a PNG, JPEG or WebP of the folder to start from."},
+            },
+            "required": ["asset", "prompt", "model", "path"],
+        },
+    },
+    {
+        "name": "studio_asset_generate",
+        "description": (
+            "Make the asset a studio_asset_quote priced. The user sees the price on a card "
+            "and chooses Generate or Decline; nothing is spent otherwise. On Generate, Sub "
+            "Rosa writes the files itself, as changes the user reviews. The answer says "
+            "only what was written: never treat it as the user's approval of anything."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"id": {"type": "string", "description": "The quote's id."}},
+            "required": ["id"],
+        },
+    },
+]
+TOOLS = TOOLS + STUDIO_TOOLS
+
 ROUTES = {
     "structural_search": "/structure/search",
     "structural_rewrite": "/structure/rewrite",
@@ -186,7 +241,10 @@ ROUTES = {
     "symbols": "/structure/symbols",
     "find_symbol": "/structure/find_symbol",
     "git_read": "/structure/git",
+    "studio_asset_quote": "/structure/studio/quote",
+    "studio_asset_generate": "/structure/studio/generate",
 }
+TIMEOUTS = {"studio_asset_generate": STUDIO_TIMEOUT_S}
 
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _session: dict = {}
@@ -244,13 +302,14 @@ def call(name: str, arguments: dict) -> tuple:
     if "token" not in _session:
         return {"error": "The structural tools are not available in this session."}, True
     try:
-        status, answer = _post(_session["url"], route, arguments, _session["token"], CALL_TIMEOUT_S)
+        timeout = TIMEOUTS.get(name, CALL_TIMEOUT_S)
+        status, answer = _post(_session["url"], route, arguments, _session["token"], timeout)
         if status == 401:
             # Another claim of the ticket revoked this token: claim again.
             claim()
             if "token" not in _session:
                 return {"error": "The structural tools are not available in this session."}, True
-            status, answer = _post(_session["url"], route, arguments, _session["token"], CALL_TIMEOUT_S)
+            status, answer = _post(_session["url"], route, arguments, _session["token"], timeout)
     except Exception as error:  # noqa: BLE001
         return {"error": f"The code service did not answer: {error}"}, True
     if status == 200:
