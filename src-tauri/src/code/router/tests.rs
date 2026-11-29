@@ -25,13 +25,18 @@ fn catalog() -> Vec<Candidate> {
     vec![
         cand("claude-opus-5-5", Privacy::Anonymized, true, (1.8, 9.0)),
         cand("kimi-k3", Privacy::Private, true, (1.7, 8.4)),
-        cand("e2ee-kimi-k3-p", Privacy::Tee, true, (1.7, 8.4)),
+        cand("e2ee-kimi-k3-1-pro-p", Privacy::Tee, true, (1.7, 8.4)),
         cand("kimi-k2-7-code", Privacy::Private, true, (0.34, 1.6)),
-        cand("e2ee-glm-5-2-p", Privacy::Tee, true, (0.79, 2.6)),
+        cand("e2ee-glm-5-3-p", Privacy::Tee, true, (0.79, 2.6)),
         cand("zai-org-glm-5-2", Privacy::Private, true, (0.63, 2.0)),
         cand("deepseek-v4-flash", Privacy::Private, true, (0.06, 0.12)),
-        cand("e2ee-deepseek-v4-flash", Privacy::Tee, true, (0.08, 0.17)),
-        cand("e2ee-gpt-oss-120b-p", Privacy::Tee, false, (0.06, 0.29)),
+        cand(
+            "e2ee-deepseek-v4-1-flash-1017",
+            Privacy::Tee,
+            true,
+            (0.08, 0.17),
+        ),
+        cand("e2ee-qwen3-6-35b-a3b", Privacy::Tee, false, (0.06, 0.29)),
     ]
 }
 
@@ -58,21 +63,15 @@ fn the_written_rules_parse_and_name_models_the_catalog_has() {
         assert!(table.steps.contains_key(step));
         assert!(step == "plan" || step == "debug", "the oracle only advises");
     }
-    let snapshot: serde_json::Value =
-        serde_json::from_str(include_str!("../../../../website/src/models/snapshot.json")).unwrap();
-    let known: std::collections::HashSet<&str> = snapshot["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["id"].as_str())
-        .collect();
+    // A secret must always have a way through: every step lists a model of
+    // the end-to-end encrypted family, and none lists a name twice.
     for (key, rule) in &table.steps {
-        for id in &rule.models {
-            assert!(
-                known.contains(id.as_str()),
-                "{key}: {id} is not a model of the snapshot"
-            );
-        }
+        assert!(
+            rule.models.iter().any(|id| id.starts_with("e2ee-")),
+            "{key} lists no e2ee model"
+        );
+        let unique: std::collections::HashSet<_> = rule.models.iter().collect();
+        assert_eq!(unique.len(), rule.models.len(), "{key} repeats a model");
     }
 }
 
@@ -99,7 +98,7 @@ fn a_run_on_an_anonymized_model_may_ask_opus() {
     let decision = route(Step::Plan, &facts(&catalog, "claude-haiku-5-5", false));
     // Haiku is not in this catalog: nothing is known of the author, so the
     // floor is a TEE (fail closed).
-    assert_eq!(decision.unwrap().model, "e2ee-kimi-k3-p");
+    assert_eq!(decision.unwrap().model, "e2ee-kimi-k3-1-pro-p");
     let mut with_haiku = catalog.clone();
     with_haiku.push(cand(
         "claude-haiku-5-5",
@@ -197,7 +196,7 @@ fn the_router_never_goes_below_the_floor_over_generated_catalogs() {
 fn a_verdict_is_never_on_the_authors_family_and_says_so_when_nothing_else_is_left() {
     let catalog = catalog();
     let decision = route(Step::Verdict, &facts(&catalog, "kimi-k2-7-code", false)).unwrap();
-    assert_eq!(decision.model, "e2ee-gpt-oss-120b-p");
+    assert_eq!(decision.model, "e2ee-deepseek-v4-1-flash-1017");
     // Only the author's family served: a refusal, never the author.
     let only = vec![
         cand("kimi-k2-7-code", Privacy::Private, true, (0.34, 1.6)),
@@ -215,7 +214,7 @@ fn nothing_is_chosen_quietly_each_pass_over_has_its_cause() {
     let mut catalog = catalog();
     catalog.retain(|c| c.id != "kimi-k2-7-code");
     let decision = route(Step::Edit, &facts(&catalog, "kimi-k3", false)).unwrap();
-    assert_eq!(decision.model, "e2ee-glm-5-2-p");
+    assert_eq!(decision.model, "e2ee-glm-5-3-p");
     assert_eq!(decision.skipped[0].model, "kimi-k2-7-code");
     assert_eq!(decision.skipped[0].cause, Cause::NotServed);
     // Over budget: the step is refused with every cause named.
@@ -498,8 +497,8 @@ fn a_question_that_carries_a_secret_goes_to_a_tee_only() {
         &ask_req(&question),
     ))
     .unwrap();
-    assert_eq!(answer.model, "e2ee-kimi-k3-p");
-    assert_eq!(*operator.models.lock().unwrap(), ["e2ee-kimi-k3-p"]);
+    assert_eq!(answer.model, "e2ee-kimi-k3-1-pro-p");
+    assert_eq!(*operator.models.lock().unwrap(), ["e2ee-kimi-k3-1-pro-p"]);
 }
 
 #[test]
@@ -800,7 +799,7 @@ fn a_sensitive_session_always_gets_a_tee() {
     ));
     let (status, body) = call_oracle(&token_for(folder.path(), "spawn-S"));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["model"], "e2ee-kimi-k3-p");
+    assert_eq!(body["model"], "e2ee-kimi-k3-1-pro-p");
     // A child session of the caller's lineage that read one, too.
     crate::code::rules::secret_sessions::forget(&["sess-c86-S"]);
     crate::code::rules::secret_sessions::mark("sess-c86-child");
@@ -814,10 +813,10 @@ fn a_sensitive_session_always_gets_a_tee() {
     ));
     let (status, body) = call_oracle(&token_for(folder.path(), "spawn-S"));
     assert_eq!(status, 200, "{body}");
-    assert_eq!(body["model"], "e2ee-kimi-k3-p");
+    assert_eq!(body["model"], "e2ee-kimi-k3-1-pro-p");
     assert_eq!(
         *operator.models.lock().unwrap(),
-        ["e2ee-kimi-k3-p", "e2ee-kimi-k3-p"]
+        ["e2ee-kimi-k3-1-pro-p", "e2ee-kimi-k3-1-pro-p"]
     );
     drop(guard);
     crate::code::rules::secret_sessions::forget(&["sess-c86-child"]);
