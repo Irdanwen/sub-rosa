@@ -3716,13 +3716,7 @@ pub async fn hermes_mcp_oauth_login(
     // its piped output to find the authorization URL; we never persist it.
     let join = tauri::async_runtime::spawn_blocking(move || {
         let _live = mark.as_deref().map(jail_reaper::live_run);
-        let child = cmd.spawn().map_err(|error| {
-            AppError::new(
-                "hermes_mcp_oauth_login_failed",
-                format!("Could not run `hermes mcp login`. {error}"),
-            )
-        })?;
-        let finished = wait_with_timeout(child, MCP_OAUTH_LOGIN_TIMEOUT);
+        let finished = mcp_login::run_login(&mut cmd, MCP_OAUTH_LOGIN_TIMEOUT);
         if let Some(mark) = mark {
             let _ = jail_reaper::reap_mark(&mark);
         }
@@ -3872,7 +3866,7 @@ pub async fn hermes_reset_bundled_skill(
                 format!("Could not run `hermes skills reset`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_RESET_TIMEOUT)
+        wait_with_timeout(child, SKILL_RESET_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4143,7 +4137,7 @@ pub async fn hermes_skill_tap_list(
                 format!("Could not run `hermes skills tap list`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_TAP_TIMEOUT)
+        wait_with_timeout(child, SKILL_TAP_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4210,7 +4204,7 @@ pub async fn hermes_skill_tap_add(
                 format!("Could not run `hermes skills tap add`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_TAP_TIMEOUT)
+        wait_with_timeout(child, SKILL_TAP_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4262,7 +4256,7 @@ pub async fn hermes_skill_tap_remove(
                 format!("Could not run `hermes skills tap remove`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_TAP_TIMEOUT)
+        wait_with_timeout(child, SKILL_TAP_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4804,62 +4798,8 @@ fn write_bundle_file(bundles_dir: &Path, path: &Path, content: &str) -> Result<(
     Ok(())
 }
 
-/// The captured outcome of a bounded CLI wait.
-struct BoundedOutput {
-    stdout: String,
-    stderr: String,
-    exit_success: bool,
-    timed_out: bool,
-}
-
-/// Waits up to `timeout` for a child with piped stdout/stderr, then captures
-/// whatever it produced. On timeout the child is killed and `timed_out` is set;
-/// the partial output (which usually already contains the authorization URL the
-/// CLI prints first) is still returned so June can open the browser.
-fn wait_with_timeout(mut child: Child, timeout: Duration) -> Result<BoundedOutput, AppError> {
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let exit_success;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_success = status.success();
-                break;
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    exit_success = false;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(error) => {
-                return Err(AppError::new(
-                    "hermes_mcp_oauth_login_failed",
-                    format!("Could not wait for the sign-in. {error}"),
-                ));
-            }
-        }
-    }
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    use std::io::Read as _;
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut stdout);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-    }
-    Ok(BoundedOutput {
-        stdout,
-        stderr,
-        exit_success,
-        timed_out,
-    })
-}
+// A short-lived CLI's bounded wait, in a file of its own (lot X1, third pass).
+use bounded_wait::wait_with_timeout;
 
 // ----------------------------------------------------------------------------
 // External skill directories (read-only filesystem status).
@@ -7979,6 +7919,7 @@ async fn wait_for_hermes(base_url: &str, token: &str) -> Result<(), AppError> {
 
 mod admin_once;
 mod admin_settings;
+mod bounded_wait;
 mod builtin_mcp;
 pub(crate) mod code_runtime;
 mod connectors_mcp;
