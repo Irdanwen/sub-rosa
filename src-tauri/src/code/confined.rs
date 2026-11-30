@@ -317,8 +317,8 @@ mod unix {
     use std::path::{Path, PathBuf};
 
     use super::{
-        components, random_suffix, temporary_name, FileStat, Found, Kind, Mode, Read, Refusal,
-        Survey, Visit,
+        components, random_suffix, temporary_name, FileStat, Found, Kind, Read, Refusal, Survey,
+        Visit,
     };
 
     pub(super) fn last_error() -> std::io::Error {
