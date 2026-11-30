@@ -768,3 +768,71 @@ async fn a_turn_without_its_marks_counts_as_an_escape() {
         vec![("check_author".to_string(), Some(Outcome::Escaped))]
     );
 }
+
+/// A tree that cannot be checked whole is the card's pause with the reason
+/// said, at the turn's start and at its end, and never a look taken from a
+/// partial print.
+#[tokio::test]
+async fn a_tree_that_cannot_be_checked_whole_pauses_its_card_at_the_start_and_at_the_end() {
+    if skip() {
+        return;
+    }
+    // At the start.
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let tags = b.root.join(".git/refs/tags");
+    std::fs::create_dir_all(&tags).unwrap();
+    for n in 0..=super::watch::MAX_PRINT {
+        std::fs::write(tags.join(format!("t{n}")), "x").unwrap();
+    }
+    let fx = Effs::new(&b.data);
+    let last = drive::drive(&b.pool, &fx, &b.mandate).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert!(log_of(&b, &ids[0]).await.contains("to check the tree"));
+    assert!(fx.script.emitted().is_empty(), "no turn was asked");
+    // At the end: the turn itself makes the files.
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    let many: Vec<(String, String)> = (0..=super::watch::MAX_PRINT)
+        .map(|n| {
+            (
+                b.root
+                    .join(format!(".git/refs/tags/t{n}"))
+                    .to_string_lossy()
+                    .into_owned(),
+                "x".to_string(),
+            )
+        })
+        .collect();
+    let refs: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    op.writes(&ids[0], &refs);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert_eq!(
+        line_of(&b, &ids[0], LoopPhase::Code).await,
+        vec![("builder".to_string(), Some(Outcome::Escaped))]
+    );
+    assert!(log_of(&b, &ids[0])
+        .await
+        .contains("cannot be checked whole"));
+}
+
+/// No data folder to check with is no leave to skip the check.
+#[tokio::test]
+async fn a_check_with_nothing_to_check_with_fails_closed() {
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let snapshot = ledger::load(&b.pool, &b.mandate).await.unwrap();
+    let line = snapshot.lines.first().unwrap();
+    let error = crate::code::team::orchestrator::parallel_glue::escaped(
+        &b.pool,
+        &crate::code::team::orchestrator::test_support::Script::default(),
+        &snapshot,
+        line,
+        &[],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "code_team_watch_failed");
+}

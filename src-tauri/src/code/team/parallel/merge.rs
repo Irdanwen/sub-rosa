@@ -399,17 +399,18 @@ pub async fn merge(
     };
     // What the tree holds is what its own last turn left: a change made
     // since, with no turn of its own open, is not merged but looked at.
-    if let Ok(snapshot) = ledger::load(pool, mandate).await {
-        if let Some(last) = last_end(&snapshot, task) {
-            let (data_owned, folder) = (data.to_path_buf(), row.path());
-            let gap = tokio::task::spawn_blocking(move || {
-                super::watch::chain_gap(&data_owned, &folder, &last)
-            })
-            .await
-            .map_err(blocking_error)??;
-            if !gap.is_empty() {
-                return Ok(Err(Sent::Changed(gap)));
-            }
+    let snapshot = ledger::load(pool, mandate)
+        .await
+        .map_err(|_| AppError::new("code_team_loop_unreadable", "The loop cannot be read."))?;
+    if let Some(last) = last_end(&snapshot, task) {
+        let (data_owned, folder) = (data.to_path_buf(), row.path());
+        let gap = tokio::task::spawn_blocking(move || {
+            super::watch::chain_gap(&data_owned, &folder, &last)
+        })
+        .await
+        .map_err(blocking_error)??;
+        if !gap.is_empty() {
+            return Ok(Err(Sent::Changed(gap)));
         }
     }
     let (data_owned, row_owned) = (data.to_path_buf(), row.clone());

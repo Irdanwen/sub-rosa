@@ -182,8 +182,19 @@ pub(super) async fn marks_for<E: Effects>(
     let marks =
         tokio::task::spawn_blocking(move || watch::take(&data, &root, &own, &others, &main_ref))
             .await
-            .map_err(|error| Flow::Stop(error.to_string()))?
-            .map_err(|error| on_error(&error))?;
+            .map_err(|error| Flow::Stop(error.to_string()))?;
+    // A tree that cannot be checked whole is the card's pause with the
+    // reason said, never a turn run on a partial look.
+    let marks = match marks {
+        Ok(marks) => marks,
+        Err(error) if error.code == "code_team_watch_limit" => {
+            return match pause(pool, card, &error.message).await {
+                Ok(()) => Err(Flow::Continue),
+                Err(again) => Err(on_error(&again)),
+            };
+        }
+        Err(error) => return Err(on_error(&error)),
+    };
     if let Some(last) = merge::last_end(snapshot, card) {
         if last != marks.own {
             let data = fx.team_data_dir().unwrap_or_default();
@@ -218,10 +229,11 @@ pub async fn escaped<E: Effects>(
     scope: &[String],
 ) -> Result<watch::Seen, AppError> {
     let Some(data) = fx.team_data_dir() else {
-        return Ok(watch::Seen {
-            escapes: Vec::new(),
-            own_end: String::new(),
-        });
+        // Nothing to check with is no leave to skip the check.
+        return Err(AppError::new(
+            "code_team_watch_failed",
+            "A loop in parallel needs the app's data folder.",
+        ));
     };
     let Some(marks) = serde_json::from_value::<Marks>(line.detail["marks"].clone()).ok() else {
         return Ok(watch::Seen {

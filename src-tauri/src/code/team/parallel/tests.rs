@@ -1226,3 +1226,126 @@ fn scopes_that_may_touch_the_same_file_never_start_together() {
     assert!(would_cycle(&[("a".into(), "b".into())], "b", "a"));
     assert!(!would_cycle(&[("a".into(), "b".into())], "c", "a"));
 }
+
+// --- The limits of the watch fail closed ----------------------------------------------
+
+fn files(dir: &Path, count: usize) {
+    std::fs::create_dir_all(dir).unwrap();
+    for n in 0..count {
+        std::fs::write(dir.join(format!("f{n}")), "x").unwrap();
+    }
+}
+
+fn small_git(base: &Path) -> std::path::PathBuf {
+    let git = base.join(".git");
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("config"), "[core]\n").unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    git
+}
+
+/// A print that cannot be made whole is refused, never a shorter list taken
+/// for the whole: too many files in one folder, too many over several, a
+/// folder too deep, a folder that cannot be read.
+#[test]
+fn a_git_print_that_cannot_be_made_whole_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = small_git(dir.path());
+    assert!(watch::git_print(&git).is_ok());
+    // One folder past the cap.
+    files(&git.join("refs/tags"), watch::MAX_PRINT + 1);
+    let refused = watch::git_print(&git).unwrap_err();
+    assert!(refused.contains("too many files"), "{refused}");
+    std::fs::remove_dir_all(git.join("refs/tags")).unwrap();
+    // Many folders, none of them past the cap, all of them past it.
+    for folder in 0..101 {
+        files(&git.join(format!("refs/tags/d{folder}")), 500);
+    }
+    let refused = watch::git_print(&git).unwrap_err();
+    assert!(refused.contains("too many files"), "{refused}");
+    std::fs::remove_dir_all(git.join("refs/tags")).unwrap();
+    // A folder deeper than the limit, with the file at its bottom.
+    let mut deep = git.join("refs/deep");
+    for level in 0..=watch::MAX_DEPTH + 1 {
+        deep = deep.join(format!("l{level}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("hidden"), "x").unwrap();
+    let refused = watch::git_print(&git).unwrap_err();
+    assert!(refused.contains("too deep"), "{refused}");
+    std::fs::remove_dir_all(git.join("refs/deep")).unwrap();
+    assert!(watch::git_print(&git).is_ok());
+}
+
+/// What is the app's own is not counted against the cap and is not gone
+/// into: a pile of the app's own branches next to a pile of the agent's files
+/// is judged by the agent's alone.
+#[test]
+fn the_apps_own_entries_do_not_count_against_the_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = small_git(dir.path());
+    files(&git.join("refs/heads/subrosa"), 60_000);
+    files(&git.join("refs/tags"), watch::MAX_PRINT - 100);
+    assert!(
+        watch::git_print(&git).is_ok(),
+        "the app's own entries are not the agent's"
+    );
+    files(&git.join("refs/more"), 200);
+    let refused = watch::git_print(&git).unwrap_err();
+    assert!(refused.contains("too many files"), "{refused}");
+    // The app's own folder is not gone into: nothing deeper than the limit
+    // inside it is an error.
+    std::fs::remove_dir_all(git.join("refs/more")).unwrap();
+    let mut deep = git.join("refs/heads/subrosa");
+    for level in 0..=watch::MAX_DEPTH + 2 {
+        deep = deep.join(format!("l{level}"));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    assert!(watch::git_print(&git).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_a_failure_to_check_never_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let git = small_git(dir.path());
+    files(&git.join("refs/tags"), 3);
+    std::fs::set_permissions(
+        git.join("refs/tags"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let refused = watch::git_print(&git);
+    std::fs::set_permissions(
+        git.join("refs/tags"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    // A superuser reads it all the same: only a refusal is judged.
+    if let Err(why) = refused {
+        assert!(why.contains("cannot be read"), "{why}");
+    }
+}
+
+/// What the snapshot of the person's folder could not record is not
+/// compared, so a new one is a failure to check: here, a file over the size
+/// the store keeps.
+#[tokio::test]
+async fn what_the_snapshot_cannot_record_is_a_failure_to_check() {
+    if skip() {
+        return;
+    }
+    let b = bench(&two_cards(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = ensure(&b, &ids[0]).await;
+    let scope = vec!["src/a.rs".to_string()];
+    let marks = watch::take(&b.data, &b.root, &a.path(), &[], "refs/heads/main").unwrap();
+    std::fs::write(b.root.join("big.bin"), vec![7u8; 11 * 1024 * 1024]).unwrap();
+    let seen = watch::escapes(&b.data, &b.root, &a.path(), &scope, &[], &marks).unwrap();
+    assert!(
+        seen.escapes.iter().any(|e| e.place == "limit"
+            || (e.place == "main" && e.names.contains(&"big.bin".to_string()))),
+        "{seen:?}"
+    );
+}

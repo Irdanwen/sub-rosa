@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use super::schedule::outside;
-use crate::code::timeline::{Store, TIMELINE_DIR};
+use crate::code::timeline::{LeftOutWhy, Store, TIMELINE_DIR};
 use crate::domain::types::AppError;
 
 /// A tree as the watch needs it: its card, its folder, its principal scope,
@@ -81,6 +81,13 @@ pub struct Marks {
     pub merges: usize,
     /// The branch the loop merges into, which a merge of the app moves.
     pub main_ref: String,
+    /// What the snapshot of the person's tree and of each other tree could
+    /// not record at the start (a file over the size the store keeps, a
+    /// folder with too many files, a file git could not add), by place.
+    /// What it cannot record it cannot compare: a NEW one is a failure to
+    /// check, never nothing.
+    #[serde(default)]
+    pub left: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// A write that is not the turn's own.
@@ -172,11 +179,34 @@ pub fn snapshot_of(data: &Path, folder: &Path) -> Result<String, AppError> {
         .map_err(|e| failed(e.message))
 }
 
-/// The most entries a git folder's print holds.
-const MAX_PRINT: usize = 50_000;
+/// A snapshot of a folder with what it left out, as "why:path" keys (a
+/// nested repository noted is a reason, never a hole).
+fn snapshot_left(
+    data: &Path,
+    folder: &Path,
+) -> Result<(Store, String, BTreeSet<String>), AppError> {
+    let store = open(data, folder)?;
+    let taken = store.snapshot_taken().map_err(|e| failed(e.message))?;
+    let left = taken
+        .left_out
+        .iter()
+        .filter(|left| !matches!(left.why, LeftOutWhy::Nested))
+        .map(|left| format!("{:?}:{}", left.why, left.path))
+        .collect();
+    Ok((store, taken.tree, left))
+}
+
+/// The most entries a git folder's print holds, and the deepest folder it
+/// goes into. Past either, the print is NOT partial: it is refused (a closed
+/// failure, never a shorter list taken for the whole), so a turn that makes
+/// fifty thousand files or a folder deeper than this cannot blind the next
+/// look.
+pub const MAX_PRINT: usize = 50_000;
+pub const MAX_DEPTH: usize = 12;
 
 /// Whether a file of the git folder is the app's own namespace or moves with
-/// the app's own git (a tree's branch, an index): never printed.
+/// the app's own git (a tree's branch, an index, a log): never printed, never
+/// counted against the cap, never gone into.
 fn app_owned(name: &str) -> bool {
     name == "refs/heads/subrosa"
         || name.starts_with("refs/heads/subrosa/")
@@ -197,9 +227,10 @@ fn worktree_rule(name: &str) -> bool {
 
 /// What of the git folder git reads to decide what to run, what to follow and
 /// what to ignore, printed file by file (a link by its text, never followed).
-/// See the module for the list and why.
-#[must_use]
-pub fn git_print(common_dir: &Path) -> BTreeMap<String, String> {
+/// See the module for the list and why. `Err` says why the print cannot be
+/// made whole (too many entries, too deep, a folder or a file that cannot be
+/// read): the caller treats that as a failure to check, never as nothing.
+pub fn git_print(common_dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for name in [
         "config",
@@ -209,54 +240,107 @@ pub fn git_print(common_dir: &Path) -> BTreeMap<String, String> {
         "shallow",
         "commondir",
     ] {
-        print_entry(&common_dir.join(name), name, &mut out, 0);
+        print_entry(&common_dir.join(name), name, &mut out, 0)?;
     }
-    for folder in [
-        "info",
-        "hooks",
-        "objects/info",
-        "refs",
-        "worktrees",
-        "modules",
-    ] {
-        print_entry(&common_dir.join(folder), folder, &mut out, 0);
+    for folder in ["info", "hooks", "objects/info", "refs", "modules"] {
+        print_entry(&common_dir.join(folder), folder, &mut out, 0)?;
     }
-    out.retain(|name, _| !app_owned(name));
-    out
+    // A linked worktree's folder is read for its rule files alone: its index
+    // and its logs are the app's own git's.
+    let worktrees = common_dir.join("worktrees");
+    if let Some(ids) = listing(&worktrees, "worktrees")? {
+        put(&mut out, "worktrees", "dir".into())?;
+        for id in ids {
+            let label = format!("worktrees/{}", id.to_string_lossy());
+            put(&mut out, &label, "dir".into())?;
+            for file in ["HEAD", "config.worktree", "commondir", "gitdir", "locked"] {
+                let rule = format!("{label}/{file}");
+                print_entry(&worktrees.join(&id).join(file), &rule, &mut out, 2)?;
+            }
+        }
+    }
+    Ok(out)
 }
 
-fn print_entry(path: &Path, name: &str, out: &mut BTreeMap<String, String>, depth: usize) {
-    if out.len() >= MAX_PRINT {
-        return;
+fn limit(what: &str, name: &str) -> String {
+    format!("{what} at {name}")
+}
+
+/// One entry kept: counted when it is put, so what is not kept costs nothing.
+fn put(out: &mut BTreeMap<String, String>, name: &str, value: String) -> Result<(), String> {
+    if out.len() >= MAX_PRINT && !out.contains_key(name) {
+        return Err(limit("too many files to check the tree", name));
     }
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return;
+    out.insert(name.to_string(), value);
+    Ok(())
+}
+
+/// The names in a folder, sorted; `None` when it is not there. Any other
+/// failure, an entry that cannot be read included, is a failure to check.
+fn listing(path: &Path, name: &str) -> Result<Option<Vec<std::ffi::OsString>>, String> {
+    let dir = match std::fs::read_dir(path) {
+        Ok(dir) => dir,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(limit(&format!("a folder cannot be read ({error})"), name)),
+    };
+    let mut names = Vec::new();
+    for entry in dir {
+        let entry =
+            entry.map_err(|error| limit(&format!("a folder cannot be read ({error})"), name))?;
+        names.push(entry.file_name());
+        if names.len() > MAX_PRINT {
+            return Err(limit("too many files to check the tree", name));
+        }
+    }
+    names.sort();
+    Ok(Some(names))
+}
+
+fn print_entry(
+    path: &Path,
+    name: &str,
+    out: &mut BTreeMap<String, String>,
+    depth: usize,
+) -> Result<(), String> {
+    if app_owned(name) {
+        return Ok(());
+    }
+    if depth > MAX_DEPTH {
+        return Err(limit("a folder too deep to check the tree", name));
+    }
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(limit(&format!("an entry cannot be read ({error})"), name)),
     };
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(path)
             .map(|target| target.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        out.insert(name.to_string(), format!("link:{target}"));
+            .map_err(|error| limit(&format!("a link cannot be read ({error})"), name))?;
+        put(out, name, format!("link:{target}"))
     } else if meta.is_dir() {
-        out.insert(name.to_string(), "dir".to_string());
-        if depth >= 12 || app_owned(name) && !name.starts_with("worktrees/") {
-            return;
-        }
-        let mut children: Vec<_> = std::fs::read_dir(path)
-            .map(|dir| dir.flatten().map(|entry| entry.file_name()).collect())
-            .unwrap_or_default();
-        children.sort();
+        put(out, name, "dir".to_string())?;
+        let Some(children) = listing(path, name)? else {
+            return Ok(());
+        };
         for child in children {
             let label = format!("{name}/{}", child.to_string_lossy());
-            print_entry(&path.join(&child), &label, out, depth + 1);
+            print_entry(&path.join(&child), &label, out, depth + 1)?;
         }
+        Ok(())
     } else if meta.is_file() {
-        let bytes = std::fs::read(path).unwrap_or_default();
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(limit(&format!("a file cannot be read ({error})"), name)),
+        };
         let digest: String = sha2::Sha256::digest(&bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        out.insert(name.to_string(), digest);
+        put(out, name, digest)
+    } else {
+        Ok(())
     }
 }
 
@@ -319,18 +403,29 @@ pub fn take(
     others: &[Watched],
     main_ref: &str,
 ) -> Result<Marks, AppError> {
-    let main = snapshot_of(data, root)?;
+    let (_, main, main_left) = snapshot_left(data, root)?;
     let mut marked = BTreeMap::new();
+    let mut left = BTreeMap::from([("main".to_string(), main_left)]);
     for other in others {
-        marked.insert(other.task.clone(), snapshot_of(data, &other.folder)?);
+        let (_, tree, gaps) = snapshot_left(data, &other.folder)?;
+        marked.insert(other.task.clone(), tree);
+        left.insert(other.task.clone(), gaps);
     }
+    let git = git_print(&common_dir(root)).map_err(|why| {
+        let _ = why;
+        AppError::new(
+            "code_team_watch_limit",
+            "Too many files, or too deep a folder, to check the tree: the task is paused.",
+        )
+    })?;
     Ok(Marks {
         main,
-        git: git_print(&common_dir(root)),
+        git,
         own: snapshot_of(data, own)?,
         others: marked,
         merges: merges_made(root),
         main_ref: main_ref.to_string(),
+        left,
     })
 }
 
@@ -368,11 +463,21 @@ pub fn escapes(
 ) -> Result<Seen, AppError> {
     let mut found = Vec::new();
     let skip = merged_since(root, marks.merges);
-    let (store, now) = {
-        let store = open(data, root)?;
-        let now = store.snapshot().map_err(|e| failed(e.message))?;
-        (store, now)
+    let (store, now, main_left) = snapshot_left(data, root)?;
+    let unseen = |place: &str, now: &BTreeSet<String>| -> Vec<String> {
+        let before = marks.left.get(place);
+        now.iter()
+            .filter(|key| before.is_none_or(|was| !was.contains(*key)))
+            .cloned()
+            .collect()
     };
+    let gaps = unseen("main", &main_left);
+    if !gaps.is_empty() {
+        found.push(Escape {
+            place: "limit".into(),
+            names: gaps,
+        });
+    }
     let changed = names(&store, &marks.main, &now, &skip)?;
     if !changed.is_empty() {
         found.push(Escape {
@@ -386,8 +491,18 @@ pub fn escapes(
     } else {
         vec![marks.main_ref.as_str(), "packed-refs"]
     };
-    let after = git_print(&common_dir(root));
-    let git = print_changes(&marks.git, &after, &moved);
+    let git = match git_print(&common_dir(root)) {
+        Ok(after) => print_changes(&marks.git, &after, &moved),
+        Err(why) => {
+            // The print cannot be made whole: that is a failure to check, and
+            // never taken for nothing changed.
+            found.push(Escape {
+                place: "limit".into(),
+                names: vec![why],
+            });
+            Vec::new()
+        }
+    };
     if !git.is_empty() || crate::code::repo_git::inspect(root).is_err() {
         let mut named = git;
         if named.is_empty() {
@@ -402,8 +517,14 @@ pub fn escapes(
         let Some(before) = marks.others.get(&other.task) else {
             continue;
         };
-        let store = open(data, &other.folder)?;
-        let at = store.snapshot().map_err(|e| failed(e.message))?;
+        let (store, at, other_left) = snapshot_left(data, &other.folder)?;
+        let gaps = unseen(&other.task, &other_left);
+        if !gaps.is_empty() {
+            found.push(Escape {
+                place: "limit".into(),
+                names: gaps,
+            });
+        }
         // An idle tree is held to the chain (what its own last turn left),
         // falling back on what this turn saw; a live tree's own writes are
         // its own, so only what is outside its scope counts against this turn.
