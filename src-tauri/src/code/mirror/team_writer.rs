@@ -9,7 +9,7 @@ use sqlx_sqlite::SqlitePool;
 
 use super::filters::{has_secret, safe_title};
 use super::team::{check, MAX_ASK_CHARS};
-use crate::code::team::orchestrator::surface;
+use crate::code::team::orchestrator::reader;
 use crate::domain::types::AppError;
 
 fn text(value: &Value) -> &str {
@@ -19,7 +19,7 @@ fn text(value: &Value) -> &str {
 /// The digest of the loop of `mandate_id`, or `None` when it has none, or
 /// when what it would say fails its own check (nothing half-written).
 pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<String> {
-    let view = surface::view(pool, mandate_id).await.ok()?;
+    let view = reader::view(pool, mandate_id).await.ok()?;
     let sum = |key: &str| -> f64 {
         view[key]
             .as_object()

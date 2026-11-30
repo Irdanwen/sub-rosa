@@ -37,6 +37,10 @@ pub const CARD_OUTPUT_TOKENS: u64 = 30_000;
 /// counts all of it, so it must leave the card room for its two reprises.
 pub const BUILDER_TURN_FRACTION: f64 = 0.4;
 
+/// The most a seat of the verdict may answer with, in tokens: the
+/// allowance `council::deliberate::completion` asks for.
+pub const VERDICT_MAX_TOKENS: u64 = 4_000;
+
 /// What a reprise adds to the builder's and the control's share: one more
 /// pass over them.
 pub const REPRISE_ALLOWANCE: f64 = 1.0;

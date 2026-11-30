@@ -18,7 +18,7 @@ import { labTeamView } from "../dev/code-lab-team";
 // name that moves on one side only fails on both. Sources are read through
 // Vite (import.meta.glob), never node:fs.
 const rust = import.meta.glob(
-  "../../src-tauri/src/code/team/{commands.rs,orchestrator/{effects,surface,turns}.rs}",
+  "../../src-tauri/src/code/team/{commands.rs,orchestrator/{effects,reader,turns}.rs}",
   { query: "?raw", import: "default", eager: true },
 ) as Record<string, string>;
 const lib = import.meta.glob("../../src-tauri/src/lib.rs", {
@@ -43,7 +43,7 @@ const source = (suffix: string) =>
 describe("the names the orchestrator emits", () => {
   it("are the ones the surface listens to", () => {
     expect(source("effects.rs")).toContain(`pub const TEAM_EVENT: &str = "${TEAM_EVENT}";`);
-    expect(source("surface.rs")).toContain(
+    expect(source("reader.rs")).toContain(
       `pub const TEAM_CHANGED_EVENT: &str = "${TEAM_CHANGED_EVENT}";`,
     );
     expect(events.turn).toBe(TEAM_EVENT);

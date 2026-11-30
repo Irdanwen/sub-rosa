@@ -152,16 +152,42 @@ pub async fn code_team_loop_start(
             tree: &tree,
             brief: &brief,
             confirmed,
+            surface_listening: orchestrator::drive::Effects::surface_listening(&fx),
         },
     )
     .await?;
-    tauri::async_runtime::spawn(orchestrator::surface::drive_then_announce(
+    tauri::async_runtime::spawn(orchestrator::reader::drive_then_announce(
         app,
         repos.pool.clone(),
         fx,
         mandate_id,
     ));
     Ok(quote)
+}
+
+/// The handshake of the surface, before any turn is reserved: the window
+/// says it listens to `june://code-team` (`listening: true`, once its
+/// listener is in place, then again before the lease the answer names runs
+/// out), or that it stops (`false`). The first hello after a launch drives
+/// the running loops again, which waited for it. Nothing starts or goes on
+/// without it.
+#[tauri::command]
+pub async fn code_team_loop_listen(
+    app: AppHandle,
+    listening: bool,
+) -> Result<serde_json::Value, AppError> {
+    if !listening {
+        orchestrator::surface::bye();
+        return Ok(serde_json::json!({"listening": false}));
+    }
+    let was = orchestrator::surface::listening();
+    let lease = orchestrator::surface::hello();
+    if !was {
+        tauri::async_runtime::spawn(async move {
+            orchestrator::resume_unfinished(&app).await;
+        });
+    }
+    Ok(serde_json::json!({"listening": true, "leaseSeconds": lease.as_secs()}))
 }
 
 /// The window reports a turn it made: the loop keeps it and goes on.
@@ -231,7 +257,7 @@ pub async fn code_team_loop_status(
     mandate_id: String,
 ) -> Result<serde_json::Value, AppError> {
     let repos = crate::commands::repositories(&app).await?;
-    orchestrator::surface::view(&repos.pool, &mandate_id).await
+    orchestrator::reader::view(&repos.pool, &mandate_id).await
 }
 
 /// The quote by role for a composition, before anything starts: what the
@@ -253,7 +279,7 @@ pub async fn code_team_loop_quote(
         .collect();
     let repos = crate::commands::repositories(&app).await?;
     let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
-    orchestrator::surface::preview(
+    orchestrator::reader::preview(
         &repos.pool,
         &|model: &str| orchestrator::drive::Effects::price(&fx, model),
         &mandate_id,
@@ -270,7 +296,7 @@ pub async fn code_team_loop_lane(
     line_id: String,
 ) -> Result<serde_json::Value, AppError> {
     let repos = crate::commands::repositories(&app).await?;
-    orchestrator::surface::lane(&repos.pool, &line_id).await
+    orchestrator::reader::lane(&repos.pool, &line_id).await
 }
 
 /// Whether this window can have a team's turns made: the code command line is

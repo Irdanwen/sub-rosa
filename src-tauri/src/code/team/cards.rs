@@ -399,14 +399,38 @@ async fn create_with(
     remaining_usd: f64,
     more: bool,
 ) -> Result<Vec<Card>, AppError> {
+    let mut tx = pool.begin().await.map_err(storage)?;
+    create_in(&mut tx, mandate_id, cards, remaining_usd, more).await?;
+    tx.commit().await.map_err(storage)?;
+    list(pool, mandate_id).await
+}
+
+/// Cards added after the first ones, inside the caller's transaction: the
+/// pilot's replan makes them, retires the card they replace and goes on in
+/// that one transaction, so a cut leaves all of it or none.
+pub async fn create_more_in(
+    tx: &mut sqlx::transaction::Transaction<'_, sqlx_sqlite::Sqlite>,
+    mandate_id: &str,
+    cards: &[NewCard],
+    remaining_usd: f64,
+) -> Result<(), AppError> {
+    create_in(tx, mandate_id, cards, remaining_usd, true).await
+}
+
+async fn create_in(
+    tx: &mut sqlx::transaction::Transaction<'_, sqlx_sqlite::Sqlite>,
+    mandate_id: &str,
+    cards: &[NewCard],
+    remaining_usd: f64,
+    more: bool,
+) -> Result<(), AppError> {
     check_cards(cards)?;
     check_total(cards, remaining_usd)?;
-    let mut tx = pool.begin().await.map_err(storage)?;
     let row = query(
         "SELECT request, status, mandate_json, questions_json FROM council_mandates WHERE id = ?",
     )
     .bind(mandate_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?
     .ok_or_else(|| AppError::new("code_team_mandate_unknown", "There is no such mandate."))?;
@@ -420,7 +444,7 @@ async fn create_with(
     }
     let existing = query("SELECT 1 FROM code_team_tasks WHERE mandate_id = ? LIMIT 1")
         .bind(mandate_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(storage)?;
     if existing.is_some() != more {
@@ -440,7 +464,7 @@ async fn create_with(
         "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM code_team_tasks WHERE mandate_id = ?",
     )
     .bind(mandate_id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(storage)?
     .get("next");
@@ -473,7 +497,7 @@ async fn create_with(
         .bind(&now)
         .bind(&now)
         .bind(mandate_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(storage)?;
         let mut seq = 0_i64;
@@ -481,7 +505,7 @@ async fn create_with(
             seq += 1;
             let asked = seq;
             insert_log(
-                &mut tx,
+                tx,
                 &id,
                 seq,
                 LogKind::Question,
@@ -498,7 +522,7 @@ async fn create_with(
             {
                 seq += 1;
                 insert_log(
-                    &mut tx,
+                    tx,
                     &id,
                     seq,
                     LogKind::Answer,
@@ -511,8 +535,7 @@ async fn create_with(
             }
         }
     }
-    tx.commit().await.map_err(storage)?;
-    list(pool, mandate_id).await
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -550,16 +573,30 @@ pub async fn append(
     text: &str,
     answers: Option<i64>,
 ) -> Result<LogEntry, AppError> {
+    let mut tx = pool.begin().await.map_err(storage)?;
+    let entry = append_in(&mut tx, task_id, kind, author, text, answers).await?;
+    tx.commit().await.map_err(storage)?;
+    Ok(entry)
+}
+
+/// [`append`] inside the caller's transaction, which commits it.
+pub async fn append_in(
+    tx: &mut sqlx::transaction::Transaction<'_, sqlx_sqlite::Sqlite>,
+    task_id: &str,
+    kind: LogKind,
+    author: Author,
+    text: &str,
+    answers: Option<i64>,
+) -> Result<LogEntry, AppError> {
     if text.trim().is_empty() || text.chars().count() > MAX_LOG_CHARS {
         return Err(AppError::new(
             "code_team_log_invalid",
             "A log entry holds 1 to 8000 characters.",
         ));
     }
-    let mut tx = pool.begin().await.map_err(storage)?;
     let exists = query("SELECT 1 FROM code_team_tasks WHERE id = ?")
         .bind(task_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await
         .map_err(storage)?;
     if exists.is_none() {
@@ -574,14 +611,14 @@ pub async fn append(
             let asked = query("SELECT 1 FROM code_team_task_log WHERE task_id = ? AND seq = ? AND kind = 'question'")
                 .bind(task_id)
                 .bind(question)
-                .fetch_optional(&mut *tx)
+                .fetch_optional(&mut **tx)
                 .await
                 .map_err(storage)?;
             let answered =
                 query("SELECT 1 FROM code_team_task_log WHERE task_id = ? AND answers = ?")
                     .bind(task_id)
                     .bind(question)
-                    .fetch_optional(&mut *tx)
+                    .fetch_optional(&mut **tx)
                     .await
                     .map_err(storage)?;
             if asked.is_none() || answered.is_some() {
@@ -601,13 +638,12 @@ pub async fn append(
     let next: i64 =
         query("SELECT COALESCE(MAX(seq), 0) + 1 AS next FROM code_team_task_log WHERE task_id = ?")
             .bind(task_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await
             .map_err(storage)?
             .get("next");
     let now = crate::db::repositories::timestamp();
-    insert_log(&mut tx, task_id, next, kind, author, text, answers, &now).await?;
-    tx.commit().await.map_err(storage)?;
+    insert_log(tx, task_id, next, kind, author, text, answers, &now).await?;
     Ok(LogEntry {
         seq: next,
         kind: kind.as_str().to_string(),

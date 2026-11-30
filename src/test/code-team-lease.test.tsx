@@ -59,13 +59,13 @@ describe("the lease", () => {
     const { unmount } = mount();
     await vi.waitFor(() => expect(order().filter((c) => c === "lease:true")).toHaveLength(1));
     await act(async () => {
-      await vi.advanceTimersByTimeAsync((events.leaseSeconds * 1000 * 2) / 3 + 10);
+      await vi.advanceTimersByTimeAsync((events.leaseSeconds * 1000) / 3 + 10);
     });
     await vi.waitFor(() => expect(order().filter((c) => c === "lease:true")).toHaveLength(2));
     // The renewal reads no row.
     const status = lab.calls.filter((call) => call.cmd === events.commands.status).length;
     await act(async () => {
-      await vi.advanceTimersByTimeAsync((events.leaseSeconds * 1000 * 2) / 3 + 10);
+      await vi.advanceTimersByTimeAsync((events.leaseSeconds * 1000) / 3 + 10);
     });
     expect(lab.calls.filter((call) => call.cmd === events.commands.status).length).toBe(status);
     unmount();

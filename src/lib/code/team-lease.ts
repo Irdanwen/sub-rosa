@@ -17,8 +17,8 @@ import { invoke } from "../tauri";
 import events from "./team-events.json";
 import { startTeamTurns } from "./team-turns";
 
-/** Renewed at two thirds of the lease, so one late renewal still holds. */
-const RENEW_MS = Math.floor((events.leaseSeconds * 1000 * 2) / 3);
+/** Renewed at a third of the lease (the desktop's own word), so two late renewals still hold. */
+const RENEW_MS = Math.floor((events.leaseSeconds * 1000) / 3);
 
 let holders = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;

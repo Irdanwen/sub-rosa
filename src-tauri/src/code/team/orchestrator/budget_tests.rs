@@ -76,3 +76,16 @@ fn a_builders_reply_is_a_handoff_a_question_or_nothing() {
     assert_eq!(read_builder("All done."), BuilderReply::Silent);
     assert_eq!(read_builder(""), BuilderReply::Silent);
 }
+
+#[test]
+fn a_cost_reported_below_the_prudent_estimate_counts_the_estimate() {
+    let price = (1.0, 4.0);
+    let reserved = estimate(price, 20_000, 8_000);
+    // The prompt alone, 10 000 tokens at 1 dollar a million: 0.01.
+    let counted_for_zero = counted(Some(0.0), None, price, 20_000, reserved);
+    assert!(counted_for_zero >= 0.01 - 1e-9, "{counted_for_zero}");
+    // A report above it is believed, and a report of nonsense is not.
+    assert!((counted(Some(0.5), None, price, 20_000, reserved) - 0.5).abs() < 1e-9);
+    assert!((counted(Some(f64::NAN), None, price, 20_000, reserved) - reserved).abs() < 1e-9);
+    assert!((counted(Some(-1.0), None, price, 20_000, reserved) - reserved).abs() < 1e-9);
+}

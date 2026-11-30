@@ -842,6 +842,7 @@ pub fn run() {
             code::team::commands::code_team_cards,
             code::team::commands::code_team_card_answer,
             code::team::commands::code_team_loop_start,
+            code::team::commands::code_team_loop_listen,
             code::team::commands::code_team_loop_report,
             code::team::commands::code_team_loop_decide,
             code::team::commands::code_team_loop_status,

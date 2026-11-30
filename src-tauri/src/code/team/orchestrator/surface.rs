@@ -1,175 +1,63 @@
-//! What the team's surface reads (lot C7.6): the loop as rows, the quote
-//! made before the start, and one lane opened on demand. The surface holds
-//! no phase logic: this module says what the rows say and decides nothing.
+//! The handshake with the surface (lot C7.5, pass 2, E2).
 //!
-//! - [`view`]: the loop's status, its roster, what each role has spent and
-//!   holds in reserve, what may have been billed, every line and the cards
-//!   with their logs. Replies are not here (a lane is read when opened,
-//!   [`lane`]), so the view stays small however long the work ran.
-//! - [`preview`]: the quote by role, made without starting anything. The
-//!   surface shows it before it offers the start.
-//! - [`lane`]: the text of one line, bounded: what a model replied and what
-//!   the app found. It is a model's text and travels as such.
+//! The loop never makes a model's turn: it asks the window for it, through
+//! the event [`super::effects::TEAM_EVENT`]. An event with no listener is
+//! lost without a word, so a loop that starts before any surface listens
+//! would write the line of a turn, reserve its price, and nobody would ever
+//! take it: at the next launch that line is lost and counted as spent, and
+//! the turn is asked again, and so on, with no call ever made.
 //!
-//! The two events the window hears are named here and in
-//! `src/lib/code/team-events.json`, one file the Rust test and the
-//! TypeScript test both read.
+//! So nothing is reserved, and no loop starts, until a surface said it
+//! listens. The surface says it with the command `code_team_loop_listen`
+//! (`listening: true`), once its listener of the event is in place, and again
+//! before the lease runs out ([`LEASE`], the answer says how long), as long as
+//! it listens. A window reloaded or closed stops renewing: past the lease no
+//! new turn goes out (the loop waits, nothing spent), and the turns already
+//! out end at their own deadline ([`super::TURN_DEADLINE`]). The surface
+//! says it stops listening with `listening: false`.
+//!
+//! The lease is memory, like what is alive (ADR-0018): after a restart no
+//! surface listens, and the sweep of the launch waits for the surface's first
+//! hello, which drives the running loops again.
 
-use std::collections::BTreeMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
-use sqlx_sqlite::SqlitePool;
+/// How long a hello holds. The surface renews it at a third of it.
+pub const LEASE: Duration = Duration::from_secs(45);
 
-use super::budget::{self, Prices};
-use super::drive;
-use super::ledger::{self, LoadError, SeatRow};
-use super::{Outcome, State};
-use crate::code::team::cards;
-use crate::domain::types::AppError;
+static HEARD: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// Emitted when something the surface shows may have changed without a turn
-/// being asked of the window: the loop waited, stopped or finished.
-pub const TEAM_CHANGED_EVENT: &str = "june://code-team-changed";
-
-/// The most a lane carries of one text, in bytes.
-pub const LANE_MAX_BYTES: usize = 16 * 1024;
-
-fn cut(text: &str, max: usize) -> String {
-    if text.len() <= max {
-        return text.to_string();
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
+fn heard() -> std::sync::MutexGuard<'static, Option<Instant>> {
+    HEARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn missing(error: LoadError) -> AppError {
-    match error {
-        LoadError::Missing => AppError::new("code_team_loop_missing", "This mandate has no loop."),
-        LoadError::Illegible(bad) => AppError::new("code_team_loop_illegible", bad.sentence()),
-        LoadError::Db(error) => error,
-    }
+/// A surface listens: the lease starts again from `at`.
+pub fn hello_at(at: Instant) {
+    *heard() = Some(at);
 }
 
-/// The loop as the surface reads it.
-///
-/// # Errors
-///
-/// A loop that is missing or cannot be read.
-pub async fn view(pool: &SqlitePool, mandate_id: &str) -> Result<Value, AppError> {
-    let snapshot = ledger::load(pool, mandate_id).await.map_err(missing)?;
-    let cards = cards::list(pool, mandate_id).await?;
-    let roles: Vec<&str> = snapshot.row.caps.keys().map(String::as_str).collect();
-    let spent: BTreeMap<&str, f64> = roles
-        .iter()
-        .map(|role| (*role, snapshot.counted_by_role(role) + 0.0))
-        .collect();
-    // (`+ 0.0`: an empty sum is negative zero, which a screen would write.)
-    // What a call in flight holds back, by role: its reservation.
-    let mut held: BTreeMap<&str, f64> = roles.iter().map(|role| (*role, 0.0)).collect();
-    let mut maybe_billed = 0.0;
-    for line in &snapshot.lines {
-        if line.state == State::Intended {
-            if let Some(total) = held.get_mut(line.role.as_str()) {
-                *total += line.reserved_usd;
-            }
-        }
-        if line.state == State::Lost {
-            maybe_billed += line.reserved_usd;
-        }
-    }
-    let lines: Vec<Value> = snapshot
-        .lines
-        .iter()
-        .map(|line| {
-            json!({
-                "id": line.id, "taskId": line.task_id, "phase": line.phase.as_str(),
-                "attempt": line.attempt, "turn": line.turn, "role": line.role,
-                "state": line.state.as_str(), "outcome": line.outcome.map(Outcome::as_str),
-                "reservedUsd": line.reserved_usd, "costUsd": line.cost_usd,
-                "model": line.detail["model"].as_str().unwrap_or_default(),
-                "batch": line.detail["batch"].as_str().unwrap_or_default(),
-            })
-        })
-        .collect();
-    let seats: Vec<Value> = snapshot
-        .row
-        .seats
-        .iter()
-        .map(|seat| json!({"role": seat.role, "model": seat.model}))
-        .collect();
-    Ok(json!({
-        "mandateId": mandate_id,
-        "status": snapshot.row.status.as_str(), "waiting": snapshot.row.waiting,
-        "composition": snapshot.row.composition, "caps": snapshot.row.caps,
-        "spent": spent, "reserved": held, "maybeBilledUsd": maybe_billed,
-        "seats": seats, "lines": lines, "cards": cards,
-    }))
+/// A surface listens now. Returns the lease it holds.
+pub fn hello() -> Duration {
+    hello_at(Instant::now());
+    LEASE
 }
 
-/// What the team would cost, and what the cards allow. Nothing is started,
-/// written or spent.
-///
-/// # Errors
-///
-/// A mandate with no card, or a seat whose model the operator does not price.
-pub async fn preview(
-    pool: &SqlitePool,
-    prices: &dyn Prices,
-    mandate_id: &str,
-    seats: &[SeatRow],
-) -> Result<Value, AppError> {
-    let cards = cards::list(pool, mandate_id).await?;
-    let quote = budget::quote(seats, cards.len(), prices)?;
-    let allowed: f64 = cards.iter().map(|card| card.budget_usd).sum();
-    Ok(json!({
-        "quote": quote,
-        "budgetUsd": allowed,
-        "overBudget": quote.total_usd > allowed,
-        "cards": cards.len(),
-    }))
+/// The surface stops listening.
+pub fn bye() {
+    *heard() = None;
 }
 
-/// One line's text, bounded: the reply a model gave, the output the app
-/// found failing, and the reasons it gave for a refusal.
-///
-/// # Errors
-///
-/// A line that does not exist or cannot be read.
-pub async fn lane(pool: &SqlitePool, line_id: &str) -> Result<Value, AppError> {
-    let Some(line) = ledger::line(pool, line_id).await? else {
-        return Err(AppError::new(
-            "code_team_line_unknown",
-            "There is no such turn.",
-        ));
-    };
-    let text = |key: &str| cut(line.detail[key].as_str().unwrap_or_default(), LANE_MAX_BYTES);
-    Ok(json!({
-        "id": line.id, "taskId": line.task_id, "role": line.role, "phase": line.phase.as_str(),
-        "state": line.state.as_str(), "outcome": line.outcome.map(Outcome::as_str),
-        "reply": cut(&line.reply, LANE_MAX_BYTES),
-        "failing": text("failing"), "reasons": text("reasons"), "why": text("why"),
-        "batch": line.detail["batch"].as_str().unwrap_or_default(),
-    }))
+/// Whether a surface listened at `now`, within its lease.
+#[must_use]
+pub fn listening_at(now: Instant) -> bool {
+    heard().is_some_and(|at| now.saturating_duration_since(at) < LEASE)
 }
 
-/// Tells the window that the loop moved while no turn was asked of it.
-pub fn announce(app: &tauri::AppHandle, mandate_id: &str) {
-    use tauri::Emitter as _;
-    let _ = app.emit(TEAM_CHANGED_EVENT, json!({"mandateId": mandate_id}));
-}
-
-/// The loop, driven as far as it goes, then the window told.
-pub async fn drive_then_announce(
-    app: tauri::AppHandle,
-    pool: SqlitePool,
-    fx: super::effects::AppEffects,
-    mandate_id: String,
-) {
-    drive::drive(&pool, &fx, &mandate_id).await;
-    // The phone's mirror of the run says what the loop now says.
-    let _ = crate::code::mirror::refresh_team(&pool, &mandate_id).await;
-    announce(&app, &mandate_id);
+/// Whether a surface listens now.
+#[must_use]
+pub fn listening() -> bool {
+    listening_at(Instant::now())
 }

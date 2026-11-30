@@ -13,8 +13,8 @@ use super::test_support::{answer, mandate_with_cards, pool, started, Script, CHE
 use super::{Outcome, Phase, State};
 
 /// The process dies: the live set is gone, the rows stay.
-fn restart() {
-    drive::forget_process();
+async fn restart(pool: &sqlx_sqlite::SqlitePool) {
+    drive::forget_process_of(pool).await;
 }
 
 #[tokio::test]
@@ -27,7 +27,7 @@ async fn a_restart_between_the_intent_and_the_answer_counts_the_call_and_reprise
     answer(&pool, &fx, CHECKS).await;
     let lost_turn = fx.last();
     assert_eq!(lost_turn.role, "builder");
-    restart();
+    restart(&pool).await;
     let fresh = Script::default();
     let swept = drive::resume_pool(&pool, &fresh).await;
     assert!(matches!(swept[0].1, Drove::Parked(_)), "{swept:?}");
@@ -59,12 +59,12 @@ async fn a_restart_that_keeps_happening_never_gives_a_third_reprise() {
     drive::drive(&pool, &fx, "m1").await;
     answer(&pool, &fx, CHECKS).await;
     for expected in [1, 2] {
-        restart();
+        restart(&pool).await;
         let fresh = Script::default();
         drive::resume_pool(&pool, &fresh).await;
         assert_eq!(fresh.last().attempt, expected);
     }
-    restart();
+    restart(&pool).await;
     let last = Script::default();
     let swept = drive::resume_pool(&pool, &last).await;
     assert!(
@@ -93,7 +93,7 @@ async fn a_restart_after_the_reply_is_kept_makes_the_free_step_again_and_no_call
     )
     .await
     .unwrap());
-    restart();
+    restart(&pool).await;
     let fresh = Script::default();
     let swept = drive::resume_pool(&pool, &fresh).await;
     assert_eq!(
@@ -132,7 +132,7 @@ async fn a_paid_call_that_was_settled_is_never_made_again_by_a_sweep() {
     let first_card = ledger::load(&pool, "m1").await.unwrap().cards[0].id.clone();
     assert_ne!(second.task_id, first_card);
     for round in 1..=2 {
-        restart();
+        restart(&pool).await;
         let fresh = Script::default();
         drive::resume_pool(&pool, &fresh).await;
         // Only the lost builder's reprise goes out, and nothing of the
@@ -175,7 +175,7 @@ async fn a_cut_loop_resumes_at_every_phase_of_its_life() {
         for reply in replies.into_iter().take(kill_after) {
             answer(&pool, &fx, reply).await;
         }
-        restart();
+        restart(&pool).await;
         let fresh = Script::default();
         let swept = drive::resume_pool(&pool, &fresh).await;
         // A mandate already finished has nothing to resume.
@@ -236,7 +236,7 @@ async fn a_late_report_after_a_restart_is_not_taken_for_a_call_made_here() {
     let fx = Script::default();
     drive::drive(&pool, &fx, "m1").await;
     let line = fx.last().line_id;
-    restart();
+    restart(&pool).await;
     // The old window answers after the app came back: this process did not
     // ask for it, and the sweep will count the call as lost.
     let late = super::turns::TurnReport {

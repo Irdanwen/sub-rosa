@@ -13,8 +13,76 @@ use sqlx_sqlite::SqlitePool;
 use super::{Illegible, Outcome, Phase, State, Status, FORMAT, LINE_ROLES};
 use crate::domain::types::AppError;
 
-fn storage(error: sqlx::error::Error) -> AppError {
+/// The code of an error that is only a busy database: nothing is wrong, the
+/// write is made again, and a loop is never failed for it.
+pub const BUSY: &str = "code_team_db_busy";
+
+/// SQLite says busy (5) or locked (6), in its plain or extended codes, or
+/// the pool had no connection to give in time.
+fn is_busy(error: &sqlx::error::Error) -> bool {
+    match error {
+        sqlx::error::Error::PoolTimedOut => true,
+        sqlx::error::Error::Database(db) => {
+            db.code()
+                .and_then(|code| code.parse::<i64>().ok())
+                .is_some_and(|code| matches!(code & 0xff, 5 | 6))
+                || db.message().contains("database is locked")
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn storage(error: sqlx::error::Error) -> AppError {
+    if is_busy(&error) {
+        return AppError::new(BUSY, error.to_string());
+    }
     AppError::new("code_team_loop_failed", error.to_string())
+}
+
+/// Whether `error` is a busy database, which a later try gets past.
+#[must_use]
+pub fn transient(error: &AppError) -> bool {
+    // Other modules of the team (the cards) word the same busy database in
+    // their own code: the words of SQLite are what is read.
+    error.code == BUSY
+        || error.message.contains("database is locked")
+        || error.message.contains("database table is locked")
+}
+
+/// How many times a write is tried when the database is busy, and the first
+/// wait between two tries (it doubles).
+const BUSY_TRIES: u32 = 7;
+const BUSY_WAIT_MS: u64 = 20;
+
+/// Runs `attempt` again while the database is busy, a bounded number of
+/// times: a writer of another part of the app is no reason to stop a loop.
+/// Any other error, and the last busy one, come back as they are.
+pub async fn retrying<T, Fut>(mut attempt: impl FnMut() -> Fut) -> Result<T, AppError>
+where
+    Fut: std::future::Future<Output = Result<T, AppError>>,
+{
+    let mut tries = 0;
+    loop {
+        match attempt().await {
+            Err(error) if transient(&error) && tries + 1 < BUSY_TRIES => {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    BUSY_WAIT_MS << tries.min(5),
+                ))
+                .await;
+                tries += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+/// A write transaction taken at its start, never upgraded half way: a
+/// deferred one that reads then writes fails at once, without waiting, when
+/// another writer comes between.
+pub async fn begin(
+    pool: &SqlitePool,
+) -> Result<sqlx::transaction::Transaction<'static, sqlx_sqlite::Sqlite>, AppError> {
+    pool.begin_with("BEGIN IMMEDIATE").await.map_err(storage)
 }
 
 /// One seat of the roster the loop froze.
@@ -171,7 +239,11 @@ pub fn print_of(text: &str) -> String {
 /// the mandate has no cards, when a loop exists for it, or when another
 /// loop owns the folder (one writer a tree).
 pub async fn start(pool: &SqlitePool, start: &Start<'_>) -> Result<(), AppError> {
-    let mut tx = pool.begin().await.map_err(storage)?;
+    retrying(|| start_once(pool, start)).await
+}
+
+async fn start_once(pool: &SqlitePool, start: &Start<'_>) -> Result<(), AppError> {
+    let mut tx = begin(pool).await?;
     let cards: i64 = query("SELECT COUNT(*) AS n FROM code_team_tasks WHERE mandate_id = ?")
         .bind(start.mandate_id)
         .fetch_one(&mut *tx)
@@ -265,6 +337,8 @@ pub enum Refusal {
     Busy,
     /// The loop is not running.
     NotRunning,
+    /// The database is busy: nothing was written, a later try may.
+    Transient(String),
     Db(String),
 }
 
@@ -314,9 +388,31 @@ async fn insert_line(
 /// hold the floor, or when the card already has an open line or the tree
 /// already has a builder at work.
 pub async fn intend(pool: &SqlitePool, intent: &Intent<'_>) -> Result<Line, Refusal> {
+    let mut tries = 0;
+    loop {
+        match intend_once(pool, intent).await {
+            Err(Refusal::Transient(_)) if tries + 1 < BUSY_TRIES => {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    BUSY_WAIT_MS << tries.min(5),
+                ))
+                .await;
+                tries += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn intend_once(pool: &SqlitePool, intent: &Intent<'_>) -> Result<Line, Refusal> {
     let _one_at_a_time = RESERVE.lock().await;
-    let db = |error: sqlx::error::Error| Refusal::Db(error.to_string());
-    let mut tx = pool.begin().await.map_err(db)?;
+    let db = |error: sqlx::error::Error| {
+        if is_busy(&error) {
+            Refusal::Transient(error.to_string())
+        } else {
+            Refusal::Db(error.to_string())
+        }
+    };
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(db)?;
     let status: Option<String> = query("SELECT status FROM code_team_loops WHERE mandate_id = ?")
         .bind(intent.mandate_id)
         .fetch_optional(&mut *tx)
@@ -392,12 +488,16 @@ pub async fn intend(pool: &SqlitePool, intent: &Intent<'_>) -> Result<Line, Refu
         Err(error) => {
             return Err(if error.message.contains("UNIQUE") {
                 Refusal::Busy
+            } else if transient(&error) {
+                Refusal::Transient(error.message)
             } else {
                 Refusal::Db(error.message)
             })
         }
     };
+    kill_point!("mid_intend_tx");
     tx.commit().await.map_err(db)?;
+    kill_point!("after_intend_commit");
     drop(_one_at_a_time);
     match line(pool, &id).await {
         Ok(Some(line)) => Ok(line),
@@ -569,7 +669,8 @@ async fn add_card_spend(
 
 /// The paid call is over: its reply is kept and its cost counted (the card's
 /// spend moves with it), the reservation given back. The app's step on the
-/// reply is still to make, and may be made again.
+/// reply is still to make, and may be made again. One conditional write
+/// claims the answer: of two reports of one call, `true` goes to one only.
 pub async fn answer(
     pool: &SqlitePool,
     id: &str,
@@ -583,27 +684,31 @@ pub async fn answer(
             "A cost is a positive amount.",
         ));
     }
-    let mut tx = pool.begin().await.map_err(storage)?;
-    let task: Option<String> =
-        query("SELECT task_id FROM code_team_lines WHERE id = ? AND state = 'intended'")
-            .bind(id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(storage)?
-            .map(|row| row.get("task_id"));
-    let Some(task) = task else {
-        return Ok(false);
-    };
-    query("UPDATE code_team_lines SET state = 'answered', reply = ?, cost_usd = ?, detail_json = ?, updated_at = ? WHERE id = ?")
+    retrying(|| answer_once(pool, id, reply, cost_usd, detail)).await
+}
+
+async fn answer_once(
+    pool: &SqlitePool,
+    id: &str,
+    reply: &str,
+    cost_usd: f64,
+    detail: &serde_json::Value,
+) -> Result<bool, AppError> {
+    let mut tx = begin(pool).await?;
+    let claimed = query("UPDATE code_team_lines SET state = 'answered', reply = ?, cost_usd = ?, detail_json = ?, updated_at = ? WHERE id = ? AND state = 'intended' RETURNING task_id")
         .bind(reply)
         .bind(cost_usd)
         .bind(detail.to_string())
         .bind(now())
         .bind(id)
-        .execute(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(storage)?;
-    add_card_spend(&mut tx, &task, cost_usd).await?;
+    let Some(claimed) = claimed else {
+        return Ok(false);
+    };
+    kill_point!("mid_answer_tx");
+    add_card_spend(&mut tx, &claimed.get::<String, _>("task_id"), cost_usd).await?;
     tx.commit().await.map_err(storage)?;
     Ok(true)
 }
@@ -617,85 +722,135 @@ pub async fn settle(
     outcome: Outcome,
     detail: &serde_json::Value,
 ) -> Result<bool, AppError> {
-    let done = query("UPDATE code_team_lines SET state = 'settled', outcome = ?, detail_json = ?, updated_at = ? WHERE id = ? AND state IN ('intended', 'answered')")
-        .bind(outcome.as_str())
-        .bind(detail.to_string())
-        .bind(now())
-        .bind(id)
-        .execute(pool)
-        .await
-        .map_err(storage)?;
-    Ok(done.rows_affected() == 1)
+    retrying(|| async {
+        let done = query("UPDATE code_team_lines SET state = 'settled', outcome = ?, detail_json = ?, updated_at = ? WHERE id = ? AND state IN ('intended', 'answered')")
+            .bind(outcome.as_str())
+            .bind(detail.to_string())
+            .bind(now())
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(storage)?;
+        Ok(done.rows_affected() == 1)
+    })
+    .await
 }
 
 /// A line left `intended` by a process that did not make its call: lost,
 /// its reservation counted as spent on its card.
 pub async fn lose(pool: &SqlitePool, id: &str) -> Result<bool, AppError> {
-    let mut tx = pool.begin().await.map_err(storage)?;
+    retrying(|| async {
+        let mut tx = begin(pool).await?;
+        let lost = lose_in(&mut tx, id).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(lost)
+    })
+    .await
+}
+
+type Tx = sqlx::transaction::Transaction<'static, sqlx_sqlite::Sqlite>;
+
+async fn lose_in(tx: &mut Tx, id: &str) -> Result<bool, AppError> {
     let row = query(
-        "SELECT task_id, reserved_usd FROM code_team_lines WHERE id = ? AND state = 'intended'",
+        "UPDATE code_team_lines SET state = 'lost', outcome = 'lost', updated_at = ? WHERE id = ? AND state = 'intended' RETURNING task_id, reserved_usd",
     )
+    .bind(now())
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(storage)?;
     let Some(row) = row else {
         return Ok(false);
     };
-    let reserved: f64 = row.get("reserved_usd");
-    query(
-        "UPDATE code_team_lines SET state = 'lost', outcome = 'lost', updated_at = ? WHERE id = ?",
+    kill_point!("mid_lose_tx");
+    add_card_spend(
+        tx,
+        &row.get::<String, _>("task_id"),
+        row.get("reserved_usd"),
     )
-    .bind(now())
-    .bind(id)
-    .execute(&mut *tx)
-    .await
-    .map_err(storage)?;
-    add_card_spend(&mut tx, &row.get::<String, _>("task_id"), reserved).await?;
-    tx.commit().await.map_err(storage)?;
+    .await?;
+    kill_point!("mid_lose_tx_after_spend");
     Ok(true)
 }
 
-/// Moves the loop to `status`, `waiting` saying why it waits.
+/// A loop that ends (failed or stopped) leaves nothing open: a line it left
+/// `intended` is lost and counted, one it left `answered` is settled with
+/// the reply kept and nothing said of it. Otherwise a builder's line would
+/// hold its folder for ever (one writer a tree), for a loop nobody drives.
+pub(super) async fn close_lines_in(tx: &mut Tx, mandate_id: &str) -> Result<(), AppError> {
+    let open = query(
+        "SELECT id, state FROM code_team_lines WHERE mandate_id = ? AND state IN ('intended', 'answered') ORDER BY n",
+    )
+    .bind(mandate_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(storage)?;
+    for line in open {
+        let id: String = line.get("id");
+        if line.get::<String, _>("state") == State::Intended.as_str() {
+            lose_in(tx, &id).await?;
+        } else {
+            query("UPDATE code_team_lines SET state = 'settled', outcome = 'silent', updated_at = ? WHERE id = ? AND state = 'answered'")
+                .bind(now())
+                .bind(&id)
+                .execute(&mut **tx)
+                .await
+                .map_err(storage)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves the loop to `status`, `waiting` saying why it waits. A loop that
+/// ends leaves no line open ([`close_lines_in`]), in the same transaction.
 pub async fn set_status(
     pool: &SqlitePool,
     mandate_id: &str,
     status: Status,
     waiting: &str,
 ) -> Result<(), AppError> {
-    query(
-        "UPDATE code_team_loops SET status = ?, waiting = ?, updated_at = ? WHERE mandate_id = ?",
-    )
-    .bind(status.as_str())
-    .bind(waiting)
-    .bind(now())
-    .bind(mandate_id)
-    .execute(pool)
-    .await
-    .map_err(|error| {
-        let text = error.to_string();
-        if text.contains("UNIQUE") {
-            AppError::new(
-                "code_team_loop_busy",
-                "Another loop writes in this folder now.",
-            )
-        } else {
-            storage(error)
+    retrying(|| async {
+        let mut tx = begin(pool).await?;
+        query(
+            "UPDATE code_team_loops SET status = ?, waiting = ?, updated_at = ? WHERE mandate_id = ?",
+        )
+        .bind(status.as_str())
+        .bind(waiting)
+        .bind(now())
+        .bind(mandate_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            if error.to_string().contains("UNIQUE") {
+                AppError::new(
+                    "code_team_loop_busy",
+                    "Another loop writes in this folder now.",
+                )
+            } else {
+                storage(error)
+            }
+        })?;
+        if matches!(status, Status::Failed | Status::Stopped) {
+            close_lines_in(&mut tx, mandate_id).await?;
         }
-    })?;
-    Ok(())
+        tx.commit().await.map_err(storage)
+    })
+    .await
 }
 
 /// Moves a card to a status of 087's closed list.
 pub async fn set_card_status(pool: &SqlitePool, task: &str, status: &str) -> Result<(), AppError> {
-    query("UPDATE code_team_tasks SET status = ?, updated_at = ? WHERE id = ?")
-        .bind(status)
-        .bind(now())
-        .bind(task)
-        .execute(pool)
-        .await
-        .map_err(storage)?;
-    Ok(())
+    retrying(|| async {
+        query("UPDATE code_team_tasks SET status = ?, updated_at = ? WHERE id = ?")
+            .bind(status)
+            .bind(now())
+            .bind(task)
+            .execute(pool)
+            .await
+            .map_err(storage)?;
+        Ok(())
+    })
+    .await
 }
 
 /// The builder's session kept for the next task (empty: made new).
@@ -704,14 +859,19 @@ pub async fn set_builder_session(
     mandate_id: &str,
     session: &str,
 ) -> Result<(), AppError> {
-    query("UPDATE code_team_loops SET builder_session = ?, updated_at = ? WHERE mandate_id = ?")
+    retrying(|| async {
+        query(
+            "UPDATE code_team_loops SET builder_session = ?, updated_at = ? WHERE mandate_id = ?",
+        )
         .bind(session)
         .bind(now())
         .bind(mandate_id)
         .execute(pool)
         .await
         .map_err(storage)?;
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 /// Writes the line of an app step that was made, settled at once: an app
@@ -722,17 +882,21 @@ pub async fn note(
     intent: &Intent<'_>,
     outcome: Outcome,
 ) -> Result<Line, AppError> {
-    let _one_at_a_time = RESERVE.lock().await;
-    let mut tx = pool.begin().await.map_err(storage)?;
-    let n: i64 =
-        query("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM code_team_lines WHERE mandate_id = ?")
-            .bind(intent.mandate_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(storage)?
-            .get("n");
-    let id = insert_line(&mut tx, intent, n, 0.0, State::Settled, Some(outcome)).await?;
-    tx.commit().await.map_err(storage)?;
+    let id = retrying(|| async {
+        let _one_at_a_time = RESERVE.lock().await;
+        let mut tx = begin(pool).await?;
+        let n: i64 =
+            query("SELECT COALESCE(MAX(n), 0) + 1 AS n FROM code_team_lines WHERE mandate_id = ?")
+                .bind(intent.mandate_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(storage)?
+                .get("n");
+        let id = insert_line(&mut tx, intent, n, 0.0, State::Settled, Some(outcome)).await?;
+        tx.commit().await.map_err(storage)?;
+        Ok(id)
+    })
+    .await?;
     line(pool, &id)
         .await?
         .ok_or_else(|| AppError::new("code_team_loop_failed", "The line just written is gone."))
@@ -745,12 +909,15 @@ pub async fn resume_waiting(
     mandate_id: &str,
     waiting: &str,
 ) -> Result<bool, AppError> {
-    let done = query("UPDATE code_team_loops SET status = 'running', waiting = '', updated_at = ? WHERE mandate_id = ? AND status = 'waiting' AND waiting = ?")
-        .bind(now())
-        .bind(mandate_id)
-        .bind(waiting)
-        .execute(pool)
-        .await
-        .map_err(storage)?;
-    Ok(done.rows_affected() == 1)
+    retrying(|| async {
+        let done = query("UPDATE code_team_loops SET status = 'running', waiting = '', updated_at = ? WHERE mandate_id = ? AND status = 'waiting' AND waiting = ?")
+            .bind(now())
+            .bind(mandate_id)
+            .bind(waiting)
+            .execute(pool)
+            .await
+            .map_err(storage)?;
+        Ok(done.rows_affected() == 1)
+    })
+    .await
 }

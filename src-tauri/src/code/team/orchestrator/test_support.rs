@@ -8,9 +8,10 @@ use sqlx::query::query;
 use sqlx_sqlite::SqlitePool;
 
 use super::budget::Price;
-use super::drive::{Adopted, Controlled, Effects, Judged, Work};
+use super::drive::{Adopted, Controlled, Effects, Work};
 use super::ledger::SeatRow;
 use super::turns::TurnRequest;
+use super::verdict::{Case, Judged, SeatJudgement};
 use super::Outcome;
 use crate::code::team::cards::{self, NewCard};
 
@@ -86,6 +87,7 @@ pub async fn started(pool: &SqlitePool, id: &str, tree: &str) {
             tree,
             brief: "A small Rust project.",
             confirmed: true,
+            surface_listening: true,
         },
     )
     .await
@@ -106,6 +108,16 @@ pub struct Script {
     /// An adoption that says adopted but names no batch.
     pub no_batch: Mutex<bool>,
     pub control_calls: Mutex<usize>,
+    /// No surface listens (the handshake is not made).
+    pub no_surface: Mutex<bool>,
+    /// The length of the evidence the seats are sent.
+    pub evidence_chars: Mutex<usize>,
+    /// How many calls the seats take, one entry a seat asked (default 1).
+    pub seat_calls: Mutex<Vec<u32>>,
+    /// Asked to judge, how many times.
+    pub judge_calls: Mutex<usize>,
+    /// Prices that are not the table's, by model.
+    pub dear: Mutex<Vec<(String, Price)>>,
 }
 
 impl Script {
@@ -122,6 +134,9 @@ impl Effects for Script {
     fn price(&self, model: &str) -> Option<Price> {
         if self.unpriced.lock().unwrap().iter().any(|m| m == model) {
             return None;
+        }
+        if let Some((_, price)) = self.dear.lock().unwrap().iter().find(|(m, _)| m == model) {
+            return Some(*price);
         }
         price_of(model)
     }
@@ -177,7 +192,20 @@ impl Effects for Script {
         }
     }
 
-    async fn judge(&self, _work: &Work<'_>, models: &[String], _control: &Controlled) -> Judged {
+    fn surface_listening(&self) -> bool {
+        !*self.no_surface.lock().unwrap()
+    }
+
+    async fn case(&self, _work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {
+        let extra = *self.evidence_chars.lock().unwrap();
+        Ok(Case {
+            system: "You judge.".into(),
+            user: format!("Evidence: {}", "e".repeat(extra)),
+        })
+    }
+
+    async fn judge(&self, models: &[String], _case: &Case) -> Judged {
+        *self.judge_calls.lock().unwrap() += 1;
         self.judge_models.lock().unwrap().push(models.to_vec());
         let held = self
             .judged
@@ -185,10 +213,28 @@ impl Effects for Script {
             .unwrap()
             .pop_front()
             .unwrap_or(Some(true));
+        let calls = self.seat_calls.lock().unwrap().clone();
+        // The first seat says what the script says, the others hold it, and
+        // a seat that gives nothing readable ends the round.
+        let seats = models
+            .iter()
+            .enumerate()
+            .map(|(n, _)| {
+                let said = if n == 0 { held } else { Some(true) };
+                let asked = n == 0 || held.is_some();
+                SeatJudgement {
+                    held: if asked { said } else { None },
+                    calls: if asked {
+                        calls.get(n).copied().unwrap_or(1)
+                    } else {
+                        0
+                    },
+                }
+            })
+            .collect();
         Judged {
-            held,
-            cost_usd: 0.01,
             why: "seen".into(),
+            seats,
         }
     }
 
@@ -218,3 +264,113 @@ pub async fn answer(pool: &SqlitePool, fx: &Script, reply: &str) -> super::drive
 
 pub const HANDOFF: &str = "Done.\n```subrosa-handoff\n{\"done\":[\"a\"],\"notDone\":[],\"risks\":[],\"files\":[\"src/a.rs\"]}\n```";
 pub const CHECKS: &str = "The checks.\n```subrosa-checks\n{}\n```";
+
+/// A real file database with several connections, like the app's.
+pub async fn file_pool(dir: &std::path::Path) -> SqlitePool {
+    let path = dir.join("june.db");
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(crate::db::open::options(&path).create_if_missing(true))
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    pool
+}
+
+/// The first card of a mandate.
+pub async fn card_id(pool: &SqlitePool, mandate: &str) -> String {
+    use sqlx::row::Row as _;
+    query("SELECT id FROM code_team_tasks WHERE mandate_id = ? ORDER BY position LIMIT 1")
+        .bind(mandate)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("id")
+}
+
+/// A replan proposal of one card.
+pub fn replan_with(kind: &str, budget: f64) -> String {
+    format!(
+        "```subrosa-cards\n{{\"cards\": [{{\"title\": \"Smaller\", \"objective\": \"Half of it.\", \"checkKind\": \"{kind}\", \"budgetUsd\": {budget}}}]}}\n```"
+    )
+}
+
+/// A red_green card brought to the pilot's decision (two reprises used).
+pub async fn waiting_for_the_pilot(
+    pool: &SqlitePool,
+    fx: &Script,
+    mandate: &str,
+    tree: &str,
+) -> String {
+    mandate_with_cards(pool, mandate, &["red_green"]).await;
+    started(pool, mandate, tree).await;
+    for _ in 0..3 {
+        fx.controlled.lock().unwrap().push_back(Outcome::Red);
+    }
+    super::drive::drive(pool, fx, mandate).await;
+    answer(pool, fx, CHECKS).await;
+    answer(pool, fx, HANDOFF).await;
+    answer(pool, fx, HANDOFF).await;
+    answer(pool, fx, HANDOFF).await;
+    card_id(pool, mandate).await
+}
+
+/// Waits until `done` holds, polling, at most five seconds.
+pub async fn until<F, Fut>(mut done: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..1000 {
+        if done().await {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    panic!("the awaited state never came");
+}
+
+pub async fn join<T: Send + 'static>(handles: Vec<tokio::task::JoinHandle<T>>) -> Vec<T> {
+    let mut out = Vec::new();
+    for handle in handles {
+        out.push(handle.await.unwrap());
+    }
+    out
+}
+
+/// Runs `work` as a task held at the point `at` (see `super::HOLD`): the
+/// task parks when it gets there, and `die` ends it as a death does.
+pub fn held<F>(
+    at: &'static str,
+    work: F,
+) -> (
+    tokio::task::JoinHandle<F::Output>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+)
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let parked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handle = tokio::spawn(super::HOLD.scope(
+        super::Held {
+            at,
+            parked: parked.clone(),
+        },
+        work,
+    ));
+    (handle, parked)
+}
+
+/// Waits for a held task to park, then kills it and the process's memory of
+/// what was alive: the restart a sweep follows.
+pub async fn die<T>(
+    pool: &SqlitePool,
+    handle: tokio::task::JoinHandle<T>,
+    parked: &std::sync::atomic::AtomicBool,
+) {
+    until(|| async { parked.load(std::sync::atomic::Ordering::SeqCst) }).await;
+    handle.abort();
+    let _ = handle.await;
+    super::drive::forget_process_of(pool).await;
+}
