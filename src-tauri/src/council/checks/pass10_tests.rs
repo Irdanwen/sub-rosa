@@ -44,15 +44,15 @@ fn a_value_that_names_a_slot_stays_text() {
             (
                 Ecosystem::Pytest,
                 "src/slug.py",
-                "ARGS = json.loads(",
-                "WANT = json.loads(",
+                "_SR_ARGS = _sr_json.loads(",
+                "_SR_WANT = _sr_json.loads(",
                 ")",
             ),
             (
                 Ecosystem::NodeTest,
                 "src/slug.mjs",
-                "const ARGS = JSON.parse(",
-                "const WANT = JSON.parse(",
+                "const SR_ARGS = JSON.parse(",
+                "const SR_WANT = JSON.parse(",
                 ");",
             ),
         ] {
@@ -118,7 +118,7 @@ fn a_number_json_does_not_keep_exactly_decides_nothing() {
             "-9007199254740992",
             serde_json::json!(-9_007_199_254_740_992_i64),
         ),
-        ("1e22", serde_json::json!(1e22)),
+        ("1e15", serde_json::json!(1e15)),
         (
             "0.30000000000000004",
             serde_json::json!(0.300_000_000_000_000_04),
@@ -348,4 +348,222 @@ fn the_stub_of_a_new_module_may_stop_the_round_check_on_its_mark() {
     // ...and so is the mark in a check the app did not write.
     assert!(step_zero(run(TestStatus::Failed, mark), None).is_err());
     assert!(step_zero(run(TestStatus::Failed, mark), Some("tests/other.test.mjs")).is_err());
+}
+
+/// Point 1 (pass 11): a float of integer value from 2^53 up is no value the
+/// check compares. The author who writes `1e23` for the integer `10**23`
+/// an honest code gives would make the builder wrong on honest code: the
+/// float is `9.999999999999999e22`, not that integer. "The card does not
+/// decide", wherever the float stands in the value.
+#[test]
+fn a_float_of_integer_value_past_2_53_decides_nothing() {
+    for number in [
+        "1e23",
+        "-1e23",
+        "1E23",
+        "1e22",
+        "1.0e22",
+        "1.5e300",
+        "9007199254740992.0",
+        "9007199254740993.0",
+        "-9007199254740993.0",
+        "100000000000000000000000.0",
+        "[1, {\"k\": [1e23]}]",
+    ] {
+        let got = said(&format!("{{\"returns\": {number}}}"));
+        assert!(
+            matches!(&got, Ok(Said::Undecided(why)) if why.contains("does not keep")),
+            "{number}: {got:?}"
+        );
+    }
+    // What stays a float: a float below 2^53, whole or not.
+    for (number, value) in [
+        ("1e15", serde_json::json!(1e15)),
+        ("1e-7", serde_json::json!(1e-7)),
+        ("1.5e3", serde_json::json!(1500.0)),
+        ("123456789.5", serde_json::json!(123_456_789.5)),
+    ] {
+        let got = said(&format!("{{\"returns\": {number}}}"));
+        assert_eq!(got, Ok(Said::Returns(value)), "{number}");
+    }
+}
+
+/// Point 2 (pass 11): the template's own names live where no function of
+/// the project can take them. The project's function comes in under an
+/// alias (`_sr_call`, `sr_call`), its name stands once, in the import; every
+/// name the template binds at the top of the file carries the reserved
+/// prefix, bar the two the runners and the app read by name. Checked on the
+/// rendered files, for every name the audit cited and for a sentinel.
+#[test]
+fn the_templates_own_names_carry_a_reserved_prefix() {
+    let binder = regex::Regex::new(
+        r"(?m)^(?:(?:async\s+)?def|class|function|const|let|var)\s+([A-Za-z_$][\w$]*)|^([A-Za-z_][\w]*)\s*=|^import\s+(?:\{[^}]*\bas\s+([\w$]+)[^}]*\}|(?:[\w.]+\s+as\s+)?([\w$]+))|^from\s+\S+\s+import\s+[\w$]+\s+as\s+([\w$]+)",
+    )
+    .unwrap();
+    let reserved = |name: &str| {
+        ["_sr_", "_SR_", "sr_", "SR_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            || name == "SubrosaNotJson"
+            || name == "test_subrosa_round"
+    };
+    let cited = [
+        "plain",
+        "test",
+        "assert",
+        "json",
+        "math",
+        "ARGS",
+        "WANT",
+        "got",
+        "error",
+        "outcome",
+        "RUNNER",
+        "SubrosaNotJson",
+        "test_subrosa_round",
+        "want",
+        "call",
+        "module",
+        "args",
+        "same",
+        "names",
+        "value",
+        "item",
+        "key",
+        "kind",
+        "proto",
+        "items",
+        "index",
+    ];
+    for (ecosystem, path) in [
+        (Ecosystem::Pytest, "src/slug.py"),
+        (Ecosystem::NodeTest, "src/slug.mjs"),
+    ] {
+        for call in cited.iter().copied().chain(["zzcallzz"]) {
+            let file = render(
+                ecosystem,
+                &existing(),
+                &rival_on(path, call, serde_json::json!(["a"])),
+                &Said::Returns(serde_json::json!("a")),
+            )
+            .unwrap();
+            for found in binder.captures_iter(&file.content) {
+                let name = found
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .next()
+                    .map_or("", |name| name.as_str());
+                assert!(
+                    reserved(name),
+                    "{ecosystem:?} {call}: the template binds `{name}`\n{}",
+                    file.content
+                );
+            }
+        }
+        // The sentinel stands once: where the project's name is imported.
+        let file = render(
+            ecosystem,
+            &existing(),
+            &rival_on(path, "zzcallzz", serde_json::json!(["a"])),
+            &Said::Returns(serde_json::json!("a")),
+        )
+        .unwrap();
+        assert_eq!(
+            file.content.matches("zzcallzz").count(),
+            1,
+            "{}",
+            file.content
+        );
+    }
+}
+
+/// Point 3 (pass 11): a name written in an address, and a class that
+/// derives from no exception, are no exception the card names.
+#[test]
+fn a_link_or_a_class_that_is_no_exception_names_no_exception() {
+    for (card, name, wanted) in [
+        // A name in an address.
+        (
+            "see https://docs.python.org/3/library/exceptions.html#ValueError",
+            "ValueError",
+            false,
+        ),
+        ("see x.y/ValueError.html for it", "ValueError", false),
+        ("docs.python.org/ValueError", "ValueError", false),
+        ("(www.example.com/a/TypeError)", "TypeError", false),
+        // The same name, written as a name, beside an address.
+        (
+            "see https://x.y/a, raises ValueError on None",
+            "ValueError",
+            true,
+        ),
+        (
+            "raises ValueError, see x.y/ValueError.html",
+            "ValueError",
+            true,
+        ),
+        ("TypeError/ValueError on None", "ValueError", true),
+        ("TypeError/ValueError on None", "TypeError", true),
+        // A class the card declares: an exception only if it derives from one.
+        ("class Slugger: pass", "Slugger", false),
+        ("class Slugger(object): pass", "Slugger", false),
+        ("class Slugger { }", "Slugger", false),
+        ("class Slugger extends Base {}", "Slugger", false),
+        ("class NotFound(Exception): pass", "NotFound", true),
+        ("class NotFound(Mixin, ValueError): pass", "NotFound", true),
+        ("class NotFound(errors.SlugError): pass", "NotFound", true),
+        ("class NotFound extends Error {}", "NotFound", true),
+        (
+            "class NotFound extends errors.SlugError {}",
+            "NotFound",
+            true,
+        ),
+        // A class that is no exception, with an exception's name.
+        ("class SlugError: pass", "SlugError", true),
+    ] {
+        assert_eq!(named_by_card(card, name), wanted, "{name} in {card:?}");
+    }
+}
+
+/// Point 5 (pass 11): the step-zero sparing of the mark is for the round's
+/// check alone. Another file of the same run, with a test red on its
+/// assertion AND a test that stopped on the mark, is not spared: only the
+/// file named by the round is. Two files, in one run.
+#[test]
+fn the_mark_is_spared_to_the_round_check_and_to_no_other_file_of_the_run() {
+    use super::outcome::{red_at_step_zero_sparing, Run, TestResult, TestStatus};
+    let round = "tests/subrosa_round.test.mjs";
+    let other = "tests/other.test.mjs";
+    let mark = "SubrosaNotJson: a value JSON does not say: undefined";
+    let test = |file: &str, status: TestStatus, detail: &str, name: &str| TestResult {
+        file: file.into(),
+        name: name.into(),
+        status,
+        detail: detail.into(),
+    };
+    let files = [other.to_string(), round.to_string()];
+    let run = |tests: Vec<TestResult>| Run {
+        files: files.to_vec(),
+        exit: Some(1),
+        tests: Some(tests),
+        ..Run::default()
+    };
+    // The round's check on its mark, the other file red on its assertion:
+    // the step holds.
+    let fine = run(vec![
+        test(other, TestStatus::Assertion, "", "red"),
+        test(round, TestStatus::Failed, mark, "subrosa round"),
+    ]);
+    assert!(red_at_step_zero_sparing(Ecosystem::NodeTest, &[fine], &files, Some(round)).is_ok());
+    // The other file has a test red on its assertion (so it passes the rule
+    // of a red file) and another that stopped with the same mark: refused.
+    let borrowed = run(vec![
+        test(other, TestStatus::Assertion, "", "red"),
+        test(other, TestStatus::Failed, mark, "stopped"),
+        test(round, TestStatus::Failed, mark, "subrosa round"),
+    ]);
+    assert!(
+        red_at_step_zero_sparing(Ecosystem::NodeTest, &[borrowed], &files, Some(round)).is_err()
+    );
 }

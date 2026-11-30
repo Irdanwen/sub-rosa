@@ -393,24 +393,26 @@ fn the_round_check_is_the_apps_template() {
     .unwrap();
     assert_eq!(py.path, "tests/test_subrosa_round.py");
     assert!(
-        py.content.contains("from textkit.slug import slugify\n"),
+        py.content
+            .contains("from textkit.slug import slugify as _sr_call\n"),
         "{}",
         py.content
     );
     assert!(
         py.content
-            .contains("ARGS = json.loads(\"[\\\"a_b\\\",{\\\"k\\\":[1]}]\")"),
+            .contains("_SR_ARGS = _sr_json.loads(\"[\\\"a_b\\\",{\\\"k\\\":[1]}]\")"),
         "{}",
         py.content
     );
     assert!(
-        py.content
-            .contains("WANT = json.loads(\"{\\\"returns\\\":\\\"a-\\\\\\\"b\\\\\\\"\\\\n\\\"}\")"),
+        py.content.contains(
+            "_SR_WANT = _sr_json.loads(\"{\\\"returns\\\":\\\"a-\\\\\\\"b\\\\\\\"\\\\n\\\"}\")"
+        ),
         "{}",
         py.content
     );
     assert_eq!(py.content.matches("assert ").count(), 1, "{}", py.content);
-    assert!(py.content.contains("got = slugify(*ARGS)"));
+    assert!(py.content.contains("got = _sr_call(*_SR_ARGS)"));
     let js = render(
         Ecosystem::NodeTest,
         &[CheckFile {
@@ -424,7 +426,7 @@ fn the_round_check_is_the_apps_template() {
     assert_eq!(js.path, "tests/unit/subrosa_round.test.mjs");
     assert!(
         js.content
-            .contains("import { slugify } from \"../../src/slug.mjs\";"),
+            .contains("import { slugify as sr_call } from \"../../src/slug.mjs\";"),
         "{}",
         js.content
     );
@@ -433,7 +435,12 @@ fn the_round_check_is_the_apps_template() {
         "{}",
         js.content
     );
-    assert_eq!(js.content.matches("assert.").count(), 1, "{}", js.content);
+    assert_eq!(
+        js.content.matches("sr_assert.").count(),
+        1,
+        "{}",
+        js.content
+    );
     // Nothing to assert, no runner with a template: no check.
     assert!(render(
         Ecosystem::Pytest,
