@@ -643,6 +643,24 @@ pub async fn load(pool: &SqlitePool, mandate_id: &str) -> Result<Snapshot, LoadE
     })
 }
 
+/// [`load`], tried again while the database is busy: a read of the loop that
+/// a writer of the app made fail is no reason to give an answer up.
+pub async fn load_retrying(pool: &SqlitePool, mandate_id: &str) -> Result<Snapshot, LoadError> {
+    let mut tries = 0;
+    loop {
+        match load(pool, mandate_id).await {
+            Err(LoadError::Db(error)) if transient(&error) && tries + 1 < BUSY_TRIES => {
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    BUSY_WAIT_MS << tries.min(5),
+                ))
+                .await;
+                tries += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The mandates whose loop is running.
 pub async fn running(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
     Ok(
