@@ -364,46 +364,6 @@ async fn n_builders_reserve_atomically_and_two_never_share_a_card_or_a_tree() {
             "never over a card's budget"
         );
     }
-    // A second turn on a card that has one open, and a second builder in a
-    // tree that has one, are refused by the database itself.
-    let open = lines.iter().flatten().next().unwrap();
-    let again = ledger::intend(
-        &b.pool,
-        &Intent {
-            mandate_id: &b.mandate,
-            task_id: &open.task_id,
-            phase: LoopPhase::Code,
-            attempt: 0,
-            turn: 1,
-            role: "builder",
-            tree: &open.tree,
-            paid: true,
-            wanted_usd: 0.01,
-            floor_usd: 0.001,
-            detail: json!({}),
-        },
-    )
-    .await;
-    assert!(again.is_err());
-    let other = ids.iter().find(|id| **id != open.task_id).unwrap();
-    let shared = ledger::intend(
-        &b.pool,
-        &Intent {
-            mandate_id: &b.mandate,
-            task_id: other,
-            phase: LoopPhase::Code,
-            attempt: 0,
-            turn: 5,
-            role: "builder",
-            tree: &open.tree,
-            paid: true,
-            wanted_usd: 0.01,
-            floor_usd: 0.001,
-            detail: json!({}),
-        },
-    )
-    .await;
-    assert!(shared.is_err(), "one writer a tree");
 }
 
 #[tokio::test]
@@ -835,4 +795,97 @@ async fn a_check_with_nothing_to_check_with_fails_closed() {
     .await
     .unwrap_err();
     assert_eq!(error.code, "code_team_watch_failed");
+}
+
+/// What the database alone says, with budget to spare: a second turn on a
+/// card that has one open, and a second builder in a folder that has one,
+/// are each refused as a busy card or folder, and by nothing else.
+#[tokio::test]
+async fn one_turn_a_card_and_one_builder_a_folder_by_the_database_alone() {
+    use crate::code::team::orchestrator::ledger::Refusal;
+    let b = bench(&disjoint(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let (one, two) = (
+        format!("{}/.subrosa/worktrees/{}", b.root.display(), ids[0]),
+        format!("{}/.subrosa/worktrees/{}", b.root.display(), ids[1]),
+    );
+    let intent = |task: &str, tree: &str, turn: i64| {
+        let (mandate, task, tree) = (b.mandate.clone(), task.to_string(), tree.to_string());
+        let pool = b.pool.clone();
+        async move {
+            ledger::intend(
+                &pool,
+                &Intent {
+                    mandate_id: &mandate,
+                    task_id: &task,
+                    phase: LoopPhase::Code,
+                    attempt: 0,
+                    turn,
+                    role: "builder",
+                    tree: &tree,
+                    paid: true,
+                    wanted_usd: 0.1,
+                    floor_usd: 0.01,
+                    detail: json!({}),
+                },
+            )
+            .await
+        }
+    };
+    intent(&ids[0], &one, 0).await.unwrap();
+    assert_eq!(
+        intent(&ids[0], &two, 1).await.unwrap_err(),
+        Refusal::Busy,
+        "a card has one turn open"
+    );
+    assert_eq!(
+        intent(&ids[1], &one, 0).await.unwrap_err(),
+        Refusal::Busy,
+        "a folder has one builder"
+    );
+    intent(&ids[1], &two, 0).await.unwrap();
+}
+
+/// A restart finishes the merge that was under way, through the loop's own
+/// sweep, and the loop ends.
+#[tokio::test]
+async fn a_restart_finishes_a_merge_the_process_died_in() {
+    if skip() {
+        return;
+    }
+    let b = std::sync::Arc::new(bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await);
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = std::sync::Arc::new(Effs::new(&b.data));
+    let op = std::sync::Arc::new(Operator_::default());
+    op.writes(&ids[0], &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
+    let root = b.root.to_string_lossy().into_owned();
+    super::merge::CUTS
+        .lock()
+        .unwrap()
+        .push(("merge_after_apply".into(), root.clone()));
+    let (b2, fx2, op2) = (b.clone(), fx.clone(), op.clone());
+    let died = tokio::spawn(async move { window(&b2, &fx2, &op2).await }).await;
+    super::merge::CUTS
+        .lock()
+        .unwrap()
+        .retain(|(_, folder)| *folder != root);
+    assert!(died.is_err(), "the process died in the merge");
+    let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    assert_eq!(row.phase, Phase::Merging);
+    drive::forget_process_of(&b.pool).await;
+    let fresh = Effs::new(&b.data);
+    let swept = drive::resume_pool(&b.pool, &fresh).await;
+    assert_eq!(swept.len(), 1);
+    assert_eq!(swept[0].1, Drove::Finished, "{swept:?}");
+    let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    assert!(
+        matches!(row.phase, Phase::Merged | Phase::Cleaned),
+        "{:?}",
+        row.phase
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.root.join("src/a.rs")).unwrap(),
+        "pub fn a() -> u32 { 10 }\n"
+    );
+    assert_eq!(sh(&b.root, &["status", "--porcelain"]), "");
 }
