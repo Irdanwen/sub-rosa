@@ -278,3 +278,46 @@ rubric says it measures three things together, not one of them separately.
 
 **`measured` stays `false`.** The gate was not passed, so the routing rules
 stay an experiment applied to no live session (the plan's rule for P8).
+
+## Addendum 2026-11-30: why the router arm never asked the oracle (investigation, $0)
+
+The bench above said "no `ask_oracle` call in 20 runs". It was replayed for
+real, at no cost: the shipped `subrosa-code` binary, a task of `gate20` launched
+by `run.py`'s own `run_command` (build mode, `--approvals checks`,
+`--trust-folder`), against a local fake operator that keeps every request body
+and serves the operator's real public catalog and price table.
+
+- **The tool reaches the model.** `mcp__subrosa_code__ask_oracle` is in the
+  `tools` list of every request the model gets (27 tools, in each of the 4 to 5
+  requests of a run). Nothing in the bench's layout removes it: the bench has
+  no flag that does (the "no flag to turn it off for the solo arm" of this ADR
+  is why the baseline had the tool as well).
+- **Nobody tells the model when to ask.** The system prompt never mentions the
+  oracle. The only words are the tool's description ("use it rarely, for a plan
+  before a large change or a bug you have already tried to fix"). The router
+  escalates nothing: `route` is called by nothing (decision 2, "not applied to
+  a live run"), and `consult` only by the oracle itself. No rule, no failure
+  count and no loop detector sends a run to the oracle. That is the design this
+  ADR wrote (the agent decides), not an unwired path, and it is left to a new
+  decision.
+- **A defect, fixed: the oracle could not have answered anyway.**
+  `Candidate::from_dto` read the sidecar's model table (credits, 1 credit =
+  $0.001, `june-api`'s `CREDITS_PER_USD`) at a hundredth of a credit, ten times
+  the real price. With the operator's real table a Kimi K3 consultation was
+  estimated at $1.03 (30 000 + 4 000 tokens) against a $0.50 task, so
+  `consult` passed over every model ("more than the budget left", Opus being
+  below the floor of a private run): `ask_oracle` was refused on every call of
+  the bench. Every test handed the router candidates already in dollars, so none
+  went through `from_dto`, the function the binary calls (the lesson of C8.5).
+  The conversion now divides by `CREDITS_PER_USD` (1 000), pinned to the
+  sidecar's constant by a test; new tests build the catalog through `from_dto`
+  from the published credits and ask the oracle on a $0.50 run.
+- **The loop stops are real repetitions of the same call.** 6 of the 20 router
+  runs (none of the 16 baseline runs; two of them were warned) were stopped by the identical-calls rule
+  (3rd refused, 5th stops: one threshold, the product's). In 3 the model asked
+  `read_file` of the same path with no `offset` five times (after the runtime's
+  own "file unchanged" stub), while its text said it would read from another
+  offset; in the other 3 it sent `patch` without `old_string` and `new_string` five times.
+  Only `kimi-k2-7-code` did either. Whether the model or something before the
+  guard drops those fields was not settled (a patch streamed in small fragments
+  reaches the runtime whole).

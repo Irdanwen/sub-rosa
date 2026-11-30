@@ -27,6 +27,8 @@ mod pass2_tests;
 #[cfg(test)]
 mod pass3_tests;
 #[cfg(test)]
+mod pass4_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::Serialize;
@@ -53,6 +55,15 @@ impl Privacy {
     }
 }
 
+/// Credits to the dollar in the sidecar's model table (`june-api`'s
+/// `CREDITS_PER_USD`: 1 credit is $0.001, so $1.40 a million tokens is 1 400
+/// credits). The catalog the router reads is that table, in credits; it was
+/// read at a hundredth, ten times the real price, until the oracle
+/// investigation of lot C8.6 (a Kimi K3 consultation then "cost" $1.03 of a
+/// $0.50 task, so no model ever fitted). A test pins this constant to the
+/// sidecar's.
+pub const CREDITS_PER_USD: f64 = 1_000.0;
+
 /// A model of the live catalog, as the router reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
@@ -69,7 +80,7 @@ impl Candidate {
     pub fn from_dto(dto: &crate::june_api::ModelDto) -> Self {
         let rate = |credits: Option<u64>| {
             #[allow(clippy::cast_precision_loss, reason = "prices are far below 2^52")]
-            credits.map(|c| c as f64 / 100.0)
+            credits.map(|c| c as f64 / CREDITS_PER_USD)
         };
         Self {
             id: dto.id.clone(),
