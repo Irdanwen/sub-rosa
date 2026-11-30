@@ -227,3 +227,27 @@ fn the_launch_sweep_drives_the_loop() {
             || sweep[..at].contains("#[cfg(desktop)]")
     );
 }
+
+#[tokio::test]
+async fn a_late_report_after_a_restart_is_not_taken_for_a_call_made_here() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    let line = fx.last().line_id;
+    restart();
+    // The old window answers after the app came back: this process did not
+    // ask for it, and the sweep will count the call as lost.
+    let late = super::turns::TurnReport {
+        line_id: line.clone(),
+        reply: Some(CHECKS.into()),
+        cost_usd: Some(0.01),
+        ..Default::default()
+    };
+    drive::report_turn(&pool, &fx, &late).await.unwrap();
+    let snapshot = ledger::load(&pool, "m1").await.unwrap();
+    let kept = snapshot.lines.iter().find(|l| l.id == line).unwrap();
+    assert_eq!(kept.state, State::Intended);
+    assert_eq!(*fx.adopt_calls.lock().unwrap(), 0);
+}
