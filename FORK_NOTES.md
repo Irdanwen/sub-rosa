@@ -7483,3 +7483,26 @@ Fichiers amont ou partagés touchés (à relire à un re-merge) :
   portage (la fifo de l'exécution séparée n'existe que sous Unix, deux fonctions de profil
   et un test réservés à macOS) ; les passes de C7.3/C7.4 ne les touchent pas.
 - locales : 14 phrases de la boucle dans les six langues et `backend-messages.json`.
+
+## Des codeurs en parallèle (lot C7.7, 2026-11-30, ADR-0132 et ADR-0014, addenda, migration 097)
+
+Les cartes d'une équipe dont les périmètres principaux diffèrent travaillent à la fois, chacune
+dans un worktree git de `<dossier accordé>/.subrosa/worktrees/<carte>` (un seul dossier accordé,
+donc aucun redémarrage, ADR-0014) ; l'écriture hors de l'arbre est vue par un diff, la carte est
+mise en pause, le pilote sérialise ; les fusions sont mécaniques, en série, après le contrôle.
+Tout est dans `src-tauri/src/code/team/parallel/` ; la boucle (`orchestrator/`) n'en sait que
+ce qu'`orchestrator/parallel_glue.rs` et `plan_set.rs` lui disent, et une boucle `parallel = 0`
+est celle de C7.5, inchangée.
+
+Fichiers amont ou partagés touchés (à relire à un re-merge) :
+- `src-tauri/src/hermes_bridge.rs` : la comparaison du dossier de travail (`working_dir_matches`)
+  est la fonction `hermes_working_dir::serves`, extraite à l'identique pour que ADR-0014 se teste ;
+- `src-tauri/src/hermes_working_dir.rs` : `serves`, et `validate_for_tests` (tests seulement) ;
+- `src-tauri/src/code/git_panel/git.rs` : `Repo::run_raw` (la sortie entière, avec des variables) ;
+- `src-tauri/src/db/migrations.rs` : 097 ; `src-tauri/migrations/097_code_team_parallel.sql` ;
+- `src-tauri/src/code/team/orchestrator/` : `Line.tree`, `LoopRow.parallel`, `Start.parallel`,
+  `Launch.parallel`, `Outcome::Escaped`, `Next::Merge`, `Decision::Serialize`, la méthode
+  `Effects::team_data_dir` (par défaut `None`), le tour du codeur d'une carte parallèle ;
+- `src-tauri/src/code/team/commands.rs` : `parallel` au départ, l'action `serialize` ;
+- `src/lib/code/team-digest.ts` et les locales : le mot `escaped` et les phrases du lot.
+- Aucune commande de plus dans `lib.rs`.

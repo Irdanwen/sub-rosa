@@ -97,6 +97,8 @@ export function outcomeLabel(outcome: string | null): string {
       return t("Finished");
     case "lost":
       return t("Lost, may have been billed");
+    case "escaped":
+      return t("Wrote outside its tree");
     default:
       return outcome;
   }

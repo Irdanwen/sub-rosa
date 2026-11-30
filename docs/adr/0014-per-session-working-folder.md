@@ -103,3 +103,47 @@ Three prior constraints shape the solution:
   mechanism generalizes to a list, but the UI, the hint wording, and the
   mismatch equality all get meaningfully more complex. One folder covers the
   dominant "work on this project" case.
+
+## Addendum 2026-11-30: a team's parallel builders work in trees under the granted folder (lot C7.7)
+
+A team's builders may work in parallel (ADR-0132 addendum of the same date).
+Two builders in two folders would be two granted folders, and this ADR says a
+process has one and that changing it restarts the process, killing the
+sibling sessions. So the folders are not two:
+
+- **The trees live under the granted folder.** Each card's tree is
+  `<granted folder>/.subrosa/worktrees/<card id>`, a git worktree of the
+  person's repository. The folder a loop is granted is the one the person
+  picked and `validate_working_dir` validated; a tree is a subfolder of it,
+  so the grant already covers it and the working-folder requirement of every
+  session of the team stays that one folder. `hermes_working_dir::serves`
+  (the comparison this ADR's restart-on-mismatch is made of, extracted so a
+  test can say it) answers true for it, so the process is never asked to
+  change folder and never restarted. The cwd is a property of the session,
+  fixed at `session.create`, and is the tree.
+- **The turns of the team run in the code command line, one process each**
+  (lot C7.6), with `--dir <tree>`, validated by the same gate: a tree is a
+  valid working folder (a test says so on the real gate, with a home that
+  holds credential stores), and its jail grants that tree only, so a builder
+  cannot write in another tree or in the person's folder where a jail
+  exists. Where there is none (Windows), and as a second line elsewhere, a
+  write outside the tree is found by a diff of the person's folder and of
+  the other trees (`parallel::watch`), and pauses the card.
+- **A tree's name is the card's id, which the app made**, never a word of a
+  model's: letters, digits, `_` and `-`, bounded. The parent
+  `.subrosa/worktrees` is made through descriptors, never through a link;
+  the trees are kept out of the repository's status by an entry in its
+  `info/exclude`.
+- **A tree is a durable row** (migration 097, ADR-0018): written before git
+  touches the disk, adopted by a restart, never remade, and cleared only by
+  descriptor, from the granted folder, while the folder is still the one
+  recorded (device and inode), never following a link.
+
+What does not change: the working folder is a write scope and an attention
+scope, not a read prison; the person's folder and the repository's `.git`
+stay read only to a builder. A principal scope of a card is a hint for the
+schedule, never a grant.
+
+Rejected: one granted folder per tree (a restart per tree, the cost this ADR
+rejected for sessions); worktrees outside the granted folder (a second
+grant, a second validation, a path the jail would have to add).
