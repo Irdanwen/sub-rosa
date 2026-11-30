@@ -1332,10 +1332,12 @@ fn a_folder_that_cannot_be_read_is_a_failure_to_check_never_nothing() {
         std::fs::Permissions::from_mode(0o755),
     )
     .unwrap();
-    // A superuser reads it all the same: only a refusal is judged.
-    if let Err(why) = refused {
-        assert!(why.contains("cannot be read"), "{why}");
+    // A superuser reads it all the same, and there is nothing to refuse.
+    if std::fs::read_dir(git.join("refs/tags")).is_ok() {
+        return;
     }
+    let why = refused.unwrap_err();
+    assert!(why.contains("cannot be read"), "{why}");
 }
 
 /// What the snapshot of the person's folder could not record is not
