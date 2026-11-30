@@ -366,6 +366,17 @@ fn no_usage_and_no_header_counts_the_whole_hold() {
 }
 
 #[test]
+fn a_header_at_zero_without_usage_counts_the_whole_hold() {
+    let (_h, _d) = marks();
+    let body = serde_json::json!({"choices":[{"message":{"content":"x"}}]}).to_string();
+    let (counted, held) = counted_with(vec![("x-carpe-cost-usdc-micro", "0")], body, "run-p2-c6b");
+    assert!(
+        held > 0.0 && (counted - held).abs() < 1e-9,
+        "counted {counted} of a hold of {held}"
+    );
+}
+
+#[test]
 fn a_usage_missing_one_side_counts_that_side_at_its_most() {
     let (_h, _d) = marks();
     let body = serde_json::json!({"choices":[{"message":{"content":"x"}}], "usage": {"prompt_tokens": 30000}}).to_string();
