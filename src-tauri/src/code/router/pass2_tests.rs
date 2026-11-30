@@ -390,6 +390,19 @@ fn a_usage_missing_one_side_counts_that_side_at_its_most() {
 }
 
 #[test]
+fn a_usage_missing_its_prompt_counts_the_prompt_at_its_most() {
+    let (_h, _d) = marks();
+    let body = serde_json::json!({"choices":[{"message":{"content":"x"}}], "usage": {"completion_tokens": 500}}).to_string();
+    let (counted, _) = counted_with(vec![], body, "run-p2-c8");
+    // The request's bytes and the operator's allowance of 8 192 tokens, at least.
+    let least = (8_192.0 * 2.2 + 500.0 * 11.0) / 1_000_000.0 * oracle::ESTIMATE_FACTOR;
+    assert!(
+        counted >= least - 1e-9,
+        "counted {counted}, at least {least}"
+    );
+}
+
+#[test]
 fn a_line_cut_after_the_request_left_counts_the_hold_and_says_so() {
     let (_h, _d) = marks();
     let server = Server::start(|_| (Duration::ZERO, Wire::Drop));
