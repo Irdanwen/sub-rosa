@@ -317,8 +317,46 @@ pub struct Opening {
     pub ignored: std::collections::BTreeMap<String, String>,
 }
 
-static OPENINGS: LazyLock<Mutex<HashMap<String, Opening>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// What a process remembers of its runs' locks, bounded: when it is full the
+/// OLDEST goes. It once dropped whichever key a hash map listed first, so a
+/// process past the bound (a long suite of tests, each laying a lock) could
+/// lose the lock of a run that was still being judged, and `opening` then
+/// said "not laid in this process" to the run in the middle of its verdict
+/// (lot C8.5's merge: three Auto benches failed in a parallel run).
+struct Remembered<T> {
+    by_run: HashMap<String, T>,
+    oldest_first: std::collections::VecDeque<String>,
+}
+
+/// The most openings a process keeps.
+const MAX_OPENINGS: usize = 1024;
+
+impl<T> Remembered<T> {
+    fn new() -> Self {
+        Self {
+            by_run: HashMap::new(),
+            oldest_first: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// `value` for `run_id`: a run laid again keeps its place, a new one
+    /// takes the place of the oldest when the bound is reached.
+    fn insert(&mut self, run_id: &str, value: T, bound: usize) {
+        if self.by_run.insert(run_id.to_string(), value).is_some() {
+            return;
+        }
+        self.oldest_first.push_back(run_id.to_string());
+        while self.by_run.len() > bound {
+            let Some(oldest) = self.oldest_first.pop_front() else {
+                break;
+            };
+            self.by_run.remove(&oldest);
+        }
+    }
+}
+
+static OPENINGS: LazyLock<Mutex<Remembered<Opening>>> =
+    LazyLock::new(|| Mutex::new(Remembered::new()));
 
 /// The locked files of `root` that are hard links (`st_nlink > 1`).
 #[must_use]
@@ -367,20 +405,14 @@ pub fn open_run_in(run_id: &str, root: &Path, data_dir: Option<&Path>) -> Openin
         listed: listed.into_iter().collect(),
         truncated,
     };
-    let mut openings = locked(&OPENINGS);
-    if openings.len() > 1024 {
-        if let Some(any) = openings.keys().next().cloned() {
-            openings.remove(&any);
-        }
-    }
-    openings.insert(run_id.to_string(), opening.clone());
+    locked(&OPENINGS).insert(run_id, opening.clone(), MAX_OPENINGS);
     opening
 }
 
 /// What the run's lock found, if it was laid in this process.
 #[must_use]
 pub fn opening(run_id: &str) -> Option<Opening> {
-    locked(&OPENINGS).get(run_id).cloned()
+    locked(&OPENINGS).by_run.get(run_id).cloned()
 }
 
 /// The locked files of the run that are hard links: Auto is not available
@@ -411,7 +443,7 @@ pub(super) fn break_links(run_id: &str) -> Vec<String> {
     }
     let listed: Vec<PathBuf> = opening.listed.iter().cloned().collect();
     let still = hard_linked(&opening.root, &listed);
-    if let Some(kept) = locked(&OPENINGS).get_mut(run_id) {
+    if let Some(kept) = locked(&OPENINGS).by_run.get_mut(run_id) {
         kept.linked.clone_from(&still);
     }
     still
@@ -830,5 +862,29 @@ mod tests {
         ] {
             assert!(!is_locked_path(Path::new(path), root), "{path}");
         }
+    }
+
+    /// A process past the bound loses its OLDEST lock, never one still in use
+    /// (it dropped an arbitrary one, which failed Auto benches at random).
+    #[test]
+    fn the_oldest_opening_goes_first_and_a_live_one_never() {
+        let mut openings = Remembered::new();
+        for number in 0..40 {
+            openings.insert(&format!("run_{number}"), number, 32);
+        }
+        // A run laid again keeps its place and its newer value.
+        openings.insert("run_39", 390, 32);
+        assert_eq!(openings.by_run.len(), 32);
+        for number in 0..8 {
+            assert!(!openings.by_run.contains_key(&format!("run_{number}")));
+        }
+        for number in 8..39 {
+            assert_eq!(openings.by_run[&format!("run_{number}")], number);
+        }
+        assert_eq!(openings.by_run["run_39"], 390);
+        // The newest survive any number of later runs up to the bound.
+        openings.insert("run_40", 40, 32);
+        assert!(openings.by_run.contains_key("run_39"));
+        assert!(!openings.by_run.contains_key("run_8"));
     }
 }
