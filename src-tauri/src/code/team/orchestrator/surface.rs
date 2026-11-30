@@ -169,5 +169,7 @@ pub async fn drive_then_announce(
     mandate_id: String,
 ) {
     drive::drive(&pool, &fx, &mandate_id).await;
+    // The phone's mirror of the run says what the loop now says.
+    let _ = crate::code::mirror::refresh_team(&pool, &mandate_id).await;
     announce(&app, &mandate_id);
 }

@@ -12,7 +12,9 @@
     "cards": "code_team_cards",
     "cardsCreate": "code_team_cards_create",
     "cardAnswer": "code_team_card_answer",
-    "listen": "code_team_loop_listen"
+    "listen": "code_team_loop_listen",
+    "turn": "code_team_turn",
+    "ready": "code_team_turn_ready"
   },
   "maxReprises": 2,
   "leaseSeconds": 45

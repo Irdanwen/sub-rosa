@@ -716,6 +716,14 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/095_code_team_loop.sql")),
     )
     .await?;
+    // Lot C7.6: the team's queue on a run mirror (migration 096).
+    replay_statements(
+        _pool,
+        "096_code_run_mirror_team.sql",
+        include_str!("../../migrations/096_code_run_mirror_team.sql"),
+        split_sql_statements(include_str!("../../migrations/096_code_run_mirror_team.sql")),
+    )
+    .await?;
     // Lot C6.4: the sandbox of a code run, on its row and its mirror. The
     // number is the lot's provisional one (ADR-0130 addendum of 2026-11-18).
     replay_statements(

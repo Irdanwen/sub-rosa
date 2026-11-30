@@ -64,6 +64,7 @@
 pub mod budget;
 pub mod drive;
 pub mod effects;
+pub mod executor;
 pub mod ledger;
 pub mod plan;
 pub mod surface;
@@ -73,6 +74,8 @@ pub mod turns;
 mod budget_tests;
 #[cfg(test)]
 mod drive_tests;
+#[cfg(test)]
+mod executor_tests;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]

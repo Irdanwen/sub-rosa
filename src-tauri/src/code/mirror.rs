@@ -28,11 +28,16 @@ use crate::code::event::CodeEvent;
 use crate::domain::types::AppError;
 
 mod admit;
+pub mod team;
+#[cfg(desktop)]
+pub mod team_writer;
 mod filters;
 #[cfg(desktop)]
 mod writer;
 
 pub use admit::admit_row;
+#[cfg(desktop)]
+pub use team_writer::refresh_team;
 pub use filters::{
     has_path_marks, has_secret, project_name, safe_model, safe_project, safe_relative, safe_title,
     safe_tool,
@@ -65,13 +70,15 @@ pub const COLUMNS: &[&str] = &[
     // Lot C6.4: 1 under an OS sandbox, 0 without one, null when the
     // running device did not say.
     "sandboxed",
+    // Lot C7.6: the team's queue, a bounded JSON digest (`team`), or null.
+    "team",
 ];
 
 /// The columns a received mirror may lack (lot C6.4, ADR-0130 addendum of
 /// 2026-11-18): a closed list of one. A row without `sandboxed` comes from
 /// a writer that did not say, and is stored and shown as unknown, never as
 /// jailed.
-pub const OPTIONAL_COLUMNS: &[&str] = &["sandboxed"];
+pub const OPTIONAL_COLUMNS: &[&str] = &["sandboxed", "team"];
 
 /// The most steps a digest names: the last ones.
 pub const MAX_STEPS: usize = 20;
@@ -213,6 +220,9 @@ pub struct RunMirror {
     /// a run without one (a server on Linux, lot C6.4), which the phone
     /// shows; `None`, the running device did not say.
     pub sandboxed: Option<bool>,
+    /// The team's queue when a team works the run (lot C7.6): the digest
+    /// as it was admitted, `None` for every other run. Read only.
+    pub team: Option<Value>,
 }
 
 fn failed(error: sqlx::error::Error) -> AppError {
@@ -250,6 +260,12 @@ fn decode(row: &sqlx_sqlite::SqliteRow, me: Option<&str>) -> Option<RunMirror> {
             .try_get::<Option<i64>, _>("sandboxed")
             .ok()?
             .map(|flag| flag == 1),
+        // A digest that does not parse is shown as none: never half a team.
+        team: row
+            .try_get::<Option<String>, _>("team")
+            .ok()?
+            .and_then(|text| team::check(&text).ok().map(|()| text))
+            .and_then(|text| serde_json::from_str(&text).ok()),
     })
 }
 
@@ -289,3 +305,6 @@ pub async fn code_run_mirrors_list(app: tauri::AppHandle) -> Result<Vec<RunMirro
 #[cfg(test)]
 #[path = "mirror_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "mirror_team_tests.rs"]
+mod team_tests;

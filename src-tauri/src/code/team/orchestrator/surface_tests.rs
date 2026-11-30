@@ -212,3 +212,69 @@ async fn pool_with_ample() -> sqlx_sqlite::SqlitePool {
     mandate_with_cards(&pool, "m2", &["red_green"]).await;
     pool
 }
+
+/// A run of the chat the mandate belongs to, in the table the mirror reads.
+async fn run_of_chat(pool: &sqlx_sqlite::SqlitePool, mandate: &str) -> &'static str {
+    const RUN: &str = "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f50";
+    query("UPDATE council_mandates SET session_id = 's1' WHERE id = ?")
+        .bind(mandate)
+        .execute(pool)
+        .await
+        .unwrap();
+    query(
+        "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd, spent_usd, status, source, created_at, updated_at)
+         VALUES (?, '/w/app', 's1', 'hermes', 'build', NULL, 3.0, 0.0, 'running', 'app', '2026-11-30T10:00:00Z', '2026-11-30T10:00:00Z')",
+    )
+    .bind(RUN)
+    .execute(pool)
+    .await
+    .unwrap();
+    RUN
+}
+
+#[tokio::test]
+async fn the_digest_names_the_queue_and_nothing_a_phone_may_not_read() {
+    use crate::code::mirror::{team, team_writer};
+    let (pool, _) = lost_loop().await;
+    let text = team_writer::digest_of_mandate(&pool, "m1").await.unwrap();
+    team::check(&text).unwrap();
+    let digest: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(digest["status"], "running");
+    assert_eq!(digest["maybe"].as_f64().unwrap(), 1.92);
+    assert_eq!(digest["tasks"][0]["retry"], 1);
+    // No model, no reply, no prompt, no folder.
+    for seat in seats() {
+        assert!(!text.contains(&seat.model), "{}", seat.model);
+    }
+    assert!(!text.contains("/t1") && !text.contains("word for word"));
+}
+
+#[tokio::test]
+async fn a_loop_that_moves_is_written_on_the_mirror_of_its_run() {
+    use sqlx::row::Row as _;
+    let (pool, _) = lost_loop().await;
+    let run = run_of_chat(&pool, "m1").await;
+    crate::code::mirror::refresh_team(&pool, "m1").await.unwrap();
+    let held: Option<String> = query("SELECT team FROM code_run_mirrors WHERE run_id = ?")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("team");
+    let held = held.expect("the mirror carries the team");
+    crate::code::mirror::team::check(&held).unwrap();
+    assert!(held.contains("\"maybe\":1.92"));
+    // A run no team works carries none.
+    query("UPDATE code_team_loops SET status = 'stopped' WHERE mandate_id = 'm1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    crate::code::mirror::refresh_team(&pool, "m1").await.unwrap();
+    let after: Option<String> = query("SELECT team FROM code_run_mirrors WHERE run_id = ?")
+        .bind(run)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("team");
+    assert!(after.unwrap().contains("\"status\":\"stopped\""));
+}

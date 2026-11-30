@@ -173,6 +173,9 @@ pub async fn code_team_loop_report(
     let repos = crate::commands::repositories(&app).await?;
     let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
     orchestrator::drive::report_turn(&repos.pool, &fx, &report).await?;
+    if let Some(line) = orchestrator::ledger::line(&repos.pool, &report.line_id).await? {
+        let _ = crate::code::mirror::refresh_team(&repos.pool, &line.mandate_id).await;
+    }
     Ok(())
 }
 
@@ -216,6 +219,7 @@ pub async fn code_team_loop_decide(
         }
         _ => return Err(loop_error("Unknown decision.")),
     };
+    let _ = crate::code::mirror::refresh_team(&repos.pool, &mandate_id).await;
     Ok(format!("{drove:?}"))
 }
 
@@ -267,4 +271,51 @@ pub async fn code_team_loop_lane(
 ) -> Result<serde_json::Value, AppError> {
     let repos = crate::commands::repositories(&app).await?;
     orchestrator::surface::lane(&repos.pool, &line_id).await
+}
+
+/// Whether this window can have a team's turns made: the code command line is
+/// beside the app, and the jail engages here. Without both, no team starts.
+#[tauri::command]
+pub fn code_team_turn_ready() -> bool {
+    orchestrator::executor::CliOperator::find(None).is_some()
+        && crate::hermes_bridge::code_runtime::possible()
+}
+
+/// Makes the turn the loop asked of the window (`june://code-team`) on the
+/// role's own model, and returns what to report: the reply and the cost read,
+/// or no cost when it is not known. It decides nothing.
+#[tauri::command]
+pub async fn code_team_turn(
+    app: AppHandle,
+    turn: orchestrator::executor::TurnInput,
+) -> Result<orchestrator::executor::TurnOutput, AppError> {
+    use orchestrator::executor::{make_turn, CliOperator, Policy};
+    let repos = crate::commands::repositories(&app).await?;
+    let snapshot = orchestrator::ledger::load(&repos.pool, &turn.mandate_id)
+        .await
+        .map_err(|_| loop_error("This team's loop cannot be read."))?;
+    let request: orchestrator::turns::TurnRequest = turn.into();
+    let data_dir = crate::app_paths::app_data_dir(&app).ok();
+    let Some(operator) = CliOperator::find(data_dir) else {
+        return Err(loop_error(
+            "The code command line is not beside the app: no turn can be made.",
+        ));
+    };
+    let catalog: std::collections::HashMap<String, Option<String>> =
+        crate::june_api::list_models("text")
+            .await
+            .map(|models| models.into_iter().map(|m| (m.id, m.privacy)).collect())
+            .unwrap_or_default();
+    let privacy = |model: &str| catalog.get(model).cloned().flatten();
+    let report = make_turn(
+        &operator,
+        &Policy {
+            composition: &snapshot.row.composition,
+            seats: &snapshot.row.seats,
+            privacy: &privacy,
+        },
+        &request,
+    )
+    .await;
+    Ok(report.into())
 }

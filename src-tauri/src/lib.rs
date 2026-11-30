@@ -847,6 +847,8 @@ pub fn run() {
             code::team::commands::code_team_loop_status,
             code::team::commands::code_team_loop_quote,
             code::team::commands::code_team_loop_lane,
+            code::team::commands::code_team_turn,
+            code::team::commands::code_team_turn_ready,
             code::phone::code_phone_send,
             code::phone::code_phone_turns_list,
             code::phone::desk::code_phone_turn_claim,
@@ -970,11 +972,9 @@ pub fn run() {
             carpe_diem::workflow_runs::workflow_run_dismiss,
         ]);
 
-    // Mobile invoke surface: the shared core (notes, folders, recording,
-    // dictionary, agent tasks, providers, Carpe Diem) without the desktop-only
-    // Hermes/HUD/dictation/updater/menu commands. `generate_handler!` cannot
-    // gate individual entries, so the desktop and mobile lists live side by
-    // side — keep both in sync when adding a shared command.
+    // Mobile invoke surface: the shared core (notes, folders, recording, agent tasks, providers,
+    // Carpe Diem) without the desktop-only commands. `generate_handler!` cannot gate entries:
+    // keep the desktop and mobile lists in sync when adding a shared command.
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::bootstrap_app,
