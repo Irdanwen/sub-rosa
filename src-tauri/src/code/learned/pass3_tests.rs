@@ -461,6 +461,7 @@ fn a_rule_that_would_silence_agents_md_is_never_written() {
 }
 
 /// The frozen scanner's directory and Python.
+#[cfg(unix)]
 fn python_and_scanner() -> (std::path::PathBuf, std::path::PathBuf) {
     let python =
         crate::code::toolchain::which_in("python3", &std::env::var_os("PATH").unwrap_or_default())
@@ -471,6 +472,7 @@ fn python_and_scanner() -> (std::path::PathBuf, std::path::PathBuf) {
 
 /// Runs `script` with the frozen scanner's directory, `input` on its
 /// standard input, in fresh temporary homes; its standard output.
+#[cfg(unix)]
 fn run_python(script: &str, args: &[&Path], input: &str) -> String {
     use std::io::Write as _;
     let (python, dir) = python_and_scanner();
@@ -504,6 +506,7 @@ fn run_python(script: &str, args: &[&Path], input: &str) -> String {
 /// The app's scan finds what the runtime's own scanner finds, on texts that
 /// trip each pattern of scope `context`, on near misses, past the scanner's
 /// cap, in full width and with invisible characters.
+#[cfg(unix)]
 #[test]
 fn the_apps_scan_is_the_pinned_runtimes_scanner() {
     assert!(
