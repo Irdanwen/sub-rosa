@@ -156,7 +156,6 @@ async fn private(
 /// only when one of them changed.
 const COMPARED: &[&str] = &[
     "sandboxed",
-    "team",
     "device_id",
     "title",
     "project",
@@ -183,9 +182,6 @@ async fn write(
     let Some(id) = object_id(run_id) else {
         return Ok(());
     };
-    // The team's queue is read before the write transaction opens: it reads
-    // other tables, and the transaction holds the mirror's alone.
-    let team = super::team_writer::digest_of_run(pool, run_id).await;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
     let Some(run) = query(
         "SELECT folder, session_id, engine, mode, model, budget_usd, spent_usd, status,
@@ -340,7 +336,9 @@ async fn write(
                 .get::<Option<i64>, _>("sandboxed")
                 .map(|flag| i64::from(flag == 1))),
         ),
-        ("team", json!(team)),
+        // The team's queue is written apart (`team_writer::refresh_team`): a
+        // run's own refresh neither reads it nor rewrites it.
+        ("team", Value::Null),
     ] {
         row.insert(column.to_string(), value);
     }
@@ -366,7 +364,7 @@ async fn write(
         .join(" OR ");
     let assignments = COLUMNS
         .iter()
-        .filter(|c| **c != "id")
+        .filter(|c| **c != "id" && **c != "team")
         .map(|c| format!("{c}=excluded.{c}"))
         .collect::<Vec<_>>()
         .join(",");
