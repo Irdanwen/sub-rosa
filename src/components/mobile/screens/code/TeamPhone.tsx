@@ -1,4 +1,3 @@
-import "../../../../styles/code-team.css";
 import { t } from "../../../../lib/i18n";
 import {
   formatUsd,
@@ -7,8 +6,7 @@ import {
   phaseLabel,
   TEAM_MAX_REPRISES,
   type TeamPhase,
-} from "../../../../lib/code/team";
-import { UntrustedText } from "../../../code/team/UntrustedText";
+} from "../../../../lib/code/team-digest";
 
 const PHASES = ["interview", "mandate", "checks", "code", "control", "decision", "finish"];
 
@@ -93,7 +91,9 @@ export function TeamPhone({ team }: { team: unknown }) {
       {digest.ask ? (
         <div className="team-bubble" data-author="lead">
           <span className="team-author">{t("The pilot asks")}</span>
-          <UntrustedText text={digest.ask.text} />
+          <pre className="team-text" data-untrusted="true">
+            {digest.ask.text}
+          </pre>
           <p className="team-note">{t("Answer on your computer.")}</p>
         </div>
       ) : null}

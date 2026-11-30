@@ -184,14 +184,46 @@ queue on the phone (`components/mobile/screens/code/TeamPhone.tsx`).
   Rust test (`orchestrator/surface_tests.rs`) and by the TypeScript tests,
   which also read the Rust sources: a name or a field that moves on one side
   only fails on both.
-- **The window's way of making a turn is a seam**
-  (`registerTeamTurnExecutor`). Until a Hermes session bound to its role
-  (`guard::bind`, `session_create_params`) is registered, the window says it
-  cannot make a team turn, offers no start, and reports nothing for a turn it
-  did not make (a report counts the reservation as spent). Registering it is
-  the first step of the gate of P7.
-- **The phone** shows a team only from a digest the run mirror carries, read
-  whole or not at all, and answers nothing. The mirror's closed column list
-  (ADR-0130) carries no team today: adding one is a wire change behind
-  ADR-0110's version gate, not made here. A question of the pilot is read
-  on the phone and answered on the computer.
+- **The turn is made by the code command line, claimed by its line id.**
+  `executor.rs` runs one `subrosa-code run` per turn: the app's own runtime
+  under its own jail, guard, egress filter and rules, the role's own model
+  (`--model`, checked again against the run's `run.started`: a run on another
+  model is an error, never a reply), Plan for the lead and the check author,
+  Build for the builder, whose run is resumed (`--resume`) from one task to the
+  next. A confidential team refuses a model the operator does not declare
+  `e2ee` or `private`. The cost is the run's cumulative cost minus what it had
+  before; an incomplete cost is reported as unknown, so the loop counts the
+  whole reservation ("maybe billed"). The program is beside the app (or
+  `SUBROSA_CODE_BIN`): the bundle does not carry it yet, and without it
+  `code_team_turn_ready` says no and the surface offers no start.
+- **A window is never believed about its turn (review finding, high).** The
+  first version of `code_team_turn` rebuilt the turn from what the window
+  sent (task, role, tree, reservation, session). It now takes a line id and
+  nothing else: the turn is rebuilt from the registry (the prompt is kept in
+  the line's detail), only for an `intended` paid line this process asked
+  for, of a loop that is running, and is claimed by one conditional write
+  (`detail_json.taken`, pattern E1) so two windows or two calls never make
+  one turn. A turn that is not this call's is left alone, and the window
+  reports nothing for it.
+- **The phone reads a team digest from the run mirror** (migration 096, the
+  `team` column, optional like `sandboxed`): status, what it waits for (a
+  word), spent against caps, what may have been billed, the tasks and the
+  pilot's open question, at most 4 KiB, closed and filtered like the rest of
+  the row, and refused whole when it does not pass. The column rides the
+  mirror's own version gate (`MIRRORS_SINCE`): a mirror leaves a device only
+  once every app of the account reads mirrors, and the first release that
+  reads them reads this column, so an older app never sees it; a row from a
+  later build (an unknown column or digest version) is set aside whole, never
+  half read. The phone answers nothing: the remote gestures of ADR-0130 are
+  a message to the run's chat and the approval of a request, neither of which
+  is an answer to a task's question, so the question is read on the phone and
+  answered on the computer. Answering from the phone would be a new gesture
+  kind in C6.3 (a signed answer to a task's open question, claimed by the
+  desktop like a phone turn), and is left to its own lot.
+
+Limit, said: the roles' own tool guard (`code::team::guard`, bound by session
+in the app's process) is not bound inside the command line's process, which
+has its own code service. The roles are held there by the mode (Plan is read
+only for the lead and the check author), the jail, the rules and the diff
+checks of C7.3 and C7.4 (a diff touching a check or the harness fails the
+task). Binding the roles in the command line is a step of its own.

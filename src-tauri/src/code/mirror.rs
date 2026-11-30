@@ -28,20 +28,20 @@ use crate::code::event::CodeEvent;
 use crate::domain::types::AppError;
 
 mod admit;
+mod filters;
 pub mod team;
 #[cfg(desktop)]
 pub mod team_writer;
-mod filters;
 #[cfg(desktop)]
 mod writer;
 
 pub use admit::admit_row;
-#[cfg(desktop)]
-pub use team_writer::refresh_team;
 pub use filters::{
     has_path_marks, has_secret, project_name, safe_model, safe_project, safe_relative, safe_title,
     safe_tool,
 };
+#[cfg(desktop)]
+pub use team_writer::refresh_team;
 #[cfg(all(desktop, test))]
 pub(crate) use writer::TEST_NOW;
 #[cfg(desktop)]
@@ -303,8 +303,8 @@ pub async fn code_run_mirrors_list(app: tauri::AppHandle) -> Result<Vec<RunMirro
 }
 
 #[cfg(test)]
-#[path = "mirror_tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "mirror_team_tests.rs"]
 mod team_tests;
+#[cfg(test)]
+#[path = "mirror_tests.rs"]
+mod tests;

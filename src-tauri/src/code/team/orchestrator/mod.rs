@@ -148,9 +148,9 @@ mod plan_tests;
 #[cfg(test)]
 mod race_tests;
 #[cfg(test)]
-mod restart_tests;
-#[cfg(test)]
 mod reader_tests;
+#[cfg(test)]
+mod restart_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]

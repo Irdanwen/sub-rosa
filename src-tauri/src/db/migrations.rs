@@ -721,7 +721,9 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         _pool,
         "096_code_run_mirror_team.sql",
         include_str!("../../migrations/096_code_run_mirror_team.sql"),
-        split_sql_statements(include_str!("../../migrations/096_code_run_mirror_team.sql")),
+        split_sql_statements(include_str!(
+            "../../migrations/096_code_run_mirror_team.sql"
+        )),
     )
     .await?;
     // Lot C6.4: the sandbox of a code run, on its row and its mirror. The

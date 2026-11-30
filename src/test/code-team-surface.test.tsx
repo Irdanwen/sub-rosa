@@ -324,6 +324,16 @@ describe("on the phone", () => {
     expect(container.querySelector("button, textarea, input, a")).toBeNull();
   });
 
+  it("shows nothing of a digest from a later build, and says so", () => {
+    render(
+      <TeamPhone
+        team={{ ...labTeamDigest("answer"), v: 2, ask: { n: 3, text: "SECRET QUESTION" } }}
+      />,
+    );
+    expect(screen.getByText(/cannot be read on the phone/)).toBeInTheDocument();
+    expect(screen.queryByText(/SECRET QUESTION/)).toBeNull();
+  });
+
   it("fails closed on a digest it cannot read whole", () => {
     render(<TeamPhone team={{ status: "running" }} />);
     expect(screen.getByText(/cannot be read on the phone/)).toBeInTheDocument();

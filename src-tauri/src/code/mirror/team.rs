@@ -31,7 +31,15 @@ pub const TEAM_STATUSES: &[&str] = &["running", "waiting", "stopped", "finished"
 pub const TEAM_WAITING: &[&str] = &["", "decision", "answer"];
 
 const KEYS: &[&str] = &[
-    "v", "status", "waiting", "composition", "spent", "cap", "maybe", "tasks", "ask",
+    "v",
+    "status",
+    "waiting",
+    "composition",
+    "spent",
+    "cap",
+    "maybe",
+    "tasks",
+    "ask",
 ];
 const TASK_KEYS: &[&str] = &[
     "n", "title", "kind", "status", "phase", "outcome", "retry", "spent", "budget",

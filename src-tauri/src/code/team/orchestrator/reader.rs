@@ -145,7 +145,12 @@ pub async fn lane(pool: &SqlitePool, line_id: &str) -> Result<Value, AppError> {
             "There is no such turn.",
         ));
     };
-    let text = |key: &str| cut(line.detail[key].as_str().unwrap_or_default(), LANE_MAX_BYTES);
+    let text = |key: &str| {
+        cut(
+            line.detail[key].as_str().unwrap_or_default(),
+            LANE_MAX_BYTES,
+        )
+    };
     Ok(json!({
         "id": line.id, "taskId": line.task_id, "role": line.role, "phase": line.phase.as_str(),
         "state": line.state.as_str(), "outcome": line.outcome.map(Outcome::as_str),

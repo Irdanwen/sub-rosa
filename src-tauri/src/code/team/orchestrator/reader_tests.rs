@@ -11,19 +11,24 @@ use super::drive;
 use super::effects::TEAM_EVENT;
 use super::ledger;
 use super::reader::{self, LANE_MAX_BYTES, TEAM_CHANGED_EVENT};
-use super::test_support::{answer, mandate_with_cards, pool, price_of, seats, started, Script, CHECKS};
+use super::test_support::{
+    answer, mandate_with_cards, pool, price_of, seats, started, Script, CHECKS,
+};
 use super::turns::{TurnReport, TurnRequest};
 use super::Phase;
 
 const EVENTS: &str = include_str!("../../../../../src/lib/code/team-events.json");
-const REQUEST: &str = include_str!("../../../../../src/lib/code/fixtures/team-turn-request.v1.json");
+const REQUEST: &str =
+    include_str!("../../../../../src/lib/code/fixtures/team-turn-request.v1.json");
 const REPORT: &str = include_str!("../../../../../src/lib/code/fixtures/team-turn-report.v1.json");
 const VIEW: &str = include_str!("../../../../../src/lib/code/fixtures/team-view.v1.json");
 
 /// The shape of a value: leaves by their type, an array by its first element.
 fn shape(value: &Value) -> Value {
     match value {
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), shape(v))).collect()),
+        Value::Object(map) => {
+            Value::Object(map.iter().map(|(k, v)| (k.clone(), shape(v))).collect())
+        }
         Value::Array(items) => Value::Array(items.first().map(shape).into_iter().collect()),
         Value::Null => json!("null"),
         Value::Bool(_) => json!("bool"),
@@ -56,7 +61,8 @@ fn the_commands_the_surface_sends_are_the_ones_the_desktop_registers() {
             || COMMANDS.contains(&format!("pub fn {name}("));
         assert!(defined, "{name} is not defined in commands.rs");
         assert_eq!(
-            LIB.matches(&format!("code::team::commands::{name},")).count(),
+            LIB.matches(&format!("code::team::commands::{name},"))
+                .count(),
             1,
             "{name} is not registered once, in the desktop's list"
         );
@@ -126,7 +132,10 @@ async fn the_view_has_the_shape_the_surface_reads_and_counts_what_may_have_been_
             .sum()
     };
     assert!(reserved_of("settled") > 0.0);
-    assert_eq!(view["maybeBilledUsd"].as_f64().unwrap(), reserved_of("lost"));
+    assert_eq!(
+        view["maybeBilledUsd"].as_f64().unwrap(),
+        reserved_of("lost")
+    );
     assert!(view["maybeBilledUsd"].as_f64().unwrap() > 0.0);
     assert!(view["lines"]
         .as_array()
@@ -137,7 +146,10 @@ async fn the_view_has_the_shape_the_surface_reads_and_counts_what_may_have_been_
     // The call in flight holds its reservation, and an empty sum is not
     // negative zero (a screen would write "-0.00").
     assert!(reserved_of("intended") > 0.0);
-    assert_eq!(view["reserved"]["builder"].as_f64().unwrap(), reserved_of("intended"));
+    assert_eq!(
+        view["reserved"]["builder"].as_f64().unwrap(),
+        reserved_of("intended")
+    );
     assert!(view["spent"]["lead"].as_f64().unwrap().is_sign_positive());
 }
 
@@ -156,7 +168,9 @@ async fn a_loop_with_no_lost_call_says_nothing_was_maybe_billed() {
 async fn a_preview_quotes_every_role_and_starts_nothing() {
     let pool = pool().await;
     mandate_with_cards(&pool, "m1", &["red_green", "green_green"]).await;
-    let shown = reader::preview(&pool, &price_of, "m1", &seats()).await.unwrap();
+    let shown = reader::preview(&pool, &price_of, "m1", &seats())
+        .await
+        .unwrap();
     assert_eq!(shown["cards"], 2);
     assert!(shown["quote"]["totalUsd"].as_f64().unwrap() > 0.0);
     assert!(shown["quote"]["perRole"]["builder"].as_f64().is_some());
@@ -200,11 +214,15 @@ async fn a_preview_says_when_the_estimate_is_above_the_cards_budgets() {
     super::test_support::mandate(&pool, "m1").await;
     let tiny = super::test_support::new_card("tiny", "red_green", 0.05);
     cards::create(&pool, "m1", &[tiny], 100.0).await.unwrap();
-    let shown = reader::preview(&pool, &price_of, "m1", &seats()).await.unwrap();
+    let shown = reader::preview(&pool, &price_of, "m1", &seats())
+        .await
+        .unwrap();
     assert_eq!(shown["overBudget"], true);
     assert_eq!(shown["budgetUsd"], 0.05);
     let ample = pool_with_ample().await;
-    let shown = reader::preview(&ample, &price_of, "m2", &seats()).await.unwrap();
+    let shown = reader::preview(&ample, &price_of, "m2", &seats())
+        .await
+        .unwrap();
     assert_eq!(shown["overBudget"], false);
 }
 
@@ -255,7 +273,9 @@ async fn a_loop_that_moves_is_written_on_the_mirror_of_its_run() {
     use sqlx::row::Row as _;
     let (pool, _) = lost_loop().await;
     let run = run_of_chat(&pool, "m1").await;
-    crate::code::mirror::refresh_team(&pool, "m1").await.unwrap();
+    crate::code::mirror::refresh_team(&pool, "m1")
+        .await
+        .unwrap();
     let held: Option<String> = query("SELECT team FROM code_run_mirrors WHERE run_id = ?")
         .bind(run)
         .fetch_one(&pool)
@@ -270,7 +290,9 @@ async fn a_loop_that_moves_is_written_on_the_mirror_of_its_run() {
         .execute(&pool)
         .await
         .unwrap();
-    crate::code::mirror::refresh_team(&pool, "m1").await.unwrap();
+    crate::code::mirror::refresh_team(&pool, "m1")
+        .await
+        .unwrap();
     let after: Option<String> = query("SELECT team FROM code_run_mirrors WHERE run_id = ?")
         .bind(run)
         .fetch_one(&pool)

@@ -3,8 +3,10 @@ import events from "../lib/code/team-events.json";
 import report from "../lib/code/fixtures/team-turn-report.v1.json";
 import request from "../lib/code/fixtures/team-turn-request.v1.json";
 import view from "../lib/code/fixtures/team-view.v1.json";
+import digest from "../lib/code/fixtures/team-digest.v1.json";
 import {
   parsePreview,
+  parseTeamDigest,
   parseTeamView,
   parseTurnRequest,
   TEAM_CHANGED_EVENT,
@@ -30,6 +32,7 @@ const surface = import.meta.glob(
   [
     "../lib/code/team.ts",
     "../lib/code/team-turns.ts",
+    "../lib/code/team-digest.ts",
     "../lib/code/team-lease.ts",
     "../components/code/team/*.tsx",
     "../components/mobile/screens/code/TeamPhone.tsx",
@@ -101,6 +104,26 @@ describe("the shapes", () => {
 
   it("a preview without its quote is not read", () => {
     expect(parsePreview({ budgetUsd: 3, overBudget: false, cards: 1 })).toBeNull();
+  });
+});
+
+describe("the team's digest on a run mirror", () => {
+  it("the digest the desktop writes is read whole by the phone, as an object or as its text", () => {
+    expect(parseTeamDigest(digest)).not.toBeNull();
+    expect(parseTeamDigest(JSON.stringify(digest))).not.toBeNull();
+  });
+
+  it("a digest from a later build is not read, and shown as not readable, never in part", () => {
+    expect(parseTeamDigest({ ...digest, v: 2 })).toBeNull();
+    expect(parseTeamDigest({ ...digest, future: 1 })).toBeNull();
+    const { ask: _ask, ...without } = digest;
+    expect(parseTeamDigest(without)).toBeNull();
+    expect(parseTeamDigest({ ...digest, status: "dreaming" })).toBeNull();
+    expect(parseTeamDigest({ ...digest, waiting: "decision:task_1" })).toBeNull();
+    expect(parseTeamDigest({ ...digest, tasks: [{ ...digest.tasks[0], reply: "x" }] })).toBeNull();
+    expect(parseTeamDigest({ ...digest, ask: { n: 1, text: "a", model: "kimi" } })).toBeNull();
+    expect(parseTeamDigest("not json")).toBeNull();
+    expect(parseTeamDigest(null)).toBeNull();
   });
 });
 

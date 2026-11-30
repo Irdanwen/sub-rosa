@@ -42,7 +42,12 @@ fn row(team: Option<Value>) -> Map<String, Value> {
 #[test]
 fn a_valid_digest_is_admitted_and_a_row_without_one_is_too() {
     check(&digest().to_string()).unwrap();
-    admit_row(OBJECT, &row(Some(json!(digest().to_string()))), Some("phone")).unwrap();
+    admit_row(
+        OBJECT,
+        &row(Some(json!(digest().to_string()))),
+        Some("phone"),
+    )
+    .unwrap();
     // A writer from before the column sends none: absent or null, both read.
     admit_row(OBJECT, &row(None), Some("phone")).unwrap();
     admit_row(OBJECT, &row(Some(Value::Null)), Some("phone")).unwrap();
@@ -76,16 +81,33 @@ fn the_digest_is_closed_typed_and_bounded() {
     refused.push(("spent", with("spent", json!(-1.0))));
     refused.push(("spent text", with("spent", json!("1"))));
     refused.push(("composition html", with("composition", json!("<b>"))));
-    refused.push(("ask secret", with("ask", json!({"n": 1, "text": "use sk-abcdefghijklmnopqrstuvwxyz0123456789"}))));
-    refused.push(("ask long", with("ask", json!({"n": 1, "text": "x".repeat(MAX_ASK_CHARS + 1)}))));
-    refused.push(("ask extra", with("ask", json!({"n": 1, "text": "a", "model": "kimi"}))));
+    refused.push((
+        "ask secret",
+        with(
+            "ask",
+            json!({"n": 1, "text": "use sk-abcdefghijklmnopqrstuvwxyz0123456789"}),
+        ),
+    ));
+    refused.push((
+        "ask long",
+        with(
+            "ask",
+            json!({"n": 1, "text": "x".repeat(MAX_ASK_CHARS + 1)}),
+        ),
+    ));
+    refused.push((
+        "ask extra",
+        with("ask", json!({"n": 1, "text": "a", "model": "kimi"})),
+    ));
     let mut path = digest();
     path["tasks"][0]["title"] = json!("/Users/me/secret");
     refused.push(("title with a path", path));
     let mut extra = digest();
     extra["tasks"][0]["reply"] = json!("the coder said");
     refused.push(("task with a reply", extra));
-    let many: Vec<Value> = (0..=MAX_TASKS).map(|_| digest()["tasks"][0].clone()).collect();
+    let many: Vec<Value> = (0..=MAX_TASKS)
+        .map(|_| digest()["tasks"][0].clone())
+        .collect();
     refused.push(("too many tasks", with("tasks", json!(many))));
     refused.push(("not an object", json!([1])));
     for (what, value) in refused {

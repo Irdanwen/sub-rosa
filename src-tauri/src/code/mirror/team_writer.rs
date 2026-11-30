@@ -29,16 +29,17 @@ pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<St
     let lines = view["lines"].as_array()?;
     let waiting_for = text(&view["waiting"]).to_string();
     let (kind, waiting_task) = match waiting_for.split_once(':') {
-        Some((kind @ ("decision" | "answer"), task)) if view["status"] == "waiting" => {
-            (kind, task)
-        }
+        Some((kind @ ("decision" | "answer"), task)) if view["status"] == "waiting" => (kind, task),
         _ => ("", ""),
     };
     let mut tasks = Vec::new();
     let mut ask = Value::Null;
     for card in view["cards"].as_array()? {
         let id = text(&card["id"]);
-        let mine: Vec<&Value> = lines.iter().filter(|line| text(&line["taskId"]) == id).collect();
+        let mine: Vec<&Value> = lines
+            .iter()
+            .filter(|line| text(&line["taskId"]) == id)
+            .collect();
         let last = mine.last();
         let retry = mine
             .iter()
@@ -62,7 +63,10 @@ pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<St
                 .as_array()
                 .and_then(|log| log.iter().rev().find(|entry| entry["kind"] == "question"));
             if let Some(question) = question {
-                let said: String = text(&question["text"]).chars().take(MAX_ASK_CHARS).collect();
+                let said: String = text(&question["text"])
+                    .chars()
+                    .take(MAX_ASK_CHARS)
+                    .collect();
                 if !has_secret(&said) {
                     ask = json!({"n": n, "text": said});
                 }

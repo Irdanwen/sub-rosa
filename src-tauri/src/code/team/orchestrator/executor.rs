@@ -293,7 +293,9 @@ fn read(lines: &[String]) -> Outcome {
                 out.incomplete |= cost_incomplete;
                 // Cumulative across the run's invocations: this turn's own
                 // cost is what it added.
-                out.cost_usd = cost_usd.or(usage_cost).map(|total| (total - before).max(0.0));
+                out.cost_usd = cost_usd
+                    .or(usage_cost)
+                    .map(|total| (total - before).max(0.0));
                 if status == RunStatus::Failed {
                     out.error
                         .get_or_insert_with(|| reason.unwrap_or_else(|| "The run failed.".into()));
@@ -425,7 +427,10 @@ pub async fn claim(pool: &SqlitePool, line_id: &str) -> Result<TurnRequest, AppE
             "This turn holds no prompt to make.",
         ));
     };
-    let model = line.detail["model"].as_str().unwrap_or_default().to_string();
+    let model = line.detail["model"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let session = (line.role == "builder")
         .then(|| snapshot.row.builder_session.clone())
         .filter(|session| !session.is_empty());

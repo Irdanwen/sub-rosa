@@ -84,7 +84,12 @@ async fn a_turn_runs_on_the_roles_own_model_in_the_roles_own_mode() {
     let fake = Fake::default();
     let p = policy("power", &seats, &declared);
     make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", None)).await;
-    make_turn(&fake, &p, &turn("check_author", "openai-gpt-53-codex", None)).await;
+    make_turn(
+        &fake,
+        &p,
+        &turn("check_author", "openai-gpt-53-codex", None),
+    )
+    .await;
     make_turn(&fake, &p, &turn("lead", "claude-opus-5-5", None)).await;
     let calls = fake.calls.lock().unwrap();
     let seen: Vec<(&str, &str)> = calls.iter().map(|c| (c.model.as_str(), c.mode)).collect();
@@ -108,7 +113,10 @@ async fn a_model_that_is_not_the_roles_is_refused_before_any_call() {
     // The builder's turn asked on the lead's model: refused, nothing run.
     let report = make_turn(&fake, &p, &turn("builder", "claude-opus-5-5", None)).await;
     assert!(fake.calls.lock().unwrap().is_empty());
-    assert!(report.error.unwrap().contains("not the model of the builder"));
+    assert!(report
+        .error
+        .unwrap()
+        .contains("not the model of the builder"));
     assert_eq!(report.cost_usd, Some(0.0), "no call, nothing billed");
     assert!(report.reply.is_none());
 }
@@ -142,15 +150,28 @@ async fn the_builders_run_is_resumed_from_one_task_to_the_next_and_no_other() {
     let seats = seats();
     let fake = Fake::default();
     let p = policy("power", &seats, &declared);
-    make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", Some("run-kept"))).await;
+    make_turn(
+        &fake,
+        &p,
+        &turn("builder", "kimi-k2-7-code", Some("run-kept")),
+    )
+    .await;
     make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", None)).await;
     make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", Some(""))).await;
-    make_turn(&fake, &p, &turn("lead", "claude-opus-5-5", Some("run-kept"))).await;
+    make_turn(
+        &fake,
+        &p,
+        &turn("lead", "claude-opus-5-5", Some("run-kept")),
+    )
+    .await;
     let calls = fake.calls.lock().unwrap();
     assert_eq!(calls[0].resume.as_deref(), Some("run-kept"));
     assert_eq!(calls[1].resume, None, "a first turn starts a run");
     assert_eq!(calls[2].resume, None, "an empty session is none");
-    assert_eq!(calls[3].resume, None, "a role other than the builder never resumes");
+    assert_eq!(
+        calls[3].resume, None,
+        "a role other than the builder never resumes"
+    );
 }
 
 #[tokio::test]
@@ -170,7 +191,12 @@ async fn a_run_that_used_another_model_is_an_error_and_never_a_reply() {
 async fn a_cost_the_run_leaves_incomplete_is_reported_as_unknown() {
     let seats = seats();
     let p = policy("power", &seats, &declared);
-    let whole = make_turn(&Fake::default(), &p, &turn("builder", "kimi-k2-7-code", None)).await;
+    let whole = make_turn(
+        &Fake::default(),
+        &p,
+        &turn("builder", "kimi-k2-7-code", None),
+    )
+    .await;
     assert_eq!(whole.cost_usd, Some(0.2));
     assert_eq!(whole.session.as_deref(), Some("run-b"));
     assert_eq!(whole.input_tokens, Some(1_000));
@@ -234,7 +260,12 @@ async fn the_command_line_gets_the_model_the_mode_the_budget_the_prompt_and_the_
     let operator = CliOperator::at(&stand_in(&dir, true), Some("/data".into()));
     let seats = seats();
     let p = policy("power", &seats, &declared);
-    let report = make_turn(&operator, &p, &turn("builder", "kimi-k2-7-code", Some("run-kept"))).await;
+    let report = make_turn(
+        &operator,
+        &p,
+        &turn("builder", "kimi-k2-7-code", Some("run-kept")),
+    )
+    .await;
     let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
     for wanted in [
         "run --dir /work/app",
@@ -247,11 +278,18 @@ async fn the_command_line_gets_the_model_the_mode_the_budget_the_prompt_and_the_
     ] {
         assert!(args.contains(wanted), "{wanted} in {args}");
     }
-    assert_eq!(std::fs::read_to_string(dir.join("prompt.txt")).unwrap(), "Brief. Task.");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("prompt.txt")).unwrap(),
+        "Brief. Task."
+    );
     assert_eq!(report.reply.as_deref(), Some("Done, see the note."));
     assert_eq!(report.session.as_deref(), Some("run-9"));
     // The run's cost is cumulative: this turn cost what it added.
-    assert!((report.cost_usd.unwrap() - 0.20).abs() < 1e-9, "{:?}", report.cost_usd);
+    assert!(
+        (report.cost_usd.unwrap() - 0.20).abs() < 1e-9,
+        "{:?}",
+        report.cost_usd
+    );
     assert_eq!(report.input_tokens, Some(900));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -305,10 +343,14 @@ async fn the_loop_advances_through_its_phases_on_the_executor_at_no_cost() {
     let mut made = Vec::new();
     for _ in 0..2 {
         let asked = fx.last();
-        let out = run_claimed(&pool, &fake, &declared, &asked.line_id).await.unwrap();
+        let out = run_claimed(&pool, &fake, &declared, &asked.line_id)
+            .await
+            .unwrap();
         assert!(out.error.is_none(), "{out:?}");
         made.push(asked.role.clone());
-        drive::report_turn(&pool, &fx, &reported(&asked.line_id, out)).await.unwrap();
+        drive::report_turn(&pool, &fx, &reported(&asked.line_id, out))
+            .await
+            .unwrap();
     }
     // The check author's turn, then the builder's: two phases carried.
     assert_eq!(made, ["check_author", "builder"]);
@@ -349,7 +391,9 @@ async fn a_line_of_another_mandate_is_made_on_its_own_registry_never_on_this_one
     drive::drive(&pool, &fx, "m2").await;
     let (first, second) = (fx.emitted()[0].clone(), fx.emitted()[1].clone());
     let fake = Fake::default();
-    run_claimed(&pool, &fake, &declared, &second.line_id).await.unwrap();
+    run_claimed(&pool, &fake, &declared, &second.line_id)
+        .await
+        .unwrap();
     let calls = fake.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tree, "/t2", "the line's own tree, not m1's");
@@ -367,16 +411,22 @@ async fn a_line_that_is_not_open_or_not_asked_or_unknown_runs_nothing() {
     let asked = fx.last();
     let fake = Fake::default();
     // Unknown.
-    assert!(run_claimed(&pool, &fake, &declared, "line_nope").await.is_err());
+    assert!(run_claimed(&pool, &fake, &declared, "line_nope")
+        .await
+        .is_err());
     // Not asked of this process (a restart forgot it, or another process).
     drive::forget_process();
-    let error = run_claimed(&pool, &fake, &declared, &asked.line_id).await.unwrap_err();
+    let error = run_claimed(&pool, &fake, &declared, &asked.line_id)
+        .await
+        .unwrap_err();
     assert_eq!(error.code, "code_team_turn_not_asked");
     // Settled: reported, so no longer open.
     let fresh = Script::default();
     drive::resume_pool(&pool, &fresh).await;
     let again = fresh.last();
-    run_claimed(&pool, &fake, &declared, &again.line_id).await.unwrap();
+    run_claimed(&pool, &fake, &declared, &again.line_id)
+        .await
+        .unwrap();
     drive::report_turn(
         &pool,
         &fresh,
@@ -390,7 +440,9 @@ async fn a_line_that_is_not_open_or_not_asked_or_unknown_runs_nothing() {
     .await
     .unwrap();
     let before = fake.calls.lock().unwrap().len();
-    let error = run_claimed(&pool, &fake, &declared, &again.line_id).await.unwrap_err();
+    let error = run_claimed(&pool, &fake, &declared, &again.line_id)
+        .await
+        .unwrap_err();
     assert_eq!(error.code, "code_team_turn_not_open");
     assert_eq!(fake.calls.lock().unwrap().len(), before, "nothing ran");
 }
@@ -409,7 +461,10 @@ async fn two_calls_on_one_line_make_one_turn() {
         run_claimed(&pool, &fake, &declared, &asked.line_id),
         run_claimed(&pool, &fake, &declared, &asked.line_id)
     );
-    assert_eq!([one.is_ok(), two.is_ok()].iter().filter(|ok| **ok).count(), 1);
+    assert_eq!(
+        [one.is_ok(), two.is_ok()].iter().filter(|ok| **ok).count(),
+        1
+    );
     assert_eq!(fake.calls.lock().unwrap().len(), 1);
     let refused = one.err().or(two.err()).unwrap();
     assert_eq!(refused.code, "code_team_turn_taken");
@@ -424,9 +479,13 @@ async fn a_loop_that_is_not_running_makes_no_turn() {
     let fx = Script::default();
     drive::drive(&pool, &fx, "m1").await;
     let asked = fx.last();
-    ledger::set_status(&pool, "m1", super::Status::Stopped, "stopped").await.unwrap();
+    ledger::set_status(&pool, "m1", super::Status::Stopped, "stopped")
+        .await
+        .unwrap();
     let fake = Fake::default();
-    let error = run_claimed(&pool, &fake, &declared, &asked.line_id).await.unwrap_err();
+    let error = run_claimed(&pool, &fake, &declared, &asked.line_id)
+        .await
+        .unwrap_err();
     assert_eq!(error.code, "code_team_turn_not_running");
     assert!(fake.calls.lock().unwrap().is_empty());
 }

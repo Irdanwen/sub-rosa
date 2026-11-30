@@ -231,9 +231,8 @@ pub fn run() {
     providers::load_local_env();
     let context = tauri::generate_context!();
     let mut builder = tauri::Builder::default();
-    // The Studio gallery streams to media elements by byte range (both shells).
+    // The gallery streams by byte range (both shells); connector views are served apart (ADR-0092).
     builder = carpe_diem::media_protocol::register(builder);
-    // Connector views, served apart from the app's page (ADR-0092).
     builder = connectors::apps::register(builder);
     #[cfg(target_os = "android")]
     {
