@@ -8,49 +8,80 @@
 //! promise and no bare task holds the work (ADR-0018): what is in flight is
 //! a row, and whether this process is the one making the call is [`live`].
 
-use std::collections::HashSet;
-use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use sqlx_sqlite::SqlitePool;
 
 use super::budget::{self, Price, Prices};
+pub use super::decision::{decide, Decision};
+#[allow(unused_imports)]
+use super::kill_point;
 use super::ledger::{self, Intent, LoadError, Refusal, SeatRow, Snapshot};
 use super::plan::{self, Idle, Next, Step};
 use super::turns::{self, BuilderReply, TurnReport, TurnRequest};
-use super::{Outcome, Phase, State, Status, MAX_REPRISES};
+use super::verdict;
+pub use super::verdict::{Case, Judged};
+use super::{Outcome, Phase, State, Status, MAX_REPRISES, TURN_DEADLINE};
 use crate::code::team::cards::{self, Author, Card, LogKind};
 use crate::code::team::roles;
 use crate::domain::types::AppError;
 
 // --- What is alive -----------------------------------------------------------
 
-static LIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+/// The lines this process is making the call of, each with when it was
+/// handed out and how long it may stay out.
+static LIVE: LazyLock<Mutex<HashMap<String, (Instant, Duration)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn live_set() -> MutexGuard<'static, HashSet<String>> {
+fn live_set() -> MutexGuard<'static, HashMap<String, (Instant, Duration)>> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether THIS process is making the call of `line_id`. Memory, never the
 /// database: after a restart nothing is live, which is how a line left
-/// `intended` is known for lost.
+/// `intended` is known for lost. A turn handed to the window has a deadline
+/// ([`TURN_DEADLINE`]): past it the line is no longer alive, so a window that
+/// was reloaded does not hold it until the next launch.
 #[must_use]
 pub fn live(line_id: &str) -> bool {
-    live_set().contains(line_id)
+    live_set()
+        .get(line_id)
+        .is_some_and(|(since, deadline)| since.elapsed() < *deadline)
 }
 
 fn mark_live(line_id: &str) {
-    live_set().insert(line_id.to_string());
+    mark_live_for(line_id, TURN_DEADLINE);
+}
+
+/// Alive for `deadline` only.
+pub fn mark_live_for(line_id: &str, deadline: Duration) {
+    live_set().insert(line_id.to_string(), (Instant::now(), deadline));
 }
 
 fn unmark(line_id: &str) {
     live_set().remove(line_id);
 }
 
-/// Forgets every live line: what a restart is, for a test.
+/// Forgets the lines of this database that are live: what a restart is, for a
+/// test. Scoped to a database so that the tests that run together never
+/// forget one another's lines.
 #[cfg(test)]
-pub fn forget_process() {
-    live_set().clear();
+pub async fn forget_process_of(pool: &SqlitePool) {
+    use sqlx::row::Row as _;
+    let ids: Vec<String> = sqlx::query::query("SELECT id FROM code_team_lines")
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|row| row.get("id"))
+        .collect();
+    let mut live = live_set();
+    for id in ids {
+        live.remove(&id);
+    }
 }
 
 // --- What the world does for the loop ----------------------------------------
@@ -84,14 +115,6 @@ pub struct Controlled {
     pub report: Value,
 }
 
-/// What the seats said.
-pub struct Judged {
-    /// `None`: no readable answer.
-    pub held: Option<bool>,
-    pub cost_usd: f64,
-    pub why: String,
-}
-
 /// What the loop asks of the world. The app's own implementation is
 /// [`super::effects::AppEffects`]; the tests', a script.
 #[allow(async_fn_in_trait)]
@@ -107,8 +130,14 @@ pub trait Effects: Sync {
     async fn visible_checks(&self, work: &Work<'_>) -> Vec<(String, String)>;
     /// Runs the checks over the builder's tree, then the project's.
     async fn control(&self, work: &Work<'_>) -> Controlled;
-    /// The seats judge the card on the evidence. A paid call.
-    async fn judge(&self, work: &Work<'_>, models: &[String], control: &Controlled) -> Judged;
+    /// Whether a surface listens to the turns (the handshake,
+    /// [`super::surface`]): without one no turn is reserved.
+    fn surface_listening(&self) -> bool;
+    /// What each seat of the verdict is sent, made from the evidence of the
+    /// card, BEFORE anything is reserved.
+    async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String>;
+    /// The seats judge: one call each, on `case`. A paid call.
+    async fn judge(&self, models: &[String], case: &Case) -> Judged;
     /// The whole mandate is done: the global verdict, the review, the PR.
     async fn finish(&self, mandate_id: &str) -> Result<(), String>;
 }
@@ -125,6 +154,9 @@ pub enum Drove {
     Finished,
     /// Said, not skipped.
     Stopped(String),
+    /// Nothing was done and nothing spent, and the loop stays as it was: no
+    /// surface listens yet, or the database was busy. The next drive goes on.
+    Later(String),
     NotRunning,
 }
 
@@ -132,13 +164,62 @@ fn storage(error: &AppError) -> String {
     format!("{}: {}", error.code, error.message)
 }
 
+/// What a storage error does to the loop: a busy database changes nothing
+/// and the next drive goes on, anything else stops it.
+fn on_error(error: &AppError) -> Flow {
+    if ledger::transient(error) {
+        Flow::Later(storage(error))
+    } else {
+        Flow::Stop(storage(error))
+    }
+}
+
 async fn stop(pool: &SqlitePool, mandate: &str, why: String) -> Drove {
-    let _ = ledger::set_status(pool, mandate, Status::Failed, &why).await;
+    if ledger::set_status(pool, mandate, Status::Failed, &why)
+        .await
+        .is_err()
+    {
+        // Not even said: the loop stays as it was, and the next drive finds
+        // the same reason again.
+        return Drove::Later(why);
+    }
     Drove::Stopped(why)
+}
+
+/// What a flow that ended the drive becomes.
+async fn ended(pool: &SqlitePool, mandate: &str, flow: Flow) -> Option<Drove> {
+    match flow {
+        Flow::Continue => None,
+        Flow::Parked(line) => Some(Drove::Parked(line)),
+        Flow::Later(why) => Some(Drove::Later(why)),
+        Flow::Stop(why) => Some(stop(pool, mandate, why).await),
+    }
+}
+
+/// One drive at a time for a mandate in this process: two (a sweep and a
+/// report, a start and a decision) never read the same rows and both take
+/// the next step.
+static DRIVING: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) async fn exclusive(mandate_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    let gate = DRIVING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .entry(mandate_id.to_string())
+        .or_default()
+        .clone();
+    gate.lock_owned().await
 }
 
 /// Takes the loop of `mandate_id` as far as it goes.
 pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
+    let _alone = exclusive(mandate_id).await;
+    drive_held(pool, fx, mandate_id).await
+}
+
+/// [`drive`], the caller holding [`exclusive`].
+pub(super) async fn drive_held<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
     // A loop is a bounded thing: a plan that never settles would be a bug,
     // and stops here rather than spins.
     for _ in 0..10_000 {
@@ -146,13 +227,19 @@ pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> D
             Ok(snapshot) => snapshot,
             Err(LoadError::Missing) => return Drove::NotRunning,
             Err(LoadError::Illegible(bad)) => return stop(pool, mandate_id, bad.sentence()).await,
+            Err(LoadError::Db(error)) if ledger::transient(&error) => {
+                return Drove::Later(storage(&error))
+            }
             Err(LoadError::Db(error)) => return Drove::Stopped(storage(&error)),
         };
         match plan::next(&snapshot, &live) {
             Next::Idle(Idle::NotRunning) => return Drove::NotRunning,
             Next::Idle(Idle::InFlight(line)) => return Drove::Parked(line),
             Next::Idle(Idle::Finished) => {
-                let _ = ledger::set_status(pool, mandate_id, Status::Finished, "").await;
+                if let Err(error) = ledger::set_status(pool, mandate_id, Status::Finished, "").await
+                {
+                    return Drove::Later(storage(&error));
+                }
                 return Drove::Finished;
             }
             Next::Idle(Idle::WaitingPilot(task)) => {
@@ -164,18 +251,26 @@ pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> D
             Next::Recover(ids) => {
                 for id in ids {
                     if let Err(error) = ledger::lose(pool, &id).await {
-                        return Drove::Stopped(storage(&error));
+                        return match on_error(&error) {
+                            Flow::Later(why) => Drove::Later(why),
+                            _ => Drove::Stopped(storage(&error)),
+                        };
                     }
                 }
             }
             Next::Resume(id) => {
                 if let Err(error) = resume_line(pool, fx, &snapshot, &id).await {
-                    return stop(pool, mandate_id, storage(&error)).await;
+                    if let Some(drove) = ended(pool, mandate_id, on_error(&error)).await {
+                        return drove;
+                    }
                 }
             }
             Next::MarkDone(task) => {
                 if let Err(error) = ledger::set_card_status(pool, &task, "done").await {
-                    return Drove::Stopped(storage(&error));
+                    return match on_error(&error) {
+                        Flow::Later(why) => Drove::Later(why),
+                        _ => Drove::Stopped(storage(&error)),
+                    };
                 }
             }
             Next::Pilot { task_id, why } => {
@@ -190,25 +285,33 @@ pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> D
             Next::Stop(bad) => return stop(pool, mandate_id, bad.sentence()).await,
             Next::Finish => match finish(pool, fx, &snapshot).await {
                 Ok(()) => return Drove::Finished,
-                Err(why) => return stop(pool, mandate_id, why).await,
+                Err(Flow::Stop(why)) => return stop(pool, mandate_id, why).await,
+                Err(Flow::Later(why)) => return Drove::Later(why),
+                Err(_) => return Drove::Finished,
             },
-            Next::Run(step) => match run_step(pool, fx, &snapshot, &step).await {
-                Flow::Continue => {}
-                Flow::Parked(line) => return Drove::Parked(line),
-                Flow::Stop(why) => return stop(pool, mandate_id, why).await,
-            },
+            Next::Run(step) => {
+                let flow = run_step(pool, fx, &snapshot, &step).await;
+                if let Some(drove) = ended(pool, mandate_id, flow).await {
+                    return drove;
+                }
+            }
         }
     }
     stop(pool, mandate_id, "The loop did not settle.".into()).await
 }
 
 async fn wait(pool: &SqlitePool, mandate: &str, why: &str) -> Drove {
-    let _ = ledger::set_status(pool, mandate, Status::Waiting, why).await;
+    if let Err(error) = ledger::set_status(pool, mandate, Status::Waiting, why).await {
+        return Drove::Later(storage(&error));
+    }
     Drove::Waiting(why.to_string())
 }
 
-async fn finish<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) -> Result<(), String> {
-    fx.finish(&snapshot.row.mandate_id).await?;
+async fn finish<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) -> Result<(), Flow> {
+    fx.finish(&snapshot.row.mandate_id)
+        .await
+        .map_err(Flow::Stop)?;
+    kill_point!("finish_after_fx");
     ledger::note(
         pool,
         &Intent {
@@ -227,15 +330,17 @@ async fn finish<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) -> R
         Outcome::Finished,
     )
     .await
-    .map_err(|error| storage(&error))?;
+    .map_err(|error| on_error(&error))?;
     ledger::set_status(pool, &snapshot.row.mandate_id, Status::Finished, "")
         .await
-        .map_err(|error| storage(&error))
+        .map_err(|error| on_error(&error))
 }
 
-enum Flow {
+pub(super) enum Flow {
     Continue,
     Parked(String),
+    /// Nothing done, nothing spent, the loop as it was: a later drive goes on.
+    Later(String),
     Stop(String),
 }
 
@@ -284,7 +389,7 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
     let mandate = snapshot.row.mandate_id.as_str();
     let cards = match cards::list(pool, mandate).await {
         Ok(cards) => cards,
-        Err(error) => return Flow::Stop(storage(&error)),
+        Err(error) => return on_error(&error),
     };
     let Some(card) = card_of(&cards, &step.task_id) else {
         return Flow::Stop("A card of the loop is gone.".into());
@@ -414,8 +519,9 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
                 Outcome::Pilot
             };
             if let Err(error) = note("app", outcome, json!({})).await {
-                return Flow::Stop(storage(&error));
+                return on_error(&error);
             }
+            kill_point!("decision_after_note");
             match outcome {
                 Outcome::Done => {
                     let _ = ledger::set_card_status(pool, &card.id, "done").await;
@@ -442,7 +548,7 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
 fn done(result: Result<ledger::Line, AppError>) -> Flow {
     match result {
         Ok(_) => Flow::Continue,
-        Err(error) => Flow::Stop(storage(&error)),
+        Err(error) => on_error(&error),
     }
 }
 
@@ -451,6 +557,34 @@ fn role_block(role: &str) -> String {
         .ok()
         .and_then(|roles| roles.role(role).map(|found| found.prompt.clone()))
         .unwrap_or_default()
+}
+
+/// Why a paid line was not written, as a flow of the loop.
+pub(super) async fn refused(pool: &SqlitePool, card: &Card, refusal: Refusal, what: &str) -> Flow {
+    match refusal {
+        Refusal::NoBudget { role } => Flow::Stop(format!(
+            "The {role} has no budget left for this call: nothing was spent."
+        )),
+        Refusal::Busy => {
+            // A line of the card is open. When this very process is making
+            // it, the loop is simply where it was (two drives that meet are
+            // no failure); otherwise something else holds the card or the
+            // folder, and that is said.
+            if let Ok(snapshot) = ledger::load(pool, &card.mandate_id).await {
+                if let Some(line) = snapshot
+                    .lines
+                    .iter()
+                    .find(|line| line.state.is_open() && line.task_id == card.id && live(&line.id))
+                {
+                    return Flow::Parked(line.id.clone());
+                }
+            }
+            Flow::Stop("A turn of this card, or a builder in this folder, is already open.".into())
+        }
+        Refusal::NotRunning => Flow::Stop("The loop is not running.".into()),
+        Refusal::Transient(why) => Flow::Later(why),
+        Refusal::Db(why) => Flow::Stop(format!("{what}: {why}")),
+    }
 }
 
 /// Writes the line of a paid turn (reserving), then asks the window.
@@ -478,6 +612,11 @@ async fn turn<E: Effects>(
             step.role
         ));
     };
+    // The handshake comes before any reservation: a turn nobody can take
+    // would be reserved, lost at the next launch, and counted as spent.
+    if !fx.surface_listening() {
+        return Flow::Later("No surface listens to the team's turns yet.".into());
+    }
     let wanted = if step.role == "builder" {
         (card.budget_usd - card.spent_usd).max(0.0) * budget::BUILDER_TURN_FRACTION
     } else {
@@ -507,20 +646,10 @@ async fn turn<E: Effects>(
     .await
     {
         Ok(line) => line,
-        Err(Refusal::NoBudget { role }) => {
-            return Flow::Stop(format!(
-                "The {role} has no budget left for this call: nothing was spent."
-            ))
-        }
-        Err(Refusal::Busy) => {
-            return Flow::Stop(
-                "A turn of this card, or a builder in this folder, is already open.".into(),
-            )
-        }
-        Err(Refusal::NotRunning) => return Flow::Stop("The loop is not running.".into()),
-        Err(Refusal::Db(why)) => return Flow::Stop(why),
+        Err(refusal) => return refused(pool, card, refusal, "The turn's line was refused").await,
     };
     mark_live(&line.id);
+    kill_point!("after_intend");
     let request = TurnRequest {
         line_id: line.id.clone(),
         mandate_id: row.mandate_id.clone(),
@@ -542,10 +671,18 @@ async fn turn<E: Effects>(
         let _ = ledger::settle(pool, &line.id, Outcome::Silent, &json!({"error": why})).await;
         return Flow::Continue;
     }
+    kill_point!("after_emit");
     Flow::Parked(line.id)
 }
 
-/// The seats judge: a paid call made in this process, on a line of its own.
+/// What the seats of the verdict are asked, reserved and made, in this
+/// process, on a line of their own.
+///
+/// Every seat is priced before anything is written. The proof is made first,
+/// so the line reserves what the calls will really send: each seat at its own
+/// price, for every call it may make. The judgement of every seat is kept
+/// with the answer, before the step, so that a cut between the two is read
+/// back and never asked again.
 async fn seats<E: Effects>(
     pool: &SqlitePool,
     fx: &E,
@@ -560,12 +697,16 @@ async fn seats<E: Effects>(
         .iter()
         .map(|m| (*m).to_string())
         .collect();
-    let Some(first) = models.first() else {
+    if models.is_empty() {
         return Flow::Stop("The roster has no verdict seat.".into());
-    };
-    let Some(price) = fx.price(first) else {
-        return Flow::Stop(format!("The operator has no price for {first}."));
-    };
+    }
+    let mut prices = Vec::with_capacity(models.len());
+    for model in &models {
+        let Some(price) = fx.price(model) else {
+            return Flow::Stop(format!("The operator has no price for {model}."));
+        };
+        prices.push(price);
+    }
     let controlled = snapshot
         .lines_of(&card.id)
         .into_iter()
@@ -584,8 +725,12 @@ async fn seats<E: Effects>(
             failing: String::new(),
             report: Value::Null,
         });
-    let chars = card.objective.len() + card.interface.len() + controlled.failing.len() + 4_000;
-    let wanted = budget::estimate(price, chars, 4_000) * (models.len() as f64);
+    let case = match fx.case(work, &controlled).await {
+        Ok(case) => case,
+        Err(why) => return Flow::Stop(format!("The evidence could not be gathered: {why}")),
+    };
+    let estimates = verdict::estimates(&prices, case.chars());
+    let wanted = verdict::reservation(&estimates);
     let line = match ledger::intend(
         pool,
         &Intent {
@@ -598,37 +743,40 @@ async fn seats<E: Effects>(
             tree: &row.tree,
             paid: true,
             wanted_usd: wanted,
-            floor_usd: wanted / 2.0,
-            detail: json!({"models": models, "promptChars": chars}),
+            // All the seats or none: a part of the sum would be a call the
+            // line has not reserved.
+            floor_usd: wanted,
+            detail: json!({"models": models, "estimates": estimates, "promptChars": case.chars()}),
         },
     )
     .await
     {
         Ok(line) => line,
-        Err(Refusal::NoBudget { role }) => {
-            return Flow::Stop(format!(
-                "The {role} has no budget left for this call: nothing was spent."
-            ))
-        }
-        Err(other) => return Flow::Stop(format!("The seats' line was refused: {other:?}")),
+        Err(refusal) => return refused(pool, card, refusal, "The seats' line was refused").await,
     };
     mark_live(&line.id);
-    let judged = fx.judge(work, &models, &controlled).await;
-    let cost = budget::counted(Some(judged.cost_usd), None, price, chars, line.reserved_usd);
-    let outcome = match judged.held {
-        Some(true) => Outcome::Held,
-        Some(false) => Outcome::NotHeld,
-        None => Outcome::Silent,
-    };
-    let detail = json!({"models": models, "why": judged.why});
+    kill_point!("seats_after_intend");
+    let judged = fx.judge(&models, &case).await;
+    kill_point!("seats_after_judge");
+    let cost = verdict::counted(&estimates, &judged.seats, line.reserved_usd);
+    let detail = verdict::detail(&models, &estimates, case.chars(), &judged);
     let kept = ledger::answer(pool, &line.id, &judged.why, cost, &detail).await;
     unmark(&line.id);
     match kept {
-        Ok(_) => match ledger::settle(pool, &line.id, outcome, &detail).await {
-            Ok(_) => Flow::Continue,
-            Err(error) => Flow::Stop(storage(&error)),
-        },
-        Err(error) => Flow::Stop(storage(&error)),
+        Ok(_) => {
+            kill_point!("seats_between_answer_and_settle");
+            // The outcome is read from the line as it was kept, as a restart
+            // reads it: one source.
+            let Some(seats) = verdict::read(&detail) else {
+                return Flow::Stop("The seats' judgement could not be kept.".into());
+            };
+            let outcome = verdict::outcome_of(&seats);
+            match ledger::settle(pool, &line.id, outcome, &detail).await {
+                Ok(_) => Flow::Continue,
+                Err(error) => on_error(&error),
+            }
+        }
+        Err(error) => on_error(&error),
     }
 }
 
@@ -637,12 +785,23 @@ async fn seats<E: Effects>(
 /// A turn ended: its reply is kept (and its cost counted), then the app's
 /// step on it is made, then the loop goes on. A report for a line that is
 /// not open, or that this process did not ask for, changes nothing: one
-/// answer per call.
+/// answer per call. The answer is claimed by one conditional write before
+/// the step, and the whole report is made with the mandate held, so two
+/// reports of one turn, or a report and a sweep, make the step once.
 pub async fn report_turn<E: Effects>(
     pool: &SqlitePool,
     fx: &E,
     report: &TurnReport,
 ) -> Result<Drove, AppError> {
+    let Some(line) = ledger::line(pool, &report.line_id).await? else {
+        return Err(AppError::new(
+            "code_team_line_unknown",
+            "There is no such turn.",
+        ));
+    };
+    let _alone = exclusive(&line.mandate_id).await;
+    // Read again, now that the mandate is held: what a report that came
+    // first left is seen.
     let Some(line) = ledger::line(pool, &report.line_id).await? else {
         return Err(AppError::new(
             "code_team_line_unknown",
@@ -673,7 +832,7 @@ pub async fn report_turn<E: Effects>(
     if let Some(error) = &report.error {
         detail["error"] = json!(error);
     }
-    ledger::answer(
+    let claimed = ledger::answer(
         pool,
         &line.id,
         report.reply.as_deref().unwrap_or_default(),
@@ -681,7 +840,12 @@ pub async fn report_turn<E: Effects>(
         &detail,
     )
     .await?;
+    if !claimed {
+        // Another report, or the end of the loop, came first.
+        return Ok(Drove::Parked(line.id));
+    }
     unmark(&line.id);
+    kill_point!("after_answer");
     let snapshot = match ledger::load(pool, &line.mandate_id).await {
         Ok(snapshot) => snapshot,
         Err(_) => {
@@ -692,7 +856,7 @@ pub async fn report_turn<E: Effects>(
         }
     };
     resume_line(pool, fx, &snapshot, &line.id).await?;
-    Ok(drive(pool, fx, &snapshot.row.mandate_id).await)
+    Ok(drive_held(pool, fx, &snapshot.row.mandate_id).await)
 }
 
 /// The app's step on the reply of an answered line: made again, free, when
@@ -776,8 +940,26 @@ async fn resume_line<E: Effects>(
                 Outcome::Silent
             }
         },
-        _ => Outcome::Silent,
+        // The seats of the verdict: their judgement was kept with the answer,
+        // and is read, never made again (a paid question stays asked).
+        Phase::Control => match verdict::read(&line.detail) {
+            Some(seats) => verdict::outcome_of(&seats),
+            None => {
+                return Err(AppError::new(
+                    "code_team_judgement_unreadable",
+                    "The seats' answer is kept but their judgement cannot be read: the team stops rather than ask again.",
+                ))
+            }
+        },
+        // No other phase has a paid call: nothing to guess for it.
+        Phase::Interview | Phase::Mandate | Phase::Decision | Phase::Finish => {
+            return Err(AppError::new(
+                "code_team_answered_line_unreadable",
+                "An answered line belongs to a phase that makes no call.",
+            ))
+        }
     };
+    kill_point!("before_settle");
     ledger::settle(pool, line_id, outcome, &detail).await?;
     Ok(())
 }
@@ -820,6 +1002,9 @@ pub struct Launch<'a> {
     pub brief: &'a str,
     /// The person has read the quote and accepts it past the cards' budgets.
     pub confirmed: bool,
+    /// A surface listens to the turns (the handshake): a loop that starts
+    /// with none would reserve turns nobody takes.
+    pub surface_listening: bool,
 }
 
 /// Starts the loop of a mandate whose cards exist: the roster's families
@@ -831,6 +1016,12 @@ pub async fn start(
     prices: &dyn Prices,
     launch: &Launch<'_>,
 ) -> Result<budget::Quote, AppError> {
+    if !launch.surface_listening {
+        return Err(AppError::new(
+            "code_team_no_surface",
+            "No window listens to the team's turns yet: nothing was started and nothing was spent.",
+        ));
+    }
     let cards = cards::list(pool, launch.mandate_id).await?;
     if cards.is_empty() {
         return Err(AppError::new(
@@ -892,121 +1083,6 @@ pub async fn start(
     )
     .await?;
     Ok(quote)
-}
-
-/// The pilot's decision on a card the loop gave back.
-pub enum Decision {
-    /// New cards replace the card, a replan or a split.
-    Replan {
-        task_id: String,
-        proposal: String,
-    },
-    /// A question for the person, put on the card's log.
-    Ask {
-        task_id: String,
-        question: String,
-    },
-    Stop,
-}
-
-/// Applies the pilot's decision. No reprise is given back: a card that used
-/// its two is replaced by new cards, asked about, or the team stops.
-pub async fn decide<E: Effects>(
-    pool: &SqlitePool,
-    fx: &E,
-    mandate_id: &str,
-    decision: Decision,
-) -> Result<Drove, AppError> {
-    let snapshot = match ledger::load(pool, mandate_id).await {
-        Ok(snapshot) => snapshot,
-        Err(_) => {
-            return Err(AppError::new(
-                "code_team_loop_unreadable",
-                "The loop cannot be read.",
-            ))
-        }
-    };
-    if snapshot.row.status != Status::Waiting {
-        return Err(AppError::new(
-            "code_team_not_waiting",
-            "The team is not waiting for a decision.",
-        ));
-    }
-    match decision {
-        Decision::Stop => {
-            ledger::set_status(pool, mandate_id, Status::Stopped, "stopped").await?;
-            Ok(Drove::Stopped("stopped".into()))
-        }
-        Decision::Ask { task_id, question } => {
-            cards::append(
-                pool,
-                &task_id,
-                LogKind::Question,
-                Author::Lead,
-                &question,
-                None,
-            )
-            .await?;
-            Ok(Drove::Waiting(format!("answer:{task_id}")))
-        }
-        Decision::Replan { task_id, proposal } => {
-            let Some(card) = snapshot.cards.iter().find(|card| card.id == task_id) else {
-                return Err(AppError::new(
-                    "code_team_task_unknown",
-                    "There is no such task card.",
-                ));
-            };
-            if card.status != "paused" {
-                return Err(AppError::new(
-                    "code_team_not_paused",
-                    "Only a card the loop gave back is replaced.",
-                ));
-            }
-            let new = cards::parse_proposal(&proposal)?;
-            // A replacement is never weaker than what it replaces, nor than
-            // the weakest the mandate held: the proposal is a model's text,
-            // and a looser check would pass the work without the real gate.
-            // The replaced card's strictness is at least the weakest the mandate
-            // holds (the mandate's floor), so holding it holds both.
-            let floor = strictness(&card.check_kind);
-            if new
-                .iter()
-                .any(|fresh| strictness(fresh.check_kind.as_str()) < floor)
-            {
-                return Err(AppError::new(
-                    "code_team_replan_weaker",
-                    "A replacement card keeps a check at least as strict as the card it replaces.",
-                ));
-            }
-            let caps: f64 = snapshot.row.caps.values().sum();
-            let counted: f64 = snapshot.lines.iter().map(ledger::Line::counted_usd).sum();
-            let open: f64 = snapshot
-                .cards
-                .iter()
-                .filter(|other| {
-                    !matches!(other.status.as_str(), "done" | "failed") && other.id != task_id
-                })
-                .map(|other| other.budget_usd)
-                .sum();
-            let remaining = caps - counted - open;
-            cards::create_more(pool, mandate_id, &new, remaining).await?;
-            ledger::set_card_status(pool, &task_id, "failed").await?;
-            ledger::set_status(pool, mandate_id, Status::Running, "").await?;
-            Ok(drive(pool, fx, mandate_id).await)
-        }
-    }
-}
-
-/// How strict a kind of check is: red then green, green then green, proof,
-/// none. A word this build does not know is the strictest, so a card of a
-/// later version is never replaced by a looser one.
-fn strictness(kind: &str) -> u8 {
-    match kind {
-        "none" => 0,
-        "proof" => 1,
-        "green_green" => 2,
-        _ => 3,
-    }
 }
 
 /// The person answered a question the loop waits on: it goes on, once. Only

@@ -327,3 +327,46 @@ fn a_loop_that_is_not_running_does_nothing() {
     stopped.row.status = Status::Waiting;
     assert_eq!(next(&stopped, &not_live), Next::Idle(Idle::NotRunning));
 }
+
+#[test]
+fn a_lost_control_or_verdict_is_a_counted_reprise_of_the_control_and_never_a_third() {
+    let cards = vec![card("a", "proof", "checking")];
+    for turn in [0, 1] {
+        let mut lost = line(
+            3,
+            "a",
+            Phase::Control,
+            0,
+            turn,
+            State::Lost,
+            Some(Outcome::Lost),
+        );
+        lost.paid = turn == 1;
+        let lines = vec![
+            settled(1, Phase::Checks, 0, 0, Outcome::Ok),
+            settled(2, Phase::Code, 0, 0, Outcome::Handoff),
+            lost,
+        ];
+        assert_eq!(
+            next(&snap(cards.clone(), lines), &not_live),
+            run(Phase::Control, 1, 0, "app"),
+            "turn {turn}"
+        );
+    }
+    let at_two = line(
+        3,
+        "a",
+        Phase::Control,
+        2,
+        1,
+        State::Lost,
+        Some(Outcome::Lost),
+    );
+    assert_eq!(
+        next(&snap(cards, vec![at_two]), &not_live),
+        Next::Pilot {
+            task_id: "a".into(),
+            why: Why::Exhausted
+        }
+    );
+}

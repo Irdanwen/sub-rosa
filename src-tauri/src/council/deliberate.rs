@@ -708,12 +708,24 @@ pub async fn completion(
     user: &str,
     error_code: &str,
 ) -> Result<String, AppError> {
+    completion_counted(model, system, user, error_code).await.0
+}
+
+/// [`completion`], and how many calls it sent: two when the first answer was
+/// empty and was asked again (both are billed, which a caller that pays for
+/// them must count).
+pub async fn completion_counted(
+    model: &str,
+    system: &str,
+    user: &str,
+    error_code: &str,
+) -> (Result<String, AppError>, u32) {
     match completion_once(model, system, user, error_code).await {
         Err(error) if is_empty_answer(&error) => {
             tracing::warn!(model, "a seat came back empty; asking once more");
-            completion_once(model, system, user, error_code).await
+            (completion_once(model, system, user, error_code).await, 2)
         }
-        other => other,
+        other => (other, 1),
     }
 }
 

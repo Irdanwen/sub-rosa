@@ -61,23 +61,93 @@
 //!
 //! Desktop only, like the rest of `code::team`.
 
+/// A point where a test may cut the process, for the bench of cuts
+/// (`cuts.rs`) and the tests that need "the process died right here": nothing
+/// outside the tests. `SUBROSA_CUT_AT` names the point, `SUBROSA_CUT_NTH`
+/// the pass at which the process dies by SIGKILL, with no destructor and no
+/// flush; a test may also hold a task at a point for ever ([`HOLD`]) and
+/// abort it, which drops what it held as a death does.
+macro_rules! kill_point {
+    ($name:literal) => {
+        #[cfg(test)]
+        $crate::code::team::orchestrator::cut_here($name).await;
+    };
+}
+pub(crate) use kill_point;
+
+/// Where a test holds a task, and the flag the task raises once it is held.
+#[cfg(test)]
+#[derive(Clone)]
+pub struct Held {
+    pub at: &'static str,
+    pub parked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// The point this task is held at, when a test says so.
+    pub static HOLD: Held;
+}
+
+#[cfg(test)]
+pub async fn cut_here(name: &str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static PASSES: AtomicU64 = AtomicU64::new(0);
+    let held = HOLD
+        .try_with(Clone::clone)
+        .ok()
+        .filter(|held| held.at == name);
+    if let Some(held) = held {
+        held.parked.store(true, Ordering::SeqCst);
+        std::future::pending::<()>().await;
+    }
+    if std::env::var("SUBROSA_CUT_AT").as_deref() != Ok(name) {
+        return;
+    }
+    let nth: u64 = std::env::var("SUBROSA_CUT_NTH")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(1);
+    if PASSES.fetch_add(1, Ordering::SeqCst) + 1 == nth {
+        #[cfg(unix)]
+        // SAFETY: kill(2) on this very process, at a point chosen by the bench.
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGKILL);
+        }
+        std::process::exit(137);
+    }
+}
+
 pub mod budget;
+pub mod decision;
 pub mod drive;
 pub mod effects;
 pub mod ledger;
 pub mod plan;
+pub mod surface;
 pub mod turns;
+pub mod verdict;
 
 #[cfg(test)]
 mod budget_tests;
+#[cfg(test)]
+mod cuts;
+#[cfg(test)]
+mod decision_tests;
 #[cfg(test)]
 mod drive_tests;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]
+mod money_tests;
+#[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
+mod race_tests;
+#[cfg(test)]
 mod restart_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod test_support;
 
@@ -95,6 +165,12 @@ pub const MAX_REPRISES: i64 = 2;
 
 /// The questions a builder may put on one card before the pilot decides.
 pub const MAX_QUESTIONS: i64 = 3;
+
+/// How long a turn handed to the window may stay out. Past it the line is no
+/// longer alive: a window reloaded, or closed, does not leave a line alive
+/// until the next launch. The line is then lost and counted, and a late
+/// report is not taken for a call made here.
+pub const TURN_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3 * 60 * 60);
 
 /// The phases, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]

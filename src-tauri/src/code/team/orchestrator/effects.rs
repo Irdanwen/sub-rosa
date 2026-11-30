@@ -19,8 +19,9 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::budget::Price;
-use super::drive::{Adopted, Controlled, Effects, Judged, Work};
+use super::drive::{Adopted, Controlled, Effects, Work};
 use super::turns::TurnRequest;
+use super::verdict::{Case, Judged, SeatJudgement};
 use super::Outcome;
 use crate::council::checks::{self, exec, store::Store, Adoption, CheckKind};
 use crate::hermes_bridge::jailed_run;
@@ -292,59 +293,64 @@ impl Effects for AppEffects {
         }
     }
 
-    async fn judge(&self, work: &Work<'_>, models: &[String], control: &Controlled) -> Judged {
-        let Ok(data) = self.data_dir() else {
-            return silent();
-        };
+    fn surface_listening(&self) -> bool {
+        super::surface::listening()
+    }
+
+    async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String> {
+        let data = self.data_dir()?;
         let evidence =
             crate::council::evidence::gather(work.tree, work.base_tree, work.mandate_id, &data)
                 .await;
-        let user = format!(
-            "Task: {}\nObjective: {}\nInterface: {}\nControl: {} {}\n\nEvidence ({}):\n{}\n\nAnswer with one JSON object {{\"held\": true or false, \"why\": \"one sentence\"}}.",
-            work.card.title,
-            work.card.objective,
-            work.card.interface,
-            control.outcome.as_str(),
-            control.failing,
-            evidence.kind,
-            evidence.text
-        );
-        let system = "You judge one task of a team against its objective, on the evidence given and nothing else. A criterion with no evidence is not held.";
-        let (mut held, mut why, mut cost) = (Some(true), String::new(), 0.0);
-        for model in models {
-            let price = self.price(model).unwrap_or((0.0, 0.0));
-            let said = crate::council::deliberate::completion(
+        Ok(Case {
+            system: "You judge one task of a team against its objective, on the evidence given and nothing else. A criterion with no evidence is not held.".into(),
+            user: format!(
+                "Task: {}\nObjective: {}\nInterface: {}\nControl: {} {}\n\nEvidence ({}):\n{}\n\nAnswer with one JSON object {{\"held\": true or false, \"why\": \"one sentence\"}}.",
+                work.card.title,
+                work.card.objective,
+                work.card.interface,
+                control.outcome.as_str(),
+                control.failing,
+                evidence.kind,
+                evidence.text
+            ),
+        })
+    }
+
+    async fn judge(&self, models: &[String], case: &Case) -> Judged {
+        let mut seats = vec![
+            SeatJudgement {
+                held: None,
+                calls: 0
+            };
+            models.len()
+        ];
+        let mut why = String::new();
+        for (seat, model) in seats.iter_mut().zip(models) {
+            let (said, calls) = crate::council::deliberate::completion_counted(
                 model,
-                system,
-                &user,
+                &case.system,
+                &case.user,
                 "code_team_verdict_failed",
             )
             .await;
+            seat.calls = calls;
             let Ok(text) = said else {
-                held = None;
+                // The call went out and did not come back: it counts.
                 break;
             };
-            cost += super::budget::estimate(price, user.len() + system.len(), 4_000);
             let answer = crate::council::parse::extract_json_object(&text);
-            match answer.as_ref().and_then(|value| value["held"].as_bool()) {
-                Some(true) => {}
-                Some(false) => {
-                    held = Some(false);
-                    why = answer
-                        .and_then(|value| value["why"].as_str().map(str::to_string))
-                        .unwrap_or_default();
-                }
-                None => {
-                    held = None;
-                    break;
-                }
+            seat.held = answer.as_ref().and_then(|value| value["held"].as_bool());
+            if seat.held.is_none() {
+                break;
+            }
+            if seat.held == Some(false) && why.is_empty() {
+                why = answer
+                    .and_then(|value| value["why"].as_str().map(str::to_string))
+                    .unwrap_or_default();
             }
         }
-        Judged {
-            held,
-            cost_usd: cost,
-            why,
-        }
+        Judged { why, seats }
     }
 
     async fn finish(&self, mandate_id: &str) -> Result<(), String> {
@@ -362,13 +368,5 @@ fn refused(why: &str) -> Adopted {
         outcome: Outcome::Refused,
         batch: String::new(),
         reasons: why.to_string(),
-    }
-}
-
-fn silent() -> Judged {
-    Judged {
-        held: None,
-        cost_usd: 0.0,
-        why: String::new(),
     }
 }

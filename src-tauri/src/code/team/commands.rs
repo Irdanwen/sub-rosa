@@ -152,6 +152,7 @@ pub async fn code_team_loop_start(
             tree: &tree,
             brief: &brief,
             confirmed,
+            surface_listening: orchestrator::drive::Effects::surface_listening(&fx),
         },
     )
     .await?;
@@ -160,6 +161,31 @@ pub async fn code_team_loop_start(
         orchestrator::drive::drive(&pool, &fx, &mandate_id).await;
     });
     Ok(quote)
+}
+
+/// The handshake of the surface, before any turn is reserved: the window
+/// says it listens to `june://code-team` (`listening: true`, once its
+/// listener is in place, then again before the lease the answer names runs
+/// out), or that it stops (`false`). The first hello after a launch drives
+/// the running loops again, which waited for it. Nothing starts or goes on
+/// without it.
+#[tauri::command]
+pub async fn code_team_loop_listen(
+    app: AppHandle,
+    listening: bool,
+) -> Result<serde_json::Value, AppError> {
+    if !listening {
+        orchestrator::surface::bye();
+        return Ok(serde_json::json!({"listening": false}));
+    }
+    let was = orchestrator::surface::listening();
+    let lease = orchestrator::surface::hello();
+    if !was {
+        tauri::async_runtime::spawn(async move {
+            orchestrator::resume_unfinished(&app).await;
+        });
+    }
+    Ok(serde_json::json!({"listening": true, "leaseSeconds": lease.as_secs()}))
 }
 
 /// The window reports a turn it made: the loop keeps it and goes on.

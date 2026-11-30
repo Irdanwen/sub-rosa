@@ -338,6 +338,7 @@ async fn the_verdict_never_runs_on_the_builders_family() {
             tree: "/t1",
             brief: "",
             confirmed: true,
+            surface_listening: true,
         },
     )
     .await;
@@ -385,6 +386,7 @@ async fn the_check_author_never_runs_on_the_builders_family_either() {
             tree: "/t1",
             brief: "",
             confirmed: true,
+            surface_listening: true,
         },
     )
     .await;
@@ -733,6 +735,7 @@ async fn a_seat_on_weights_nobody_knows_is_refused_never_allowed() {
             tree: "/t1",
             brief: "",
             confirmed: true,
+            surface_listening: true,
         },
     )
     .await;

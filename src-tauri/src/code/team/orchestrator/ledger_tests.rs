@@ -86,6 +86,7 @@ async fn no_cards_no_loop_and_one_loop_a_tree() {
             tree: "/shared",
             brief: "",
             confirmed: true,
+            surface_listening: true,
         },
     )
     .await;
@@ -233,18 +234,37 @@ async fn one_builder_a_tree_even_across_mandates() {
     mandate_with_cards(&pool, "m1", &["red_green"]).await;
     mandate_with_cards(&pool, "m2", &["red_green"]).await;
     started(&pool, "m1", "/shared").await;
+    started(&pool, "m2", "/other").await;
+    let card1 = first_card(&pool, "m1").await;
+    let card2 = first_card(&pool, "m2").await;
+    ledger::intend(&pool, &intent("m1", &card1, "builder", "/shared", 1.0))
+        .await
+        .unwrap();
+    // A second builder in the same folder is refused, whatever its mandate.
+    let second = ledger::intend(&pool, &intent("m2", &card2, "builder", "/shared", 1.0)).await;
+    assert_eq!(second.unwrap_err(), Refusal::Busy);
+}
+
+#[tokio::test]
+async fn a_loop_given_up_with_its_builder_at_work_frees_its_folder() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    mandate_with_cards(&pool, "m2", &["red_green"]).await;
+    started(&pool, "m1", "/shared").await;
     let card1 = first_card(&pool, "m1").await;
     ledger::intend(&pool, &intent("m1", &card1, "builder", "/shared", 1.0))
         .await
         .unwrap();
-    // The first loop is given up while its builder is at work.
     ledger::set_status(&pool, "m1", Status::Stopped, "")
         .await
         .unwrap();
     started(&pool, "m2", "/shared").await;
     let card2 = first_card(&pool, "m2").await;
-    let second = ledger::intend(&pool, &intent("m2", &card2, "builder", "/shared", 1.0)).await;
-    assert_eq!(second.unwrap_err(), Refusal::Busy);
+    assert!(
+        ledger::intend(&pool, &intent("m2", &card2, "builder", "/shared", 1.0))
+            .await
+            .is_ok()
+    );
 }
 
 #[tokio::test]
