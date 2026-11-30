@@ -388,7 +388,6 @@ fn the_kept_folder_is_swept_at_every_quote() {
 fn the_kept_folder_is_swept_at_the_start_but_never_a_live_quotes() {
     let run = run_of("sweep-start", Driver::App, 1.0);
     let folder = kept_folder(&run);
-    let left = orphan(&folder, "left-by-a-run", 5, 10);
     let prompt = "A teal anchor icon, a live quote keeps its picture";
     let (id, answer) = in_flight(&run, prompt, "gated-p3-4", "call-sweep-start-1", || {
         std::fs::create_dir_all(run.root.join(SET)).unwrap();
@@ -397,6 +396,8 @@ fn the_kept_folder_is_swept_at_the_start_but_never_a_live_quotes() {
         put(&run, FIRST, b"mine A");
     });
     assert_eq!(answer["replaces_changed"], true, "{answer}");
+    // A run left this behind after the picture was kept (so no keep swept it).
+    let left = orphan(&folder, "left-by-a-run", 5, 10);
     let live = kept_files(&run)
         .into_iter()
         .find(|path| path != &left)
@@ -420,12 +421,16 @@ fn the_kept_folder_has_a_ceiling_in_number_and_in_size() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("studio-kept");
     std::fs::create_dir_all(&folder).unwrap();
+    let stale = orphan(&folder, "stale", 31, 100);
     let held = orphan(&folder, "held", 9, 100);
     let mut others = Vec::new();
     for n in 0..6u64 {
         others.push(orphan(&folder, &format!("other-{n}"), 8 - n, 100));
     }
-    let live = std::collections::HashSet::from([held.clone()]);
+    let live = std::collections::HashSet::from([held.clone(), stale.clone()]);
+    // A held picture past a quote's life is gone, held or not.
+    studio::sweep_kept_with(&folder, &live, 32, u64::MAX, u64::MAX);
+    assert!(!stale.exists());
     // By number: 3 stay, the held one first, then the youngest.
     studio::sweep_kept_with(&folder, &live, 3, u64::MAX, u64::MAX);
     assert!(held.exists());
@@ -494,4 +499,21 @@ fn a_list_that_changes_while_the_picture_is_made_writes_nothing() {
     assert_eq!(written, vec!["AppIcon-180.png".to_string()]);
     assert_eq!(std::fs::read(run.root.join(SECOND)).unwrap(), b"mine B");
     assert_eq!(kept_files(&run).len(), 1);
+}
+
+/// The start of the app sweeps the kept pictures of every store: the
+/// maintenance that sees every store calls it (nothing else reaches the
+/// stores of the runs a restart lost).
+#[test]
+fn the_maintenance_of_the_stores_sweeps_the_kept_pictures() {
+    let source = include_str!("../../commands.rs");
+    let maintain = source
+        .split("fn maintain_in_background")
+        .nth(1)
+        .and_then(|rest| rest.split("\n}\n").next())
+        .unwrap();
+    assert!(
+        maintain.contains("crate::code::studio::sweep_kept_at_start(&root);"),
+        "{maintain}"
+    );
 }
