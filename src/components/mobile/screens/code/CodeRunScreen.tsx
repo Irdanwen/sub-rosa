@@ -392,7 +392,7 @@ export function CodeRunScreen({
             <SandboxNote state={sandboxState(run)} />
           </section>
         ) : null}
-        {run && "team" in run ? <TeamPhone team={(run as { team?: unknown }).team} /> : null}
+        {run?.team ? <TeamPhone team={run.team} /> : null}
 
         {approvals.map((request) => (
           <ApprovalCard

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installLabBridge } from "../dev/code-lab-bridge";
 import {
+  labTeamDigest,
   labTeamView,
   LAB_QUOTE,
   labTurn,
@@ -316,7 +317,7 @@ describe("the dock's tab", () => {
 
 describe("on the phone", () => {
   it("shows the queue and a question of the pilot, and offers no gesture", () => {
-    const { container } = render(<TeamPhone team={labTeamView("answer")} />);
+    const { container } = render(<TeamPhone team={labTeamDigest("answer")} />);
     expect(screen.getByRole("region", { name: "Team" })).toBeInTheDocument();
     expect(screen.getByText(/Should a low balance cut a stream/)).toBeInTheDocument();
     expect(screen.getByText("Answer on your computer.")).toBeInTheDocument();

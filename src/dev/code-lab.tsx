@@ -21,7 +21,13 @@ import { createLabRail, railHandlers, railSeams } from "./code-lab-rail";
 import { createLabReview, reviewHandlers } from "./code-lab-review";
 import { createLabSession, sessionHandlers } from "./code-lab-session";
 import { LAB_FILES, LAB_FOLDER, LAB_TOOL_PARTS } from "./code-lab-tools";
-import { labTeamView, type TeamScenario, TEAM_MANDATE, teamHandlers } from "./code-lab-team";
+import {
+  labTeamDigest,
+  labTeamView,
+  type TeamScenario,
+  TEAM_MANDATE,
+  teamHandlers,
+} from "./code-lab-team";
 import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
 import { TeamSurface } from "../components/code/team/TeamSurface";
 import { registerTeamTurnExecutor } from "../lib/code/team-turns";
@@ -153,7 +159,7 @@ function TeamLab() {
 function TeamPhoneLab() {
   return (
     <main className="code-lab" data-surface="teamphone">
-      <TeamPhone team={teamState.view} />
+      <TeamPhone team={labTeamDigest(scenario as TeamScenario)} />
     </main>
   );
 }

@@ -32,6 +32,8 @@ export type TeamTurnResult = Omit<TeamTurnReport, "lineId" | "error"> & { error?
 export type TeamTurnExecutor = (turn: TeamTurnRequest) => Promise<TeamTurnResult>;
 
 export type TeamTurnState = {
+  /** Whether this window has a way of making a team turn. */
+  available: boolean;
   /** Lines this window is making a turn for now. */
   running: string[];
   /** Lines asked while no executor was registered: nothing was made. */
@@ -42,8 +44,11 @@ export type TeamTurnState = {
   refused: number;
 };
 
+/** What the desktop says when a turn is not this call's to make. */
+const NOT_OURS = ["code_team_turn_taken", "code_team_turn_not_open", "code_team_turn_not_asked"];
+
 let executor: TeamTurnExecutor | null = null;
-let state: TeamTurnState = { running: [], unmade: [], unreadable: 0, refused: 0 };
+let state: TeamTurnState = { available: false, running: [], unmade: [], unreadable: 0, refused: 0 };
 const watchers = new Set<() => void>();
 let stop: Promise<() => void> | null = null;
 
@@ -55,10 +60,7 @@ function set(next: Partial<TeamTurnState>) {
 /** Registers how this window makes a team turn; `null` removes it. */
 export function registerTeamTurnExecutor(next: TeamTurnExecutor | null) {
   executor = next;
-}
-
-export function teamTurnsAvailable(): boolean {
-  return executor !== null;
+  set({ available: next !== null });
 }
 
 export function teamTurnState(): TeamTurnState {
@@ -87,6 +89,13 @@ async function make(turn: TeamTurnRequest) {
     const made = await executor(turn);
     report = { ...made, lineId: turn.lineId, error: made.error ?? null };
   } catch (cause) {
+    // A turn another call is making, or that is no longer open, is not this
+    // window's to report: a report here could settle it wrongly.
+    const code = (cause as { code?: unknown } | null)?.code;
+    if (typeof code === "string" && NOT_OURS.includes(code)) {
+      set({ running: state.running.filter((id) => id !== turn.lineId) });
+      return;
+    }
     // The turn may have been billed: nothing came back, and the report says
     // so, which counts the whole reservation.
     report = {
@@ -131,6 +140,6 @@ export async function resetTeamTurns() {
   off?.();
   stop = null;
   executor = null;
-  state = { running: [], unmade: [], unreadable: 0, refused: 0 };
+  state = { available: false, running: [], unmade: [], unreadable: 0, refused: 0 };
   for (const watcher of watchers) watcher();
 }

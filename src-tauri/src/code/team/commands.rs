@@ -307,20 +307,18 @@ pub fn code_team_turn_ready() -> bool {
         && crate::hermes_bridge::code_runtime::possible()
 }
 
-/// Makes the turn the loop asked of the window (`june://code-team`) on the
+/// Makes the turn the loop asked of the window (`june://code-team`), on the
 /// role's own model, and returns what to report: the reply and the cost read,
-/// or no cost when it is not known. It decides nothing.
+/// or no cost when it is not known. The window sends the line's id and
+/// nothing else: the turn is rebuilt from the registry and claimed there
+/// (`executor::claim`), so a window is never believed about it.
 #[tauri::command]
 pub async fn code_team_turn(
     app: AppHandle,
-    turn: orchestrator::executor::TurnInput,
+    line_id: String,
 ) -> Result<orchestrator::executor::TurnOutput, AppError> {
-    use orchestrator::executor::{make_turn, CliOperator, Policy};
+    use orchestrator::executor::{run_claimed, CliOperator};
     let repos = crate::commands::repositories(&app).await?;
-    let snapshot = orchestrator::ledger::load(&repos.pool, &turn.mandate_id)
-        .await
-        .map_err(|_| loop_error("This team's loop cannot be read."))?;
-    let request: orchestrator::turns::TurnRequest = turn.into();
     let data_dir = crate::app_paths::app_data_dir(&app).ok();
     let Some(operator) = CliOperator::find(data_dir) else {
         return Err(loop_error(
@@ -333,15 +331,5 @@ pub async fn code_team_turn(
             .map(|models| models.into_iter().map(|m| (m.id, m.privacy)).collect())
             .unwrap_or_default();
     let privacy = |model: &str| catalog.get(model).cloned().flatten();
-    let report = make_turn(
-        &operator,
-        &Policy {
-            composition: &snapshot.row.composition,
-            seats: &snapshot.row.seats,
-            privacy: &privacy,
-        },
-        &request,
-    )
-    .await;
-    Ok(report.into())
+    run_claimed(&repos.pool, &operator, &privacy, &line_id).await
 }

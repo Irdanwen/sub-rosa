@@ -12,6 +12,7 @@ import {
   teamStatus,
   waitingFor,
 } from "../../../lib/code/team";
+import { installCommandExecutor } from "../../../lib/code/team-executor";
 import { holdTeamLease } from "../../../lib/code/team-lease";
 import { useTeamTurnState } from "../../../lib/code/team-turns";
 import type { VeniceModelDto } from "../../../lib/tauri";
@@ -70,6 +71,7 @@ export function TeamSurface({ mandateId }: { mandateId: string }) {
   useEffect(() => {
     void read();
     void teamModelCatalog().then(setCatalog);
+    void installCommandExecutor();
     const release = holdTeamLease();
     const offs = [TEAM_EVENT, TEAM_CHANGED_EVENT].map((name) => listen(name, () => void read()));
     const visible = () => {

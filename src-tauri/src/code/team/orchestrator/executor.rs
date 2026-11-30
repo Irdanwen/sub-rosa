@@ -362,48 +362,138 @@ impl Operator for CliOperator {
 
 // --- The window's command ---------------------------------------------------------
 
-/// A turn as the window hands it back.
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TurnInput {
-    pub line_id: String,
-    pub mandate_id: String,
-    pub task_id: String,
-    pub phase: super::Phase,
-    pub role: String,
-    pub model: String,
-    pub attempt: i64,
-    pub turn: i64,
-    pub session: Option<String>,
-    pub tree: String,
-    pub prompt: String,
-    pub reserved_usd: f64,
+use sqlx::query::query;
+use sqlx_sqlite::SqlitePool;
+
+use super::ledger::{self, LoadError};
+use super::State;
+use crate::domain::types::AppError;
+
+fn refusal(code: &'static str, message: &'static str) -> AppError {
+    AppError::new(code, message)
 }
 
-impl<'de> serde::Deserialize<'de> for super::Phase {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let word = String::deserialize(deserializer)?;
-        Self::parse(&word).ok_or_else(|| serde::de::Error::custom("unknown phase"))
+/// The turn a line asks for, rebuilt ENTIRELY from the registry, and claimed.
+///
+/// The window hands back a line id and nothing else: no task, role, model,
+/// tree, reservation or session of its own is read (a window that is
+/// compromised, or only late, could otherwise run a turn that is not the one
+/// reserved). The line must be this process's open one (`intended`, asked of
+/// the window just now), of a loop that is running, and it is claimed by one
+/// conditional write, so two windows or two calls never make the same turn.
+///
+/// # Errors
+///
+/// A line that is unknown, not open, not asked by this process, of a loop
+/// that is not running or of a later version, already taken, or without its
+/// prompt: nothing runs, nothing is billed.
+pub async fn claim(pool: &SqlitePool, line_id: &str) -> Result<TurnRequest, AppError> {
+    let Some(line) = ledger::line(pool, line_id).await? else {
+        return Err(refusal("code_team_line_unknown", "There is no such turn."));
+    };
+    if line.state != State::Intended || !line.paid {
+        return Err(refusal(
+            "code_team_turn_not_open",
+            "This turn is not open: it was made, or settled, or never asked.",
+        ));
     }
-}
-
-impl From<TurnInput> for TurnRequest {
-    fn from(turn: TurnInput) -> Self {
-        Self {
-            line_id: turn.line_id,
-            mandate_id: turn.mandate_id,
-            task_id: turn.task_id,
-            phase: turn.phase,
-            role: turn.role,
-            model: turn.model,
-            attempt: turn.attempt,
-            turn: turn.turn,
-            session: turn.session,
-            tree: turn.tree,
-            prompt: turn.prompt,
-            reserved_usd: turn.reserved_usd,
+    if !super::drive::live(&line.id) {
+        return Err(refusal(
+            "code_team_turn_not_asked",
+            "This turn was not asked of this window just now.",
+        ));
+    }
+    let snapshot = match ledger::load(pool, &line.mandate_id).await {
+        Ok(snapshot) => snapshot,
+        Err(LoadError::Db(error)) => return Err(error),
+        Err(_) => {
+            return Err(refusal(
+                "code_team_loop_illegible",
+                "This team's loop cannot be read.",
+            ))
         }
+    };
+    if snapshot.row.status != super::Status::Running {
+        return Err(refusal(
+            "code_team_turn_not_running",
+            "This team is not running.",
+        ));
     }
+    let Some(prompt) = line.detail["prompt"].as_str().filter(|p| !p.is_empty()) else {
+        return Err(refusal(
+            "code_team_turn_no_prompt",
+            "This turn holds no prompt to make.",
+        ));
+    };
+    let model = line.detail["model"].as_str().unwrap_or_default().to_string();
+    let session = (line.role == "builder")
+        .then(|| snapshot.row.builder_session.clone())
+        .filter(|session| !session.is_empty());
+    // The claim: one write that only one caller wins.
+    let claimed = query(
+        "UPDATE code_team_lines SET detail_json = json_set(detail_json, '$.taken', 1)
+         WHERE id = ? AND state = 'intended' AND json_extract(detail_json, '$.taken') IS NULL",
+    )
+    .bind(&line.id)
+    .execute(pool)
+    .await
+    .map_err(|error| AppError::new("code_team_loop_failed", error.to_string()))?
+    .rows_affected();
+    if claimed != 1 {
+        return Err(refusal(
+            "code_team_turn_taken",
+            "This turn is already being made.",
+        ));
+    }
+    Ok(TurnRequest {
+        line_id: line.id.clone(),
+        mandate_id: line.mandate_id.clone(),
+        task_id: line.task_id.clone(),
+        phase: line.phase,
+        role: line.role.clone(),
+        model,
+        attempt: line.attempt,
+        turn: line.turn,
+        session,
+        tree: snapshot.row.tree.clone(),
+        prompt: prompt.to_string(),
+        reserved_usd: line.reserved_usd,
+    })
+}
+
+/// What the command does: claim the line, make its turn on the roster the
+/// loop froze, and say what to report.
+///
+/// # Errors
+///
+/// What [`claim`] refuses.
+pub async fn run_claimed<O: Operator>(
+    pool: &SqlitePool,
+    operator: &O,
+    privacy: &(dyn Fn(&str) -> Option<String> + Sync),
+    line_id: &str,
+) -> Result<TurnOutput, AppError> {
+    let request = claim(pool, line_id).await?;
+    let snapshot = match ledger::load(pool, &request.mandate_id).await {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            return Err(refusal(
+                "code_team_loop_illegible",
+                "This team's loop cannot be read.",
+            ))
+        }
+    };
+    let report = make_turn(
+        operator,
+        &Policy {
+            composition: &snapshot.row.composition,
+            seats: &snapshot.row.seats,
+            privacy,
+        },
+        &request,
+    )
+    .await;
+    Ok(report.into())
 }
 
 /// What the window reports on, as it sends it to `code_team_loop_report`.

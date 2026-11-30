@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use super::drive::{self, Drove};
+use super::drive;
 use super::executor::{make_turn, mode_of, Call, CliOperator, Operator, Outcome, Policy};
 use super::ledger;
 use super::test_support::{mandate_with_cards, pool, seats, started, Script, CHECKS, HANDOFF};
@@ -279,25 +279,36 @@ async fn a_program_that_does_not_start_bills_nothing_and_says_so() {
     assert!(report.error.unwrap().contains("did not start"));
 }
 
-/// The window's side, with the executor: the loop's turn is made and
-/// reported until the loop stops asking.
+fn reported(line_id: &str, out: super::executor::TurnOutput) -> super::turns::TurnReport {
+    super::turns::TurnReport {
+        line_id: line_id.into(),
+        reply: out.reply,
+        session: out.session,
+        cost_usd: out.cost_usd,
+        input_tokens: out.input_tokens,
+        output_tokens: out.output_tokens,
+        error: out.error,
+    }
+}
+
+/// The window's side, through the command's own body: the loop's turn is
+/// made and reported until the loop stops asking.
 #[tokio::test]
 async fn the_loop_advances_through_its_phases_on_the_executor_at_no_cost() {
+    use super::executor::run_claimed;
     let pool = pool().await;
     mandate_with_cards(&pool, "m1", &["red_green"]).await;
     started(&pool, "m1", "/t1").await;
     let fx = Script::default();
-    let seats = seats();
-    let p = policy("power", &seats, &declared);
     let fake = Fake::default();
     drive::drive(&pool, &fx, "m1").await;
     let mut made = Vec::new();
     for _ in 0..2 {
         let asked = fx.last();
-        let report = make_turn(&fake, &p, &asked).await;
-        assert!(report.error.is_none(), "{report:?}");
+        let out = run_claimed(&pool, &fake, &declared, &asked.line_id).await.unwrap();
+        assert!(out.error.is_none(), "{out:?}");
         made.push(asked.role.clone());
-        drive::report_turn(&pool, &fx, &report).await.unwrap();
+        drive::report_turn(&pool, &fx, &reported(&asked.line_id, out)).await.unwrap();
     }
     // The check author's turn, then the builder's: two phases carried.
     assert_eq!(made, ["check_author", "builder"]);
@@ -309,11 +320,113 @@ async fn the_loop_advances_through_its_phases_on_the_executor_at_no_cost() {
             .any(|line| line.phase == phase && line.state == super::State::Settled)
     };
     assert!(settled(Phase::Checks) && settled(Phase::Code) && settled(Phase::Control));
-    // What the loop spent is what the executor read, never more.
     let counted: f64 = snapshot.lines.iter().map(ledger::Line::counted_usd).sum();
     assert!(counted > 0.0 && counted < 1.0, "{counted}");
-    assert!(matches!(
-        drive::drive(&pool, &fx, "m1").await,
-        Drove::Parked(_) | Drove::Waiting(_) | Drove::Finished
-    ));
+}
+
+#[tokio::test]
+async fn the_turn_is_rebuilt_from_the_registry_field_for_field() {
+    use super::executor::claim;
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    let asked = fx.last();
+    assert_eq!(claim(&pool, &asked.line_id).await.unwrap(), asked);
+}
+
+#[tokio::test]
+async fn a_line_of_another_mandate_is_made_on_its_own_registry_never_on_this_ones() {
+    use super::executor::run_claimed;
+    let pool = pool().await;
+    for (mandate, tree) in [("m1", "/t1"), ("m2", "/t2")] {
+        mandate_with_cards(&pool, mandate, &["red_green"]).await;
+        started(&pool, mandate, tree).await;
+    }
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    drive::drive(&pool, &fx, "m2").await;
+    let (first, second) = (fx.emitted()[0].clone(), fx.emitted()[1].clone());
+    let fake = Fake::default();
+    run_claimed(&pool, &fake, &declared, &second.line_id).await.unwrap();
+    let calls = fake.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].tree, "/t2", "the line's own tree, not m1's");
+    assert_ne!(first.line_id, second.line_id);
+}
+
+#[tokio::test]
+async fn a_line_that_is_not_open_or_not_asked_or_unknown_runs_nothing() {
+    use super::executor::run_claimed;
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    let asked = fx.last();
+    let fake = Fake::default();
+    // Unknown.
+    assert!(run_claimed(&pool, &fake, &declared, "line_nope").await.is_err());
+    // Not asked of this process (a restart forgot it, or another process).
+    drive::forget_process();
+    let error = run_claimed(&pool, &fake, &declared, &asked.line_id).await.unwrap_err();
+    assert_eq!(error.code, "code_team_turn_not_asked");
+    // Settled: reported, so no longer open.
+    let fresh = Script::default();
+    drive::resume_pool(&pool, &fresh).await;
+    let again = fresh.last();
+    run_claimed(&pool, &fake, &declared, &again.line_id).await.unwrap();
+    drive::report_turn(
+        &pool,
+        &fresh,
+        &super::turns::TurnReport {
+            line_id: again.line_id.clone(),
+            reply: Some(CHECKS.into()),
+            cost_usd: Some(0.1),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let before = fake.calls.lock().unwrap().len();
+    let error = run_claimed(&pool, &fake, &declared, &again.line_id).await.unwrap_err();
+    assert_eq!(error.code, "code_team_turn_not_open");
+    assert_eq!(fake.calls.lock().unwrap().len(), before, "nothing ran");
+}
+
+#[tokio::test]
+async fn two_calls_on_one_line_make_one_turn() {
+    use super::executor::run_claimed;
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    let asked = fx.last();
+    let fake = Fake::default();
+    let (one, two) = tokio::join!(
+        run_claimed(&pool, &fake, &declared, &asked.line_id),
+        run_claimed(&pool, &fake, &declared, &asked.line_id)
+    );
+    assert_eq!([one.is_ok(), two.is_ok()].iter().filter(|ok| **ok).count(), 1);
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    let refused = one.err().or(two.err()).unwrap();
+    assert_eq!(refused.code, "code_team_turn_taken");
+}
+
+#[tokio::test]
+async fn a_loop_that_is_not_running_makes_no_turn() {
+    use super::executor::run_claimed;
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    let asked = fx.last();
+    ledger::set_status(&pool, "m1", super::Status::Stopped, "stopped").await.unwrap();
+    let fake = Fake::default();
+    let error = run_claimed(&pool, &fake, &declared, &asked.line_id).await.unwrap_err();
+    assert_eq!(error.code, "code_team_turn_not_running");
+    assert!(fake.calls.lock().unwrap().is_empty());
 }

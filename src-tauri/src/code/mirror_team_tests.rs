@@ -10,6 +10,14 @@ use super::*;
 const RUN: &str = "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f50";
 const OBJECT: &str = "0192f4a1-b2c3-7d4e-8f9a-0b1c2d3e4f50";
 
+const FIXTURE: &str = include_str!("../../../src/lib/code/fixtures/team-digest.v1.json");
+
+/// The sample, which the phone's TypeScript tests read as a fixture too.
+#[test]
+fn the_sample_digest_is_the_fixture_the_phone_reads() {
+    assert_eq!(serde_json::from_str::<Value>(FIXTURE).unwrap(), digest());
+}
+
 pub(super) fn digest() -> Value {
     json!({
         "v": 1, "status": "waiting", "waiting": "answer", "composition": "confidential",

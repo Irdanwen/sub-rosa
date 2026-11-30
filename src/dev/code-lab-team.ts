@@ -301,6 +301,7 @@ export const LAB_CATALOG = {
 export function teamHandlers(state: {
   view: TeamView | null;
   quote?: typeof LAB_QUOTE;
+  ready?: boolean;
 }): Record<string, LabHandler> {
   const lane = (args: Record<string, unknown>) => {
     const found = state.view?.lines.find((entry) => entry.id === args.lineId);
@@ -343,8 +344,49 @@ export function teamHandlers(state: {
     code_team_loop_start: () => LAB_QUOTE.quote,
     code_team_loop_report: () => null,
     code_team_loop_listen: () => null,
+    code_team_turn_ready: () => state.ready ?? false,
+    code_team_turn: () => ({
+      reply: "Done.",
+      session: "run-1",
+      costUsd: 0.2,
+      inputTokens: 10,
+      outputTokens: 5,
+      error: null,
+    }),
     code_team_loop_decide: () => "Waiting",
     code_team_card_answer: () => ({}),
     code_team_cards_create: () => [],
+  };
+}
+
+/** The digest a run mirror carries for the team of `labTeamView`. */
+export function labTeamDigest(scenario: TeamScenario = "working") {
+  const view = labTeamView(scenario);
+  const waiting = view.waiting.split(":")[0];
+  const ask = scenario === "answer" ? view.cards[2].log[0] : undefined;
+  return {
+    v: 1,
+    status: view.status,
+    waiting: waiting === "decision" || waiting === "answer" ? waiting : "",
+    composition: view.composition,
+    spent: 1.04,
+    cap: 3,
+    maybe: view.maybeBilledUsd,
+    tasks: view.cards.map((card) => {
+      const lines = view.lines.filter((line) => line.taskId === card.id);
+      const last = lines[lines.length - 1];
+      return {
+        n: card.position + 1,
+        title: card.title,
+        kind: card.checkKind,
+        status: card.status,
+        phase: last?.phase ?? "",
+        outcome: last?.outcome ?? null,
+        retry: Math.max(0, ...lines.map((line) => line.attempt)),
+        spent: card.spentUsd,
+        budget: card.budgetUsd,
+      };
+    }),
+    ask: ask ? { n: 3, text: ask.text } : null,
   };
 }

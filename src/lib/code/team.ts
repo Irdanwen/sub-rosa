@@ -556,3 +556,97 @@ export async function teamModelCatalog(): Promise<VeniceModelDto[] | null> {
     return null;
   }
 }
+
+// --- The digest a run mirror carries (the phone) --------------------------------------
+
+export type TeamDigestTask = {
+  n: number;
+  title: string;
+  kind: string;
+  status: string;
+  phase: string;
+  outcome: string | null;
+  retry: number;
+  spent: number;
+  budget: number;
+};
+
+export type TeamDigest = {
+  v: 1;
+  status: TeamStatus;
+  waiting: "" | "decision" | "answer";
+  composition: string;
+  spent: number;
+  cap: number;
+  maybe: number;
+  tasks: TeamDigestTask[];
+  ask: { n: number; text: string } | null;
+};
+
+const DIGEST_KEYS = [
+  "v",
+  "status",
+  "waiting",
+  "composition",
+  "spent",
+  "cap",
+  "maybe",
+  "tasks",
+  "ask",
+];
+const TASK_KEYS = ["n", "title", "kind", "status", "phase", "outcome", "retry", "spent", "budget"];
+
+function exactly(record: Rec, keys: string[]) {
+  const have = Object.keys(record);
+  return have.length === keys.length && keys.every((key) => have.includes(key));
+}
+
+/** The team's digest from a run mirror, or `null` when any part of it is not
+ * what this build reads: a later version, a key it does not know, a type that
+ * is wrong. A digest is read whole or not at all, and the phone never shows
+ * half of one. The mirror may also hold it as the JSON text it travels as. */
+export function parseTeamDigest(raw: unknown): TeamDigest | null {
+  let value = raw;
+  if (typeof raw === "string") {
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  const digest = rec(value);
+  if (!digest || !exactly(digest, DIGEST_KEYS) || digest.v !== 1) return null;
+  if (!STATUSES.includes(digest.status as TeamStatus)) return null;
+  if (digest.waiting !== "" && digest.waiting !== "decision" && digest.waiting !== "answer")
+    return null;
+  if (!str(digest.composition) || !num(digest.spent) || !num(digest.cap) || !num(digest.maybe)) {
+    return null;
+  }
+  if (!Array.isArray(digest.tasks)) return null;
+  for (const entry of digest.tasks) {
+    const task = rec(entry);
+    if (
+      !task ||
+      !exactly(task, TASK_KEYS) ||
+      !num(task.n) ||
+      !str(task.title) ||
+      !str(task.kind) ||
+      !str(task.status) ||
+      !str(task.phase) ||
+      !(task.outcome === null || str(task.outcome)) ||
+      !num(task.retry) ||
+      !num(task.spent) ||
+      !num(task.budget)
+    ) {
+      return null;
+    }
+  }
+  const ask = digest.ask === null ? null : rec(digest.ask);
+  if (
+    digest.ask !== null &&
+    (!ask || !exactly(ask, ["n", "text"]) || !num(ask.n) || !str(ask.text))
+  ) {
+    return null;
+  }
+  return digest as unknown as TeamDigest;
+}

@@ -18,7 +18,7 @@ import {
   teamStart,
 } from "../../../lib/code/team";
 import { ensureTeamLease } from "../../../lib/code/team-lease";
-import { teamTurnsAvailable, useTeamTurnState } from "../../../lib/code/team-turns";
+import { useTeamTurnState } from "../../../lib/code/team-turns";
 import { errorCode } from "../../../lib/code/timeline";
 import type { VeniceModelDto } from "../../../lib/tauri";
 import { UntrustedText } from "./UntrustedText";
@@ -42,8 +42,7 @@ export function TeamStart({ mandateId, onStarted }: { mandateId: string; onStart
   const [proposal, setProposal] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const turns = useTeamTurnState();
-  void turns;
+  const { available } = useTeamTurnState();
 
   const load = useCallback(async () => {
     setError(null);
@@ -89,7 +88,6 @@ export function TeamStart({ mandateId, onStarted }: { mandateId: string; onStart
     }
   };
 
-  const available = teamTurnsAvailable();
   const canStart = available && preview !== null && !busy && (!preview.overBudget || accepted);
 
   return (
