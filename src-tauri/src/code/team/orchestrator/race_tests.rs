@@ -286,6 +286,9 @@ async fn a_busy_database_never_stops_a_loop() {
                 .await
                 {
                     Ok(drove) => drove,
+                    // A busy database that outlasted the tries: the window would
+                    // report again, and the sweep goes on from the rows.
+                    Err(error) if ledger::transient(&error) => drive::drive(&pool, &fx, &m).await,
                     Err(error) => Drove::Stopped(format!("{}: {}", error.code, error.message)),
                 };
             }
@@ -390,4 +393,47 @@ async fn a_database_held_by_another_writer_leaves_the_loop_as_it_was() {
     writer.rollback().await.unwrap();
     let drove = drive::drive(&pool, &fx, "m1").await;
     assert!(matches!(drove, Drove::Parked(_)), "{drove:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_database_that_clears_while_the_loop_gives_up_does_not_fail_it() {
+    // The database is busy for longer than a write's tries, and clears while
+    // the loop would be saying why it stopped: it was busy, not broken, so
+    // nothing is said and the loop stays as it was.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("june.db");
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            crate::db::open::options(&path)
+                .create_if_missing(true)
+                .busy_timeout(std::time::Duration::from_millis(30)),
+        )
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    mandate_with_cards(&pool, "m1", &["proof"]).await;
+    started(&pool, "m1", "/t1").await;
+    let other = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(crate::db::open::options(&path))
+        .await
+        .unwrap();
+    let writer = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(3300)).await;
+        writer.rollback().await.unwrap();
+    });
+    let fx = Script::default();
+    let drove = drive::drive(&pool, &fx, "m1").await;
+    release.await.unwrap();
+    assert!(
+        matches!(drove, Drove::Later(_) | Drove::Parked(_)),
+        "{drove:?}"
+    );
+    assert_eq!(
+        ledger::load(&pool, "m1").await.unwrap().row.status,
+        Status::Running,
+        "a busy database failed the loop"
+    );
 }
