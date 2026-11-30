@@ -708,3 +708,35 @@ async fn two_resumes_made_together_drive_once() {
     assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
     assert_eq!(fx.emitted().len(), before + 1, "one turn, not two");
 }
+
+#[tokio::test]
+async fn a_seat_on_weights_nobody_knows_is_refused_never_allowed() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    let mut unknown = seats();
+    for seat in &mut unknown {
+        if seat.role == "verdict" {
+            seat.model = "a-model-this-build-has-never-heard-of".into();
+        }
+    }
+    let refused = drive::start(
+        &pool,
+        &super::test_support::price_of,
+        &drive::Launch {
+            mandate_id: "m1",
+            composition: "power",
+            seats: &unknown,
+            tree: "/t1",
+            brief: "",
+            confirmed: true,
+        },
+    )
+    .await;
+    let error = refused.unwrap_err();
+    assert_eq!(error.code, "code_team_family");
+    assert!(
+        error.message.contains("no known family"),
+        "{}",
+        error.message
+    );
+}
