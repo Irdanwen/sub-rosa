@@ -1,0 +1,167 @@
+//! The surface's reads, and the contract with the window: the names it
+//! listens to and the shapes it reads and sends are the ones in the two
+//! files `src/lib/code/team-events.json` and `src/lib/code/fixtures/`,
+//! which the TypeScript tests read too. A name or a field that moves on one
+//! side only fails here.
+
+use serde_json::{json, Value};
+use sqlx::query::query;
+
+use super::drive;
+use super::effects::TEAM_EVENT;
+use super::ledger;
+use super::surface::{self, LANE_MAX_BYTES, TEAM_CHANGED_EVENT};
+use super::test_support::{answer, mandate_with_cards, pool, price_of, seats, started, Script, CHECKS};
+use super::turns::{TurnReport, TurnRequest};
+use super::Phase;
+
+const EVENTS: &str = include_str!("../../../../../src/lib/code/team-events.json");
+const REQUEST: &str = include_str!("../../../../../src/lib/code/fixtures/team-turn-request.v1.json");
+const REPORT: &str = include_str!("../../../../../src/lib/code/fixtures/team-turn-report.v1.json");
+const VIEW: &str = include_str!("../../../../../src/lib/code/fixtures/team-view.v1.json");
+
+/// The shape of a value: leaves by their type, an array by its first element.
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), shape(v))).collect()),
+        Value::Array(items) => Value::Array(items.first().map(shape).into_iter().collect()),
+        Value::Null => json!("null"),
+        Value::Bool(_) => json!("bool"),
+        Value::Number(_) => json!("number"),
+        Value::String(_) => json!("string"),
+    }
+}
+
+#[test]
+fn the_event_names_are_the_ones_the_surface_listens_to() {
+    let names: Value = serde_json::from_str(EVENTS).unwrap();
+    assert_eq!(names["turn"], TEAM_EVENT);
+    assert_eq!(names["changed"], TEAM_CHANGED_EVENT);
+    assert_eq!(names["maxReprises"], super::MAX_REPRISES);
+}
+
+#[test]
+fn a_turn_request_serializes_as_the_surface_reads_it() {
+    let sample = TurnRequest {
+        line_id: "line-1".into(),
+        mandate_id: "mandate-1".into(),
+        task_id: "task-1".into(),
+        phase: Phase::Code,
+        role: "builder".into(),
+        model: "kimi-k2-7-code".into(),
+        attempt: 0,
+        turn: 0,
+        session: None,
+        tree: "/work/acme".into(),
+        prompt: "Repository brief.\n\nTask 1.".into(),
+        reserved_usd: 0.8,
+    };
+    let sent = serde_json::to_value(&sample).unwrap();
+    assert_eq!(sent, serde_json::from_str::<Value>(REQUEST).unwrap());
+}
+
+#[test]
+fn a_report_the_surface_sends_is_read_whole() {
+    let report: TurnReport = serde_json::from_str(REPORT).unwrap();
+    assert_eq!(report.line_id, "line-1");
+    assert_eq!(report.reply.as_deref(), Some("Done."));
+    assert_eq!(report.cost_usd, Some(0.2));
+    assert_eq!(report.input_tokens, Some(1200));
+    assert_eq!(report.output_tokens, Some(300));
+    assert_eq!(report.session.as_deref(), Some("session-1"));
+}
+
+/// A loop with a lost call: what the surface must say may have been billed.
+async fn lost_loop() -> (sqlx_sqlite::SqlitePool, Script) {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    answer(&pool, &fx, CHECKS).await;
+    drive::forget_process();
+    let fresh = Script::default();
+    drive::resume_pool(&pool, &fresh).await;
+    (pool, fresh)
+}
+
+#[tokio::test]
+async fn the_view_has_the_shape_the_surface_reads_and_counts_what_may_have_been_billed() {
+    let (pool, _) = lost_loop().await;
+    let view = surface::view(&pool, "m1").await.unwrap();
+    let fixture: Value = serde_json::from_str(VIEW).unwrap();
+    assert_eq!(shape(&view), shape(&fixture));
+    assert!(view["maybeBilledUsd"].as_f64().unwrap() > 0.0);
+    assert!(view["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line["state"] == "lost"));
+    assert_eq!(view["seats"].as_array().unwrap().len(), seats().len());
+    // The call in flight holds its reservation, and an empty sum is not
+    // negative zero (a screen would write "-0.00").
+    assert!(view["reserved"]["builder"].as_f64().unwrap() > 0.0);
+    assert!(view["spent"]["lead"].as_f64().unwrap().is_sign_positive());
+}
+
+#[tokio::test]
+async fn a_preview_quotes_every_role_and_starts_nothing() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green", "green_green"]).await;
+    let shown = surface::preview(&pool, &price_of, "m1", &seats()).await.unwrap();
+    assert_eq!(shown["cards"], 2);
+    assert!(shown["quote"]["totalUsd"].as_f64().unwrap() > 0.0);
+    assert!(shown["quote"]["perRole"]["builder"].as_f64().is_some());
+    assert_eq!(shown["quote"]["toMeasure"], true);
+    assert!(matches!(
+        ledger::load(&pool, "m1").await,
+        Err(ledger::LoadError::Missing)
+    ));
+}
+
+#[tokio::test]
+async fn a_preview_refuses_a_model_nobody_prices() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    let none = |_: &str| None;
+    assert!(surface::preview(&pool, &none, "m1", &seats()).await.is_err());
+}
+
+#[tokio::test]
+async fn a_lane_is_bounded_and_a_missing_line_is_refused() {
+    let (pool, fx) = lost_loop().await;
+    let id = fx.last().line_id;
+    let long = "x".repeat(LANE_MAX_BYTES * 2);
+    let written = query("UPDATE code_team_lines SET reply = ? WHERE id = ?")
+        .bind(&long)
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(written.rows_affected(), 1);
+    let lane = surface::lane(&pool, &id).await.unwrap();
+    assert!(lane["reply"].as_str().unwrap().len() <= LANE_MAX_BYTES);
+    assert!(lane["reply"].as_str().unwrap().len() >= LANE_MAX_BYTES - 4);
+    assert!(surface::lane(&pool, "nope").await.is_err());
+}
+
+#[tokio::test]
+async fn a_preview_says_when_the_estimate_is_above_the_cards_budgets() {
+    use crate::code::team::cards;
+    let pool = pool().await;
+    super::test_support::mandate(&pool, "m1").await;
+    let tiny = super::test_support::new_card("tiny", "red_green", 0.05);
+    cards::create(&pool, "m1", &[tiny], 100.0).await.unwrap();
+    let shown = surface::preview(&pool, &price_of, "m1", &seats()).await.unwrap();
+    assert_eq!(shown["overBudget"], true);
+    assert_eq!(shown["budgetUsd"], 0.05);
+    let ample = pool_with_ample().await;
+    let shown = surface::preview(&ample, &price_of, "m2", &seats()).await.unwrap();
+    assert_eq!(shown["overBudget"], false);
+}
+
+async fn pool_with_ample() -> sqlx_sqlite::SqlitePool {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m2", &["red_green"]).await;
+    pool
+}

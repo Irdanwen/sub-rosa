@@ -1,0 +1,17 @@
+{
+  "turn": "june://code-team",
+  "changed": "june://code-team-changed",
+  "commands": {
+    "start": "code_team_loop_start",
+    "report": "code_team_loop_report",
+    "decide": "code_team_loop_decide",
+    "status": "code_team_loop_status",
+    "quote": "code_team_loop_quote",
+    "lane": "code_team_loop_lane",
+    "roster": "code_team_roster",
+    "cards": "code_team_cards",
+    "cardsCreate": "code_team_cards_create",
+    "cardAnswer": "code_team_card_answer"
+  },
+  "maxReprises": 2
+}

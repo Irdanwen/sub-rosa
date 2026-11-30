@@ -1,7 +1,5 @@
-// Desktop-only surfaces: HUD windows, tray/menu bar, the Hermes agent
-// runtime (spawned as a subprocess — forbidden on iOS), the dictation
-// helper, meeting detection, and the Tauri updater. The mobile (iOS) build
-// compiles only the shared core below.
+// Desktop-only surfaces: HUD windows, tray/menu bar, the Hermes agent runtime (a subprocess,
+// forbidden on iOS), the dictation helper, meeting detection and the updater. iOS builds the shared core.
 pub mod account;
 pub mod actions;
 #[cfg(desktop)]
@@ -847,6 +845,8 @@ pub fn run() {
             code::team::commands::code_team_loop_report,
             code::team::commands::code_team_loop_decide,
             code::team::commands::code_team_loop_status,
+            code::team::commands::code_team_loop_quote,
+            code::team::commands::code_team_loop_lane,
             code::phone::code_phone_send,
             code::phone::code_phone_turns_list,
             code::phone::desk::code_phone_turn_claim,

@@ -155,10 +155,12 @@ pub async fn code_team_loop_start(
         },
     )
     .await?;
-    let pool = repos.pool.clone();
-    tauri::async_runtime::spawn(async move {
-        orchestrator::drive::drive(&pool, &fx, &mandate_id).await;
-    });
+    tauri::async_runtime::spawn(orchestrator::surface::drive_then_announce(
+        app,
+        repos.pool.clone(),
+        fx,
+        mandate_id,
+    ));
     Ok(quote)
 }
 
@@ -225,5 +227,44 @@ pub async fn code_team_loop_status(
     mandate_id: String,
 ) -> Result<serde_json::Value, AppError> {
     let repos = crate::commands::repositories(&app).await?;
-    orchestrator::drive::view(&repos.pool, &mandate_id).await
+    orchestrator::surface::view(&repos.pool, &mandate_id).await
+}
+
+/// The quote by role for a composition, before anything starts: what the
+/// surface shows before it offers the start. Nothing is written or spent.
+#[tauri::command]
+pub async fn code_team_loop_quote(
+    app: AppHandle,
+    mandate_id: String,
+    composition: String,
+) -> Result<serde_json::Value, AppError> {
+    let roster = code_team_roster(app.clone(), composition).await?;
+    let seats: Vec<orchestrator::ledger::SeatRow> = roster
+        .seats
+        .iter()
+        .map(|seat| orchestrator::ledger::SeatRow {
+            role: seat.role.clone(),
+            model: seat.model.clone(),
+        })
+        .collect();
+    let repos = crate::commands::repositories(&app).await?;
+    let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
+    orchestrator::surface::preview(
+        &repos.pool,
+        &|model: &str| orchestrator::drive::Effects::price(&fx, model),
+        &mandate_id,
+        &seats,
+    )
+    .await
+}
+
+/// One line's text, read when a lane is opened: a model's reply and what
+/// the app found, bounded.
+#[tauri::command]
+pub async fn code_team_loop_lane(
+    app: AppHandle,
+    line_id: String,
+) -> Result<serde_json::Value, AppError> {
+    let repos = crate::commands::repositories(&app).await?;
+    orchestrator::surface::lane(&repos.pool, &line_id).await
 }

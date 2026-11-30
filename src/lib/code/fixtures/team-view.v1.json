@@ -1,0 +1,150 @@
+{
+  "caps": {
+    "builder": 3.75,
+    "check_author": 0.25,
+    "lead": 0.5,
+    "objection": 0.15,
+    "verdict": 0.35
+  },
+  "cards": [
+    {
+      "budgetUsd": 5.0,
+      "checkKind": "red_green",
+      "createdAt": "2026-11-30T13:04:12.175Z",
+      "id": "task_acbba308454a478b9afd0722e406454f",
+      "interface": "fn f() -> u32",
+      "log": [],
+      "mandateId": "m1",
+      "objective": "Do task0.",
+      "position": 0,
+      "request": "Add the route, word for word.",
+      "requestSha256": "b5d542755705f2a48e7fb9c3c6a5e694cd1545f3ae5c51f6e802c928d8eb7b93",
+      "scope": ["src/a.rs"],
+      "spentUsd": 2.12,
+      "status": "building",
+      "title": "task0",
+      "updatedAt": "2026-11-30T13:04:12.180Z"
+    }
+  ],
+  "composition": "power",
+  "lines": [
+    {
+      "attempt": 0,
+      "batch": "",
+      "costUsd": 0.0,
+      "id": "line_243a72ee370a4906aed875f887292066",
+      "model": "",
+      "outcome": "ok",
+      "phase": "interview",
+      "reservedUsd": 0.0,
+      "role": "app",
+      "state": "settled",
+      "taskId": "",
+      "turn": 0
+    },
+    {
+      "attempt": 0,
+      "batch": "",
+      "costUsd": 0.0,
+      "id": "line_6415cc640d034e609a8b78ddd0fe98d7",
+      "model": "",
+      "outcome": "ok",
+      "phase": "mandate",
+      "reservedUsd": 0.0,
+      "role": "app",
+      "state": "settled",
+      "taskId": "",
+      "turn": 0
+    },
+    {
+      "attempt": 0,
+      "batch": "batch1",
+      "costUsd": 0.2,
+      "id": "line_05b5b436d1184a1eb8a1d36fb2225c1d",
+      "model": "openai-gpt-53-codex",
+      "outcome": "adopted",
+      "phase": "checks",
+      "reservedUsd": 0.03295,
+      "role": "check_author",
+      "state": "settled",
+      "taskId": "task_acbba308454a478b9afd0722e406454f",
+      "turn": 0
+    },
+    {
+      "attempt": 0,
+      "batch": "",
+      "costUsd": 0.0,
+      "id": "line_eae5e5cf724d4fa994235c35dc78565d",
+      "model": "kimi-k2-7-code",
+      "outcome": "lost",
+      "phase": "code",
+      "reservedUsd": 1.92,
+      "role": "builder",
+      "state": "lost",
+      "taskId": "task_acbba308454a478b9afd0722e406454f",
+      "turn": 0
+    },
+    {
+      "attempt": 1,
+      "batch": "",
+      "costUsd": 0.0,
+      "id": "line_1e2d2e049a834037ac67ff874506820e",
+      "model": "kimi-k2-7-code",
+      "outcome": null,
+      "phase": "code",
+      "reservedUsd": 1.152,
+      "role": "builder",
+      "state": "intended",
+      "taskId": "task_acbba308454a478b9afd0722e406454f",
+      "turn": 0
+    }
+  ],
+  "mandateId": "m1",
+  "maybeBilledUsd": 1.92,
+  "reserved": {
+    "builder": 1.152,
+    "check_author": 0.0,
+    "lead": 0.0,
+    "objection": 0.0,
+    "verdict": 0.0
+  },
+  "seats": [
+    {
+      "model": "claude-opus-5-5",
+      "role": "lead"
+    },
+    {
+      "model": "kimi-k2-7-code",
+      "role": "builder"
+    },
+    {
+      "model": "openai-gpt-53-codex",
+      "role": "check_author"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "role": "objection"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "role": "verdict"
+    },
+    {
+      "model": "openai-gpt-56-sol",
+      "role": "verdict"
+    },
+    {
+      "model": "deepseek-v4-pro",
+      "role": "verdict"
+    }
+  ],
+  "spent": {
+    "builder": 3.072,
+    "check_author": 0.2,
+    "lead": 0.0,
+    "objection": 0.0,
+    "verdict": 0.0
+  },
+  "status": "running",
+  "waiting": ""
+}

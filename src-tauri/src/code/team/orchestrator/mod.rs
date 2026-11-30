@@ -66,6 +66,7 @@ pub mod drive;
 pub mod effects;
 pub mod ledger;
 pub mod plan;
+pub mod surface;
 pub mod turns;
 
 #[cfg(test)]
@@ -78,6 +79,8 @@ mod ledger_tests;
 mod plan_tests;
 #[cfg(test)]
 mod restart_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod test_support;
 

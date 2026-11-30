@@ -1,0 +1,9 @@
+{
+  "lineId": "line-1",
+  "reply": "Done.",
+  "session": "session-1",
+  "costUsd": 0.2,
+  "inputTokens": 1200,
+  "outputTokens": 300,
+  "error": null
+}
