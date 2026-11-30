@@ -504,9 +504,13 @@ fn a_delay_counts_the_quote_and_says_it_may_have_been_charged() {
 
 #[test]
 fn a_redirect_may_have_been_charged_and_is_counted() {
-    assert!(operator::may_have_billed(Some(302), None));
-    assert!(operator::may_have_billed(Some(301), None));
-    assert!(!operator::may_have_billed(Some(302), Some(0)));
+    let unconfirmed = |status, stated| {
+        let (_, estimated) = operator::cost_of(status, stated, 0.01);
+        operator::quote_stands_in(estimated, operator::overstated(stated, 0.01))
+    };
+    assert!(unconfirmed(302, None));
+    assert!(unconfirmed(301, None));
+    assert!(!unconfirmed(302, Some(0)));
     let run = run_of("redirect", Driver::App, 1.0);
     let answer = generated(
         &run,

@@ -351,17 +351,16 @@ pub fn cost_of(status: u16, stated: Option<u64>, quoted: f64) -> (f64, bool) {
     }
 }
 
-/// Whether a request that left may have been charged although the operator
-/// stated nothing: not an answer of success (the picture says it was made),
-/// not a refusal of its own (4xx), and no cost header. A redirect (3xx) is
-/// neither: the request left and nothing says what happened to it.
+/// Whether the quote stands in for a cost nobody stated, so that the
+/// request that left may have been charged: the one rule behind the flag
+/// (`maybe_billed`), the sentence the agent reads and the window's
+/// outcome. `estimated` is [`cost_of`]'s second value (no cost stated, and
+/// not a refusal of the operator's own: a 4xx is not charged) and
+/// `overstated` that the stated cost was not believed (the quote is then
+/// counted, and it is said so, not that the cost was unknown).
 #[must_use]
-pub fn may_have_billed(status: Option<u16>, stated: Option<u64>) -> bool {
-    match (status, stated) {
-        (_, Some(_)) => false,
-        (None, None) => true,
-        (Some(status), None) => !((200..300).contains(&status) || (400..500).contains(&status)),
-    }
+pub fn quote_stands_in(estimated: bool, overstated: bool) -> bool {
+    estimated && !overstated
 }
 
 /// What they are told when a stated cost was not believed (on a success as
@@ -373,6 +372,19 @@ pub const OVERSTATED_SAID: &str =
 /// have been charged.
 const MAY_HAVE_CHARGED: &str =
     "The operator gave no cost: it may have charged the quoted price, which is counted in the run's budget.";
+
+/// The sentence a cost adds to what the agent reads, on a success as on a
+/// failure: a cost not believed, or a cost nobody stated.
+#[must_use]
+pub fn charge_said(estimated: bool, overstated: bool) -> Option<&'static str> {
+    if overstated {
+        Some(OVERSTATED_SAID)
+    } else if quote_stands_in(estimated, overstated) {
+        Some(MAY_HAVE_CHARGED)
+    } else {
+        None
+    }
+}
 
 /// The agent's sentence for an answer that was not a picture: the code and
 /// the status, in words of the app's. The operator's own text is for the
@@ -474,18 +486,13 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
         .to_string();
     let (cost_usd, estimated) = cost_of(status, stated, ask.quoted_usd);
     let overstated = overstated(stated, ask.quoted_usd);
-    let maybe_billed = may_have_billed(Some(status), stated);
-    // The quote is counted though the operator stated no cost: what is said
-    // of that request says that it may have been charged.
-    let unstated = estimated && !overstated;
-    let said = |said: String| {
-        if overstated {
-            format!("{said} {OVERSTATED_SAID}")
-        } else if unstated {
-            format!("{said} {MAY_HAVE_CHARGED}")
-        } else {
-            said
-        }
+    let maybe_billed = quote_stands_in(estimated, overstated);
+    // What is said of a request says what was counted of it (one rule, one
+    // source): that the quote stands in for a cost nobody stated, or that a
+    // stated cost was not believed.
+    let said = |said: String| match charge_said(estimated, overstated) {
+        Some(note) => format!("{said} {note}"),
+        None => said,
     };
     let bytes = match response.bytes().await {
         Ok(bytes) if bytes.len() <= MAX_ANSWER_BYTES => bytes,
@@ -506,9 +513,7 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
                 )),
                 cost_usd,
                 estimated,
-                // The answer began and never ended, with no cost: it may
-                // have been charged, whatever its status said.
-                maybe_billed: maybe_billed || unstated,
+                maybe_billed,
                 overstated,
             };
         }

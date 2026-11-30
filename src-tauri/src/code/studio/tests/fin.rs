@@ -264,3 +264,46 @@ fn a_cost_far_above_the_quote_on_a_failure_is_said_in_the_sentence() {
         assert!(said.contains("counted in the run's budget"), "{said}");
     }
 }
+
+// --- D9: the flag and the sentence are one fact ----------------------------
+
+/// A 200 that holds no picture (no image, an unreadable one, plain words):
+/// when no cost is stated the quote is counted, and the flag, the sentence
+/// and the window's outcome all say that it may have been charged; when a
+/// cost is stated, none of them does.
+#[test]
+fn an_answer_without_a_picture_says_the_same_thing_in_the_flag_and_the_sentence() {
+    for (model, stated) in [
+        ("nopic-model", false),
+        ("garbage-model", false),
+        ("text-model", false),
+        ("nopic-cost-model", true),
+    ] {
+        let run = run_of(&format!("nopic-{model}"), Driver::App, 1.0);
+        let answer = generated(
+            &run,
+            &format!("A kite icon, {model} has no picture"),
+            model,
+            &format!("call-{model}"),
+        );
+        assert_eq!(answer["generated"], false, "{model}: {answer}");
+        let said = answer["message"].as_str().unwrap();
+        let says = said.contains("may have charged");
+        assert_eq!(says, !stated, "{model}: {said}");
+        assert_eq!(
+            answer["maybe_billed"],
+            json!(!stated),
+            "{model}: the flag and the sentence differ: {answer}"
+        );
+        let kind = studio::outcomes_for(&run.session)[0].kind;
+        assert_eq!(
+            kind == studio::OutcomeKind::Unconfirmed,
+            !stated,
+            "{model}: {kind:?}"
+        );
+        let counted = if stated { 0.01 } else { 0.01 };
+        assert_eq!(answer["cost_usd"], counted, "{model}");
+        assert!((run.guard.spent_usd() - 0.01).abs() < 1e-9, "{model}");
+        assert!(!run.root.join("ios").exists(), "{model}: wrote something");
+    }
+}

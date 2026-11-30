@@ -79,6 +79,10 @@ fn pricing() -> Value {
         {"model": "partial-model", "type": "image", "costUsd": 0.01},
         {"model": "partial-cost-model", "type": "image", "costUsd": 0.01},
         {"model": "bighdr-model", "type": "image", "costUsd": 0.01},
+        {"model": "nopic-model", "type": "image", "costUsd": 0.01},
+        {"model": "nopic-cost-model", "type": "image", "costUsd": 0.01},
+        {"model": "garbage-model", "type": "image", "costUsd": 0.01},
+        {"model": "text-model", "type": "image", "costUsd": 0.01},
         {"model": "failbig-400", "type": "image", "costUsd": 0.01},
         {"model": "failbig-503", "type": "image", "costUsd": 0.01},
     ]});
@@ -279,6 +283,26 @@ fn serve(mut stream: std::net::TcpStream, seen: &Mutex<Vec<Seen>>) {
                 if model == "failbig-400" { 400 } else { 503 },
                 &[json_type, (operator::COST_HEADER, "99999000000".into())],
                 br#"{"error":"nope"}"#,
+            ),
+            // 200 answers that hold no picture, with and without a cost.
+            Some("nopic-model") => respond(&mut stream, 200, &[json_type], br#"{"id":"x"}"#),
+            Some("nopic-cost-model") => respond(
+                &mut stream,
+                200,
+                &[json_type, (operator::COST_HEADER, "10000".into())],
+                br#"{"id":"x"}"#,
+            ),
+            Some("garbage-model") => respond(
+                &mut stream,
+                200,
+                &[json_type],
+                br#"{"id":"x","images":["!!not base64!!"]}"#,
+            ),
+            Some("text-model") => respond(
+                &mut stream,
+                200,
+                &[("content-type", "text/plain".into())],
+                b"plain words, no picture",
             ),
             // A cost header far above the quote.
             Some("bighdr-model") => {
@@ -1434,12 +1458,18 @@ fn a_server_error_without_a_cost_is_counted_and_said() {
 /// What may have been charged is what left without an answer of its own.
 #[test]
 fn a_request_that_may_have_been_charged_is_one_that_left_without_an_answer() {
-    assert!(operator::may_have_billed(Some(503), None));
-    assert!(operator::may_have_billed(None, None));
-    assert!(!operator::may_have_billed(Some(503), Some(0)));
-    assert!(!operator::may_have_billed(Some(200), None));
-    assert!(!operator::may_have_billed(Some(400), None));
-    assert!(!operator::may_have_billed(Some(429), None));
+    // One rule, read from what the cost came to: the quote stands in for a
+    // cost nobody stated, and it is not an overstated one.
+    let unconfirmed = |status, stated| {
+        let (_, estimated) = operator::cost_of(status, stated, 0.01);
+        operator::quote_stands_in(estimated, operator::overstated(stated, 0.01))
+    };
+    assert!(unconfirmed(503, None));
+    assert!(!unconfirmed(503, Some(0)));
+    assert!(unconfirmed(200, None));
+    assert!(!unconfirmed(400, None));
+    assert!(!unconfirmed(429, None));
+    assert!(!unconfirmed(400, Some(99_999_000_000)));
 }
 
 fn put(run: &Run, name: &str, bytes: &[u8]) {

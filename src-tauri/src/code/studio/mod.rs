@@ -1273,10 +1273,24 @@ async fn made(
     let (names, written) = match done {
         Ok(Ok(done)) => done,
         Ok(Err(message)) => {
-            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
+            // An answer that was no picture (plain words, an unreadable
+            // image) says what it cost the same way a failure does: the one
+            // rule of `operator::quote_stands_in`.
+            let unconfirmed = fresh && operator::quote_stands_in(estimated, overstated);
+            let note = if fresh {
+                operator::charge_said(estimated, overstated)
+            } else {
+                None
+            };
+            let kind = if unconfirmed {
+                OutcomeKind::Unconfirmed
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(kind, cost_usd, 0, overstated);
             return (
                 200,
-                json!({"generated": false, "message": format!("The files could not be made: {message}. Nothing was written."), "cost_usd": cost}),
+                json!({"generated": false, "maybe_billed": unconfirmed, "message": format!("The files could not be made: {message}. Nothing was written.{}", note.map(|note| format!(" {note}")).unwrap_or_default()), "cost_usd": cost}),
             );
         }
         Err(_) => {
