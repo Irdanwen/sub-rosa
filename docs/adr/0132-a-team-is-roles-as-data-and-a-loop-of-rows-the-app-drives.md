@@ -153,3 +153,77 @@ and these in its keeping. Each has a test and a mutant.
 
 The bench of cuts of the audit (78 scenarios, 18 points) is in the
 repository: `orchestrator/cuts.rs` and `scripts/code-team-cuts.py`.
+
+## Addendum 2026-11-30: the team's surface (lot C7.6)
+
+The Team tab of the Code dock (`components/code/team/`), and a read-only
+queue on the phone (`components/mobile/screens/code/TeamPhone.tsx`).
+
+- **The surface reads, the orchestrator decides.** The webview holds no
+  phase and arms no clock. It reads the rows (`code_team_loop_status`) when it
+  mounts, when `june://code-team` or `june://code-team-changed` fires, when
+  the window comes back to the front, and after each gesture. The gestures
+  are the person's: start, answer the pilot (the answer is recorded, then
+  the resume goes through `resume_after_answer`, never around it), replan or
+  stop after two retries. A test reads the sources and refuses a timer, a
+  phase to go to, or markup built from a model's text.
+- **A model's text is text.** A plan, a coder's reply, a criterion's proof
+  are shown in a `<pre>` as characters, never as HTML, Markdown or a link;
+  long text is cut and opened whole on request.
+- **The cost is said before the start.** `code_team_loop_quote` quotes by
+  role without writing anything; the start is offered only once the quote is
+  on screen and, above the cards' budgets, only with the person's yes. What
+  is held for a call in flight and what may have been billed (a lost line) are
+  in the view, never recomputed in the webview.
+- **Privacy is the catalog's word.** Each role shows what
+  `model-privacy.ts` declares for its model, or "Privacy not stated": the
+  surface says nothing the operator did not.
+- **One contract, three files read by both sides.** The event names and
+  command names (`src/lib/code/team-events.json`) and the shapes of a turn, a
+  report and the view (`src/lib/code/fixtures/team-*.v1.json`) are read by a
+  Rust test (`orchestrator/surface_tests.rs`) and by the TypeScript tests,
+  which also read the Rust sources: a name or a field that moves on one side
+  only fails on both.
+- **The turn is made by the code command line, claimed by its line id.**
+  `executor.rs` runs one `subrosa-code run` per turn: the app's own runtime
+  under its own jail, guard, egress filter and rules, the role's own model
+  (`--model`, checked again against the run's `run.started`: a run on another
+  model is an error, never a reply), Plan for the lead and the check author,
+  Build for the builder, whose run is resumed (`--resume`) from one task to the
+  next. A confidential team refuses a model the operator does not declare
+  `e2ee` or `private`. The cost is the run's cumulative cost minus what it had
+  before; an incomplete cost is reported as unknown, so the loop counts the
+  whole reservation ("maybe billed"). The program is beside the app (or
+  `SUBROSA_CODE_BIN`): the bundle does not carry it yet, and without it
+  `code_team_turn_ready` says no and the surface offers no start.
+- **A window is never believed about its turn (review finding, high).** The
+  first version of `code_team_turn` rebuilt the turn from what the window
+  sent (task, role, tree, reservation, session). It now takes a line id and
+  nothing else: the turn is rebuilt from the registry (the prompt is kept in
+  the line's detail), only for an `intended` paid line this process asked
+  for, of a loop that is running, and is claimed by one conditional write
+  (`detail_json.taken`, pattern E1) so two windows or two calls never make
+  one turn. A turn that is not this call's is left alone, and the window
+  reports nothing for it.
+- **The phone reads a team digest from the run mirror** (migration 096, the
+  `team` column, optional like `sandboxed`): status, what it waits for (a
+  word), spent against caps, what may have been billed, the tasks and the
+  pilot's open question, at most 4 KiB, closed and filtered like the rest of
+  the row, and refused whole when it does not pass. The column rides the
+  mirror's own version gate (`MIRRORS_SINCE`): a mirror leaves a device only
+  once every app of the account reads mirrors, and the first release that
+  reads them reads this column, so an older app never sees it; a row from a
+  later build (an unknown column or digest version) is set aside whole, never
+  half read. The phone answers nothing: the remote gestures of ADR-0130 are
+  a message to the run's chat and the approval of a request, neither of which
+  is an answer to a task's question, so the question is read on the phone and
+  answered on the computer. Answering from the phone would be a new gesture
+  kind in C6.3 (a signed answer to a task's open question, claimed by the
+  desktop like a phone turn), and is left to its own lot.
+
+Limit, said: the roles' own tool guard (`code::team::guard`, bound by session
+in the app's process) is not bound inside the command line's process, which
+has its own code service. The roles are held there by the mode (Plan is read
+only for the lead and the check author), the jail, the rules and the diff
+checks of C7.3 and C7.4 (a diff touching a check or the harness fails the
+task). Binding the roles in the command line is a step of its own.

@@ -36,6 +36,9 @@ export type RunMirror = {
    * server on Linux); `true`, its device says it works under one; absent
    * or null, its device did not say. */
   sandboxed?: boolean | null;
+  /** Lot C7.6: the team's queue when a team works the run (a bounded digest,
+   * read by `parseTeamDigest`), absent or null otherwise. Read only. */
+  team?: unknown;
 };
 
 /** What the phone says of a run's sandbox (lot C6.4): `none` only on an

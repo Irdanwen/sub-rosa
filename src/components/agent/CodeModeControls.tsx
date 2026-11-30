@@ -5,7 +5,7 @@ import { IconFolderOpen } from "central-icons/IconFolderOpen";
 import { IconBranch } from "central-icons/IconBranch";
 import { IconConsoleSimple } from "central-icons/IconConsoleSimple";
 import { IconHistory } from "central-icons/IconHistory";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   codeModeStartFailure,
   setCodeModeDraft,
@@ -30,6 +30,8 @@ import { ModeSwitch } from "../code/modes/ModeSwitch";
 import { PlanPanel } from "../code/modes/PlanPanel";
 import { useCodeShortcuts } from "../code/shortcuts/useCodeShortcuts";
 import { CodeReviewPanel } from "./CodeReviewPanel";
+
+const TeamPanel = lazy(() => import("../code/team/TeamPanel"));
 
 /**
  * Code mode's two buttons in a chat's session bar (ADR-0090), shown when the
@@ -160,6 +162,15 @@ export function CodeModeControls({
             { id: "files", label: t("Files"), content: <FilesPanel folder={workingDir} /> },
             { id: "plan", label: t("Plan"), content: <PlanPanel sessionId={sessionId} /> },
             { id: "git", label: t("Git"), content: <GitPanel sessionId={sessionId} /> },
+            {
+              id: "team",
+              label: t("Team"),
+              content: (
+                <Suspense fallback={null}>
+                  <TeamPanel sessionId={sessionId} />
+                </Suspense>
+              ),
+            },
           ]}
         />
       ) : null}

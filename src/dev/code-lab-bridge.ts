@@ -65,6 +65,8 @@ export function installLabBridge(handlers: Record<string, LabHandler>): LabState
         const eventName = args.event as string;
         const handler = args.handler as number;
         listeners.set(eventName, [...(listeners.get(eventName) ?? []), handler]);
+        // Recorded, so a test can say what was in place before a command.
+        state.calls.push({ cmd: "plugin:event|listen", args: { event: eventName } });
         return handler;
       }
       if (cmd === "plugin:event|unlisten") return null;

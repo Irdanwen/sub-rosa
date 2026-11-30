@@ -1,0 +1,422 @@
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { installLabBridge } from "../dev/code-lab-bridge";
+import {
+  labTeamDigest,
+  labTeamView,
+  LAB_QUOTE,
+  labTurn,
+  TEAM_MANDATE,
+  type TeamScenario,
+  teamHandlers,
+} from "../dev/code-lab-team";
+import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
+import TeamPanel from "../components/code/team/TeamPanel";
+import { TeamSurface } from "../components/code/team/TeamSurface";
+import { TEAM_CHANGED_EVENT, TEAM_EVENT, type TeamView } from "../lib/code/team";
+import { registerTeamTurnExecutor, resetTeamTurns, teamTurnState } from "../lib/code/team-turns";
+
+// The team's surface on the real components and the real fake bridge (lot
+// C7.6): what it shows of the rows, the gestures it sends, and what it
+// never does (a phase, a clock, a model's text as anything but text).
+
+type Lab = ReturnType<typeof installLabBridge>;
+let lab: Lab;
+const state: { view: TeamView | null; quote?: typeof LAB_QUOTE } = { view: null };
+
+function mount(scenario: TeamScenario | null, quote?: typeof LAB_QUOTE) {
+  state.view = scenario ? labTeamView(scenario) : null;
+  state.quote = quote;
+  lab = installLabBridge(teamHandlers(state));
+  return render(<TeamSurface mandateId={TEAM_MANDATE} />);
+}
+
+const calls = (cmd: string) => lab.calls.filter((call) => call.cmd === cmd);
+
+beforeEach(async () => {
+  await resetTeamTurns();
+});
+afterEach(async () => {
+  cleanup();
+  await resetTeamTurns();
+});
+
+describe("the bar of the roles", () => {
+  it("shows each role with its model, its declared privacy and what it cost", async () => {
+    mount("working");
+    const bar = await screen.findByRole("region", { name: "Roles of the team" });
+    const coder = within(bar).getByText("Coder").closest("li") as HTMLElement;
+    expect(within(coder).getByText("kimi-k2-7-code")).toBeInTheDocument();
+    expect(within(coder).getByText("Private mode")).toBeInTheDocument();
+    expect(within(coder).getByText(/\$0\.64 of \$2\.25/)).toBeInTheDocument();
+    expect(within(coder).getByText(/\$0\.12 held for a call/)).toBeInTheDocument();
+    const pilot = within(bar).getByText("Pilot").closest("li") as HTMLElement;
+    expect(within(pilot).getByText("E2EE")).toBeInTheDocument();
+  });
+
+  it("says nothing more than the catalog declares", async () => {
+    mount("working");
+    const bar = await screen.findByRole("region", { name: "Roles of the team" });
+    // deepseek-v4-pro has no privacy policy in the catalog: not stated, and
+    // never a guarantee the operator did not give.
+    const objection = within(bar).getByText("Objection").closest("li") as HTMLElement;
+    expect(within(objection).getByText("Privacy not stated")).toBeInTheDocument();
+    expect(bar.textContent ?? "").not.toMatch(/\bTEE\b/);
+  });
+
+  it("says what may have been billed, only when a call never came back", async () => {
+    mount("working");
+    await screen.findByText("Tasks");
+    expect(screen.queryByText(/may have been billed/)).toBeNull();
+    cleanup();
+    mount("lost");
+    expect(await screen.findByText(/\$0\.24 may have been billed/)).toBeInTheDocument();
+  });
+});
+
+describe("the queue", () => {
+  it("lists every task with what its rows say, and the reprise it is on", async () => {
+    mount("working");
+    const queue = await screen.findByRole("region", { name: "Tasks" });
+    expect(within(queue).getAllByRole("button")).toHaveLength(5);
+    expect(within(queue).getByText(/Route \/v1\/messages/)).toBeInTheDocument();
+    expect(within(queue).getByText(/retry 1 of 2/)).toBeInTheDocument();
+  });
+
+  it("shows a task the coder used up as waiting for the pilot", async () => {
+    mount("decision");
+    const queue = await screen.findByRole("region", { name: "Tasks" });
+    expect(within(queue).getByText(/Waiting for the pilot/)).toBeInTheDocument();
+    expect(within(queue).getByText(/retry 2 of 2/)).toBeInTheDocument();
+  });
+});
+
+describe("the lanes", () => {
+  it("are folded until opened, and read their text only then", async () => {
+    mount("working");
+    const user = userEvent.setup();
+    await screen.findByText("Tasks");
+    expect(calls("code_team_loop_lane")).toHaveLength(0);
+    await user.click(await screen.findByRole("button", { name: /Coder/ }));
+    await waitFor(() => expect(calls("code_team_loop_lane").length).toBeGreaterThan(0));
+    expect(await screen.findByText(/Handoff: added the route/)).toBeInTheDocument();
+  });
+
+  it("show a model's text as text: no element, no link, no markup", async () => {
+    const { container } = mount("working");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: /Coder/ }));
+    const text = await screen.findByText(/Handoff: added the route/);
+    expect(text.textContent).toContain("<img src=x onerror=alert(1)>");
+    expect(text.textContent).toContain("[open](https://example.com/phish)");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("a")).toBeNull();
+    expect(container.querySelector("[onerror]")).toBeNull();
+  });
+});
+
+describe("the verdict", () => {
+  it("reads criterion by criterion, each with its proof, and what was done unasked", async () => {
+    const { container } = mount("working");
+    const verdict = await screen.findByRole("region", { name: "Verdict" });
+    expect(within(verdict).getAllByText("Held").length).toBeGreaterThan(0);
+    expect(within(verdict).getByText("Not held")).toBeInTheDocument();
+    expect(
+      within(verdict).getByText(/passthrough_caps.rs:41, cap_blocks_new_request/),
+    ).toBeInTheDocument();
+    expect(within(verdict).getByText("Done without being asked")).toBeInTheDocument();
+    expect(within(verdict).getByText(/egress.rs without being asked/)).toBeInTheDocument();
+    expect(container.querySelector("a")).toBeNull();
+  });
+});
+
+describe("the pilot", () => {
+  it("offers no answer and no decision while the team just works", async () => {
+    mount("working");
+    await screen.findByText("Tasks");
+    expect(screen.queryByLabelText("Answer the pilot")).toBeNull();
+    expect(screen.queryByLabelText(/new cards/)).toBeNull();
+    expect(calls("code_team_loop_decide")).toHaveLength(0);
+  });
+
+  it("records the answer, then resumes by the checked path, in that order", async () => {
+    mount("answer");
+    const user = userEvent.setup();
+    const box = await screen.findByLabelText("Answer the pilot");
+    await user.type(box, "Cut the stream.");
+    await user.click(screen.getByRole("button", { name: "Send your answer" }));
+    await waitFor(() => expect(calls("code_team_loop_decide")).toHaveLength(1));
+    const order = lab.calls
+      .map((call) => call.cmd)
+      .filter((cmd) => cmd === "code_team_card_answer" || cmd === "code_team_loop_decide");
+    expect(order).toEqual(["code_team_card_answer", "code_team_loop_decide"]);
+    expect(calls("code_team_card_answer")[0].args).toMatchObject({
+      taskId: "task-3",
+      question: 1,
+      text: "Cut the stream.",
+    });
+    expect(calls("code_team_loop_decide")[0].args).toMatchObject({
+      mandateId: TEAM_MANDATE,
+      action: "resume",
+    });
+  });
+
+  it("sends a replan for the task the coder gave back, and a stop", async () => {
+    mount("decision");
+    const user = userEvent.setup();
+    const box = await screen.findByLabelText("The pilot's new cards for this task");
+    await user.type(box, "cards");
+    await user.click(screen.getByRole("button", { name: "Replace the task with these cards" }));
+    await waitFor(() => expect(calls("code_team_loop_decide")).toHaveLength(1));
+    expect(calls("code_team_loop_decide")[0].args).toMatchObject({
+      action: "replan",
+      taskId: "task-3",
+      text: "cards",
+    });
+    await user.click(screen.getByRole("button", { name: "Stop the team" }));
+    await waitFor(() => expect(calls("code_team_loop_decide")).toHaveLength(2));
+    expect(calls("code_team_loop_decide")[1].args).toMatchObject({ action: "stop" });
+  });
+
+  it("does not offer a stop while the team is not waiting for the person", async () => {
+    mount("working");
+    const stop = await screen.findByRole("button", { name: "Stop the team" });
+    expect(stop).toBeDisabled();
+  });
+});
+
+describe("the start", () => {
+  it("shows the quote by role before it offers the start, and starts nothing alone", async () => {
+    mount(null);
+    const start = await screen.findByRole("button", { name: "Start the team" });
+    expect(await screen.findByText(/Estimate: \$1\.94, to be measured/)).toBeInTheDocument();
+    expect(screen.getAllByText(/\$1\.40/).length).toBeGreaterThan(0);
+    expect(start).toBeDisabled();
+    expect(calls("code_team_loop_start")).toHaveLength(0);
+  });
+
+  it("is offered only when the window can make the team's turns", async () => {
+    mount(null);
+    const user = userEvent.setup();
+    const start = await screen.findByRole("button", { name: "Start the team" });
+    await screen.findByText(/Estimate:/);
+    expect(await screen.findByText(/cannot make the team's turns yet/)).toBeInTheDocument();
+    await user.click(start);
+    expect(calls("code_team_loop_start")).toHaveLength(0);
+    cleanup();
+    registerTeamTurnExecutor(async () => ({
+      reply: "x",
+      session: null,
+      costUsd: 0,
+      inputTokens: null,
+      outputTokens: null,
+    }));
+    mount(null);
+    await screen.findByText(/Estimate:/);
+    const ready = screen.getByRole("button", { name: "Start the team" });
+    await waitFor(() => expect(ready).toBeEnabled());
+    await user.click(ready);
+    await waitFor(() => expect(calls("code_team_loop_start")).toHaveLength(1));
+    expect(calls("code_team_loop_start")[0].args).toMatchObject({
+      mandateId: TEAM_MANDATE,
+      composition: "confidential",
+      confirmed: false,
+    });
+  });
+
+  it("offers nothing to start until the quote has come back, even when the window can make turns", async () => {
+    registerTeamTurnExecutor(async () => ({
+      reply: "x",
+      session: null,
+      costUsd: 0,
+      inputTokens: null,
+      outputTokens: null,
+    }));
+    state.view = null;
+    let release: (value: unknown) => void = () => undefined;
+    const slow = new Promise((resolve) => {
+      release = resolve;
+    });
+    lab = installLabBridge({ ...teamHandlers(state), code_team_loop_quote: () => slow });
+    render(<TeamSurface mandateId={TEAM_MANDATE} />);
+    const start = await screen.findByRole("button", { name: "Start the team" });
+    await screen.findByRole("list", { name: "Tasks" });
+    expect(screen.queryByText(/Estimate:/)).toBeNull();
+    expect(start).toBeDisabled();
+    await userEvent.setup().click(start);
+    expect(calls("code_team_loop_start")).toHaveLength(0);
+    await act(async () => release(LAB_QUOTE));
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(screen.getByText(/Estimate: \$1\.94/)).toBeInTheDocument();
+  });
+
+  it("needs the person's yes to a quote above the cards' budgets", async () => {
+    registerTeamTurnExecutor(async () => ({
+      reply: "x",
+      session: null,
+      costUsd: 0,
+      inputTokens: null,
+      outputTokens: null,
+    }));
+    mount(null, { ...LAB_QUOTE, overBudget: true, budgetUsd: 1 });
+    const user = userEvent.setup();
+    await screen.findByText(/Estimate:/);
+    const start = screen.getByRole("button", { name: "Start the team" });
+    expect(start).toBeDisabled();
+    await user.click(screen.getByRole("checkbox"));
+    await waitFor(() => expect(start).toBeEnabled());
+    await user.click(start);
+    await waitFor(() => expect(calls("code_team_loop_start")).toHaveLength(1));
+    expect(calls("code_team_loop_start")[0].args).toMatchObject({ confirmed: true });
+  });
+});
+
+describe("what makes it read again", () => {
+  it("reads the rows on both events and when the window comes back, never on a clock", async () => {
+    mount("working");
+    await screen.findByText("Tasks");
+    const base = calls("code_team_loop_status").length;
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await waitFor(() => expect(calls("code_team_loop_status").length).toBe(base + 1));
+    await act(async () => lab.emit(TEAM_CHANGED_EVENT, { mandateId: TEAM_MANDATE }));
+    await waitFor(() => expect(calls("code_team_loop_status").length).toBe(base + 2));
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(calls("code_team_loop_status").length).toBe(base + 3));
+  });
+
+  it("shows a loop it cannot read whole as not readable, never in part", async () => {
+    state.view = { ...labTeamView("working"), status: "dreaming" as never };
+    lab = installLabBridge(teamHandlers(state));
+    render(<TeamSurface mandateId={TEAM_MANDATE} />);
+    expect(await screen.findByRole("button", { name: "Start the team" })).toBeInTheDocument();
+    expect(screen.queryByText("Tasks")).toBeNull();
+  });
+});
+
+describe("the dock's tab", () => {
+  it("finds the mandate of the chat's session", async () => {
+    state.view = labTeamView("working");
+    lab = installLabBridge({
+      ...teamHandlers(state),
+      council_cycle_for_session: () => ({ id: TEAM_MANDATE }),
+    });
+    render(<TeamPanel sessionId="s1" />);
+    expect(await screen.findByRole("region", { name: "Roles of the team" })).toBeInTheDocument();
+    expect(calls("council_cycle_for_session")[0].args).toEqual({ sessionId: "s1" });
+  });
+
+  it("says a chat with no mandate has no team yet", async () => {
+    lab = installLabBridge({ ...teamHandlers(state), council_cycle_for_session: () => null });
+    render(<TeamPanel sessionId="s1" />);
+    expect(await screen.findByText(/starts from a mandate the council issued/)).toBeInTheDocument();
+  });
+});
+
+describe("on the phone", () => {
+  it("shows the queue and a question of the pilot, and offers no gesture", () => {
+    const { container } = render(<TeamPhone team={labTeamDigest("answer")} />);
+    expect(screen.getByRole("region", { name: "Team" })).toBeInTheDocument();
+    expect(screen.getByText(/Should a low balance cut a stream/)).toBeInTheDocument();
+    expect(screen.getByText("Answer on your computer.")).toBeInTheDocument();
+    expect(container.querySelector("button, textarea, input, a")).toBeNull();
+  });
+
+  it("shows nothing of a digest from a later build, and says so", () => {
+    render(
+      <TeamPhone
+        team={{ ...labTeamDigest("answer"), v: 2, ask: { n: 3, text: "SECRET QUESTION" } }}
+      />,
+    );
+    expect(screen.getByText(/cannot be read on the phone/)).toBeInTheDocument();
+    expect(screen.queryByText(/SECRET QUESTION/)).toBeNull();
+  });
+
+  it("fails closed on a digest it cannot read whole", () => {
+    render(<TeamPhone team={{ status: "running" }} />);
+    expect(screen.getByText(/cannot be read on the phone/)).toBeInTheDocument();
+    expect(screen.queryByText("Tasks")).toBeNull();
+  });
+});
+
+describe("the window's turns", () => {
+  it("make the turn the desktop asked for and report it, whole, by the command", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    const made: string[] = [];
+    registerTeamTurnExecutor(async (turn) => {
+      made.push(turn.lineId);
+      return { reply: "Done.", session: "s-9", costUsd: 0.2, inputTokens: 10, outputTokens: 5 };
+    });
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await waitFor(() => expect(calls("code_team_loop_report")).toHaveLength(1));
+    expect(made).toEqual(["line-turn-1"]);
+    expect(calls("code_team_loop_report")[0].args).toEqual({
+      report: {
+        lineId: "line-turn-1",
+        reply: "Done.",
+        session: "s-9",
+        costUsd: 0.2,
+        inputTokens: 10,
+        outputTokens: 5,
+        error: null,
+      },
+    });
+  });
+
+  it("report a turn that failed as failed, with nothing said of its cost", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    registerTeamTurnExecutor(async () => {
+      throw new Error("the runtime went away");
+    });
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await waitFor(() => expect(calls("code_team_loop_report")).toHaveLength(1));
+    expect(calls("code_team_loop_report")[0].args).toEqual({
+      report: {
+        lineId: "line-turn-1",
+        reply: null,
+        session: null,
+        costUsd: null,
+        inputTokens: null,
+        outputTokens: null,
+        error: "the runtime went away",
+      },
+    });
+  });
+
+  it("never report a turn they did not make, and say so", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await waitFor(() => expect(teamTurnState().unmade).toEqual(["line-turn-1"]));
+    expect(calls("code_team_loop_report")).toHaveLength(0);
+  });
+
+  it("make a turn once when the same one is asked twice, and ignore what is not a turn", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    let release: () => void = () => undefined;
+    let count = 0;
+    registerTeamTurnExecutor(async () => {
+      count += 1;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return { reply: "x", session: null, costUsd: 0.1, inputTokens: null, outputTokens: null };
+    });
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await act(async () => lab.emit(TEAM_EVENT, { nonsense: true }));
+    expect(count).toBe(1);
+    expect(teamTurnState().unreadable).toBe(1);
+    release();
+    await waitFor(() => expect(calls("code_team_loop_report")).toHaveLength(1));
+  });
+});

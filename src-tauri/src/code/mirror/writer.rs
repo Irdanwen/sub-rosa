@@ -156,6 +156,7 @@ async fn private(
 /// only when one of them changed.
 const COMPARED: &[&str] = &[
     "sandboxed",
+    "team",
     "device_id",
     "title",
     "project",
@@ -182,6 +183,9 @@ async fn write(
     let Some(id) = object_id(run_id) else {
         return Ok(());
     };
+    // The team's queue is read before the write transaction opens: it reads
+    // other tables, and the transaction holds the mirror's alone.
+    let team = super::team_writer::digest_of_run(pool, run_id).await;
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
     let Some(run) = query(
         "SELECT folder, session_id, engine, mode, model, budget_usd, spent_usd, status,
@@ -336,6 +340,7 @@ async fn write(
                 .get::<Option<i64>, _>("sandboxed")
                 .map(|flag| i64::from(flag == 1))),
         ),
+        ("team", json!(team)),
     ] {
         row.insert(column.to_string(), value);
     }
@@ -348,6 +353,7 @@ async fn write(
         row.insert("project".into(), json!(""));
         rows.iter_mut().for_each(|step| step.files.clear());
         row.insert("steps".into(), json!(digest(&rows)));
+        row.insert("team".into(), Value::Null);
         if admit_row(&id, &row, None).is_err() {
             tracing::warn!("a run mirror was not written: it would not pass its own check");
             return Ok(());

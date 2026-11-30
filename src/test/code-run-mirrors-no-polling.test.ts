@@ -65,6 +65,11 @@ const CLOSED_MODULES = new Set([
   "src/lib/errors.ts",
   "src/components/mobile/StackHeader.tsx",
   "src/components/ui/EmptyState.tsx",
+  // Lot C7.6: the team's queue on the phone, read only. Both are sealed: the
+  // digest module imports the language module and JSON alone, and the screen
+  // imports the digest module and the language module.
+  "src/lib/code/team-digest.ts",
+  "src/components/mobile/screens/code/TeamPhone.tsx",
 ]);
 
 /// The shells that mount a reader without reading anything themselves (lot

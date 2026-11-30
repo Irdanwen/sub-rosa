@@ -17,6 +17,7 @@ import "./styles/studio.css";
 import "./styles/council.css";
 import "./styles/mobile.css";
 import "./styles/code-phone.css";
+import "./styles/code-team.css";
 import "./styles/preferences.css";
 
 declare global {

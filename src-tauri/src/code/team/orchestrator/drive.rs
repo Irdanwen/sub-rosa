@@ -623,6 +623,9 @@ async fn turn<E: Effects>(
     let floor = budget::estimate(price, prompt.len(), 1_000);
     detail["model"] = json!(model);
     detail["promptChars"] = json!(prompt.len());
+    // What a window is later handed to make: the registry holds the turn, so a
+    // window is told no more than a line id (lot C7.6).
+    detail["prompt"] = json!(prompt);
     detail["priceIn"] = json!(price.0);
     detail["priceOut"] = json!(price.1);
     let line = match ledger::intend(

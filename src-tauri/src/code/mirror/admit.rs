@@ -115,6 +115,13 @@ pub fn admit_row(object: &str, row: &Map<String, Value>, me: Option<&str>) -> Re
         Some(Value::Number(n)) if matches!(n.as_i64(), Some(0 | 1)) && n.is_i64() => {}
         _ => return Err(invalid()),
     }
+    // Lot C7.6: the team's queue, or null, or absent (a writer from before
+    // it): one bounded digest, closed like the rest.
+    match row.get("team") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(digest)) => super::team::check(digest)?,
+        Some(_) => return Err(invalid()),
+    }
     if let Some(device) = nullable(row, "device_id")? {
         if !safe_device(device) || me == Some(device) {
             return Err(invalid());

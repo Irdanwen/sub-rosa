@@ -1,0 +1,395 @@
+/* The team's surface (lot C7.6): the bar of the roles, the queue, the pilot,
+ * the folded lanes, the verdict. Tokens only. No motion: a lane opens at
+ * once, nothing here is animated (it is read many times a day). */
+
+.team-surface {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-5);
+  padding: var(--sp-5);
+  color: var(--foreground);
+  font-size: var(--fs-md);
+}
+
+.team-bar {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--card);
+}
+
+.team-roles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-role {
+  display: grid;
+  gap: var(--sp-1);
+  min-width: 150px;
+}
+
+.team-role-name {
+  font-weight: var(--fw-medium);
+}
+
+.team-role-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.team-model {
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+
+.team-privacy {
+  padding: 1px var(--sp-3);
+  border-radius: var(--r-sm);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.team-privacy[data-known="true"] {
+  color: var(--success);
+}
+
+.team-role-cost,
+.team-held,
+.team-note,
+.team-task-meta,
+.team-task-state,
+.team-proof-label,
+.team-author {
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.team-held {
+  margin-left: var(--sp-2);
+}
+
+.team-total {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-4);
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.team-composition {
+  font-weight: var(--fw-medium);
+}
+
+.team-maybe,
+.team-note[data-tone="warning"] {
+  color: var(--warning);
+}
+
+.team-note[data-tone="danger"] {
+  color: var(--destructive);
+}
+
+.team-status,
+.team-note {
+  margin: 0;
+}
+
+.team-columns {
+  display: grid;
+  grid-template-columns: minmax(200px, 1fr) minmax(0, 2fr);
+  gap: var(--sp-6);
+}
+
+.team-heading {
+  margin: 0 0 var(--sp-3);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-medium);
+}
+
+.team-tasks {
+  display: grid;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-task {
+  display: grid;
+  gap: var(--sp-1);
+  width: 100%;
+  min-height: var(--control-md);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+
+button.team-task {
+  cursor: pointer;
+}
+
+.team-task[aria-pressed="true"] {
+  background: var(--card);
+  box-shadow: var(--shadow-sm);
+}
+
+.team-task:focus-visible,
+.team-lane-head:focus-visible,
+.team-choice:focus-visible,
+.team-link:focus-visible {
+  outline: 2px solid var(--ring-focus);
+  outline-offset: 1px;
+}
+
+.team-task-title {
+  font-weight: var(--fw-medium);
+}
+
+.team-detail {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-5);
+  min-width: 0;
+}
+
+.team-pilot {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.team-bubble {
+  display: grid;
+  gap: var(--sp-1);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+}
+
+.team-bubble[data-author="person"] {
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.team-text {
+  margin: 0;
+  font: inherit;
+  font-size: var(--fs-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.team-failing,
+.team-proof {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+}
+
+.team-link {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.team-form {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.team-label {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+.team-input {
+  width: 100%;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  resize: vertical;
+}
+
+.team-lanes {
+  display: grid;
+  gap: var(--sp-2);
+}
+
+.team-lane {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.team-lane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
+  width: 100%;
+  min-height: var(--control-md);
+  padding: var(--sp-3) var(--sp-4);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.team-lane-title {
+  font-weight: var(--fw-medium);
+}
+
+.team-lane-summary {
+  flex: 1;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+}
+
+.team-lane-state {
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.team-lane-body {
+  display: grid;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+
+.team-verdict {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.team-criteria {
+  display: grid;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.team-criteria li {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+
+.team-criterion-status {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-medium);
+}
+
+li[data-status="satisfied"] > .team-criterion-status {
+  color: var(--success);
+}
+
+li[data-status="unsatisfied"] > .team-criterion-status,
+li[data-status="outside"] > .team-criterion-status {
+  color: var(--destructive);
+}
+
+.team-proof-label {
+  margin: 0;
+}
+
+.team-start {
+  display: grid;
+  gap: var(--sp-4);
+  padding: var(--sp-5);
+}
+
+.team-compositions {
+  display: inline-flex;
+  gap: var(--sp-2);
+}
+
+.team-choice {
+  min-height: var(--control-md);
+  padding: 0 var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: none;
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.team-choice[aria-pressed="true"] {
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-sm);
+}
+
+.team-quote {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+}
+
+.team-quote p {
+  margin: 0;
+}
+
+.team-check {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: center;
+}
+
+.team-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+
+/* The phone's read-only queue: one column, every target at least 44 pt. */
+.team-phone {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.team-phone .team-columns {
+  grid-template-columns: 1fr;
+}
+
+.team-phone .team-task {
+  min-height: 44px;
+}
+
+@media (max-width: 720px) {
+  .team-columns {
+    grid-template-columns: 1fr;
+  }
+
+  .team-input {
+    font-size: 16px;
+  }
+}

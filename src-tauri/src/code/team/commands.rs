@@ -156,10 +156,12 @@ pub async fn code_team_loop_start(
         },
     )
     .await?;
-    let pool = repos.pool.clone();
-    tauri::async_runtime::spawn(async move {
-        orchestrator::drive::drive(&pool, &fx, &mandate_id).await;
-    });
+    tauri::async_runtime::spawn(orchestrator::reader::drive_then_announce(
+        app,
+        repos.pool.clone(),
+        fx,
+        mandate_id,
+    ));
     Ok(quote)
 }
 
@@ -197,6 +199,9 @@ pub async fn code_team_loop_report(
     let repos = crate::commands::repositories(&app).await?;
     let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
     orchestrator::drive::report_turn(&repos.pool, &fx, &report).await?;
+    if let Some(line) = orchestrator::ledger::line(&repos.pool, &report.line_id).await? {
+        let _ = crate::code::mirror::refresh_team(&repos.pool, &line.mandate_id).await;
+    }
     Ok(())
 }
 
@@ -240,6 +245,7 @@ pub async fn code_team_loop_decide(
         }
         _ => return Err(loop_error("Unknown decision.")),
     };
+    let _ = crate::code::mirror::refresh_team(&repos.pool, &mandate_id).await;
     Ok(format!("{drove:?}"))
 }
 
@@ -251,5 +257,79 @@ pub async fn code_team_loop_status(
     mandate_id: String,
 ) -> Result<serde_json::Value, AppError> {
     let repos = crate::commands::repositories(&app).await?;
-    orchestrator::drive::view(&repos.pool, &mandate_id).await
+    orchestrator::reader::view(&repos.pool, &mandate_id).await
+}
+
+/// The quote by role for a composition, before anything starts: what the
+/// surface shows before it offers the start. Nothing is written or spent.
+#[tauri::command]
+pub async fn code_team_loop_quote(
+    app: AppHandle,
+    mandate_id: String,
+    composition: String,
+) -> Result<serde_json::Value, AppError> {
+    let roster = code_team_roster(app.clone(), composition).await?;
+    let seats: Vec<orchestrator::ledger::SeatRow> = roster
+        .seats
+        .iter()
+        .map(|seat| orchestrator::ledger::SeatRow {
+            role: seat.role.clone(),
+            model: seat.model.clone(),
+        })
+        .collect();
+    let repos = crate::commands::repositories(&app).await?;
+    let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
+    orchestrator::reader::preview(
+        &repos.pool,
+        &|model: &str| orchestrator::drive::Effects::price(&fx, model),
+        &mandate_id,
+        &seats,
+    )
+    .await
+}
+
+/// One line's text, read when a lane is opened: a model's reply and what
+/// the app found, bounded.
+#[tauri::command]
+pub async fn code_team_loop_lane(
+    app: AppHandle,
+    line_id: String,
+) -> Result<serde_json::Value, AppError> {
+    let repos = crate::commands::repositories(&app).await?;
+    orchestrator::reader::lane(&repos.pool, &line_id).await
+}
+
+/// Whether this window can have a team's turns made: the code command line is
+/// beside the app, and the jail engages here. Without both, no team starts.
+#[tauri::command]
+pub fn code_team_turn_ready() -> bool {
+    orchestrator::executor::CliOperator::find(None).is_some()
+        && crate::hermes_bridge::code_runtime::possible()
+}
+
+/// Makes the turn the loop asked of the window (`june://code-team`), on the
+/// role's own model, and returns what to report: the reply and the cost read,
+/// or no cost when it is not known. The window sends the line's id and
+/// nothing else: the turn is rebuilt from the registry and claimed there
+/// (`executor::claim`), so a window is never believed about it.
+#[tauri::command]
+pub async fn code_team_turn(
+    app: AppHandle,
+    line_id: String,
+) -> Result<orchestrator::executor::TurnOutput, AppError> {
+    use orchestrator::executor::{run_claimed, CliOperator};
+    let repos = crate::commands::repositories(&app).await?;
+    let data_dir = crate::app_paths::app_data_dir(&app).ok();
+    let Some(operator) = CliOperator::find(data_dir) else {
+        return Err(loop_error(
+            "The code command line is not beside the app: no turn can be made.",
+        ));
+    };
+    let catalog: std::collections::HashMap<String, Option<String>> =
+        crate::june_api::list_models("text")
+            .await
+            .map(|models| models.into_iter().map(|m| (m.id, m.privacy)).collect())
+            .unwrap_or_default();
+    let privacy = |model: &str| catalog.get(model).cloned().flatten();
+    run_claimed(&repos.pool, &operator, &privacy, &line_id).await
 }

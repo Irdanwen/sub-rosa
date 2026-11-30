@@ -121,8 +121,10 @@ pub mod budget;
 pub mod decision;
 pub mod drive;
 pub mod effects;
+pub mod executor;
 pub mod ledger;
 pub mod plan;
+pub mod reader;
 pub mod surface;
 pub mod turns;
 pub mod verdict;
@@ -136,6 +138,8 @@ mod decision_tests;
 #[cfg(test)]
 mod drive_tests;
 #[cfg(test)]
+mod executor_tests;
+#[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]
 mod money_tests;
@@ -143,6 +147,8 @@ mod money_tests;
 mod plan_tests;
 #[cfg(test)]
 mod race_tests;
+#[cfg(test)]
+mod reader_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]

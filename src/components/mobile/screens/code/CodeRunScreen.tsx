@@ -32,6 +32,7 @@ import {
 import { EmptyState } from "../../../ui/EmptyState";
 import { StackHeader } from "../../StackHeader";
 import { phaseLabel } from "./CodeRunsScreen";
+import { TeamPhone } from "./TeamPhone";
 
 function clock(at: string) {
   const date = new Date(at);
@@ -391,6 +392,7 @@ export function CodeRunScreen({
             <SandboxNote state={sandboxState(run)} />
           </section>
         ) : null}
+        {run?.team ? <TeamPhone team={run.team} /> : null}
 
         {approvals.map((request) => (
           <ApprovalCard
