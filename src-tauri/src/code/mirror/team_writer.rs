@@ -88,34 +88,16 @@ pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<St
     check(&digest).ok().map(|()| digest)
 }
 
-/// The digest of the team that works `run_id`: the mandate whose chat the
-/// run belongs to. `None` for a run no team works.
-pub async fn digest_of_run(pool: &SqlitePool, run_id: &str) -> Option<String> {
-    let session: Option<String> = query("SELECT session_id FROM code_runs WHERE id = ?1")
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await
-        .ok()??
-        .get("session_id");
-    let mandate: String = query(
-        "SELECT m.id FROM council_mandates m JOIN code_team_loops l ON l.mandate_id = m.id
-         WHERE m.session_id = ?1 ORDER BY m.created_at DESC LIMIT 1",
-    )
-    .bind(session?)
-    .fetch_optional(pool)
-    .await
-    .ok()??
-    .get("id");
-    digest_of_mandate(pool, &mandate).await
-}
-
-/// Rewrites the mirror of the run a team works, now: the loop moved. A
-/// mandate whose chat has no run, or no mirror to write, does nothing.
+/// Writes the team's queue on the mirror of the run a team works, now: the
+/// loop moved. The run's own refresh never touches this column, so the two
+/// writes cannot race each other. A mandate whose chat has no run does
+/// nothing.
 ///
 /// # Errors
 ///
 /// A database that cannot be read or written.
 pub async fn refresh_team(pool: &SqlitePool, mandate_id: &str) -> Result<(), AppError> {
+    let failed = |error: sqlx::error::Error| AppError::new("code_mirror_failed", error.to_string());
     let run: Option<String> = query(
         "SELECT r.id FROM code_runs r JOIN council_mandates m ON m.session_id = r.session_id
          WHERE m.id = ?1 ORDER BY r.created_at DESC LIMIT 1",
@@ -123,10 +105,28 @@ pub async fn refresh_team(pool: &SqlitePool, mandate_id: &str) -> Result<(), App
     .bind(mandate_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| AppError::new("code_mirror_failed", error.to_string()))?
+    .map_err(failed)?
     .map(|row| row.get("id"));
-    match run {
-        Some(run) => super::super::mirror::flush(pool, &run).await,
-        None => Ok(()),
+    let Some(run) = run else {
+        return Ok(());
+    };
+    // The mirror exists first (a run's refresh writes it, or does not for a
+    // private run, and then there is nothing to say).
+    super::super::mirror::flush(pool, &run).await?;
+    let digest = digest_of_mandate(pool, mandate_id).await;
+    let at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let written = query(
+        "UPDATE code_run_mirrors SET team = ?1, updated_at = ?2 WHERE run_id = ?3 AND team IS NOT ?1",
+    )
+    .bind(digest)
+    .bind(at)
+    .bind(&run)
+    .execute(pool)
+    .await
+    .map_err(failed)?
+    .rows_affected();
+    if written > 0 {
+        crate::account::poke();
     }
+    Ok(())
 }
