@@ -64,6 +64,11 @@ mod fake_service {
         pub blob_gets: usize,
         pub blob_puts: usize,
         pub blob_deletes: usize,
+        /// Device-code sign-ins and pairings (lot C6.4's machine trial):
+        /// a sign-in is approved at once and names its device; a pairing
+        /// holds the envelope an unlocked device sealed for it.
+        pub logins: std::collections::BTreeMap<String, String>,
+        pub pairings: std::collections::BTreeMap<String, Option<String>>,
     }
 
     #[derive(Clone, Debug)]
@@ -80,7 +85,12 @@ mod fake_service {
 
     impl Service {
         pub async fn start() -> Service {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            Self::start_at("127.0.0.1:0").await
+        }
+        /// On a port of the caller's (the machine trial of lot C6.4, which
+        /// a NUC reaches through a tunnel to this Mac's loopback).
+        pub async fn start_at(address: &str) -> Service {
+            let listener = tokio::net::TcpListener::bind(address).await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let journal = Arc::new(Mutex::new(Journal {
                 wait_for: Duration::from_secs(2),
@@ -273,6 +283,103 @@ mod fake_service {
                 )
             }
             ("GET", "/api/v1/devices") => ("200 OK", Ok(json!(journal.lock().await.devices))),
+            // Lot C6.4's machine trial: sign-in by device code, approved
+            // at once, and the pairing relay of ADR-0050 (it carries the
+            // envelope and reads nothing).
+            ("POST", "/api/v1/device-login") => {
+                let parsed: Value = serde_json::from_slice(body).unwrap_or_default();
+                let name = parsed["device_name"]
+                    .as_str()
+                    .unwrap_or("server")
+                    .to_string();
+                let request = uuid::Uuid::new_v4().to_string();
+                let device = if name.contains("phone") {
+                    "phone"
+                } else {
+                    "nuc"
+                };
+                journal
+                    .lock()
+                    .await
+                    .logins
+                    .insert(request.clone(), device.to_string());
+                let base = format!(
+                    "http://{}",
+                    stream
+                        .local_addr()
+                        .map(|a| a.to_string())
+                        .unwrap_or_default()
+                );
+                (
+                    "200 OK",
+                    Ok(
+                        json!({"request_id":request,"verification_uri":format!("{base}/device"),"user_code":"TRIAL-0001","expires_at":(chrono::Utc::now()+chrono::Duration::minutes(15)).to_rfc3339(),"interval_seconds":2}),
+                    ),
+                )
+            }
+            ("POST", "/api/v1/device-login/exchange") => {
+                let parsed: Value = serde_json::from_slice(body).unwrap_or_default();
+                let request = parsed["request_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                match journal.lock().await.logins.remove(&request) {
+                    Some(device) => {
+                        let later = (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339();
+                        (
+                            "200 OK",
+                            Ok(
+                                json!({"account":{"id":"account-one","email":"one@example.test","created_at":"now"},"access_token":device,"refresh_token":"r","expires_at":later,"refresh_expires_at":later,"device_id":device,"device_secret":crypto::encode(&*crypto::random_key())}),
+                            ),
+                        )
+                    }
+                    None => ("404 Not Found", Err("not_found")),
+                }
+            }
+            ("GET", "/api/v1/vault") => ("200 OK", Ok(json!({}))),
+            ("POST", "/api/v1/pairing") => {
+                let parsed: Value = serde_json::from_slice(body).unwrap_or_default();
+                let request = parsed["request_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                journal.lock().await.pairings.insert(request, None);
+                (
+                    "200 OK",
+                    Ok(
+                        json!({"expires_at":(chrono::Utc::now()+chrono::Duration::seconds(300)).to_rfc3339()}),
+                    ),
+                )
+            }
+            (method, pairing) if pairing.starts_with("/api/v1/pairing/") => {
+                let rest = pairing.trim_start_matches("/api/v1/pairing/");
+                let (id, approve) = match rest.strip_suffix("/approve") {
+                    Some(id) => (id.to_string(), true),
+                    None => (rest.to_string(), false),
+                };
+                let mut j = journal.lock().await;
+                match (method, approve) {
+                    ("POST", true) => {
+                        let parsed: Value = serde_json::from_slice(body).unwrap_or_default();
+                        match j.pairings.get_mut(&id) {
+                            Some(slot) => {
+                                *slot = parsed["envelope"].as_str().map(str::to_string);
+                                ("200 OK", Ok(json!({})))
+                            }
+                            None => ("404 Not Found", Err("not_found")),
+                        }
+                    }
+                    ("GET", false) => match j.pairings.get(&id) {
+                        Some(envelope) => ("200 OK", Ok(json!({"envelope":envelope}))),
+                        None => ("404 Not Found", Err("not_found")),
+                    },
+                    ("DELETE", false) => {
+                        j.pairings.remove(&id);
+                        ("200 OK", Ok(json!({})))
+                    }
+                    _ => ("404 Not Found", Err("not_found")),
+                }
+            }
             ("GET", "/api/v1/blobs") => {
                 let j = journal.lock().await;
                 let limit: usize = params

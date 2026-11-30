@@ -4,6 +4,7 @@
 # not installed (CI). One line per file: sha256, two spaces, path. The test
 # checks these against the installed runtime whenever one is present.
 15303e745e89755b85b25030edd056bb818a8baaf44ffe28575a3b3a33be76d9  agent/file_safety.py
+67dc32beba27185ffe1641320acc2e94c16a830ffbaaade25db6a6d32487f650  agent/verification_stop.py
 1bdb490cfe3c7b98073c4efcc65d30282a3c6c5bbf646dfe896255f24eb5ed01  hermes_cli/_subprocess_compat.py
 dacf56fbaf53871057044131922ba0040ce144d10c0ac19c843e091e2f4547b5  hermes_constants.py
 0a814a2aad3162bbd926b0e47a499f43b4b1013c1b926076b2aa2cb31279e92a  tools/binary_extensions.py

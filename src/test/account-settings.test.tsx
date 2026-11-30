@@ -11,18 +11,22 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   openExternalUrl: vi.fn(),
   carpeDiemGetSettings: vi.fn(async () => ({ hasApiKey: false })),
-  listeners: new Map<string, (event: { payload: unknown }) => void>(),
+  // Every listener of an event (the section, and the phones' keys card of
+  // lot C6.3, both hear `subrosa://sync-updated`).
+  listeners: new Map<string, Set<(event: { payload: unknown }) => void>>(),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async (event: string, handler: (event: { payload: unknown }) => void) => {
-    mocks.listeners.set(event, handler);
-    return () => mocks.listeners.delete(event);
+    const set = mocks.listeners.get(event) ?? new Set();
+    set.add(handler);
+    mocks.listeners.set(event, set);
+    return () => set.delete(handler);
   }),
 }));
 /** The native side finishes a sign-in and says so; nothing here polls. */
 const emit = async (event: string, payload?: unknown) => {
   await act(async () => {
-    mocks.listeners.get(event)?.({ payload });
+    for (const handler of mocks.listeners.get(event) ?? []) handler({ payload });
   });
 };
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
@@ -247,6 +251,30 @@ describe("Account settings", () => {
     state = { ...connected };
     await emit("subrosa://account-updated");
     expect(await screen.findByText("person@example.com")).toBeInTheDocument();
+  });
+
+  // Pass 3 of C6.3 (M3): the shell that mounts the Mac's key card, by its
+  // behaviour: the card reads the keys on mount, not once more in thirty
+  // minutes without a synchronisation event, then once more when one comes.
+  it("mounts the phone key card that reads on the sync event, never on a clock", async () => {
+    state = { ...connected, sync_enabled: true };
+    vi.useFakeTimers();
+    try {
+      render(<AccountSettingsSection />);
+      const keyReads = () =>
+        mocks.invoke.mock.calls.filter(([name]) => name === "code_approval_keys_list").length;
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+      const mounted = keyReads();
+      expect(mounted).toBe(1);
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+      expect(keyReads()).toBe(mounted);
+      await emit("subrosa://sync-updated", {});
+      for (let i = 0; i < 10; i++) await vi.advanceTimersByTimeAsync(0);
+      expect(keyReads()).toBe(mounted + 1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says plainly when a sign-in it did not start comes back", async () => {

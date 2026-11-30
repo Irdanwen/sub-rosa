@@ -23,6 +23,7 @@ pub mod assignments;
 pub mod assistants;
 pub mod audio;
 pub mod background;
+pub mod bible;
 #[cfg(desktop)]
 pub mod browser_extension;
 pub mod calendar;
@@ -107,39 +108,36 @@ pub mod research;
 pub mod rewrite_stream;
 pub mod saved_items;
 pub mod scan;
+pub mod score;
+#[cfg(desktop)]
+pub mod screen_awareness;
 pub mod share_inbox;
 #[cfg(target_os = "ios")]
 pub mod share_ios;
 pub mod shareable;
+pub mod shotlist;
 pub mod skill_packs;
 pub mod spotlight;
 pub mod sse_lines;
 pub mod storefront;
 #[cfg(desktop)]
 pub mod stream_relay;
+pub mod studio_actions;
+pub mod studio_ai;
+pub mod studio_library;
+pub mod studio_project;
+pub mod studio_workflows;
 pub mod study;
 pub mod temporary_chat;
 #[cfg(test)]
 mod test_python;
 #[cfg(desktop)]
 pub mod theme_icon;
+pub mod timeline; // a bundle's file work builds everywhere; the desktop alone picks its folder
 #[cfg(desktop)]
 pub mod updates;
 pub mod voice;
 pub mod watch_relay;
-// Writing a timeline bundle to disk: plain file work, so it builds everywhere
-// even though only the desktop offers a folder picker to reach it.
-pub mod bible;
-pub mod score;
-#[cfg(desktop)]
-pub mod screen_awareness;
-pub mod shotlist;
-pub mod studio_actions;
-pub mod studio_ai;
-pub mod studio_library;
-pub mod studio_project;
-pub mod studio_workflows;
-pub mod timeline;
 pub mod win_console;
 pub mod workflow_actions;
 
@@ -246,13 +244,10 @@ pub fn run() {
             .plugin(tauri_plugin_fs::init());
     }
 
-    // Single-instance MUST register before the deep-link plugin so it owns
-    // the second-launch handoff: when a deep link fires while the app is
-    // already running, the OS launches a new instance, single-instance
-    // forwards argv (which includes the URL on macOS) to the live instance,
-    // and tauri-plugin-single-instance's `deep-link` feature wires that into
-    // the deep-link plugin's `on_open_url` event so we hear one signal in
-    // both cold-launch and warm-launch cases.
+    // Single-instance MUST register before the deep-link plugin: a deep link
+    // to a running app launches a second instance, whose argv (the URL on
+    // macOS) single-instance forwards, and its `deep-link` feature wires it
+    // into `on_open_url`: one signal on cold and warm launches alike.
     #[cfg(desktop)]
     {
         if should_register_single_instance_plugin() {
@@ -268,9 +263,7 @@ pub fn run() {
     }
 
     let builder = builder
-        // deep-link registers immediately after single-instance to keep the
-        // single-instance -> deep-link handoff (documented above) adjacent and
-        // obvious; process/updater are order-independent so they follow.
+        // deep-link registers right after single-instance (handoff documented above).
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -282,11 +275,9 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // Launch-at-login. LaunchAgent (not AppleScript) so the entry
-        // survives macOS upgrades and shows up under System Settings ->
-        // General -> Login Items. Enabling/disabling stays a user action in
-        // Settings and onboarding; registering the plugin alone changes
-        // nothing.
+        // Launch-at-login. LaunchAgent (not AppleScript): the entry survives macOS
+        // upgrades and shows in System Settings -> General -> Login Items. Turning
+        // it on stays the person's action (Settings, onboarding), not the plugin's.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -729,8 +720,14 @@ pub fn run() {
             code::surface::terminal::code_terminal_close,
             code::surface::modes::code_run_mode,
             code::surface::modes::code_run_set_mode,
+            code::surface::modes::code_auto_person_said,
             code::surface::modes::code_plan_read,
             code::surface::modes::code_plan_approve,
+            code::meeting::commands::code_meeting_propose,
+            code::meeting::commands::code_meeting_for_note,
+            code::meeting::commands::code_meeting_accept,
+            code::meeting::commands::code_meeting_bind,
+            code::meeting::commands::code_meeting_branched,
             code::surface::files::code_file_save,
             code::surface::files::code_editors,
             code::surface::files::code_open_in_editor,
@@ -753,6 +750,8 @@ pub fn run() {
             code::guard::commands::code_run_guard,
             code::guard::commands::code_run_set_budget,
             code::egress_proxy::commands::code_run_network,
+            code::provenance::code_run_provenance,
+            code::bundle::commands::code_bundle_share,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
@@ -760,6 +759,8 @@ pub fn run() {
             code::prompts::code_prompt_block,
             code::checks::trust::code_trust_confirm,
             code::rules::commands::code_rules_keep,
+            code::learned::commands::code_learned_rules,
+            code::rules::commands::code_auto_verdict,
             code::trust::commands::code_project_trust_status,
             code::trust::commands::code_project_trust_decide,
             code::rules::commands::code_secret_marks,
@@ -842,6 +843,10 @@ pub fn run() {
             code::team::commands::code_team_cards_create,
             code::team::commands::code_team_cards,
             code::team::commands::code_team_card_answer,
+            code::phone::code_phone_send,
+            code::phone::code_phone_turns_list,
+            code::phone::desk::code_phone_turn_claim,
+            code::phone::desk::code_phone_turn_report,
             account::account_restore_deleted,
             account::account_storage_status,
             account::account_storage_set_sending,
@@ -1335,6 +1340,8 @@ pub fn run() {
         code::approvals::code_approval_key_enroll,
         code::approvals::code_approval_keys_list,
         code::approvals::code_approval_key_revoke,
+        code::phone::code_phone_send,
+        code::phone::code_phone_turns_list,
         account::account_restore_deleted,
         account::account_storage_status,
         account::account_storage_set_sending,
@@ -1460,8 +1467,7 @@ pub fn run() {
             {
                 setup_app_menu(app)?;
                 menu_bar::setup(app)?;
-                // The conversations that received a secret's content, read
-                // from the start, before any runtime (lot C3.5).
+                // Chats that received a secret's content, read before any runtime (C3.5).
                 if let Ok(dir) = app_paths::app_data_dir(app.handle()) {
                     code::rules::secret_sessions::use_dir(&dir);
                 }
@@ -1469,10 +1475,8 @@ pub fn run() {
             providers::setup(app);
             // Before anything can post a notification (ADR-0047 addendum).
             i18n::setup(app);
-            // Debug-only keychain self-test for mobile bring-up: the iOS
-            // keychain needs the app's signing identity/entitlements, which a
-            // bare test binary can't exercise. Logs a round-trip result to the
-            // console (`simctl launch --console`). Never compiled in release.
+            // Debug-only mobile keychain self-test (needs the app's signing
+            // identity, so no test binary can run it): logs a round trip.
             #[cfg(all(mobile, debug_assertions))]
             {
                 let probe = keyring::Entry::new("xyz.carpediem.subrosa.keychain-probe", "probe")
@@ -1484,17 +1488,14 @@ pub fn run() {
                     });
                 eprintln!("[subrosa] keychain probe: {probe:?}");
             }
-            // Debug-only: `SUBROSA_PYTHON_SELFTEST=1` runs the phone's Python
-            // checks (ADR-0086) through the real bridge once it answers.
+            // Debug-only: `SUBROSA_PYTHON_SELFTEST=1` runs the phone's Python checks (ADR-0086).
             #[cfg(debug_assertions)]
             agent_lite::python::selftest::spawn_if_requested(app.handle());
-            // Debug-only: `SUBROSA_VOICE_SELFTEST=1` runs the voice loop once
-            // against the real services, without a microphone (ADR-0093).
+            // Debug-only: `SUBROSA_VOICE_SELFTEST=1` runs the voice loop once (ADR-0093).
             #[cfg(debug_assertions)]
             voice::selftest::spawn_if_requested(app.handle());
-            // Pause an active recording when a call or Siri interrupts the
-            // audio session (the input goes silent anyway; a clean pause is
-            // resumable from the UI).
+            // Pause a recording when a call or Siri interrupts the audio
+            // session (the input goes silent anyway; a pause resumes).
             #[cfg(target_os = "ios")]
             audio::ios_session::install_interruption_observer();
             // Drop WKWebView's keyboard form-assistant bar (prev/next + Done);
@@ -1592,6 +1593,7 @@ pub fn run() {
                     dictation::stop_helper(app);
                     hermes_bridge::shutdown(app);
                     hermes_bridge::code_runtime::stop_all();
+                    code::provenance::settle_on_exit(); // ADR-0131, third pass
                 }
                 carpe_diem::sidecar::shutdown(app);
             }

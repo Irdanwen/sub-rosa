@@ -1463,6 +1463,97 @@ impl Store {
         Ok(found)
     }
 
+    /// Writes every file of `tree` under `dest`, a fresh folder of the
+    /// app's that is not the working folder (lot C8.1, pass 3: the clean
+    /// verdict's tree). Read from the store's own objects (`ls-tree`, then
+    /// `cat-file --batch`), written by the app: plain files only, a link
+    /// written as its text, a submodule left out, no attribute nor filter
+    /// of any kind (`export-ignore` included: git writes nothing here).
+    pub(crate) fn export(&self, tree: &str, dest: &Path) -> Result<(), AppError> {
+        let listing = self.git(&["ls-tree", "-r", "-z", tree])?;
+        let mut files: Vec<(String, String, bool)> = Vec::new();
+        for line in split_nul(&listing) {
+            let Some((meta, name)) = line.split_once('\t') else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            let (Some(mode), Some(kind), Some(sha)) = (meta.next(), meta.next(), meta.next())
+            else {
+                continue;
+            };
+            if kind != "blob" || relative_name(Path::new(name)).is_none() {
+                continue;
+            }
+            files.push((name.to_string(), sha.to_string(), mode == "100755"));
+        }
+        let mut input = String::new();
+        for (_, sha, _) in &files {
+            input.push_str(sha);
+            input.push('\n');
+        }
+        let mut command = self.shadow();
+        command.args(["cat-file", "--batch"]);
+        let out = stdout_of(run_within(
+            &mut command,
+            Some(input.as_bytes()),
+            self.limit,
+        )?)?;
+        let mut at = 0usize;
+        for (name, _, executable) in &files {
+            let header_end = out[at..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map(|end| at + end)
+                .ok_or_else(|| failed("a blob's header is missing"))?;
+            let header = String::from_utf8_lossy(&out[at..header_end]).into_owned();
+            let size: usize = header
+                .rsplit(' ')
+                .next()
+                .and_then(|size| size.parse().ok())
+                .ok_or_else(|| failed(format!("a blob's header cannot be read: {header}")))?;
+            let start = header_end + 1;
+            let end = start + size;
+            if end > out.len() {
+                return Err(failed("a blob is cut"));
+            }
+            let path = dest.join(name);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(failed)?;
+            }
+            std::fs::write(&path, &out[start..end]).map_err(failed)?;
+            #[cfg(unix)]
+            if *executable {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+            }
+            at = end + 1;
+        }
+        Ok(())
+    }
+
+    /// Every entry `tree` holds, at any depth, by its path (a code bundle's
+    /// base and expected trees, lot C8.8).
+    pub fn list(&self, tree: &str) -> Result<BTreeMap<String, TreeEntry>, AppError> {
+        let out = self.git(&["ls-tree", "-r", "-z", "--full-tree", tree])?;
+        let mut found = BTreeMap::new();
+        for line in split_nul(&out) {
+            let Some((meta, name)) = line.split_once('\t') else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            if let (Some(mode), Some(_kind), Some(sha)) = (meta.next(), meta.next(), meta.next()) {
+                found.insert(
+                    name.to_string(),
+                    TreeEntry {
+                        mode: mode.to_string(),
+                        sha: sha.to_string(),
+                    },
+                );
+            }
+        }
+        Ok(found)
+    }
+
     pub fn blob(&self, sha: &str) -> Result<Vec<u8>, AppError> {
         self.git(&["cat-file", "blob", sha])
     }

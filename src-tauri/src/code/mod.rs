@@ -56,6 +56,19 @@
 //! - `egress_proxy` (desktop): a run's own proxy on the loopback, the one
 //!   way out of its jail, opening only the run's list of hosts (lot C4.1,
 //!   ADR-0127).
+//! - `auto` (desktop): the auto mode's judge and the injection firewall:
+//!   trust labels by source, who may grant, the judge in a TEE answering
+//!   what the rules leave to the person (lot C8.1, ADR-0141).
+//! - `provenance` (desktop): the run's journal appended to only, chained
+//!   by hash and signed by this device's key, exported as a git note and
+//!   verified offline (lot C8.2, ADR-0131).
+//! - `bundle` (desktop): a finished run as one encrypted file, replayed or
+//!   resumed on another machine (lot C8.8, ADR-0143).
+//! - `learned` (desktop): rules distilled from the person's review, proposed
+//!   and never applied in silence (lot C8.5, ADR-0145).
+//! - `meeting` (desktop): a meeting note's spec, proposed by a model and
+//!   accepted by the person, starting a run in Plan whose pull request
+//!   cites the note (lot C8.4, ADR-0146).
 //! - `team` (desktop): the team's roles as data, applied per session at
 //!   every `pre_tool_call`, and the task cards made from a council mandate
 //!   (lots C7.1 and C7.2, migration 087).
@@ -64,11 +77,16 @@ pub mod approvals;
 pub mod event;
 pub mod hermes_adapter;
 pub mod mirror;
+pub mod phone;
 
 #[cfg(desktop)]
 pub mod acp;
 #[cfg(desktop)]
 pub mod anthropic_passthrough;
+#[cfg(desktop)]
+pub mod auto;
+#[cfg(desktop)]
+pub mod bundle;
 #[cfg(desktop)]
 pub mod checks;
 #[cfg(desktop)]
@@ -90,15 +108,29 @@ pub mod git_panel;
 #[cfg(desktop)]
 pub mod guard;
 #[cfg(desktop)]
+pub mod learned;
+#[cfg(desktop)]
+pub mod meeting;
+#[cfg(desktop)]
 pub mod plugin;
 #[cfg(desktop)]
 pub mod prompts;
+#[cfg(desktop)]
+pub mod provenance;
 #[cfg(desktop)]
 pub mod repo_git;
 #[cfg(desktop)]
 pub mod rules;
 #[cfg(desktop)]
 pub mod runs;
+/// Python over the runtime's code in a test, homed in temporary folders
+/// only (H1 of the second audit of C8.3).
+#[cfg(all(test, unix))]
+pub(crate) mod test_runtime_python;
+// Unix only: the service's queue, lock and secret store are Unix's (a
+// Windows build of the CLI has no `serve`).
+#[cfg(all(desktop, unix))]
+pub mod server;
 #[cfg(desktop)]
 pub mod service;
 #[cfg(desktop)]
@@ -107,9 +139,19 @@ pub mod structure;
 pub mod surface;
 #[cfg(desktop)]
 pub mod team;
+pub mod text_fold;
 #[cfg(desktop)]
 pub mod timeline;
 #[cfg(desktop)]
 pub mod toolchain;
 #[cfg(desktop)]
 pub mod trust;
+
+/// What the code surface forgets of a desktop chat the person deleted: the
+/// secret files it was allowed, and, for the learned rules, that its runs
+/// are gone (the rules stay as the person answered them, ADR-0145).
+#[cfg(desktop)]
+pub async fn forget_deleted_chat(app: &tauri::AppHandle, session_id: &str) {
+    rules::secret_sessions::forget(&[session_id]);
+    learned::commands::chat_deleted(app, session_id).await;
+}

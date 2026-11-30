@@ -74,6 +74,16 @@ export function steeringPartText(payload: unknown): string {
   return "";
 }
 
+/** The label a steering live event carries, when it is not a steer (lot
+ * C6.3: a line from the phone): spread into the part, or nothing. */
+export function steeringPartLabel(payload: unknown): { label?: string } {
+  if (payload && typeof payload === "object" && "label" in payload) {
+    const label = (payload as { label: unknown }).label;
+    if (typeof label === "string" && label.trim()) return { label };
+  }
+  return {};
+}
+
 /**
  * Build the synthetic local live event for a sent instruction. Pushed onto the
  * session's live-event list so {@link buildHermesSessionChatTurns} renders it as

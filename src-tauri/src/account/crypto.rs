@@ -156,6 +156,17 @@ pub fn admission_verifier(account_id: &str, recovery: &[u8; 32]) -> String {
     encode(&Sha256::digest(proof.as_slice()))
 }
 
+/// A one-way check that a 256-bit secret is the one a sealed object was made
+/// with, bound to `info` (a purpose and an object): base64url SHA-256 of
+/// `HKDF-SHA256(secret, salt = empty, info)`, the derivation of
+/// [`admission_verifier`]. It opens nothing; it lets a reader tell a wrong
+/// key from altered ciphertext (a code bundle, ADR-0143).
+pub fn purpose_check(secret: &[u8; 32], info: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let proof = Zeroizing::new(hkdf_sha256_32(secret, info.as_bytes()));
+    encode(&Sha256::digest(proof.as_slice()))
+}
+
 /// RFC 5869 with an empty salt and one block of output, which is all the
 /// verifier needs. Written out because the HKDF crates in the tree are built
 /// on a different `sha2` than this crate's.

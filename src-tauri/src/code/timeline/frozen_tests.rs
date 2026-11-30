@@ -396,6 +396,7 @@ fn a_tracked_file_made_unreadable_is_named_and_a_rewind_says_so() {
 
 /// The run after a folder it could not read: `junk` (25 files) is missed by
 /// the step of `c1`, and stays unreadable until [`readable_again`].
+#[cfg(unix)]
 fn readable_again(root: &std::path::Path) {
     std::fs::set_permissions(
         root.join("junk"),
@@ -404,6 +405,7 @@ fn readable_again(root: &std::path::Path) {
     .unwrap();
 }
 
+#[cfg(unix)]
 fn a_run_that_missed_junk(bench: &Bench) -> (Store, RunTimeline) {
     let root = &bench.folder;
     let store = Store::open(&bench.root, root).unwrap();
@@ -424,6 +426,7 @@ fn a_run_that_missed_junk(bench: &Bench) -> (Store, RunTimeline) {
 /// M2: the step that records late what an earlier snapshot missed is
 /// uncertain for those files, whether it is a call's...
 #[test]
+#[cfg(unix)]
 fn a_call_that_catches_up_a_missed_folder_is_uncertain_for_it() {
     let _hooks = Hooks;
     let Some(bench) = repository() else {
@@ -453,6 +456,7 @@ fn a_call_that_catches_up_a_missed_folder_is_uncertain_for_it() {
 
 /// ...or what changed between calls, which is then never the person's.
 #[test]
+#[cfg(unix)]
 fn a_catch_up_between_calls_is_never_the_persons() {
     let _hooks = Hooks;
     let Some(bench) = repository() else {

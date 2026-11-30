@@ -10,8 +10,12 @@ const STATUSES = new Set(["done", "hidden", "partial", "todo", "adapted", "refus
 const OPEN = new Set(["hidden", "partial", "todo"]);
 const COMPETITOR = new Set(["yes", "partial", "no"]);
 
-// Lower this as lots ship; the plan is finished at zero.
-const OPEN_CEILING = 36;
+// Lower this as lots ship; the plan is finished at zero. 37 since lot C8.2
+// added a row the plan's fifty did not have (a run's signed provenance,
+// idea 1), open for what it does not cover yet: a new row, not a reopened
+// one. 38 since lot C8.8 did the same (a run shared and replayed, idea 11):
+// open for the trial on a second Mac and what it does not record yet.
+const OPEN_CEILING = 38;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 
@@ -46,6 +50,15 @@ describe("the code parity matrix", () => {
     for (const row of rows().filter((r) => OPEN.has(r.status))) {
       expect([row.what, /C\d\.\d/.test(row.where)]).toEqual([row.what, true]);
     }
+  });
+
+  // Lot C6.3, pass 2 (M2): the voice failed its gate (idea 7), and the
+  // matrix says it is an experiment, with the measure, until it passes.
+  it("says the phone's voice is an experiment, with its measure", () => {
+    const phone = rows().find((row) => row.what === "Following the work from the phone");
+    expect(phone?.where).toMatch(/voice: experimental/);
+    expect(phone?.where).toMatch(/50 %/);
+    expect(phone?.where).not.toMatch(/open: the screens/);
   });
 
   it("only ever closes rows", () => {

@@ -91,7 +91,6 @@ impl EngineProcess {
     /// Stops it and every process it started.
     pub(crate) fn shutdown(&mut self) {
         if let Some(mut child) = self.child.take() {
-            #[cfg(unix)]
             super::super::kill_process_group(child.id());
             let _ = child.kill();
             let _ = child.wait();
@@ -151,7 +150,7 @@ pub(crate) fn start_engine(
     }
     cmd.env(super::super::jail_reaper::JAIL_MARK_ENV, &mark);
     let jail_tmp = super::super::sandbox_profile::jail_tmp_named_for_env(
-        super::super::sandbox_profile::CLI_JAIL_TMP_NAME,
+        &super::super::sandbox_profile::cli_jail_tmp_name(),
     );
     super::super::sandbox_profile::apply_jail_env(&mut cmd, jail_tmp.as_deref());
     // Claude Code keeps its shell's files in a temp folder of its own
@@ -172,14 +171,26 @@ pub(crate) fn start_engine(
     if options.name == OPENCODE {
         refuse_an_opencode_variable(&cmd)?;
     }
-    let launch = super::super::jailed_run::Launch::of(&cmd);
-    let (child, run) = super::super::jail_reaper::spawn_in_run(Some(&mark), || cmd.spawn())
-        .map_err(|error| {
-            AppError::new(
-                "code_engine_start_failed",
-                format!("Could not start the external engine. {error}"),
-            )
-        })?;
+    spawn_engine(&mut cmd, mark)
+}
+
+/// Starts the engine's command `cmd` as the run `mark`: entered in its run
+/// before the spawn (`spawn_in_run`), held for its stop (its job on
+/// Windows, its group on macOS and Linux, `process_kill::spawn_held`), so
+/// [`EngineProcess::shutdown`] takes whatever it started (lot X1, third
+/// pass, B-E). The same on every system, where its start is not: only
+/// macOS has the jail [`start_engine`] needs.
+pub(crate) fn spawn_engine(cmd: &mut Command, mark: String) -> Result<EngineProcess, AppError> {
+    let launch = super::super::jailed_run::Launch::of(cmd);
+    let (child, run) = super::super::jail_reaper::spawn_in_run(Some(&mark), || {
+        super::super::process_kill::spawn_held(cmd)
+    })
+    .map_err(|error| {
+        AppError::new(
+            "code_engine_start_failed",
+            format!("Could not start the external engine. {error}"),
+        )
+    })?;
     if let Some(run) = run {
         run.led_by(child.id());
     }
@@ -238,7 +249,7 @@ fn write_engine_profile(options: &EngineOptions<'_>, home: &Path) -> Option<Path
     }
     let person_home = std::env::var_os("HOME").map(PathBuf::from)?;
     let jail_tmp = super::super::sandbox_profile::prepare_jail_tmp_named(
-        super::super::sandbox_profile::CLI_JAIL_TMP_NAME,
+        &super::super::sandbox_profile::cli_jail_tmp_name(),
     )
     .ok()?;
     let mut loopback = vec![options.egress.port(), options.passthrough_port];
@@ -290,6 +301,13 @@ pub(crate) fn profile_for_tests(options: &EngineOptions<'_>) -> Option<String> {
 #[allow(clippy::unwrap_used)]
 #[path = "engine_jail_tests.rs"]
 mod jail_tests;
+
+/// The engine's stop takes what it left (lot X1, third pass): not on macOS,
+/// where its stop sweeps the jail's orphans (the reaper's own tests).
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "engine_spawn_tests.rs"]
+mod spawn_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

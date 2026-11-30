@@ -142,6 +142,13 @@ impl Repo {
         self.run_with(args, None, false)
     }
 
+    /// Runs git with `input` on its stdin, touching no working tree: the
+    /// provenance note of a commit (lot C8.2) is written this way, under
+    /// `refs/notes/subrosa-provenance`.
+    pub(crate) fn run_input(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, AppError> {
+        self.run_with(args, Some(input), false)
+    }
+
     /// The exit status alone (for `--quiet` questions), `None` when git
     /// could not run.
     fn status_of(&self, args: &[&str]) -> Option<i32> {

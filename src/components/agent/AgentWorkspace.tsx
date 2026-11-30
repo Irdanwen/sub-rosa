@@ -2,6 +2,14 @@ import { registerAssistantsPanelHost } from "../assistants/AssistantLauncher";
 import { type AgentAssistantsTab, AgentAssistantsPanel } from "./AgentAssistantsPanel";
 import "../../styles/chat-reading.css";
 import { useSidePanelResize } from "./side-panel";
+import { setCodeModeDraft, setCodeModeDraftPlan, typedForTurn } from "../../lib/code-mode";
+import {
+  isMeetingFirstTurn,
+  MEETING_HAND_OFF_EVENT,
+  type MeetingHandOff,
+  meetingSubmitOptions,
+  takeMeetingHandOff,
+} from "../../lib/code/meeting-task";
 import {
   accountConversationPrepare,
   accountConversationBind,
@@ -115,7 +123,7 @@ import { VerdictPanel } from "./council/VerdictPanel";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { Dialog } from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
-import { HoverTip } from "../ui/HoverTip";
+import { UnrestrictedBadge } from "./UnrestrictedBadge";
 import { InlineNotice } from "../ui/InlineNotice";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Spinner } from "../ui/Spinner";
@@ -303,6 +311,11 @@ import { ComposerEditor, type ComposerEditorHandle } from "./composer/ComposerEd
 import { CategoryIcon } from "./composer/CategoryIcon";
 import { FileTypeIcon, fileTypeIconComponent } from "./FileTypeIcon";
 import {
+  type ComposerInputSizeWarning,
+  composerInputSignatureFor,
+  oversizedComposerInputWarning,
+} from "./composer-input-size";
+import {
   isReportCategory,
   REPORT_CATEGORIES,
   type ReportCategory,
@@ -393,7 +406,6 @@ const AGENT_WORKSPACE_MAX_SESSION_RETRY_DELAY_MS =
 const QUEUED_STEER_RETRY_DELAY_MS = 300;
 const RESTORED_QUEUED_STEER_RECONCILE_DELAY_MS = 1000;
 const RESTORED_QUEUED_STEER_BUSY_RECONCILE_DELAY_MS = 3000;
-const COMPOSER_TOKEN_ESTIMATE_CHARS_PER_TOKEN = 4;
 
 // What the user reads instead of the gateway's "session busy" rejection. No
 // action in the pill — the composer's send slot already shows stop while
@@ -719,15 +731,6 @@ class AttachBlockedError extends Error {
     this.name = "AttachBlockedError";
   }
 }
-
-type ComposerInputSizeWarning = {
-  inputSignature: string;
-  signature: string;
-  estimatedTokens: number;
-  contextLimit: number;
-  modelName: string;
-  switchModel?: VeniceModelDto;
-};
 
 type ComposerDraftSnapshot = {
   text: string;
@@ -1562,7 +1565,9 @@ export function AgentWorkspace({
       );
       if (!followUpSession) return;
       window.setTimeout(() => {
-        void submitHermesSession(followUpText, followUpSession).catch((err: unknown) => {
+        void submitHermesSession(followUpText, followUpSession, {
+          typedContent: followUpText,
+        }).catch((err: unknown) => {
           // The follow-up never reached the agent (e.g. a gateway reconnect
           // or a still-busy session right after completion). Surface it
           // rather than silently losing the instruction.
@@ -3546,6 +3551,7 @@ export function AgentWorkspace({
     try {
       setError(null);
       await submitHermesSession(request.goal, undefined, {
+        typedContent: request.goal,
         beforePrompt: async ({ gateway, runtimeSessionId, storedSessionId }) => {
           const response = (await createHermesMethods(gateway).dispatchGoalCommand({
             sessionId: runtimeSessionId,
@@ -3793,6 +3799,7 @@ export function AgentWorkspace({
       await submitHermesSession(runtimeContent, undefined, {
         displayContent: prepared.displayContent,
         titleContent: prepared.titleContent,
+        typedContent: prepared.typedMessage,
         attachments: turnAttachments,
         ...(nextIssueReport ? { issueReport: nextIssueReport } : {}),
       });
@@ -4377,6 +4384,52 @@ export function AgentWorkspace({
     }
   }
 
+  /** A code task from a meeting note (lot C8.4, ADR-0146), handed over by
+   * the person's click on the note: a new chat in Code mode, in Plan, on the
+   * folder they chose, sandboxed, whose first message is the spec Rust
+   * rendered. Nobody typed it: no words of the person are recorded for it,
+   * so nothing the meeting said counts as theirs. Rust binds the chat's run
+   * to the accepted spec before its runtime starts; a refusal stops it. */
+  async function startMeetingTask(handOff: MeetingHandOff) {
+    if (submitting) {
+      setError(t("Wait for the current message to finish, then start the task again."));
+      return;
+    }
+    setSubmitting(true);
+    try {
+      fullModeDraftRef.current = false;
+      setFullModeDraft(false);
+      newSessionModeRef.current = true;
+      setNewSessionMode(true);
+      selectedHermesSessionIdRef.current = undefined;
+      setSelectedHermesSessionId(undefined);
+      setSelectedTaskId(undefined);
+      setActivePanel("chat");
+      setCodeModeDraft(handOff.folder);
+      setCodeModeDraftPlan(true);
+      const { content, ...sent } = meetingSubmitOptions(handOff);
+      await submitHermesSession(content, undefined, sent);
+    } catch (err) {
+      setCodeModeDraft(null);
+      setError(messageFromError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+  const startMeetingTaskRef = useRef(startMeetingTask);
+  startMeetingTaskRef.current = startMeetingTask;
+
+  // The hand-off is taken once, when the workspace mounts for it or hears it.
+  useEffect(() => {
+    const take = () => {
+      const handOff = takeMeetingHandOff();
+      if (handOff) void startMeetingTaskRef.current(handOff);
+    };
+    take();
+    window.addEventListener(MEETING_HAND_OFF_EVENT, take);
+    return () => window.removeEventListener(MEETING_HAND_OFF_EVENT, take);
+  }, []);
+
   async function continuePortableConversation(taskId: string, newMessage: string) {
     if (submitting) throw new Error("conversation_busy");
     setSubmitting(true);
@@ -4418,6 +4471,13 @@ export function AgentWorkspace({
       issueReport?: PendingIssueReport;
       displayContent?: string;
       titleContent?: string;
+      /** What the person typed, alone: the only words Auto's judge reads as theirs
+       * (C8.1 pass 3, N1), never an expansion, a file or a skill. */
+      typedContent?: string;
+      /** A new chat's folder, given by the caller rather than the composer's
+       * draft (a meeting's code task, lot C8.4): never replaced by the default
+       * workspace when it is missing. */
+      workingDir?: string;
       /** Imported attachments for this turn. Image attachments are sent to the
        * session via the structured image attach flow (feature 19) once the
        * session id is known and before prompt.submit; a failed attach throws to
@@ -4440,6 +4500,9 @@ export function AgentWorkspace({
         runtimeSessionId: string;
         storedSessionId: string;
       }) => Promise<void>;
+      /** Runs once a new chat's Code mode is adopted and before its runtime starts (a
+       * meeting's task binds here, lot C8.4). A rejection aborts the send. */
+      afterCodeMode?: (context: { storedSessionId: string }) => Promise<void>;
     },
   ): Promise<string | undefined> {
     const displayContent = options?.displayContent ?? content;
@@ -4489,7 +4552,10 @@ export function AgentWorkspace({
     const promptSubmitContent = await withModeContext(
       projects.withProjectContext(imageInputFallbackContent ?? content, projectContext),
       targetSessionId,
-      workingDirDraftRef.current,
+      options?.workingDir ?? workingDirDraftRef.current,
+      // What the person typed for this turn, or nothing (C8.1 pass 5, N1'):
+      // a path that passes no typed words has no `<person>`.
+      options?.typedContent,
     );
     // Issue reports skip title suggestion: the content is the wrapped
     // investigation prompt, which would title the session after the wrapper.
@@ -4533,12 +4599,14 @@ export function AgentWorkspace({
     // the record is kept so a restored folder re-applies on the next send.
     const requiredWorkingDir = targetSessionId
       ? (sessionWorkingDir(targetSessionId) ?? null)
-      : workingDirDraftRef.current;
+      : (options?.workingDir ?? workingDirDraftRef.current);
     const ensureGatewayForSend = async (mode: boolean) => {
       try {
         return await gatewayForSession(targetSessionId, mode, requiredWorkingDir);
       } catch (err) {
-        if (requiredWorkingDir === null || !isWorkingDirError(err)) throw err;
+        if (requiredWorkingDir === null || options?.workingDir || !isWorkingDirError(err)) {
+          throw err;
+        }
         setError(null);
         setWorkingDirNotice(
           `The working folder "${workingDirDisplayName(requiredWorkingDir)}" isn't available right now. This message runs in the app workspace.`,
@@ -4599,12 +4667,14 @@ export function AgentWorkspace({
     }
     if (!targetSessionId) {
       rememberSessionMode(storedSessionId, fullModeDraftRef.current);
-      rememberSessionWorkingDir(storedSessionId, workingDirDraftRef.current);
-      if (workingDirDraftRef.current) {
-        pushRecentWorkingDir(workingDirDraftRef.current);
+      const newChatFolder = options?.workingDir ?? workingDirDraftRef.current;
+      rememberSessionWorkingDir(storedSessionId, newChatFolder);
+      if (newChatFolder) {
+        pushRecentWorkingDir(newChatFolder);
       }
-      await adoptCodeModeDraft(storedSessionId, workingDirDraftRef.current);
+      await adoptCodeModeDraft(storedSessionId, newChatFolder);
     }
+    await options?.afterCodeMode?.({ storedSessionId }).catch(rollbackOptimisticBeforePrompt);
     const sessionDisplayTitle = sessionTitle || fallbackSessionTitle;
     const ensureStoredHermesSession = () =>
       ensureHermesBridgeSession({
@@ -4975,9 +5045,9 @@ export function AgentWorkspace({
     storedMessages: (id) => hermesSessionMessagesRef.current[id] ?? [],
     replaceStoredMessages: (id, kept) =>
       setHermesSessionMessages((all) => ({ ...all, [id]: kept })),
-    send: (id, text, model, images) =>
+    send: (id, text, model, images, typed) =>
       submitHermesSession(
-        ...turnRewrites.sendArgs(hermesSessionItemsRef.current, id, text, model, images),
+        ...turnRewrites.sendArgs(hermesSessionItemsRef.current, id, text, model, images, typed),
       ),
     sessionModel: (id) =>
       hermesSessionItemsRef.current.find((session) => session.id === id)?.model?.trim() ||
@@ -5157,7 +5227,11 @@ export function AgentWorkspace({
       .find((turn) => turn.role === "user" && !isProcessNoticeTurn(turn));
     const text = lastUserTurn ? userPromptTextForTurn(lastUserTurn) : "";
     if (!text.trim()) return;
-    void submitHermesSession(text).catch((err: unknown) => {
+    void submitHermesSession(text, undefined, {
+      // The words the person typed for that turn, as recorded when it was
+      // first sent (C8.1 pass 5, N1'); none when none were.
+      typedContent: typedForTurn(selectedHermesSessionId, text),
+    }).catch((err: unknown) => {
       setBusyNotice(messageFromError(err));
     });
   }
@@ -6358,7 +6432,9 @@ export function AgentWorkspace({
                 turns={visibleTurns}
                 sessionId={selectedHermesSessionId}
                 workingIds={workingSessionIds}
-                send={(text, files) => submitHermesSession(text, undefined, { attachments: files })}
+                send={(text, files) =>
+                  submitHermesSession(text, undefined, { attachments: files, typedContent: text })
+                }
                 stop={stopHermesSession}
                 model={resolvedGenerationModel}
                 visionModel={preferredVisionModel}
@@ -7284,23 +7360,6 @@ export function AgentWorkspace({
         </>
       )}
     </section>
-  );
-}
-
-function UnrestrictedBadge() {
-  const description = t(
-    "This session runs without the file sandbox: Sub Rosa can change any file your account can. Sandboxed sessions keep their jail and run alongside on a separate, jailed runtime.",
-  );
-  return (
-    <HoverTip
-      tip={description}
-      className="agent-safety-badge agent-sandbox-badge"
-      tabIndex={0}
-      aria-label={t("Unrestricted - {description}", { description: description })}
-    >
-      <IconShieldCrossed size={13} aria-hidden />
-      {t("Unrestricted")}
-    </HoverTip>
   );
 }
 
@@ -8636,6 +8695,7 @@ export const AgentChatTurnRow = memo(function AgentChatTurnRow({
     turn.role === "user" &&
     !turn.isScheduledRun &&
     userPromptText &&
+    !isMeetingFirstTurn(turn.id, userPromptText, rewriteTargets) &&
     (onEditUserPrompt || onEditMessage) ? (
       <button
         type="button"
@@ -9431,7 +9491,7 @@ function SteeringPart({
       <span className="agent-steering-icon" aria-hidden>
         <IconArrowCornerDownRight size={14} />
       </span>
-      <span className="agent-steering-label">{t("Steering")}</span>
+      <span className="agent-steering-label">{part.label ?? t("Steering")}</span>
       <span className="agent-steering-text">{part.text}</span>
       <time>{relativeDate(createdAt)}</time>
     </div>
@@ -10969,135 +11029,6 @@ function artifactsFromFilesystemSnapshot(
   return (snapshot?.roots ?? []).flatMap((root) =>
     filesystemEntriesToArtifacts(root.entries, root.label),
   );
-}
-
-function composerInputSignatureFor({
-  message,
-  category,
-  attachments,
-  model,
-}: {
-  message: string;
-  category: ReportCategory | null;
-  attachments: AgentAttachment[];
-  model?: VeniceModelDto;
-}) {
-  const attachmentSignature = composerAttachmentSignature(attachments);
-  return [
-    model?.id ?? "",
-    positiveContextTokens(model?.contextTokens) ?? "",
-    category ?? "",
-    composerInputHash(`${message}\n${attachmentSignature}`),
-  ].join(":");
-}
-
-function oversizedComposerInputWarning({
-  content,
-  inputSignature,
-  attachments,
-  model,
-  models,
-}: {
-  content: string;
-  inputSignature: string;
-  attachments: AgentAttachment[];
-  model?: VeniceModelDto;
-  models: VeniceModelDto[];
-}): ComposerInputSizeWarning | null {
-  const contextLimit = positiveContextTokens(model?.contextTokens);
-  if (!contextLimit) return null;
-
-  // The composer only has attachment metadata here. Treat file bytes as a
-  // conservative character proxy so large pending files still get a warning.
-  const attachmentCharacterProxy = attachments.reduce(
-    (total, attachment) => total + nonNegativeAttachmentSize(attachment.size),
-    0,
-  );
-  const estimatedTokens = Math.ceil(
-    (content.length + attachmentCharacterProxy) / COMPOSER_TOKEN_ESTIMATE_CHARS_PER_TOKEN,
-  );
-  if (estimatedTokens <= contextLimit) return null;
-
-  const signature = [
-    inputSignature,
-    model?.id ?? "",
-    contextLimit,
-    estimatedTokens,
-    composerInputHash(content),
-  ].join(":");
-
-  return {
-    inputSignature,
-    signature,
-    estimatedTokens,
-    contextLimit,
-    modelName: model?.name?.trim() || "the selected model",
-    switchModel: largerContextModel({
-      currentModel: model,
-      estimatedTokens,
-      currentContextLimit: contextLimit,
-      models,
-    }),
-  };
-}
-
-function composerAttachmentSignature(attachments: AgentAttachment[]) {
-  return attachments
-    .map((attachment) =>
-      [
-        attachment.id,
-        attachment.path,
-        attachment.name,
-        attachment.size ?? "",
-        attachment.attach.status,
-      ].join("|"),
-    )
-    .join("\n");
-}
-
-function positiveContextTokens(value?: number) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : undefined;
-}
-
-function nonNegativeAttachmentSize(value?: number | null) {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
-}
-
-function largerContextModel({
-  currentModel,
-  estimatedTokens,
-  currentContextLimit,
-  models,
-}: {
-  currentModel?: VeniceModelDto;
-  estimatedTokens: number;
-  currentContextLimit: number;
-  models: VeniceModelDto[];
-}) {
-  const candidates = models
-    .filter((model) => model.id !== currentModel?.id)
-    .filter((model) => modelSupportsTools(model))
-    .map((model) => ({ model, contextTokens: positiveContextTokens(model.contextTokens) }))
-    .filter(
-      (item): item is { model: VeniceModelDto; contextTokens: number } =>
-        item.contextTokens !== undefined && item.contextTokens > currentContextLimit,
-    );
-  const sufficient = candidates
-    .filter((item) => item.contextTokens >= estimatedTokens)
-    .sort((a, b) => a.contextTokens - b.contextTokens);
-  if (sufficient.length) return sufficient[0].model;
-  return candidates.sort((a, b) => b.contextTokens - a.contextTokens)[0]?.model;
-}
-
-function composerInputHash(value: string) {
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index++) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
 }
 
 function formatComposerTokenCount(value: number) {

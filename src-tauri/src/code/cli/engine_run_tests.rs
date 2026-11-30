@@ -155,3 +155,16 @@ async fn an_engines_call_from_a_team_session_is_refused() {
     let answer = rules_answer(solo, root.clone()).await.unwrap();
     assert_ne!(answer["reason"], "role", "{answer}");
 }
+
+/// No watch on Windows (lot X1): starting one is an error that says so,
+/// and the hidden command fails, never a watch that would not hold.
+#[cfg(windows)]
+#[test]
+fn the_watch_is_refused_on_windows() {
+    let data = tempfile::tempdir().unwrap();
+    let error = start_watch(data.path(), "jail-x1", engine_proc::CLAUDE_CODE)
+        .expect_err("no watch on Windows");
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+    let args = ["jail-x1".to_string(), data.path().display().to_string()];
+    assert_eq!(watch_main(&args), super::super::run::EXIT_FAILED);
+}

@@ -33,6 +33,7 @@ fn an_escape_bash_does_not_know_is_not_read() {
 /// copy of `patch/pkg` into `tree/` writes through it, though no file is
 /// there yet: the folder on the way is judged as a write.
 #[test]
+#[cfg(unix)]
 fn a_folder_a_copy_writes_through_is_judged() {
     let toy = Toy::new();
     let outside = toy.home.join("elsewhere");

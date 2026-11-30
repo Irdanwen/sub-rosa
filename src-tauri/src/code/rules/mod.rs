@@ -66,6 +66,7 @@ pub mod shell_readers;
 #[cfg(test)]
 mod agent_config_tests;
 #[cfg(test)]
+#[cfg(unix)]
 mod corpus_tests;
 #[cfg(test)]
 mod glob_tests;
@@ -102,11 +103,12 @@ mod secrets_audit_tests;
 #[cfg(unix)]
 mod secrets_moves_tests;
 #[cfg(test)]
+#[cfg(unix)]
 mod secrets_tests;
 #[cfg(test)]
 mod semantics_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod trust_audit6_tests;
 #[cfg(test)]
@@ -155,6 +157,10 @@ pub enum Source {
     Default,
     Person,
     Project,
+    /// A rule the person accepted from their reviews (lot C8.5,
+    /// `code::learned`): an overlay that only ever makes a decision
+    /// stricter ([`RuleSet::last_match`]).
+    Learned,
 }
 
 /// A rule as a file writes it.
@@ -323,6 +329,10 @@ pub struct RuleSet {
     pub project_file_ignored: bool,
     /// The project's file was read: the person trusts the project.
     pub project_file_read: bool,
+    /// The rules the person accepted from their reviews of this project
+    /// (lot C8.5): never in `rules`, so the last match there is never one
+    /// of them; each can only raise what `rules` answer.
+    pub learned: Vec<Rule>,
 }
 
 impl RuleSet {
@@ -405,16 +415,46 @@ impl RuleSet {
             set_aside,
             project_file_ignored: present.is_some() && granted.is_none(),
             project_file_read,
+            learned: Vec::new(),
         }
     }
 
-    /// The last rule about `tool` that matches `subject`.
+    /// The last rule about `tool` that matches `subject`, unless a learned
+    /// rule (lot C8.5) is stricter: then that one. No rule already asks, so
+    /// a learned `ask` changes nothing there; a learned rule never answers
+    /// more loosely than `rules` would.
     #[must_use]
     pub fn last_match(&self, tool: &str, subject: &str, sandboxed: bool) -> Option<&Rule> {
-        self.rules
+        let base = self
+            .rules
             .iter()
             .rev()
-            .find(|rule| rule.applies(tool, subject, sandboxed))
+            .find(|rule| rule.applies(tool, subject, sandboxed));
+        let learned = self
+            .learned
+            .iter()
+            .rev()
+            .find(|rule| rule.applies(tool, subject, sandboxed));
+        stricter(base, learned)
+    }
+}
+
+/// How strict an answer is.
+fn strictness(action: Action) -> u8 {
+    match action {
+        Action::Allow => 0,
+        Action::Ask => 1,
+        Action::Deny => 2,
+    }
+}
+
+/// `learned` when it answers more strictly than `base`, else `base` (none
+/// asks): only ever stricter.
+fn stricter<'a>(base: Option<&'a Rule>, learned: Option<&'a Rule>) -> Option<&'a Rule> {
+    let floor = base.map_or(Action::Ask, |rule| rule.action);
+    match learned {
+        Some(rule) if strictness(rule.action) > strictness(floor) => Some(rule),
+        _ => base,
     }
 }
 
@@ -452,6 +492,8 @@ pub fn use_home(hermes_home: &Path) {
     if let Some(dir) = hermes_home.parent() {
         *person_file() = Some(dir.join(FILE_NAME));
         secret_sessions::use_dir(dir);
+        // The rules accepted from the person's reviews, beside theirs.
+        crate::code::learned::use_dir(dir);
     }
 }
 
@@ -474,7 +516,11 @@ pub struct Kept {
 /// request it answered as its `match` example: a pattern that no longer
 /// matches it is refused, and nothing is written. Owner only, replaced
 /// atomically.
-pub fn keep(path: &Path, kept: &[Kept]) -> Result<Vec<Rule>, String> {
+pub fn keep(
+    path: &Path,
+    kept: &[Kept],
+    _by: &crate::code::auto::authority::PersonGesture,
+) -> Result<Vec<Rule>, String> {
     let mut written = read_file(path)?;
     let mut added = Vec::new();
     for rule in kept {
@@ -575,6 +621,11 @@ pub struct Ask {
     /// it: the one that would read what the call returns (lot C3.5).
     #[serde(default)]
     pub model: Option<String>,
+    /// The run's own temp folder (lot C8.1, pass 4), canonical: set by the
+    /// app for a run in Auto from the `TMPDIR` it gave the runtime, never
+    /// read from the plugin. A write there is a write in the project.
+    #[serde(skip)]
+    pub run_workdir: Option<PathBuf>,
     /// `search_files`: `files` when it lists names only.
     #[serde(default)]
     pub target: Option<String>,
@@ -582,6 +633,25 @@ pub struct Ask {
     /// registry; what is written to a shell is a command line.
     #[serde(default)]
     pub process_command: Option<String>,
+    /// The file tools' edit (lot C8.1, the floor of Auto): `patch`'s old
+    /// and new text, `write_file`'s content as `edit_new`, a V4A body as
+    /// `edit_patch`. Read only by `code::auto::floor`, never by the rules.
+    #[serde(default)]
+    pub edit_old: Option<String>,
+    #[serde(default)]
+    pub edit_new: Option<String>,
+    #[serde(default)]
+    pub edit_patch: Option<String>,
+    /// Each edit text's full length, in characters, as the plugin read it.
+    #[serde(default)]
+    pub edit_old_len: Option<usize>,
+    #[serde(default)]
+    pub edit_new_len: Option<usize>,
+    #[serde(default)]
+    pub edit_patch_len: Option<usize>,
+    /// The plugin cut an edit text (past 256 KiB).
+    #[serde(default)]
+    pub edit_truncated: bool,
 }
 
 /// What `env_changed` holds when the terminal's environment is unknown.
@@ -643,7 +713,7 @@ pub fn answer_with(
         ask,
         root,
         sandboxed,
-        crate::code::trust::store_path().as_deref(),
+        crate::code::trust::store_for(root).as_deref(),
         facts,
     )
 }
@@ -696,6 +766,13 @@ pub fn answer_trusting_with(
         .filter(|session| !session.is_empty())
         .collect();
     set.rules.extend(session::rules_for(&sessions));
+    // What the person accepted from their reviews of this project (lot
+    // C8.5): an overlay that only makes an answer stricter.
+    if let Some(root) = root.as_deref() {
+        let (learned, set_aside) = crate::code::learned::rules_for(root);
+        set.learned = learned;
+        set.set_aside.extend(set_aside);
+    }
     let base = ask
         .cwd
         .as_deref()
@@ -720,6 +797,7 @@ pub fn answer_trusting_with(
         sed_bsd: sed_is_bsd(ask.path.as_deref()),
         glob_skips_dots: false,
         trusted,
+        run_workdir: ask.run_workdir.clone(),
         env_changed: ask
             .env_unknown
             .then(|| ENV_UNKNOWN.to_string())
@@ -876,6 +954,9 @@ pub fn answer_trusting_with(
             ));
         }
     }
+    // How long the command is in full: a card that shows less says so to
+    // whoever relays it (an editor's session, lot C8.7).
+    let shown_chars = shown.chars().count();
     let shown: String = shown.chars().take(MAX_SHOWN).collect();
     let mut card = serde_json::json!({
         "tool": ask.tool_name,
@@ -927,6 +1008,11 @@ pub fn answer_trusting_with(
     // a path the card carries (it is relayed by the runtime).
     if !trusted && root.is_some() {
         card["offer_trust"] = serde_json::json!(true);
+    }
+    // The card as the service issued it, by its id, for a relay that must
+    // never read a card from the runtime's text (lot C8.7).
+    if let Some(card_id) = card.get("card_id").and_then(serde_json::Value::as_str) {
+        session::remember_shown(card_id, &ask.session_id, &card, shown_chars);
     }
     if !set.set_aside.is_empty() {
         card["set_aside"] = serde_json::json!(set.set_aside.len());

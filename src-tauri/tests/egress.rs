@@ -83,22 +83,60 @@ fn test_only_modules(sources: &[(String, String)]) -> Vec<String> {
             path.trim_end_matches(".rs").to_string()
         };
         let mut after_cfg_test = false;
+        // A `#[path = "file.rs"]` between `#[cfg(test)]` and the `mod`
+        // names the module's file (C8.1's `prison`, in `corpus_prison.rs`),
+        // beside the declaring file; other attributes there are passed over.
+        let mut path_attr: Option<String> = None;
         for line in source.lines().map(str::trim) {
             if after_cfg_test {
+                if let Some(file) = line
+                    .strip_prefix("#[path = \"")
+                    .and_then(|rest| rest.strip_suffix("\"]"))
+                {
+                    path_attr = Some(file.to_string());
+                    continue;
+                }
+                if line.starts_with("#[") {
+                    continue;
+                }
                 let declared = line
                     .strip_prefix("pub(crate) mod ")
                     .or_else(|| line.strip_prefix("pub mod "))
                     .or_else(|| line.strip_prefix("mod "))
                     .and_then(|rest| rest.strip_suffix(';'));
                 if let Some(name) = declared {
-                    modules.push(format!("{parent}/{name}.rs"));
-                    modules.push(format!("{parent}/{name}/"));
+                    match path_attr.take() {
+                        Some(file) => modules.push(format!("{folder}/{file}")),
+                        None => {
+                            modules.push(format!("{parent}/{name}.rs"));
+                            modules.push(format!("{parent}/{name}/"));
+                        }
+                    }
                 }
             }
             after_cfg_test = line == "#[cfg(test)]";
+            path_attr = None;
         }
     }
     modules
+}
+
+/// Merge of C8.1: a test module whose file a `#[path]` names, with other
+/// attributes beside, is that file.
+#[test]
+fn a_test_module_named_by_its_path_attribute_is_that_file() {
+    let sources = vec![(
+        "src/code/auto/mod.rs".to_string(),
+        "#[cfg(test)]\n#[path = \"corpus_prison.rs\"]\nmod prison;\n#[cfg(test)]\n#[cfg(target_os = \"macos\")]\nmod pass8;\nmod shipping;\n".to_string(),
+    )];
+    assert_eq!(
+        test_only_modules(&sources),
+        vec![
+            "src/code/auto/corpus_prison.rs".to_string(),
+            "src/code/auto/pass8.rs".to_string(),
+            "src/code/auto/pass8/".to_string(),
+        ]
+    );
 }
 
 #[test]

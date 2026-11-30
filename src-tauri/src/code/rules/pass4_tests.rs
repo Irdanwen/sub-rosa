@@ -99,6 +99,7 @@ fn card_id(answer: &serde_json::Value) -> String {
 }
 
 #[test]
+#[cfg(unix)]
 fn an_exact_request_held_for_the_session_lifts_only_the_reasons_it_showed() {
     let toy = world();
     let id = format!("pass4-reasons-{}", uuid::Uuid::new_v4().simple());
@@ -107,7 +108,14 @@ fn an_exact_request_held_for_the_session_lifts_only_the_reasons_it_showed() {
     let first = ask_in(&id, command, &toy.root, &[]);
     assert_eq!(first["action"], "ask");
     assert_eq!(first["card"]["session"], true, "{first}");
-    assert_eq!(session::keep(&card_id(&first), &[]), Ok(1));
+    assert_eq!(
+        session::keep(
+            &card_id(&first),
+            &[],
+            &crate::code::auto::authority::PersonGesture::for_tests()
+        ),
+        Ok(1)
+    );
     assert_eq!(ask_in(&id, command, &toy.root, &[])["action"], "allow");
     // The same text, and a reason the card did not show: `d` is now a link
     // to the project's history.
@@ -133,7 +141,12 @@ fn some_reasons_are_never_lifted_by_an_exact_request() {
     let first = ask_in(&id, "eval ls; cat ~/notes.txt", &toy.root, &[]);
     assert_eq!(first["action"], "ask");
     assert_eq!(first["card"]["session"], false, "{first}");
-    assert!(session::keep(&card_id(&first), &[]).is_err());
+    assert!(session::keep(
+        &card_id(&first),
+        &[],
+        &crate::code::auto::authority::PersonGesture::for_tests()
+    )
+    .is_err());
     let unknown: Vec<session::Shown> = vec![("env_changed".to_string(), "PAGER".to_string())];
     assert!(!session::exact_may_be_held(&unknown));
 }
@@ -154,13 +167,22 @@ fn this_session_goes_to_the_session_whose_card_was_answered() {
         subject: proposal["subject"].as_str().unwrap().to_string(),
     };
     assert_eq!(
-        session::keep(&card_id(&card_a), std::slice::from_ref(&kept)),
+        session::keep(
+            &card_id(&card_a),
+            std::slice::from_ref(&kept),
+            &crate::code::auto::authority::PersonGesture::for_tests()
+        ),
         Ok(1)
     );
     assert_eq!(ask_in(&a, command, &toy.root, &[])["action"], "allow");
     assert_ne!(ask_in(&b, command, &toy.root, &[])["action"], "allow");
     // A card answers once.
-    assert!(session::keep(&card_id(&card_a), &[kept]).is_err());
+    assert!(session::keep(
+        &card_id(&card_a),
+        &[kept],
+        &crate::code::auto::authority::PersonGesture::for_tests()
+    )
+    .is_err());
 }
 
 #[test]

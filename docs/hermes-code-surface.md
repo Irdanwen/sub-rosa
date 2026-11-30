@@ -616,6 +616,24 @@ variable through `agent/agent_init.py:1292`, so nothing should key on it.
 ACP is fine for an external engine in its own process, one session per
 process.
 
+**A stop that breaks the session (found by the C8.7 audit, 2026-11-22):**
+a `session/cancel` while a tool runs or an approval waits makes
+`HermesACPAgent.prompt` raise after the interruption ("Turn ended:
+reason=interrupted_by_user", then `acp.exceptions.RequestError: Internal
+error`) without setting `state.is_running` back to false, so every later
+prompt of that session is only "Queued for the next turn" and ends at once.
+A stop during the model's streaming ends cleanly (`cancelled`). Sub Rosa
+does not patch it: the ACP engine answers the editor `cancelled` and gives
+the session a new process (ADR-0142, addendum). Recheck at the next bump:
+`prompt`'s `finally` should clear `is_running`, and the stop should answer
+`stopReason: cancelled`.
+
+**Slash commands in a prompt** (`_handle_slash_command`): `/model` changes
+the session's model, `/reset` its history, `/compact` rotates its internal
+session id; they are read from the joined text of a text-only prompt,
+trimmed, first word without its slashes, in lower case. The ACP engine
+relays and runs `/help`, `/tools`, `/context` and `/version` only.
+
 ## 9. Output risk: `tool.output_risk` and `tools/threat_patterns.py`
 
 **New in 0.19.** `make_tool_result_message`

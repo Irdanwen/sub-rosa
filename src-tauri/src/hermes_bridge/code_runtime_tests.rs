@@ -726,6 +726,7 @@ fn a_dead_runtime_frees_its_place() {
             _completion: completion,
             relay: None,
             mark: String::new(),
+            locked: false,
         },
     );
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -771,6 +772,7 @@ fn ended_runtime(rt: &tokio::runtime::Runtime, run_id: &str) -> CodeRuntime {
         _completion: completion,
         relay: None,
         mark: String::new(),
+        locked: false,
     }
 }
 
@@ -1115,4 +1117,118 @@ fn only_a_supervised_runs_runtime_waits_for_the_phone() {
         None,
         "the shared runtime keeps its own wait"
     );
+}
+
+/// Lot C6.4: a Code mode run's sandbox mark comes from the launch itself.
+/// A runtime spawned as `sandbox-exec -f <profile>` (a real Seatbelt
+/// launch here) is marked jailed; any other launch is undecided, never
+/// jailed by default.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_runs_mark_is_read_from_the_launch_that_jailed_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("probe.sb");
+    std::fs::write(&profile, "(version 1)\n(allow default)\n").unwrap();
+    let mut cmd = std::process::Command::new(super::super::SANDBOX_EXEC_PATH);
+    cmd.arg("-f").arg(&profile).arg("/usr/bin/true");
+    let status = cmd.status().unwrap();
+    assert!(
+        status.success(),
+        "Seatbelt applied the profile and ran the program"
+    );
+    let args: Vec<std::ffi::OsString> = cmd.get_args().map(ToOwned::to_owned).collect();
+    assert_eq!(launch_mark(cmd.get_program(), &args, true), Some(true));
+    // Not spawned, not sandbox-exec, no profile, or a profile not there:
+    // undecided.
+    assert_eq!(launch_mark(cmd.get_program(), &args, false), None);
+    assert_eq!(
+        launch_mark(std::ffi::OsStr::new("/usr/bin/true"), &args, true),
+        None
+    );
+    let without: Vec<std::ffi::OsString> = vec!["/usr/bin/true".into()];
+    assert_eq!(launch_mark(cmd.get_program(), &without, true), None);
+    let gone: Vec<std::ffi::OsString> = vec![
+        "-f".into(),
+        dir.path().join("absent.sb").into(),
+        "/usr/bin/true".into(),
+    ];
+    assert_eq!(launch_mark(cmd.get_program(), &gone, true), None);
+}
+
+/// Lot C6.4: a run in the shared runtime is marked unrestricted when that
+/// runtime is (no jail on the machine, or Full mode), undecided otherwise.
+#[test]
+fn a_run_in_an_unrestricted_runtime_is_marked_without_a_sandbox() {
+    use crate::code_review::CodeRecord;
+    let run = CodeRecord::Timeline {
+        run_id: "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f5b".into(),
+        folder: std::path::PathBuf::from("/w"),
+    };
+    assert_eq!(
+        mode_runtime_mark(&run, false, false, Home::Unknown),
+        Some(false)
+    );
+    assert_eq!(
+        mode_runtime_mark(&run, true, true, Home::Unrestricted),
+        Some(false)
+    );
+    assert_eq!(mode_runtime_mark(&run, true, true, Home::Sandboxed), None);
+    assert_eq!(
+        mode_runtime_mark(&run, true, false, Home::Unrestricted),
+        None
+    );
+    assert_eq!(
+        mode_runtime_mark(&CodeRecord::Off, false, false, Home::Unknown),
+        None
+    );
+}
+
+/// Lot C6.4: the mark reaches the run's mirror; nothing is written for an
+/// undecided launch, which stays unknown.
+#[tokio::test]
+async fn a_runs_mark_reaches_its_mirror_or_stays_unknown() {
+    let data = tempfile::tempdir().unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    for (run, mark) in [
+        ("run_0192f4a1b2c37d4e8f9a0b1c2d3e4f5c", Some(false)),
+        ("run_0192f4a1b2c37d4e8f9a0b1c2d3e4f5d", Some(true)),
+        ("run_0192f4a1b2c37d4e8f9a0b1c2d3e4f5e", None),
+    ] {
+        crate::code::runs::create(
+            &pool,
+            &crate::code::runs::NewRun {
+                id: run,
+                folder: "/w/app",
+                session_id: None,
+                engine: "hermes",
+                mode: "build",
+                model: None,
+                budget_usd: None,
+                source: crate::code::runs::Source::App,
+            },
+        )
+        .await
+        .unwrap();
+        write_mark(&pool, run, mark).await;
+        let mirror = crate::code::mirror::list(&pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|m| m.run_id == run);
+        // A run of the app without a chat has no mirror (fails closed);
+        // its row says the mark.
+        let row: Option<i64> = {
+            use sqlx::row::Row as _;
+            sqlx::query::query("SELECT sandboxed FROM code_runs WHERE id=?1")
+                .bind(run)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+                .get("sandboxed")
+        };
+        assert_eq!(row.map(|flag| flag == 1), mark, "{run}");
+        if let Some(mirror) = mirror {
+            assert_eq!(mirror.sandboxed, mark, "{run}");
+        }
+    }
 }

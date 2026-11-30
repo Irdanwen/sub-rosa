@@ -11,6 +11,7 @@
 //   "ask": "ls"                                     a Bash command asked about
 //   "survive": true                                 ignore stdin's end, leave children behind
 //   "offer_tool": "CronCreate"                      a model request offering that tool
+//   "hang": true                                    a turn that never ends until it is cancelled
 // }
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
@@ -26,6 +27,7 @@ const ask = (method, params) =>
     send({ id, method, params });
   });
 let cwd = ".";
+let hanging = null;
 let script = {};
 const seen = { asks: {} };
 const save = () => writeFileSync(cwd + "/.acp-seen.json", JSON.stringify(seen, null, 1));
@@ -55,6 +57,12 @@ function leaveChildren() {
 
 async function prompt(id, sessionId) {
   seen.env = classifyEnv();
+  if (script.hang) {
+    hanging = id;
+    seen.hanging = true;
+    save();
+    return;
+  }
   if (script.survive) {
     leaveChildren();
     save();
@@ -152,6 +160,10 @@ lines.on("line", async (line) => {
   } else if (m.method === "session/cancel") {
     seen.cancelled = true;
     save();
+    if (hanging !== null) {
+      send({ id: hanging, result: { stopReason: "cancelled" } });
+      hanging = null;
+    }
   } else if (m.id !== undefined) {
     send({ id: m.id, error: { code: -32601, message: "no" } });
   }

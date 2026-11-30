@@ -929,6 +929,7 @@ fn an_always_kept_by_the_app_holds_after_a_restart_and_a_planted_one_does_not() 
 /// leaves a child of another session holding its output open: the reserve
 /// stops it in time and the wait after the kill is bounded.
 #[test]
+#[cfg(unix)]
 fn the_formatter_never_passes_its_deadline() {
     let Some(toy) = Toy::new("session-format-deadline") else {
         return;

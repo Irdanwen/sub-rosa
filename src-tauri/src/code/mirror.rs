@@ -62,7 +62,16 @@ pub const COLUMNS: &[&str] = &[
     "created_at",
     "updated_at",
     "ended_at",
+    // Lot C6.4: 1 under an OS sandbox, 0 without one, null when the
+    // running device did not say.
+    "sandboxed",
 ];
+
+/// The columns a received mirror may lack (lot C6.4, ADR-0130 addendum of
+/// 2026-11-18): a closed list of one. A row without `sandboxed` comes from
+/// a writer that did not say, and is stored and shown as unknown, never as
+/// jailed.
+pub const OPTIONAL_COLUMNS: &[&str] = &["sandboxed"];
 
 /// The most steps a digest names: the last ones.
 pub const MAX_STEPS: usize = 20;
@@ -200,6 +209,10 @@ pub struct RunMirror {
     pub created_at: String,
     pub updated_at: String,
     pub ended_at: Option<String>,
+    /// Whether the run's agent works under an OS sandbox: `Some(false)` is
+    /// a run without one (a server on Linux, lot C6.4), which the phone
+    /// shows; `None`, the running device did not say.
+    pub sandboxed: Option<bool>,
 }
 
 fn failed(error: sqlx::error::Error) -> AppError {
@@ -233,6 +246,10 @@ fn decode(row: &sqlx_sqlite::SqliteRow, me: Option<&str>) -> Option<RunMirror> {
         created_at: row.try_get("created_at").ok()?,
         updated_at: row.try_get("updated_at").ok()?,
         ended_at: row.try_get("ended_at").ok()?,
+        sandboxed: row
+            .try_get::<Option<i64>, _>("sandboxed")
+            .ok()?
+            .map(|flag| flag == 1),
     })
 }
 

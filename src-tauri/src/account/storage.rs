@@ -126,7 +126,7 @@ pub(super) fn blockers_before(devices: &[Value], since: (u64, u64, u64)) -> Vec<
         .collect()
 }
 
-async fn refresh_gate(pool: &SqlitePool, s: &Session) -> Result<(), AppError> {
+pub(super) async fn refresh_gate(pool: &SqlitePool, s: &Session) -> Result<(), AppError> {
     let due = query("SELECT 1 FROM account_storage_state WHERE id=1 AND gate_checked_at<=?")
         .bind(now() - GATE_EVERY_SECONDS)
         .fetch_optional(pool)

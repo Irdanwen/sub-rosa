@@ -49,7 +49,7 @@ pub enum Locale {
 }
 
 impl Locale {
-    const ALL: [Self; 6] = [Self::En, Self::Fr, Self::De, Self::It, Self::Es, Self::PtBr];
+    pub const ALL: [Self; 6] = [Self::En, Self::Fr, Self::De, Self::It, Self::Es, Self::PtBr];
 
     /// A language tag reduced to a language the app has, English otherwise.
     /// The language subtag decides: `de-CH` is German, and any Portuguese
@@ -256,6 +256,17 @@ pub fn setup(app: &tauri::App) {
         let _ = LOCALE_PATH.set(path);
     }
     let locale = stored.unwrap_or_else(|| {
+        tauri_plugin_os::locale()
+            .map(|tag| Locale::from_tag(&tag))
+            .unwrap_or(Locale::En)
+    });
+    apply(locale);
+}
+
+/// The same without an app (the code CLI's editor engine, lot C8.7): the
+/// language stored in the app's config folder `dir`, else the system's.
+pub fn load_from_config_dir(dir: &std::path::Path) {
+    let locale = read_stored(&dir.join(LOCALE_FILE)).unwrap_or_else(|| {
         tauri_plugin_os::locale()
             .map(|tag| Locale::from_tag(&tag))
             .unwrap_or(Locale::En)

@@ -20,8 +20,11 @@ pub fn code_rules_keep(
     rules: Vec<Kept>,
     card_id: Option<String>,
 ) -> Result<usize, AppError> {
+    // The person's gesture on the card: the only maker of a rule (lot C8.1,
+    // `code::auto::authority`).
+    let gesture = crate::code::auto::authority::PersonGesture::desk_card();
     if let Some(card) = card_id {
-        return super::session::keep(&card, &rules).map_err(|message| {
+        return super::session::keep(&card, &rules, &gesture).map_err(|message| {
             tracing::warn!(%message, "a rule's \"session\" was not kept");
             AppError::new(
                 "code_rules_refused",
@@ -37,7 +40,7 @@ pub fn code_rules_keep(
     }
     let dir = crate::app_paths::app_data_dir(&app)
         .map_err(|error| AppError::new("code_rules_failed", error.to_string()))?;
-    match keep(&dir.join(FILE_NAME), &rules) {
+    match keep(&dir.join(FILE_NAME), &rules, &gesture) {
         Ok(kept) => Ok(kept.len()),
         Err(message) => {
             tracing::warn!(%message, "a rule's \"always\" was not kept");
@@ -76,6 +79,39 @@ fn marks_of(app: &tauri::AppHandle) -> SecretMarks {
 #[tauri::command]
 pub fn code_secret_marks(app: tauri::AppHandle) -> SecretMarks {
     marks_of(&app)
+}
+
+/// The clean verdict of the chat's run in Auto (lot C8.1, pass 3,
+/// `code::auto::clean`): the project's tests run by the app in a tree of
+/// its own. `use_run_files` is the person's answer to the card "this run
+/// changed these files; use them to judge?": their gesture, which this
+/// command alone makes (the window invokes it on a click), and the run's
+/// next verdicts are taken with those files too.
+#[tauri::command]
+pub async fn code_auto_verdict(
+    app: tauri::AppHandle,
+    session_id: String,
+    use_run_files: bool,
+) -> Result<crate::code::auto::clean::Verdict, AppError> {
+    let pool = crate::commands::repositories(&app).await?.pool.clone();
+    let Some(run) = crate::code::runs::latest_for_session(&pool, &session_id).await? else {
+        return Err(AppError::new(
+            "code_timeline_no_run",
+            "This chat has no code run.",
+        ));
+    };
+    if use_run_files {
+        // The person's gesture on the verdict's card (`code::auto::authority`).
+        let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+        crate::code::auto::authority::judge_with_run_files(&run.id, &gesture);
+    }
+    let work = crate::app_paths::app_data_dir(&app)
+        .map_err(|error| AppError::new("code_auto_verdict_failed", error.to_string()))?
+        .join("code-verdicts");
+    let run_id = run.id.clone();
+    tokio::task::spawn_blocking(move || crate::code::service::clean_verdict(&run_id, &work, false))
+        .await
+        .map_err(|error| AppError::new("code_auto_verdict_failed", error.to_string()))
 }
 
 /// The person forgets those conversations and the values Sub Rosa served

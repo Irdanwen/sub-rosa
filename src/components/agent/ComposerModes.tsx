@@ -29,10 +29,11 @@ export async function withModeContext(
   text: string,
   chatId?: string | null,
   newChatFolder?: string | null,
+  typed?: string,
 ): Promise<string> {
   const studied = await withStudyContext(text, chatId);
   if (!chatId) return withCodeDraftContext(studied, newChatFolder);
-  return withCodeContext(studied, chatId, sessionWorkingDir(chatId));
+  return withCodeContext(studied, chatId, sessionWorkingDir(chatId), typed);
 }
 
 /**

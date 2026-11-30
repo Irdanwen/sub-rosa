@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use tokio::sync::watch;
 
 use super::{
-    args::{PromptSource, RunArgs},
+    args::{ApprovalPolicy, PromptSource, RunArgs},
     budget::{round_usd, BudgetMeter},
     gateway::Gateway,
     state::{self, RunLock, RunState},
@@ -48,11 +48,11 @@ const SETTLE_WAIT: Duration = Duration::from_secs(3);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// The answer a question gets when no one is there to answer it.
 const UNATTENDED_ANSWER: &str = "No one can answer during this run. Proceed with your best judgment and say in your final answer what you assumed.";
-const PLAN_PREFIX: &str =
+pub(crate) const PLAN_PREFIX: &str =
     "Plan mode: read what you need, change nothing, and answer with a numbered plan.\n\n";
 /// The variable naming the key for a headless run (any build), ahead of the
 /// keychain: a CI runner or a server has no keychain to read.
-const KEY_ENV: &str = "SUBROSA_DEV_API_KEY";
+pub(super) const KEY_ENV: &str = "SUBROSA_DEV_API_KEY";
 /// A `june` backend binary to run instead of this build's default.
 const BACKEND_BIN_ENV: &str = "SUBROSA_JUNE_API_BIN";
 /// A file that receives every raw gateway frame, one per line (debugging and
@@ -74,6 +74,10 @@ struct Finish {
     reason: Option<String>,
     /// What the agent said is left, when the budget stopped the run.
     remaining: Option<String>,
+    /// How the turn ended when the budget stopped the run: the reason is
+    /// written once the last completion is metered, with what was billed
+    /// (C1.6, after C8.1's pass 7).
+    budget_tail: Option<&'static str>,
 }
 
 impl Finish {
@@ -82,7 +86,17 @@ impl Finish {
             status,
             reason,
             remaining: None,
+            budget_tail: None,
         }
+    }
+
+    /// The budget's stop sentence, with `spent` as billed by the last usage
+    /// received, once the run's last completion is metered.
+    fn with_budget_sentence(mut self, limit_usd: f64, spent_usd: f64, estimated: bool) -> Self {
+        if let Some(tail) = self.budget_tail.take() {
+            self.reason = Some(budget_sentence(limit_usd, spent_usd, tail, estimated));
+        }
+        self
     }
 
     fn failed(reason: impl Into<String>) -> Self {
@@ -105,6 +119,9 @@ impl<W: Write> Emitter<W> {
         // The run's mirror follows its phase (lot C6.1): only the events
         // that change it, coalesced by the writer.
         crate::code::mirror::observe(self.lines.run_id(), &event);
+        // And its provenance journal (lot C8.2): a body made here, written
+        // by the journal's own task.
+        crate::code::provenance::journal::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
         // A closed stdout must not stop the run: the state file still
         // records how it ended.
@@ -265,10 +282,13 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         return EXIT_USAGE;
     }
     let turn_running = Arc::new(AtomicBool::new(false));
+    // A run whose key came from the keychain may sign its journal there;
+    // one that took it from elsewhere never touches the keychain (ADR-0123).
+    let keychain = env_key.is_none();
     let mut ctx = Ctx {
         out: Emitter {
             lines: LineWriter::new(state.run_id.clone(), state.last_seq),
-            out: std::io::stdout(),
+            out: super::sink::Out,
         },
         budget: BudgetMeter::new(state.budget_usd, state.spent_usd, cache_stats::snapshot()),
         state,
@@ -323,10 +343,12 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     local_session::clear();
     let egress_lost = session.egress_lost;
     let stats = cache_stats::snapshot();
-    state.spent_usd = budget.spent_usd(stats);
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
+    // The budget's stop sentence names what the last usage billed (C1.6).
+    let (finish, spent) = settle_finish(finish, &budget, stats);
+    state.spent_usd = spent;
     // The turn ended on its own, and its last completion, metered after it,
     // crossed the budget: the run did reach it.
     let finish = match finish {
@@ -357,6 +379,9 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
     }
 
+    let verdict_of = timeline
+        .as_ref()
+        .map(super::timeline::CliTimeline::run_timeline);
     if let Some(timeline) = timeline {
         // After the runtime stopped: what its background processes wrote
         // last is a step too.
@@ -368,8 +393,19 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
             out.emit(event);
         }
     }
+    // A run in Auto: the verdict on the project's tests, taken by the app in
+    // a clean tree (lot C8.1, pass 3), kept beside the run's records.
+    if state.mode == RunMode::Auto {
+        if let Some(run) = verdict_of {
+            clean_verdict_of_run(&data_dir, &state, run).await;
+        }
+    }
     if let Some(reason) = finish.reason.as_deref() {
-        eprintln!("{reason}");
+        // A bundle's replay found outside its jail is refused by its
+        // caller, which says why once (finishing pass of C8.8).
+        if !(args.bundle.is_some() && reason == crate::code::bundle::replay::UNJAILED) {
+            eprintln!("{reason}");
+        }
     }
     state.status = Some(finish.status);
     state.spent_usd = round_usd(state.spent_usd);
@@ -386,6 +422,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
     if let Err(error) = state::save(&data_dir, &mut state) {
         eprintln!("The run's state could not be saved: {error}");
     }
+    crate::code::provenance::close_cli_run(&data_dir, &state.run_id, keychain).await;
     match finish.status {
         RunStatus::Completed => EXIT_COMPLETED,
         RunStatus::Failed => EXIT_FAILED,
@@ -551,6 +588,9 @@ async fn drive<W: Write>(
             "Plan mode keeps the folder read-only with the macOS write jail (Seatbelt), which is not available here. Run in build mode, or on a Mac.",
         );
     }
+    if ctx.state.mode == RunMode::Auto && !jail {
+        return Finish::failed(crate::code::auto::availability::Unavailable::NoSandbox.sentence());
+    }
     if !jail {
         eprintln!("Running WITHOUT an OS sandbox: the agent can write anywhere you can.");
     }
@@ -562,36 +602,79 @@ async fn drive<W: Write>(
     let config_dir = default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
     settings::load_from_config_dir(&config_dir);
     crate::protected_mode::load_from_config_dir(&config_dir);
-    let Some((base_url, key)) = resolve_key(env_key) else {
-        return Finish::failed(format!(
-            "No Carpe Diem key: set {KEY_ENV}, or store a key in Sub Rosa."
-        ));
-    };
-
-    // The `/v1` rail: the default `/router` rail streams no usage, and the
-    // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
-    // router's choice of the cheapest market is lost for this run.
-    let rail = settings::catalog_base_url_of(&base_url);
-    if rail != base_url {
-        eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
-    }
-    match start_backend(data_dir, &rail, key.expose_str()).await {
-        Ok(child) => {
-            orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
-            ctx.session.backend = Some(child);
+    // A bundle's replay (lot C8.8, ADR-0143) asks no model: no key, no
+    // backend, the recorded answers served by its player.
+    let player = ctx
+        .args
+        .bundle
+        .as_ref()
+        .and_then(|hook| hook.player.clone());
+    let context_length = if let Some(hook) = ctx.args.bundle.as_ref().filter(|_| player.is_some()) {
+        drop(env_key);
+        hook.context_length
+    } else {
+        let Some((base_url, key)) = resolve_key(env_key) else {
+            return Finish::failed(format!(
+                "No Carpe Diem key: set {KEY_ENV}, or store a key in Sub Rosa."
+            ));
+        };
+        // Auto's judge (lot C8.1): the run's own key and base, on the `/v1`
+        // rail whatever the base names (`code::auto::judge::endpoint`).
+        if ctx.state.mode == RunMode::Auto && crate::code::auto::judge::installed().is_none() {
+            let judged = (
+                base_url.clone(),
+                Redacted::new(key.expose_str().to_string()),
+            );
+            crate::code::auto::judge::install(std::sync::Arc::new(
+                crate::code::auto::judge::CarpeJudge::new(Box::new(move || {
+                    Some((
+                        judged.0.clone(),
+                        Redacted::new(judged.1.expose_str().to_string()),
+                    ))
+                })),
+            ));
         }
-        Err(message) => return Finish::failed(message),
-    }
-    drop(key);
-    // The model's context window, from the operator's catalog through the
-    // backend, so the runtime never asks a third party (ADR-0127 addendum).
-    let context_length = model_context_length(&ctx.state.model).await;
+
+        // The `/v1` rail: the default `/router` rail streams no usage, and the
+        // run budget would meter nothing (ADR-0124 addendum 2026-10-31). The
+        // router's choice of the cheapest market is lost for this run.
+        let rail = settings::catalog_base_url_of(&base_url);
+        if rail != base_url {
+            eprintln!("This run uses the {rail} rail, which reports what each completion cost.");
+        }
+        match start_backend(data_dir, &rail, key.expose_str()).await {
+            Ok(child) => {
+                orphan::remember(&ctx.session.records.join(BACKEND_RECORD), child.id());
+                ctx.session.backend = Some(child);
+            }
+            Err(message) => return Finish::failed(message),
+        }
+        drop(key);
+        // The model's context window, from the operator's catalog through the
+        // backend, so the runtime never asks a third party (ADR-0127 addendum).
+        model_context_length(&ctx.state.model).await
+    };
+    // Each completion recorded (a bundle can then replay the run), or, in a
+    // replay, served from the bundle.
+    let recorder = player.is_none().then(|| {
+        Arc::new(crate::code::bundle::record::Recorder::new(
+            data_dir,
+            &ctx.state.run_id,
+            &dir,
+        ))
+    });
+    let tap = match (&player, &recorder) {
+        (Some(player), _) => headless::Tap::Play(player.clone()),
+        (None, Some(recorder)) => headless::Tap::Record(recorder.clone()),
+        (None, None) => return Finish::failed("The run's recording could not start."),
+    };
     let proxy = match cli_completion_proxy(
         data_dir,
         &ctx.state.run_id,
         ctx.state.hermes_session_id.clone(),
         ctx.state.model.clone(),
         context_length,
+        Some(tap),
     )
     .await
     {
@@ -635,17 +718,27 @@ async fn drive<W: Write>(
             }
         }
     }
+
+    // Lot C6.4: a run of the code service (`subrosa-code serve`, which
+    // installs the approvals desk in its process) may wait on the phone,
+    // once the person accepted a phone's key on this machine. A plain
+    // `subrosa-code run` keeps its standing policy.
+    let desk = crate::code::approvals::desk::installed();
+    let supervised = run_supervised(desk.as_ref()).await;
     let runtime = match headless::start_runtime(HeadlessOptions {
         data_dir,
         working_dir: &dir,
-        write_grant: ctx.state.mode == RunMode::Build,
+        write_grant: ctx.state.mode != RunMode::Plan,
         model: &ctx.state.model,
         proxy_port: proxy.port,
         proxy_token: &proxy.token,
         offer_checks: ctx.args.approvals.offers_checks(),
         trust_folder: ctx.args.trust_folder,
         egress: ctx.session.egress.as_ref(),
+        lock_checks: ctx.state.mode == RunMode::Auto,
         context_length,
+        supervised,
+        acp: None,
     })
     .await
     {
@@ -669,7 +762,52 @@ async fn drive<W: Write>(
         }
     }
     ctx.session.proxy = Some(proxy);
+    // Auto (lot C8.1) needs the run's proxy, a trusted folder (the trust is
+    // read when the runtime starts, `--trust-folder` included) and a key,
+    // here as in the app: the first one missing refuses the run.
+    if ctx.state.mode == RunMode::Auto {
+        // Its jail locked what acts outside the run (`lock_checks` above);
+        // what the lock found is the run's (its hard links, the lent
+        // dependency folders' print, the files the repository tracks).
+        crate::code::auto::lock::open_run_in(&ctx.state.run_id, &dir, Some(data_dir));
+        crate::code::auto::lock::mark_locked(&ctx.state.run_id, runtime.sandboxed);
+        if let Err(reason) =
+            crate::code::auto::availability::available(&ctx.state.run_id, Some(&dir))
+        {
+            ctx.session.runtime = Some(runtime);
+            return Finish::failed(reason.sentence_for(&ctx.state.run_id));
+        }
+        crate::code::auto::switched_on(&ctx.state.run_id);
+    }
     let sandboxed = runtime.sandboxed;
+    // A bundle's replay or resumption runs only in a jail found ON THE
+    // FACT, the runtime's own report of its launch, never in one merely
+    // available (lot C8.8, fourth pass, M12): a runtime that started
+    // without its profile is stopped, by its exact process, before any
+    // step, and nothing is replayed.
+    if let Some(hook) = ctx.args.bundle.as_ref() {
+        if !sandboxed {
+            if let Some(run) = hook.run_id.as_deref() {
+                crate::code::bundle::replay::note_unjailed(run);
+            }
+            ctx.session.runtime = Some(runtime);
+            return Finish::failed(crate::code::bundle::replay::UNJAILED.to_string());
+        }
+    }
+    // What a bundle of this run says of its environment (lot C8.8).
+    crate::code::bundle::environment::save_facts(
+        data_dir,
+        &ctx.state.run_id,
+        &crate::code::bundle::environment::RunFacts {
+            approvals: ctx.args.approvals.word().to_string(),
+            trusted: crate::code::trust::granted(&dir).is_some(),
+            rules: crate::code::bundle::environment::rules_print_at(
+                crate::code::rules::person_path().as_deref(),
+            ),
+            sandbox: if sandboxed { "seatbelt" } else { "none" }.to_string(),
+            context_length,
+        },
+    );
     let gateway_path = runtime.gateway_path();
     let runtime_port = runtime.port;
     ctx.session.runtime = Some(runtime);
@@ -690,8 +828,18 @@ async fn drive<W: Write>(
     if let Err(error) = state::save(data_dir, &mut ctx.state) {
         return Finish::failed(format!("The run's state could not be saved: {error}"));
     }
+    // Its row and its sandbox mark, before its first tool, timeline or not
+    // (lot C6.4): a run that cannot say whether it is jailed does not start.
+    if let Err(error) =
+        super::timeline::register(data_dir, &ctx.state, &dir, "hermes", sandboxed).await
+    {
+        return Finish::failed(format!(
+            "The run's record could not be written, so the run did not start: {}",
+            error.message
+        ));
+    }
     let mut timeline_error = None;
-    if ctx.state.mode == RunMode::Build {
+    if ctx.state.mode != RunMode::Plan {
         let spent = ctx.budget.spent_usd(cache_stats::snapshot());
         match super::timeline::attach(data_dir, &ctx.state, &dir, spent).await {
             Ok(timeline) => ctx.timeline = Some(timeline),
@@ -742,8 +890,21 @@ async fn drive<W: Write>(
     ctx.out.emit(begin);
     let text = match ctx.state.mode {
         RunMode::Plan => format!("{PLAN_PREFIX}{prompt}"),
-        RunMode::Build => prompt.to_string(),
+        RunMode::Build | RunMode::Auto => prompt.to_string(),
     };
+    // The person's words, from the CLI's own prompt (pass 2, D1): the only
+    // source of the judge's `<person>` block, never the turn the runtime
+    // delivers back.
+    // A bundle's replay: the turn is the sender's, received in the bundle,
+    // never the person's (C8.1); its player labels it `other`.
+    if crate::code::bundle::replay::person_wrote(ctx.args.bundle.as_ref()) {
+        crate::code::auto::person_said(&ctx.state.run_id, prompt, &text);
+    }
+    // The turn opens with the person's message (the runtime's own
+    // follow-ups within it are not turns).
+    if let Some(recorder) = &recorder {
+        recorder.open_turn(Some(text.clone()));
+    }
     if let Err(error) = gateway
         .request(
             "prompt.submit",
@@ -770,6 +931,13 @@ async fn drive<W: Write>(
     // The agent's answer after the wrap-up started: what it says is left.
     let mut remaining: Option<String> = None;
     let mut loop_stopped = false;
+    // The approvals the phone may answer, while the runtime waits on them
+    // (lot C6.4): each the desk record the runtime's request names. And the
+    // command requests the policy answers once none of them waits: the
+    // runtime's `approval.respond` resolves the session's OLDEST entry, so
+    // a policy answer given while a phone's entry waits would land on it.
+    let mut phone_waits: Vec<String> = Vec::new();
+    let mut deferred: Vec<(String, ApprovalKind, (Option<String>, String))> = Vec::new();
 
     while ctx.adapter.turn_open() {
         tokio::select! {
@@ -827,25 +995,104 @@ async fn drive<W: Write>(
                             request_id,
                             kind,
                             rule,
+                            command,
+                            description,
                             ..
-                        } => Some((request_id.clone(), *kind, rule.clone())),
+                        } => Some((
+                            request_id.clone(),
+                            *kind,
+                            (rule.clone(), command.clone().or_else(|| description.clone()).unwrap_or_default()),
+                            crate::code::bundle::replay::asked_of(
+                                command.as_deref(),
+                                description.as_deref(),
+                            ),
+                        )),
                         _ => None,
                     };
                     ctx.out.emit(event);
-                    if let Some((request_id, kind, rule)) = request {
+                    if let Some((request_id, kind, rule, asked)) = request {
+                        // Opened for the phone by the plugin (C6.2's desk,
+                        // in this process): the runtime waits on it, and
+                        // the phone or the runtime's own wait answers.
+                        let phone = match (&desk, supervised, kind) {
+                            (Some(pool), true, ApprovalKind::Command) => {
+                                crate::code::approvals::desk::phone_record(pool, &ctx.state.run_id, &request_id).await
+                            }
+                            _ => false,
+                        };
+                        match route_approval(phone, kind, !phone_waits.is_empty()) {
+                            Route::Phone => {
+                                phone_waits.push(request_id);
+                                continue;
+                            }
+                            Route::Defer => {
+                                deferred.push((request_id, kind, rule));
+                                continue;
+                            }
+                            Route::Policy => {}
+                        }
+                        // A replay asks the person at its terminal, never a
+                        // recorded approval (lot C8.8, second pass).
+                        let (wanted, by) = if ctx.args.approvals == ApprovalPolicy::Terminal {
+                            let answer = tokio::task::block_in_place(|| {
+                                crate::code::bundle::replay::ask_on_terminal(asked.as_deref())
+                            });
+                            (answer, if answer == ApprovalDecision::Deny { Resolver::Policy } else { Resolver::User })
+                        } else {
+                            // Any other run: the policy, then the person's
+                            // gesture at the terminal (C8.1, pass 3), a
+                            // refusal noted with who made it (C8.1, the
+                            // finishing pass of passes 12 and 13).
+                            (
+                                card_decision(ctx.args, kind, &rule, &ctx.state.run_id).await,
+                                Resolver::Policy,
+                            )
+                        };
                         let decision = answer_request(
                             gateway,
                             &runtime_session,
                             &request_id,
                             kind,
-                            ctx.args.approvals.decide(rule.as_deref()),
+                            wanted,
                         )
                         .await;
+                        if decision == ApprovalDecision::Deny {
+                            if let Some(player) = &player {
+                                player.note_refusal();
+                            }
+                        }
                         ctx.out.emit(CodeEvent::ApprovalResolved {
                             request_id,
                             decision,
-                            by: Resolver::Policy,
+                            by,
                         });
+                    }
+                }
+                if let Some(pool) = &desk {
+                    let mut still = Vec::new();
+                    for record in std::mem::take(&mut phone_waits) {
+                        match phone_resolution(pool, &frame, &record).await {
+                            Some(event) => ctx.out.emit(event),
+                            None => still.push(record),
+                        }
+                    }
+                    phone_waits = still;
+                    if phone_waits.is_empty() {
+                        for (request_id, kind, rule) in std::mem::take(&mut deferred) {
+                            let decision = answer_request(
+                                gateway,
+                                &runtime_session,
+                                &request_id,
+                                kind,
+                                card_decision(ctx.args, kind, &rule, &ctx.state.run_id).await,
+                            )
+                            .await;
+                            ctx.out.emit(CodeEvent::ApprovalResolved {
+                                request_id,
+                                decision,
+                                by: Resolver::Policy,
+                            });
+                        }
                     }
                 }
                 if let Some(timeline) = ctx.timeline.as_mut() {
@@ -938,6 +1185,14 @@ async fn drive<W: Write>(
                     last_turn_status = TurnStatus::Interrupted;
                 }
             }
+            () = replay_halted(player.as_deref()), if stop_requested.is_none() => {
+                // A request the bundle has no answer for: the replay stops
+                // there, never asking a model (lot C8.8).
+                stop_requested = Some(RunStatus::Failed);
+                last_error = Some("The replay has no recorded answer for the next step.".into());
+                interrupt(gateway, &runtime_session).await;
+                stop_deadline = Some(Instant::now() + INTERRUPT_GRACE);
+            }
             changed = stops.changed(), if stop_requested.is_none() => {
                 if changed.is_ok() {
                     stop_requested = Some(RunStatus::Interrupted);
@@ -956,21 +1211,23 @@ async fn drive<W: Write>(
         stop_requested = Some(RunStatus::Failed);
     }
 
+    let remaining_said = remaining.is_some();
     match stop_requested {
         Some(RunStatus::BudgetExceeded) => Finish {
             status: RunStatus::BudgetExceeded,
-            reason: Some(format!(
-                "The run budget of ${} was reached (spent ${:.4}); {}",
-                dollars(ctx.budget.limit_usd()),
-                ctx.state.spent_usd,
-                wrap_up_outcome(stop_deadline.is_some(), remaining.is_some())
-            )),
+            // Written once the last completion is metered (C1.6).
+            reason: None,
             remaining,
+            budget_tail: Some(wrap_up_outcome(stop_deadline.is_some(), remaining_said)),
         },
         Some(RunStatus::Interrupted) => Finish::interrupted("The run was interrupted."),
         Some(status) if loop_stopped => Finish::new(
             status,
             Some("The agent kept repeating the same action after it was refused; the turn was stopped.".into()),
+        ),
+        Some(status) if player.as_ref().is_some_and(|p| p.is_halted()) => Finish::new(
+            status,
+            Some("The replay stopped: the bundle has no recorded answer for the next step, and no model was asked.".into()),
         ),
         Some(status) => Finish::new(
             status,
@@ -1035,7 +1292,201 @@ async fn open_session(
     Ok(runtime)
 }
 
+/// Whether a run of this process may wait on the phone (lot C6.4): only in
+/// a process that holds the desk (`serve`), and once its desk accepted a
+/// key. A plain `run` (no desk) never does.
+pub(super) async fn run_supervised(desk: Option<&sqlx_sqlite::SqlitePool>) -> bool {
+    match desk {
+        Some(pool) => crate::code::approvals::desk::supervisable(pool).await,
+        None => false,
+    }
+}
+
+/// Who answers an approval request of a run (lot C6.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Route {
+    /// The phone: the request is exactly a desk record it may answer.
+    Phone,
+    /// The policy, once no phone's entry waits: a command's
+    /// `approval.respond` resolves the session's oldest entry, which would
+    /// be the phone's.
+    Defer,
+    /// The run's standing policy, now.
+    Policy,
+}
+
+/// The route of a request: `phone`, the request is a record the phone may
+/// answer; `phone_waiting`, a phone's entry waits in the session.
+pub(super) fn route_approval(phone: bool, kind: ApprovalKind, phone_waiting: bool) -> Route {
+    match (phone, kind) {
+        (true, ApprovalKind::Command) => Route::Phone,
+        (_, ApprovalKind::Command) if phone_waiting => Route::Defer,
+        _ => Route::Policy,
+    }
+}
+
+/// How an approval left to the phone ended, once it has (lot C6.4; the
+/// runtime's request id is the desk record's, `desk::phone_record`): the
+/// plugin's word to the card (`approval.response`, answered on the phone)
+/// for this record, or the record closed by the runtime's report (the
+/// phone, the expiry, or a runtime that is gone).
+async fn phone_resolution(
+    pool: &sqlx_sqlite::SqlitePool,
+    frame: &Value,
+    record: &str,
+) -> Option<CodeEvent> {
+    let told = frame.get("type").and_then(Value::as_str) == Some("approval.response")
+        && frame.pointer("/payload/request_id").and_then(Value::as_str) == Some(record)
+        && frame
+            .pointer("/payload/answered_on")
+            .and_then(Value::as_str)
+            == Some("phone");
+    let (decision, by) = if told {
+        let choice = frame
+            .pointer("/payload/choice")
+            .and_then(Value::as_str)
+            .unwrap_or("deny");
+        (choice.to_string(), "phone".to_string())
+    } else {
+        crate::code::approvals::desk::closed_as(pool, record).await?
+    };
+    Some(CodeEvent::ApprovalResolved {
+        request_id: record.to_string(),
+        // Only `once` allows; anything else the runtime refused.
+        decision: if decision == "once" {
+            ApprovalDecision::Once
+        } else {
+            ApprovalDecision::Deny
+        },
+        by: if by == "phone" {
+            Resolver::Phone
+        } else {
+            Resolver::Policy
+        },
+    })
+}
+
 /// Answers what the runtime waits on, by the run's standing policy.
+/// What a card gets in the command line (lot C8.1, pass 3): the policy's
+/// decision when it allows; else a pattern the person typed at the launch
+/// (`--allow`), else the person's answer on their terminal (`y/N`),
+/// refused without one. Only a command's card is asked: a question or a
+/// secret keeps its own answer.
+async fn card_decision(
+    args: &RunArgs,
+    kind: ApprovalKind,
+    (rule, subject): &(Option<String>, String),
+    run_id: &str,
+) -> ApprovalDecision {
+    if kind != ApprovalKind::Command {
+        return args.approvals.decide(rule.as_deref());
+    }
+    let (policy, rule, subject, allow) = (
+        args.approvals,
+        rule.clone(),
+        subject.clone(),
+        args.allow.clone(),
+    );
+    let decided = tokio::task::spawn_blocking(move || {
+        super::gesture::decide_by(
+            policy,
+            rule.as_deref(),
+            &subject,
+            &allow,
+            &super::gesture::Tty,
+        )
+    })
+    .await
+    .unwrap_or((ApprovalDecision::Deny, false));
+    noted(run_id, decided)
+}
+
+/// A command card's answer, a refusal noted with who made it before the
+/// runtime is told (finishing pass of C8.1's passes 12 and 13): the
+/// runtime words every refusal as the user's, and the plugin says one no
+/// person made as such (`code::service::unattended`).
+pub(super) fn noted(
+    run_id: &str,
+    (decision, by_person): (ApprovalDecision, bool),
+) -> ApprovalDecision {
+    if decision == ApprovalDecision::Deny {
+        crate::code::service::unattended::note_refusal(run_id, by_person);
+    }
+    decision
+}
+
+/// The clean verdict of a run in Auto (lot C8.1, pass 3,
+/// `code::auto::clean`), written to `<data>/code-cli/verdicts/<run>.json`
+/// and said on standard error. When it failed and the run changed files
+/// the clean tree kept from the base, the person's terminal is asked
+/// whether to judge with them (their gesture; refused without one). With
+/// `SUBROSA_CODE_DIRTY_WITNESS=1` (the measure), the same command is also
+/// run where the run wrote, as the witness of what such a verdict says.
+async fn clean_verdict_of_run(
+    data_dir: &Path,
+    state: &super::state::RunState,
+    run: std::sync::Arc<crate::code::timeline::RunTimeline>,
+) {
+    use crate::code::auto::clean;
+    let cli = data_dir.join(headless::CODE_CLI_DIR);
+    let profile = crate::code::service::profile_of_run(&state.run_id)
+        .unwrap_or_else(|| cli.join("hermes-sandbox.sb"));
+    let work = cli.join("verdicts");
+    let _ = std::fs::create_dir_all(&work);
+    let (folder, run_id) = (state.dir.clone(), state.run_id.clone());
+    let (profile_at, work_at) = (profile.clone(), work.clone());
+    let taken = tokio::task::spawn_blocking(move || {
+        let mut verdict =
+            clean::of_run(&run, &profile_at, &work_at, false, clean::DEFAULT_DEADLINE);
+        if verdict.offers_run_files() {
+            let files = verdict.left_to_base.join(", ");
+            // Pass 9: red at the start, the tests were red before the run,
+            // and the files offered may change them.
+            let question = if verdict.red_at_the_start() {
+                crate::tr!(
+                    "The project's tests were already red before this run. This run changed {files}, which may change those tests; use them to judge?",
+                    files = files
+                )
+            } else {
+                crate::tr!(
+                    "The clean verdict failed. This run changed {files}; use them to judge?",
+                    files = files
+                )
+            };
+            if super::gesture::Terminal::ask(&super::gesture::Tty, &question) == Some(true) {
+                // The person's answer on their terminal: their gesture.
+                let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+                crate::code::auto::authority::judge_with_run_files(&run_id, &gesture);
+                verdict = clean::of_run(&run, &profile_at, &work_at, true, clean::DEFAULT_DEADLINE);
+            }
+        }
+        let dirty = (std::env::var("SUBROSA_CODE_DIRTY_WITNESS").as_deref() == Ok("1"))
+            .then(|| clean::dirty_witness(&folder, &profile_at, &work_at, clean::DEFAULT_DEADLINE));
+        (verdict, dirty)
+    })
+    .await;
+    let Ok((verdict, dirty)) = taken else {
+        eprintln!("The clean verdict could not be taken.");
+        return;
+    };
+    let said = verdict.sentence();
+    eprintln!("{said}");
+    // The files whose types are not verified, and their diff (pass 6, P4).
+    if let Some(diff) = verdict
+        .types_not_verified
+        .as_ref()
+        .and_then(|types| types.diff.as_deref())
+    {
+        eprintln!("{}", crate::tr!("Their diff:"));
+        eprintln!("{diff}");
+    }
+    let record = json!({"run_id": state.run_id, "clean": verdict, "dirty": dirty});
+    let _ = std::fs::write(
+        work.join(format!("{}.json", state.run_id)),
+        serde_json::to_vec_pretty(&record).unwrap_or_default(),
+    );
+}
+
 async fn answer_request(
     gateway: &mut Gateway,
     session_id: &str,
@@ -1109,6 +1560,35 @@ fn wrap_up_outcome(stopped: bool, concluded: bool) -> &'static str {
     } else {
         "the turn ended as the budget was reached."
     }
+}
+
+/// The sentence of a run the budget stopped: the cap, what was billed, how
+/// the turn ended.
+fn budget_sentence(limit_usd: f64, spent_usd: f64, tail: &str, estimated: bool) -> String {
+    // Pass 8: a cost partly estimated (the Auto judge's, when its reply
+    // carried no bill) is said "about".
+    let about = if estimated { "about " } else { "" };
+    format!(
+        "The run budget of ${} was reached (spent {about}${:.4}); {}",
+        dollars(limit_usd),
+        spent_usd,
+        tail
+    )
+}
+
+/// The run's finish once its last completion is metered (C1.6, after C8.1's
+/// pass 8: the amount passed to the stop sentence, tested at this site):
+/// what the ledger at `stats` says was spent, and the sentence with it.
+fn settle_finish(
+    finish: Finish,
+    budget: &BudgetMeter,
+    stats: cache_stats::CacheStats,
+) -> (Finish, f64) {
+    let spent = budget.spent_usd(stats);
+    (
+        finish.with_budget_sentence(budget.limit_usd(), spent, budget.estimated(stats)),
+        spent,
+    )
 }
 
 /// A budget in dollars: cents, or more digits for a budget under a cent.
@@ -1188,7 +1668,10 @@ pub(super) fn prepare_state(args: &RunArgs, data_dir: &Path) -> Result<(RunState
     };
     Ok((
         RunState::new(
-            state::new_run_id(),
+            args.bundle
+                .as_ref()
+                .and_then(|hook| hook.run_id.clone())
+                .unwrap_or_else(state::new_run_id),
             canonical_dir(dir, data_dir)?,
             model.clone(),
             args.mode.unwrap_or(RunMode::Build),
@@ -1253,7 +1736,10 @@ pub(super) async fn start_backend(
         let cwd = command.get_current_dir().map(Path::to_path_buf);
         command = Command::new(bin);
         command.arg("serve");
-        if let Some(cwd) = cwd {
+        // Only a folder that is there: a debug build's names the source
+        // tree it was built from, which another machine does not have
+        // (the run then failed with ENOENT, lot C6.4's machine trial).
+        if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
             command.current_dir(cwd);
         }
     }
@@ -1373,6 +1859,9 @@ pub fn default_data_dir() -> Option<PathBuf> {
 /// The app's config folder (`carpe-diem.json`), which the app does not split
 /// by build.
 pub(super) fn default_config_dir() -> Option<PathBuf> {
+    if let Some(dir) = CONFIG_DIR.get() {
+        return Some(dir.clone());
+    }
     let base = if cfg!(any(target_os = "macos", windows)) {
         platform_data_base()?
     } else {
@@ -1382,6 +1871,17 @@ pub(super) fn default_config_dir() -> Option<PathBuf> {
             .or_else(|| home().map(|home| home.join(".config")))?
     };
     Some(base.join(crate::carpe_diem::branding::BUNDLE_IDENTIFIER))
+}
+
+/// The configuration folder a service set for its runs (lot C6.4).
+static CONFIG_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(super) fn use_config_dir(dir: &Path) {
+    let _ = CONFIG_DIR.set(dir.to_path_buf());
+}
+
+pub(super) fn platform_data_base_of() -> Option<PathBuf> {
+    platform_data_base()
 }
 
 /// Tauri's `data_dir()`: Application Support, Roaming AppData, or the XDG
@@ -1415,6 +1915,7 @@ pub(crate) async fn cli_completion_proxy(
     session: Option<String>,
     model: String,
     context_length: Option<i64>,
+    tap: Option<headless::Tap>,
 ) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
     let home = headless::code_hermes_home(data_dir);
     crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
@@ -1422,7 +1923,16 @@ pub(crate) async fn cli_completion_proxy(
         home: home.to_string_lossy().into_owned(),
         sessions: session.into_iter().collect(),
     };
-    headless::start_completion_proxy(None, model, context_length, Some(scope)).await
+    headless::start_tapped_completion_proxy(None, model, context_length, Some(scope), tap).await
+}
+
+/// Resolves once `player`'s replay stopped on a missing answer; never
+/// without a player.
+async fn replay_halted(player: Option<&crate::code::bundle::replay::Player>) {
+    match player {
+        Some(player) => player.halted().await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]

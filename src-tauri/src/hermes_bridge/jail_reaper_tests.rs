@@ -191,7 +191,7 @@ fn runtime_with_an_orphan_by(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .env(JAIL_MARK_ENV, &mark);
-    let runtime = spawn_watched(&mut runtime);
+    let runtime = spawn_watched_held(&mut runtime);
     let mut guard = LoopGuard::new(runtime.id(), &mark);
     let mut orphan = 0u32;
     let mut session = None;
@@ -1750,6 +1750,12 @@ enum SessionOf {
 /// run (`spawn_in_run`, which enters the run, if any, before the spawn).
 enum Through<'a> {
     Test,
+    /// As the app starts a runtime it will stop (`process_kill::spawn_held`,
+    /// lot X1): `kill_process_group` stops only the groups the app wrote in
+    /// its closed list, so a runtime a test stops that way is launched so,
+    /// or its stop is refused and the test waits out the runtime's sleep.
+    /// Only for those tests: a held group's end also stops what it holds.
+    Held,
     Run(Option<&'a str>),
 }
 
@@ -1758,6 +1764,14 @@ enum Through<'a> {
 fn spawn_watched(command: &mut std::process::Command) -> Watched {
     let (child, _) =
         watched_child(command, SessionOf::Own, Through::Test).expect("the test's launch");
+    child
+}
+
+/// `spawn_watched`, the group it leads held as the app holds a runtime
+/// (`Through::Held`), for a test that stops it by `kill_process_group`.
+fn spawn_watched_held(command: &mut std::process::Command) -> Watched {
+    let (child, _) =
+        watched_child(command, SessionOf::Own, Through::Held).expect("the test's launch");
     child
 }
 
@@ -1799,6 +1813,7 @@ fn watched_child(
     }
     let (child, run) = match through {
         Through::Test => (command.spawn()?, None),
+        Through::Held => (super::super::process_kill::spawn_held(command)?, None),
         Through::Run(mark) => spawn_in_run(mark, || command.spawn())?,
     };
     let mut guard = LoopGuard::watching();

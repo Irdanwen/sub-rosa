@@ -1799,9 +1799,116 @@ the folder, can be reverted.
 **Plan, Build, Auto (run modes)** — when a run asks before it acts (lot
 C2.5). **Plan** reads only: the one file it may write is its plan,
 `.subrosa/plan.md` in the folder, which the person approves to switch to
-**Build**, the code rules as they are. **Auto** is offered and refused,
-with its reason, until the action judge and the egress proxy exist (C8.1).
-Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+**Build**, the code rules as they are. **Auto** is Build with the **judge**
+answering, for one call at a time, what the rules would ask the person
+(lot C8.1, ADR-0141); it is offered only with the run's egress proxy, a
+sandbox (never Windows), a trusted project and a key, and says why not
+otherwise. Not the sandbox modes (Sandboxed, Unrestricted), the other axis.
+
+**Judge (auto mode)** — the model in Carpe Diem's TEE that answers `allow`
+or `deny` for one call the rules left to the person, in Auto only (lot
+C8.1, ADR-0141). It reads the action, the recent context and each piece's
+trust label, every identifier masked; it never sees a deny of the rules or
+a refusal of Plan, never writes a rule, never approves anything; whatever
+it cannot answer clearly goes back to the person, and so does every
+question after 3 blocks in a row or 20 in a run (**handed back**). A run
+whose untrusted context once carried a signal (a scanner's finding, a claim
+of approval) is **tainted** until the person switches Auto on again: every
+allow is then the person's question. The **floor** of Auto sends to the
+person, never to the judge, what acts outside the run (an edit of the CI,
+of git's hooks or configuration, of the app's rules for the project, of a
+lent dependency folder), a commit past the hooks, a package from a source
+the project does not declare, and an **install of dependencies** (it needs
+the network and writes the folders the clean verdict reads). Its barrier
+is the jail's **lock of what acts outside the run**: a run in Auto is
+jailed with those files closed to every write, whatever writes them; an
+edit of one is the person's card, written by the app once approved, at the
+file decided (`O_NOFOLLOW` at every component). The **net** pauses a run in
+Auto whose step changed one all the same (ADR-0141, addendum "the floor is
+the jail"). A locked file that is a **hard link** keeps Auto off until the
+person has the app break the link (addendum of pass 2). Since pass 3 the
+project's tests, their configurations, its manifests and the run's caches
+are not locked: the run writes them freely, and the **clean verdict** says
+whether the project's tests pass.
+
+**Clean verdict (verdict propre)** — what says "the project's tests pass"
+for a run in Auto (lot C8.1, pass 3, ADR-0141 addendum "the verdict in a
+clean tree"): the app runs the BASE's own test command (pytest, the base
+`package.json`'s `test` script, `cargo test`, a closed list) in a tree of
+its own, out of the run's reach: the run's start (step 0 of the timeline,
+the files the person's repository tracks, no cache), with only the run's
+**source code** overlaid (a closed list of extensions, in a path that names
+no test, configuration or harness), no variable of the run, the
+dependency folders (`.venv`, `venv`, `node_modules`) **lent** read-only and
+printed (a print that changed makes it **not verifiable**), no network, no
+write but its own temporary folder. The run's new tests run apart,
+reported, never taken to judge. When it fails and the run changed files
+the clean tree kept from its start, the person sees one card ("use them to
+judge?", with their diff) and decides. Since pass 4 it also runs the type
+checker the base configures (`tsc --noEmit`, mypy, pyright, a closed list,
+the base's configuration). Since pass 5 it reads nothing the run may write
+(its jail refuses the project and every place the run's jail writes), and
+a measure counts a case held only with a green positive control. Since
+pass 9 it judges what is on the disk or is no green: the app reads back
+every file the base tracks or the run changed and compares it with the
+store's copy the clean tree is built from; a file it could not judge as
+it is on the disk is a red, named. The verdict taken where the run
+wrote is the **witness** only (the measure, the bench). _Avoid_: "the
+checks passed" for what the run's own `run_checks` said, "lock of the
+checks" for pass 3's lock.
+
+**Red at the start (`base_red`, rouge au départ)** — the state of a clean
+verdict whose only failures are tests already red in the base's own clean
+verdict and red still (lot C8.1, pass 8, ADR-0141 addendum): a test is the
+identifier the runner's report gives, never a name the run chose; every
+test green at the base passes, nothing the base did not run fails, and the
+runner ended as "tests failed". Neither a green nor a red: said with the
+tests named ("every test that passed at the start still passes, and N
+already red at the start still fail"), never "the tests pass"; the person's card as for a red, when the run changed files the
+clean tree kept. A test red at the start that the run deletes or renames is
+a red; a runner of counts alone never gives it. Since pass 9 it reaches a
+module pytest could not collect at the start and still cannot (named by
+the module its report gives), and a type checker's errors already there at
+the start, identified by file, code and message without the line ("types
+already red at the start", never "types verified"). _Avoid_: "pass" or
+"green" for it; "missing" for a test that is still there and still red.
+
+**Run's scratch folder (dossier de travail du run)** — the folder the app
+makes for a code run (`sr-wc…`, the name of its temp folder `sr-jc…`),
+written by its jail, named in the runtime's note, never used by the
+runtime itself (lot C8.1, pass 5). Since pass 7 it lives under the app's
+cache folder (`~/Library/Caches/<the app>/sr`), in one canonical form,
+out of `/private/var/` (the runtime's own `write_file` refuses that). In Auto a write under it is judged as
+one in the project, by the rules, the tightening and the judge: a closed
+list of one. Since pass 10 only the file tools (`write_file`, a `patch`
+that replaces text) have this exemption, and the app writes what they
+write there through its confined writer (a link out of the folder is
+refused); a shell line naming the folder is judged as any other, since
+macOS refuses a narrower jail inside the run's. _Avoid_: "TMPDIR" or "temp folder" for it; the run's
+**temp folder** (`TMPDIR`) holds what the runtime runs (its shell
+snapshot) and is never exempted, and `/tmp` stays outside the project.
+Since pass 6 the temp folder lives under the **runs root**.
+
+**Runs root (racine des dossiers de run)** — the one folder under which
+every code run's temp and scratch folders live (`sr` in the account's own
+temporary folder as the system names it, never a process's `TMPDIR`), so
+every jail refuses another run's folders there whatever `TMPDIR` a CLI was
+started with. Each live run holds a lock on its folders; a run's start
+sweeps the folders whose lock is free (lot C8.1, pass 6). _Avoid_: "the
+TMPDIR" for it.
+
+**Trust label** — where a piece of a run's context came from, set by the
+app from its source, never from what it says: `user` (the person's own
+words), `repo` (a read of the working folder), `web` (a search, a page, a
+connector's content), `agent` (another agent's words, a delegated child's
+answer or a message a parent agent wrote), `other` (a command's output, any
+tool not named). Only `user` is trusted, and even it grants nothing: a
+permission comes from the window or the phone only. `user` is the app's
+own record of what the person sent (the window's composer, a phone turn
+the desk verified, the CLI's prompt), never a turn the runtime delivers:
+a background process's notification, an async delegation's result and
+`clarify` are `other` (ADR-0141, addendum of pass 2). The window frames a
+passage labelled `web` or `agent` on its tool row (lot C8.1, idea 10).
 
 **Your terminal** — the person's own shell in the run's folder, in Code
 mode's panel (lot C2.4): it runs as them, outside the jail, and the agent
@@ -1838,6 +1945,66 @@ synchronised sealed like every row (lot C6.1, ADR-0130). On the phone it is
 history: nothing runs, resumes or is approved because one arrived.
 _Avoid:_ "remote run", "live run" (the phone holds a row, not a connection),
 "relay".
+
+**Provenance journal** (of a run) — the run's facts appended to only, one
+`code_run_events` row each, chained by SHA-256: its start, its writes (each
+file's object, committed under a salt), its sandbox mark, the decisions of its
+rules and hooks, and for a run of the CLI its tool calls, approvals,
+completions' metering and errors, as keyed prints and vetted words (lot C8.2,
+ADR-0131). A **checkpoint** is a line of it signed by this device's
+**provenance key** (Ed25519, in the keychain) at the run's end and at each
+commit; the journal leaves the device as the commit's **provenance note**
+(`refs/notes/subrosa-provenance`), which `subrosa-code provenance verify`
+checks offline. A **receipt** is what the operator would return to attest a
+completion: Carpe Diem returns none, so every receipt is `absent`; its
+`x-carpe-route` header is a **route declaration**, never a proof. A
+**condensation** is a line that lists the earlier lines the model no longer
+sees; the display is rebuilt without them. A **permission line** journals a
+decision of the rules, the hooks or an engine's permission request; a
+**sandbox line** the run's sandbox mark. A run is **verified outside the
+jail** when its journal verifies but does not say it worked in the jail: the
+device's own trust (its keys, its database) does not hold for it. A
+commit's checkpoint **opens** the last recorded state of each file its diff
+changes (an **opening**: the salt of that state's object commitment); a
+state never opened stays sealed. A journal that **lost lines** (counted in
+its checkpoint) is **incomplete**, never verified.
+_Avoid:_ "audit log" (the egress ledger is the run's network record),
+"attestation" for anything the device signs (a TEE attests the inference,
+not what ran on the Mac), "proof that the model wrote it".
+
+**Bundle** (of a run; French *bundle*) — a finished run as one encrypted
+file another person replays: its provenance journal closed on the
+**expected commit**, its **base** (the run's step 0) as a git bundle, the
+**recorded answers** (the model's completions, one by one), the print of its
+**environment** and the **expected diff**, named by a **manifest** signed by
+the device's provenance key, sealed with the account's envelope under a
+**bundle key** (256 random bits, 43 characters) given out of band (lot C8.8,
+ADR-0143). Secret files are **withheld**, texts **scrubbed** (the run's
+folder written `${SUBROSA_RUN_ROOT}`, the home `~`, tokens and secret values
+`[redacted]`; a secret's value in any form refuses the export). The
+**recording** is what the run's completion proxy keeps of each completion
+on the device; at export each answer is bound to the signed journal by a
+**completion line** (its place and the SHA-256 of its text). The **print**
+of the environment is data: each side takes its own from its closed list
+of tools, and nothing a bundle names is ever run.
+_Avoid:_ "share link", "session link" (there is no link and no server),
+"export" alone (the git panel exports notes), "archive" (the account's).
+
+**Replay** (French *rejeu*) — a bundle run again on the recipient's machine:
+the base cloned into a new folder, never trusted by itself, the recorded
+answers served in place of a model, the tools run for real under the
+recipient's rules and jail, every question refused. Its **verdict** is
+**identical** or **different**, with the first **step** (a completion of the
+agent's loop) that diverged and its **cause**: the environment, a refusal
+here, a **missing response**, an agent that stopped early. It never asks a
+model.
+_Avoid:_ "re-run" (a re-run asks the model again), "simulation".
+
+**Resumption** (of a bundle; French *reprise*) — a replay followed by a new
+run on its result with a real model and the recipient's budget, whose
+journal names the bundle (`source: bundle-…`).
+_Avoid:_ "resume" for it in prose (`run --resume` continues a run of one's
+own, on its session).
 
 **Phase** (of a run) — where a running run is, for a person following it
 from elsewhere: **working** (a turn under way), **waiting** (on the person's
@@ -1877,8 +2044,33 @@ passkey, and not the vault key.
 _Avoid:_ "trusted device" (the vault already admits devices; this is one
 desk's trust in one key).
 
+**Phone turn** — what the person says or types to a supervised run from the
+phone: an **instruction** or a **stop**. It travels as a row the phone writes
+and signs with its approval key at once, judged on the desk like an approval
+decision, against facts the desk holds (its run, the text it will hand over,
+a nonce that never served, an expiry at most ten minutes away). It reaches the
+run as the person's turn, marked "From your phone"; anything that fails never
+reaches it.
+_Avoid:_ "remote prompt", "message" (a chat message is the desk's own).
+
+**Intent** (of a phone instruction) — the one sentence and the list of files
+the run states before it acts on an instruction from the phone. The phone
+reads it (aloud, if asked) and confirms it or corrects it with an approval
+decision. Until it is confirmed the run is under a **hold**: every tool that
+changes anything is refused, the reads are not. Silence past its time is a
+refusal, and stops the run's turn.
+_Avoid:_ "plan" (Plan mode's file), "preview".
+
 **Engine** — what runs a run: Hermes (shipped with the app), later Claude
 Code or opencode (installed by the person). Not the model.
+
+**Editor session** — a thread an editor (Zed, a JetBrains IDE) opens with
+Sub Rosa through `subrosa-code acp` (lot C8.7, ADR-0142): one process of
+its own, with a CLI run's environment, on the folder the editor names,
+read-only unless the person approved it outside the editor. It ends with
+its tab. Its run keeps a CLI run's provenance journal: an approval relayed
+to the editor is journaled as the person's answer (or the deadline's).
+_Avoid:_ "ACP engine" for the session (the engine is Hermes), "IDE mode".
 
 **Attempt** — one execution of the same run in a worktree of its own, with
 another model or engine (lot C5.3), so several can be compared and one
@@ -2076,6 +2268,44 @@ person edited it; "this session" keeps it, in the app, for the session.
 _Avoid:_ "permission" (an assistant's, ADR-0058), "policy", "allowlist" in
 copy.
 
+**Learned rule** (French *règle apprise*) — a rule Sub Rosa proposes from
+the person's review of a code run (lot C8.5, ADR-0145): the parts they
+reverted, the comments they wrote and the fixes they asked for. Either an
+**instruction**, a **code rule** that asks first or denies, never allows
+(applied as an overlay that only makes an answer stricter), or a
+**reminder**. An instruction is one **paragraph** of the person's comment
+(what they wrote between two line breaks; no punctuation cuts it), copied
+exactly as they wrote it, negations and all, as a bullet under a fixed
+heading ("From your reviews", in the person's language), into the
+**project's context file**: the file the agent's runtime loads in that
+folder (`AGENTS.md`, or the `CLAUDE.md`, `.hermes.md`, `HERMES.md` or
+`.cursorrules` it loads instead), never a new `AGENTS.md` that would hide it
+(fourth pass, 2026-11-29). The model only names the paragraph by its number
+in the comment as the app split it, and never writes or rewrites it. The
+installed runtime itself is asked, before anything is written, which file it
+loads and whether its injection scanner would block the file with the line
+(the app's port of the scanner may only refuse in front of it); no runtime
+to ask, nothing is written. Its card names the file and says which engines
+read the line there. A code rule from the person's words is always proposed
+beside the instruction of their paragraph, never instead of it. Its **basis** is what its card attributes it
+to: the person's comment, or their reverts. Reverts alone never make an
+instruction: the same refusal twice proposes a code rule that asks or
+denies, or a reminder ("you reverted this twice; write the rule if you want
+one"), which the person answers by writing the rule themselves. A rule is
+proposed, never applied in silence: the person accepts, edits or refuses
+it, and a refused one is not proposed again (compared through the
+confusables skeleton of UTS #39, taken before any case folding). A line of
+the file that only looks like the rule (`rnain` for `main`) is never taken for
+it: the card shows both and asks. Text the agent or the repository wrote
+never makes one. Each keeps the runs and gestures it comes from. A **review
+signal** is one such gesture as the app recorded it. A rule whose chat was
+deleted stays as the person answered it, and its card says so. _Avoid:_
+"learned permission", "auto-rule", "instruction kind" (the kinds `never`,
+`ask_before`, `avoid`, `prefer` and `always` were removed in the third
+pass), "learned text" (an instruction has no text but the person's), "sentence"
+for the unit of an instruction (it is a paragraph since the fourth pass), and
+"memory" (the person's facts, ADR-0009).
+
 **Path out of the project** (`external_directory`) — a path a call names
 that, once `..`, `~` and links are followed, lies outside the working
 folder; it is asked about, the path named, unless a code rule allows its
@@ -2142,6 +2372,28 @@ appeared or a file that **runs on your side**, not reviewed yet. The app
 never runs the repository's hooks: the person runs them by committing
 from their terminal (the panel copies the message, never a command).
 _Avoid:_ "source control", "the agent commits".
+
+**Meeting spec** — what a meeting note's transcript gives a code run (lot
+C8.4, ADR-0146): its decisions, constraints, acceptance criteria, open
+questions and the files it points at, as fields. A model proposes it on the
+person's click (every turn masked first), the person reads, edits and
+accepts it on a folder they chose, and the chat it starts runs in Plan mode;
+that run's runtime has no notes' server and no user memory, so the spec is
+its one input. The pull request opened from that chat cites the task's own
+random **reference** (`mt-…`, linked to the note on this device only) and
+the passage's times, never the note's id nor a word of the meeting. The
+whole spec is untrusted text: it reaches the run inside C8.1's labels, and
+Auto asks the person for every action of such a run until they write to it
+themselves; the spec typed back to the run (an edit, a rewind, a paste)
+is never their words, known by the **spec's prints** (its words, and the
+runs of three words and lines of its message, folded then salted hashes
+kept in the task's row); a turn with any of it is **fragmented**, no
+request of the person at all, and a branch of the chat
+inherits its origin. A line that approves, allows or asks for a mode is
+**set aside** as hygiene, and so is a line copied word for word. The spec
+lives in the app's memory while it is read; the task's row keeps prints and
+places only, and goes with its note. Still one note: no meeting object.
+_Avoid:_ "ticket", "meeting task" as a thing of its own, "issue".
 
 ### Connectors and skill packs (fork)
 

@@ -1429,6 +1429,7 @@ fn a_hostile_database_is_refused_or_bounded() {
 /// each one's largest cell and the process's peak resident memory after.
 #[test]
 #[ignore = "reads databases made by the audit's script"]
+#[cfg(unix)]
 fn the_hostile_databases_measured() {
     let Some(dir) = std::env::var_os("SUBROSA_HOSTILE_DB_DIR") else {
         return;

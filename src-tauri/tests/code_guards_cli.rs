@@ -200,7 +200,10 @@ fn the_guards_hold_end_to_end() {
     );
 
     // Five long results in one turn: the runtime keeps the largest in a
-    // file, and the run says where.
+    // file, and the run says where: in the run's own temp folder, which
+    // the run removes at its end with its scratch folder (lot C8.1, pass
+    // 5: never another run's, and nothing of it left behind). The file is
+    // the agent's to read during the run; after it, it is gone.
     let big = run("big-output", "1", &work_dir("big-output"));
     assert_eq!(big.code, 0);
     let saved = big.of("tool.output_saved");
@@ -210,9 +213,11 @@ fn the_guards_hold_end_to_end() {
         "hermes-results/{}.txt",
         saved[0]["call_id"].as_str().unwrap()
     )));
-    let kept = std::fs::read_to_string(&path).unwrap();
-    assert_eq!(
-        kept.chars().count() as u64,
-        saved[0]["chars"].as_u64().unwrap()
+    assert!(saved[0]["chars"].as_u64().unwrap() > 0);
+    assert!(
+        path.to_string_lossy().contains("/sr/sr-jc"),
+        "the run's own temp folder: {}",
+        path.display()
     );
+    assert!(!path.exists(), "removed with the run's folders");
 }

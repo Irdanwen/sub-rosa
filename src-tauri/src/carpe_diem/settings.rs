@@ -1234,6 +1234,41 @@ pub(crate) async fn restore_account_credential(
     activate_verified_credential(app, base, key, None).await
 }
 
+/// A key restored from the vault on a server of the code CLI (lot C6.4,
+/// `account::headless`): the same checks as [`activate_verified_credential`]
+/// (a Carpe Diem key, answering an authenticated `/credits`), then the same
+/// keychain value, with no engine to restart (a run starts its own).
+#[cfg(desktop)]
+pub(crate) async fn restore_headless(base: &str, key: &Redacted<String>) -> Result<(), AppError> {
+    let base_url = validate_base_url(base)?;
+    let key = Redacted::new(normalize_api_key(key.expose_str())?);
+    require_carpe_diem_key(&key)?;
+    match check_credits(&base_url, &key).await {
+        CreditsCheck::Accepted => {}
+        CreditsCheck::Refused => return Err(key_refused_error()),
+        CreditsCheck::Unsure(failure) => return Err(failure),
+    }
+    let _guard = CREDENTIAL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    store_active_credential(&base_url, &key)
+}
+
+/// Removes the stored key of a server of the code CLI that signs out (lot
+/// C6.4). The key itself lives on at Carpe Diem: replacing it there is the
+/// person's (ADR-0050).
+#[cfg(desktop)]
+pub(crate) fn forget_headless() -> Result<(), AppError> {
+    let _guard = CREDENTIAL_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    match keyring::Entry::new(KEYCHAIN_SERVICE, ACTIVE_CREDENTIAL)
+        .and_then(|entry| entry.delete_credential())
+    {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(_) => Err(AppError::new(
+            "carpe_diem_keychain",
+            "Your system credential store is unavailable.",
+        )),
+    }
+}
+
 /// The one way a key that did not come from the person's own typing becomes
 /// the active one: it must answer an authenticated `/credits` first, then the
 /// URL, the key and its provenance are written as one keychain value, then the

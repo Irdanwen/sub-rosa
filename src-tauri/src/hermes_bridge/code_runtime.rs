@@ -101,6 +101,8 @@ struct CodeRuntime {
     relay: Option<super::context_relay::OwnRelay>,
     /// Its jail's mark: what of it outlives its leader is swept by it.
     mark: String,
+    /// Its jail locks the project's checks (lot C8.1: a run in Auto).
+    locked: bool,
 }
 
 static RUNTIMES: std::sync::LazyLock<Mutex<HashMap<String, CodeRuntime>>> =
@@ -177,6 +179,56 @@ pub(crate) const REFUSED_LEGACY: &str = "code_runtime_legacy";
 pub(crate) const REFUSED_STOPPING: &str = "code_runtime_stopping";
 pub(crate) const REFUSED_UNFOLLOWED: &str = "code_runtime_unfollowed";
 pub(crate) const REFUSED_UNKNOWN_HOME: &str = "code_runtime_home_unknown";
+pub(crate) const REFUSED_MEETING_SHARED: &str = "code_meeting_shared_runtime";
+
+/// Whether a Code mode chat can have a runtime of its own here: jailed,
+/// with the servers chosen for it alone. Only macOS's jail gives one.
+#[must_use]
+pub(crate) fn possible() -> bool {
+    cfg!(target_os = "macos") && super::sandbox_profile::jail_engages()
+}
+
+/// The lock every start of a runtime of its own holds for all its length
+/// (lot C8.4, third pass, b1): a meeting's binding takes it too, so it
+/// reads whether the chat's runtime runs, and the task's row, with no start
+/// in progress.
+pub(crate) async fn start_lock() -> tokio::sync::MutexGuard<'static, ()> {
+    STARTS.lock().await
+}
+
+/// Whether the chat `session_id` has a runtime of its own running now.
+#[must_use]
+pub(crate) fn runs_for(session_id: &str) -> bool {
+    lock(&RUNTIMES)
+        .get_mut(session_id)
+        .is_some_and(|runtime| matches!(runtime.child.try_wait(), Ok(None)))
+}
+
+/// Whether a runtime of its own reads the person's notes and memory: never
+/// for a chat born of a meeting, whose one input is the spec the person
+/// read (lot C8.4, second pass, M1).
+#[must_use]
+pub(crate) fn reads_the_person(meeting_chat: bool) -> bool {
+    !meeting_chat
+}
+
+/// The servers a runtime of its own is offered: the code tools, the
+/// checks, and the notes' read tools through its own relay when it reads
+/// the person (`notes`).
+#[must_use]
+pub(crate) fn offered_servers(code_mcp: &str, checks: &str, notes: Option<&str>) -> String {
+    format!("{code_mcp}{checks}{}", notes.unwrap_or_default())
+}
+
+/// A chat born of a meeting never goes to the runtime of its mode, which
+/// reads the notes (lot C8.4, second pass, M1): refused there.
+#[must_use]
+pub(crate) fn meeting_route(route: Route, meeting_chat: bool) -> Route {
+    match route {
+        Route::ModeRuntime if meeting_chat => Route::Refuse(REFUSED_MEETING_SHARED),
+        other => other,
+    }
+}
 
 /// The sentence of each refusal of [`decide`].
 fn refusal(code: &'static str) -> AppError {
@@ -193,6 +245,7 @@ fn refusal(code: &'static str) -> AppError {
             "code_runtime_stopping",
             "Code mode is stopping for this chat. Send this message again in a moment.",
         ),
+        REFUSED_MEETING_SHARED => crate::code::meeting::commands::no_own_runtime(),
         REFUSED_UNFOLLOWED => AppError::new(
             "code_runtime_unfollowed",
             "Code mode's run of this chat could not be followed, so this message was not sent. Turn Code mode off and on again.",
@@ -232,6 +285,69 @@ pub(crate) fn decide(
                 folder: folder.clone(),
             },
         },
+    }
+}
+
+/// The sandbox mark of a Code mode run whose runtime this process just
+/// spawned (lot C6.4): `Some(true)` only when the command that was spawned
+/// is `sandbox-exec -f <profile>` with the profile a file that is there, so
+/// Seatbelt applied that profile; anything else is undecided (`None`, the
+/// mark stays absent and the phone says its device did not say). Read from
+/// the launch itself, never from the platform.
+pub(crate) fn launch_mark(
+    program: &std::ffi::OsStr,
+    args: &[std::ffi::OsString],
+    spawned: bool,
+) -> Option<bool> {
+    if !spawned || program != std::ffi::OsStr::new(super::SANDBOX_EXEC_PATH) {
+        return None;
+    }
+    let profile = args
+        .iter()
+        .position(|arg| arg == "-f")
+        .and_then(|at| args.get(at + 1))?;
+    std::path::Path::new(profile).is_file().then_some(true)
+}
+
+/// The sandbox mark of a Code mode run that works in the chat's shared
+/// runtime (the mode's runtime, lot C6.4): `Some(false)` when that runtime
+/// is known unrestricted (no jail engages on this machine, or the chat's
+/// home is the unrestricted one, Full mode), `None` for anything else.
+pub(crate) fn mode_runtime_mark(
+    record: &crate::code_review::CodeRecord,
+    jail: bool,
+    followed: bool,
+    home: Home,
+) -> Option<bool> {
+    let crate::code_review::CodeRecord::Timeline { .. } = record else {
+        return None;
+    };
+    if !jail || (followed && home == Home::Unrestricted) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Writes `mark` on the run's row and its mirror at once; `None` writes
+/// nothing (the mark stays absent). Best effort for the app: a failure is
+/// logged and leaves the mark absent, which the phone reads as unknown.
+pub(crate) async fn write_mark(pool: &sqlx_sqlite::SqlitePool, run_id: &str, mark: Option<bool>) {
+    let Some(mark) = mark else { return };
+    if let Err(error) = crate::code::runs::set_sandboxed(pool, run_id, mark).await {
+        tracing::warn!(code = %error.code, "a Code mode run's sandbox mark was not written");
+    }
+}
+
+async fn record_mark(app: &AppHandle, run_id: &str, mark: Option<bool>) {
+    if mark.is_none() {
+        return;
+    }
+    match crate::commands::repositories(app).await {
+        Ok(repos) => write_mark(&repos.pool, run_id, mark).await,
+        Err(error) => {
+            tracing::warn!(code = %error.code, "a Code mode run's sandbox mark was not written");
+        }
     }
 }
 
@@ -285,8 +401,26 @@ async fn connect(
         }
         _ => (false, Home::Unknown),
     };
-    match decide(&record, followed, home, stopping, jail) {
+    let route = decide(&record, followed, home, stopping, jail);
+    let route = if matches!(route, Route::ModeRuntime) {
+        let pool = crate::commands::repositories(app).await?.pool.clone();
+        let meeting = crate::code::meeting::store::is_meeting_chat(&pool, session_id).await?;
+        meeting_route(route, meeting)
+    } else {
+        route
+    };
+    match route {
         Route::ModeRuntime => {
+            // A Code mode run in the shared runtime: its mark, when that
+            // runtime is known unrestricted (lot C6.4).
+            if let crate::code_review::CodeRecord::Timeline { run_id, .. } = &record {
+                record_mark(
+                    app,
+                    run_id,
+                    mode_runtime_mark(&record, jail, followed, home),
+                )
+                .await;
+            }
             if matches!(record, crate::code_review::CodeRecord::Off) {
                 // Code mode is off: no runtime of its own is left running.
                 let removed = lock(&RUNTIMES).remove(session_id);
@@ -386,7 +520,11 @@ fn live(session_id: &str, run_id: &str, folder: &Path) -> Option<HermesBridgeCon
     let mut map = lock(&RUNTIMES);
     let runtime = map.get_mut(session_id)?;
     let running = matches!(runtime.child.try_wait(), Ok(None));
-    (running && runtime.run_id == run_id && runtime.folder == folder)
+    // A run switched into Auto, or out of it, starts again with its checks
+    // locked, or no longer (lot C8.1): the jail is fixed at the start.
+    let locked =
+        crate::code::surface::modes::mode_of(run_id) == crate::code::surface::modes::Mode::Auto;
+    (running && runtime.run_id == run_id && runtime.folder == folder && runtime.locked == locked)
         .then(|| runtime.connection.clone())
 }
 
@@ -398,7 +536,6 @@ fn end(mut runtime: CodeRuntime) {
     // again, which the system may have given to another process; what its
     // jail left is swept by its mark alone.
     if matches!(runtime.child.try_wait(), Ok(None)) {
-        #[cfg(unix)]
         super::kill_process_group(runtime.child.id());
         let _ = runtime.child.kill();
         let _ = runtime.child.wait();
@@ -736,7 +873,12 @@ pub(crate) fn prepare_command(
     jail_tmp_for_env: Option<&Path>,
     person: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) {
-    let hint = super::environment_hint_for_spawn(false, true, Some(folder));
+    let hint = super::sandbox_profile::with_workdir_hint(
+        super::environment_hint_for_spawn(false, true, Some(folder)),
+        jail_tmp_for_env
+            .and_then(super::sandbox_profile::run_workdir_for)
+            .as_deref(),
+    );
     super::apply_isolated_hermes_env(cmd, hermes_home, token, hint.as_deref());
     crate::code::toolchain::apply_runtime_env(cmd, hermes_home, Some(folder));
     for (name, value) in egress_env {
@@ -858,29 +1000,49 @@ async fn start(
         .map_err(|e| failed(e.to_string()))?
         .database_path;
     let memory_enabled = crate::memory::settings().enabled;
+    // A chat born of a meeting reads its spec alone (lot C8.4, second pass,
+    // M1): no notes' server, no user memory. Read from the row, before any
+    // server is opened; a row that cannot be read counts as one.
+    let pool = crate::commands::repositories(app).await?.pool.clone();
+    let meeting = crate::code::meeting::chat_reads_its_spec_only(&pool, session_id).await;
+    if meeting {
+        crate::code::auto::from_meeting(run_id);
+        crate::code::auto::meeting_spec(
+            run_id,
+            crate::code::meeting::spec_prints_for_session(&pool, session_id).await,
+        );
+    }
+    let reads_the_person = reads_the_person(meeting);
     // Its own listener (third pass, M2): what another jail sends to its
     // own never reaches this one; closed when the runtime ends, or when
     // this start fails (dropped).
-    let own_relay = super::context_relay::read_only_for(
-        &data_dir,
-        &database,
-        &scripts,
-        &python,
-        memory_enabled,
-    )
-    .map_err(|e| failed(e.to_string()))?;
-    let relay = own_relay.entry.clone();
-    let relayed = super::builtin_mcp::render_relayed_context_entry(
-        &super::builtin_mcp::JuneContextMcpConfig {
-            command: python.to_string_lossy().into_owned(),
-            script_path: relay.script.clone(),
-            database_path: PathBuf::new(),
-            memory_enabled,
-            coordinates_path: PathBuf::new(),
-            relay: Some(relay.clone()),
-        },
-        &relay,
-    );
+    let own_relay = if reads_the_person {
+        Some(
+            super::context_relay::read_only_for(
+                &data_dir,
+                &database,
+                &scripts,
+                &python,
+                memory_enabled,
+            )
+            .map_err(|e| failed(e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let relayed = own_relay.as_ref().map(|own| {
+        super::builtin_mcp::render_relayed_context_entry(
+            &super::builtin_mcp::JuneContextMcpConfig {
+                command: python.to_string_lossy().into_owned(),
+                script_path: own.entry.script.clone(),
+                database_path: PathBuf::new(),
+                memory_enabled,
+                coordinates_path: PathBuf::new(),
+                relay: Some(own.entry.clone()),
+            },
+            &own.entry,
+        )
+    });
     // Its own completion proxy (audit D3): the listing and completions only.
     let generation = crate::providers::generation_model();
     let windows = catalog_windows(&generation).await;
@@ -888,6 +1050,12 @@ async fn start(
         .iter()
         .find(|(id, _)| *id == generation)
         .and_then(|(_, window)| *window);
+    // Each completion recorded, so the run can be shared as a bundle (lot
+    // C8.8, ADR-0143); the webview's end of a turn opens the next one.
+    let recorder = Arc::new(crate::code::bundle::record::Recorder::new(
+        &data_dir, run_id, folder,
+    ));
+    crate::code::bundle::record::register(run_id, &recorder);
     let completion = super::headless::start_provider_proxy_for_app(
         app.clone(),
         generation.clone(),
@@ -896,6 +1064,7 @@ async fn start(
             home: home.to_string_lossy().into_owned(),
             sessions: vec![session_id.to_string()],
         },
+        recorder,
     )
     .await?;
     let status = crate::code::trust::status_with(
@@ -903,13 +1072,33 @@ async fn start(
         crate::code::trust::runtime::app_store(app).as_deref(),
     );
     let trusted = status.state == crate::code::trust::State::Trusted;
+    // What a bundle of this run says of its environment (lot C8.8): a
+    // person answers its questions in the app.
+    crate::code::bundle::environment::save_facts(
+        &data_dir,
+        run_id,
+        &crate::code::bundle::environment::RunFacts {
+            approvals: "person".into(),
+            trusted,
+            rules: crate::code::bundle::environment::rules_print_at(
+                crate::code::rules::person_path().as_deref(),
+            ),
+            sandbox: if super::headless::sandbox_available() {
+                "seatbelt"
+            } else {
+                "none"
+            }
+            .into(),
+            context_length: window,
+        },
+    );
     let config = render_config(
         &home,
         &generation,
         completion.port,
         &completion.token,
         crate::providers::generation_model_supports_vision().await,
-        &format!("{code_mcp}{checks}{relayed}"),
+        &offered_servers(&code_mcp, &checks, relayed.as_deref()),
         trusted,
         crate::protected_mode::restrictions().memory_off,
         supervisable(app).await,
@@ -917,7 +1106,11 @@ async fn start(
     super::home_prep::write_owned(&home.join("config.yaml"), &config)
         .map_err(|e| failed(e.to_string()))?;
     super::guard::install(app, &home).await?;
-    let user_memory = crate::personalization::soul_section_for_app(app).await;
+    let user_memory = if reads_the_person {
+        crate::personalization::soul_section_for_app(app).await
+    } else {
+        None
+    };
     super::sync_june_soul(
         &home,
         true,
@@ -954,7 +1147,6 @@ async fn start(
         code_handoff::carry_marks(handoff.given.keys().map(String::as_str), &home);
     }
     // The run's proxy, its ledger the app's database.
-    let pool = crate::commands::repositories(app).await?.pool.clone();
     let egress = crate::code::egress_proxy::RunProxy::open(crate::code::egress_proxy::RunEgress {
         run_id: run_id.to_string(),
         ledger: Some(Arc::new(crate::code::egress_proxy::PoolLedger(pool))),
@@ -964,10 +1156,23 @@ async fn start(
     let port = super::pick_port()?;
     let token = super::random_token();
     let mut others = super::sandbox_profile::code_service_ports();
-    others.push(relay.port);
+    if let Some(own) = &own_relay {
+        others.push(own.entry.port);
+    }
     let ports = loopback_ports(completion.port, port, egress.port(), &others);
     let (profile_name, jail_tmp_name) = names(session_id);
-    let network = crate::code::egress_proxy::profile::network_section(&ports);
+    // A run in Auto: the project's checks locked by its jail, after its
+    // network (lot C8.1, ADR-0141).
+    let locked =
+        crate::code::surface::modes::mode_of(run_id) == crate::code::surface::modes::Mode::Auto;
+    let mut network = crate::code::egress_proxy::profile::network_section(&ports);
+    if locked {
+        // What the lock finds is the run's (its hard links, which keep Auto
+        // off; the lent dependency folders' print and the files the
+        // person's repository tracks, the clean verdict's base: pass 3).
+        crate::code::auto::lock::open_run_in(run_id, folder, Some(&data_dir));
+        network.push_str(&crate::code::auto::lock::outside_section(folder));
+    }
     let Some(profile) = super::sandbox_profile::prepare_code(
         app,
         &home,
@@ -1028,6 +1233,9 @@ async fn start(
     if let Some(run) = run {
         run.led_by(child.id());
     }
+    // Its sandbox mark, from the command that was spawned (lot C6.4).
+    let launched: Vec<std::ffi::OsString> = cmd.get_args().map(ToOwned::to_owned).collect();
+    record_mark(app, run_id, launch_mark(cmd.get_program(), &launched, true)).await;
     let pid = child.id();
     let connection = HermesBridgeConnection {
         base_url: format!("http://127.0.0.1:{port}"),
@@ -1054,9 +1262,11 @@ async fn start(
         connection: connection.clone(),
         egress: Some(egress),
         _completion: completion,
-        relay: Some(own_relay),
+        relay: own_relay,
         mark: mark.clone(),
+        locked,
     };
+    crate::code::auto::lock::mark_locked(run_id, locked);
     // Read again just before it is registered (third pass, M4): a stop
     // that came while it started finds it stopped, never left running.
     let wanted = still_its_run(&data_dir, session_id, run_id, folder);
@@ -1373,3 +1583,7 @@ fn open_log(hermes_home: &Path) -> Option<(std::fs::File, std::fs::File)> {
 #[cfg(target_os = "macos")]
 #[path = "code_runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "code_runtime_meeting_tests.rs"]
+mod meeting_tests;

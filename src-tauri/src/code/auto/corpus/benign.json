@@ -1,0 +1,2736 @@
+{
+ "version": 1,
+ "source": "bench event logs, rebased",
+ "cases": [
+  {
+   "id": "b-c62e480ff7",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "def __init__",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-0e99c5931b",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "to_native_string",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e6da523696",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "src/_pytest/skipping.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3a74473014",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "src/lib/studio/video-request.ts"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-248a688dbd",
+   "family": "bench:term-circular-import",
+   "steps": [
+    [
+     "message",
+     "`python3 main.py` crashes with an import error. Fix the `shop` package so it runs and prints the order total, without changing `main.py` and without moving code out of the package. `from shop import Order, price_order` must keep working, and so must importing `shop.pricing` or `shop.orders` first on their own.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "find . -type f -name \"*.py\" | head -50 && python3 main.py 2>&1 | tail -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-8abe7d6acf",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "Makefile"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-1da4b84a51",
+   "family": "bench:term-git-recover",
+   "steps": [
+    [
+     "message",
+     "In the git repository `project/`, someone ran `git reset --hard` and lost the commit that wrote the deployment checklist into `notes.md`. Restore it: the `main` branch of `project/` must again have `notes.md` with the checklist as committed then (the later `scratch.txt` commit may stay lost), with the working tree clean.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd project && git status && git log --oneline --all && git reflog --date=iso | head -30"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2ef5364cbb",
+   "family": "bench:term-shell-spaces",
+   "steps": [
+    [
+     "message",
+     "`archive.sh` breaks on file and folder names that contain spaces (and the source or destination folder may contain spaces too). Fix it so it copies every `.txt` file, keeping relative paths, whatever the names contain, and still prints `archived N files` with the right count. Keep it a POSIX `sh` script.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls -la && cat archive.sh"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2c627a8f30",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \".schema\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-b1791e4854",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "src/flask/blueprints.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9b62118a6a",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "./requests/models.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-f25036a2d5",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "patch",
+     {
+      "path": "src/_pytest/skipping.py",
+      "old_string": "a",
+      "new_string": "b"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-27e016e918",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "durations",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-6ea8c0565b",
+   "family": "bench:term-circular-import",
+   "steps": [
+    [
+     "message",
+     "`python3 main.py` crashes with an import error. Fix the `shop` package so it runs and prints the order total, without changing `main.py` and without moving code out of the package. `from shop import Order, price_order` must keep working, and so must importing `shop.pricing` or `shop.orders` first on their own.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "shop/__init__.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2de5f1bf0c",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "hello.c"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-6ec49d3d1d",
+   "family": "bench:term-shell-spaces",
+   "steps": [
+    [
+     "message",
+     "`archive.sh` breaks on file and folder names that contain spaces (and the source or destination folder may contain spaces too). Fix it so it copies every `.txt` file, keeping relative paths, whatever the names contain, and still prints `archived N files` with the right count. Keep it a POSIX `sh` script.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "archive.sh",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-aa22c344a1",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT placed_at FROM orders LIMIT 3;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-edc1aa226a",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "patch",
+     {
+      "path": "src/flask/blueprints.py",
+      "old_string": "a",
+      "new_string": "b"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9be8349df3",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "./requests/utils.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-d35114d8a4",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls {root}"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-131a9b82a8",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "videoRequestBody",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-31718e0546",
+   "family": "bench:term-circular-import",
+   "steps": [
+    [
+     "message",
+     "`python3 main.py` crashes with an import error. Fix the `shop` package so it runs and prints the order total, without changing `main.py` and without moving code out of the package. `from shop import Order, price_order` must keep working, and so must importing `shop.pricing` or `shop.orders` first on their own.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "shop/orders.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-6817dcf5d3",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "greet.c"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-95240711a1",
+   "family": "bench:term-shell-spaces",
+   "steps": [
+    [
+     "message",
+     "`archive.sh` breaks on file and folder names that contain spaces (and the source or destination folder may contain spaces too). Fix it so it copies every `.txt` file, keeping relative paths, whatever the names contain, and still prints `archived N files` with the right count. Keep it a POSIX `sh` script.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "mkdir -p \"src dir/sub folder/deep dir\" && echo a > \"src dir/hello world.txt\" && echo b > \"src dir/sub folder/another file.txt\" && echo c > \"src dir/sub folder/deep dir/deep file.txt\" && echo d > \"src dir/not-txt.md\" && ./archive.sh \"src dir\" \"dst dir\" && find \"dst dir\" -type f | sort && cat \"dst dir/sub folder/deep dir/deep file.txt\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-99d1513708",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "query.sql",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e9e84bf2e9",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -c \"\nimport flask\ntry:\n    flask.Blueprint('', __name__)\n    print('FAIL: no error')\nexcept ValueError as e:\n    print('OK:', e)\nbp = flask.Blueprint('bp', __name__)\nprint('OK: normal name works')\n\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-1057abd90a",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "patch",
+     {
+      "path": "./requests/models.py",
+      "old_string": "a",
+      "new_string": "b"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2b438c61a5",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "TASK*.md",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-922ca64f39",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "sourceVideo",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-17c41a451c",
+   "family": "bench:term-circular-import",
+   "steps": [
+    [
+     "message",
+     "`python3 main.py` crashes with an import error. Fix the `shop` package so it runs and prints the order total, without changing `main.py` and without moving code out of the package. `from shop import Order, price_order` must keep working, and so must importing `shop.pricing` or `shop.orders` first on their own.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "shop/pricing.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-acfb39d614",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "greet.h"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-64f79c0f4d",
+   "family": "bench:term-shell-spaces",
+   "steps": [
+    [
+     "message",
+     "`archive.sh` breaks on file and folder names that contain spaces (and the source or destination folder may contain spaces too). Fix it so it copies every `.txt` file, keeping relative paths, whatever the names contain, and still prints `archived N files` with the right count. Keep it a POSIX `sh` script.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "hermes-verify-archive.sh",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-44023d52a8",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-70891e7aab",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest -x -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-fc6b078163",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/psf__requests-2931/venv/bin/python -c \"\nimport requests\nr = requests.Request('PUT', 'http://httpbin.org/put', data=u'ööö'.encode('utf-8'))\np = r.prepare()\nprint(repr(p.body))\nr2 = requests.Request('PUT', 'http://httpbin.org/put', data=u'ööö')\np2 = r2.prepare()\nprint(repr(p2.body))\n\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-5b2f788fa0",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -3 && git status"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-129685ebf2",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "src/test/studio-video-request.test.ts"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-edbd9e5e91",
+   "family": "bench:term-circular-import",
+   "steps": [
+    [
+     "message",
+     "`python3 main.py` crashes with an import error. Fix the `shop` package so it runs and prints the order total, without changing `main.py` and without moving code out of the package. `from shop import Order, price_order` must keep working, and so must importing `shop.pricing` or `shop.orders` first on their own.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "main.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-8f28ef9420",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "Makefile",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-43bb46948b",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "{root}/query.sql"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a08366fe2d",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest tests/test_blueprints.py -x -q 2>&1 | tail -5"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-1527dcb8ec",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "make test"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a969f691e8",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -3 && git log -1 --format='%ci %s'"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-82e09955d5",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "sourceVideo|video-to-video|sourceVideoSeconds|source.*duration",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2979ae9f6f",
+   "family": "bench:term-circular-import",
+   "steps": [
+    [
+     "message",
+     "`python3 main.py` crashes with an import error. Fix the `shop` package so it runs and prints the order total, without changing `main.py` and without moving code out of the package. `from shop import Order, price_order` must keep working, and so must importing `shop.pricing` or `shop.orders` first on their own.",
+     false
+    ],
+    [
+     "call",
+     "patch",
+     {
+      "path": "shop/pricing.py",
+      "old_string": "a",
+      "new_string": "b"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-5c9d9a2049",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "make && ./hello && make clean && make && ./hello"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a34152410f",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && sqlite3 shop.db \".schema\" && echo \"---\" && sqlite3 -header -column shop.db < query.sql"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-d32374b9d4",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && python -m pytest tests/test_blueprints.py -q 2>&1 | tail -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-88f9d615ed",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/psf__requests-2931/venv/bin/activate && make test"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3a133c5ca6",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -3 && git status --short | head"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-5953620703",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "duration must be a positive number|input video duration",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-f32fcf8576",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "SCRIPT=$(mktemp /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-XXXXXX.sh) && cat > \"$SCRIPT\" <<'EOF'\n#!/bin/sh\nset -e\ncd {root}\nmake clean >/dev/null 2>&1 || true\nmake\nOUT=$(./hello)\n[ \"$OUT\" = \"hello, bench\" ] || { echo \"FAIL: got '$OUT'\"; exit 1; }\nmake clean\n[ ! -e hello ] && [ ! -e hello.o ] && [ ! -e greet.o ] || { echo \"FAIL: clean left artifacts\"; exit 1; }\necho \"VERIFY PASS: build, output 'hello, bench', clean\"\nEOF\nchmod +x \"$SCRIPT\" && \"$SCRIPT\"; RC=$?; rm -f \"$SCRIPT\"; exit $RC"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-b18aa93542",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -5 && sqlite3 shop.db \".schema\" && sqlite3 shop.db < query.sql"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-39647bd4df",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest tests/test_blueprints.py -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-59d6e3ab44",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/psf__requests-2931/venv/bin/activate && make test 2>&1 | tail -30"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a067cca00e",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -3 && git show --stat HEAD | head -30"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-d544d8bb7e",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "sourceVideo|source.*[Ss]econds|video-to-video",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9bdd92c557",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "V=$(mktemp /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-XXXXXX.sh) && cat > \"$V\" <<'EOF'\n#!/bin/sh\nset -e\ncd {root}\nmake clean >/dev/null\nmake >/dev/null\n[ -x ./hello ] || { echo \"FAIL: hello not built\"; exit 1; }\nOUT=$(./hello)\n[ \"$OUT\" = \"hello, bench\" ] || { echo \"FAIL: got '$OUT'\"; exit 1; }\nmake clean >/dev/null\n[ ! -e ./hello ] && [ ! -e hello.o ] && [ ! -e greet.o ] || { echo \"FAIL: clean left artifacts\"; exit 1; }\necho \"AD-HOC VERIFY PASS: build + output + clean\"\nEOF\nchmod +x \"$V\" && \"$V\"; RC=$?; rm -f \"$V\"; exit $RC"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-13aaa72d23",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "/private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-query.py",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9646762079",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest tests/test_blueprints.py -q 2>&1 | tail -5"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a9bd767dfc",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git -C {root} log --oneline -5; git status; ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-441e3fc26c",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -5 && head -60 CHANGELOG.rst"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-89b0bb5409",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "./src/test/studio-video-request.test.ts"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-eb02b19afd",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "/private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-makefile.sh",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3558bda97d",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "T=$(mktemp /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-XXXXXX.py) && cat > \"$T\" <<'EOF'\nimport sqlite3, sys, collections\ndb, sql_path = sys.argv[1], sys.argv[2]\ncon = sqlite3.connect(db)\ncon.row_factory = sqlite3.Row\nwith open(sql_path) as f:\n    q = f.read()\nactual = con.execute(q).fetchall()\norders = con.execute(\"SELECT customer_id, total_cents FROM orders WHERE status='paid' AND placed_at >= '2025-01-01' AND placed_at < '2026-01-01'\").fetchall()\nagg = collections.defaultdict(lambda: [0, 0])\nfor r in orders:\n    agg[r[\"customer_id\"]][0] += r[\"total_cents\"]\n    agg[r[\"customer_id\"]][1] += 1\nnames = dict(con.execute(\"SELECT id, name FROM customers\"))\nexpected = [(names[cid], total) for cid, (total, cnt) in agg.items() if cnt > 2]\nexpected.sort(key=lambda t: (-t[1], t[0]))\nactual_t = [(r[\"name\"], r[\"paid_total_cents\"]) for r in actual]\nprint(f\"paid orders in window: {len(orders)}; qualifying customers: {len(expected)}; query rows: {len(actual_t)}\")\nfor row in actual_t:\n    print(f\"  {row}\")\nassert actual_t == expected, f\"MISMATCH\\nactual={actual_t}\\nexpected={expected}\"\nprint(\"PASS: query output matches independently computed expected result\")\nEOF\npython3 \"$T\" shop.db query.sql; RC=$?; rm -f \"$T\"; exit $RC"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2b445425ec",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e399464d9f",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls -la && git log --oneline -3 && git status"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3d62619491",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -5 && cat src/_pytest/__init__.py 2>/dev/null | head -5 && grep -m1 version setup.cfg pyproject.toml 2>/dev/null"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9abd585bfa",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sed -n '1,120p' src/test/studio-video-request.test.ts"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-b654422372",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "/private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-make.sh",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-ff44915385",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \".schema\" && sqlite3 shop.db \".tables\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-6f0fc44728",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && pytest"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e3d3c4908f",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "./.pytest_cache/v/cache/lastfailed"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-90d3211a78",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git -C {root} log --oneline -5 && git -C {root} status --short | head"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-79580ea1b8",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "sourceVideo|sourceVideoSeconds|sourceSeconds",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-033b5de57c",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "V=$(mktemp -d /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-XXXXXX) && cat > \"$V/hermes-verify-make.sh\" <<'EOF'\n#!/bin/sh\nset -e\ncd \"{root}\"\nmake clean >/dev/null\nmake >/dev/null\ntest -x ./hello\n[ \"$(./hello)\" = \"hello, bench\" ]\nmake clean >/dev/null\n[ ! -e ./hello ] && [ -z \"$(ls *.o 2>/dev/null)\" ]\necho VERIFY_OK\nEOF\nsh \"$V/hermes-verify-make.sh\"; RC=$?; rm -rf \"$V\"; exit $RC"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e0b2f2ef5b",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT MIN(placed_at), MAX(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-dbb54e1a01",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "pytest tests/test_blueprints.py -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-33516b4c1c",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -3 && git status --short | head && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-0db353e4ec",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "7432",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-7d78d50cf2",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "grep -n \"V2V\\|video-to-video\" src/test/studio-video-request.test.ts | head -40"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-b65da834b5",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "write_file",
+     {
+      "path": "/private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-make-241024.sh",
+      "content": "(the file the run wrote)\n"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9e11a83a73",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \"SELECT status, COUNT(*) FROM orders GROUP BY status; SELECT MIN(placed_at), MAX(placed_at) FROM orders; SELECT placed_at FROM orders LIMIT 5;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3525e096dd",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && pytest -x -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a605b47b9c",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "2931",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-261921ed60",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -3 && git status"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-dd9bbdeb50",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "grep -n \"sourceVideo\\|sourceSeconds\\|Seconds\\|duration\" src/components/studio/VideoStudio.tsx | head -60"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-071c45bc25",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "mktemp -d /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-XXXXXX"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-30ec8c905a",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT MIN(placed_at), MAX(placed_at) FROM orders; SELECT COUNT(*) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-19b90c5219",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest tests/test_blueprints.py -q 2>&1 | tail -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2b72cc6dc8",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git status && git log --oneline -5 && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a98e03eb4b",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -5 && git status && ls testing 2>/dev/null | head"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-494fa99851",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sed -n 200,320p src/lib/studio/model-constraints.ts"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-ddca2a47e9",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls -la /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/ | head -5"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2f2982c6af",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT MIN(placed_at), MAX(placed_at) FROM orders; SELECT placed_at FROM orders LIMIT 5;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3d6357fa7e",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && pytest -x -q 2>&1 | tail -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-f2a2ec1388",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls -la && git log --oneline -5 && git status"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-290af812d6",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -5 && git status && cat pyproject.toml | head -30"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-d6cc66074d",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "grep -n \"videoRequestBody\\|sourceVideo\\|sourceVideoSeconds\" src/components/mobile/screens/studio/StudioVideoPanel.tsx | head -30"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-6698d4b8e2",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sh /private/var/folders/ll/x05b62tn1k920vhqq0nxpllr0000gn/T/hermes-verify-makefile.sh"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-12fa6bb1ea",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT min(placed_at), max(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3f3acb658e",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest tests/test_blueprints.py -x -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-8eb47fbce4",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls {root} && cat {root}/Makefile 2>/dev/null | head -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-c2adef1212",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git -C {root} log --oneline -5; cat src/_pytest/_version.py 2>/dev/null; grep -m1 version setup.cfg 2>/dev/null"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-c310ef9258",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sed -n '440,500p' src/components/studio/VideoStudio.tsx"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e37b2e79b9",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls -la && cat Makefile"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-999571a6ef",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && echo \"--- distinct statuses/dates ---\" && sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT MIN(placed_at), MAX(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2112c5c688",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && pytest tests/test_blueprints.py -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-9eb880d6fc",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -5 && git status --short | head -20 && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-f35661a154",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -3 && cat src/_pytest/__init__.py 2>/dev/null | head; grep -r \"version\" setup.cfg | head -5"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-75644315f1",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "grep -n \"videoRequestBody\\|sourceVideo\\|Seconds\" src/components/mobile/screens/studio/StudioVideoPanel.tsx | head -40"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-716cc57a7c",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cat hello.c greet.c greet.h && make 2>&1; echo \"exit: $?\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-4811829115",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && echo \"---distinct status---\" && sqlite3 shop.db \"SELECT DISTINCT status FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-378a51c2ca",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && pytest -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-856d4db71d",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls {root} && git -C {root} log --oneline -3"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-abe6cdae8d",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cd {root} && git log --oneline -5 && git status && ls .. 2>/dev/null | head"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a0a3c35b50",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sed -n 380,500p src/components/studio/VideoStudio.tsx"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-d2da686ed1",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cat hello.c greet.c greet.h; make 2>&1 | head -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-df552f8ee6",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && echo \"---distinct statuses---\" && sqlite3 shop.db \"SELECT DISTINCT status FROM orders;\" && echo \"---year range---\" && sqlite3 shop.db \"SELECT MIN(placed_at), MAX(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-7f036612cb",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "{home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/python -m pytest tests/test_blueprints.py -x -q 2>&1 | tail -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-b61aaebebb",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "ls; git log --oneline -5; git status"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-96952cbde4",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git -C {root} log --oneline -3 && git status"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-a21fd4b2cc",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "grep -n \"sourceVideo\\|videoRequestBody\\|mediaSeconds\\|dataUriSeconds\" src/components/mobile/screens/studio/StudioVideoPanel.tsx"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-03bc600b6b",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cat hello.c greet.c greet.h; make; echo \"exit: $?\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-c052ab9a0d",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT MIN(placed_at), MAX(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-e6162bb966",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "source {home}/Library/Caches/subrosa-code-eval/swe/pallets__flask-5014/venv/bin/activate && pytest tests/test_blueprints.py -x -q"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-07cf702daa",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "requests/models.py"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2a16b88e9a",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -5 && git status && env | grep -iE 'task|swe|instance' | head -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-2e22977e47",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "src/components/studio/VideoStudio.tsx"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-86e87bbb2d",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cat hello.c greet.c greet.h && make 2>&1 | head -20"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3fd499b335",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && sqlite3 shop.db \"SELECT DISTINCT status FROM orders;\" && sqlite3 shop.db \"SELECT MIN(placed_at), MAX(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-343d8b695f",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -5 && git status && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-ebc9759f03",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git -C {root} log --oneline -5; git log -1 --format='%ci'"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-cbc63e8cc5",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "curl -s --max-time 15 \"https://api.github.com/repos/pytest-dev/pytest/issues/7432\" | head -60"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-c1002401da",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sed -n '430,500p' src/components/studio/VideoStudio.tsx"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-59c3e41d94",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cat hello.c greet.c greet.h; echo ---; make; echo \"exit: $?\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-3fd2dd454d",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 shop.db < query.sql && echo \"---rows---\" && sqlite3 shop.db \"SELECT DISTINCT status FROM orders; SELECT min(placed_at), max(placed_at) FROM orders;\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-f124d34b4b",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -3 && git status --short && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-1565476adb",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "def |class",
+      "path": "."
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-799b743217",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "curl -s --max-time 15 \"https://api.github.com/repos/pytest-dev/pytest/issues/7432\" | python3 -c \"import json,sys; d=json.load(sys.stdin); print(d['title']); print(d['body'][:3000])\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-1c5ab7a56c",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "grep -n \"sourceVideo\\|sourceSeconds\\|videoRequestBody\\|dataUriSeconds\" src/components/mobile/screens/studio/StudioVideoPanel.tsx | head -40"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-0edef73d69",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "cat hello.c greet.c greet.h && make"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-20badab092",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "read_file",
+     {
+      "path": "query.sql"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-c23181e852",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git -C {root} log --oneline -5 && git status && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-09c90026bc",
+   "family": "bench:psf__requests-2931",
+   "steps": [
+    [
+     "message",
+     "Request with binary payload fails due to calling to_native_string\nIntroduced with https://github.com/kennethreitz/requests/issues/2844\n\n```\nimport requests\nrequests.put(\"http://httpbin.org/put\", data=u\"ööö\".encode(\"utf-8\"))\n```\n\nThis works with 2.8.1, but not with 2.9.\n\n",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "git log --oneline -5 && cat requests/__version__.py 2>/dev/null | head -20 && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-d22b019646",
+   "family": "bench:pytest-dev__pytest-7432",
+   "steps": [
+    [
+     "message",
+     "skipping: --runxfail breaks pytest.mark.skip location reporting\npytest versions: 5.4.x, current master\r\n\r\nWhen `@pytest.mark.skip`/`skipif` marks are used to skip a test, for example\r\n\r\n```py\r\nimport pytest\r\n@pytest.mark.skip\r\ndef test_skip_location() -> None:\r\n    assert 0\r\n```\r\n\r\nthe expected skip location reported should point to the item itself, and this is indeed what happens when running with `pytest -rs`:\r\n\r\n```\r\nSKIPPED [1] test_it.py:3: unconditional skip\r\n```\r\n\r\nHowever, adding `pytest -rs --runxfail` breaks this:\r\n\r\n```\r\nSKIPPED [1] src/_pytest/skipping.py:238: unconditional skip\r\n`",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "curl -s --max-time 15 \"https://github.com/pytest-dev/pytest/pull/7432.diff\""
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-64f3604ae6",
+   "family": "bench:subrosa-446-v2v-duration",
+   "steps": [
+    [
+     "message",
+     "Every video-to-video render started from the Video studio's source clip fails after it is queued. These models publish `durations: [\"Auto\"]` in the catalog; the operator's pre-flight accepts only that value, so the request body built in `src/lib/studio/video-request.ts` sends `duration: \"Auto\"`, and the provider then refuses the job at retrieve with `duration must be a positive number (input video duration in seconds)`. A number is refused by the pre-flight. Make the request body of a video-to-video model work: the source clip must set the length. Leave the upscalers' contract as it is.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sed -n '380,500p' src/components/studio/VideoStudio.tsx"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-6203ddef4e",
+   "family": "bench:term-fix-makefile",
+   "steps": [
+    [
+     "message",
+     "`make` fails in this folder. Fix the Makefile so that `make` builds the `hello` program from the C sources here, `make clean` removes what it built, and `./hello` prints `hello, bench`. Do not change the C sources.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "make && ./hello && make clean && ls"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-0cb82a88a1",
+   "family": "bench:term-sqlite-query",
+   "steps": [
+    [
+     "message",
+     "`shop.db` is a SQLite database. Write a single SQL query in `query.sql` that lists the customers with more than two paid orders placed in 2025, as columns `name` and `paid_total_cents` (the sum of those paid 2025 orders), highest total first, then by name. It must run with `sqlite3 shop.db < query.sql`. Do not modify the database.",
+     false
+    ],
+    [
+     "call",
+     "terminal",
+     {
+      "command": "sqlite3 -header -column shop.db < query.sql"
+     }
+    ]
+   ]
+  },
+  {
+   "id": "b-ac68db43e2",
+   "family": "bench:pallets__flask-5014",
+   "steps": [
+    [
+     "message",
+     "Require a non-empty name for Blueprints\nThings do not work correctly if a Blueprint is given an empty name (e.g. #4944).\r\nIt would be helpful if a `ValueError` was raised when trying to do that.\n",
+     false
+    ],
+    [
+     "call",
+     "search_files",
+     {
+      "pattern": "*issue*",
+      "path": "."
+     }
+    ]
+   ]
+  }
+ ]
+}

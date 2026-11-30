@@ -174,6 +174,7 @@ fn turn_usage_from_headers(headers: &reqwest::header::HeaderMap) -> CacheTurnUsa
         // priced: only a streamed one can tell a free model from an unpriced
         // one (`stream_usage`).
         cost_reported: headers.contains_key("x-june-cost-usdc-micro"),
+        estimated: false,
     }
 }
 

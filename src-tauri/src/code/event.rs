@@ -310,6 +310,9 @@ pub enum RunMode {
     Build,
     /// Reads and proposes; the folder stays as it was.
     Plan,
+    /// Build, with the auto mode's judge answering what the rules would ask
+    /// the person (lot C8.1, ADR-0141).
+    Auto,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +379,9 @@ pub enum Resolver {
     User,
     /// The run's standing policy decided, no one was asked.
     Policy,
+    /// The person, on their phone: a decision the desk of the machine that
+    /// runs the run verified and handed to the runtime (lots C6.2, C6.4).
+    Phone,
 }
 
 /// What a tool call touched, as far as the engine said.

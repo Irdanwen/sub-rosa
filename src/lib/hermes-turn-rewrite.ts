@@ -188,6 +188,9 @@ export type RewriteTargets = {
   /** The open chat's stored session id, the conversation a rating belongs
    * to. */
   sessionId?: string;
+  /** The chat's first user turn: a meeting's first message when a meeting's
+   * task was bound to the chat (lot C8.4, fourth pass). */
+  firstUser?: string;
 };
 
 export function rewriteTargetsFor(
@@ -211,5 +214,6 @@ export function rewriteTargetsFor(
     lastUser: lastUserTurn?.id,
     regenerateBlocked: Boolean(regenerable && question && questionImages(question) === undefined),
     sessionId,
+    firstUser: turns.find((turn) => turn.role === "user")?.id,
   };
 }

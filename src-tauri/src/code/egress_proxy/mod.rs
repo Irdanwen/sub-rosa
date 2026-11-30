@@ -36,6 +36,8 @@ pub(crate) mod tls;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod auto_jail_tests;
+#[cfg(test)]
 #[cfg(target_os = "macos")]
 mod jail_tests;
 #[cfg(test)]
@@ -651,6 +653,13 @@ impl Drop for RunProxy {
 /// The live run `run_id`'s proxy state in this process, if any.
 pub(crate) fn live(run_id: &str) -> Option<Arc<RunState>> {
     lock(&RUNS).get(run_id).and_then(Weak::upgrade)
+}
+
+/// Whether the run `run_id` has its proxy open in this process, neither
+/// closed nor broken: what the auto mode needs (lot C8.1, ADR-0141).
+#[must_use]
+pub fn active_for(run_id: &str) -> bool {
+    live(run_id).is_some_and(|state| !state.is_closed() && !state.broken.load(Ordering::SeqCst))
 }
 
 /// A row saying how many rows of the run could not be written, for the

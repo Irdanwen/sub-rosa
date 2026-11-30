@@ -13,7 +13,7 @@ use super::filters::{
 };
 use super::{
     object_id, Phase, ATTRIBUTIONS, COLUMNS, ENGINES, MAX_FILES, MAX_NAMES_PER_STEP, MAX_ROW_BYTES,
-    MAX_STEPS, MAX_STEPS_BYTES, MAX_STEP_COUNT, MAX_USD, MODES, STATUSES,
+    MAX_STEPS, MAX_STEPS_BYTES, MAX_STEP_COUNT, MAX_USD, MODES, OPTIONAL_COLUMNS, STATUSES,
 };
 use crate::domain::types::AppError;
 
@@ -96,12 +96,24 @@ fn check_step(step: &Value) -> Result<(), AppError> {
 /// receiving device: a mirror that names it as the device that runs the run
 /// is refused, so no received row can pass for this device's own.
 pub fn admit_row(object: &str, row: &Map<String, Value>, me: Option<&str>) -> Result<(), AppError> {
-    if row.len() != COLUMNS.len() || COLUMNS.iter().any(|c| !row.contains_key(*c)) {
+    // Every column, and no other; the closed list OPTIONAL_COLUMNS alone
+    // may be absent (a writer from before it, read as unknown).
+    let required = COLUMNS.iter().filter(|c| !OPTIONAL_COLUMNS.contains(c));
+    if row.keys().any(|k| !COLUMNS.contains(&k.as_str()))
+        || required.clone().any(|c| !row.contains_key(*c))
+    {
         return Err(invalid());
     }
     if string(row, "id")? != object || object_id(string(row, "run_id")?).as_deref() != Some(object)
     {
         return Err(invalid());
+    }
+    // Lot C6.4: 0 or 1, or null, or absent (unknown); nothing else, and
+    // never read as jailed when it is not 1.
+    match row.get("sandboxed") {
+        None | Some(Value::Null) => {}
+        Some(Value::Number(n)) if matches!(n.as_i64(), Some(0 | 1)) && n.is_i64() => {}
+        _ => return Err(invalid()),
     }
     if let Some(device) = nullable(row, "device_id")? {
         if !safe_device(device) || me == Some(device) {

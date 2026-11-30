@@ -155,6 +155,7 @@ async fn private(
 /// The columns compared before a mirror is rewritten: `updated_at` moves
 /// only when one of them changed.
 const COMPARED: &[&str] = &[
+    "sandboxed",
     "device_id",
     "title",
     "project",
@@ -184,7 +185,7 @@ async fn write(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.map_err(failed)?;
     let Some(run) = query(
         "SELECT folder, session_id, engine, mode, model, budget_usd, spent_usd, status,
-                source, temporary, created_at FROM code_runs WHERE id = ?1",
+                source, temporary, created_at, sandboxed FROM code_runs WHERE id = ?1",
     )
     .bind(run_id)
     .fetch_optional(&mut *tx)
@@ -306,7 +307,10 @@ async fn write(
             json!(project_name(&run.get::<String, _>("folder"))),
         ),
         ("engine", json!(run.get::<String, _>("engine"))),
-        ("mode", json!(run.get::<String, _>("mode"))),
+        // Auto is Build with a judge (lot C8.1): the mirror's closed list of
+        // modes stays `build`/`plan`, so every phone, older ones included,
+        // keeps reading the run (ADR-0130).
+        ("mode", json!(mirrored_mode(&run.get::<String, _>("mode")))),
         (
             "model",
             json!(run
@@ -326,6 +330,12 @@ async fn write(
         ("created_at", json!(created_at)),
         ("updated_at", json!(stamp(at))),
         ("ended_at", json!(ended_at)),
+        (
+            "sandboxed",
+            json!(run
+                .get::<Option<i64>, _>("sandboxed")
+                .map(|flag| i64::from(flag == 1))),
+        ),
     ] {
         row.insert(column.to_string(), value);
     }
@@ -436,5 +446,14 @@ pub fn observe(run_id: &str, event: &CodeEvent) {
                 });
             }
         }
+    }
+}
+
+/// The mode a mirror carries: an Auto run is mirrored as Build.
+fn mirrored_mode(mode: &str) -> &str {
+    if mode == "auto" {
+        "build"
+    } else {
+        mode
     }
 }

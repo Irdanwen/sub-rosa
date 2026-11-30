@@ -44,9 +44,8 @@ use chrono::{TimeZone, Utc};
 use sqlx::query::query;
 use sqlx::row::Row;
 use sqlx_sqlite::SqlitePool;
-use sqlx_sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+use sqlx_sqlite::SqlitePoolOptions;
 use std::collections::HashSet;
-use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
 use std::{
     path::{Path, PathBuf},
@@ -2339,12 +2338,8 @@ pub(crate) async fn repositories(app: &AppHandle) -> Result<Repositories, AppErr
     let paths = app_paths(app)?;
     REPOSITORIES
         .get_or_try_init(|| async {
-            let options = SqliteConnectOptions::from_str(&format!(
-                "sqlite://{}",
-                paths.database_path.display()
-            ))
-            .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?
-            .create_if_missing(true);
+            // By its file name (`crate::db::open`), never a URL of the path.
+            let options = crate::db::open::options(&paths.database_path).create_if_missing(true);
             let pool = SqlitePoolOptions::new()
                 .max_connections(5)
                 .connect_with(options)

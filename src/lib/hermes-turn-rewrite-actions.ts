@@ -5,7 +5,14 @@
  * the workspace keeps owning its state.
  */
 
+import { typedForTurn } from "./code-mode";
 import { rememberChatSeams } from "./code/chat-seams";
+import {
+  carriesMeetingSpec,
+  isMeetingChatFirstMessage,
+  isMeetingFirstTurn,
+  meetingBranched,
+} from "./code/meeting-task";
 import { messageFromError } from "./errors";
 import { createHermesMethods } from "./hermes-control-plane";
 import type { HermesGatewayClient } from "./hermes-gateway";
@@ -49,6 +56,10 @@ export type TurnRewriteDeps = {
     text: string,
     model?: string,
     images?: QuestionImage[],
+    /** What the person typed for this turn (C8.1 pass 5, N1'): the
+     * original turn's recorded words for a regenerated one, the new text
+     * for an edited one. */
+    typed?: string,
   ) => Promise<unknown>;
   /** Whether every picture can still be read from the workspace. Defaults
    * to reading each one the way the attach does. */
@@ -96,16 +107,16 @@ async function sendAfterRewind(
   deps: TurnRewriteDeps,
   sessionId: string,
   text: string,
-  model?: string,
-  images?: QuestionImage[],
+  model: string | undefined,
+  images: QuestionImage[] | undefined,
+  typed: string,
 ) {
   try {
-    await (images?.length
-      ? deps.send(sessionId, text, model, images)
-      : model
-        ? deps.send(sessionId, text, model)
-        : deps.send(sessionId, text));
+    await deps.send(sessionId, text, model, images, typed);
   } catch (error) {
+    // A meeting's first message never goes back in the composer, where
+    // sending it would make the spec words the person typed (M-a).
+    if (carriesMeetingSpec(text)) throw new TurnRewriteError(messageFromError(error));
     deps.restoreDraft(sessionId, text);
     throw new TurnRewriteError(
       t("Your message is back in the composer. {reason}", { reason: messageFromError(error) }),
@@ -160,6 +171,9 @@ async function branchSession(deps: TurnRewriteDeps, sourceSessionId: string, und
   if (!storedSessionId) {
     throw new TurnRewriteError(t("Hermes did not return a branched session."));
   }
+  // Rust hears of the fork before it is opened or sent anything, so a fork
+  // of a meeting's chat inherits its origin (b2); a refusal opens nothing.
+  await meetingBranched(sourceSessionId, storedSessionId);
   await deps.openBranch({ storedSessionId, runtimeSessionId, sourceSessionId });
   if (modelSwitchFailed && sourceModel) {
     deps.notice(
@@ -212,7 +226,15 @@ export async function regenerateLastReply(deps: TurnRewriteDeps, sessionId: stri
   const text = await undoTurns(deps, sessionId, back);
   const question = text ?? stored;
   if (!question.trim()) throw new TurnRewriteError(t("There is no question to ask again."));
-  await sendAfterRewind(deps, sessionId, question, undefined, images);
+  // The words the person typed for the original turn, never its whole text.
+  await sendAfterRewind(
+    deps,
+    sessionId,
+    question,
+    undefined,
+    images,
+    typedForTurn(sessionId, question),
+  );
 }
 
 type ResentAttachment = ImportedHermesFile & { id: string; attach: HermesAttachmentState };
@@ -227,12 +249,17 @@ export function sendArgs(
   text: string,
   model?: string,
   images?: QuestionImage[],
-): [string, HermesSessionInfo, { attachments: ResentAttachment[] }] {
+  typed?: string,
+): [string, HermesSessionInfo, { attachments: ResentAttachment[]; typedContent: string }] {
   const session = {
     ...(sessions.find((entry) => entry.id === sessionId) ?? { id: sessionId }),
     ...(model ? { model } : {}),
   };
-  return [text, session, { attachments: resentImageAttachments(images) }];
+  return [
+    text,
+    session,
+    { attachments: resentImageAttachments(images), typedContent: typed ?? "" },
+  ];
 }
 
 function resentImageAttachments(images: QuestionImage[] | undefined): ResentAttachment[] {
@@ -259,16 +286,26 @@ export async function editSentMessage(
   text: string,
   originalText: string,
 ): Promise<string | undefined> {
+  const stored = deps.storedMessages(sessionId).find((message) => String(message.id) === messageId);
+  const storedText = typeof stored?.content === "string" ? stored.content : "";
+  // A meeting's first message is never edited, in place or in a fork: its
+  // text is the spec, never the person's words (M-a).
+  if (carriesMeetingSpec(originalText) || carriesMeetingSpec(storedText)) return undefined;
+  // Nor by its origin, while it shows the hand-off's sentence (fourth pass).
+  const messages = deps.storedMessages(sessionId);
+  if (isMeetingChatFirstMessage(sessionId, messageId, messages)) return undefined;
+  if (isMeetingFirstTurn(messageId, originalText)) return undefined;
   const plan = planUserTurnEdit(deps.storedMessages(sessionId), messageId, text, originalText);
   if (!plan) return undefined;
   ensureIdle(deps, sessionId);
+  // The new text is what the person typed now.
   if (plan.kind === "in-place") {
     await undoTurns(deps, sessionId, 1);
-    await sendAfterRewind(deps, sessionId, plan.text);
+    await sendAfterRewind(deps, sessionId, plan.text, undefined, undefined, text);
     return sessionId;
   }
   const branchId = await branchSession(deps, sessionId, plan.undoTurns);
-  await sendAfterRewind(deps, branchId, plan.text, deps.sessionModel(sessionId));
+  await sendAfterRewind(deps, branchId, plan.text, deps.sessionModel(sessionId), undefined, text);
   return branchId;
 }
 
@@ -284,7 +321,10 @@ export async function rewindConversation(
   ensureIdle(deps, sessionId);
   if (turns <= 0) return undefined;
   const text = await undoTurns(deps, sessionId, turns);
-  if (text) deps.restoreDraft(sessionId, text);
+  // A meeting's first message is not put back: the composer keeps what the
+  // person had in it (M-a).
+  if (!text || carriesMeetingSpec(text)) return undefined;
+  deps.restoreDraft(sessionId, text);
   return text;
 }
 

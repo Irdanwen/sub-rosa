@@ -74,6 +74,7 @@ fn the_clis_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
                 session,
                 "not-a-tee-model".into(),
                 None,
+                None,
             ))
             .unwrap();
         assert_eq!(
@@ -131,6 +132,68 @@ fn a_wrap_up_ends_when_the_agent_keeps_calling_tools_or_takes_too_long() {
     assert!(wrap_up_over(false, short, WRAP_UP_COMPLETIONS));
     assert!(wrap_up_over(false, WRAP_UP_GRACE, 0));
     assert!(wrap_up_over(true, short, 0));
+    // C1.6, after C8.1's pass 7: one completion at most after the cap.
+    assert!(wrap_up_over(false, short, 1));
+}
+
+/// C1.6, after C8.1's pass 7: the stop sentence of a run the budget
+/// stopped names what the last usage billed, not what was known when the
+/// wrap-up began.
+#[test]
+fn a_budget_stop_names_what_was_billed() {
+    let finish = Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(false, true)),
+    }
+    .with_budget_sentence(0.02, 0.028_184, false);
+    let reason = finish.reason.unwrap();
+    assert!(
+        reason.contains("$0.02 was reached (spent $0.0282)"),
+        "{reason}"
+    );
+    // A finish of another kind keeps its own reason.
+    let other = Finish::failed("x").with_budget_sentence(0.02, 1.0, false);
+    assert_eq!(other.reason.as_deref(), Some("x"));
+}
+
+/// C1.6, after C8.1's pass 8 (the audit's F6): the amount the stop sentence
+/// names is the one the ledger at the run's end says, tested at the site
+/// that passes it; a cost partly estimated is said "about".
+#[test]
+fn the_stop_sentence_takes_the_ledgers_amount_at_its_call_site() {
+    let baseline = crate::carpe_diem::cache_stats::CacheStats {
+        turns: 2,
+        cost_usdc_micro: 4_000,
+        ..Default::default()
+    };
+    let budget = BudgetMeter::new(0.02, 0.0, baseline);
+    let stopped = || Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(true, false)),
+    };
+    let billed = crate::carpe_diem::cache_stats::CacheStats {
+        turns: 9,
+        cost_usdc_micro: 4_000 + 25_175,
+        ..Default::default()
+    };
+    let (finish, spent) = settle_finish(stopped(), &budget, billed);
+    assert!((spent - 0.025_175).abs() < 1e-9, "{spent}");
+    let reason = finish.reason.unwrap();
+    assert!(reason.contains("(spent $0.0252)"), "{reason}");
+    assert!(!reason.contains("about"), "{reason}");
+    let estimated = crate::carpe_diem::cache_stats::CacheStats {
+        estimated_turns: 1,
+        ..billed
+    };
+    let (finish, _) = settle_finish(stopped(), &budget, estimated);
+    assert!(
+        finish.reason.unwrap().contains("(spent about $0.0252)"),
+        "an estimate is said as one"
+    );
 }
 
 #[test]
@@ -534,7 +597,10 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             offer_checks: false,
             trust_folder: false,
             egress: None,
+            lock_checks: false,
             context_length: None,
+            supervised: false,
+            acp: None,
         })
         .await
         .unwrap();
@@ -594,4 +660,155 @@ fn the_default_data_folder_is_the_apps_for_this_build() {
     if cfg!(debug_assertions) && !crate::app_paths::use_prod_data_dir() {
         assert!(name.ends_with("-dev"));
     }
+}
+
+/// Lot C6.4: a request the phone may answer is left to it; a command the
+/// policy answers waits while a phone's entry waits (the runtime's answer
+/// resolves the session's oldest entry); other kinds are answered by their
+/// own id, at once; nothing else is ever the phone's.
+#[test]
+fn an_approval_goes_to_the_phone_only_when_it_is_the_phones_own() {
+    use crate::code::event::ApprovalKind;
+    assert_eq!(
+        route_approval(true, ApprovalKind::Command, false),
+        Route::Phone
+    );
+    assert_eq!(
+        route_approval(true, ApprovalKind::Command, true),
+        Route::Phone
+    );
+    assert_eq!(
+        route_approval(false, ApprovalKind::Command, false),
+        Route::Policy
+    );
+    assert_eq!(
+        route_approval(false, ApprovalKind::Command, true),
+        Route::Defer
+    );
+    for kind in [
+        ApprovalKind::Clarify,
+        ApprovalKind::Sudo,
+        ApprovalKind::Secret,
+    ] {
+        assert_eq!(route_approval(true, kind, true), Route::Policy);
+        assert_eq!(route_approval(false, kind, true), Route::Policy);
+    }
+}
+
+/// Lot C6.4: a run of a process without the desk (a plain `run`) is never
+/// supervised, nor one whose desk accepted no key.
+#[tokio::test]
+async fn only_a_desk_with_an_accepted_key_supervises_a_run() {
+    assert!(!run_supervised(None).await);
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    assert!(!run_supervised(Some(&pool)).await);
+}
+
+/// Lot C6.4 (E1 of its audit): a run of the CLI has its row and its
+/// sandbox mark before its first tool, and its mirror carries the mark at
+/// once, even when a mirror was written a moment before (the interval
+/// never holds it back). A mark that cannot be written is an error.
+#[tokio::test]
+async fn a_runs_sandbox_mark_reaches_its_mirror_at_once() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let state = super::state::RunState::new(
+        "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f99".into(),
+        work.path().to_path_buf(),
+        "kimi-k2-7-code".into(),
+        RunMode::Build,
+        1.0,
+    );
+    super::super::timeline::register(data.path(), &state, work.path(), "hermes", false)
+        .await
+        .unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    let seen = crate::code::mirror::list(&pool).await.unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].sandboxed, Some(false), "written with the run");
+    assert_eq!(seen[0].status, "running");
+    // A moment later, within the mirror's interval: the mark still leaves.
+    crate::code::runs::set_sandboxed(&pool, &state.run_id, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::code::mirror::list(&pool).await.unwrap()[0].sandboxed,
+        Some(true)
+    );
+    assert!(
+        crate::code::runs::set_sandboxed(&pool, "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f00", false)
+            .await
+            .is_err(),
+        "no row, no mark: an error the run is refused on"
+    );
+}
+
+/// Lot C6.4 (M-a of its counter-check): a mark that cannot be written makes
+/// `register` fail, which the run takes as "did not start" before its first
+/// turn (`run.rs`: `Finish::failed` before `prompt.submit`). Never a run
+/// whose phone would see "unknown" while it works without a jail.
+#[tokio::test]
+async fn a_run_whose_mark_cannot_be_written_is_refused() {
+    let data = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let pool = crate::code::runs::open_pool(data.path()).await.unwrap();
+    // The database refuses the mark, and only the mark.
+    sqlx::query::query(
+        "CREATE TRIGGER refuse_the_mark BEFORE UPDATE OF sandboxed ON code_runs
+         BEGIN SELECT RAISE(ABORT, 'the mark is refused'); END",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let state = super::state::RunState::new(
+        "run_0192f4a1b2c37d4e8f9a0b1c2d3e4f9a".into(),
+        work.path().to_path_buf(),
+        "kimi-k2-7-code".into(),
+        RunMode::Build,
+        1.0,
+    );
+    let refused =
+        super::super::timeline::register(data.path(), &state, work.path(), "hermes", false).await;
+    assert!(refused.is_err(), "the run must not start without its mark");
+}
+
+/// C8.1, pass 9 (the audit's G5), end to end: a judge's reply that carries
+/// no bill is an estimate, charged to a CLI run's ledger as one, and the
+/// stop sentence says "about".
+#[test]
+fn a_judges_reply_without_its_bill_makes_the_stop_sentence_say_about() {
+    let session = "session-g5-about";
+    let guard = std::sync::Arc::new(crate::code::guard::RunGuard::new(
+        "run_g5",
+        crate::code::guard::Driver::Cli,
+        Some(0.0001),
+        0.0,
+    ));
+    crate::code::guard::register(session, guard);
+    let baseline = crate::carpe_diem::cache_stats::snapshot();
+    let budget = BudgetMeter::new(0.0001, 0.0, baseline);
+    let body = serde_json::json!({
+        "choices": [{"message": {"content": "{}"}}],
+        "usage": {"prompt_tokens": 1694, "completion_tokens": 16}
+    });
+    let reply =
+        crate::code::auto::judge::reply_of(&crate::code::auto::judge::with_billed(body, None))
+            .unwrap();
+    crate::code::auto::arbiter::charge(&[session.to_string()], &reply);
+    let stats = crate::carpe_diem::cache_stats::snapshot();
+    crate::code::guard::unregister(session);
+    let stopped = Finish {
+        status: RunStatus::BudgetExceeded,
+        reason: None,
+        remaining: None,
+        budget_tail: Some(wrap_up_outcome(true, false)),
+    };
+    let (finish, _) = settle_finish(stopped, &budget, stats);
+    let reason = finish.reason.unwrap();
+    assert!(reason.contains("(spent about $"), "{reason}");
 }

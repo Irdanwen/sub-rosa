@@ -70,7 +70,7 @@ pub(super) fn apply_reasoning_effort_alias(body: &mut serde_json::Value) {
 /// runtime recovers from. Shared by the app's proxy and the headless one of
 /// the code CLI (ADR-0123), which has no app handle and so no project memory.
 pub(super) async fn forward_chat_completions(
-    stream: &mut tokio::net::TcpStream,
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
     request: &super::HttpRequest,
     app: Option<&tauri::AppHandle>,
     run: Option<&RunScope>,

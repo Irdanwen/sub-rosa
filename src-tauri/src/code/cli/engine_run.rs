@@ -97,8 +97,12 @@ const TICK: Duration = Duration::from_millis(500);
 const INPUT_WAIT: Duration = Duration::from_secs(10);
 /// A cancelled turn's grace before the engine is stopped.
 const CANCEL_GRACE: Duration = Duration::from_secs(15);
-/// The most of the folder's instructions handed to the engine.
-const MAX_INSTRUCTIONS: usize = 64 * 1024;
+/// The most of the folder's instructions handed to the engine, in
+/// characters (the learned rules' card says when a line is past it, lot
+/// C8.5, third pass, B1).
+pub(crate) const MAX_INSTRUCTIONS: usize = 64 * 1024;
+/// The folder's instruction files, the first one there read alone.
+pub(crate) const INSTRUCTION_FILES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 
 /// The writes a call may make: a step of the timeline each.
 const WRITING_TOOLS: &[&str] = &["terminal", "patch", "write_file"];
@@ -110,11 +114,14 @@ struct Out {
 impl Out {
     fn emit(&mut self, event: CodeEvent) {
         crate::code::mirror::observe(self.lines.run_id(), &event);
+        crate::code::provenance::journal::observe(self.lines.run_id(), &event);
         let line = self.lines.line(event);
-        let mut stdout = std::io::stdout().lock();
-        let _ = serde_json::to_writer(&mut stdout, &line);
-        let _ = stdout.write_all(b"\n");
-        let _ = stdout.flush();
+        // One buffer, one write: a line never interleaves with another.
+        let mut bytes = serde_json::to_vec(&line).unwrap_or_default();
+        bytes.push(b'\n');
+        let mut out = super::sink::Out;
+        let _ = out.write_all(&bytes);
+        let _ = out.flush();
     }
 }
 
@@ -147,7 +154,7 @@ fn reap_orphans(data_dir: &Path) {
 /// no settings of its own (`settingSources: []`), so its `CLAUDE.md` (or
 /// `AGENTS.md`) comes through the app, bounded.
 fn instructions(dir: &Path) -> Option<String> {
-    ["CLAUDE.md", "AGENTS.md"].iter().find_map(|name| {
+    INSTRUCTION_FILES.iter().find_map(|name| {
         let text = crate::code::checks::read_small(&dir.join(name))?;
         let text: String = text.chars().take(MAX_INSTRUCTIONS).collect();
         Some(format!(
@@ -218,7 +225,16 @@ pub(super) fn mode_refused(update: &Value) -> Option<String> {
 
 /// The runs a watch is started for: the external engines, and Hermes'
 /// (`hermes.mark`, the CLI's runtime). A closed list.
-pub(super) const WATCHED: &[&str] = &[engine_proc::CLAUDE_CODE, engine_proc::OPENCODE, "hermes"];
+pub(super) const WATCHED: &[&str] = &[
+    engine_proc::CLAUDE_CODE,
+    engine_proc::OPENCODE,
+    "hermes",
+    ACP_SESSION_WATCH,
+];
+
+/// The watch of an editor session's runtime (lot C8.7): its fourth
+/// argument is the session's id, whose backend record it reaps too.
+pub(super) const ACP_SESSION_WATCH: &str = "hermes-acp";
 
 /// The hidden subcommand of the engine's watch.
 pub(super) const WATCH_COMMAND: &str = "__engine-watch";
@@ -227,6 +243,7 @@ pub(super) const WATCH_COMMAND: &str = "__engine-watch";
 /// group of its own (a Ctrl-C to this one never reaches it), its input a
 /// pipe this process holds. It ends when that input closes, whatever ended
 /// this process, after sweeping the run `mark` (`watch_main`).
+#[cfg(unix)]
 pub(super) fn start_watch(
     data_dir: &Path,
     mark: &str,
@@ -239,6 +256,41 @@ pub(super) fn start_watch(
         .arg(mark)
         .arg(data_dir)
         .arg(name)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0);
+    crate::child_env::closed(&mut command);
+    command.spawn()
+}
+
+/// Windows has no process group to start the watch in, and no jail to
+/// watch (an engine runs only under the macOS one): an error, never a
+/// watch that would not hold (lot X1).
+#[cfg(not(unix))]
+pub(super) fn start_watch(
+    _data_dir: &Path,
+    _mark: &str,
+    _name: &str,
+) -> std::io::Result<std::process::Child> {
+    Err(crate::hermes_bridge::process_kill::not_on_windows())
+}
+
+/// The watch of an editor session `id`'s runtime (lot C8.7).
+#[cfg(unix)]
+pub(super) fn start_watch_of_session(
+    data_dir: &Path,
+    mark: &str,
+    id: &str,
+) -> std::io::Result<std::process::Child> {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .arg(WATCH_COMMAND)
+        .arg(mark)
+        .arg(data_dir)
+        .arg(ACP_SESSION_WATCH)
+        .arg(id)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -284,6 +336,20 @@ async fn cli_engine_completion_proxy(
 /// returns its exit code. Hang-ups and interrupts are ignored: only the
 /// end of its input ends it.
 pub(super) fn watch_main(args: &[String]) -> i32 {
+    // No watch on Windows (`start_watch`): said, and a failure (lot X1).
+    #[cfg(not(unix))]
+    {
+        let _ = args;
+        eprintln!("{}", crate::hermes_bridge::process_kill::not_on_windows());
+        super::run::EXIT_FAILED
+    }
+    #[cfg(unix)]
+    watch_body(args)
+}
+
+/// [`watch_main`] on macOS and Linux.
+#[cfg(unix)]
+fn watch_body(args: &[String]) -> i32 {
     let (Some(mark), Some(data_dir)) = (args.first(), args.get(1)) else {
         return super::run::EXIT_USAGE;
     };
@@ -310,6 +376,11 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     let mut sink = Vec::new();
     let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink);
     headless::keep_failed_marks_in(&record_dir(Path::new(data_dir)));
+    // An editor session's watch knows no other session's run: its sweep
+    // takes its own run's orphans alone (lot C8.7, second pass).
+    if name == ACP_SESSION_WATCH {
+        headless::take_only_own_runs();
+    }
     headless::reap_an_earlier_run(mark);
     // The run's backend, which holds the key (the audit's M4): by its
     // record, the exact pid and executable it was started as, and only once
@@ -317,6 +388,15 @@ pub(super) fn watch_main(args: &[String]) -> i32 {
     // stopped it and dropped the record before closing this watch.
     if let Some(pid) = orphan::reap_group(&record_dir(Path::new(data_dir)).join(BACKEND_RECORD)) {
         eprintln!("Stopped the backend {pid} of a code run whose CLI died.");
+    }
+    // An editor session's backend, by its own record (lot C8.7).
+    if name == ACP_SESSION_WATCH {
+        if let Some(id) = args.get(3).filter(|id| headless::acp_id_admissible(id)) {
+            let record = super::acp_engine::backend_record(Path::new(data_dir), id);
+            if let Some(pid) = orphan::reap_group(&record) {
+                eprintln!("Stopped the backend {pid} of an editor session whose process died.");
+            }
+        }
     }
     let marks = record_dir(Path::new(data_dir)).join(engine_mark_record(name));
     if std::fs::read_to_string(&marks).is_ok_and(|kept| kept.trim() == mark) {
@@ -363,7 +443,7 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         eprintln!("An engine run cannot be resumed yet: start a new run.");
         return EXIT_USAGE;
     }
-    if args.mode == Some(RunMode::Plan) {
+    if matches!(args.mode, Some(RunMode::Plan | RunMode::Auto)) {
         eprintln!("An engine run works in build mode only for now.");
         return EXIT_USAGE;
     }
@@ -401,13 +481,19 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         flavor: Some(flavor),
         ..Held::default()
     };
+    // A run whose key came from the keychain may sign its journal there;
+    // one that took it from elsewhere never touches the keychain (ADR-0123).
+    let keychain = env_key.is_none();
     let finish = drive(
         &mut out, state, &args, &data_dir, &dir, &prompt, env_key, stops, &mut held,
     )
     .await;
     held.stop(&data_dir).await;
     let spend = held.spend(&finish.run_id);
-    finish.finish(out, &data_dir, spend).await
+    let run_id = finish.run_id.clone();
+    let code = finish.finish(out, &data_dir, spend).await;
+    crate::code::provenance::close_cli_run(&data_dir, &run_id, keychain).await;
+    code
 }
 
 /// What a run spent and what its model gates refused, whichever engine:
@@ -1183,6 +1269,19 @@ async fn drive(
         },
     }
 
+    // The run's row and its sandbox mark first (lot C6.4): an engine runs
+    // only under the macOS jail, and its mirror says so from the start.
+    if let Err(error) =
+        super::timeline::register(data_dir, &state, dir, flavor.timeline_name(), true).await
+    {
+        return Finish::failed(
+            &run_id,
+            format!(
+                "The run's record could not be written, so the run did not start: {}",
+                error.message
+            ),
+        );
+    }
     // The timeline (C1.2): it fails open, as the Hermes runs'.
     let timeline =
         match super::timeline::attach_engine(data_dir, &state, dir, 0.0, flavor.timeline_name())
@@ -1527,6 +1626,22 @@ impl EngineRun<'_> {
             Flavor::ClaudeCode => permission::classify(tool.as_deref(), &input, &self.dir, &home),
             Flavor::Opencode => acp::opencode::classify(tool.as_deref(), &input, &self.dir, &home),
         };
+        let run_id = self.out.lines.run_id().to_string();
+        let journal = |judge: &'static str, action: Action, by: Option<&'static str>| {
+            crate::code::provenance::journal::decided(
+                &run_id,
+                crate::code::provenance::journal::Decision {
+                    judge,
+                    action: action.as_str(),
+                    by,
+                    call_id: Some(call_id.clone()).filter(|id| !id.is_empty()),
+                    rule_key: None,
+                    tool: tool.clone(),
+                    trusted: None,
+                    auto: None,
+                },
+            );
+        };
         let (action, ruled) = match classified {
             permission::Classified::Internal => (Action::Allow, None),
             permission::Classified::Refused(reason) => {
@@ -1536,6 +1651,10 @@ impl EngineRun<'_> {
             permission::Classified::Ruled(call) => {
                 let rules = self.judge(&call).await;
                 let hooks = self.hooks(&call, &input, rules).await;
+                // The rules' and the hooks' decisions enter the provenance
+                // journal (lot C8.2, second pass, M4).
+                journal("rules", rules, None);
+                journal("hooks", hooks, None);
                 // A path the rules may have read otherwise than the engine
                 // will: asked, whatever they said.
                 let doubt = if let Some(why) = &call.uncertain {
@@ -1578,6 +1697,20 @@ impl EngineRun<'_> {
                 decision == ApprovalDecision::Once
             }
         };
+        // The engine's request and the answer it gets: one `permission`
+        // line, whoever answered.
+        let by = match (&ruled, action) {
+            (None, _) => Some("classifier"),
+            (Some(_), Action::Ask) => Some("policy"),
+            (Some(_), _) => None,
+        };
+        crate::code::provenance::journal::engine_answered(
+            &run_id,
+            allow,
+            by,
+            Some(call_id.clone()),
+            tool.clone(),
+        );
         if allow {
             if let Some(call) = &ruled {
                 self.before_the_call(&call_id, call).await;

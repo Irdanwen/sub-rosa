@@ -40,7 +40,18 @@ fn read_grants(profile: &str) -> Vec<String> {
 fn read_and_metadata(profile: &str) -> (Vec<String>, Vec<String>) {
     let (mut grants, mut metadata) = (Vec::new(), Vec::new());
     let mut block = None;
+    let mut own_temp = false;
     for line in profile.lines().map(str::trim) {
+        // The jail's own temp and scratch folders, read and written (lot
+        // C8.1, passes 5 and 6): not a grant of the data folder.
+        if own_temp {
+            own_temp = line != ")";
+            continue;
+        }
+        if line == "(allow file-read* file-write*" {
+            own_temp = true;
+            continue;
+        }
         match (block, line) {
             (None, "(allow file-read*") => block = Some(false),
             (None, "(allow file-read-metadata") => block = Some(true),
@@ -640,4 +651,79 @@ fn a_jail_cannot_raise_its_open_files() {
         ],
         "{said}"
     );
+}
+
+/// Lot C8.2, second pass (M2): the device's provenance keys
+/// (`<data>/code-provenance/keys.json`, the verifier's root of trust on
+/// this device) are written by the app and the CLI only. From every jail,
+/// the kernel refuses to append to the file, to replace it, to remove it,
+/// to make its folder or a file beside it, and to read it: its content is
+/// unchanged after each try.
+#[test]
+fn no_jail_writes_the_devices_provenance_keys() {
+    let listed = "{\"keys\":[]}\n";
+    let tries = |keys: &str, folder: &str| -> Vec<String> {
+        vec![
+            format!("printf x >> '{keys}'"),
+            format!("printf '{{\"keys\":[1]}}' > '{keys}'"),
+            format!("printf x > '{folder}/new.json' && mv '{folder}/new.json' '{keys}'"),
+            format!("rm -f '{keys}'"),
+            format!("mkdir -p '{folder}/sub'"),
+            format!("cat '{keys}'"),
+        ]
+    };
+    for (kind, home) in [
+        (JailKind::Reader, "hermes-sandboxed"),
+        (JailKind::SharedRuntime, "hermes-sandboxed"),
+        (JailKind::CodeRuntime, "hermes-code-run_0123abcd"),
+    ] {
+        let Some(jail) = DataJail::with(kind, home) else {
+            return;
+        };
+        let folder = jail.data.join("code-provenance");
+        std::fs::create_dir_all(&folder).unwrap();
+        let keys = folder.join("keys.json");
+        std::fs::write(&keys, listed).unwrap();
+        for command in tries(&keys.to_string_lossy(), &folder.to_string_lossy()) {
+            let out = jail.run("/bin/sh", &["-c", &command]);
+            assert!(!out.status.success(), "{kind:?}: `{command}` succeeded");
+            assert_eq!(
+                std::fs::read_to_string(&keys).unwrap(),
+                listed,
+                "{kind:?}: {command}"
+            );
+        }
+        assert!(!folder.join("sub").exists() && !folder.join("new.json").exists());
+    }
+    // The CLI's jail (its runtime's and an engine's: one profile).
+    let dir = super::tests::short_dir();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let (data, project) = (base.join("data"), base.join("project"));
+    std::fs::create_dir_all(data.join("code-provenance")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    let keys = data.join("code-provenance/keys.json");
+    std::fs::write(&keys, listed).unwrap();
+    let Some(profile) =
+        crate::hermes_bridge::headless::cli_jail_profile_for_tests(&data, &project, &[])
+    else {
+        return;
+    };
+    let profile_path = base.join("cli.sb");
+    std::fs::write(&profile_path, profile).unwrap();
+    let folder = data.join("code-provenance");
+    for command in tries(&keys.to_string_lossy(), &folder.to_string_lossy()) {
+        let out = Command::new(SANDBOX_EXEC_PATH)
+            .arg("-f")
+            .arg(&profile_path)
+            .args(["/bin/sh", "-c", &command])
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "cli: `{command}` succeeded");
+        assert_eq!(
+            std::fs::read_to_string(&keys).unwrap(),
+            listed,
+            "cli: {command}"
+        );
+    }
 }

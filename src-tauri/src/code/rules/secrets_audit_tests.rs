@@ -470,6 +470,7 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
     // interpreter, code.
     let process = |command: Option<&str>, data: &str, sandboxed: bool| {
         let question = Ask {
+            run_workdir: None,
             session_id: format!("audit-{}", uuid::Uuid::new_v4().simple()),
             lineage: Vec::new(),
             tool_name: "process".into(),
@@ -487,6 +488,13 @@ fn what_code_or_a_shell_may_read_is_every_secret() {
             model: Some("claude-opus-5-5".into()),
             target: None,
             process_command: command.map(str::to_string),
+            edit_old: None,
+            edit_new: None,
+            edit_patch: None,
+            edit_old_len: None,
+            edit_new_len: None,
+            edit_patch_len: None,
+            edit_truncated: false,
         };
         answer_trusted(&question, &toy.root, sandboxed, &|model: &str| {
             ModelFacts::unknown(model)
@@ -552,6 +560,7 @@ fn a_large_tree_is_read_through_its_index() {
     );
     assert_eq!(search.secrets, vec!["apps/api/.env".to_string()]);
     let question = Ask {
+        run_workdir: None,
         session_id: "audit-large".into(),
         lineage: Vec::new(),
         tool_name: "terminal".into(),
@@ -569,6 +578,13 @@ fn a_large_tree_is_read_through_its_index() {
         model: Some("claude-opus-5-5".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let outside = |model: &str| ModelFacts {
         model: model.into(),
@@ -735,6 +751,7 @@ fn the_real_worktree_measured() {
         .unwrap();
     let set = RuleSet::assemble(None, Some(&root));
     let ctx = super::Context {
+        run_workdir: None,
         root: Some(root.clone()),
         cwd: Some(root.clone()),
         home,
@@ -1185,6 +1202,7 @@ fn git_readers_of_patches_and_dumps() {
     // Asked of the person for a model in a TEE, never refused as if the
     // kernel guarded git's objects.
     let question = Ask {
+        run_workdir: None,
         session_id: "objects".into(),
         lineage: Vec::new(),
         tool_name: "terminal".into(),
@@ -1202,6 +1220,13 @@ fn git_readers_of_patches_and_dumps() {
         model: Some("e2ee-glm-5-2-p".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let out = answer_with(&question, Some(&toy.root), true, &|model: &str| {
         ModelFacts {
@@ -1246,6 +1271,7 @@ fn a_possible_read_never_offers_this_session() {
     let toy = Toy::new();
     with_secrets(&toy);
     let question = Ask {
+        run_workdir: None,
         session_id: "audit-session".into(),
         lineage: Vec::new(),
         tool_name: "execute_code".into(),
@@ -1263,6 +1289,13 @@ fn a_possible_read_never_offers_this_session() {
         model: Some("e2ee-glm-5-2-p".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let out = answer_with(&question, Some(&toy.root), false, &|model: &str| {
         ModelFacts {
@@ -1310,6 +1343,7 @@ fn refusals_for_a_model_outside_a_tee_are_measured() {
         tee_models: Vec::new(),
     };
     let ask_for = |tool: &str, command: Option<&str>, text: Option<&str>| Ask {
+        run_workdir: None,
         session_id: format!("refusals-{}", uuid::Uuid::new_v4().simple()),
         lineage: Vec::new(),
         tool_name: tool.into(),
@@ -1327,6 +1361,13 @@ fn refusals_for_a_model_outside_a_tee_are_measured() {
         model: Some("claude-opus-5-5".into()),
         target: None,
         process_command: None,
+        edit_old: None,
+        edit_new: None,
+        edit_patch: None,
+        edit_old_len: None,
+        edit_new_len: None,
+        edit_patch_len: None,
+        edit_truncated: false,
     };
     let mut refused = [Vec::new(), Vec::new()];
     let mut benign = 0usize;
@@ -1396,6 +1437,7 @@ fn the_documented_commands_measured() {
         .unwrap();
     let set = RuleSet::assemble(None, Some(&root));
     let ctx = super::Context {
+        run_workdir: None,
         root: Some(root.clone()),
         cwd: Some(root.clone()),
         home,

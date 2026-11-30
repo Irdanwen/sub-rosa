@@ -40,7 +40,7 @@ subrosa-code run --dir ~/src/project --model kimi-k2-7-code --budget 0.50 \
 |---|---|
 | `--dir <folder>` | The folder the run works in. Refused like a Code mode folder: not a system folder, not the app's data folder, nothing that holds a credential store. |
 | `--model <id>` | A Carpe Diem model id. |
-| `--mode build\|plan` | `build` (default) may change the folder. `plan` keeps it read-only: the folder is not granted to the write jail and is denied by name at the end of the profile (so a folder under `/tmp` or `$TMPDIR` stays read-only too), and the agent answers with a plan. Plan mode needs the jail and refuses to start without it. It protects the local disk only: the network stays open, so a command that changes something elsewhere (a `git push`, an API call) is still possible when `--approvals once` lets a flagged command through. |
+| `--mode build\|plan\|auto` | `auto` (lot C8.1, ADR-0141) is `build` with a judge in Carpe Diem's TEE answering what the rules would ask: it needs the jail, the run's network filter, a trusted folder (`--trust-folder`) and a key, refuses to start without them, and works with the Hermes engine only. `build` (default) may change the folder. `plan` keeps it read-only: the folder is not granted to the write jail and is denied by name at the end of the profile (so a folder under `/tmp` or `$TMPDIR` stays read-only too), and the agent answers with a plan. Plan mode needs the jail and refuses to start without it. It protects the local disk only: the network stays open, so a command that changes something elsewhere (a `git push`, an API call) is still possible when `--approvals once` lets a flagged command through. |
 | `--budget <usd>` | The run budget, in dollars, required for a new run (at most 100). |
 | `--resume <run_id>` | A new turn on an earlier run's Hermes session. The folder and the model stay the run's; the mode and the budget may change. |
 | `--prompt <text>` / `--prompt-file <path>` | What to do. `--prompt-file -` reads stdin. |
@@ -299,6 +299,49 @@ last message.
 `src/test/subrosa-code-workflow.test.ts` holds these rules on the template,
 and runs the publishing job's own scripts on a scratch repository.
 
+## Provenance (lot C8.2)
+
+Every run keeps a **provenance journal** (ADR-0131): its start, each step's
+writes with the git object of every file, its tool calls, approvals,
+completions' metering and errors, appended to only and chained by SHA-256 in
+the app's database (`code_run_events`). At the end of a run whose key came
+from the keychain, the CLI signs a checkpoint with its own provenance key
+(Ed25519, keychain item `xyz.carpediem.subrosa.code-provenance` / `cli`); a
+run keyed by `SUBROSA_DEV_API_KEY` never touches the keychain, and its
+journal stays unsigned.
+
+    subrosa-code provenance attach <run_id> <commit>   # close the journal on a commit, write its note
+    subrosa-code provenance export <run_id>            # the journal up to its last checkpoint
+    subrosa-code provenance verify HEAD                # offline: the note of HEAD, in this repository
+    subrosa-code provenance verify note.txt --key <base64> --repo <folder>
+    subrosa-code provenance keys                       # this device's public keys and fingerprints, for a reviewer
+
+The note lives under `refs/notes/subrosa-provenance` (push it with
+`git push origin refs/notes/subrosa-provenance`). `verify` trusts this
+device's keys (`<data>/code-provenance/keys.json`), each `--key`, and a
+`--trusted` list in the same format; it prints `verified: …` (the run's
+engine, mode, models and decisions included) and exits 0; `verified outside
+the jail: …` and exits 4 when the journal does not say the run worked in the
+jail (this device's own trust does not hold for it then); or `not verified:
+line N (seq S): <why> [<code>]` and exits 1 (a journal that lost lines is
+`[incomplete]`). Every line it prints is escaped: nothing a note holds can
+move the cursor or rewrite the verdict. A third party can check a note
+without Sub Rosa: `python3 -I scripts/provenance_verify.py note.txt
+--trusted keys.json` (or `--repo <folder> <commit> --key <base64>`), written
+from ADR-0131 alone. It checks the
+chain, the signature, the continuity, the condensations and, for a commit,
+that every file the diff changes is what the journal last recorded (a change
+no step declared is refused). Carpe Diem returns no attestation receipt per
+completion, so every receipt reads absent: its TEE attests the inference,
+not what ran on the Mac, which only the device's signature covers.
+
+A `--data-dir` is made absolute and canonical before anything uses it, so
+the app and every run of the CLI find one another's follow locks however
+the folder was named. A data folder that does not take file locks (a
+network share mounted without locks, for one) is refused at the run's
+launch and by `provenance attach`: the journal could not tell a process
+that follows a run from one that died (ADR-0131, addendum 2026-11-21).
+
 ## What it does not do yet
 
 - Claude Code runs a new run only (no `--resume`), in build mode, in a
@@ -324,3 +367,30 @@ and runs the publishing job's own scripts on a scratch repository.
 holds the conversation in clear, so the file is created (or narrowed) to
 owner-only (`0600`): keep it local. It is how
 `src/lib/code/fixtures/hermes-v0.19-run.frames.json` was recorded.
+
+## As a service (lot C6.4)
+
+`subrosa-code serve` runs the CLI as a service on a machine of yours, with no
+inbound connection: `submit` queues a run with the options of `run`, the
+phone follows its mirror and answers its approvals, and an approval answered
+there is reported `approval.resolved` with `by: "phone"`. The commands
+(`serve`, `submit`, `jobs`, `account`, `approvals`), the sandbox on Linux and
+where the secrets live: [runbooks/code-server.md](runbooks/code-server.md).
+
+## In an editor (lot C8.7)
+
+`subrosa-code acp --model <id> --budget <usd>` makes Sub Rosa an agent that
+an editor starts (Zed, a JetBrains IDE): it speaks the Agent Client Protocol
+on stdio, one process per session, each session with that budget, in its own
+home and jail ([ADR-0142](adr/0142-an-editor-session-is-a-process-of-its-own.md)).
+A folder you have not approved opens read-only; approve it here, never from
+the editor:
+
+```sh
+subrosa-code trust <folder>                         # where it stands, its fingerprint
+subrosa-code trust <folder> --fingerprint <shown>   # trust it as it is now
+subrosa-code trust <folder> --fingerprint <shown> --read-only
+```
+
+`run` reads the same answer (`--trust-folder` writes it too). The editor's
+configuration, what works and what is missing: [code/acp-engine.md](code/acp-engine.md).

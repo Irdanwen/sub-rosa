@@ -88,7 +88,11 @@ def run_command(
     construction (the bench made it): it is trusted (`--trust-folder`, project
     trust, ADR-0126 addendum), its detected checks and formatters run without
     asking (`--approvals checks`), anything else the runtime flags is denied
-    (ADR-0122 addendum)."""
+    (ADR-0122 addendum). `SUBROSA_BENCH_MODE=auto` runs it in Auto (lot
+    C8.1's measure of real use); build otherwise."""
+    mode = os.environ.get("SUBROSA_BENCH_MODE", "build")
+    if mode not in ("build", "auto"):
+        raise SystemExit(f"SUBROSA_BENCH_MODE is build or auto, not {mode!r}.")
     return [
         str(binary),
         "run",
@@ -99,7 +103,7 @@ def run_command(
         "--model",
         model,
         "--mode",
-        "build",
+        mode,
         "--budget",
         f"{budget_usd:.4f}",
         "--data-dir",
@@ -110,6 +114,16 @@ def run_command(
         "--prompt-file",
         "-",
     ]
+
+
+def swe_venv_for(work: Path):
+    """The prepared environment of the SWE task whose working copy is
+    `work`, when there is one (`swe.venv_dir`)."""
+    from . import swe
+
+    instance = work.name
+    venv = swe.venv_dir(instance)
+    return venv if (venv / "bin" / "python").exists() else None
 
 
 class SubrosaEngine:
@@ -134,6 +148,12 @@ class SubrosaEngine:
         events_path = logs / "events.jsonl"
         env = dict(os.environ)
         env["SUBROSA_DEV_API_KEY"] = self.key
+        # A SWE task's environment lives outside its working copy: the
+        # person's choice of the interpreter of Auto's clean verdict (lot
+        # C8.1, pass 3), lent read-only and printed like a `.venv`.
+        venv = swe_venv_for(work)
+        if venv is not None:
+            env["SUBROSA_VERDICT_PYTHON"] = str(venv / "bin" / "python")
         june = target_dir() / "debug" / "june"
         if june.exists() and "SUBROSA_JUNE_API_BIN" not in env:
             env["SUBROSA_JUNE_API_BIN"] = str(june)

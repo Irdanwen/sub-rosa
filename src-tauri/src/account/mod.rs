@@ -6,6 +6,8 @@ mod compaction;
 pub mod conversations;
 pub mod crypto;
 mod files;
+#[cfg(desktop)]
+pub mod headless;
 pub mod login;
 pub mod pairing;
 pub mod publications;
@@ -1540,6 +1542,21 @@ const POLL: Duration = Duration::from_secs(5);
 /// backoff is dropped when the app comes back to the foreground, because a
 /// request cut by a suspension was not refused by anyone.
 async fn waiter(app: AppHandle) {
+    let get = move || {
+        let app = app.clone();
+        async move { pool(&app).await }
+    };
+    waiter_with(get, crate::ios_background::lifecycle_epoch).await;
+}
+
+/// The waiter's loop over any way to reach the library (the app's handle,
+/// or a server's pool, lot C6.4) and any notion of a foreground epoch (a
+/// server has none: it never comes back from a suspension).
+async fn waiter_with<G, F>(get_pool: G, lifecycle_epoch: fn() -> u64)
+where
+    G: Fn() -> F,
+    F: std::future::Future<Output = Result<SqlitePool, AppError>>,
+{
     let mut supported = true;
     let mut backoff = POLL;
     let mut unmoved: Option<i64> = None;
@@ -1555,7 +1572,7 @@ async fn waiter(app: AppHandle) {
             continue;
         }
         let ready = async {
-            let pool = pool(&app).await?;
+            let pool = get_pool().await?;
             let enabled: i64 = query("SELECT enabled FROM account_sync_control WHERE id=1")
                 .fetch_one(&pool)
                 .await?
@@ -1587,7 +1604,7 @@ async fn waiter(app: AppHandle) {
         } else {
             stalls = 0;
         }
-        let epoch = crate::ios_background::lifecycle_epoch();
+        let epoch = lifecycle_epoch();
         let started = Instant::now();
         match request_within(
             &s.base,
@@ -1616,7 +1633,7 @@ async fn waiter(app: AppHandle) {
                 supported = false;
             }
             Err(_) => {
-                if crate::ios_background::lifecycle_epoch() != epoch {
+                if lifecycle_epoch() != epoch {
                     backoff = POLL;
                 }
                 tokio::time::sleep(backoff).await;
@@ -1662,6 +1679,8 @@ pub fn setup(app: &AppHandle) {
         #[cfg(desktop)]
         if let Ok(pool) = pool(&driver).await {
             crate::code::approvals::desk::install(pool).await;
+            // And it hands the phone's turns to its runs (lot C6.3).
+            crate::code::phone::desk::install(&driver);
         }
         loop {
             tokio::select! {

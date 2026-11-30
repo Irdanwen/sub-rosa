@@ -74,13 +74,20 @@ fn now() -> String {
 }
 
 /// Inserts the run, or leaves an existing one as it is (a resumed run).
+/// The `WHERE NOT EXISTS` keeps a resumed run's insert from reaching the
+/// trigger of 086 that refuses to replace a run with a provenance journal
+/// (a `BEFORE INSERT` trigger fires before `ON CONFLICT` is resolved).
 pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError> {
     let now = now();
-    query(
+    // A run a bundle drives names it as its source (lot C8.8, ADR-0143).
+    let origin = crate::code::bundle::replay::origin_of(run.id);
+    let source = origin.as_deref().unwrap_or(run.source.as_str());
+    let inserted = query(
         "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd,
                                 spent_usd, status, source, created_at, updated_at, temporary)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9,
-                 EXISTS(SELECT 1 FROM agent_tasks WHERE hermes_session_id = ?3 AND ephemeral = 1))
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, 'running', ?8, ?9, ?9,
+                EXISTS(SELECT 1 FROM agent_tasks WHERE hermes_session_id = ?3 AND ephemeral = 1)
+         WHERE NOT EXISTS (SELECT 1 FROM code_runs WHERE id = ?1)
          ON CONFLICT(id) DO NOTHING",
     )
     .bind(run.id)
@@ -90,11 +97,20 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .bind(run.mode)
     .bind(run.model)
     .bind(run.budget_usd)
-    .bind(run.source.as_str())
+    .bind(source)
     .bind(&now)
     .execute(pool)
     .await
-    .map_err(failed)?;
+    .map_err(failed)?
+    .rows_affected()
+        > 0;
+    // A new run opens its provenance journal (lot C8.2, ADR-0131); a
+    // resumed one goes on with its own.
+    if inserted {
+        let body =
+            crate::code::provenance::journal::start_body(run.engine, run.mode, run.model, source);
+        crate::code::provenance::journal::append_or_count(pool, run.id, "run.started", body).await;
+    }
     // The code service learns the run's mode from its row (lot C2.5): a run
     // resumed keeps the mode it was left in.
     let mode: Option<String> = query("SELECT mode FROM code_runs WHERE id = ?1")
@@ -142,6 +158,47 @@ pub async fn set_status(
     .map_err(failed)?;
     mirrored(pool, id).await;
     Ok(())
+}
+
+/// Whether the run's agent works under an OS sandbox (lot C6.4): written
+/// on the run's row and its mirror forced out at once (never held by the
+/// mirror's interval), so a phone that follows a run without one is told
+/// before its first tool. An error is the caller's to refuse the run on.
+pub async fn set_sandboxed(pool: &SqlitePool, id: &str, sandboxed: bool) -> Result<(), AppError> {
+    let before: Option<i64> = query("SELECT sandboxed FROM code_runs WHERE id = ?1")
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+        .map_err(failed)?
+        .and_then(|row| row.try_get::<Option<i64>, _>("sandboxed").ok().flatten());
+    let written = query("UPDATE code_runs SET sandboxed = ?2, updated_at = ?3 WHERE id = ?1")
+        .bind(id)
+        .bind(i64::from(sandboxed))
+        .bind(now())
+        .execute(pool)
+        .await
+        .map_err(failed)?
+        .rows_affected();
+    if written != 1 {
+        return Err(AppError::new(
+            "code_runs_failed",
+            "The run's row is missing, so its sandbox could not be recorded.",
+        ));
+    }
+    // The mark enters the provenance journal when it is new or changes
+    // (lot C8.2, second pass, M2): written here, by the app or the CLI,
+    // where a jailed run cannot write, so a verifier can tell a run that
+    // worked in the jail from one that did not.
+    if before != Some(i64::from(sandboxed)) {
+        crate::code::provenance::journal::append_or_count(
+            pool,
+            id,
+            "sandbox",
+            serde_json::json!({ "sandboxed": sandboxed }),
+        )
+        .await;
+    }
+    crate::code::mirror::flush(pool, id).await
 }
 
 /// The run's budget (the run guards, C1.6).
@@ -207,6 +264,16 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<CodeRun>, AppErro
         .await
         .map_err(failed)?;
     Ok(row.as_ref().map(run_from))
+}
+
+/// The ids of every run of the chat `session_id`.
+pub async fn ids_for_session(pool: &SqlitePool, session_id: &str) -> Result<Vec<String>, AppError> {
+    let rows = query("SELECT id FROM code_runs WHERE session_id = ?1 ORDER BY created_at, id")
+        .bind(session_id)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+    Ok(rows.iter().map(|row| row.get("id")).collect())
 }
 
 /// The session's latest run.
@@ -313,15 +380,19 @@ pub async fn steps(pool: &SqlitePool, run_id: &str) -> Result<Vec<Step>, AppErro
 /// Opens the app's database under `data_dir` (migrated), for a process
 /// without an app handle: the code CLI.
 pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppError> {
-    use std::str::FromStr as _;
-    let paths = crate::app_paths::AppPaths::from_data_dir(data_dir.to_path_buf())
+    // The folder is made canonical before anything uses it (lot C8.2,
+    // finishing, D1): two processes that name one folder differently (a
+    // relative `--data-dir`, a link) open the same file and find the same
+    // follow locks beside it.
+    let data_dir = std::fs::create_dir_all(data_dir)
+        .and_then(|()| std::fs::canonicalize(data_dir))
         .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?;
-    let options = sqlx_sqlite::SqliteConnectOptions::from_str(&format!(
-        "sqlite://{}",
-        paths.database_path.display()
-    ))
-    .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?
-    .create_if_missing(true);
+    let paths = crate::app_paths::AppPaths::from_data_dir(data_dir)
+        .map_err(|error| AppError::new("storage_unavailable", error.to_string()))?;
+    // By its file name, never a URL made from the path: Windows' canonical
+    // form (`\\?\C:\...`) holds a `?`, which a URL reads as its query (lot
+    // X1, the run's record on the PC).
+    let options = crate::db::open::options(&paths.database_path).create_if_missing(true);
     let pool = sqlx_sqlite::SqlitePoolOptions::new()
         .max_connections(2)
         .connect_with(options)
@@ -336,6 +407,27 @@ pub async fn open_pool(data_dir: &std::path::Path) -> Result<SqlitePool, AppErro
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A data folder whose path holds what a URL would read as its query
+    /// or its fragment opens all the same (lot X1): on Windows its
+    /// canonical form (`\\?\C:\...`) does, whatever its name (a name
+    /// cannot hold `?` there); elsewhere its name does.
+    #[tokio::test]
+    async fn a_data_folder_with_a_question_mark_in_its_path_opens() {
+        let root = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) {
+            "x1-data"
+        } else {
+            "x1?query#part"
+        };
+        let data = root.path().join(name);
+        let pool = open_pool(&data).await.expect("the run database opens");
+        assert!(get(&pool, "run_none").await.unwrap().is_none());
+        assert!(
+            data.read_dir().unwrap().next().is_some(),
+            "nothing made in the folder"
+        );
+    }
 
     #[tokio::test]
     async fn a_run_and_its_steps_round_trip() {

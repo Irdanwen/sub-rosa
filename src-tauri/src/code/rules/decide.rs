@@ -51,6 +51,10 @@ pub struct Context {
     /// a write the runtime follows with the folder's own linter asks
     /// ([`folder_linter`]).
     pub trusted: bool,
+    /// The run's own temp folder in Auto (lot C8.1, pass 4), canonical: a
+    /// path under it is judged as one in the project. Only that folder,
+    /// never `/tmp` or `/private/tmp` in general.
+    pub run_workdir: Option<PathBuf>,
 }
 
 /// Hermes' shell linters, by extension: what the runtime runs to check a
@@ -339,6 +343,12 @@ impl Verdict {
         match set.last_match(tool, subject, sandboxed) {
             Some(rule) if rule.action == Action::Allow => {}
             Some(rule) => {
+                // A learned rule (lot C8.5) holds until the person withdraws
+                // it from their reviews: "always" would keep an allow that
+                // never takes it away.
+                if rule.source == Source::Learned {
+                    self.keepable = false;
+                }
                 let code = if tool == "external_directory" {
                     "external_directory"
                 } else {
@@ -406,6 +416,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Default => "Sub Rosa's defaults",
         Source::Person => "your settings",
         Source::Project => "the project's rules",
+        Source::Learned => "the rules you accepted from your reviews",
     }
 }
 
@@ -504,11 +515,22 @@ fn judge_path(
         Place::Outside(shown) => {
             let subject = shown.to_string_lossy().into_owned();
             let real = super::paths::resolve(raw, cwd, &ctx.home);
+            if in_run_workdir(ctx, &real) {
+                return;
+            }
             verdict.rule(set, ctx.sandboxed, "external_directory", &subject, || {
                 folder_pattern(&subject, &real)
             });
         }
     }
+}
+
+/// Whether `real` (resolved, links followed) is under the run's own temp
+/// folder, and not that folder itself (lot C8.1, pass 4).
+fn in_run_workdir(ctx: &Context, real: &Path) -> bool {
+    ctx.run_workdir
+        .as_deref()
+        .is_some_and(|tmp| real != tmp && real.starts_with(tmp))
 }
 
 /// A file an agent or a tool runs or reads on its own (lot C4.3, the
@@ -791,7 +813,7 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
                 let mut identity = vec![base.to_string()];
                 identity.extend(original.words.iter().skip(1).map(|w| w.shown().to_string()));
                 let identity = identity.join(" ");
-                if let Some(rule) = set.rules.iter().rev().find(|rule| {
+                if let Some(rule) = set.rules.iter().chain(&set.learned).rev().find(|rule| {
                     rule.action == Action::Deny
                         && rule.applies("terminal", &identity, ctx.sandboxed)
                 }) {
@@ -1510,6 +1532,23 @@ fn key(text: &str) -> String {
 /// The decision about `call`, from the rules of `set`, in `ctx`.
 #[must_use]
 pub fn decide(set: &RuleSet, ctx: &Context, call: &Call) -> Decision {
+    // Lot C8.1, pass 10 (the pilot's decision 1, replacing pass 9's
+    // decision 4): an exemption holds by what the kernel applies, never by
+    // reading the line. macOS refuses a narrower jail inside the run's
+    // (`sandbox_apply: Operation not permitted`, proved by a test), so a
+    // shell command has no exemption of the run's scratch folder: it is
+    // judged as any other. The file tools keep it, written by the app
+    // through its confined writer (`auto::lock::serve_workdir_write`).
+    let shell_ctx;
+    let ctx = if matches!(call, Call::Terminal { .. }) && ctx.run_workdir.is_some() {
+        shell_ctx = Context {
+            run_workdir: None,
+            ..ctx.clone()
+        };
+        &shell_ctx
+    } else {
+        ctx
+    };
     let mut judged = Vec::new();
     let mut proposals: Vec<Proposal> = Vec::new();
     let mut keepable = true;

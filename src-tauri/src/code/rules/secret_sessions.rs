@@ -937,6 +937,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_read_is_served_once_and_only_as_approved() {
         // Its mark goes to the marks' folder: held, or it lands in another
         // test's folder (a mark with no home holds every side request).

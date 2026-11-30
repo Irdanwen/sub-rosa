@@ -63,8 +63,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 static POOL: OnceLock<SqlitePool> = OnceLock::new();
 
-/// The app's database, once the app installed the desk. The code CLI never
-/// does: its runs keep their standing policy (`--approvals`).
+/// The app's database, once the app installed the desk, or the code
+/// service's (`subrosa-code serve`, lot C6.4). A plain `subrosa-code run`
+/// never installs it: its runs keep their standing policy (`--approvals`).
 #[must_use]
 pub fn installed() -> Option<SqlitePool> {
     POOL.get().cloned()
@@ -328,6 +329,46 @@ pub async fn open(
     } else {
         Opened::DeskOnly(id)
     }))
+}
+
+/// Whether the runtime's approval request `request_id` of `run_id` is a
+/// record the phone may answer (lot C6.4). The plugin gives the runtime's
+/// waiting entry the desk record's id when it opens one, so the
+/// `approval.request` the code CLI sees carries that id: the record must
+/// be exactly that one, of that run, `open` or `claimed`. Anything else
+/// (another call's record, the run's latest, a `desk_only` one, none) is
+/// not the phone's: the run's `--approvals` policy answers, never an
+/// authorization taken from another call.
+pub async fn phone_record(pool: &SqlitePool, run_id: &str, request_id: &str) -> bool {
+    query("SELECT 1 FROM code_approvals WHERE id=?1 AND run_id=?2 AND status IN ('open','claimed')")
+        .bind(request_id)
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .is_some()
+}
+
+/// How the record `request_id` closed, once it has: its outcome (`once`,
+/// `deny`, `timeout`, `gone`…) and who answered (`phone`, `desk`,
+/// `expiry`, `gone`). `None` while it is still open.
+pub async fn closed_as(pool: &SqlitePool, request_id: &str) -> Option<(String, String)> {
+    let row = query("SELECT status, outcome, answered_by FROM code_approvals WHERE id=?1")
+        .bind(request_id)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    let status: String = row.get("status");
+    (status == "closed").then(|| {
+        (
+            row.get::<Option<String>, _>("outcome")
+                .unwrap_or_else(|| "deny".into()),
+            row.get::<Option<String>, _>("answered_by")
+                .unwrap_or_else(|| "desk".into()),
+        )
+    })
 }
 
 /// The record's run, for the service's check that the asking runtime may
@@ -699,6 +740,10 @@ pub async fn settle(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<usize, AppError> {
     close_expired(pool, now).await?;
+    // A phone instruction left unanswered stops its run's turn (lot C6.3).
+    for stop in crate::code::phone::desk::sweep(pool, now).await {
+        crate::code::phone::desk::perform(pool, stop).await;
+    }
     let (me, account) = me(pool).await?;
     let Some(account) = account else {
         return Ok(0);
@@ -727,13 +772,30 @@ pub async fn settle(
         else {
             continue;
         };
-        let pending = query("SELECT * FROM code_approvals WHERE id=?1")
+        let mut pending = query("SELECT * FROM code_approvals WHERE id=?1")
             .bind(&decision.request_id)
             .fetch_optional(&mut *tx)
             .await
             .map_err(failed)?
             .as_ref()
             .and_then(pending_of);
+        // A phone turn (lot C6.3) has no record until it holds: the desk
+        // builds the one it is judged against from its own facts, and
+        // nothing the turn's row says of itself but its text.
+        let mut turn = None;
+        let mut early = None;
+        if pending.is_none() {
+            match crate::code::phone::desk::turn_pending(&mut tx, &decision, me.as_deref(), now)
+                .await?
+            {
+                Some(Ok(found)) => {
+                    pending = Some(found.pending.clone());
+                    turn = Some(found);
+                }
+                Some(Err(refusal)) => early = Some(refusal),
+                None => {}
+            }
+        }
         let nonce_used = query("SELECT 1 FROM code_approval_nonces WHERE nonce=?1")
             .bind(&decision.nonce)
             .fetch_optional(&mut *tx)
@@ -767,19 +829,28 @@ pub async fn settle(
                 .await
                 .map_err(failed)?
                 .is_some();
-        let mut verdict = verify(
-            &decision,
-            pending.as_ref(),
-            nonce_used,
-            key.as_ref(),
-            &account,
-            now,
-        );
+        let mut verdict = match early {
+            Some(refusal) => Err(refusal),
+            None => verify(
+                &decision,
+                pending.as_ref(),
+                nonce_used,
+                key.as_ref(),
+                &account,
+                now,
+            ),
+        };
         if verdict == Err(super::Refusal::UnknownKey) && enrolled_only {
             verdict = Err(super::Refusal::KeyNotAccepted);
         }
         if let Ok(choice) = verdict {
-            let claimed = claim(&mut tx, &decision.request_id, choice, &decision.id).await?;
+            let claimed = match &turn {
+                Some(turn) => {
+                    crate::code::phone::desk::record_turn(&mut tx, turn, choice, &decision.id, now)
+                        .await?
+                }
+                None => claim(&mut tx, &decision.request_id, choice, &decision.id).await?,
+            };
             if claimed == 1 {
                 query("INSERT INTO code_approval_nonces(nonce, used_at) VALUES(?1, ?2)")
                     .bind(&decision.nonce)
@@ -810,6 +881,14 @@ pub async fn settle(
                 accepted += 1;
                 tracing::info!(request = %decision.request_id, "code approvals: a phone decision was accepted");
                 wake(&decision.request_id);
+                // A phone turn or an intent (lot C6.3): what it does.
+                match crate::code::phone::desk::accepted(pool, &decision.request_id, now).await {
+                    Ok(Some(action)) => crate::code::phone::desk::perform(pool, action).await,
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::warn!(code = %error.code, "code phone: an accepted turn was not acted on");
+                    }
+                }
             }
             // A decision about another desk's request is not this one's to
             // refuse aloud.

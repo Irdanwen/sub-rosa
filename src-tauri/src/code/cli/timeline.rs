@@ -96,6 +96,49 @@ pub(super) async fn attach(
     attach_engine(data_dir, state, dir, spent_usd, "hermes").await
 }
 
+/// The run's row, written before its first tool whether or not its
+/// timeline attaches (lot C6.4): with its sandbox mark, its mirror forced
+/// out, and its phases followed. Every run of the CLI has one, so a phone
+/// that follows a run without a sandbox is told so from the first moment.
+/// An error refuses the run.
+pub(super) async fn register(
+    data_dir: &Path,
+    state: &RunState,
+    dir: &Path,
+    engine: &str,
+    sandboxed: bool,
+) -> Result<(), AppError> {
+    let pool = runs::open_pool(data_dir).await?;
+    // A data folder that takes no file lock cannot follow the run's
+    // journal: refused at its launch (lot C8.2, finishing, D3).
+    crate::code::provenance::journal::require_locks(&pool).await?;
+    let mode = match state.mode {
+        RunMode::Build => "build",
+        RunMode::Plan => "plan",
+        RunMode::Auto => "auto",
+    };
+    runs::create(
+        &pool,
+        &NewRun {
+            id: &state.run_id,
+            folder: &dir.to_string_lossy(),
+            session_id: state.hermes_session_id.as_deref(),
+            engine,
+            mode,
+            model: Some(&state.model),
+            budget_usd: Some(state.budget_usd),
+            source: Source::Cli,
+        },
+    )
+    .await?;
+    runs::set_status(&pool, &state.run_id, "running", None).await?;
+    runs::set_sandboxed(&pool, &state.run_id, sandboxed).await?;
+    // Its provenance journal follows its events (lot C8.2).
+    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone()).await;
+    crate::code::mirror::follow_phases(pool, state.run_id.clone());
+    Ok(())
+}
+
 /// [`attach`] for a run of `engine` (`claude_code`, lot C4.3): its row
 /// names the engine.
 pub(super) async fn attach_engine(
@@ -112,9 +155,11 @@ pub(super) async fn attach_engine(
     let probe = store.dir().to_path_buf();
     let held = blocking(move || timeline::lock::acquire_waiting(&probe, LOCK_PATIENCE)).await?;
     let pool = runs::open_pool(data_dir).await?;
+    crate::code::provenance::journal::require_locks(&pool).await?;
     let mode = match state.mode {
         RunMode::Build => "build",
         RunMode::Plan => "plan",
+        RunMode::Auto => "auto",
     };
     runs::create(
         &pool,
@@ -133,6 +178,7 @@ pub(super) async fn attach_engine(
     runs::set_status(&pool, &state.run_id, "running", None).await?;
     // The phases the run's events report reach its mirror (lot C6.1).
     crate::code::mirror::follow_phases(pool.clone(), state.run_id.clone());
+    crate::code::provenance::journal::follow(pool.clone(), state.run_id.clone()).await;
     let steps = runs::steps(&pool, &state.run_id).await?;
     let run_id = state.run_id.clone();
     // The lock taken before the snapshot of step 0 is the run's: no other
@@ -263,8 +309,17 @@ impl CliTimeline {
                 step.cost_usd = Some((cost * 1_000_000.0).round() / 1_000_000.0);
                 self.costed_at = spent_usd;
             }
-            if let Err(error) = runs::put_step(&self.pool, &self.run.run_id, &step).await {
-                eprintln!("A step of the timeline was not saved: {}", error.message);
+            match runs::put_step(&self.pool, &self.run.run_id, &step).await {
+                // Its write enters the provenance journal (lot C8.2).
+                // Through the run's queue: the object reads and the append
+                // leave the run's path (second pass, B2).
+                Ok(()) => {
+                    crate::code::provenance::journal::record_step_queued(
+                        &self.pool, &self.run, &step,
+                    )
+                    .await;
+                }
+                Err(error) => eprintln!("A step of the timeline was not saved: {}", error.message),
             }
             if step.attribution != Attribution::Start {
                 let count = repeats.get(&step.n).copied();
@@ -329,6 +384,12 @@ impl CliTimeline {
             left_out_as,
             repeats,
         }
+    }
+
+    /// The run's timeline itself (the clean verdict reads its start and
+    /// its store, lot C8.1 pass 3).
+    pub(super) fn run_timeline(&self) -> Arc<RunTimeline> {
+        self.run.clone()
     }
 
     /// The end of an invocation: what background processes wrote after the
@@ -614,6 +675,7 @@ pub(super) async fn rewind(args: &TimelineArgs, data_dir: &Path) -> Result<(), S
         runs::put_step(&pool, &run.id, &step)
             .await
             .map_err(|error| error.message)?;
+        crate::code::provenance::journal::record_step(&pool, &timeline, &step).await;
     }
     drop(held);
     let mut out = std::io::stdout().lock();
@@ -834,6 +896,7 @@ mod tests {
     /// F5: each `step.recorded` line carries what the snapshot behind ITS
     /// step left out, sent when it changes and named by step otherwise,
     /// even when several steps go out in one flush.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn each_step_carries_what_its_own_snapshot_left_out() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -933,6 +996,7 @@ mod tests {
 
     /// G5: an empty, partial step more calls were counted on is sent again,
     /// same step, with how many it stands for.
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_repeated_step_is_sent_again_with_its_count() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -985,5 +1049,45 @@ mod tests {
         assert_eq!(again[0]["step_id"], format!("step-{partial}"));
         assert_eq!(again[0]["repeats"], 2, "{again:?}");
         attached.finish("completed", 0.0).await;
+    }
+
+    /// Lot C8.2, finishing, D3: a data folder that takes no file lock is
+    /// refused at the run's launch, the timeline's start and the run's row
+    /// alike, with the sentence that says why, and no row is left behind.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_data_folder_without_locks_refuses_the_run_at_its_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let data = base.join("data");
+        let folder = base.join("project");
+        std::fs::create_dir_all(&folder).unwrap();
+        let pool = runs::open_pool(&data).await.unwrap();
+        crate::code::provenance::journal::pretend_lockless_for_tests(&pool);
+        let state = RunState::new(
+            new_run_id(),
+            folder.clone(),
+            "m".into(),
+            RunMode::Build,
+            1.0,
+        );
+        let Err(refused) = attach(&data, &state, &folder, 0.0).await else {
+            panic!("a run started in a folder without locks");
+        };
+        assert_eq!(
+            refused.code,
+            crate::code::provenance::journal::NO_LOCKS_CODE
+        );
+        assert!(refused.message.contains("does not take file locks"));
+        let refused = register(&data, &state, &folder, "hermes", true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code,
+            crate::code::provenance::journal::NO_LOCKS_CODE
+        );
+        assert!(
+            runs::get(&pool, &state.run_id).await.unwrap().is_none(),
+            "no row"
+        );
     }
 }

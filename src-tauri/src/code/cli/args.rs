@@ -9,10 +9,20 @@ use crate::code::event::{ApprovalDecision, Engine, RunMode};
 /// should fail loudly rather than spend.
 pub const MAX_BUDGET_USD: f64 = 100.0;
 
+/// What Auto does not cover in the command line, printed under the help in
+/// the person's language (lot C8.1, pass 2, D6).
+#[must_use]
+pub fn auto_limits() -> String {
+    crate::tr!("Auto in the command line runs on macOS only. The verdict on the project's tests is taken by Sub Rosa in a clean tree: the run's start, its source code alone, without its caches, its tests or its configuration, its dependency folders read-only. What acts outside the run (git hooks, the CI, the app's rules for the project) stays locked. On a terminal each card is asked of you (y/N); without one it is refused, unless --allow names it. A run its net paused cannot be resumed here: use the app for that.")
+}
+
 pub const USAGE: &str = "\
 Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code run --resume <run_id> [options]
        subrosa-code engines [--data-dir <folder>]
+       subrosa-code acp --model <id> --budget <usd> [--data-dir <folder>]
+       subrosa-code trust <folder> [--fingerprint <fp> [--read-only]]
+                           [--data-dir <folder>]
        subrosa-code steps <run_id> [--data-dir <folder>]
        subrosa-code rewind <run_id> --step <n> [--include-uncertain]
                            [--keep-moved-repos] [--data-dir <folder>]
@@ -25,9 +35,21 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
                            [--data-dir <folder>]
        subrosa-code timeline set-aside-discard <run_id> <id>
                            [--data-dir <folder>]
+       subrosa-code provenance verify <commit|file> [--repo <folder>]
+                           [--key <base64>] [--trusted <keys.json>]
+                           [--data-dir <folder>]
+       subrosa-code provenance attach <run_id> <commit> [--data-dir <folder>]
+       subrosa-code provenance export <run_id> [--data-dir <folder>]
+       subrosa-code provenance keys [--data-dir <folder>]
+       subrosa-code bundle export|inspect|replay|resume ... (bundle --help)
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
-JSON lines on stdout (docs/code-cli.md). `steps` lists a run's timeline, one
+JSON lines on stdout (docs/code-cli.md). `acp` makes Sub Rosa an agent an
+editor starts (Zed, JetBrains): it speaks the Agent Client Protocol on stdio,
+one process per session, each with the budget given (docs/code/acp-engine.md).
+`trust` shows whether a folder is approved, and with --fingerprint approves it
+as it is now (or keeps it read-only): `run` and `acp` read that answer, and an
+editor can never give it. `steps` lists a run's timeline, one
 JSON line per step; `rewind` returns the folder to a step, except the files
 changed by hand since, and the files a background process or an uncertain
 call changed since (unless --include-uncertain). `timeline kept` lists the
@@ -48,12 +70,27 @@ names): what it covered is then an ordinary folder of the timeline, named
 once. `rewind --keep-moved-repos`
 keeps what a call changed in a nested repository whose branch or commit
 moved during that call (by default it is undone, and named).
+`provenance verify` checks a commit's provenance note (or a note in a
+file) offline: its chain, its signature by a trusted key (this device's
+own, `--key` and `--trusted`), its continuity, its condensations, and that
+the commit's diff is what the journal recorded; it prints the verdict and
+the first faulty line, and exits 0 only when verified (docs/code-cli.md).
+`provenance verify` exits 4 when the note verifies but its journal does
+not say the run worked in the jail (the device's own trust does not hold
+then). `provenance attach` closes a run's journal on a commit and writes
+it as the commit's note; `provenance export` prints a run's journal up to
+its last checkpoint; `provenance keys` prints this device's public keys
+and their fingerprints, to hand to a reviewer.
 
 Options:
   --dir <folder>        The folder the run works in.
   --model <id>          A Carpe Diem model id, for example kimi-k2-7-code.
-  --mode build|plan     build may change the folder (default); plan reads it
-                        and answers with a plan, the folder stays read-only.
+  --mode build|plan|auto
+                        build may change the folder (default); plan reads it
+                        and answers with a plan, the folder stays read-only;
+                        auto is build with a judge in a TEE answering what
+                        the rules would ask you (needs the jail, a trusted
+                        folder and a key).
   --budget <usd>        The run budget in dollars. The run stops cleanly once
                         what it spent reaches it. Required for a new run.
   --resume <run_id>     Continue a run with a new turn, on the same session.
@@ -77,7 +114,12 @@ Options:
                         What a command the runtime flags gets when no one
                         is there to answer (default: deny). checks allows
                         the folder's detected checks and formatters
-                        (run_checks) once each and denies the rest.
+                        (run_checks) once each and denies the rest. On a
+                        terminal, what the policy would deny is asked of you
+                        instead (y/N); without one, it is denied.
+  --allow <pattern>     A card whose command matches this pattern (`*` for
+                        any text, for example 'python -c *') is allowed once
+                        each, without asking (repeat for more).
   --trust-folder        You trust the folder as it is now (project trust):
                         its code rules count, and its builds, tests and
                         scripts run in the sandbox without asking. Without
@@ -111,10 +153,95 @@ pub enum Invocation {
     ConfirmGit(TimelineArgs),
     DiscardGit(TimelineArgs),
     SetAsideDiscard(TimelineArgs),
+    /// `acp` (lot C8.7): Sub Rosa as an editor's ACP agent.
+    Acp(super::acp_engine::args::AcpArgs),
+    /// `__acp-session`: one editor session's process, started by `acp`.
+    AcpSession(super::acp_engine::args::SessionArgs),
+    /// `trust <folder>` (lot C8.7): a folder's standing, and its approval.
+    Trust(super::acp_engine::args::TrustArgs),
     /// `engines [--data-dir <folder>]` (lot C4.5): the engines installed.
     Engines(Option<PathBuf>),
+    /// `serve`, `submit`, `jobs`, `account`, `approvals` (lot C6.4): the
+    /// CLI as a service on a machine of the person's (Unix).
+    #[cfg(unix)]
+    Server(crate::code::server::Command),
+    /// `serve --help` and its siblings.
+    #[cfg(unix)]
+    ServerHelp,
+    /// `provenance verify|attach|export` (lot C8.2, ADR-0131).
+    Provenance(ProvenanceArgs),
+    /// `bundle export|inspect|replay|resume` (lot C8.8, ADR-0143).
+    Bundle(crate::code::bundle::cli::BundleArgs),
     Help,
     Version,
+}
+
+/// `provenance verify <commit|file>`, `attach <run> <commit>`, `export <run>`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProvenanceArgs {
+    /// `verify`, `attach` or `export`.
+    pub command: String,
+    /// The commit or the file (`verify`), the run (`attach`, `export`).
+    pub target: String,
+    /// `attach`: the commit.
+    pub commit: Option<String>,
+    /// `verify`: the repository (default: the current folder).
+    pub repo: Option<PathBuf>,
+    /// `verify`: public keys trusted besides this device's own.
+    pub keys: Vec<String>,
+    pub trusted: Option<PathBuf>,
+    pub data_dir: Option<PathBuf>,
+}
+
+fn parse_provenance<I: Iterator<Item = String>>(mut args: I) -> Result<ProvenanceArgs, String> {
+    let usage = "`provenance` takes `verify <commit|file>`, `attach <run_id> <commit>`, `export <run_id>` or `keys`. Try `subrosa-code --help`.";
+    let command = args.next().ok_or(usage)?;
+    if !matches!(command.as_str(), "verify" | "attach" | "export" | "keys") {
+        return Err(usage.into());
+    }
+    let mut out = ProvenanceArgs {
+        command: command.clone(),
+        ..ProvenanceArgs::default()
+    };
+    let mut positional = Vec::new();
+    while let Some(arg) = args.next() {
+        let mut value = |name: &str| args.next().ok_or(format!("`{name}` takes a value."));
+        match arg.as_str() {
+            "--data-dir" if out.data_dir.is_none() => {
+                out.data_dir = Some(data_folder(value("--data-dir")?)?);
+            }
+            "--repo" if command == "verify" && out.repo.is_none() => {
+                out.repo = Some(PathBuf::from(value("--repo")?));
+            }
+            "--key" if command == "verify" => out.keys.push(value("--key")?),
+            "--trusted" if command == "verify" && out.trusted.is_none() => {
+                out.trusted = Some(PathBuf::from(value("--trusted")?));
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("`provenance {command}` does not take `{other}`."))
+            }
+            _ => positional.push(arg),
+        }
+    }
+    let wanted = match command.as_str() {
+        "attach" => 2,
+        "keys" => 0,
+        _ => 1,
+    };
+    if positional.len() != wanted {
+        return Err(usage.into());
+    }
+    if command == "keys" {
+        return Ok(out);
+    }
+    out.target = positional.remove(0);
+    if command == "attach" {
+        out.commit = positional.pop();
+    }
+    if command != "verify" {
+        parse_run_id(&out.target)?;
+    }
+    Ok(out)
 }
 
 /// `steps` and `rewind`.
@@ -194,7 +321,7 @@ fn parse_timeline<I: Iterator<Item = String>>(
                     .map_err(|_| format!("`--step` is a step number, not `{raw}`."))?;
                 set_once(&mut step, n, &name)?;
             }
-            "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--data-dir" => set_once(&mut data_dir, data_folder(value()?)?, &name)?,
             "--kept" if command == "restore-kept" => set_once(&mut kept, value()?, &name)?,
             other => {
                 return Err(format!(
@@ -249,6 +376,10 @@ pub struct RunArgs {
     /// `--allow-host <name>` (repeated): exact host names this invocation
     /// of the run may reach through its proxy (lot C4.1).
     pub allow_hosts: Vec<String>,
+    /// `--allow <pattern>` (repeated, lot C8.1 pass 3): what the person
+    /// typed at the launch that a card's command may match (`*` stands for
+    /// any text) to be allowed once each, without the prompt.
+    pub allow: Vec<String>,
     /// `--pass-env <NAME>` (repeated): variables of the person's
     /// environment the run sees as they are (the rest is a closed list).
     pub pass_env: Vec<String>,
@@ -258,6 +389,9 @@ pub struct RunArgs {
     /// `--engine hermes|claude-code|opencode` (lots C4.3, C4.4): who does
     /// the work, chosen per run.
     pub engine: Engine,
+    /// A bundle driving the run (lot C8.8): its replay's player, or the
+    /// run's id chosen in advance. Never from the command line.
+    pub bundle: Option<crate::code::bundle::replay::Hook>,
 }
 
 /// What a run without anyone to answer does with what the runtime asks.
@@ -271,6 +405,10 @@ pub enum ApprovalPolicy {
     /// (`run_checks`) once each, refuse the rest like `Deny`. For a folder
     /// trusted by construction, such as a bench task (ADR-0122 addendum).
     Checks,
+    /// A bundle's replay (lot C8.8, second pass): each request asked of the
+    /// person at the terminal (`y` allows it once); without a terminal,
+    /// refused. Never from the command line of `run`.
+    Terminal,
 }
 
 /// The runtime rules [`ApprovalPolicy::Checks`] allows.
@@ -283,7 +421,18 @@ impl ApprovalPolicy {
     /// as refused by the person, whose refusal it must never work around.
     #[must_use]
     pub fn offers_checks(self) -> bool {
-        self != Self::Deny
+        !matches!(self, Self::Deny | Self::Terminal)
+    }
+
+    /// The policy as `--approvals` names it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::Once => "once",
+            Self::Checks => "checks",
+            Self::Terminal => "terminal",
+        }
     }
 
     /// The decision for a command request whose rule is `rule`.
@@ -297,7 +446,7 @@ impl ApprovalPolicy {
         match self {
             Self::Once => ApprovalDecision::Once,
             Self::Checks if check => ApprovalDecision::Once,
-            Self::Checks | Self::Deny => ApprovalDecision::Deny,
+            Self::Checks | Self::Deny | Self::Terminal => ApprovalDecision::Deny,
         }
     }
 }
@@ -317,16 +466,35 @@ where
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--data-dir" if data_dir.is_none() => {
-                        data_dir = Some(PathBuf::from(
+                        data_dir = Some(data_folder(
                             args.next().ok_or("`--data-dir` takes a folder.")?,
-                        ));
+                        )?);
                     }
                     other => return Err(format!("`engines` takes --data-dir only, not `{other}`.")),
                 }
             }
             return Ok(Invocation::Engines(data_dir));
         }
+        #[cfg(unix)]
+        Some(command @ ("serve" | "submit" | "jobs" | "account" | "approvals")) => {
+            let rest: Vec<String> = args.collect();
+            if command != "submit" && rest.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
+                return Ok(Invocation::ServerHelp);
+            }
+            return crate::code::server::parse(command, rest.into_iter()).map(Invocation::Server);
+        }
+        Some("acp") => {
+            return super::acp_engine::args::parse_acp(args).map(Invocation::Acp);
+        }
+        Some(super::acp_engine::args::SESSION_COMMAND) => {
+            return super::acp_engine::args::parse_session(args).map(Invocation::AcpSession);
+        }
+        Some("trust") => {
+            return super::acp_engine::args::parse_trust(args).map(Invocation::Trust);
+        }
         Some("run") => {}
+        Some("provenance") => return parse_provenance(args).map(Invocation::Provenance),
+        Some("bundle") => return crate::code::bundle::cli::parse(args).map(Invocation::Bundle),
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
         Some("timeline") => {
@@ -370,6 +538,7 @@ where
     let mut approvals = ApprovalPolicy::Deny;
     let mut trust_folder = false;
     let mut allow_hosts = Vec::new();
+    let mut allow = Vec::new();
     let mut mask_env = Vec::new();
     let mut pass_env = Vec::new();
     let mut engine = None;
@@ -407,7 +576,10 @@ where
                 let parsed = match value()?.as_str() {
                     "build" => RunMode::Build,
                     "plan" => RunMode::Plan,
-                    other => return Err(format!("`--mode` is build or plan, not `{other}`.")),
+                    "auto" => RunMode::Auto,
+                    other => {
+                        return Err(format!("`--mode` is build, plan or auto, not `{other}`."))
+                    }
                 };
                 set_once(&mut mode, parsed, &name)?;
             }
@@ -433,7 +605,7 @@ where
                 };
                 set_once(&mut prompt, source, "--prompt or --prompt-file")?;
             }
-            "--data-dir" => set_once(&mut data_dir, PathBuf::from(value()?), &name)?,
+            "--data-dir" => set_once(&mut data_dir, data_folder(value()?)?, &name)?,
             "--allow-host" => {
                 let host = value()?.trim().to_string();
                 if host.is_empty() || host.contains('*') || host.chars().any(char::is_whitespace) {
@@ -443,6 +615,13 @@ where
                     );
                 }
                 allow_hosts.push(host);
+            }
+            "--allow" => {
+                let pattern = value()?.trim().to_string();
+                if pattern.is_empty() || pattern == "*" {
+                    return Err("`--allow` takes a pattern of a command, for example 'python -c *'; `*` alone would allow everything.".into());
+                }
+                allow.push(pattern);
             }
             "--pass-env" => {
                 let name = value()?.trim().to_string();
@@ -525,10 +704,30 @@ where
         approvals,
         trust_folder,
         allow_hosts,
+        allow,
         pass_env,
         mask_env,
         engine: engine.unwrap_or(Engine::Hermes),
+        bundle: None,
     }))
+}
+
+/// A `--data-dir` folder, made absolute against the folder the command
+/// runs in, before anything uses it (lot C8.2, finishing, D1): a relative
+/// folder kept as typed would be read against whatever folder a later
+/// step runs in. Its canonical form is taken where it is opened
+/// (`runs::open_pool`), once it exists.
+pub fn data_folder(raw: impl Into<PathBuf>) -> Result<PathBuf, String> {
+    let raw = raw.into();
+    if raw.as_os_str().is_empty() {
+        return Err("`--data-dir` takes a folder, not an empty name.".into());
+    }
+    std::path::absolute(&raw).map_err(|error| {
+        format!(
+            "`--data-dir {}` cannot be made absolute: {error}.",
+            raw.display()
+        )
+    })
 }
 
 fn set_once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<(), String> {
@@ -678,6 +877,12 @@ mod tests {
         assert_eq!(args.dir, Some(PathBuf::from("/work/repo")));
         assert_eq!(args.model.as_deref(), Some("kimi-k2-7-code"));
         assert_eq!(args.mode, Some(RunMode::Plan));
+        // Auto (lot C8.1) is read too; whether it may run is the run's.
+        let auto = run(&[
+            "--dir", "/w", "--model", "m", "--budget", "1", "--prompt", "p", "--mode", "auto",
+        ])
+        .unwrap();
+        assert_eq!(auto.mode, Some(RunMode::Auto));
         assert_eq!(args.budget_usd, Some(0.5));
         assert_eq!(args.prompt, PromptSource::Text("crée hello.py".into()));
         assert_eq!(args.data_dir, Some(PathBuf::from("/data")));
@@ -719,7 +924,7 @@ mod tests {
                 .unwrap_err()
                 .contains("twice")
         );
-        assert!(run(&["--resume", "r", "--prompt", "p", "--mode", "auto"]).is_err());
+        assert!(run(&["--resume", "r", "--prompt", "p", "--mode", "yolo"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--budget", "0"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--budget", "250"]).is_err());
         assert!(run(&["--resume", "r", "--prompt", "p", "--model", "two words"]).is_err());
@@ -854,5 +1059,84 @@ mod tests {
         for name in ["RUST_LOG", "NODE_OPTIONS", "LANG", "CI"] {
             assert!(run(&["--pass-env", name]).is_ok(), "{name}");
         }
+    }
+
+    #[test]
+    fn provenance_takes_its_three_commands_and_nothing_else() {
+        let Invocation::Provenance(verify) = parse([
+            "provenance",
+            "verify",
+            "HEAD",
+            "--repo",
+            "/r",
+            "--key",
+            "k1",
+            "--key",
+            "k2",
+        ])
+        .unwrap() else {
+            panic!("verify");
+        };
+        assert_eq!(verify.target, "HEAD");
+        assert_eq!(verify.repo, Some(PathBuf::from("/r")));
+        assert_eq!(verify.keys, vec!["k1".to_string(), "k2".to_string()]);
+        let Invocation::Provenance(attach) =
+            parse(["provenance", "attach", "run_1", "abc"]).unwrap()
+        else {
+            panic!("attach");
+        };
+        assert_eq!(
+            (attach.target.as_str(), attach.commit.as_deref()),
+            ("run_1", Some("abc"))
+        );
+        assert!(parse(["provenance"]).is_err());
+        assert!(parse(["provenance", "sign", "x"]).is_err());
+        assert!(parse(["provenance", "verify"]).is_err());
+        assert!(parse(["provenance", "verify", "a", "b"]).is_err());
+        assert!(parse(["provenance", "attach", "run_1"]).is_err());
+        assert!(parse(["provenance", "attach", "../x", "abc"]).is_err());
+        assert!(parse(["provenance", "export", "run_1", "--key", "k"]).is_err());
+        assert!(parse(["provenance", "verify", "HEAD", "--force"]).is_err());
+    }
+
+    /// Lot C8.2, finishing, D1: every `--data-dir` is absolute once
+    /// parsed, a relative one read against the folder the command runs in,
+    /// an absolute one kept; an empty one refused.
+    #[test]
+    fn every_data_dir_is_absolute_once_parsed() {
+        let here = std::env::current_dir().unwrap();
+        let rel = here.join("rel-data");
+        let Invocation::Provenance(provenance) =
+            parse(["provenance", "export", "run_1", "--data-dir", "rel-data"]).unwrap()
+        else {
+            panic!("provenance");
+        };
+        assert_eq!(provenance.data_dir, Some(rel.clone()));
+        let Invocation::Steps(steps) = parse(["steps", "run_1", "--data-dir", "rel-data"]).unwrap()
+        else {
+            panic!("steps");
+        };
+        assert_eq!(steps.data_dir, Some(rel.clone()));
+        assert_eq!(
+            parse(["engines", "--data-dir", "rel-data"]).unwrap(),
+            Invocation::Engines(Some(rel.clone()))
+        );
+        let run_args = run(&[
+            "--dir",
+            "/w",
+            "--model",
+            "m",
+            "--budget",
+            "1",
+            "--prompt",
+            "x",
+            "--data-dir",
+            "rel-data",
+        ])
+        .unwrap();
+        assert_eq!(run_args.data_dir, Some(rel));
+        assert_eq!(data_folder("/d").unwrap(), PathBuf::from("/d"));
+        assert!(data_folder("").is_err());
+        assert!(parse(["steps", "run_1", "--data-dir", ""]).is_err());
     }
 }

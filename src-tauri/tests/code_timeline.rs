@@ -22,6 +22,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// Python over the runtime's code, homed in temporary folders only (H1 of
+// the second audit of C8.3): the same file as the unit tests' helper.
+#[cfg(unix)]
+#[path = "../src/code/test_runtime_python.rs"]
+mod test_runtime_python;
+
 use os_june_lib::code::timeline::{self, Attribution, CallBegin, CallEnd, RunTimeline, Store};
 
 /// The tests run without the developer's global git configuration: their
@@ -621,11 +627,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// runtime uses, on a corpus that covers what used to differ (a byte order
 /// mark, Windows line endings, multi-hunk patches). Runs on the installed
 /// runtime and on the vendored files, or on the vendored files alone.
+#[cfg(unix)]
 #[test]
 fn the_plugins_edit_strategy_is_the_runtimes() {
     let mut runs = 0;
     for (hermes, python, backend) in runtime_sources() {
-        let output = Command::new(&python)
+        let homes = test_runtime_python::homes();
+        let output = homes
+            .python(&python)
             .arg("-I")
             .arg("tests/fixtures/code_strategy_harness.py")
             .arg(std::fs::canonicalize(&hermes).unwrap())
@@ -661,6 +670,7 @@ fn the_plugins_edit_strategy_is_the_runtimes() {
 /// (`tools/environments/local.py`, `_make_run_env`), and once the plugin
 /// has loaded, that environment has neither the token nor the path of the
 /// file it came in, and the file is gone.
+#[cfg(unix)]
 #[test]
 fn the_agents_commands_never_see_the_code_services_token() {
     for (hermes, python, _) in runtime_sources() {
@@ -684,7 +694,8 @@ fn the_agents_commands_never_see_the_code_services_token() {
              assert not os.path.exists(sys.argv[3])\n\
              assert plugin._coordinates()[1] == 'tok-should-stay-hidden'\n\
              print('hidden')\n";
-        let output = Command::new(&python)
+        let output = test_runtime_python::command(&python, home.path(), home.path())
+            .unwrap()
             .arg("-I")
             .arg("-c")
             .arg(script)
@@ -692,7 +703,6 @@ fn the_agents_commands_never_see_the_code_services_token() {
             .arg(std::fs::canonicalize("src/hermes/subrosa_code.py").unwrap())
             .arg(&file)
             .env("SUBROSA_CODE_COORDS", &file)
-            .env("HERMES_HOME", home.path())
             .output()
             .unwrap();
         assert!(

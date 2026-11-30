@@ -8,11 +8,11 @@ fn post(port: u16, token: &str, body: &str) -> u16 {
         .set_read_timeout(Some(std::time::Duration::from_secs(20)))
         .unwrap();
     write!(
-        stream,
-        "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .unwrap();
+            stream,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
     answer
@@ -122,7 +122,16 @@ fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
         "/venv/bin/python3",
         Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
     );
-    let config = render_code_config("kimi-k2-7-code", None, 4321, "tok", &entry, &checks);
+    let config = render_code_config(
+        "kimi-k2-7-code",
+        None,
+        4321,
+        "tok",
+        &entry,
+        &checks,
+        false,
+        false,
+    );
     let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
     assert_eq!(parsed["model"]["default"], "kimi-k2-7-code");
     assert_eq!(parsed["model"]["base_url"], "http://127.0.0.1:4321/v1");
@@ -158,6 +167,45 @@ fn the_code_config_keeps_the_app_config_and_narrows_the_toolsets() {
     assert_eq!(checks["env"]["CARGO_TARGET_DIR"], "${CARGO_TARGET_DIR}");
     assert_eq!(checks["env"]["npm_config_cache"], "${npm_config_cache}");
     assert!(!config.contains("june_context"));
+}
+
+/// Pass 7 of C8.1: under the jail, `execute_code` (whose sandbox binds
+/// its socket in `/tmp`, closed by the jail) is withdrawn from the
+/// run's toolsets; without the jail it stays.
+#[test]
+fn under_the_jail_execute_code_is_withdrawn() {
+    let toolsets = |jailed: bool| -> Vec<String> {
+        let checks = crate::code::checks::mcp::entry(
+            "/runtime/venv/bin/python3",
+            Path::new("/data/code-cli/mcp/subrosa_checks_mcp.py"),
+        );
+        let entry = crate::code::structure::mcp::entry(
+            "/venv/bin/python3",
+            Path::new("/data/code-cli/mcp/subrosa_code_mcp.py"),
+        );
+        let config = render_code_config(
+            "kimi-k2-7-code",
+            None,
+            1,
+            "t",
+            &entry,
+            &checks,
+            false,
+            jailed,
+        );
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&config).unwrap();
+        parsed["agent"]["disabled_toolsets"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|t| t.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(toolsets(true).iter().any(|t| t == "code_execution"));
+    assert!(toolsets(true).iter().any(|t| t == "x_search"));
+    assert!(!toolsets(false).iter().any(|t| t == "code_execution"));
+    assert!(NO_EXECUTE_CODE_HINT.contains("execute_code"));
+    assert!(NO_EXECUTE_CODE_HINT.contains("terminal"));
 }
 
 #[test]
@@ -265,7 +313,10 @@ fn the_cli_profile_grants_the_folder_only_to_a_build_run_and_never_the_apps_runt
             offer_checks: true,
             trust_folder: false,
             egress: None,
+            lock_checks: false,
             context_length: None,
+            supervised: false,
+            acp: None,
         };
         let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
         assert!(
@@ -285,9 +336,17 @@ fn the_cli_profile_grants_the_folder_only_to_a_build_run_and_never_the_apps_runt
             data.join("hermes-runtime").display()
         )));
         // Its own temp folder, never the app's jail's (D7).
+        // One per run (lot C8.1, pass 5), never the shared `sr-jcli`.
         assert!(
-            profile.contains("/sr-jcli\")"),
+            profile.contains(&format!(
+                "/{}\")",
+                crate::hermes_bridge::sandbox_profile::cli_jail_tmp_name()
+            )),
             "the CLI's jail has no temp folder of its own"
+        );
+        assert!(
+            !profile.contains("/sr-jcli\")"),
+            "a temp folder shared between runs"
         );
         assert!(
             !profile.contains("/sr-jail\")"),

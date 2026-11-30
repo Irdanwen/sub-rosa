@@ -1029,6 +1029,7 @@ impl RunTimeline {
             Ok(_) => {}
             Err(error) => tracing::debug!(code = %error.code, "timeline: a step was not secured"),
         }
+        crate::code::auto::net::observe(&self.run_id, &step);
         {
             let mut view = self.lock_view();
             view.steps.push(step.clone());
@@ -1980,6 +1981,9 @@ mod settle_tests;
 
 #[cfg(test)]
 mod batch_tests;
+
+#[cfg(test)]
+mod auto_net_tests;
 
 #[cfg(test)]
 mod print_tests;

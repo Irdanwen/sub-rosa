@@ -266,12 +266,51 @@ function withBlock(text: string, block: string): string {
   return `${text}${separator}${block}`;
 }
 
+/** What the person typed for each turn the window submitted, by session
+ * and by the turn's text (C8.1 pass 5, N1'): asking again or regenerating
+ * a turn takes back these words, never the turn's whole text. Bounded; a
+ * turn not found has no typed words (no `<person>`). */
+const typedTurns = new Map<string, string>();
+const MAX_TYPED_TURNS = 200;
+
+function turnKey(sessionId: string, text: string): string {
+  return `${sessionId}\u0000${text.split(CONTEXT_MARKER)[0].trim()}`;
+}
+
+/** Records what the person typed for a turn whose text is `text`. */
+export function rememberTypedTurn(sessionId: string, text: string, typed: string): void {
+  if (!typed.trim()) return;
+  typedTurns.delete(turnKey(sessionId, text));
+  typedTurns.set(turnKey(sessionId, text), typed);
+  while (typedTurns.size > MAX_TYPED_TURNS) {
+    const oldest = typedTurns.keys().next().value;
+    if (oldest === undefined) break;
+    typedTurns.delete(oldest);
+  }
+}
+
+/** What the person typed for the turn whose text is `text`, as recorded
+ * when it was first sent; empty when no typed words were recorded (the
+ * turn is then nobody's: no `<person>`). */
+export function typedForTurn(sessionId: string, text: string): string {
+  return typedTurns.get(turnKey(sessionId, text)) ?? "";
+}
+
+/** Records, for the chat's code run, what the person typed (`typed`, the
+ * only words Auto's judge reads as theirs) and what the window submits for
+ * it (`text`: a command's expansion, an included file, a skill), C8.1
+ * passes 2 and 3. */
+export function codeAutoPersonSaid(sessionId: string, text: string, typed: string): Promise<void> {
+  return invoke<void>("code_auto_person_said", { request: { sessionId, text, typed } });
+}
+
 /** Adds the Code mode block to a message when the chat is in Code mode on
  * the folder it works in. Never fails a send. */
 export async function withCodeContext(
   text: string,
   sessionId?: string | null,
   workingDir?: string | null,
+  typed?: string,
 ): Promise<string> {
   if (!sessionId || !workingDir) return text;
   let status: CodeReviewStatus;
@@ -282,6 +321,13 @@ export async function withCodeContext(
     return text;
   }
   if (!status.active || status.folder !== workingDir) return text;
+  // What the person typed, recorded by the app before the turn is sent: the
+  // auto mode reads the person's words from this record alone, never from
+  // the turn the runtime delivers (C8.1 pass 2, D1). Never fails a send.
+  // A turn nobody typed (a retake, a council's mandate, a shortcut) has no
+  // typed words: never the whole text as the person's (pass 5, N1').
+  rememberTypedTurn(sessionId, text, typed ?? "");
+  await codeAutoPersonSaid(sessionId, text, typed ?? "").catch(() => undefined);
   try {
     const prompt = await codeModeBlock(workingDir, sessionId);
     // Plan mode (lot C2.5): the assistant is told, and Rust enforces it.

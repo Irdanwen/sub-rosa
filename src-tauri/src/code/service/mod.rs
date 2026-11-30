@@ -48,7 +48,9 @@
 //! on the plugins' port and behind [`may_act`] like a step's. So does the
 //! code rules' question (`/rules/decide`, lot C3.1, `code::rules`).
 
+mod auto_routes;
 mod http;
+pub mod unattended;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -176,6 +178,19 @@ pub fn run_by_id(run_id: &str) -> Option<Arc<RunTimeline>> {
     runs().values().find(|run| run.run_id == run_id).cloned()
 }
 
+/// The stored sessions `run_id` follows in this process: where a turn from
+/// the phone is handed, and what a stop interrupts (lot C6.3).
+#[must_use]
+pub fn sessions_of(run_id: &str) -> Vec<String> {
+    let mut sessions: Vec<String> = runs()
+        .iter()
+        .filter(|(_, run)| run.run_id == run_id)
+        .map(|(session, _)| session.clone())
+        .collect();
+    sessions.sort();
+    sessions
+}
+
 /// The first session of `lineage` (the call's own, then its parents: a
 /// delegated child, or a session compression rotated) that a run follows.
 fn lookup(lineage: &[String]) -> Option<Arc<RunTimeline>> {
@@ -201,10 +216,25 @@ pub fn ensure_started() -> Option<&'static Coordinates> {
         .as_ref()
 }
 
+/// The runtime's commands that run tools: the dashboard (the app's and a
+/// CLI run's gateway) and its ACP server (an editor's session, lot C8.7).
+/// A closed list.
+pub(crate) const RUNTIME_COMMANDS: &[&str] = &["dashboard", "acp"];
+
 /// Whether a spawn is the agent runtime, the one process that runs tools
-/// (`hermes dashboard`, sandboxed or not), rather than a helper command.
+/// (`hermes dashboard` or `hermes acp`, sandboxed or not), rather than a
+/// helper command. A runtime that is not recognized gets no coordinates,
+/// and its plugin then runs every call untracked: an editor's session
+/// without the code rules (the C8.7 walk found it).
 fn runs_tools(command: &std::process::Command) -> bool {
-    command.get_args().any(|arg| arg == "dashboard")
+    command
+        .get_args()
+        .any(|arg| RUNTIME_COMMANDS.iter().any(|known| arg == *known))
+}
+
+#[cfg(test)]
+pub(crate) fn runs_tools_for_tests(command: &std::process::Command) -> bool {
+    runs_tools(command)
 }
 
 /// Whether a spawn runs under the write jail: the app wraps the runtime in
@@ -239,6 +269,14 @@ fn spawn_facts(request: &http::Request, own: &str) -> (bool, Option<PathBuf>) {
             .unwrap_or_default(),
         None => (false, None),
     }
+}
+
+/// The run's own temp folder, from the environment the app launched the
+/// asking runtime with (lot C8.1, pass 4).
+fn spawn_tmp(request: &http::Request, own: &str) -> Option<PathBuf> {
+    let spawn = spawn_of(request, own).flatten()?;
+    let launch = lock(&SPAWNS).get(&spawn)?.launch.clone()?;
+    crate::code::auto::arbiter::run_workdir_of(&launch.envs)
 }
 
 /// The variable that names a spawn (not a secret: a token is needed too).
@@ -347,11 +385,12 @@ fn process_started(pid: u32) -> Option<String> {
     }
 }
 
-/// Spawns a runtime prepared by `apply_env`, and tells the service what
-/// became of it: its process ([`spawned`]), or, when it did not start, the
-/// app's copy of the pipe goes at once.
+/// Spawns a runtime prepared by `apply_env`, held for its stop (on Windows
+/// in a Job Object of its own, `process_kill::spawn_held`), and tells the
+/// service what became of it: its process ([`spawned`]), or, when it did
+/// not start, the app's copy of the pipe goes at once.
 pub fn spawn(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
-    match command.spawn() {
+    match crate::hermes_bridge::process_kill::spawn_held(command) {
         Ok(child) => {
             spawned(command, child.id());
             Ok(child)
@@ -416,6 +455,43 @@ pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
     let entry = spawns.entry(spawn.to_string()).or_default();
     entry.pid = Some(pid);
     entry.started = started;
+}
+
+/// The jail profile of the runtime that serves `run_id` (its spawn's
+/// launch), if one serves it in this process.
+#[must_use]
+pub fn profile_of_run(run_id: &str) -> Option<PathBuf> {
+    let spawn = lock(&RUN_SPAWNS).get(run_id).cloned()?;
+    lock(&SPAWNS)
+        .get(&spawn)
+        .and_then(|known| known.launch.as_ref())
+        .and_then(|launch| launch.profile.clone())
+}
+
+/// The clean verdict of the run `run_id` (lot C8.1, pass 3,
+/// `code::auto::clean`), built in `work`, a folder of the app's the run
+/// cannot write; kept for the window. Blocking: it runs the project's
+/// tests.
+#[must_use]
+pub fn clean_verdict(
+    run_id: &str,
+    work: &std::path::Path,
+    with_run_files: bool,
+) -> crate::code::auto::clean::Verdict {
+    use crate::code::auto::clean;
+    let verdict = match (run_by_id(run_id), profile_of_run(run_id)) {
+        (Some(timeline), Some(profile)) => clean::of_run(
+            &timeline,
+            &profile,
+            work,
+            with_run_files || crate::code::auto::authority::judges_with_run_files(run_id),
+            clean::DEFAULT_DEADLINE,
+        ),
+        (None, _) => clean::Verdict::unverifiable_now("the run is not followed in this process"),
+        (_, None) => clean::Verdict::unverifiable_now("the run's jail is not known"),
+    };
+    clean::remember(run_id, &verdict);
+    verdict
 }
 
 /// A run's runtime is gone (its calls were closed as orphans): the next
@@ -1007,6 +1083,13 @@ struct TurnEnd {
     session_id: String,
     #[serde(default)]
     lineage: Vec<String>,
+    /// The turn's user message and its final reply, bounded by the plugin:
+    /// read only when a phone instruction holds the run (lot C6.3), as the
+    /// intent it states. Never kept otherwise.
+    #[serde(default)]
+    user_message: Option<String>,
+    #[serde(default)]
+    reply: Option<String>,
 }
 
 /// Who a guard's question comes from (every `/guard/*` body names it).
@@ -1041,6 +1124,46 @@ fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {
     let mut all = vec![session_id.to_string()];
     all.extend(lineage.iter().take(16).cloned());
     all
+}
+
+/// Hands a decision of the rules or the hooks to the run's provenance
+/// journal: its action (an answer without one, `tracked: false`, decided
+/// nothing), its rule's key, the folder's trust when the rules say it.
+fn journal_decision(
+    run_id: &str,
+    judge: &'static str,
+    answer: &serde_json::Value,
+    tool: Option<String>,
+    call_id: Option<String>,
+) {
+    let action = match answer.get("action").and_then(serde_json::Value::as_str) {
+        Some("allow") => "allow",
+        Some("deny") => "deny",
+        Some("ask") => "ask",
+        _ => return,
+    };
+    let trusted = (judge == "rules").then(|| {
+        !answer
+            .pointer("/card/offer_trust")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    });
+    crate::code::provenance::journal::decided(
+        run_id,
+        crate::code::provenance::journal::Decision {
+            judge,
+            action,
+            by: None,
+            call_id,
+            rule_key: answer
+                .get("rule_key")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+            tool,
+            trusted,
+            auto: None,
+        },
+    );
 }
 
 async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Value) {
@@ -1135,6 +1258,27 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             // session found through its lineage (a delegated child): only
             // the first ends the run's turn.
             let own = run_for(&body.session_id).is_some_and(|own| Arc::ptr_eq(&own, &run));
+            // A run held by a phone instruction (lot C6.3): the reply of the
+            // held turn is its intent, published for the phone.
+            if own {
+                if let (Some(pool), Some(reply)) = (
+                    crate::code::approvals::desk::installed(),
+                    body.reply.as_deref(),
+                ) {
+                    if let Err(error) = crate::code::phone::desk::turn_ended(
+                        &pool,
+                        &run.run_id,
+                        &body.session_id,
+                        body.user_message.as_deref().unwrap_or_default(),
+                        reply,
+                        chrono::Utc::now(),
+                    )
+                    .await
+                    {
+                        tracing::warn!(code = %error.code, "code phone: the intent was not published");
+                    }
+                }
+            }
             let session = body.session_id;
             match tokio::task::spawn_blocking(move || run.end_turn(&session, own)).await {
                 Ok(Ok(())) => (200, json!({"tracked": true})),
@@ -1231,6 +1375,11 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 ))
             });
             let asking_session = ask.session_id.clone();
+            // The call an edit of a locked check would be served for (lot
+            // C8.1): its id and the hash of its arguments.
+            let serve_call = subject
+                .as_ref()
+                .map(|(id, subject)| (id.clone(), subject.full_args_sha256.clone()));
             let lineage = lineage_of(&ask.session_id, &ask.lineage);
             // The team's role answers first (lot C7.1): read from what the
             // app bound to this exact session and the token it asks with,
@@ -1270,6 +1419,18 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                     }
                 },
             };
+            // A run the auto mode's net paused answers first (lot C8.1).
+            if let Some(mut held) = crate::code::auto::net::held_answer(&run_id) {
+                held["mode"] = json!(crate::code::surface::modes::mode_of(&run_id).as_str());
+                return (200, held);
+            }
+            // A run held by a phone instruction answers first (lot C6.3):
+            // nothing changes before the person confirms its intent.
+            if let Some(mut refused) = crate::code::phone::desk::hold_gate(&run_id, &ask.tool_name)
+            {
+                refused["mode"] = json!(crate::code::surface::modes::mode_of(&run_id).as_str());
+                return (200, refused);
+            }
             // Plan mode answers first (lot C2.5), before anything else: a
             // closed list of tools, whoever asks.
             let mode = crate::code::surface::modes::mode_of(&run_id);
@@ -1296,6 +1457,18 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let (jailed, spawn_folder) = spawn_facts(request, own_token);
             let root = folder.or(spawn_folder);
             let run_root = root.as_ref().map(|r| r.to_string_lossy().into_owned());
+            // In Auto, the run's own temp folder is the project's for the
+            // rules and the judge (lot C8.1, pass 4): the one the app gave
+            // this runtime, never one the plugin names.
+            let mut ask = ask;
+            if mode == crate::code::surface::modes::Mode::Auto {
+                ask.run_workdir = spawn_tmp(request, own_token);
+                crate::code::auto::arbiter::note_run_workdir(&run_id, ask.run_workdir.as_deref());
+            }
+            // Auto's judge reads the run's folder for its availability (lot
+            // C8.1): the same folder the rules judged in.
+            let judged_folder = root.clone();
+            let asked = ask.clone();
             // A tool no rule speaks about, asked for the mode alone.
             if ask.mode_only {
                 return (
@@ -1307,6 +1480,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             // file (lot C3.5): asked only when the call reads one, from
             // this blocking task, on the runtime the route runs on.
             let handle = tokio::runtime::Handle::current();
+            let journaled_tool = Some(ask.tool_name.clone());
+            let journaled_call = subject.as_ref().map(|(call_id, _)| call_id.clone());
             match tokio::task::spawn_blocking(move || {
                 let facts =
                     |model: &str| handle.block_on(crate::code::rules::secrets::model_facts(model));
@@ -1318,7 +1493,46 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             .await
             {
                 Ok(mut answer) => {
+                    // The rules' decision enters the run's provenance
+                    // journal (lot C8.2, second pass, M4).
+                    journal_decision(&run_id, "rules", &answer, journaled_tool, journaled_call);
                     answer["mode"] = json!(mode.as_str());
+                    // A question the rules leave to the person, of a run in
+                    // Auto, carries a ticket for the judge (lot C8.1,
+                    // ADR-0141); every other answer stays as it is.
+                    crate::code::auto::arbiter::apply_floor(
+                        &mut answer,
+                        mode,
+                        &asked,
+                        judged_folder.as_deref(),
+                        &run_id,
+                        serve_call
+                            .as_ref()
+                            .map(|(id, hash)| (id.as_str(), hash.as_str())),
+                    );
+                    crate::code::auto::arbiter::tighten(
+                        &mut answer,
+                        mode,
+                        &asked,
+                        judged_folder.as_deref(),
+                    );
+                    // Pass 10: a write the rules let through under the run's
+                    // scratch folder is the app's to write, confined.
+                    crate::code::auto::arbiter::serve_workdir(
+                        &mut answer,
+                        &asked,
+                        &run_id,
+                        serve_call
+                            .as_ref()
+                            .map(|(id, hash)| (id.as_str(), hash.as_str())),
+                    );
+                    crate::code::auto::arbiter::offer(
+                        &mut answer,
+                        mode,
+                        &run_id,
+                        &lineage,
+                        judged_folder,
+                    );
                     // A call the rules ask about may be answered from the
                     // phone once the runtime waits on it (lot C6.2): what
                     // was judged is remembered here, never taken from the
@@ -1346,6 +1560,15 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Err(_) => (500, json!({"error": "the rules were not read"})),
             }
         }
+        // The auto mode (lot C8.1, ADR-0141): the judge's answer for a
+        // ticket the rules' answer carried, and the results the plugin
+        // reports as the judge's context. Behind the same spawn-bound
+        // tokens as a rule's question, for a run the asker may act on.
+        ("POST", path @ ("/auto/judge" | "/auto/observe" | "/auto/serve" | "/auto/runtime")) => {
+            auto_routes::route(path, request, own_token).await
+        }
+        // Whether a refusal was made with no person to ask (C8.1, finishing pass).
+        ("POST", "/approvals/unattended") => unattended::route(request, own_token).await,
         // The sessions that received a secret's content (lot C3.5, third
         // and fourth passes, `code::rules::secret_sessions`): marked when a
         // call that may send one ran, and an approved `read_file` of a
@@ -1483,12 +1706,19 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             }
             let launch = spawn_launch(request, own_token);
             let root = run.folder().to_path_buf();
+            let journaled_tool = ask.tool_name.clone();
+            let run_id = run.run_id.clone();
             match tokio::task::spawn_blocking(move || {
                 crate::code::ext::hooks::run_answer(&ask, Some(&root), launch.as_ref())
             })
             .await
             {
-                Ok(answer) => (200, answer),
+                Ok(answer) => {
+                    // The hooks' decision enters the run's provenance
+                    // journal (lot C8.2, second pass, M4).
+                    journal_decision(&run_id, "hooks", &answer, journaled_tool, None);
+                    (200, answer)
+                }
                 Err(_) => (
                     200,
                     json!({"tracked": true, "action": "deny", "reason": "Sub Rosa could not run this folder's hooks."}),
@@ -1535,6 +1765,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 let granted = canonical.as_deref().and_then(crate::code::trust::granted);
                 let rules = |line: &str| {
                     let question = crate::code::rules::Ask {
+                        run_workdir: None,
                         session_id: session.clone(),
                         lineage: Vec::new(),
                         tool_name: "terminal".to_string(),
@@ -1556,6 +1787,13 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                         model: None,
                         target: None,
                         process_command: None,
+                        edit_old: None,
+                        edit_new: None,
+                        edit_patch: None,
+                        edit_old_len: None,
+                        edit_new_len: None,
+                        edit_patch_len: None,
+                        edit_truncated: false,
                     };
                     crate::code::rules::answer(&question, canonical.as_deref(), jailed)
                         .get("action")

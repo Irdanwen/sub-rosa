@@ -829,13 +829,37 @@ impl Runs {
     /// Whether the orphan `pid` is this stop's to take: one look-up for its
     /// own run's marker, then one per other live run, as `RUNS` stands now.
     fn owns(&self, pid: u32) -> bool {
-        if may_look_up(pid, &self.run) {
-            return true;
-        }
-        !live_runs_but(&self.mark)
-            .iter()
-            .any(|other| may_look_up(pid, other))
+        owns_orphan(
+            may_look_up(pid, &self.run),
+            OWN_RUN_ONLY.load(std::sync::atomic::Ordering::SeqCst),
+            || {
+                live_runs_but(&self.mark)
+                    .iter()
+                    .any(|other| may_look_up(pid, other))
+            },
+        )
     }
+}
+
+/// Whether this process's stops take only their own run's orphans (lot
+/// C8.7, second pass): an editor session's process and its watch know none
+/// of the runs other processes hold (another session, the app), so an
+/// orphan they cannot tell is not theirs.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+static OWN_RUN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on, this process's stops take only their own run's orphans.
+pub(super) fn take_only_own_runs() {
+    OWN_RUN_ONLY.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// Whether a stop takes an orphan of the jail (pure): one of its own run
+/// (`own`, the kernel's answer for its run's marker) always; one of no run
+/// it knows only when it may take others' (`own_only` false) and no other
+/// live run of this process claims it (`other_live`, asked only then).
+pub(super) fn owns_orphan(own: bool, own_only: bool, other_live: impl FnOnce() -> bool) -> bool {
+    own || (!own_only && !other_live())
 }
 
 /// Why a sweep took a process (ADR-0140, tenth pass): in tests, kept on

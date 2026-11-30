@@ -56,14 +56,16 @@ export type StepUncertainty = {
 };
 
 export type Engine = "hermes" | "claude_code" | "opencode";
-export type RunMode = "build" | "plan";
+export type RunMode = "build" | "plan" | "auto";
 export type RunStatus = "completed" | "failed" | "budget_exceeded" | "interrupted";
 export type TurnStatus = "completed" | "failed" | "interrupted";
 export type MessageChannel = "answer" | "reasoning";
 export type ToolKind = "read" | "edit" | "shell" | "search" | "delegate" | "other";
 export type ApprovalKind = "command" | "clarify" | "sudo" | "secret";
 export type ApprovalDecision = "once" | "session" | "always" | "deny" | "answered";
-export type Resolver = "user" | "policy";
+/** `phone`: a decision the desk of the machine that runs the run verified
+ * and handed to the runtime (lots C6.2, C6.4). */
+export type Resolver = "user" | "policy" | "phone";
 export type DiagnosticSeverity = "error" | "warning" | "info";
 export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
 /** Who made a timeline step (ADR-0124). */
@@ -242,7 +244,7 @@ type Field = "string" | "number" | "boolean" | "object" | "array";
 type Shape = Record<string, { type: Field; optional?: boolean; oneOf?: readonly string[] }>;
 
 const ENGINES = ["hermes", "claude_code", "opencode"] as const;
-const RUN_MODES = ["build", "plan"] as const;
+const RUN_MODES = ["build", "plan", "auto"] as const;
 const RUN_STATUSES = ["completed", "failed", "budget_exceeded", "interrupted"] as const;
 const TURN_STATUSES = ["completed", "failed", "interrupted"] as const;
 const TOOL_KINDS = ["read", "edit", "shell", "search", "delegate", "other"] as const;
@@ -316,7 +318,7 @@ const SHAPES: Record<CodeEventType, Shape> = {
   "approval.resolved": {
     request_id: req("string"),
     decision: req("string", ["once", "session", "always", "deny", "answered"]),
-    by: req("string", ["user", "policy"]),
+    by: req("string", ["user", "policy", "phone"]),
   },
   "todo.updated": { items: req("array") },
   "step.recorded": {

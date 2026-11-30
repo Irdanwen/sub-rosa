@@ -61,6 +61,14 @@ impl BudgetMeter {
         self.spent_before_usd + micro as f64 / MICRO_PER_USD
     }
 
+    /// Whether part of what the run spent is an estimate, not the
+    /// operator's bill (C1.6, after C8.1's pass 8): the Auto judge's cost
+    /// when its reply carried none.
+    #[must_use]
+    pub fn estimated(&self, stats: CacheStats) -> bool {
+        stats.estimated_turns > self.baseline.estimated_turns
+    }
+
     /// Nothing left to spend: a run whose earlier invocations already reached
     /// the budget does not start a turn.
     #[must_use]
@@ -81,7 +89,7 @@ impl BudgetMeter {
             cached_tokens: tokens(stats.cached_tokens, self.baseline.cached_tokens),
             cost_usd: Some(round_usd(self.spent_usd(stats))),
             budget_usd: Some(self.limit_usd),
-            estimated: false,
+            estimated: self.estimated(stats),
         })
     }
 

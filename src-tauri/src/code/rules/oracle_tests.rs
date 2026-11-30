@@ -440,6 +440,7 @@ impl World {
             glob_skips_dots: self.skips_dots,
             jailed: false,
             trusted: true,
+            run_workdir: None,
         }
     }
 
@@ -499,13 +500,23 @@ impl World {
             }
         }
         let mut command = self.confined(tag);
-        let mut child = command
+        command
             .arg("/usr/bin/env")
             .arg("-i")
             .arg(format!("PATH={}", self.shims.display()))
             .arg(format!("HOME={}", self.home.display()))
             .arg(format!("TMPDIR={}/tmp", self.root.display()))
-            .arg("LANG=C")
+            .arg("LANG=C");
+        // Linux: the line's process space ends with its first process, so
+        // what the line left running is waited for first (lot X1).
+        if !macos_sandbox() {
+            command
+                .arg(&self.bash)
+                .arg("-c")
+                .arg(oracle_jail::WAIT_FOR_THE_SPACE)
+                .arg("oracle-wait");
+        }
+        let mut child = command
             .arg(&self.bash)
             .arg("-c")
             .arg(line)
@@ -1770,6 +1781,32 @@ fn the_fast_oracle_finds_no_divergence_under_every_bash() {
         assert_sample_clean(tally, bash);
     }
 }
+
+/// A program a process substitution runs after the line's bash returned
+/// is seen (lot X1): on Linux, `bwrap` ended the line's process space with
+/// bash and killed the substitution on its way, so `ls` in
+/// `tr a-z A-Z < README.md; cat <(ls src)` was judged and never seen
+/// (2026-11-28, bash 5.2). A builtin loop makes the substitution late every
+/// time; macOS waits for it on the error output it holds.
+#[test]
+fn a_substitution_that_outlives_bash_is_seen() {
+    if !oracle_here() {
+        return;
+    }
+    let world = World::new();
+    let line =
+        "tr a-z A-Z < README.md; cat <(n=0; while [ $n -lt 30000 ]; do n=$((n+1)); done; ls src)";
+    let (runs, errors) = world.run(line, &world.next_tag());
+    let ls = (
+        world.project.clone(),
+        vec!["ls".to_string(), "src".to_string()],
+    );
+    assert!(runs.contains(&ls), "{runs:?}\n{errors}");
+}
+
+/// The wait for a line's process space pauses (lot X1, second pass, B8).
+#[path = "oracle_wait_tests.rs"]
+mod wait_tests;
 
 /// The fast oracle catches an engine that judges otherwise than bash
 /// runs: the last word of every judged run dropped on purpose.

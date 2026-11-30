@@ -5,8 +5,11 @@
 //!   and every piece of code is refused, with the reason. The person reads
 //!   the plan and approves it, which switches the run to Build.
 //! - **Build** is the code rules as they are (lot C3.1).
-//! - **Auto** is refused until the action judge and the egress proxy exist
-//!   (lot C8.1).
+//! - **Auto** is Build's rules, with a judge in the person's place for what
+//!   they leave to the person (lot C8.1, ADR-0141, `code::auto`). It is
+//!   offered only with the run's egress proxy, a sandbox, a trusted project
+//!   and a key; whatever stops holding during the run hands its questions
+//!   back to the person.
 //!
 //! The mode is kept on the run's row (`code_runs.mode`) and in memory for
 //! the code service, which answers the plugin's question before the rules
@@ -160,6 +163,13 @@ pub const PLAN_READ_ONLY_TOOLS: &[&str] = &[
     "mcp__subrosa_code__structural_search",
 ];
 
+/// Whether `tool` only reads: the file reads and Plan's read-only tools.
+/// What a run held by a phone instruction may still call (lot C6.3).
+#[must_use]
+pub fn reads_only(tool: &str) -> bool {
+    READ_TOOLS.contains(&tool) || PLAN_READ_ONLY_TOOLS.contains(&tool)
+}
+
 /// What a call of Plan asks, as the plugin read it.
 pub struct PlanCall<'a> {
     pub tool: &'a str,
@@ -168,13 +178,14 @@ pub struct PlanCall<'a> {
     pub patch_mode: Option<&'a str>,
 }
 
-/// The service's answer to a call of a run in Plan (or in Auto, refused,
-/// held to Plan), before the rules are asked; `None` lets the rules answer.
+/// The service's answer to a call of a run in Plan, before the rules are
+/// asked; `None` lets the rules answer (Build and Auto: the rules judge,
+/// and in Auto the judge answers what they leave to the person).
 /// A closed list: the reads, `write_file` on the plan, `patch` replacing
 /// text in the plan; everything else is refused.
 #[must_use]
 pub fn plan_gate(mode: Mode, call: &PlanCall<'_>, root: Option<&Path>) -> Option<Value> {
-    if mode == Mode::Build
+    if mode != Mode::Plan
         || READ_TOOLS.contains(&call.tool)
         || PLAN_READ_ONLY_TOOLS.contains(&call.tool)
     {
@@ -212,6 +223,10 @@ pub struct ModeRequest {
     pub session_id: String,
     #[serde(default)]
     pub mode: Option<String>,
+    /// With Auto: the person chose to have the app break the run's hard
+    /// links to its checks first (pass 2, D3), on the button that offers it.
+    #[serde(default)]
+    pub break_links: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -221,6 +236,8 @@ pub struct RunMode {
     pub mode: Mode,
     /// The plan's path, absolute, when the run has a folder.
     pub plan_path: Option<String>,
+    /// Whether Auto may be on, and what it decided (lot C8.1).
+    pub auto: Option<crate::code::auto::AutoStatus>,
 }
 
 /// The plan's text and its print (sha-256), read without following a link,
@@ -363,11 +380,22 @@ async fn run_of(
     session_id: &str,
 ) -> Result<Option<crate::code::runs::CodeRun>, AppError> {
     let pool = crate::commands::repositories(app).await?.pool.clone();
-    crate::code::runs::latest_for_session(&pool, session_id).await
+    let run = crate::code::runs::latest_for_session(&pool, session_id).await?;
+    if let Some(run) = &run {
+        // A run of a meeting the app restarted on: its prints from the row
+        // before the card reads it, so it says the spec is lost only when
+        // the row has none (lot C8.4, fourth pass, b9).
+        crate::code::meeting::spec_prints_again(&pool, &run.id, session_id).await;
+    }
+    Ok(run)
 }
 
 fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
     RunMode {
+        auto: run.as_ref().map(|run| {
+            crate::code::auto::judge::install_app();
+            crate::code::auto::status(&run.id, Some(Path::new(&run.folder)))
+        }),
         plan_path: run.as_ref().map(|run| {
             Path::new(&run.folder)
                 .join(PLAN_FILE)
@@ -392,25 +420,80 @@ pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMo
     Ok(shown(run, mode))
 }
 
-/// Switches the chat's run to Plan or Build. Auto is refused until lot C8.1.
+/// What the person typed in the window's composer for the chat's run, sent
+/// just before the window submits it (pass 2, D1): the auto mode's record
+/// of the person's words, which only the window makes (the agent cannot
+/// call a command of the app).
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaidRequest {
+    pub session_id: String,
+    /// What the window submits for the turn (what the person typed, with a
+    /// command's expansion, an included file, a skill).
+    pub text: String,
+    /// What the person typed, alone (pass 3, N1): the only words of the
+    /// person's the judge reads. Absent (an older window): nothing is.
+    #[serde(default)]
+    pub typed: Option<String>,
+}
+
+/// What the window's record is: (what the person typed, what the window
+/// submits for it). The typed words alone are the person's (pass 3, N1).
+#[must_use]
+pub fn words_of(request: &SaidRequest) -> (&str, &str) {
+    (request.typed.as_deref().unwrap_or_default(), &request.text)
+}
+
+/// Records what the person typed for the chat's run (nothing for a chat
+/// with no run).
+#[tauri::command]
+pub async fn code_auto_person_said(app: AppHandle, request: SaidRequest) -> Result<(), AppError> {
+    if let Some(run) = run_of(&app, &request.session_id).await? {
+        let (typed, delivered) = words_of(&request);
+        crate::code::auto::person_said(&run.id, typed, delivered);
+    }
+    Ok(())
+}
+
+/// Switches the chat's run to Plan, Build or Auto. Auto is refused, with
+/// its reason, without the run's egress proxy, on Windows, in a project not
+/// trusted, or without a key (lot C8.1, `code::auto::availability`).
 #[tauri::command]
 pub async fn code_run_set_mode(app: AppHandle, request: ModeRequest) -> Result<RunMode, AppError> {
     let mode = Mode::parse(request.mode.as_deref().unwrap_or("build"));
-    if mode == Mode::Auto {
-        return Err(AppError::new(
-            "code_mode_auto_unavailable",
-            "Auto needs an action judge and the egress proxy, which are not in this version.",
-        ));
-    }
     let Some(run) = run_of(&app, &request.session_id).await? else {
         return Err(AppError::new(
             "code_timeline_no_run",
             "This chat has no code run.",
         ));
     };
+    if mode == Mode::Auto {
+        crate::code::auto::judge::install_app();
+        if request.break_links {
+            // The person's gesture on the window's button (ADR-0141, pass 2,
+            // D3): the app copies each linked check and renames the copy
+            // over it, outside the jail.
+            let gesture = crate::code::auto::authority::PersonGesture::desk_card();
+            let still = crate::code::auto::authority::break_links(&run.id, &gesture);
+            if !still.is_empty() {
+                tracing::warn!(run = %run.id, files = still.len(), "auto mode: hard links left after breaking them");
+            }
+        }
+        if let Err(reason) =
+            crate::code::auto::availability::may_switch(&run.id, Some(Path::new(&run.folder)))
+        {
+            return Err(AppError::new(
+                "code_mode_auto_unavailable",
+                reason.sentence_for(&run.id),
+            ));
+        }
+        crate::code::auto::switched_on(&run.id);
+    }
     let pool = crate::commands::repositories(&app).await?.pool.clone();
     crate::code::runs::set_mode(&pool, &run.id, mode.as_str()).await?;
     remember(&run.id, mode);
+    // The person chose a mode: a pause of the auto mode's net is over.
+    crate::code::auto::net::resume(&run.id);
     Ok(shown(Some(run), mode))
 }
 
@@ -541,15 +624,18 @@ mod tests {
     }
 
     #[test]
-    fn auto_is_held_to_plan() {
+    fn auto_lets_the_rules_judge_and_plan_still_refuses() {
         let (_dir, root) = project();
         let call = PlanCall {
             tool: "terminal",
             paths: &[],
             patch_mode: None,
         };
+        // Auto is Build's rules (lot C8.1): Plan's gate lets them answer.
+        assert!(plan_gate(Mode::Auto, &call, Some(&root)).is_none());
+        assert!(plan_gate(Mode::Build, &call, Some(&root)).is_none());
         assert_eq!(
-            plan_gate(Mode::Auto, &call, Some(&root)).unwrap()["action"],
+            plan_gate(Mode::Plan, &call, Some(&root)).unwrap()["action"],
             "deny"
         );
     }

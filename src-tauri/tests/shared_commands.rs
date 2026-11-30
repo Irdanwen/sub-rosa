@@ -56,6 +56,12 @@ fn platform_specific(name: &str) -> bool {
         // comparing fingerprints on both screens (lot C6.2, pass 2): a phone
         // accepts nothing, and the trust it writes never travels.
         "code::approvals::desk::",
+        // Rules learned from a review of a working folder the desktop agent
+        // edits (lot C8.5, ADR-0145): a phone reviews no change.
+        "code::learned::",
+        // The window takes a phone turn to hand it to a run it holds (lot
+        // C6.3): only a desk runs runs.
+        "code::phone::desk::",
         // The team (lots C7.1 and C7.2): its roles applied to the desktop
         // runtime's sessions, its cards children of the desktop's council
         // mandates. The phone sees the team's queue through the run's
@@ -111,6 +117,13 @@ fn platform_specific(name: &str) -> bool {
         "code::ext::tauri_commands::code_project_command_expand",
         "code::ext::tauri_commands::code_references_list",
         "code::ext::tauri_commands::code_references_sync",
+        // A run's provenance journal, verified for the run bar (lot C8.2,
+        // ADR-0131): its journal, its key and its repository are the
+        // desktop's; the phone follows a run through its mirror only.
+        "code::provenance::code_run_provenance",
+        // A run shared as a bundle (lot C8.8, ADR-0143): the run, its
+        // shadow store, its recording and the save dialog are the desktop's.
+        "code::bundle::commands::code_bundle_share",
         // The Shortcuts app is an iPhone app; the command only exists in the
         // phone's list.
         "open_url::open_shortcuts_app",
@@ -142,6 +155,13 @@ fn platform_specific(name: &str) -> bool {
         "code::git_panel::code_git_branch",
         "code::git_panel::code_git_stash",
         "code::git_panel::code_github_act",
+        // A code task from a meeting note (lot C8.4) starts a desktop code
+        // run, which a phone has not.
+        "code::meeting::commands::code_meeting_propose",
+        "code::meeting::commands::code_meeting_for_note",
+        "code::meeting::commands::code_meeting_accept",
+        "code::meeting::commands::code_meeting_bind",
+        "code::meeting::commands::code_meeting_branched",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }

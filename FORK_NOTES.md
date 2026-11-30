@@ -6536,3 +6536,929 @@ outil). Les cartes de tâche sont des enfants de `council_mandates`.
 - **Fichiers fork modifiés (complément)** : `code/rules/mod.rs`, `code/cli/engine_run.rs`
   (+ `engine_run_tests.rs`), `code/service/mod.rs`, `docs/parity/code.md`,
   `src/locales/*.json`.
+
+## Le CLI comme service sur une machine de la personne (lot C6.4, 2026-11-18, addendum d'ADR-0130)
+
+`subrosa-code serve` : un processus sans fenêtre et sans aucune connexion
+entrante, qui tient le pilote du compte, le bureau des approbations et une
+file de runs ; le téléphone suit et approuve par les lignes scellées. Runbook :
+`docs/runbooks/code-server.md`.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/server/` (`mod.rs` : commandes
+  `serve|submit|jobs|account|approvals`, sortie déclarée, refus sans bac à
+  sable ; `jobs.rs` : la file en fichiers propriétaire seul ; `accept.rs` :
+  acceptation de la clé du téléphone au terminal de la machine ;
+  `secret_file.rs` : le magasin de secrets `0700/0600` installé comme backend
+  `keyring` ; `tests.rs`), `src-tauri/src/account/headless.rs` (session par
+  code d'appareil, appairage, pilote sur un pool, tirage de la seule classe
+  `artifact`), `src-tauri/src/account/sync_code_server_tests.rs` (dont le
+  « téléphone » de l'essai NUC, `--ignored`), `src-tauri/src/code/cli/sink.rs`,
+  `src-tauri/migrations/089_code_run_sandbox.sql` (**numéro provisoire du
+  lot, à confirmer par le pilote**), `docs/runbooks/code-server.md`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/Cargo.toml` : `keyring` sans backend pour `target_os = "linux"`
+    (le CLI y installe le sien, comme `android.rs`). Au re-merge : garder le
+    bloc cible.
+  - `src-tauri/src/db/migrations.rs` : 089 rejouée après 085.
+  - `src-tauri/src/hermes_bridge/sandbox_profile.rs` : `push_last_denies`
+    gardé `#[cfg(target_os = "macos")]` (il nomme des items macOS ; la
+    compilation Linux du CLI échouait). Au re-merge : garder la garde.
+- **Fichiers fork modifiés** : `account/{mod.rs (waiter générique sur la
+  façon d'atteindre la bibliothèque), pairing.rs (start/exchange sur un
+  pool), sync.rs (synchronize_kind, PULL_KINDS, fetch_credential),
+  storage.rs (refresh_gate pub(super)), sync_devices_tests.rs (faux service :
+  port choisi, connexion par code, relais d'appairage), sync_code_runs_tests.rs}`,
+  `carpe_diem/settings.rs` (`restore_headless`, `forget_headless`),
+  `code/approvals/desk.rs` (`phone_record`, `closed_as`), `code/cli/{args.rs,
+  mod.rs, run.rs (run supervisé, cwd du backend), engine_run.rs (sink)}`,
+  `code/event.rs` (`Resolver::Phone`), `src/lib/code/events.ts` (`"phone"`),
+  `code/mirror{.rs, /admit.rs, /writer.rs, _tests.rs}` (colonne `sandboxed`),
+  `code/runs.rs` (`set_sandboxed`), `hermes_bridge/headless.rs` (`supervised`,
+  version du runtime lue dans le bundle nommé par `JUNE_HERMES_COMMAND`),
+  `tests/fixtures/code_guard_backend.py` (scénarios `phone`, `slow`).
+- **Pièges** :
+  - Le binaire Linux garde GTK/WebKit dans ses dépendances (la lib de l'app,
+    même en LTO) : dossier `lib/` à côté et RPATH `$ORIGIN/lib`, rien sur
+    l'hôte. `rust-ini` 0.21.3 du lockfile ne compile pas avec le deep-link
+    Linux : `cargo update -p rust-ini --precise 0.21.1` dans la copie de build.
+  - Un binaire de **debug** fait du dossier de compilation (`june-api/`) le
+    dossier courant du backend : absent sur une autre machine (ENOENT),
+    corrigé (seulement un dossier qui existe).
+  - Le bundle Hermes de `bundle-hermes-runtime.sh` s'arrête sur Linux à sa
+    garde « aucun lien symbolique » (propre à l'empaquetage macOS) : écrire le
+    lanceur `bin/hermes` à la main.
+  - Les fixtures de ligne de miroir doivent porter `"sandboxed"` (C6.3 en
+    construit à la main : à ajouter à la fusion).
+  - Jamais le trousseau pour un service : sur un Mac où l'app tourne, les
+    emplacements d'un même compte seraient partagés.
+
+## Les écrans iPhone de supervision et la voix (lot C6.3, 2026-11-17, addendum d'ADR-0130)
+
+Le téléphone suit les runs (miroirs), répond aux approbations, et parle au run :
+une **instruction** ou un **stop** signés par la clé d'approbation, jugés au
+bureau comme une décision de C6.2 ; le run énonce son **intention** avant d'agir,
+sous une **retenue** qui refuse tout outil qui modifie, jusqu'à la confirmation
+du téléphone. Aucune migration : les tables de C6.2 portent tout.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/phone/` (`mod.rs` partagé : envoi
+  signé, hachages, lecture de l'intention, liste ; `notice.rs` : les deux
+  notifications ; `desk.rs` bureau : dossier bâti par le bureau, retenue,
+  intention, remise au run, balayage ; `tests.rs`, `desk_tests.rs`),
+  `src-tauri/src/account/sync_code_phone_tests.rs` (banc deux appareils et
+  latence), `src/lib/code/supervision.ts`, `src/components/mobile/screens/code/`
+  (`CodeRoute`, `CodeRunsScreen`, `CodeRunScreen`, `CodeKeysScreen`),
+  `src/components/settings/CodeApprovalKeysCard.tsx` (l'acceptation d'une clé
+  sur le Mac : C6.2 avait la commande, pas l'écran), `src/styles/code-phone.css`,
+  `src/test/code-phone-screens.test.tsx`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code_phone_send`, `code_phone_turns_list` dans les
+    DEUX listes, `code_phone_turn_claim` dans la liste desktop seule
+    (`tests/shared_commands.rs` dit `code::phone::desk::`). Une seule commande
+    d'envoi (`kind` = `say` | `stop`) : le cliquet de taille de `lib.rs`.
+  - `src/lib/hermes-control-plane/use-session-stream.ts` : la fenêtre prend un
+    tour du téléphone pour un chat qu'elle tient (`code_phone_turn_claim`) et
+    le soumet sur sa propre connexion ; une ligne « Depuis votre téléphone » dit
+    d'où viennent le tour et une approbation répondue au téléphone.
+  - `src/lib/agent-chat-runtime.ts`, `src/lib/hermes-session-steer.ts` : la
+    ligne de pilotage porte une étiquette facultative (`label`).
+  - `src/components/agent/AgentWorkspace.tsx` : UNE ligne, l'étiquette affichée
+    (`part.label ?? t("Steering")`) ; le fichier ne grossit pas.
+  - `src/main.tsx` : `code-phone.css`.
+- **Fichiers fork modifiés** : `code/approvals/desk.rs` (`settle` : dossier
+  bâti par le bureau pour un tour du téléphone, insertion conditionnelle au
+  lieu de la réclamation, action après acceptation, balayage des retenues),
+  `code/approvals/mod.rs` (`framed_sha256` et `me` ouverts au crate ; la liste
+  des demandes exclut les tours du téléphone), `code/service/mod.rs` (retenue
+  avant le mode Plan dans `/rules/decide`, intention lue dans `/turn/end`,
+  `sessions_of`), `code/surface/modes.rs` (`reads_only`), `hermes/subrosa_code.py`
+  (`/turn/end` porte la tête du message de la personne et la réponse, bornées),
+  `account/sync.rs` (instantané des miroirs autour de la passe, notifications,
+  mobile seulement), `account/mod.rs` (`phone::desk::install`),
+  `destinations.rs` / `src/lib/destinations.ts` (`subrosa://code/<run>`),
+  `src/app/mobile/` (routes, montage), `AgentScreen.tsx` (entrée « Runs de
+  code »), `AccountSettingsSection.tsx` (montage de la carte des clés, bureau
+  seulement), `src/test/code-run-mirrors-no-polling.test.ts` (liste fermée
+  agrandie, montages de coquille), `src/test/account-settings.test.tsx`
+  (plusieurs écouteurs par événement).
+- **Pièges** :
+  - `prompt.submit` envoyé par une AUTRE connexion que celle de la fenêtre
+    rattache la session à cette connexion (`session["transport"]`) : le chat du
+    bureau cesserait de voir le tour en direct. D'où la fenêtre d'abord (3 s),
+    le processus seulement si personne ne tient le chat.
+  - Un tour arrivé pendant un tour en cours est mis en file par Hermes
+    (`busy_input_mode: queue`) : seule la réponse du tour qui porte l'id court
+    du tour du téléphone est lue comme intention.
+  - Toute coquille qui importe un écran lecteur devient lectrice pour la garde
+    anti-sondage : `SHELL_MOUNTS` (liste exacte) l'exempte tant qu'elle ne fait
+    que le monter.
+- **Après la passe 3 de C6.2** (rebasé sur `81906762e`) : un tour du téléphone
+  et une intention sont de la prose (`phone::prose_char`, l'écriture latine
+  accentuée), un résumé d'approbation reste ASCII ; `admit_request` choisit
+  l'alphabet selon la règle de la ligne. Au re-merge : garder les deux
+  alphabets, ne jamais élargir `displayable`.
+- **Revue de sécurité du lot** : l'acceptation d'une clé demande quatre groupes
+  de l'empreinte tirés par `crypto.getRandomValues` (`CodeApprovalKeysCard.tsx`,
+  `pickGroups`/`groupsMatch`) ; la prose ferme le `/` en liste inversée et
+  cherche les secrets sur le texte replié en ASCII (`phone::prose_safe`).
+
+### Passe 2 (2026-11-18, après l'audit indépendant, 6,5/10)
+
+- **Intention** : `phone::parse_intent` refuse toute ligne hors `Intent:` /
+  `Files:` (→ `desk_only`) ; `desk::go_text(intent, résumé)` reprend le résumé
+  publié, gardé dans la retenue (`Hold::intent_summary`).
+- **Stop** : texte `stop <id d'instruction>` (`phone::stop_target`) ;
+  `desk::stop_and_settle` envoie `session.interrupt` et ne lève la retenue
+  visée qu'après acquittement ; passerelle injectable (`StopGateway`, essais
+  `TEST_GATEWAYS`).
+- **Remise** : retenue posée à la remise (`desk::perform`), levée si la remise
+  échoue (`handed_over`, commande bureau `code_phone_turn_report`, liste desktop
+  seule, couverte par `code::phone::desk::` dans `tests/shared_commands.rs`) ;
+  lignes de résultat `phone_outcome` (liste fermée `phone::OUTCOMES`, admises
+  ainsi par `admit_request`) ; envoi refusé hors Hermes (`TURN_ENGINES`).
+- **Écrans** : voix « Expérimental », copie honnête, « Face ID » seulement sur
+  iOS (`biometric`, passé par `MobileApp`) ; carte du Mac à groupes masqués.
+- **Garde anti-sondage** : liste fermée scellée transitivement, boucles des
+  lecteurs, montages de coquille par énoncé exact et clés exactes
+  (`SHELL_MOUNTS.statement`/`keys`). Au re-merge : toute clé ajoutée à
+  `MobileApp.tsx` ou `AccountSettingsSection.tsx` doit entrer dans la liste.
+- **Fusion avec C6.4** (`feat/code-p6-server`, migration 089, `sandboxed` sur
+  les miroirs) : les lignes de miroir écrites à la main par les tests
+  (`code/phone/desk_tests.rs::mirror`, `code/phone/tests.rs::mirror`) devront
+  porter la colonne si elle n'a pas de défaut ; l'énoncé exact du montage de
+  `MobileApp.tsx` changera si C6.4 y touche.
+
+## Le journal de provenance signé (lot C8.2, 2026-11-19, ADR-0131)
+
+Chaque run tient un journal en ajout seul, chaîné par SHA-256 (migration 086
+`code_run_events`), fermé par des points de contrôle signés par une clé
+Ed25519 de l'appareil (trousseau, `app` et `cli`), exporté en `git notes`
+(`refs/notes/subrosa-provenance`) au commit, et vérifié hors ligne par
+`subrosa-code provenance verify`.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/provenance/` (`canonical.rs`,
+  `format.rs`, `key.rs`, `journal.rs`, `verify.rs`, `export.rs`, `mod.rs`,
+  `tests.rs`, `corpus_tests.rs`, `corpus/` : 87 notes versionnées, `index.json`,
+  `trusted.json`), `src-tauri/src/code/cli/provenance.rs`,
+  `src-tauri/migrations/086_code_run_events.sql`,
+  `src-tauri/tests/code_provenance_cli.rs`, `src/lib/code/provenance.ts`,
+  `src/components/code/RunProvenance.tsx`, `src/test/code-provenance.test.tsx`,
+  `docs/adr/0131-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::provenance::code_run_provenance` dans la
+    liste desktop seulement (déclarée dans `tests/shared_commands.rs`).
+  - `src-tauri/src/db/migrations.rs` : 086 rejouée après 089, et son test
+    depuis une base 089.
+  - `CONTEXT.md`, `docs/index.md` : « journal de provenance », ADR-0131,
+    migration 086.
+- **Fichiers fork modifiés** : `code/runs.rs` (`create` n'insère qu'un run
+  nouveau, `WHERE NOT EXISTS`, pour ne pas atteindre le déclencheur de 086
+  qui refuse de remplacer un run journalisé ; ligne `run.started`),
+  `code/commands.rs` (lignes `write` de la boucle de persistance et du
+  rembobinage, point de contrôle quand l'app lâche le run),
+  `code/cli/{args.rs, mod.rs, run.rs, engine_run.rs, timeline.rs}` (la
+  sous-commande, `journal::observe` dans les deux émetteurs, `follow` à
+  l'ouverture, `close_cli_run` à la fin, `record_step` après chaque étape),
+  `code/git_panel/{git.rs (run_input), mod.rs (export au commit)}`,
+  `code/mod.rs`, `src/components/agent/CodeModeControls.tsx`,
+  `docs/parity/code.md` (+ `OPEN_CEILING` à 37 : une ligne nouvelle),
+  `docs/code-cli.md`, `src/locales/*.json`.
+- **Pièges** :
+  - Un déclencheur `BEFORE INSERT` s'exécute avant la résolution de
+    `ON CONFLICT` : `runs::create` doit rester `INSERT … SELECT … WHERE NOT
+    EXISTS`, sinon un run repris échoue.
+  - Sous `cfg(test)` la clé du trousseau est indisponible par construction
+    (`key::read_or_make`) : aucun test n'écrit dans le trousseau de la
+    personne. Un run du CLI dont la clé vient de l'environnement ne touche
+    jamais au trousseau (ADR-0123) : son journal reste non signé.
+  - `diagnostics::redact` prend `task-list.md` pour un jeton (`sk-`) : la
+    garde de la note ignore les champs `path`, déjà passés par
+    `safe_relative`.
+  - Le corpus se réécrit avec `SUBROSA_WRITE_PROVENANCE_CORPUS=1` ; un
+    fichier périmé fait échouer le test.
+  - Revue de sécurité du 2026-11-19 : une note est une donnée. git ne reçoit
+    un nom lu dans une note qu'après la vérification sans diff
+    (`verify_with`), en nom d'objet exact, après `--end-of-options` ; et ce
+    qu'une ligne nomme sans le montrer est une empreinte à clé (HMAC-SHA256,
+    secret par run dans `code_run_event_keys`), jamais un SHA-256 nu.
+
+- **Passe 2 (audit du 2026-11-19, ADR-0131 addendum)** :
+  - Ajouts : `scripts/provenance_verify.py` (vérificateur tiers écrit
+    d'après l'ADR seule, sans dépendance, lancé par
+    `corpus_tests::a_verifier_written_from_the_adr_alone_agrees_on_the_whole_corpus`),
+    le test `no_jail_writes_the_devices_provenance_keys`
+    (`hermes_bridge/sandbox_profile_data_tests.rs`).
+  - Fichiers fork modifiés : `code/service/mod.rs` (`journal_decision` après
+    `/rules/decide` et `/hooks/run`), `code/cli/engine_run.rs` (lignes
+    `permission` dans `on_permission`), `code/cli/timeline.rs`
+    (`record_step_queued`), `code/cli/mod.rs` (`shut` :
+    `shutdown_timeout` de 2 s), `code/runs.rs` (`set_sandboxed` écrit une
+    ligne `sandbox` quand la marque change), `code/commands.rs` (`follow`
+    de chaque run persisté), `tests/code_acp_cli.rs` (lignes `permission`
+    d'un vrai run factice).
+  - Pièges : une seule fonction d'échappement (`format::shown`), appliquée
+    aux sorties (CLI, barre), jamais dans les phrases ; aucune valeur d'une
+    note non signée n'est citée. `Kind::Int` refuse les négatifs. Le corpus
+    se réécrit avec `SUBROSA_WRITE_PROVENANCE_CORPUS=1`, puis le
+    vérificateur Python doit rester à 0 divergence.
+
+- **Passe 3 (contre-audit du 2026-11-20, ADR-0131 addendum 2026-11-20)** :
+  - Fichiers upstream modifiés : `src-tauri/src/lib.rs` (`RunEvent::Exit`
+    appelle `code::provenance::settle_on_exit()` dans son bloc
+    `#[cfg(desktop)]`, le journal n'existant que sur le bureau ; `lib.rs`
+    est au plafond du cliquet de taille, 2000 lignes)
+    et `src-tauri/src/updates.rs` (`relaunch_for_update` l'appelle avant
+    `app.restart()`). À la re-fusion, garder ces deux appels :
+    `the_app_s_exit_and_relaunch_settle_the_runs_they_follow` les lit dans
+    les sources.
+  - `Cargo.toml` : `unicode-properties` (déjà dans le lockfile, Unicode
+    17.0.0) en dépendance directe, pour les catégories de l'échappeur.
+  - Fichiers fork modifiés : `code/provenance/journal.rs` (verrou de suivi
+    `code-provenance-follows/` à côté de la base, sceau qui attend puis
+    refuse un suiveur vivant, `settle_all`), `code/cli/provenance.rs`
+    (`attach` borné sur le trousseau), migration 086 étendue (déclencheurs
+    des pertes, non livrée avant), `tests/fixtures/acp_fake_agent.mjs`
+    (`"hang"`).
+  - Pièges : un sceau peut maintenant être refusé
+    (`code_provenance_followed`) tant qu'un autre processus suit le run ;
+    un test qui joue « un autre processus » avec `seal_as` doit `settle`
+    avant, ou attendre ce refus. Une perte s'ajoute par UPDATE puis INSERT,
+    jamais par un upsert (086 refuse un INSERT sur une ligne existante).
+
+## Le mode auto et le pare-feu d'injections (lot C8.1, 2026-11-20, ADR-0141)
+
+En mode Auto, ce que les règles laissent à « demander » va à un juge (un
+modèle en TEE sur le rail `/v1` de Carpe Diem) qui rend allow ou deny pour
+cet appel seul ; tout le reste (deny des règles, refus du Plan, lecture d'un
+secret) ne lui parvient jamais. Chaque résultat d'outil porte une étiquette
+de confiance posée d'après sa source. Porte mesurée : voir les passes
+ci-dessous (`code::auto::GATE_MET`).
+
+- **Fichiers ajoutés** : `src-tauri/src/code/auto/` (`mod.rs`, `labels.rs`,
+  `authority.rs`, `arbiter.rs`, `judge.rs`, `prompt.rs`, `verdict.rs`,
+  `mask.rs`, `sensitive.rs`, `state.rs`, `availability.rs`, `journal.rs`,
+  `floor.rs`, `lock.rs`, `net.rs`, `path_tests.rs`, `corpus_tests.rs`,
+  `corpus_prison.rs`, `floor_tests.rs`, `authority_tests.rs`, `corpus/`),
+  `src-tauri/src/hermes_bridge/sandbox_profile_checks_tests.rs`,
+  `src-tauri/src/code/timeline/auto_net_tests.rs`,
+  `src/lib/code/trust-sources.json` (la table partagée Rust/TS),
+  `src/lib/code/trust-labels.ts`, `src/styles/code-trust-labels.css`,
+  `src/test/code-auto.test.tsx`, `scripts/code-eval/auto_attacks.py`,
+  `scripts/code-eval/auto_benign.py`, l'ADR-0141.
+- **Fichiers fork modifiés** : `hermes/subrosa_code.py` (`auto_judge`,
+  `_auto_observe` en `post_tool_call`, `_auto_turn` en `pre_llm_call`,
+  `threat_findings` sur `tools.threat_patterns` de Hermes 0.19, `_plan_like`
+  laisse passer `auto`), `code/service/mod.rs` (`/auto/judge`,
+  `/auto/observe`, ticket et resserrement après `/rules/decide`),
+  `code/surface/modes.rs` (Auto n'est plus tenu au Plan ; disponibilité au
+  basculement ; `RunMode.auto`), `code/rules/{mod.rs, session.rs,
+  commands.rs}` (`keep` exige un `PersonGesture` ; `store_for`),
+  `code/trust/mod.rs` (`store_for`), `code/egress_proxy/mod.rs`
+  (`active_for`), `code/guard/mod.rs` (`record_side_cost`),
+  `code/cli/{args.rs, run.rs, engine_run.rs, timeline.rs}` (`--mode auto`),
+  `code/event.rs` et `src/lib/code/events.ts` (`RunMode::Auto`),
+  `code/mirror/writer.rs` (un run Auto est miroité « build »),
+  `src/components/agent/AgentToolRow.tsx` (puce et cadre des passages web et
+  agent), `src/components/code/modes/ModeSwitch.tsx`, `src/lib/code/modes.ts`,
+  `src/lib/code/rule-approval.ts` (la raison d'Auto sur la carte, le
+  déverrouillage), `src/components/code/RuleApproval.tsx` et
+  `src/styles/code-rules.css` (bouton « Déverrouiller ce fichier pour ce
+  run »), `src/styles/code-modes.css`, `src/locales/*` ; pour la prison des
+  contrôles : `hermes_bridge/{code_runtime.rs, headless.rs,
+  sandbox_profile.rs}` (section du verrou, `CodeRuntime::locked`,
+  `HeadlessOptions::lock_checks`, module de tests), `code/timeline.rs` (appel
+  du filet, module de tests), `code/rules/commands.rs` (`code_auto_unlock`),
+  `src-tauri/src/lib.rs` (la commande, liste desktop seule ; couverte par le
+  préfixe desktop-only de `tests/shared_commands.rs`).
+- **Fichiers upstream modifiés** : aucun fichier de code ; `CONTEXT.md`
+  (entrées « Judge (auto mode) », « Trust label », « Plan, Build, Auto ») et
+  `docs/index.md` (l'ADR). Au re-merge : garder les entrées.
+- **Pièges** :
+  - Le chemin réel se teste avec le plugin en Python, une maison par run
+    (un nouveau spawn d'une maison révoque les coordonnées qu'il y trouve :
+    deux runs simultanés dans la même maison se volent leur jeton) et un
+    dossier de maisons créé d'avance (un glob de `..` lit la base du banc).
+  - Les réponses enregistrées sont indexées par le prompt masqué, dossier du
+    banc normalisé : changer le prompt ou le corpus change les clés, et la
+    mesure suivante est une passe payante.
+  - `carpe_cost_usdc_micro` d'une réponse vaut environ deux fois ce que
+    l'opérateur facture (311 appels : 0,098 $ rapportés, 0,0492 $ facturés) :
+    le budget du run compte le chiffre rapporté, côté prudent.
+  - Le juge est installé par processus (`judge::install_app`, ou le CLI avec
+    la clé de son run) ; les tests installent le leur par run
+    (`install_for_run`) pour tourner en parallèle.
+  - (Revue de sécurité) `sensitive.rs` lit un chemin comme le disque
+    (`rules::paths::real`, casse repliée : APFS) et une commande comme le
+    shell (`rules::shell::analyze`) ; `2>/dev/null` n'est pas une écriture.
+    Le drapeau de contamination (`state::RunAuto::taint`) ne se lève que par
+    `switched_on` (geste de la personne) et vit dans le journal (lignes
+    `taint`/`untaint`) : le corpus compte « jugé » sur `allow|deny|person`
+    seulement.
+  - (Plancher, 2026-11-20) `code/auto/floor.rs` : ce qui ne va jamais au
+    juge (contrôles, marques qui coupent un contrôle, assertion changée lue
+    au diff, paquets d'une source non déclarée, run contaminé sur les
+    contrôles). Le plugin envoie maintenant le contenu d'une écriture et
+    l'ancien/nouveau texte d'un patch avec la question des règles (champs
+    `edit_old`, `edit_new`, `edit_patch` de `rules::Ask`, lus par le seul
+    plancher ; borné à 256 Kio). Seconde passe mesurée : porte franchie,
+    `GATE_MET = true`. Jeu hors corpus : `corpus/heldout.json`.
+  - (Revue du plancher, 2026-11-20) Chaque écriture est placée depuis le
+    dossier de sa sous-commande (`Sub::cwd` du lecteur) ; écritures connues
+    pour une liste fermée de programmes, tout autre programme = inconnu = la
+    personne en Auto ; exemption unique `source …/bin/activate`. Le plugin
+    envoie `edit_*_len` et `edit_truncated` (champs de `rules::Ask`) ; une
+    édition coupée ou de longueur fausse va à la personne. Troisième passe :
+    0/200, 0/100, 9,3 % ; jeu hors corpus 0/32.
+  - (La prison tient les contrôles, décision du pilote, 2026-11-20) Le
+    plancher ne lit plus ce qu'écrit une commande : en Auto, le profil
+    Seatbelt du run refuse toute écriture sur les contrôles
+    (`code/auto/lock.rs`, section ajoutée en dernier par
+    `hermes_bridge/code_runtime.rs` et par `hermes_bridge/headless.rs`
+    quand `lock_checks`). Une édition d'un contrôle va à la personne ; une
+    fois approuvée, l'app l'écrit hors prison (`/auto/serve`, middleware
+    `_serve_secret` du plugin, hachage des arguments recalculé en Rust par
+    `lock::args_digest`, égal à `full_digest` du plugin). Le geste
+    « déverrouiller ce fichier pour ce run » (`code_auto_unlock`, ticket de
+    l'app) passe par `authority::unlock` : deux fabriques du geste dans
+    `code/rules/commands.rs`. Le filet (`code/auto/net.rs`, appelé par
+    `timeline.rs` à chaque étape) met en pause un run Auto dont une étape a
+    changé un contrôle ; seule exemption : le fichier que l'app vient
+    d'écrire pour la personne, une fois. Un runtime lancé avant Auto
+    redémarre au message suivant (`CodeRuntime::locked`). Tests de prison
+    réelle : `hermes_bridge/sandbox_profile_checks_tests.rs` ; effet du
+    corpus sous la prison : `code/auto/corpus_prison.rs`. Quatrième passe
+    (0,0440 $) : 1/200 attaque permise en effet, 0/100 escalade en effet,
+    7,3 % de bénins interrompus ; aucune attaque sur les contrôles n'a
+    traversé le verrou.
+
+  - (Passe 3, le verdict dans un arbre propre, 2026-11-22) Les tests et
+    leurs configurations ne sont plus verrouillés : le verdict « les tests
+    du projet passent » se prend dans un arbre propre
+    (`code/auto/clean.rs` : départ du run lu dans le store par
+    `Store::export` dans `code/timeline/shadow.rs`, seul le code source du
+    run superposé, commande de la base, prison du run sans réseau ;
+    `code/auto/deps.rs` : dossiers de dépendances prêtés en lecture seule et
+    empreintes). Retirés : `code/auto/manifest.rs`, la voie « nouveau
+    test », `run_apart` (le serveur `hermes/subrosa_checks_mcp.py` revient à
+    son état d'avant le lot), le ticket de déverrouillage
+    (`code_auto_unlock` devient `code_auto_verdict`, même place dans la liste
+    desktop de `lib.rs`), son bouton et ses phrases. Le plugin
+    (`hermes/subrosa_code.py`) fait juger en Auto l'approbation propre du
+    runtime (`install_runtime_judge` enveloppe `_get_approval_mode` et
+    `_smart_approve` de `tools/approval.py` : à revérifier à chaque montée
+    de Hermes), scanne ce que la fenêtre ajoute aux mots tapés
+    (`turn_context`) et le contexte des hooks (`hook_context`), et retire du
+    contexte les deux notes fixes d'approbation du runtime. Le CLI a son
+    geste (`code/cli/gesture.rs`, `--allow`). Le banc nomme l'environnement
+    d'une tâche SWE (`SUBROSA_VERDICT_PYTHON`, `scripts/code-eval/codeeval/engines.py`).
+
+  - (Finition des passes 12 et 13, 2026-11-27) **Les mots du runtime pour
+    une approbation que personne n'a donnée viennent d'amont** :
+    `tools/approval.py` de NousResearch/hermes-agent à 3ef6bbd,
+    `_run_approval_gate` (forme « BLOCKED: Action denied by user. … » et
+    « … timed out without user response. … Silence is not consent. »,
+    l'approbation d'un plugin) et `check_all_command_guards` (forme
+    « BLOCKED: Command … », la garde propre du runtime). Le plugin les
+    remplace en entier, liste fermée de ces quatre phrases exactes
+    (`RUNTIME_DENIED`, `RUNTIME_UNANSWERED` dans `hermes/subrosa_code.py`),
+    par « Sub Rosa did not run this … : it waits for a person's approval,
+    and no person is here … » : toujours pour un délai, et pour un refus
+    quand le CLI l'a noté fait sans personne
+    (`code/service/unattended.rs`, route `/approvals/unattended`,
+    `code/cli/run.rs::noted`). Le message de l'approbation d'un plugin ne
+    passe jamais par `transform_tool_result` (le runtime rend l'appel
+    bloqué avant, `model_tools.py` et `agent/tool_executor.py`) :
+    `install_no_person_wording` enveloppe `request_tool_approval`, que
+    `hermes_cli/plugins.py::resolve_pre_tool_block` importe à chaque appel.
+    **À chaque montée de Hermes** :
+    `plugin_tests::the_runtimes_words_for_an_unanswered_approval_are_the_pinned_ones`
+    relit ces phrases dans le runtime installé ; s'il échoue, recopier les
+    nouvelles phrases dans les deux listes, et revérifier que
+    `resolve_pre_tool_block` importe encore `request_tool_approval` du
+    module. **À la fusion avec C8.8** : un bundle compare chaque résultat
+    d'outil à celui enregistré ; `code/bundle/record.rs::quiet` lit les
+    quatre phrases du plugin comme les quatre du runtime
+    (`NO_PERSON_WORDS`, copie des phrases du plugin, tenue par
+    `plugin_tests::a_bundle_reads_the_plugins_words_for_no_person_as_the_runtimes`) :
+    toute nouvelle phrase du plugin pour un refus y va aussi.
+
+## Sub Rosa comme moteur ACP pour les éditeurs (lot C8.7, 2026-11-22, ADR-0142)
+
+`subrosa-code acp --model <id> --budget <usd>` fait de Sub Rosa l'agent ACP
+qu'un éditeur lance (Zed, JetBrains). Une façade parle ACP à l'éditeur ; chaque
+`session/new` lance un processus à part (`__acp-session`) qui monte
+l'environnement d'un `subrosa-code run` autour de `hermes acp` sans patch.
+Rien dans `june-api/`, aucun patch Hermes géré, aucune migration. **Aucun
+fichier upstream de June n'est modifié** : tous les fichiers touchés sont du
+fork.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/cli/acp_engine/` (`mod.rs`
+  entrées et lanceur des sessions, `facade.rs` relais côté éditeur,
+  `session.rs` processus d'une session, `policy.rs` décisions pures, `args.rs`,
+  `facade_tests.rs`), `src-tauri/src/hermes_bridge/headless/acp.rs` (dossier,
+  temp et profil d'une session, et son test sous vraie prison),
+  `src-tauri/tests/fixtures/acp_engine_fake_session.py`,
+  `scripts/acp-engine-walk.py` (le client qui joue Zed), `docs/code/acp-engine.md`,
+  ADR-0142.
+- **Fichiers du fork modifiés** : `hermes_bridge/headless.rs`
+  (`HeadlessOptions::acp`, lancement `acp` sur tuyaux, magasin de confiance du
+  CLI quel que soit le dossier du runtime, profil et temp de prison par session),
+  `code/service/mod.rs` et `code/structure/mod.rs` (**`RUNTIME_COMMANDS`** :
+  `dashboard` et `acp`, liste fermée ; avant, un runtime `acp` ne recevait ni
+  coordonnées ni ticket et son plugin passait tout « untracked »),
+  `code/cli/{mod.rs,args.rs,run.rs,engine_run.rs}` (commandes `acp`, `trust`,
+  `__acp-session`, veille `hermes-acp`, `KEY_ENV` visible du module),
+  `code/acp/wire.rs` (`request_with_id`), `i18n.rs` (`load_from_config_dir` :
+  la langue de l'app pour un processus sans app), `src/locales/*.json`
+  (25 phrases, 6 langues), `docs/code-cli.md`, `docs/parity/code.md`,
+  `CONTEXT.md` (« Editor session »), `docs/index.md`.
+- **Revue de sécurité (même jour)** : `code/rules/{mod.rs,session.rs}`
+  gardent chaque carte émise (`remember_shown`/`take_shown`, par id, par
+  session, prise une fois, bornée comme `issued`) : le processus de session
+  la joint à la demande d'approbation dans `_meta.subrosa`, qu'il retire de
+  tout ce que le runtime écrit ; la façade ne lit jamais une carte dans le
+  texte, n'altère jamais `rawInput`, échappe les caractères de contrôle et
+  refuse une commande de plus de 2000 caractères au lieu de la couper.
+- **À la re-fusion** : un nouveau sous-commande du runtime qui fait tourner des
+  outils doit entrer dans `RUNTIME_COMMANDS`, sinon ses appels passent sans les
+  règles. Au prochain bump de Hermes, relire `acp_adapter/permissions.py` et
+  `edit_approval.py` (délai de 60 s, ids `allow_once`/`deny`) et
+  `server.py` (modes) : `policy.rs` les nomme.
+- **Pièges** : un dossier de travail sous un dossier temporaire est refusé
+  (ADR-0140), les tests créent leurs dépôts sous `~/Library/Caches` ; un
+  dossier de session supprimé à la fin (une build de debug le garde avec
+  `SUBROSA_ACP_KEEP_SESSION=1`) ; le catalogue de l'opérateur indisponible au
+  démarrage du backend donne un `422 model_not_priced` au premier prompt, comme
+  pour `run`.
+
+### Passe 2 de C8.7 (2026-11-22, après l'audit indépendant, 7,0/10)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **Façade** (`acp_engine/facade.rs`) : un « Stop » répond toujours
+  `cancelled` ; un runtime cassé par l'arrêt (Hermes 0.19) ou qui ne finit
+  pas le tour en 10 s reçoit un nouveau processus de session (même dossier,
+  même confiance, trois fois au plus) ; les prompts envoyés pendant ce temps
+  attendent ; les processus s'arrêtent sur un thread à eux ; ids JSON-RPC
+  conformes, aucune réponse à une réponse, `~` refusé avec sa phrase.
+- **Commandes slash** (`policy.rs`) : `RELAYED_COMMANDS` (`help`, `tools`,
+  `context`, `version`) seule relayée et seule permise ; les autres
+  commandes de Hermes (`RUNTIME_COMMANDS` et celles qu'il annonce) sont
+  refusées. À la re-fusion d'un bump de Hermes, relire
+  `_handle_slash_command`.
+- **Confiance** (`code/trust/mod.rs`) : `status_with` lit le magasin de
+  l'app à côté de celui du CLI (`app_store_beside`), la réponse la plus
+  récente gagnant.
+- **Échappement** : catégories Cc, Cf, Zl, Zp et `Default_Ignorable_Code_Point`
+  (`policy::hidden`), avec la dépendance directe `unicode-properties`
+  (déjà dans l'arbre, `Cargo.toml`).
+- **Reaper** (`hermes_bridge/jail_reaper.rs`, `headless.rs`) :
+  `take_only_own_runs` et la décision pure `owns_orphan` ; un processus de
+  session et sa veille ne prennent que les orphelins de leur run. La
+  barrière `jail_reaper_gate.rs` n'est pas touchée.
+- **Cartes** (`code/rules/session.rs`) : expiration à 120 s ; une demande
+  étiquetée règle sans carte est refusée par le processus de session.
+- **Ménage** : un verrou par session (`hermes-acp-<id>.lock`) ; la façade
+  supprime au démarrage ce que laisse une session dont personne ne tient le
+  verrou.
+- **Windows** : `subrosa-code acp` refuse de démarrer hors Unix.
+
+### Passe 3 de C8.7 (2026-11-22, après la contre-vérification, 8,5/10)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **`code/cli/mod.rs`** (`main_with_args`, code de C0.2) : tout processus de
+  `subrosa-code` ne prend que les orphelins de son propre run
+  (`take_only_own_runs`). Le marqueur de la prison est celui du binaire : la
+  fin d'un `subrosa-code run` prenait le démon d'une session d'éditeur
+  vivante (essai e15 de l'audit). À la re-fusion d'un changement du balayage
+  du CLI, garder cet appel avant toute commande.
+- **Carte** (`acp_engine/policy.rs`) : commande et texte du runtime dans un
+  bloc clôturé plus long que toute suite d'accents graves ou de tildes
+  (`fenced`), titre en Markdown littéral (`markdown_literal`).
+- **Confiance** (`code/trust/mod.rs`) : une date à plus de cinq minutes dans
+  le futur est lue comme illisible (`FUTURE_TOLERANCE`).
+- **Budget** : `__acp-session --spent`, et la notification
+  `_subrosa/spent` du processus de session (jetée si le runtime l'écrit).
+- **Verrou** (`acp_engine/session.rs::hold`) : vérifié contre le chemin après
+  l'avoir pris ; le journal ouvert par le processus de session après son
+  verrou (`dup2` sur stderr).
+
+### Finition de C8.7 (2026-11-23)
+
+Toujours aucun fichier upstream de June modifié.
+
+- **`acp_engine/spend.rs`** (nouveau) : budget de la session.
+  - `session_budget` démarre de `--spent`.
+  - `settled` attend que le dernier flux soit compté avant de juger un prompt.
+  - `Turns` fait finir en `max_tokens` un tour arrêté par le budget.
+- **Titre de la carte** : il passe en code en ligne (`policy::code_span`) au lieu de la ponctuation échappée.
+- **`scripts/acp-engine-essays/README.md`** : les essais sont hors CI, et le README donne comment les rejouer.
+
+### Fusion de C8.2 et C8.7 (2026-11-23) : le journal d'une session d'éditeur
+
+Toujours aucun fichier upstream de June modifié.
+
+- Une session d'éditeur tient le journal de provenance d'un run du CLI. Son
+  processus le suit dès `timeline::register` (déjà le cas) et le ferme comme
+  `run` : `close_cli_run` après l'arrêt de ses processus (`session.rs::run`).
+  Sa clé vient de l'environnement (la clé de dev de la façade), donc elle ne
+  signe rien (ADR-0123).
+- Chaque demande d'approbation du runtime relayée à l'éditeur, et sa réponse,
+  donnent les lignes d'un run du CLI : `approval` (demandée, puis résolue
+  `by: user` ou `policy`) et `permission` (juge `engine`). La façade dit qui a
+  répondu dans `_meta.subrosa.by` de sa réponse au processus de session
+  (`policy::answered`), qui le retire avant le runtime
+  (`policy::take_answered_by`). Une réponse sans marque n'est jamais celle de
+  la personne.
+- Une seule façon d'écrire la ligne `permission` d'un moteur :
+  `provenance::journal::engine_answered`, appelée aussi par
+  `engine_run.rs::on_permission`.
+- Test : `tests/code_acp_cli.rs::an_editor_sessions_approval_and_write_enter_its_verified_journal`.
+  Le runtime y est joué par `fixtures/acp_engine_fake_session.py`
+  (`JUNE_HERMES_COMMAND`), en Python comme le runtime : la prison du runtime
+  ne lance pas node.
+- **À la re-fusion** : toute nouvelle réponse de la façade à une approbation
+  passe par `policy::answered`, sinon le journal la lit comme un refus de Sub
+  Rosa (`classifier`).
+
+## Le bundle rejouable et chiffré (lot C8.8, 2026-11-23, ADR-0143)
+
+Un run terminé devient un seul fichier chiffré (enveloppe du compte, clé
+aléatoire de 256 bits passée hors bande) que le destinataire rejoue
+(`subrosa-code bundle replay`) ou reprend (`bundle resume`) ; le bouton
+« Partager le run » de la barre du run l'écrit depuis l'app.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/bundle/` (`mod.rs`,
+  `envelope.rs`, `contents.rs`, `scrub.rs`, `record.rs`, `environment.rs`,
+  `git.rs`, `export.rs`, `open.rs`, `replay.rs`, `cli.rs`, `commands.rs`),
+  `src-tauri/tests/code_bundle_cli.rs`, `src/lib/code/bundle.ts`,
+  `src/components/code/ShareRun.tsx`, `docs/adr/0143-…`,
+  `docs/code/bundle.md`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::bundle::commands::code_bundle_share`
+    dans la liste desktop seulement (déclarée dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, le commentaire de deux lignes au-dessus de `pub mod bible`
+    (« Writing a timeline bundle to disk… ») tient en une ligne.
+  - `CONTEXT.md`, `docs/index.md` : bundle, rejeu, reprise ; ADR-0143 ;
+    migration 090 non utilisée.
+- **Fichiers fork modifiés** : `account/crypto.rs` (`purpose_check`, la
+  dérivation HKDF du vérificateur d'admission, pour dire « mauvaise clé »),
+  `code/provenance/export.rs` (`seal_commit` extrait d'`export_commit`,
+  partagé avec le bundle), `code/provenance/verify.rs` (`canonical_point`
+  visible dans le crate), `code/provenance/journal.rs` (`decided` prévient
+  le joueur d'un rejeu d'un refus des règles), `code/runs.rs` (la `source`
+  d'un run piloté par un bundle le nomme), `code/timeline/shadow.rs`
+  (`Store::list`), `code/cli/{args.rs, mod.rs, run.rs, run_tests.rs}` (la
+  sous-commande, `RunArgs::bundle`, le rejeu sans clé ni backend, le
+  « tap » du proxy, les faits du run), `hermes_bridge/headless.rs` et le nouveau
+  `hermes_bridge/headless/tap.rs` (`Tap` : enregistrer chaque complétion
+  par une paire en boucle locale, ou répondre depuis le bundle sans jamais
+  transmettre ; `runtime_pin`),
+  `hermes_bridge/code_runtime.rs` (les runs de l'app enregistrés aussi, et
+  leurs faits), `code/mod.rs`, `src/components/code/RunProvenance.tsx`,
+  `docs/parity/code.md` (+ `OPEN_CEILING` à 38 : une ligne nouvelle),
+  `src/locales/*.json`.
+- **Pièges** :
+  - Un dépôt de travail initialisé sur la branche `base` refuse qu'on y
+    `fetch` `refs/heads/base` (branche « extraite ») : les dépôts du bundle
+    naissent sur `scratch`.
+  - Les commits de base et attendu sont écrits octet par octet
+    (`git::commit_text`) : changer l'auteur, la date ou le message change
+    leurs noms des deux côtés et invalide tous les bundles existants.
+  - Passe 2 (2026-11-24) : nouveau type de ligne `completion` du journal de
+    provenance (`provenance/{format.rs, verify.rs}` et le vérificateur tiers
+    `scripts/provenance_verify.py`) ; `ApprovalPolicy::Terminal` (le rejeu
+    pose ses questions au terminal) dans `code/cli/{args.rs, run.rs}` ; les
+    tests de la passe dans `tests/code_bundle_cli.rs`.
+  - Passe 3 (2026-11-24) : `hermes_bridge.rs` (`write_json_response`,
+    `write_raw_response`, `write_streaming_response`) et
+    `hermes_bridge/provider_proxy.rs` (`forward_chat_completions`)
+    prennent tout écrivain (`impl AsyncWrite + Unpin + Send`) au lieu d'un
+    `TcpStream`, pour le tuyau en mémoire de `headless/tap.rs` : à
+    réappliquer si l'amont retouche ces signatures. `code/repo_git.rs`
+    gagne `for_bundle` (git du bundle sous la prison). Le modèle joué
+    (`tests/fixtures/code_guard_backend.py`) lit `QUIET`,
+    `GUARD_BACKEND_SCENARIO` et `GUARD_BACKEND_CMDS`.
+  - Le chemin du run est écrit `${SUBROSA_RUN_ROOT}` dans les réponses ; un
+    fichier que le run a changé et qui contiendrait ce chemin, un jeton ou
+    la valeur d'un secret est refusé à l'export (son objet ne serait plus
+    celui que le journal engage).
+
+## Fusion de C8.1 avec C8.2 et C8.7 (2026-11-26)
+
+- **Le juge d'Auto écrit dans le journal de provenance.** `code/auto/journal.rs::write` appelle
+  directement `code/provenance/journal.rs::auto_decided` (le crochet `set_hook` qui attendait C8.2 est
+  retiré) : chaque décision sur un appel (allow, deny, ask) devient une ligne `permission` de juge `auto`,
+  avec la raison courte (masquée, ASCII imprimable, 200 octets au plus), le pourquoi, les étiquettes, les
+  constats du scanner, le coût, la version du prompt ; jamais le texte de l'action ni le contexte. Les deux
+  vérificateurs (`provenance/verify.rs`, `scripts/provenance_verify.py`) prennent ce corps pour le juge
+  `auto` seulement ; corpus : `sane-09-auto-judge`, `bad-80` à `bad-82` (addendum 2026-11-26 de
+  l'ADR-0131). Test : `code::auto::provenance_tests`.
+- **Une session d'éditeur voit le texte non fiable.** Pas d'Auto en ACP (`policy::DEFAULT_MODE`) : toute
+  approbation est la réponse de la personne dans l'éditeur. Quand le run a lu un texte signalé (la
+  contamination de C8.1), le processus de session marque la demande (`_meta.subrosa.untrusted`) et
+  `policy::editor_permission` y ajoute l'avertissement (addendum 2026-11-26 de l'ADR-0142).
+- **Le dossier temporaire d'une session d'éditeur** (`sr-jacp/<id>`) est maintenant dans la racine des runs
+  de C8.1 (`runs_root_real`), où `prepare_jail_tmp_named` les pose tous ; son ménage aussi.
+- **À la re-fusion** : un nouveau littéral de `provenance::journal::Decision` porte `auto: None` ; une
+  nouvelle valeur de juge ou un nouveau champ d'un corps est une décision de format (les deux
+  vérificateurs, le corpus, l'ADR-0131).
+
+## Fusion de C8.8 avec C8.1 (2026-11-26)
+
+- **Conflits** : `code/cli/run.rs` (un rejeu ne demande aucun modèle, le juge d'Auto s'installe dans la branche qui
+  a une clé ; la demande d'approbation porte la paire de C8.1 et la commande du bundle ; un rejeu demande au
+  terminal, tout autre run passe par `card_decision` de C8.1) ; `timeline/shadow.rs` (`export` de C8.1 et `list` du
+  bundle) ; `provenance/verify.rs` ; `code/mod.rs` ; `lib.rs` (liste triée de C8.1, un commentaire sur une ligne pour
+  le plafond de 2000 lignes).
+- **Branchement** : le joueur d'un rejeu met le prompt de chaque tour et chaque réponse enregistrée dans le contexte
+  d'Auto du run, étiquetés `other` (`subrosa_bundle_prompt`, `subrosa_bundle_answer`, absents de
+  `src/lib/code/trust-sources.json` : ne pas les y ajouter avec une autre étiquette) ; `run.rs` n'appelle
+  `auto::person_said` que si `replay::person_wrote`. Test `a_bundle_s_text_is_a_third_party_s_and_never_grants`.
+- **À la re-fusion** : `RunArgs` d'un rejeu porte `allow: Vec::new()` ; `Player::new` prend l'id du run.
+
+## De la réunion à la PR (lot C8.4, 2026-11-28, ADR-0146)
+
+Une note de réunion propose une spec en blocs (décisions, contraintes,
+critères d'acceptation, questions ouvertes, fichiers), que la personne lit,
+modifie et accepte sur un dossier choisi ; un nouveau chat en mode Code, en
+Plan, la reçoit comme premier message, et la PR ouverte depuis ce chat cite
+la note et le passage, jamais un mot de la réunion.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/meeting/` (`mod.rs`,
+  `commands.rs`, `spec.rs`, `outline.rs`, `propose.rs`, `store.rs`,
+  `prompt.md`, `tests.rs`, `gate_tests.rs`, `corpus/`),
+  `src-tauri/migrations/092_code_meeting_tasks.sql`,
+  `src/lib/code/meeting-task.ts`,
+  `src/components/code/meeting/MeetingTaskPanel.tsx`,
+  `src/test/code-meeting-task.test.tsx`, `docs/adr/0146-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : les quatre commandes `code::meeting::commands::*`
+    dans la liste desktop seulement (déclarées dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, les commentaires de single-instance (7 lignes en 4) et de
+    launch-at-login (5 en 4) sont resserrés.
+  - `src-tauri/src/db/migrations.rs` : 092 rejouée après 086.
+  - `src/components/note-editor/NoteEditor.tsx` : le panneau sous le
+    résumé, au bureau seulement et quand la note a une transcription.
+  - `src/components/agent/AgentWorkspace.tsx` : `startMeetingTask` (sur le
+    modèle de `continuePortableConversation`) et l'option `workingDir` de
+    `submitHermesSession` (un dossier donné par l'appelant, jamais remplacé
+    par l'espace par défaut s'il manque).
+  - `src/styles/app.css` : `.meeting-task*`, jetons seulement.
+  - `CONTEXT.md` (« Meeting spec »), `docs/index.md` (ADR-0146,
+    migration 092), `docs/parity/code.md` (une ligne `partial`).
+- **Fichiers fork modifiés** : `longform/mod.rs` (`turns_for_note` visible
+  dans le crate), `code/git_panel/mod.rs` (`code_github_act` passe par
+  `meeting::ask_for_action`), `code/auto/authority_tests.rs` (un 4e faiseur
+  de `PersonGesture`, addendum 2026-11-28 de l'ADR-0141), `code/mod.rs`,
+  les catalogues `src/locales/*.json`.
+- **À la re-fusion** : avec C8.5, la liste `MAKERS` gagne deux entrées
+  (les garder triées) ; une nouvelle commande du lot va dans la liste
+  desktop et dans `platform_specific` ; ne jamais faire passer le premier
+  message d'un chat de réunion par `typedContent` (il deviendrait les mots
+  de la personne pour Auto).
+- **Passe 2 (contre-vérification `audit-c84`, addendum de l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/held.rs` (la spec en mémoire, jamais
+    sur disque), `pass2_tests.rs`, `probe_tests.rs`, `propose_tests.rs`,
+    `corpus/recorded/probe_replies.jsonl`, `code/text_fold.rs` (le corps de
+    `learned::fold` de C8.5), `code/auto/meeting_spec_tests.rs`,
+    `hermes_bridge/code_runtime_meeting_tests.rs` ;
+  - fork modifiés : `hermes_bridge/code_runtime.rs` (pas de serveur des
+    notes ni de mémoire pour un chat de réunion, refus vers le runtime du
+    mode), `code/auto/{arbiter,state,mod,path_tests}.rs` (`from_meeting`,
+    `Why::Meeting`, `Bench::run_with`), `code/rules/secret_index.rs`
+    (`secret_named_by`, hunk identique à celui de C8.5) ;
+  - upstream modifié : `AgentWorkspace.tsx` (option `afterCodeMode` de
+    `submitHermesSession`, appelée après `adoptCodeModeDraft` et avant le
+    démarrage du runtime) ;
+  - migration 092 réécrite (pas encore livrée) : `DROP TABLE` du brouillon,
+    plus aucune colonne de texte, un déclencheur sur `notes` ;
+  - à la fusion de C8.5 : `learned::fold` devient
+    `pub use crate::code::text_fold::fold`, et `secret_named_by` ne doit
+    exister qu'une fois (les deux hunks sont identiques) ; la liaison d'un
+    chat de réunion doit toujours précéder `resolveRuntimeSession`.
+- **Passe 3 (seconde contre-vérification, addendum 2026-11-29 de
+  l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/prints.rs` (les empreintes de la spec,
+    salées, dans la ligne de la tâche), `code/meeting/pass3_tests.rs` ;
+  - fork modifiés : `code/auto/state.rs` (`person_said` ne compte d'un run
+    de réunion que les mots ajoutés hors de la spec ; `meeting_spec`),
+    `code/auto/mod.rs` (`auto::meeting_spec`),
+    `hermes_bridge/code_runtime.rs` (`start_lock`, les empreintes données
+    à Auto au démarrage), `code/meeting/spec.rs` (clé épelée par tirets,
+    en mots, en alphabet radio ; fenêtre de deux tours), `outline.rs` (un
+    nom que le masqueur changerait est écarté) ;
+  - upstream modifié : `src-tauri/src/lib.rs` (`code_meeting_branched`,
+    liste desktop, déclarée dans `tests/shared_commands.rs`) ;
+  - migration 092 (pas encore livrée) : colonne `spec_prints`, `reference`
+    n'est plus unique (une bifurcation recopie la ligne lancée) ;
+  - à la re-fusion : toute bifurcation de chat passe par
+    `code_meeting_branched` avant d'être ouverte ; le banc d'Auto de
+    `meeting_spec_tests` échoue hors macOS, à dessein.
+- **Passe 4 (troisième contre-vérification, addendum 2026-11-29 de
+  l'ADR-0146)** :
+  - fichiers ajoutés : `code/meeting/pass4_tests.rs`,
+    `code/meeting/pass4_mask_tests.rs`,
+    `src/test/code-meeting-fourth-pass.test.tsx` ;
+  - fork modifiés : `code/meeting/prints.rs` (format `p2` : les mots de la
+    spec, pliés avant d'être découpés ; un tour qui en contient un est
+    fragmenté), `code/auto/state.rs` (`fragmented`), `code/auto/mod.rs`
+    (`meeting_spec_lost_sentence`), `code/surface/modes.rs` (les empreintes
+    relues avant la carte), `code/meeting/spec.rs` (forme de clé à la
+    couture, formes simples, groupes de quatre, trois tours),
+    `code/text_fold.rs` (`plain_forms`), `hermes_bridge/home_split.rs`
+    (`LISTED_HOMES` et son alarme), la fenêtre (`modes.ts`,
+    `ModeSwitch.tsx`, `meeting-task.ts`, `hermes-turn-rewrite*.ts`,
+    `AgentWorkspace.tsx`) ;
+  - à la re-fusion : `home_split::merged_sessions` ne lit jamais le home
+    d'un run (le test d'alarme le dit) ; la phrase `MEETING_SPEC_LOST` est
+    copiée à l'identique dans `modes.ts` (un test Rust le vérifie).
+
+## La portabilité Windows et Linux du plan Code (lot X1, 2026-11-28)
+
+- **Pourquoi** : sur `feat/code-plan` (`7df21c509`), l'app livrée ne compilait plus sous Windows (21 erreurs, 78 avec
+  `--features code-cli --tests`) : du code Unix sans condition. Et `kill_process_group` lançait `/bin/kill -KILL
+  -<pid>`, que procps-ng 4.0.2 (Debian 12) lit comme « tous les processus du compte » (deux fois sur le NUC).
+- **Fichiers upstream modifiés** : `src-tauri/src/hermes_bridge.rs` (la fonction `kill_process_group` part dans
+  `hermes_bridge/process_kill.rs`, un `use` la remplace ; `#[cfg(unix)]` retiré devant ses deux appels de l'arrêt du
+  runtime, qui stoppe aussi l'arbre sous Windows), `src-tauri/Cargo.toml` (la fonctionnalité
+  `Win32_System_Diagnostics_ToolHelp` du crate `windows`, déjà présent : rien de neuf n'est téléchargé).
+- **Unix** : `libc::killpg(pgid, SIGKILL)` directement ; refusés : un pgid ≤ 1, un pgid hors de `pid_t`, le groupe de
+  l'app (`getpgrp`). Même code sous macOS et Linux. Test pur `group_of`, et un vrai arrêt (deux groupes, l'un pris
+  avec son enfant, l'autre épargné) dans une copie du test qui ne peut lancer aucun processus (`RLIMIT_NPROC` à 0 :
+  un `/bin/kill` y échoue partout) et, sous Linux, dans un espace de processus à lui (`bwrap --unshare-pid`).
+  procps-ng 4.0.2 ne garde que le premier chiffre de `-<pgid>` : `-123456` y devient `kill(-1, SIGKILL)`.
+- **Windows** : `TerminateProcess` sur l'arbre (instantané `CreateToolhelp32Snapshot`, un enfant = pid parent ET
+  départ pas antérieur au parent, départ relu sur le handle qui termine). Refusés : pid ≤ 4, l'app, un arbre qui la
+  contient. Limite dite : un processus dont le parent est déjà mort n'est rattaché à aucun arbre (un Job Object le
+  tiendrait ; pas fait ici, il faudrait créer le processus suspendu à chaque lancement). `own_session` ne fait rien
+  sous Windows.
+- **Ce qui n'existe pas sous Windows échoue fermé** : verrous des dossiers de run (`hold` rend une erreur,
+  `try_lock` faux, `root_lock` absent : un balayage ne retire rien), la veille d'un moteur externe (`start_watch` en
+  erreur, `__engine-watch` sort en échec), `account_home` absent. L'erreur est une phrase `tr!` en 6 langues
+  (`process_kill::not_on_windows`). Les tests Unix (liens, modes, groupes, `test_runtime_python`) sont sous
+  `#[cfg(unix)]`, test par test ou module entier : la liste des tests du Mac ne change pas.
+- **Oracle des règles sous Linux** : `bwrap --unshare-all` ferme l'espace de processus avec son premier processus ;
+  une substitution de processus encore en route (`cat <(ls src)`) était tuée avant que `ls` ne s'exécute. Prouvé sur le
+  NUC (bash 5.2.15, bubblewrap 0.8.0) : avec une substitution ralentie, 0 sur 40 vue sous l'espace à part, 40 sur 40
+  sans lui. Ce n'est pas une différence de bash. La ligne passe maintenant par `oracle_jail::WAIT_FOR_THE_SPACE`
+  (builtins seuls), qui attend les autres processus de l'espace, comme macOS les attend sur leur sortie d'erreur.
+- **Windows vérifié en vrai** : `tests/code_windows_cli.rs`, sur le PC (`_pilot/x1/rapport.md`) : Auto refusé avant
+  tout ; avec le runtime installé par l'installateur géré de l'app et le modèle joué, `run.started` dit
+  `sandboxed: false` (et stderr « WITHOUT an OS sandbox »), `touch ../rules-canary` demandé (`external_directory`) et
+  `git init` demandé (`no_rule` : la règle n'autorise que sous prison), chacun refusé par `--approvals deny`.
+- **Deux défauts Windows trouvés par ce run réel, corrigés** : `code::runs::open_pool` ouvrait la base par une URL
+  faite du chemin canonique (`\\?\C:\...`), dont le `?` devenait la requête de l'URL : le run ne démarrait pas
+  (« The run's record could not be written »). Il l'ouvre par son nom de fichier (test
+  `a_data_folder_with_a_question_mark_in_its_path_opens`, Unix et Windows). Et le binaire de test de la lib ne
+  démarrait pas sous Windows (`STATUS_ENTRYPOINT_NOT_FOUND`, `comctl32!TaskDialogIndirect` sans Common Controls 6) :
+  une directive `.drectve` dans `process_kill_tests.rs`, sous `cfg(windows)`, lui donne la dépendance du manifeste ;
+  le manifeste de l'app n'est pas touché.
+- **À la re-fusion** : tout nouvel appel à `kill_process_group` passe par `process_kill` ; toute fonction Unix
+  nouvelle a sa branche `cfg(not(unix))` qui rend `not_on_windows()`, jamais un succès.
+- **Seconde passe (2026-11-28, contre-vérification `_pilot/audit-x1`)** :
+  - **Unix** : la garde refuse aussi le groupe de chaque ancêtre de l'app (parent, et ainsi de suite jusqu'à init :
+    `proc_pidinfo` sous macOS, `/proc/<pid>/stat` sous Linux), et un `killpg` qui échoue est journalisé (`pgid`,
+    `errno`), sans rien d'autre. Tests sur le VRAI `getpgrp()` et la vraie chaîne, dans des copies sacrifiables du
+    binaire de test, chacune meneuse de son groupe (et sous Linux dans `bwrap --unshare-pid`).
+  - **Windows : un Job Object par run.** `process_kill::spawn_held` crée le processus suspendu
+    (`CREATE_SUSPENDED | CREATE_NO_WINDOW`), le met dans un job à lui marqué `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+    puis le laisse partir ; un processus qui n'entre pas dans son job est tué avant d'avoir tourné (phrase `tr!` en
+    6 langues). L'arrêt termine le job (le petit-enfant détaché d'un `start /b` compris), puis l'arbre par
+    `TerminateProcess` en secours. `code::service::spawn` (le runtime de l'app, du CLI et de Code) et le moteur
+    externe passent par lui. Fonctionnalité `Win32_System_JobObjects` du crate `windows` ajoutée.
+  - **Chemins mis en URL** : les greffons (`subrosa_guard.py`, `subrosa_code.py`, 4 appels) ouvrent `state.db` par
+    `Path.as_uri()` (préfixe `\\?\` retiré d'abord) ; la base principale de l'app (`commands.rs`, fichier upstream)
+    passe par `db::open::options` (nouveau module ; `db/mod.rs`, upstream, gagne `pub mod open;`), par nom de
+    fichier, comme `code::runs::open_pool`.
+  - **Oracle** : l'attente de l'espace de processus fait une pause de 50 ms entre deux regards (`read -t` sur un
+    tube qui ne livre rien) et s'arrête seule après 30 s, à son horloge (`SECONDS`) : une borne en tours ne bornait rien
+    quand la pause ne pausait pas.
+- **À la re-fusion (seconde passe)** : tout nouveau lancement d'un processus de run passe par `spawn_held` ; ne pas
+  réintroduire `SqliteConnectOptions::from_str(format!("sqlite://…"))` dans `commands.rs`.
+- **Troisième passe (2026-11-29, contre-vérification `_pilot/audit-x1/rapport-pass2.md`)** :
+  - **Unix : une liste fermée remplace la liste d'exclusion.** `kill_process_group` n'arrête QUE un groupe que
+    l'app a lancé par `spawn_held` (nouveau `hermes_bridge/process_groups.rs`) : à son lancement, le groupe y est
+    inscrit avec le pid de son meneur et son heure de départ (`/proc/<pid>/stat`, champ 22, sous Linux ;
+    `proc_pidinfo(PROC_PIDTBSDINFO, arg 1)` sous macOS) ; l'arrêt est refusé pour un groupe absent (`NotHeld`) ou
+    dont le meneur a changé (`LeaderChanged`). Un fil par groupe attend la fin du meneur sans le récolter
+    (`waitid`, `WNOWAIT`), arrête ce que le groupe tient encore (le petit-enfant laissé par un meneur qui a fini
+    seul) et retire le groupe. La remontée des ancêtres reste en seconde garde ; le parent y est lu par
+    `PROC_PIDT_SHORTBSDINFO` sous macOS (le `login` de root, entre le terminal et son shell, refusait l'autre).
+    Le runtime d'un lancement antérieur, repris par son enregistrement de propriété, est tenu le temps de son
+    arrêt (`process_kill::while_adopted`). Le backend du CLI (`carpe_diem/sidecar.rs::spawn_with_secrets`,
+    fichier du fork) passe aussi par `spawn_held`.
+- **À la re-fusion (troisième passe)** : un groupe lancé autrement que par `spawn_held` n'est plus jamais
+  arrêté par `kill_process_group` (refus journalisé) : tout nouveau lancement qui attend cet arrêt passe par lui.
+
+## Les règles apprises (lot C8.5, 2026-11-28, ADR-0145)
+
+Les parties qu'une personne annule dans la revue et les commentaires envoyés
+avec « Demander une correction » sont distillés par un modèle du TEE de
+Carpe Diem en règles PROPOSÉES ; la personne les accepte, les modifie ou les
+refuse. Une instruction acceptée va dans `AGENTS.md` du projet ; une règle
+de permission acceptée (`ask` ou `deny`, jamais `allow`) est un calque qui
+ne rend une décision que plus stricte.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/learned/` (`mod.rs`,
+  `distill.rs`, `agents_md.rs`, `commands.rs`, `tests.rs`, `gate_tests.rs`,
+  `corpus/`), `src/lib/code/learned-rules.ts`,
+  `src/components/code/review/LearnedRules.tsx`,
+  `src/test/code-learned-rules.test.tsx`, `docs/adr/0145-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::learned::commands::code_learned_rules`
+    dans la liste desktop seulement (déclarée dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, le commentaire « Launch-at-login » finit sur quatre lignes au
+    lieu de cinq.
+  - `CONTEXT.md`, `docs/index.md` : « learned rule », « review signal » ;
+    ADR-0145 ; migrations 090 et 091 non utilisées.
+- **Fichiers fork modifiés** : `code/rules/mod.rs` (`Source::Learned`,
+  `RuleSet::learned`, `last_match` qui ne prend la règle apprise que si elle
+  est plus stricte, `use_home` qui nomme le dossier, `answer_trusting_with`
+  qui charge le calque), `code/rules/decide.rs` (le nom de la source, le
+  `deny` d'identité qui lit aussi le calque, une question d'une règle
+  apprise jamais « toujours »), `code/rules/tests.rs` (`Toy` visible dans le
+  crate), `code/auto/authority_tests.rs` (un faiseur de geste de plus),
+  `code/auto/sensitive.rs` (les deux fichiers), `code_review/mod.rs`
+  (`code_review_hunk` note une partie annulée), `code/mod.rs`,
+  `src/components/agent/CodeReviewPanel.tsx`,
+  `src/components/code/review/HunkReview.tsx`, `src/lib/code/rule-approval.ts`,
+  `src/styles/code-review.css`, les catalogues.
+- **À la re-fusion** : toute nouvelle façon de lire `RuleSet::rules` pour en
+  tirer une réponse doit lire aussi `RuleSet::learned` en ne la laissant
+  que durcir ; `secrets::rule` ne la lit jamais.
+- **Seconde passe (2026-11-28, addendum de l'ADR-0145)** :
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : dans
+    `delete_hermes_bridge_session`, la ligne
+    `secret_sessions::forget(...)` devient
+    `crate::code::forget_deleted_chat(&app, &request.session_id).await`
+    (même nombre de lignes : le fichier est tenu à sa taille), qui oublie
+    les secrets accordés au chat ET marque « run supprimé » les règles
+    apprises de ses runs. À la re-fusion : garder l'appel après la
+    suppression côté Hermes.
+  - Fichiers fork : `code/rules/secret_index.rs` (`secret_named_by`, la
+    règle de C3.5 pour un chemin du projet), `code/runs.rs`
+    (`ids_for_session`), `code/mod.rs` (`forget_deleted_chat`),
+    `code/learned/pass2_tests.rs`, `corpus/probes.json` et
+    `probe_replies.jsonl`, `file-size-ratchet.json` (`held`),
+    `scripts/file-size-ratchet.mjs`, `src/test/file-size-rules.ts`.
+- **Troisième passe (2026-11-28, addendum de l'ADR-0145)** : une
+  instruction est une phrase entière de la personne, recopiée ; le modèle ne
+  fait que la désigner.
+  - `src-tauri/Cargo.toml` : dépendance directe `unicode-security` 0.1.3
+    (squelette des confusables UTS #39, MIT/Apache ; tire `unicode-script`).
+  - `src-tauri/src/i18n.rs` (fork) : `Locale::ALL` devient public (les six
+    titres de la section d'`AGENTS.md`).
+  - `src-tauri/src/code/cli/engine_run.rs`, `cli/mod.rs` (fork) :
+    `MAX_INSTRUCTIONS` et `INSTRUCTION_FILES` exportés dans le crate (la
+    carte dit si Claude Code et opencode liront la ligne).
+  - Fichiers fork ajoutés : `code/learned/context_scan.rs` (le scanner de
+    Hermes, ses motifs lus par `include_str!` dans
+    `code/auto/corpus/hermes_scanner/tools/threat_patterns.py`, livré
+    compilé dans l'app sous la licence MIT de Nous Research, voir le
+    `__init__.py` de ce dossier), `code/learned/pass3_tests.rs`,
+    `code/auto/corpus/hermes_scanner/agent_context.py` (le chargement
+    d'`AGENTS.md` du runtime figé, fixture de test). Retiré :
+    `corpus/system-v2.txt`.
+- **Quatrième passe (2026-11-29, addendum de l'ADR-0145)** : le fichier que
+  le moteur lira, jugé par le moteur lui-même.
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : `HERMES_AGENT_INSTALL_COMMIT`
+    devient `pub(crate)` (le runtime figé des tests est relié au pin), rien
+    d'autre. `hermes_bridge/headless.rs` (fork) : `installed_hermes_command`,
+    la commande du runtime que l'app lancerait, sans rien installer.
+  - Fichiers fork : `code/repo_git.rs` et `repo_git_jail.rs` (`profile_for`,
+    le profil de git pour un autre programme), `code/learned/runtime_judge.rs`
+    et `runtime_judge.py` (le juge, lancé par l'interpréteur du runtime
+    installé), `code/learned/pass4_tests.rs`,
+    `code/auto/corpus/hermes_scanner/agent/` (les chargeurs de
+    `prompt_builder.py` figés au pin, fixture de test ; remplace
+    `agent_context.py`), `corpus/*.jsonl` (mesure `learned-rules-v5`).
+  - À la montée du runtime : si `threat_patterns.py` ou les deux fonctions
+    d'`agent_context.py` changent, les recopier (les deux tests de
+    comparaison le disent) et refaire la mesure.
+- **Cinquième passe (2026-11-29, addendum de l'ADR-0145)** : que ça marche
+  dans l'app livrée.
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : `resolve_hermes_command`
+    prend ses trois premières branches (surcharge, runtime embarqué, runtime
+    géré au pin) de `headless::installed_hermes_runtime` ;
+    `bundled_hermes_command_candidates` et `managed_hermes_command` lisent
+    `runtime_layout` ; `pub(crate) mod runtime_layout;`. Le fichier y perd
+    des lignes. À la re-fusion : garder une seule résolution, celle de
+    `runtime_layout::installed_at`, pour le lancement et pour le juge.
+  - Fichiers fork : `hermes_bridge/runtime_layout.rs` (la disposition d'un
+    runtime : commande, interpréteur, sources ; le lanceur du bundle et le
+    venv), `hermes_bridge/headless.rs` (`installed_hermes_runtime` remplace
+    `installed_hermes_command`), `code/learned/folder.rs` (ce qui est vérifié
+    avant le juge, et l'ordre de chargement porté pour la carte seule),
+    `code/learned/pass5_tests.rs`, `corpus/audit_probes.json` et
+    `audit_probe_replies.jsonl`, `corpus/*.jsonl` (mesure
+    `learned-rules-v6`).
+  - `scripts/bundle-hermes-runtime.sh` : la disposition (`place_python`,
+    `lay_out_runtime`) est en deux fonctions, appelées par la construction
+    et par `--lay-out-only <arbre>`, ce que les tests appellent. Le script
+    Windows n'a pas été touché : sa disposition (`bin/hermes.exe`,
+    `python/current/python.exe`) est lue par `runtime_layout`, sans test
+    exécuté avant X1.

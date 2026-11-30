@@ -10,9 +10,12 @@ then the task's hidden check. One JSON line per (task, pass) in `--out`.
     uv run scripts/code-eval/run.py --suite gate20 --model kimi-k2-7-code \\
         --passes 2 --engine subrosa --budget-per-task 0.50
 
-THIS SPENDS MONEY on the Carpe Diem key. `--max-total-usd` stops starting
-new tasks once the results file reaches that total. Re-running the same
-command resumes: tasks already scored in `--out` are skipped.
+THIS SPENDS MONEY on the Carpe Diem key. `--max-total-usd` reserves each
+task's `--budget-per-task` before starting it (lot C8.1, pass 6): a task
+starts only when the total left, after what was spent and what the tasks
+in flight reserved, holds a whole task's budget, so the series never goes
+over the total. Re-running the same command resumes: tasks already scored
+in `--out` are skipped.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import datetime as dt
 import fcntl
 import queue
 import sys
+import threading
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
@@ -120,17 +124,35 @@ def main(argv: list[str] | None = None, engine_factory=engines.make) -> int:
     slots: queue.Queue[int] = queue.Queue()
     for slot in range(args.jobs):
         slots.put(slot)
+    reserving = threading.Lock()
+    in_flight = [0]
+
+    def reserve() -> bool:
+        """A task's budget, reserved before it starts, or no start."""
+        if args.max_total_usd is None:
+            return True
+        with reserving:
+            left = args.max_total_usd - spent(out) - in_flight[0] * args.budget_per_task
+            if left < args.budget_per_task:
+                return False
+            in_flight[0] += 1
+            return True
 
     def work(item):
         task, pass_index = item
-        if args.max_total_usd is not None and spent(out) >= args.max_total_usd:
+        if not reserve():
             return None
-        slot = slots.get()
         try:
-            record = run_one(task, pass_index, engine, run_name, slot)
+            slot = slots.get()
+            try:
+                record = run_one(task, pass_index, engine, run_name, slot)
+            finally:
+                slots.put(slot)
+            results.append(out, record)
         finally:
-            slots.put(slot)
-        results.append(out, record)
+            if args.max_total_usd is not None:
+                with reserving:
+                    in_flight[0] -= 1
         verdict = "error" if record.get("bench_error") else ("PASS" if record.get("resolved") else "fail")
         cost = record.get("cost_usd")
         print(

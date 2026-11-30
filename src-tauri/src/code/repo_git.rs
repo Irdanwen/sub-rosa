@@ -939,6 +939,24 @@ pub fn for_clone(dest_parent: &Path, protocol: &str, source: Option<&Path>) -> C
     command
 }
 
+/// Git on a shared bundle's own repositories (lot C8.8, ADR-0143, third
+/// pass): every layer of [`base`] (the closed list of variables, no system
+/// or global configuration, every key of [`NEUTRAL`], `core.hooksPath` on
+/// the null device), the attributes of the empty tree alone (never a
+/// `.gitattributes` the bundle carries), and on macOS the profile `jail`:
+/// no network, writes only where the caller names. No `GIT_DIR`: the
+/// caller names its repository. `overrides` come last.
+#[must_use]
+pub(crate) fn for_bundle(overrides: &[(String, String)], jail: Jail) -> Command {
+    let mut all = vec![("core.attributesFile".to_string(), null_device().to_string())];
+    all.extend(overrides.iter().cloned());
+    let mut command = base(None, &all, &jail);
+    command
+        .env_remove("GIT_DIR")
+        .env("GIT_ATTR_SOURCE", EMPTY_TREE_SHA1);
+    command
+}
+
 /// Git on the person's repository itself, for what the app writes there at
 /// the person's request (the git panel, lot C5.1): their index, their
 /// objects, their refs, and with `writes_tree` their working tree (a stash,
@@ -1643,6 +1661,8 @@ mod global;
 
 #[path = "repo_git_jail.rs"]
 mod jail;
+#[cfg(target_os = "macos")]
+pub(crate) use jail::profile_for;
 pub use jail::Jail;
 #[cfg(test)]
 pub(crate) use jail::GIT_COMMANDS;
