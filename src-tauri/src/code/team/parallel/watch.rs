@@ -115,6 +115,7 @@ impl Escape {
             "chain" => {
                 format!("This task's tree changed while no turn of its own was open ({names}).")
             }
+            "limit" => format!("The tree cannot be checked whole: {names}."),
             _ => format!("The turn wrote in the tree of another task ({names})."),
         }
     }
