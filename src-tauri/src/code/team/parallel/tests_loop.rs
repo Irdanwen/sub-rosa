@@ -93,8 +93,15 @@ async fn disjoint_cards_work_at_once_each_in_its_own_tree_and_merge_in_series() 
     assert_eq!(sh(&b.root, &["status", "--porcelain"]), "");
     assert_eq!(sh(&b.root, &["rev-list", "--count", "HEAD"]), "5");
     for tree in super::tests_support::trees_of(&b).await {
-        assert_eq!(tree.phase, Phase::Cleaned, "{}", tree.task_id);
-        assert!(!tree.path().exists());
+        // Where there are no descriptors (Windows) a merged folder is left
+        // for the person to remove, and said so.
+        #[cfg(unix)]
+        {
+            assert_eq!(tree.phase, Phase::Cleaned, "{}", tree.task_id);
+            assert!(!tree.path().exists());
+        }
+        #[cfg(not(unix))]
+        assert!(matches!(tree.phase, Phase::Merged | Phase::Cleaned));
     }
     // The verdict never sat on the builder's family.
     let builder = crate::code::team::roles::family_of(&builder_turns(&fx)[0].model).unwrap();
@@ -232,7 +239,8 @@ async fn a_turn_that_writes_outside_its_tree_pauses_its_card_and_the_pilot_seria
     op.writes(&copy, &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
     let (last, _) = window(&b, &fx, &op).await;
     assert_eq!(last, Drove::Finished);
-    // The old tree was given up, never merged, and is gone.
+    // The old tree was given up, never merged, and (where it can be) gone.
+    #[cfg(unix)]
     assert!(!old.path().exists());
     assert_eq!(
         std::fs::read_to_string(b.root.join("src/b.rs")).unwrap(),

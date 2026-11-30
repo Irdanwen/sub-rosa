@@ -298,16 +298,19 @@ async fn a_ready_tree_whose_folder_is_gone_is_never_made_again() {
         .unwrap_err();
     assert_eq!(error.code, "code_team_tree_lost");
     assert!(!tree.path().exists(), "nothing was made in its place");
-    // The folder replaced by another one is not the one made either: the
-    // made one is moved away and kept, so the new one cannot take its inode
-    // (ext4 hands a freed inode out again at once).
-    let second = ensure(&b, &ids[1]).await;
-    std::fs::rename(second.path(), b.dir.path().join("moved-away")).unwrap();
-    std::fs::create_dir_all(second.path()).unwrap();
-    let error = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[1])
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, "code_team_tree_lost");
+    #[cfg(unix)]
+    {
+        // The folder replaced by another one is not the one made either: the
+        // made one is moved away and kept, so the new one cannot take its inode
+        // (ext4 hands a freed inode out again at once).
+        let second = ensure(&b, &ids[1]).await;
+        std::fs::rename(second.path(), b.dir.path().join("moved-away")).unwrap();
+        std::fs::create_dir_all(second.path()).unwrap();
+        let error = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[1])
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "code_team_tree_lost");
+    }
 }
 
 #[tokio::test]
