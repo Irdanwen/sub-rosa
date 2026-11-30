@@ -462,8 +462,11 @@ fn a_word_of_prose_or_part_of_a_name_is_no_exception_the_card_names() {
         "{} Error handling is out of scope for this card.",
         super::super::corpus_tests::PY_INTERFACE
     );
+    let longer = super::super::corpus_tests::PY_INTERFACE.replace("TypeError on", "TypeErrors on");
+    assert!(longer.contains("TypeErrors"));
     for (what, interface, name) in [
         ("prose", prose.as_str(), "Error"),
+        ("a name inside a longer word", longer.as_str(), "TypeError"),
         (
             "part of a word",
             super::super::corpus_tests::PY_INTERFACE,
