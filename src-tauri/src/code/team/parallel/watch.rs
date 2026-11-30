@@ -180,7 +180,7 @@ pub fn snapshot_of(data: &Path, folder: &Path) -> Result<String, AppError> {
 }
 
 /// A snapshot of a folder with what it left out, as "why:path" keys (a
-/// nested repository noted is a reason, never a hole).
+/// reason about a git folder's place is not a hole).
 fn snapshot_left(
     data: &Path,
     folder: &Path,
@@ -190,7 +190,19 @@ fn snapshot_left(
     let left = taken
         .left_out
         .iter()
-        .filter(|left| !matches!(left.why, LeftOutWhy::Nested))
+        // What the store could not record for want of room or of git's
+        // answer (the reasons about a git folder's own place are the store's
+        // own bookkeeping of it, read by its git print).
+        .filter(|left| {
+            matches!(
+                left.why,
+                LeftOutWhy::Whole
+                    | LeftOutWhy::OverCap
+                    | LeftOutWhy::NotAdded
+                    | LeftOutWhy::Large
+                    | LeftOutWhy::Complained
+            )
+        })
         .map(|left| format!("{:?}:{}", left.why, left.path))
         .collect();
     Ok((store, taken.tree, left))

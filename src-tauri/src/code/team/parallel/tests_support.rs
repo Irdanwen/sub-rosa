@@ -331,6 +331,17 @@ pub async fn window(bench: &Bench, fx: &Effs, operator: &Operator_) -> (Drove, u
             .filter(|turn| drive::live(&turn.line_id))
             .collect();
         if open.is_empty() {
+            if matches!(last, Drove::Waiting(_)) {
+                // Say why, for whoever reads a failed run.
+                for card in crate::code::team::cards::list(&bench.pool, &bench.mandate)
+                    .await
+                    .unwrap_or_default()
+                {
+                    for entry in card.log.iter().filter(|entry| entry.author == "app") {
+                        eprintln!("paused {}: {}", card.title, entry.text);
+                    }
+                }
+            }
             return (last, made);
         }
         // The window makes the open turns together, as it would: each turn
