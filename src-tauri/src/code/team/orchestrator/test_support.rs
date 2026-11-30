@@ -81,6 +81,7 @@ pub async fn started(pool: &SqlitePool, id: &str, tree: &str) {
         pool,
         &price_of,
         &super::drive::Launch {
+            parallel: 0,
             mandate_id: id,
             composition: "power",
             seats: &seats(),

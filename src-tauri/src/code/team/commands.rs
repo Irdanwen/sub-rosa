@@ -118,6 +118,7 @@ pub async fn code_team_loop_start(
     mandate_id: String,
     composition: String,
     confirmed: bool,
+    parallel: Option<i64>,
 ) -> Result<orchestrator::budget::Quote, AppError> {
     let roster = code_team_roster(app.clone(), composition.clone()).await?;
     let seats: Vec<orchestrator::ledger::SeatRow> = roster
@@ -151,6 +152,7 @@ pub async fn code_team_loop_start(
             seats: &seats,
             tree: &tree,
             brief: &brief,
+            parallel: parallel.unwrap_or(0),
             confirmed,
             surface_listening: orchestrator::drive::Effects::surface_listening(&fx),
         },
@@ -206,7 +208,8 @@ pub async fn code_team_loop_report(
 }
 
 /// What the pilot decides, or the person's answer given: `resume`,
-/// `replan`, `ask` or `stop`.
+/// `replan`, `serialize` (the card waits for the card whose id is in
+/// `text`), `ask` or `stop`.
 #[tauri::command]
 pub async fn code_team_loop_decide(
     app: AppHandle,
@@ -224,6 +227,13 @@ pub async fn code_team_loop_decide(
             let decision = orchestrator::drive::Decision::Replan {
                 task_id: task,
                 proposal: text,
+            };
+            orchestrator::drive::decide(&repos.pool, &fx, &mandate_id, decision).await?
+        }
+        "serialize" => {
+            let decision = orchestrator::drive::Decision::Serialize {
+                task_id: task,
+                after_task_id: text,
             };
             orchestrator::drive::decide(&repos.pool, &fx, &mandate_id, decision).await?
         }

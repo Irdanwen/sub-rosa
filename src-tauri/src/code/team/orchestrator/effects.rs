@@ -353,6 +353,10 @@ impl Effects for AppEffects {
         Judged { why, seats }
     }
 
+    fn team_data_dir(&self) -> Option<PathBuf> {
+        self.data_dir().ok()
+    }
+
     async fn finish(&self, mandate_id: &str) -> Result<(), String> {
         self.app
             .emit(

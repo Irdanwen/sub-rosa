@@ -1,0 +1,533 @@
+//! The loop with builders in parallel, through the orchestrator and the
+//! executor the product runs, with a fake operator in place of the model
+//! (lot C7.7). Trees, git and the database are real.
+
+use serde_json::json;
+
+use super::rows;
+use super::tests_support::{
+    bench, card, card_ids, declared, join_all, sh, skip, window, Bench, Effs, Operator_,
+};
+use super::Phase;
+use crate::code::team::orchestrator::drive::{self, Drove};
+use crate::code::team::orchestrator::executor;
+use crate::code::team::orchestrator::ledger::{self, Intent};
+use crate::code::team::orchestrator::{Outcome, Phase as LoopPhase};
+
+fn disjoint() -> Vec<crate::code::team::cards::NewCard> {
+    vec![
+        card("alpha", &["src/a.rs"], 5.0),
+        card("bravo", &["src/b.rs"], 5.0),
+    ]
+}
+
+fn builder_turns(fx: &Effs) -> Vec<crate::code::team::orchestrator::turns::TurnRequest> {
+    fx.script
+        .emitted()
+        .into_iter()
+        .filter(|turn| turn.role == "builder")
+        .collect()
+}
+
+async fn line_of(b: &Bench, task: &str, phase: LoopPhase) -> Vec<(String, Option<Outcome>)> {
+    let snapshot = ledger::load(&b.pool, &b.mandate).await.unwrap();
+    snapshot
+        .lines_of(task)
+        .into_iter()
+        .filter(|line| line.phase == phase)
+        .map(|line| (line.role.clone(), line.outcome))
+        .collect()
+}
+
+// --- Two builders at once, each in its own tree ---------------------------------------
+
+#[tokio::test]
+async fn disjoint_cards_work_at_once_each_in_its_own_tree_and_merge_in_series() {
+    if skip() {
+        return;
+    }
+    let b = bench(&disjoint(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_ {
+        pause_ms: 40,
+        ..Default::default()
+    };
+    op.writes(&ids[0], &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
+    op.writes(&ids[1], &[("src/b.rs", "pub fn b() -> u32 { 20 }\n")]);
+    let (last, made) = window(&b, &fx, &op).await;
+    assert_eq!(last, Drove::Finished);
+    assert_eq!(made, 4, "two checks turns and two builder turns");
+    // The two first turns were out together, in two trees under the folder.
+    let first_two: Vec<_> = fx.script.emitted().into_iter().take(2).collect();
+    assert_ne!(first_two[0].tree, first_two[1].tree);
+    for turn in &first_two {
+        assert!(
+            turn.tree
+                .starts_with(&format!("{}/.subrosa/worktrees/", b.root.display())),
+            "{}",
+            turn.tree
+        );
+        assert!(turn.tree.ends_with(&turn.task_id));
+    }
+    assert!(
+        op.peak.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "two turns really ran together"
+    );
+    // The builders ran in their own trees, never in the folder.
+    let calls = op.calls.lock().unwrap();
+    for call in calls.iter() {
+        assert_ne!(call.tree, b.root.to_string_lossy(), "{call:?}");
+    }
+    drop(calls);
+    // What they wrote is in the person's branch, in series, mechanically.
+    assert_eq!(
+        std::fs::read_to_string(b.root.join("src/a.rs")).unwrap(),
+        "pub fn a() -> u32 { 10 }\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.root.join("src/b.rs")).unwrap(),
+        "pub fn b() -> u32 { 20 }\n"
+    );
+    assert_eq!(sh(&b.root, &["status", "--porcelain"]), "");
+    assert_eq!(sh(&b.root, &["rev-list", "--count", "HEAD"]), "5");
+    for tree in super::tests_support::trees_of(&b).await {
+        assert_eq!(tree.phase, Phase::Cleaned, "{}", tree.task_id);
+        assert!(!tree.path().exists());
+    }
+    // The verdict never sat on the builder's family.
+    let builder = crate::code::team::roles::family_of(&builder_turns(&fx)[0].model).unwrap();
+    for models in fx.script.judge_models.lock().unwrap().iter() {
+        for model in models {
+            assert_ne!(crate::code::team::roles::family_of(model), Some(builder));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_pair_that_shares_a_file_is_serialized_by_the_schedule() {
+    if skip() {
+        return;
+    }
+    let cards = vec![
+        card("types-one", &["src/types.rs"], 5.0),
+        card("types-two", &["src/types.rs"], 5.0),
+        card("other", &["src/c.rs"], 5.0),
+    ];
+    let b = bench(&cards, 3).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    op.writes(
+        &ids[0],
+        &[(
+            "src/types.rs",
+            "pub struct Shared {\n    pub one: u64,\n    pub two: u32,\n}\n",
+        )],
+    );
+    op.writes(
+        &ids[1],
+        &[(
+            "src/types.rs",
+            "pub struct Shared {\n    pub one: u64,\n    pub two: u64,\n}\n",
+        )],
+    );
+    op.writes(&ids[2], &[("src/c.rs", "pub fn c() -> u32 { 33 }\n")]);
+    let first = drive::drive(&b.pool, &fx, &b.mandate).await;
+    assert!(matches!(first, Drove::Parked(_)), "{first:?}");
+    let started: Vec<String> = fx.script.emitted().into_iter().map(|t| t.task_id).collect();
+    assert!(started.contains(&ids[0]) && started.contains(&ids[2]));
+    assert!(
+        !started.contains(&ids[1]),
+        "the second card of the pair waits"
+    );
+    let (last, _) = window(&b, &fx, &op).await;
+    assert_eq!(last, Drove::Finished);
+    // The second started from what the first merged, so it merged cleanly.
+    let text = std::fs::read_to_string(b.root.join("src/types.rs")).unwrap();
+    assert!(text.contains("one: u64") && text.contains("two: u64"));
+    assert_eq!(sh(&b.root, &["status", "--porcelain"]), "");
+    let order: Vec<String> = fx.script.emitted().into_iter().map(|t| t.task_id).collect();
+    let first_of_second = order.iter().position(|t| *t == ids[1]).unwrap();
+    let last_of_first = order.iter().rposition(|t| *t == ids[0]).unwrap();
+    assert!(last_of_first < first_of_second);
+}
+
+// --- A write outside the tree ---------------------------------------------------------
+
+#[tokio::test]
+async fn a_turn_that_writes_outside_its_tree_pauses_its_card_and_the_pilot_serializes() {
+    if skip() {
+        return;
+    }
+    // Overlapping scopes: only the first starts, so only it is a suspect.
+    let cards = vec![
+        card("wanderer", &["src/a.rs"], 5.0),
+        card("steady", &["src/a.rs"], 5.0),
+    ];
+    let b = bench(&cards, 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    let rogue = b.root.join("src/d.rs");
+    op.writes(
+        &ids[0],
+        &[
+            ("src/a.rs", "pub fn a() -> u32 { 10 }\n"),
+            (&rogue.to_string_lossy(), "pub fn d() -> u32 { 666 }\n"),
+        ],
+    );
+    op.writes(&ids[1], &[("src/b.rs", "pub fn b() -> u32 { 20 }\n")]);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(
+        matches!(last, Drove::Waiting(ref why) if why.starts_with(&format!("decision:{}", ids[0]))),
+        "{last:?}"
+    );
+    let builder = line_of(&b, &ids[0], LoopPhase::Code).await;
+    assert_eq!(
+        builder,
+        vec![("builder".to_string(), Some(Outcome::Escaped))]
+    );
+    let cards_now = crate::code::team::cards::list(&b.pool, &b.mandate)
+        .await
+        .unwrap();
+    assert_eq!(cards_now[0].status, "paused");
+    assert!(
+        cards_now[0]
+            .log
+            .iter()
+            .any(|e| e.author == "app" && e.text.contains("outside its tree")),
+        "{:?}",
+        cards_now[0].log
+    );
+    assert_eq!(
+        cards_now[1].status, "pending",
+        "the other card was never a suspect"
+    );
+    assert!(rows::of_task(&b.pool, &ids[1]).await.unwrap().is_none());
+    // The person's folder is theirs: the rogue file is where it was written.
+    assert!(rogue.is_file());
+    // The pilot serializes: the card waits for the other.
+    let decided = drive::decide(
+        &b.pool,
+        &fx,
+        &b.mandate,
+        drive::Decision::Serialize {
+            task_id: ids[0].clone(),
+            after_task_id: ids[1].clone(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(decided, Drove::Parked(_)), "{decided:?}");
+    let pairs = rows::serials(&b.pool, &b.mandate).await.unwrap();
+    assert_eq!(pairs.len(), 1);
+    assert_eq!(pairs[0].1, ids[1]);
+    let old = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    assert!(matches!(old.phase, Phase::Discarded | Phase::Cleaned));
+    // The copy is a new card: what its builder writes is its own.
+    let copy = card_ids(&b.pool, &b.mandate).await.pop().unwrap();
+    assert!(!ids.contains(&copy));
+    op.writes(&copy, &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert_eq!(last, Drove::Finished);
+    // The old tree was given up, never merged, and is gone.
+    assert!(!old.path().exists());
+    assert_eq!(
+        std::fs::read_to_string(b.root.join("src/b.rs")).unwrap(),
+        "pub fn b() -> u32 { 20 }\n"
+    );
+    // The copy ran after `steady` and was merged on top of it.
+    assert!(std::fs::read_to_string(b.root.join("src/a.rs"))
+        .unwrap()
+        .contains("10"));
+    let order: Vec<String> = fx.script.emitted().into_iter().map(|t| t.task_id).collect();
+    let steady = order.iter().position(|t| *t == ids[1]).unwrap();
+    let copy = order
+        .iter()
+        .rposition(|t| *t != ids[0] && *t != ids[1])
+        .unwrap();
+    assert!(steady < copy);
+}
+
+#[tokio::test]
+async fn a_serialization_never_makes_a_circle_nor_waits_for_a_stranger() {
+    if skip() {
+        return;
+    }
+    let cards = vec![
+        card("wanderer", &["src/a.rs"], 5.0),
+        card("steady", &["src/a.rs"], 5.0),
+    ];
+    let b = bench(&cards, 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    op.writes(
+        &ids[0],
+        &[(&b.root.join("src/d.rs").to_string_lossy(), "x")],
+    );
+    window(&b, &fx, &op).await;
+    for after in [ids[0].as_str(), "task_nobody"] {
+        let error = drive::decide(
+            &b.pool,
+            &fx,
+            &b.mandate,
+            drive::Decision::Serialize {
+                task_id: ids[0].clone(),
+                after_task_id: after.to_string(),
+            },
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(error.code, "code_team_serialize_invalid");
+    }
+    // A card that is not paused is not serialized.
+    let error = drive::decide(
+        &b.pool,
+        &fx,
+        &b.mandate,
+        drive::Decision::Serialize {
+            task_id: ids[1].clone(),
+            after_task_id: ids[0].clone(),
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert_eq!(error.code, "code_team_not_paused");
+    // Still waiting for the pilot, nothing made.
+    assert_eq!(rows::serials(&b.pool, &b.mandate).await.unwrap().len(), 0);
+    assert_eq!(card_ids(&b.pool, &b.mandate).await.len(), 2);
+}
+
+// --- What the loop's indexes and budget do with N builders ----------------------------
+
+#[tokio::test]
+async fn n_builders_reserve_atomically_and_two_never_share_a_card_or_a_tree() {
+    let cards: Vec<_> = (0..8)
+        .map(|n| card(&format!("c{n}"), &[&format!("src/f{n}.rs")], 2.0))
+        .collect();
+    let b = bench(&cards, 8).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let snapshot = ledger::load(&b.pool, &b.mandate).await.unwrap();
+    let cap = snapshot.row.caps["builder"];
+    let intents: Vec<_> = ids
+        .iter()
+        .map(|id| format!("{}/.subrosa/worktrees/{id}", b.root.display()))
+        .collect();
+    type Reserved = Result<ledger::Line, ledger::Refusal>;
+    let futures: Vec<std::pin::Pin<Box<dyn std::future::Future<Output = Reserved> + '_>>> = ids
+        .iter()
+        .zip(&intents)
+        .map(|(id, tree)| {
+            let pool = &b.pool;
+            let mandate = b.mandate.as_str();
+            Box::pin(async move {
+                ledger::intend(
+                    pool,
+                    &Intent {
+                        mandate_id: mandate,
+                        task_id: id,
+                        phase: LoopPhase::Code,
+                        attempt: 0,
+                        turn: 0,
+                        role: "builder",
+                        tree,
+                        paid: true,
+                        wanted_usd: 5.0,
+                        floor_usd: 0.1,
+                        detail: json!({}),
+                    },
+                )
+                .await
+            }) as std::pin::Pin<Box<dyn std::future::Future<Output = Reserved> + '_>>
+        })
+        .collect();
+    let lines = join_all(futures).await;
+    let reserved: f64 = lines.iter().flatten().map(|line| line.reserved_usd).sum();
+    assert!(reserved <= cap + 1e-9, "{reserved} against a cap of {cap}");
+    assert!(lines.iter().flatten().count() >= 1);
+    for line in lines.iter().flatten() {
+        assert!(
+            line.reserved_usd <= 2.0 + 1e-9,
+            "never over a card's budget"
+        );
+    }
+    // A second turn on a card that has one open, and a second builder in a
+    // tree that has one, are refused by the database itself.
+    let open = lines.iter().flatten().next().unwrap();
+    let again = ledger::intend(
+        &b.pool,
+        &Intent {
+            mandate_id: &b.mandate,
+            task_id: &open.task_id,
+            phase: LoopPhase::Code,
+            attempt: 0,
+            turn: 1,
+            role: "builder",
+            tree: &open.tree,
+            paid: true,
+            wanted_usd: 0.01,
+            floor_usd: 0.001,
+            detail: json!({}),
+        },
+    )
+    .await;
+    assert!(again.is_err());
+    let other = ids.iter().find(|id| **id != open.task_id).unwrap();
+    let shared = ledger::intend(
+        &b.pool,
+        &Intent {
+            mandate_id: &b.mandate,
+            task_id: other,
+            phase: LoopPhase::Code,
+            attempt: 0,
+            turn: 5,
+            role: "builder",
+            tree: &open.tree,
+            paid: true,
+            wanted_usd: 0.01,
+            floor_usd: 0.001,
+            detail: json!({}),
+        },
+    )
+    .await;
+    assert!(shared.is_err(), "one writer a tree");
+}
+
+#[tokio::test]
+async fn a_parallel_loop_refuses_a_verdict_on_the_builders_family() {
+    let b = bench(&disjoint(), 2).await;
+    let mut seats = crate::code::team::orchestrator::test_support::seats();
+    let builder = seats
+        .iter()
+        .find(|s| s.role == "builder")
+        .unwrap()
+        .model
+        .clone();
+    for seat in seats.iter_mut().filter(|s| s.role == "verdict") {
+        seat.model = builder.clone();
+    }
+    sqlx::query::query("DELETE FROM code_team_loops")
+        .execute(&b.pool)
+        .await
+        .unwrap();
+    let error = drive::start(
+        &b.pool,
+        &crate::code::team::orchestrator::test_support::price_of,
+        &drive::Launch {
+            mandate_id: &b.mandate,
+            composition: "power",
+            seats: &seats,
+            tree: &b.root.to_string_lossy(),
+            brief: "x",
+            parallel: 2,
+            confirmed: true,
+            surface_listening: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "code_team_family");
+    let too_many = drive::start(
+        &b.pool,
+        &crate::code::team::orchestrator::test_support::price_of,
+        &drive::Launch {
+            mandate_id: &b.mandate,
+            composition: "power",
+            seats: &crate::code::team::orchestrator::test_support::seats(),
+            tree: &b.root.to_string_lossy(),
+            brief: "x",
+            parallel: 9,
+            confirmed: true,
+            surface_listening: true,
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(too_many.code, "code_team_parallel_invalid");
+}
+
+// --- A restart ------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_restart_reads_the_rows_and_neither_remakes_nor_loses_a_tree() {
+    if skip() {
+        return;
+    }
+    let b = bench(&disjoint(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    drive::drive(&b.pool, &fx, &b.mandate).await;
+    let before = super::tests_support::trees_of(&b).await;
+    assert_eq!(before.len(), 2);
+    for tree in &before {
+        std::fs::write(tree.path().join("work-in-progress.txt"), "keep").unwrap();
+    }
+    // The process dies: nothing is live. The sweep a launch makes.
+    drive::forget_process_of(&b.pool).await;
+    let fresh = Effs::new(&b.data);
+    let swept = drive::resume_pool(&b.pool, &fresh).await;
+    assert_eq!(swept.len(), 1);
+    let after = super::tests_support::trees_of(&b).await;
+    assert_eq!(after.len(), 2);
+    for (was, now) in before.iter().zip(&after) {
+        assert_eq!(was.id, now.id);
+        assert_eq!(was.identity(), now.identity());
+        assert!(
+            now.path().join("work-in-progress.txt").is_file(),
+            "never lost"
+        );
+    }
+    // The lost turns are counted, and asked again in the SAME trees.
+    let again: Vec<_> = fresh.script.emitted();
+    assert_eq!(again.len(), 2);
+    for turn in &again {
+        let tree = after.iter().find(|t| t.task_id == turn.task_id).unwrap();
+        assert_eq!(turn.tree, tree.path().to_string_lossy());
+    }
+    let _ = ids;
+}
+
+// --- The executor ---------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_executor_gives_each_builder_its_own_tree_and_its_own_run() {
+    if skip() {
+        return;
+    }
+    let b = bench(&disjoint(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    op.writes(&ids[0], &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
+    op.writes(&ids[1], &[("src/b.rs", "pub fn b() -> u32 { 20 }\n")]);
+    // A red control sends each card back to its builder: the second try of
+    // each is a new run of its own, never the other card's.
+    fx.script
+        .controlled
+        .lock()
+        .unwrap()
+        .extend([Outcome::Red, Outcome::Red]);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert_eq!(last, Drove::Finished);
+    let builds: Vec<_> = op
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|call| call.mode == "build")
+        .cloned()
+        .collect();
+    assert!(builds.len() >= 4, "{}", builds.len());
+    for call in &builds {
+        assert!(
+            call.resume.is_none(),
+            "a card never resumes another's run: {call:?}"
+        );
+        assert!(call.tree.contains("/.subrosa/worktrees/"));
+    }
+    let _ = (executor::mode_of("builder"), declared("x"));
+}

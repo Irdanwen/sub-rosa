@@ -19,6 +19,14 @@ pub enum Why {
     NotVerifiable,
     /// The builder asked more questions than a card allows.
     Questions,
+    /// The builder's turn wrote outside its tree (lot C7.7).
+    Escaped,
+    /// A merge went back: a conflict, a moved branch, a dirty path.
+    Merge,
+    /// The card waits for one that failed.
+    Blocked,
+    /// The tree of the card could not be made or found.
+    Tree,
 }
 
 impl Why {
@@ -28,6 +36,10 @@ impl Why {
             Self::Exhausted => "reprises_used",
             Self::NotVerifiable => "not_verifiable",
             Self::Questions => "questions",
+            Self::Escaped => "escaped",
+            Self::Merge => "merge",
+            Self::Blocked => "blocked",
+            Self::Tree => "tree",
         }
     }
 }
@@ -74,19 +86,22 @@ pub enum Next {
     },
     Stop(Illegible),
     Finish,
+    /// The card is done and controlled: its tree is merged now (lot C7.7,
+    /// parallel loops only).
+    Merge(String),
 }
 
 /// What a phase may end with.
 #[must_use]
 pub fn allowed(phase: Phase, outcome: Outcome) -> bool {
     use Outcome::{
-        Adopted, Done, Finished, Green, GreenUnverified, Handoff, Held, Lost, NotHeld,
+        Adopted, Done, Escaped, Finished, Green, GreenUnverified, Handoff, Held, Lost, NotHeld,
         NotVerifiable, Ok, Pilot, PrintChanged, Question, Red, Refused, Retry, Silent, Tampered,
     };
     match phase {
         Phase::Interview | Phase::Mandate => outcome == Ok,
         Phase::Checks => matches!(outcome, Ok | Adopted | Refused | Silent | Lost),
-        Phase::Code => matches!(outcome, Handoff | Question | Silent | Lost),
+        Phase::Code => matches!(outcome, Handoff | Question | Silent | Lost | Escaped),
         Phase::Control => matches!(
             outcome,
             Ok | Green
@@ -136,25 +151,37 @@ fn checks_role(card: &CardRow) -> &'static str {
     }
 }
 
-/// What is next for `snapshot`. `live` says whether this process is making
-/// the call of a line (the database never says it).
-#[must_use]
-pub fn next(snapshot: &Snapshot, live: &dyn Fn(&str) -> bool) -> Next {
+/// `Some` when nothing is to be done at all: the loop is not running, or a
+/// row cannot be read (a stop, said). Shared by the sequential and the
+/// parallel plan.
+pub(super) fn checked(snapshot: &Snapshot) -> Option<Next> {
     if snapshot.row.status != Status::Running {
-        return Next::Idle(Idle::NotRunning);
+        return Some(Next::Idle(Idle::NotRunning));
     }
     for line in &snapshot.lines {
         if let Some(outcome) = line.outcome {
             if !allowed(line.phase, outcome) {
-                return Next::Stop(Illegible::new(format!(
+                return Some(Next::Stop(Illegible::new(format!(
                     "the outcome {} of a {} line",
                     outcome.as_str(),
                     line.phase.as_str()
-                )));
+                ))));
             }
         } else if line.state == State::Settled {
-            return Next::Stop(Illegible::new("a settled line without an outcome"));
+            return Some(Next::Stop(Illegible::new(
+                "a settled line without an outcome",
+            )));
         }
+    }
+    None
+}
+
+/// What is next for `snapshot`. `live` says whether this process is making
+/// the call of a line (the database never says it).
+#[must_use]
+pub fn next(snapshot: &Snapshot, live: &dyn Fn(&str) -> bool) -> Next {
+    if let Some(stopped) = checked(snapshot) {
+        return stopped;
     }
     // A line in the middle of a call or of its step comes before anything.
     let open: Vec<&Line> = snapshot
@@ -190,7 +217,7 @@ pub fn next(snapshot: &Snapshot, live: &dyn Fn(&str) -> bool) -> Next {
     }
 }
 
-fn card_next(snapshot: &Snapshot, card: &CardRow) -> Next {
+pub(super) fn card_next(snapshot: &Snapshot, card: &CardRow) -> Next {
     let lines = snapshot.lines_of(&card.id);
     let Some(last) = lines.last() else {
         return step(&card.id, Phase::Checks, 0, 0, checks_role(card));
@@ -210,6 +237,9 @@ fn card_next(snapshot: &Snapshot, card: &CardRow) -> Next {
         Phase::Code => {
             if lost || outcome == Outcome::Silent {
                 return reprise(task, Phase::Code, attempt, "builder");
+            }
+            if outcome == Outcome::Escaped {
+                return Next::Idle(Idle::WaitingPilot(card.id.clone()));
             }
             if outcome == Outcome::Question {
                 let seq = last.detail["questionSeq"].as_i64().unwrap_or(0);

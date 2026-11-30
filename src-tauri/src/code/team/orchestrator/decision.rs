@@ -39,6 +39,14 @@ pub enum Decision {
         task_id: String,
         question: String,
     },
+    /// The card gives way to a copy of itself that starts when `after_task_id`
+    /// is done and merged (lot C7.7): what the pilot does when two cards that
+    /// were to work together needed what only one may change. The old card
+    /// and its tree are given up, never merged.
+    Serialize {
+        task_id: String,
+        after_task_id: String,
+    },
     Stop,
 }
 
@@ -129,6 +137,15 @@ pub(super) async fn apply(
             .await?;
             Applied::Asked(task_id.clone())
         }
+        Decision::Serialize {
+            task_id,
+            after_task_id,
+        } => {
+            let caps_json: String = row.get("caps_json");
+            claim(&mut tx, mandate_id, &waiting, "running", "").await?;
+            serialize(&mut tx, mandate_id, &caps_json, task_id, after_task_id).await?;
+            Applied::Replanned
+        }
         Decision::Replan { task_id, proposal } => {
             let kind = paused_card_of(&mut tx, mandate_id, task_id).await?;
             let new = cards::parse_proposal(proposal)?;
@@ -147,28 +164,13 @@ pub(super) async fn apply(
                     "A replacement card keeps a check at least as strict as the card it replaces.",
                 ));
             }
-            let caps: std::collections::BTreeMap<String, f64> =
-                serde_json::from_str(&row.get::<String, _>("caps_json")).unwrap_or_default();
-            let counted: f64 = query(
-                "SELECT COALESCE(SUM(CASE WHEN state IN ('settled', 'answered') THEN cost_usd ELSE reserved_usd END), 0.0) AS counted
-                 FROM code_team_lines WHERE mandate_id = ?",
+            let remaining = remaining_usd(
+                &mut tx,
+                mandate_id,
+                &row.get::<String, _>("caps_json"),
+                task_id,
             )
-            .bind(mandate_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(ledger::storage)?
-            .get("counted");
-            let open: f64 = query(
-                "SELECT COALESCE(SUM(budget_usd), 0.0) AS open FROM code_team_tasks
-                 WHERE mandate_id = ? AND status NOT IN ('done', 'failed') AND id <> ?",
-            )
-            .bind(mandate_id)
-            .bind(task_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(ledger::storage)?
-            .get("open");
-            let remaining = caps.values().sum::<f64>() - counted - open;
+            .await?;
             claim(&mut tx, mandate_id, &waiting, "running", "").await?;
             cards::create_more_in(&mut tx, mandate_id, &new, remaining).await?;
             kill_point!("replan_after_create");
@@ -184,6 +186,141 @@ pub(super) async fn apply(
     };
     tx.commit().await.map_err(ledger::storage)?;
     Ok(applied)
+}
+
+/// What the mandate may still spend on new cards: the caps, less what the
+/// lines count, less the budgets of the cards still open but `task_id`.
+async fn remaining_usd(
+    tx: &mut sqlx::transaction::Transaction<'static, sqlx_sqlite::Sqlite>,
+    mandate_id: &str,
+    caps_json: &str,
+    task_id: &str,
+) -> Result<f64, AppError> {
+    let caps: std::collections::BTreeMap<String, f64> =
+        serde_json::from_str(caps_json).unwrap_or_default();
+    let counted: f64 = query(
+        "SELECT COALESCE(SUM(CASE WHEN state IN ('settled', 'answered') THEN cost_usd ELSE reserved_usd END), 0.0) AS counted
+         FROM code_team_lines WHERE mandate_id = ?",
+    )
+    .bind(mandate_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ledger::storage)?
+    .get("counted");
+    let open: f64 = query(
+        "SELECT COALESCE(SUM(budget_usd), 0.0) AS open FROM code_team_tasks
+         WHERE mandate_id = ? AND status NOT IN ('done', 'failed') AND id <> ?",
+    )
+    .bind(mandate_id)
+    .bind(task_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(ledger::storage)?
+    .get("open");
+    Ok(caps.values().sum::<f64>() - counted - open)
+}
+
+/// The Serialize decision: see [`Decision::Serialize`].
+async fn serialize(
+    tx: &mut sqlx::transaction::Transaction<'static, sqlx_sqlite::Sqlite>,
+    mandate_id: &str,
+    caps_json: &str,
+    task_id: &str,
+    after_task_id: &str,
+) -> Result<(), AppError> {
+    use crate::code::team::parallel::schedule::would_cycle;
+    paused_card_of(tx, mandate_id, task_id).await?;
+    let after = query("SELECT status FROM code_team_tasks WHERE id = ? AND mandate_id = ?")
+        .bind(after_task_id)
+        .bind(mandate_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(ledger::storage)?;
+    if after_task_id == task_id
+        || after.is_none_or(|after| after.get::<String, _>("status") == "failed")
+    {
+        return Err(AppError::new(
+            "code_team_serialize_invalid",
+            "A card waits for another card of the team that has not failed.",
+        ));
+    }
+    let pairs: Vec<(String, String)> = query(
+        "SELECT s.task_id, s.after_task_id FROM code_team_serial s JOIN code_team_tasks t ON t.id = s.task_id WHERE t.mandate_id = ?",
+    )
+    .bind(mandate_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(ledger::storage)?
+    .into_iter()
+    .map(|row| (row.get("task_id"), row.get("after_task_id")))
+    .collect();
+    if would_cycle(&pairs, task_id, after_task_id) {
+        return Err(AppError::new(
+            "code_team_serialize_cycle",
+            "Two cards cannot wait for each other.",
+        ));
+    }
+    let old = query("SELECT title, objective, interface, check_kind, scope_json, budget_usd, spent_usd FROM code_team_tasks WHERE id = ?")
+        .bind(task_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(ledger::storage)?;
+    let budget = old.get::<f64, _>("budget_usd") - old.get::<f64, _>("spent_usd");
+    if budget <= 0.0 {
+        return Err(AppError::new(
+            "code_team_serialize_no_budget",
+            "This card has spent its budget: nothing is left for a second try.",
+        ));
+    }
+    let scope: serde_json::Value =
+        serde_json::from_str(&old.get::<String, _>("scope_json")).unwrap_or_default();
+    let copy: cards::NewCard = serde_json::from_value(serde_json::json!({
+        "title": old.get::<String, _>("title"),
+        "objective": old.get::<String, _>("objective"),
+        "interface": old.get::<String, _>("interface"),
+        "checkKind": old.get::<String, _>("check_kind"),
+        "scope": scope,
+        "budgetUsd": budget,
+    }))
+    .map_err(|error| AppError::new("code_team_serialize_invalid", error.to_string()))?;
+    let remaining = remaining_usd(tx, mandate_id, caps_json, task_id).await?;
+    cards::create_more_in(tx, mandate_id, std::slice::from_ref(&copy), remaining).await?;
+    let new: String =
+        query("SELECT id FROM code_team_tasks WHERE mandate_id = ? ORDER BY position DESC LIMIT 1")
+            .bind(mandate_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(ledger::storage)?
+            .get("id");
+    kill_point!("serialize_after_create");
+    query("UPDATE code_team_tasks SET status = 'failed', updated_at = ? WHERE id = ?")
+        .bind(crate::db::repositories::timestamp())
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ledger::storage)?;
+    // What waited for the old card waits for its copy; the copy waits for
+    // the one the pilot named.
+    query("UPDATE code_team_serial SET after_task_id = ? WHERE after_task_id = ?")
+        .bind(&new)
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ledger::storage)?;
+    query("INSERT INTO code_team_serial (task_id, after_task_id) VALUES (?, ?)")
+        .bind(&new)
+        .bind(after_task_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ledger::storage)?;
+    // The old tree is given up, never merged: its folder is cleared later.
+    query("UPDATE code_team_trees SET phase = 'discarded', reason = 'serialized', updated_at = ? WHERE task_id = ? AND phase IN ('creating', 'ready', 'paused')")
+        .bind(crate::db::repositories::timestamp())
+        .bind(task_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(ledger::storage)?;
+    Ok(())
 }
 
 /// The card is of this mandate and paused: the kind of its check. A card of

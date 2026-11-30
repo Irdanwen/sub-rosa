@@ -726,6 +726,14 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         )),
     )
     .await?;
+    // Lot C7.7: the trees of the team's parallel builders (migration 097).
+    replay_statements(
+        _pool,
+        "097_code_team_parallel.sql",
+        include_str!("../../migrations/097_code_team_parallel.sql"),
+        split_sql_statements(include_str!("../../migrations/097_code_team_parallel.sql")),
+    )
+    .await?;
     // Lot C6.4: the sandbox of a code run, on its row and its mirror. The
     // number is the lot's provisional one (ADR-0130 addendum of 2026-11-18).
     replay_statements(

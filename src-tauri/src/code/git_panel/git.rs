@@ -149,6 +149,30 @@ impl Repo {
         self.run_with(args, Some(input), false)
     }
 
+    /// Runs git and gives its whole output, whatever its exit code, with
+    /// `env` set on the command (lot C7.7: `merge-tree` tells a conflict by
+    /// its code, and the team's commits carry the team's own author).
+    pub(crate) fn run_raw(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        writes_tree: bool,
+        env: &[(&str, &str)],
+    ) -> Result<std::process::Output, AppError> {
+        let mut command = self.git(writes_tree);
+        command.args(args);
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        repo_git::output_within(
+            &mut command,
+            input,
+            repo_git::GIT_LIMIT,
+            repo_git::DEFAULT_OUTPUT_BYTES,
+        )
+        .map_err(|error| failed(error.to_string()))
+    }
+
     /// The exit status alone (for `--quiet` questions), `None` when git
     /// could not run.
     fn status_of(&self, args: &[&str]) -> Option<i32> {
