@@ -169,6 +169,12 @@ async fn a_lost_line_counts_its_reservation_on_its_card() {
         .unwrap()
         .get("spent_usd");
     assert!((spent - 2.0).abs() < 1e-9);
+    // The loop's own count agrees: a lost line counts its whole reservation,
+    // for its role too.
+    let snapshot = ledger::load(&pool, "m1").await.unwrap();
+    let lost = snapshot.lines.iter().find(|l| l.id == line.id).unwrap();
+    assert!((lost.counted_usd() - 2.0).abs() < 1e-9);
+    assert!((snapshot.counted_by_role("builder") - 2.0).abs() < 1e-9);
     // Lost is final: the line can neither be answered nor settled again.
     assert!(
         !ledger::answer(&pool, &line.id, "x", 0.1, &serde_json::json!({}))

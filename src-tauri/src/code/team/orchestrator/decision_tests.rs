@@ -457,3 +457,25 @@ async fn a_replan_never_weakens_a_check_for_any_pair_of_kinds() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+#[tokio::test]
+async fn a_stop_made_with_a_line_open_loses_it_in_the_same_commit() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    super::test_support::answer(&pool, &fx, CHECKS).await;
+    assert_eq!(fx.last().role, "builder");
+    // The loop is made to wait while the builder's turn is open.
+    query("UPDATE code_team_loops SET status = 'waiting', waiting = 'decision:x' WHERE mandate_id = 'm1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drive::decide(&pool, &fx, "m1", Decision::Stop)
+        .await
+        .unwrap();
+    let snapshot = ledger::load(&pool, "m1").await.unwrap();
+    assert_eq!(snapshot.row.status, Status::Stopped);
+    assert!(snapshot.lines.iter().all(|line| !line.state.is_open()));
+}
