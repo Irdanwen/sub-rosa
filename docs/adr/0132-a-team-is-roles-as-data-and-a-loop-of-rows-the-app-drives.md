@@ -106,3 +106,50 @@ team, or, worse, repeats a call that was paid for.
 The gate is paid and runs at the end of the palier. This lot prepares it
 (the quote by role, `docs` of the restart scenario in `_pilot/p7-c75/porte/`)
 without running it.
+
+## Addendum 2026-11-30: what the independent audit of the first pass changed
+
+An audit of the first pass (note 5.5: one high defect, eleven medium) found
+no flaw in the design (rows first, liveness in memory, indexes, fail closed)
+and these in its keeping. Each has a test and a mutant.
+
+1. **A verdict answered is read, never asked again (A1).** The judgement of
+   every seat (`held` true, false or null, and the calls sent to it) is
+   written into the `answered` line with the reply, in the one write that
+   counts its cost. `resume_line` has a `Control` branch that settles
+   `Held`, `NotHeld` or `Silent` from that judgement alone; a judgement it
+   cannot read stops the loop, it is never a silence by default.
+2. **The money of the verdict (B1 to B3).** Every seat is priced before
+   anything is written. The proof is made first (`Effects::case`), so the line
+   reserves the sum, over the seats, of the estimate at that seat's price for
+   the call's real length, for as many calls as the seat may make (two: the
+   one `completion` makes again on an empty answer is billed too). All the
+   seats or none (the floor is the whole sum). A call counts the calls sent
+   to each seat at its estimate: a call cut after its send counts whole.
+3. **The pilot's question (C1, C2).** `Ask` checks that the card is of this
+   mandate and paused, and puts the loop on `answer:<card>`. What hands the
+   card back after the answer: the card stays paused, the resume sets the loop
+   running and the plan waits for the pilot again (`decision:<card>`), who now
+   reads the question and its answer in the log and decides: replan, ask
+   again, or stop. A question of the pilot never reopens the builder.
+4. **A decision is one conditional transaction (C3 to C5).** Taken at its
+   start, it claims the wait (`WHERE status = 'waiting' AND waiting = ?`),
+   then makes the cards, retires the card and sets the loop running, or
+   stops it, or asks, in the same commit. A cut leaves all or none.
+5. **Fragility (D1 to D3).** Writes are `BEGIN IMMEDIATE` and tried again a
+   bounded number of times on a busy database; a busy database never fails a
+   loop (`Drove::Later`). One drive at a time for a mandate in a process,
+   and a refusal for a line this process makes is a wait. A loop that ends
+   (failed or stopped) loses its open lines, in the same transaction, so it
+   never holds its folder.
+6. **Surface and turns (E1 to E6).** The answer of a turn is claimed by one
+   conditional write before the free step. **The handshake:** no loop starts,
+   and no turn is reserved, until a surface said it listens
+   (`code_team_loop_listen`, a lease of 45 s it renews); the first hello after
+   a launch drives the loops that waited. A turn handed to the window has a
+   deadline (3 h): past it the line is lost and counted, a late report is
+   ignored. `finish` replayed after a cut stays harmless as long as it only
+   emits an event (E6, to watch when C7.6 puts the global verdict there).
+
+The bench of cuts of the audit (78 scenarios, 18 points) is in the
+repository: `orchestrator/cuts.rs` and `scripts/code-team-cuts.py`.
