@@ -73,13 +73,15 @@ fn locked_at(_dir: &OwnedFd, _name: &std::ffi::CStr) -> bool {
 
 /// Whether the folder `dir` refuses the app's writes, or is locked.
 fn folder_unwritable(dir: &OwnedFd) -> Option<Unwritable> {
+    // The flag first: the system refuses a locked folder's writes too, and
+    // the person is told the cause, not just that it is refused.
+    if locked_at(dir, c".") {
+        return Some(Unwritable::Locked);
+    }
     // SAFETY: faccessat of the folder itself, on a descriptor we own.
     let access =
         unsafe { libc::faccessat(dir.as_raw_fd(), c".".as_ptr(), libc::W_OK | libc::X_OK, 0) };
-    if access != 0 {
-        return Some(Unwritable::ReadOnly);
-    }
-    locked_at(dir, c".").then_some(Unwritable::Locked)
+    (access != 0).then_some(Unwritable::ReadOnly)
 }
 
 impl Root {

@@ -174,6 +174,7 @@ fn a_locked_file_or_folder_is_refused_at_the_quote() {
         let (status, refused) = run.quote(icon_request(prompt, "z-image-turbo"));
         assert_eq!(status, 400, "{refused}");
         assert_eq!(refused["code"], "code_studio_way", "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("locked"));
     }
     assert!(paid_for(prompt).is_empty());
     assert_eq!(run.guard.spent_usd(), 0.0);
