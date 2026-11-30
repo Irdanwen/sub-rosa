@@ -16,6 +16,10 @@ pub type Boxed<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// The longest an oracle answer is waited for.
 pub const ORACLE_TIMEOUT: Duration = Duration::from_secs(80);
+/// The wait to connect, shorter than the whole call: a connection that is
+/// not made in this time was never made, so nothing was sent and nothing is
+/// counted (the system's own limit, 30 to 75 s, no longer decides it).
+pub const ORACLE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub trait Operator: Send + Sync + 'static {
     /// The text models served now; none when it cannot be read.
@@ -38,6 +42,15 @@ impl CarpeOperator {
     }
 }
 
+/// The client of every oracle call: the whole call is bounded by
+/// [`ORACLE_TIMEOUT`] and the connection by the shorter
+/// [`ORACLE_CONNECT_TIMEOUT`].
+pub(super) fn oracle_client() -> Result<reqwest::Client, reqwest::Error> {
+    crate::http_client::credentialed(ORACLE_TIMEOUT)
+        .connect_timeout(ORACLE_CONNECT_TIMEOUT)
+        .build()
+}
+
 impl Operator for CarpeOperator {
     fn catalog(&self) -> Boxed<'_, Option<Vec<Candidate>>> {
         Box::pin(async {
@@ -58,9 +71,7 @@ impl Operator for CarpeOperator {
             let Some(url) = judge::endpoint(&base) else {
                 return Err(Failure::Unreachable);
             };
-            let client = crate::http_client::credentialed(ORACLE_TIMEOUT)
-                .build()
-                .map_err(|_| Failure::Unreachable)?;
+            let client = oracle_client().map_err(|_| Failure::Unreachable)?;
             let model = body["model"].as_str().unwrap_or_default().to_string();
             let request_bytes = body.to_string().len() as u64;
             let started = std::time::Instant::now();

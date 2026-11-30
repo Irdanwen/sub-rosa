@@ -149,7 +149,13 @@ pub(crate) async fn attach(app: &AppHandle, session_id: &str, run_id: &str) {
         Ok(repos) => runs::get(&repos.pool, run_id).await.ok().flatten(),
         Err(_) => None,
     };
-    super::register(session_id, guard_of_row(run_id, row.as_ref()));
+    register_from_row(session_id, run_id, row.as_ref());
+}
+
+/// What `attach` registers, from the row it read: the guard of that row (its
+/// budget and what it spent), under the chat's session.
+pub(crate) fn register_from_row(session_id: &str, run_id: &str, row: Option<&runs::CodeRun>) {
+    super::register(session_id, guard_of_row(run_id, row));
 }
 
 /// The guard of an app run from its row. An app run is created with no

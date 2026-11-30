@@ -123,9 +123,10 @@ const OUTPUT_ALLOWANCE: u64 = 1024;
 /// is counted as it is.
 pub const ESTIMATE_FACTOR: f64 = 1.25;
 
-/// Less than a micro-dollar, the resolution of the operator's figure: a
-/// figure equal to the tokens' price is not under it for a rounding error.
-const HEADER_TOLERANCE_USD: f64 = 1e-9;
+/// One micro-dollar, the unit of the operator's figure (an integer): a true
+/// figure the operator rounded down is under the tokens' price by less than
+/// that, and is not "under it" for a rounding (lot C8.6, end).
+const HEADER_TOLERANCE_USD: f64 = 1e-6;
 
 /// Whether a failure leaves the operator possibly having billed the call:
 /// no answer in time, an answer it could not read, a line cut after the

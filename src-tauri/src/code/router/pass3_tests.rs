@@ -10,7 +10,9 @@ use super::oracle::{self, Error};
 use super::pass2_tests::{
     answer, catalog, counted_with, guard, marks, ok, req, run, Hybrid, Server, REAL_USD,
 };
-use super::transport::{failure_of, send_failure};
+use super::transport::{
+    failure_of, oracle_client, send_failure, ORACLE_CONNECT_TIMEOUT, ORACLE_TIMEOUT,
+};
 use crate::code::auto::judge::Failure;
 use crate::code::provenance::tests::{new_run, pool};
 use crate::i18n::{with_locale, Locale};
@@ -229,10 +231,11 @@ fn an_app_run_is_guarded_at_the_default_budget_and_the_oracle_counts_against_it(
         );
         let served = oracle::ask(&op, "run-p3-app", &guard, "kimi-k3", &[], &req("Why?", "")).await;
         assert!(served.is_ok(), "{served:?}");
-        // The guard `attach` registers is the one of that function.
-        let attach = include_str!("../guard/commands.rs");
-        let attach = &attach[attach.find("pub(crate) async fn attach(").unwrap()..];
-        assert!(attach[..attach.find("\n}\n").unwrap()].contains("guard_of_row("));
+        // The guard `attach` registers is the one of that function (through
+        // `register_from_row`, which a test below runs for real).
+        let registered = include_str!("../guard/commands.rs");
+        let registered = &registered[registered.find("fn register_from_row(").unwrap()..];
+        assert!(registered[..registered.find("\n}\n").unwrap()].contains("guard_of_row("));
     });
     oracle::clear_pool();
 }
@@ -288,4 +291,91 @@ fn a_real_connection_that_never_connects_counts_nothing() {
     let error = outcome.expect_err("nothing answers there");
     assert!(error.is_connect(), "{error:?}");
     assert!(matches!(send_failure(&error), Failure::Unreachable));
+}
+
+// --- end of lot C8.6: D1, D2 and M13 -------------------------------------------
+
+/// The client the product builds for the oracle has its own, shorter wait to
+/// connect: a connection that is never made ends as a connect error (nothing
+/// sent, nothing counted) well before the 80 s of the whole call, whatever the
+/// machine's network does with it.
+#[test]
+fn the_products_oracle_client_gives_up_connecting_before_the_whole_call_ends() {
+    assert!(ORACLE_CONNECT_TIMEOUT < ORACLE_TIMEOUT);
+    let started = std::time::Instant::now();
+    let outcome = run(async {
+        oracle_client()
+            .unwrap()
+            .post("http://10.255.255.1:81/v1/chat/completions")
+            .send()
+            .await
+    });
+    let error = outcome.expect_err("nothing answers there");
+    assert!(error.is_connect(), "{error:?}");
+    assert!(matches!(send_failure(&error), Failure::Unreachable));
+    assert!(
+        started.elapsed() < ORACLE_CONNECT_TIMEOUT + Duration::from_secs(10),
+        "waited {:?}",
+        started.elapsed()
+    );
+    assert!(!oracle::counted_in_full(&send_failure(&error)));
+}
+
+/// The operator's figure is an integer of micro-dollars: one that rounds the
+/// true price DOWN (by under a micro-dollar) is the bill and is counted as it
+/// is, while one a whole micro-dollar short is not believed.
+#[test]
+fn a_true_header_rounded_down_by_the_operator_is_counted_as_it_is() {
+    let (_h, _d) = marks();
+    // 1 001 tokens in at 2.2 and 1 000 out at 11.0 per million: 13 202.2 micro.
+    let (counted, _) = counted_with(
+        vec![("x-carpe-cost-usdc-micro", "13202")],
+        answer(1_001, 1_000),
+        "run-p3-d1a",
+    );
+    assert!((counted - 0.013_202).abs() < 1e-9, "{counted}");
+    let (counted, _) = counted_with(
+        vec![("x-carpe-cost-usdc-micro", "13200")],
+        answer(1_001, 1_000),
+        "run-p3-d1b",
+    );
+    assert!(
+        (counted - 0.013_202_2 * oracle::ESTIMATE_FACTOR).abs() < 1e-9,
+        "{counted}"
+    );
+}
+
+/// What `attach` registers is the guard of the row it read, with the budget
+/// the person set and what the run already spent, never the default.
+#[test]
+fn what_attach_registers_carries_the_budget_and_spend_of_the_row() {
+    use crate::code::runs::{self, NewRun, Source};
+    run(async {
+        let pool = pool().await;
+        runs::create(
+            &pool,
+            &NewRun {
+                id: "run-p3-att",
+                folder: "/work/p3",
+                session_id: Some("chat-p3-att"),
+                engine: "hermes",
+                mode: "plan",
+                model: Some("kimi-k3"),
+                budget_usd: Some(0.75),
+                source: Source::App,
+            },
+        )
+        .await
+        .unwrap();
+        let row = runs::get(&pool, "run-p3-att").await.unwrap();
+        crate::code::guard::commands::register_from_row("chat-p3-att", "run-p3-att", row.as_ref());
+        let guard = crate::code::guard::guard_for("chat-p3-att").unwrap();
+        assert_eq!(guard.budget_usd(), Some(0.75));
+        crate::code::guard::unregister("chat-p3-att");
+    });
+    // `attach` hands the row it read to that function, whole.
+    let attach = include_str!("../guard/commands.rs");
+    let attach = &attach[attach.find("pub(crate) async fn attach(").unwrap()..];
+    assert!(attach[..attach.find("\n}\n").unwrap()]
+        .contains("register_from_row(session_id, run_id, row.as_ref())"));
 }
