@@ -118,7 +118,7 @@ fn a_number_json_does_not_keep_exactly_decides_nothing() {
             "-9007199254740992",
             serde_json::json!(-9_007_199_254_740_992_i64),
         ),
-        ("1e22", serde_json::json!(1e22)),
+        ("1e15", serde_json::json!(1e15)),
         (
             "0.30000000000000004",
             serde_json::json!(0.300_000_000_000_000_04),
@@ -349,3 +349,42 @@ fn the_stub_of_a_new_module_may_stop_the_round_check_on_its_mark() {
     assert!(step_zero(run(TestStatus::Failed, mark), None).is_err());
     assert!(step_zero(run(TestStatus::Failed, mark), Some("tests/other.test.mjs")).is_err());
 }
+
+/// Point 1 (pass 11): a float of integer value from 2^53 up is no value the
+/// check compares. The author who writes `1e23` for the integer `10**23`
+/// an honest code gives would make the builder wrong on honest code: the
+/// float is `9.999999999999999e22`, not that integer. "The card does not
+/// decide", wherever the float stands in the value.
+#[test]
+fn a_float_of_integer_value_past_2_53_decides_nothing() {
+    for number in [
+        "1e23",
+        "-1e23",
+        "1E23",
+        "1e22",
+        "1.0e22",
+        "1.5e300",
+        "9007199254740992.0",
+        "9007199254740993.0",
+        "-9007199254740993.0",
+        "100000000000000000000000.0",
+        "[1, {\"k\": [1e23]}]",
+    ] {
+        let got = said(&format!("{{\"returns\": {number}}}"));
+        assert!(
+            matches!(&got, Ok(Said::Undecided(why)) if why.contains("does not keep")),
+            "{number}: {got:?}"
+        );
+    }
+    // What stays a float: a float below 2^53, whole or not.
+    for (number, value) in [
+        ("1e15", serde_json::json!(1e15)),
+        ("1e-7", serde_json::json!(1e-7)),
+        ("1.5e3", serde_json::json!(1500.0)),
+        ("123456789.5", serde_json::json!(123_456_789.5)),
+    ] {
+        let got = said(&format!("{{\"returns\": {number}}}"));
+        assert_eq!(got, Ok(Said::Returns(value)), "{number}");
+    }
+}
+

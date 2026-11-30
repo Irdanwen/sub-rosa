@@ -260,7 +260,9 @@ fn fill(template: &str, slots: &[(&str, &str)]) -> String {
 /// F2 and F6), as the text writes it: an integer past 2^53 in absolute
 /// value (a reader that holds numbers as floats rounds it), `-0` and
 /// `-0.0` (an integer to one language, a negative zero to the other), a
-/// float that does not fit one. The strings of the text are skipped.
+/// float that does not fit one, a float of integer value from 2^53 up
+/// (`1e23` for the integer `10**23` an honest code gives: pass 11, C7.3/C7.4
+/// point 1). The strings of the text are skipped.
 fn inexact_number(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let (mut in_string, mut escaped, mut at) = (false, false, 0);
@@ -298,7 +300,12 @@ fn inexact_number(text: &str) -> Option<String> {
                     || digits.parse::<u64>().map_or(true, |n| n > (1u64 << 53))
             } else {
                 token.parse::<f64>().map_or(true, |n| {
-                    !n.is_finite() || (n == 0.0 && token.starts_with('-'))
+                    !n.is_finite()
+                        || (n == 0.0 && token.starts_with('-'))
+                        // A float of integer value from 2^53 up (`1e23`):
+                        // the author may mean the integer (`10**23`) the
+                        // code gives, which that float is not.
+                        || (n.fract() == 0.0 && n.abs() >= 9_007_199_254_740_992.0)
                 })
             };
             if bad {

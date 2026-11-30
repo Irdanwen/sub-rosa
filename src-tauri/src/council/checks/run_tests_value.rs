@@ -423,6 +423,15 @@ fn a_number_json_does_not_keep_never_makes_the_builder_wrong() {
             "9007199254740993",
             "{\"returns\": 9007199254740993}",
         ),
+        // Pass 11 (point 1): a float of integer value past 2^53, written by
+        // the author for an integer the honest code gives.
+        ("10**23 said 1e23", "10**23", "{\"returns\": 1e23}"),
+        ("10**22 said 1e22", "10**22", "{\"returns\": 1e22}"),
+        (
+            "2**53+1 said as a float",
+            "2**53 + 1",
+            "{\"returns\": 9007199254740993.0}",
+        ),
         ("a negative zero said", "0", "{\"returns\": -0}"),
         ("a NaN given", "float('nan')", "{\"returns\": null}"),
         ("a set given", "{1, 2}", "{\"returns\": [1, 2]}"),
