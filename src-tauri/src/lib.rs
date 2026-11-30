@@ -973,9 +973,8 @@ pub fn run() {
 
     // Mobile invoke surface: the shared core (notes, folders, recording,
     // dictionary, agent tasks, providers, Carpe Diem) without the desktop-only
-    // Hermes/HUD/dictation/updater/menu commands. `generate_handler!` cannot
-    // gate individual entries, so the desktop and mobile lists live side by
-    // side — keep both in sync when adding a shared command.
+    // commands. `generate_handler!` cannot gate individual entries, so the two
+    // lists live side by side: keep both in sync when adding a shared command.
     #[cfg(mobile)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         commands::bootstrap_app,
