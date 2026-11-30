@@ -44,11 +44,13 @@ fn counted(billed_micro: Option<u64>, estimated: f64) -> f64 {
     billed.max(estimated * DEAR)
 }
 
-/// The tokens a call counts at the cap (pass 10, F5): what its usage says
-/// of each count, a count it does not give at its whole budget, and never
-/// less than the sizes say (a text of N characters holds at least N / 4
-/// tokens): a usage of 1 and 1 on a request of thousands of characters
-/// counts what the request weighs.
+/// The tokens a call counts at the cap (pass 10, F5; pass 11, point 4): a
+/// count its usage gives is believed only if it is plausible, which is at
+/// least what the visible text weighs (a text of N characters holds at
+/// least N / 4 tokens) and more than nothing. A usage of 1 and 1, or of 0
+/// and 0, on a request of thousands of characters says nothing of the
+/// reasoning the reply hides: the count it does not give, or gives
+/// implausibly, is the call's whole budget, never less than the sizes say.
 fn prudent_tokens(
     prompt: Option<u64>,
     completion: Option<u64>,
@@ -56,9 +58,16 @@ fn prudent_tokens(
     answered_chars: u64,
     budget: (u64, u64),
 ) -> (u64, u64) {
+    let believed = |count: Option<u64>, chars: u64| {
+        count.filter(|&count| count > 0 && count.saturating_mul(4) >= chars)
+    };
     (
-        prompt.unwrap_or(budget.0).max(asked_chars / 4),
-        completion.unwrap_or(budget.1).max(answered_chars / 4),
+        believed(prompt, asked_chars)
+            .unwrap_or(budget.0)
+            .max(asked_chars / 4),
+        believed(completion, answered_chars)
+            .unwrap_or(budget.1)
+            .max(answered_chars / 4),
     )
 }
 
@@ -295,7 +304,7 @@ fn seat_spent(seat: &super::super::objection::CarpeSeat) -> (Bill, usize) {
     let used = seat.used.lock().unwrap();
     let mut bill = Bill::default();
     for used in used.iter() {
-        let believed = !used.lost && !used.partial && used.prompt + used.completion > 0;
+        let believed = !used.lost && !used.partial && (used.prompt > 0 || used.completion > 0);
         let (prompt, completion) = prudent_tokens(
             believed.then_some(used.prompt),
             believed.then_some(used.completion),
@@ -1088,7 +1097,7 @@ fn an_incomplete_usage_counts_its_budget_and_a_429_counts_too() {
                 answered_chars: 8_000,
                 ..Used::default()
             },
-            2.0 * estimate(10_000.0, 2_000.0),
+            2.0 * estimate(10_000.0, 12_000.0),
         ),
         (
             "a call refused for its rate (429)",
@@ -1140,13 +1149,14 @@ fn an_incomplete_usage_counts_its_budget_and_a_429_counts_too() {
     };
     let dear =
         |prompt: f64, completion: f64| 2.0 * 1.1 * (prompt * 0.412e-6 + completion * 1.925e-6);
-    // 1 and 1: the request weighs 10 000 tokens, the reply 2 000.
+    // 1 and 1: the request weighs 10 000 tokens, the reply 2 000, and the
+    // usage hides what the reply reasoned: the whole budget of the reply.
     let (reply, counted) = author(
         "200 OK",
         reply_of(serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1})),
     );
     assert!(reply.is_some());
-    assert!(counted >= dear(10_000.0, 2_000.0) - 1e-12, "{counted}");
+    assert!(counted >= dear(10_000.0, 4_000.0) - 1e-12, "{counted}");
     // The completion missing: its whole budget.
     let (_, counted) = author(
         "200 OK",
@@ -1163,6 +1173,83 @@ fn an_incomplete_usage_counts_its_budget_and_a_429_counts_too() {
     );
     assert!(reply.is_none());
     assert!(counted >= dear(10_000.0, 4_000.0) - 1e-12, "{counted}");
+}
+
+/// Pass 11 (point 4): a usage that cannot be true counts the call's whole
+/// budget, and a count at the end of the integers does not overflow. A
+/// usage of 1 and 1, or of 0 and 0, on a request and a reply of a few
+/// hundred characters hides the reasoning of the reply: the budget, not
+/// the sizes. `u64::MAX` for both counts is added without a panic, and
+/// counts what it says.
+#[test]
+fn a_usage_that_cannot_be_true_counts_the_budget_and_never_overflows() {
+    use super::super::objection::{CarpeSeat, Used};
+    let (input, output) = seat_prices(super::super::objection::SEAT_MODEL);
+    let estimate = |prompt: f64, completion: f64| 1.1 * (prompt * input + completion * output);
+    let whole = 2.0 * estimate(4_000.0, 12_000.0);
+    // (what, usage prompt, usage completion, what counts of each)
+    for (what, prompt, completion, counted) in [
+        ("1 and 1", 1, 1, (4_000.0, 12_000.0)),
+        ("0 and 0", 0, 0, (4_000.0, 12_000.0)),
+        ("1 and a believable completion", 1, 300, (4_000.0, 300.0)),
+        ("a believable prompt and 1", 300, 1, (300.0, 12_000.0)),
+    ] {
+        let seat = CarpeSeat::new(Box::new(|| None));
+        seat.used.lock().unwrap().push(Used {
+            prompt,
+            completion,
+            asked_chars: 400,
+            answered_chars: 400,
+            ..Used::default()
+        });
+        let (bill, _) = seat_spent(&seat);
+        let wanted = 2.0 * estimate(counted.0, counted.1);
+        assert!(
+            (bill.billed - wanted).abs() < 1e-9,
+            "{what}: {} counted, {wanted} wanted",
+            bill.billed
+        );
+    }
+    // The end of the integers: no panic, a bill that is at least the whole.
+    let seat = CarpeSeat::new(Box::new(|| None));
+    seat.used.lock().unwrap().push(Used {
+        prompt: u64::MAX,
+        completion: u64::MAX,
+        billed_micro: Some(1),
+        asked_chars: u64::MAX,
+        answered_chars: u64::MAX,
+        ..Used::default()
+    });
+    let (bill, calls) = seat_spent(&seat);
+    assert_eq!(calls, 1);
+    assert!(
+        bill.billed.is_finite() && bill.billed >= whole,
+        "{}",
+        bill.billed
+    );
+    // The author's: 0 and 0, the reply's reasoning is hidden too.
+    let (port, _) = super::super::answer_tests::fake_operator(
+        "200 OK",
+        "",
+        serde_json::json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": "x".repeat(400)}}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+        })
+        .to_string(),
+        1,
+    );
+    let live = Live {
+        key: "cdm_test_only".into(),
+        base: format!("http://127.0.0.1:{port}"),
+        cap_usd: 10.0,
+        spent: std::sync::Mutex::new(Spent::default()),
+    };
+    assert!(live
+        .ask("kimi", &"s".repeat(100), &"u".repeat(300))
+        .is_some());
+    let counted = live.spent.lock().unwrap().billed;
+    let dear = 2.0 * 1.1 * (8_000.0 * 0.412e-6 + 4_000.0 * 1.925e-6);
+    assert!(counted >= dear - 1e-12, "{counted} counted, {dear} wanted");
 }
 
 /// Pass 7: pass 6's record, rebuilt into the seat's reply the app reads.
