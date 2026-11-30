@@ -237,3 +237,44 @@ Limits written, not corrected, because a structure would not correct them:
   counts): conservative by construction.
 - **The bench's records are not signed.** `resumed` and the costs are
   written by `run.py` and read by `score` on trust in the journal.
+
+## Addendum 2026-11-30: the end of lot C8.6 and the paid bench
+
+**Three low defects closed.** The header tolerance is one micro-dollar
+(`1e-6`, the unit of the operator's integer header), fixed by a test with a
+figure the operator rounded down, so a true header is counted as it is
+(mutant M11, which survived, is killed). The oracle's client has its own
+connect timeout (10 s, `ORACLE_CONNECT_TIMEOUT`), shorter than the 80 s of the
+whole call, so a connection that is never made ends as a connect error and
+counts nothing whatever the system's own limit is; a test goes through the
+product's client (`oracle_client()`). `attach` hands the row it read to
+`register_from_row`, which a test runs for real (a row with a budget of $0.75
+registers a guard of $0.75); the mutant that ignores the row (M13) is killed.
+What stays outside a test is the line of `attach` that reads the row from the
+database, which needs an `AppHandle`.
+
+**The bench, run once, is invalid.** Rubric version 3, `gate20`, one pass,
+$0.50 a task and $6 an arm, on a binary built from `78ad5f0a2`. Result
+(`router_bench.py score`, exit 2): the baseline (`kimi-k3`) scored 16 of the 20
+tasks, because its cost ($0.41 a task on average, $5.706 for 16) used the
+$6 cap before the last four tasks could start (a task starts only if its
+whole $0.50 is left). The rubric requires 20 attempts, so the measure is
+invalid, not failed and not passed. The router arm (`kimi-k2-7-code`) scored
+all 20: 9 resolved, $1.838. Read only for what it is, over the 16 tasks both
+arms have: 8 resolved each, $5.706 against $1.635. That is not the gate, and
+is not to be read as one.
+
+Two facts the bench shows regardless of the verdict. The `expected_total_usd`
+of the rubric ("about 8 to 12") was too low for the baseline, whose model
+costs about $0.41 a task here: with the thresholds untouched, a new version of
+the rubric (version 4, dated, written before the run that uses it) must
+raise `max_total_usd_per_arm` for the baseline (about $9 would hold 20 tasks)
+or the baseline must be rerun on a cheaper model; the 16 baseline records and
+the 20 router records are first attempts of the same tasks under the same
+thresholds, and are kept in `scripts/code-eval/results/router-gate-*.jsonl`.
+And the router arm never asked the oracle (no `ask_oracle` call in 20 runs,
+no stronger model in the ledger): it measured `kimi-k2-7-code` alone, as the
+rubric says it measures three things together, not one of them separately.
+
+**`measured` stays `false`.** The gate was not passed, so the routing rules
+stay an experiment applied to no live session (the plan's rule for P8).
