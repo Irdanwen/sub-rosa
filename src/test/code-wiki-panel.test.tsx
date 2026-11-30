@@ -14,6 +14,12 @@ vi.mock("../lib/code/dock", async (importOriginal) => ({
 }));
 
 import { WikiPanel } from "../components/code/wiki/WikiPanel";
+import de from "../locales/de.json";
+import en from "../locales/en.json";
+import es from "../locales/es.json";
+import fr from "../locales/fr.json";
+import it_ from "../locales/it.json";
+import ptBR from "../locales/pt-BR.json";
 
 const STATE = {
   read: false,
@@ -340,13 +346,16 @@ describe("the code wiki panel", () => {
   });
 
   it("says the way to forget them in the six languages (eighth pass, B32)", async () => {
-    const { readFileSync } = await import("node:fs");
     const sentence = "Forget the other wikis of this folder ({count})";
-    for (const locale of ["en", "fr", "de", "es", "it", "pt-BR"]) {
-      const catalog = JSON.parse(readFileSync(`src/locales/${locale}.json`, "utf8")) as Record<
-        string,
-        string
-      >;
+    const catalogs: Record<string, Record<string, string>> = {
+      en,
+      fr,
+      de,
+      es,
+      it: it_,
+      "pt-BR": ptBR,
+    };
+    for (const [locale, catalog] of Object.entries(catalogs)) {
       const said = catalog[sentence];
       expect(said, locale).toBeTruthy();
       expect(said, locale).toContain("{count}");
