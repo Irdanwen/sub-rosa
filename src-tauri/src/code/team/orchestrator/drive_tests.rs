@@ -222,6 +222,10 @@ async fn the_builder_reads_the_adopted_checks_and_every_prompt_starts_alike() {
     assert!(builder.prompt.contains("you cannot change them"));
     let head = super::turns::head("A small Rust project.");
     assert!(author.prompt.starts_with(&head) && builder.prompt.starts_with(&head));
+    // The head is the brief itself, the same bytes for both roles.
+    let literal = "# Repository brief\nA small Rust project.\n# End of the repository brief\n\n";
+    assert!(author.prompt.starts_with(literal), "{}", author.prompt);
+    assert!(builder.prompt.starts_with(literal));
 }
 
 #[tokio::test]
