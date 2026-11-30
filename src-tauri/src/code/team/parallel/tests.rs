@@ -1327,13 +1327,14 @@ fn a_folder_that_cannot_be_read_is_a_failure_to_check_never_nothing() {
     )
     .unwrap();
     let refused = watch::git_print(&git);
+    let readable = std::fs::read_dir(git.join("refs/tags")).is_ok();
     std::fs::set_permissions(
         git.join("refs/tags"),
         std::fs::Permissions::from_mode(0o755),
     )
     .unwrap();
     // A superuser reads it all the same, and there is nothing to refuse.
-    if std::fs::read_dir(git.join("refs/tags")).is_ok() {
+    if readable {
         return;
     }
     let why = refused.unwrap_err();
