@@ -71,7 +71,9 @@ pub fn served_by(root: &Path, tree: &Path) -> bool {
     let (Ok(root), Ok(tree)) = (root.canonicalize(), tree.canonicalize()) else {
         return false;
     };
-    tree != root && tree.starts_with(&root) && task_of(&root, &tree).is_some()
+    // `task_of` is exactly `<root>/.subrosa/worktrees/<id>`: the folder itself
+    // is never one.
+    tree.starts_with(&root) && task_of(&root, &tree).is_some()
 }
 
 /// Where a write `name` (a path a turn wrote, relative to the folder it
