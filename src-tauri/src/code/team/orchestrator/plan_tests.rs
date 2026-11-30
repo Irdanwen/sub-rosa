@@ -239,7 +239,7 @@ fn every_phase_has_its_own_closed_list_of_outcomes() {
         .into_iter()
         .filter(|outcome| allowed(phase, *outcome))
         .count();
-        assert!(count >= 1 && count < 19, "{phase:?}: {count}");
+        assert!((1..19).contains(&count), "{phase:?}: {count}");
     }
     assert!(!allowed(Phase::Decision, Outcome::Green));
     assert!(!allowed(Phase::Code, Outcome::Done));

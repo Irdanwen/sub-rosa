@@ -963,6 +963,21 @@ pub async fn decide<E: Effects>(
                 ));
             }
             let new = cards::parse_proposal(&proposal)?;
+            // A replacement is never weaker than what it replaces, nor than
+            // the weakest the mandate held: the proposal is a model's text,
+            // and a looser check would pass the work without the real gate.
+            // The replaced card's strictness is at least the weakest the mandate
+            // holds (the mandate's floor), so holding it holds both.
+            let floor = strictness(&card.check_kind);
+            if new
+                .iter()
+                .any(|fresh| strictness(fresh.check_kind.as_str()) < floor)
+            {
+                return Err(AppError::new(
+                    "code_team_replan_weaker",
+                    "A replacement card keeps a check at least as strict as the card it replaces.",
+                ));
+            }
             let caps: f64 = snapshot.row.caps.values().sum();
             let counted: f64 = snapshot.lines.iter().map(ledger::Line::counted_usd).sum();
             let open: f64 = snapshot
@@ -982,13 +997,68 @@ pub async fn decide<E: Effects>(
     }
 }
 
-/// The person answered a question the loop waits on: it goes on.
+/// How strict a kind of check is: red then green, green then green, proof,
+/// none. A word this build does not know is the strictest, so a card of a
+/// later version is never replaced by a looser one.
+fn strictness(kind: &str) -> u8 {
+    match kind {
+        "none" => 0,
+        "proof" => 1,
+        "green_green" => 2,
+        _ => 3,
+    }
+}
+
+/// The person answered a question the loop waits on: it goes on, once. Only
+/// a loop waiting on `answer:<task>`, whose last question has a recorded
+/// answer, goes on; the move out of waiting is one conditional write, so two
+/// resumptions made together drive once.
 pub async fn resume_after_answer<E: Effects>(
     pool: &SqlitePool,
     fx: &E,
     mandate_id: &str,
 ) -> Result<Drove, AppError> {
-    ledger::set_status(pool, mandate_id, Status::Running, "").await?;
+    let snapshot = match ledger::load(pool, mandate_id).await {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            return Err(AppError::new(
+                "code_team_not_waiting_for_an_answer",
+                "The loop cannot be read.",
+            ))
+        }
+    };
+    let waiting = snapshot.row.waiting.clone();
+    let task = waiting.strip_prefix("answer:").unwrap_or_default();
+    if snapshot.row.status != Status::Waiting || task.is_empty() {
+        return Err(AppError::new(
+            "code_team_not_waiting_for_an_answer",
+            "The team is not waiting for an answer.",
+        ));
+    }
+    let cards = cards::list(pool, mandate_id).await?;
+    let answered = card_of(&cards, task).is_some_and(|card| {
+        card.log
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == "question")
+            .is_some_and(|question| {
+                card.log
+                    .iter()
+                    .any(|entry| entry.kind == "answer" && entry.answers == Some(question.seq))
+            })
+    });
+    if !answered {
+        return Err(AppError::new(
+            "code_team_not_waiting_for_an_answer",
+            "The question has no recorded answer yet.",
+        ));
+    }
+    if !ledger::resume_waiting(pool, mandate_id, &waiting).await? {
+        return Err(AppError::new(
+            "code_team_not_waiting_for_an_answer",
+            "The team was already resumed.",
+        ));
+    }
     Ok(drive(pool, fx, mandate_id).await)
 }
 

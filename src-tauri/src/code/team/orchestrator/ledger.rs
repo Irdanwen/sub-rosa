@@ -737,3 +737,20 @@ pub async fn note(
         .await?
         .ok_or_else(|| AppError::new("code_team_loop_failed", "The line just written is gone."))
 }
+
+/// Moves a loop from waiting to running, only if it still waits for exactly
+/// `waiting`: one conditional write, so that of two callers one wins.
+pub async fn resume_waiting(
+    pool: &SqlitePool,
+    mandate_id: &str,
+    waiting: &str,
+) -> Result<bool, AppError> {
+    let done = query("UPDATE code_team_loops SET status = 'running', waiting = '', updated_at = ? WHERE mandate_id = ? AND status = 'waiting' AND waiting = ?")
+        .bind(now())
+        .bind(mandate_id)
+        .bind(waiting)
+        .execute(pool)
+        .await
+        .map_err(storage)?;
+    Ok(done.rows_affected() == 1)
+}

@@ -172,13 +172,8 @@ async fn a_cut_loop_resumes_at_every_phase_of_its_life() {
         let fx = Script::default();
         drive::drive(&pool, &fx, "m1").await;
         let replies = [CHECKS, HANDOFF];
-        let mut made = 0;
-        for reply in replies {
-            if made == kill_after {
-                break;
-            }
+        for reply in replies.into_iter().take(kill_after) {
             answer(&pool, &fx, reply).await;
-            made += 1;
         }
         restart();
         let fresh = Script::default();

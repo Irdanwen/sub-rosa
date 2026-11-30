@@ -134,21 +134,22 @@ async fn the_pilot_replans_and_the_loop_goes_on_with_the_new_cards() {
         .await
         .unwrap()
         .get("id");
-    let proposal = r#"```subrosa-cards
-{"cards": [{"title": "Smaller", "objective": "Half of it.", "checkKind": "proof", "budgetUsd": 1.0}]}
-```"#;
+    let proposal = replan_with("red_green");
     let drove = drive::decide(
         &pool,
         &fx,
         "m1",
         Decision::Replan {
             task_id: card,
-            proposal: proposal.into(),
+            proposal,
         },
     )
     .await
     .unwrap();
+    // The new card takes checks too: its author is first.
     assert!(matches!(drove, Drove::Parked(_)), "{drove:?}");
+    assert_eq!(fx.last().role, "check_author");
+    answer(&pool, &fx, CHECKS).await;
     assert_eq!(fx.last().role, "builder");
     assert_eq!(answer(&pool, &fx, HANDOFF).await, Drove::Finished);
     let statuses: Vec<String> = ledger::load(&pool, "m1")
@@ -515,4 +516,195 @@ async fn a_model_without_a_price_is_never_called_at_zero() {
         "{drove:?}"
     );
     assert!(fx.emitted().is_empty());
+}
+
+fn replan_with(kind: &str) -> String {
+    format!(
+        "```subrosa-cards\n{{\"cards\": [{{\"title\": \"Smaller\", \"objective\": \"Half of it.\", \"checkKind\": \"{kind}\", \"budgetUsd\": 1.0}}]}}\n```"
+    )
+}
+
+/// A red_green card that used its reprises: the loop waits for the pilot.
+async fn waiting_for_the_pilot(pool: &sqlx_sqlite::SqlitePool, fx: &Script) -> String {
+    mandate_with_cards(pool, "m1", &["red_green"]).await;
+    started(pool, "m1", "/t1").await;
+    for _ in 0..3 {
+        fx.controlled.lock().unwrap().push_back(Outcome::Red);
+    }
+    pass_one_card(pool, fx, "m1").await;
+    answer(pool, fx, HANDOFF).await;
+    answer(pool, fx, HANDOFF).await;
+    query("SELECT id FROM code_team_tasks WHERE mandate_id = 'm1'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("id")
+}
+
+#[tokio::test]
+async fn a_replan_never_weakens_the_check_of_the_card_it_replaces() {
+    let pool = pool().await;
+    let fx = Script::default();
+    let card = waiting_for_the_pilot(&pool, &fx).await;
+    for weaker in ["none", "proof", "green_green"] {
+        let refused = drive::decide(
+            &pool,
+            &fx,
+            "m1",
+            Decision::Replan {
+                task_id: card.clone(),
+                proposal: replan_with(weaker),
+            },
+        )
+        .await;
+        assert_eq!(
+            refused.unwrap_err().code,
+            "code_team_replan_weaker",
+            "{weaker}"
+        );
+    }
+    // Nothing was written: one card, still paused, the loop still waiting.
+    let snapshot = ledger::load(&pool, "m1").await.unwrap();
+    assert_eq!(snapshot.cards.len(), 1);
+    assert_eq!(
+        (snapshot.cards[0].status.as_str(), snapshot.row.status),
+        ("paused", Status::Waiting)
+    );
+    // As strict is allowed.
+    let same = drive::decide(
+        &pool,
+        &fx,
+        "m1",
+        Decision::Replan {
+            task_id: card,
+            proposal: replan_with("red_green"),
+        },
+    )
+    .await;
+    assert!(same.is_ok());
+}
+
+#[tokio::test]
+async fn a_replan_cannot_go_under_the_weakest_the_mandate_held() {
+    // A proof card replaced by none: weaker than itself, refused. The floor
+    // is the weakest card's, so it never goes below it.
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["proof"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    fx.judged
+        .lock()
+        .unwrap()
+        .extend([Some(false), Some(false), Some(false)]);
+    drive::drive(&pool, &fx, "m1").await;
+    answer(&pool, &fx, HANDOFF).await;
+    answer(&pool, &fx, HANDOFF).await;
+    answer(&pool, &fx, HANDOFF).await;
+    let card: String = query("SELECT id FROM code_team_tasks")
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        .get("id");
+    let refused = drive::decide(
+        &pool,
+        &fx,
+        "m1",
+        Decision::Replan {
+            task_id: card,
+            proposal: replan_with("none"),
+        },
+    )
+    .await;
+    assert_eq!(refused.unwrap_err().code, "code_team_replan_weaker");
+}
+
+async fn waiting_for_an_answer(pool: &sqlx_sqlite::SqlitePool, fx: &Script) -> (String, i64) {
+    mandate_with_cards(pool, "m1", &["red_green"]).await;
+    started(pool, "m1", "/t1").await;
+    drive::drive(pool, fx, "m1").await;
+    answer(pool, fx, CHECKS).await;
+    answer(pool, fx, "I stopped.\nWhich route do you want?").await;
+    let card: String = query("SELECT id FROM code_team_tasks")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("id");
+    let seq: i64 = query("SELECT MAX(seq) AS s FROM code_team_task_log WHERE task_id = ?")
+        .bind(&card)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get("s");
+    (card, seq)
+}
+
+async fn record_answer(pool: &sqlx_sqlite::SqlitePool, card: &str, seq: i64) {
+    crate::code::team::cards::append(
+        pool,
+        card,
+        crate::code::team::cards::LogKind::Answer,
+        crate::code::team::cards::Author::Person,
+        "/v1/messages",
+        Some(seq),
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_resume_only_goes_on_for_a_loop_waiting_on_a_recorded_answer() {
+    let pool = pool().await;
+    let fx = Script::default();
+    let (card, seq) = waiting_for_an_answer(&pool, &fx).await;
+    // Waiting, but nobody answered: refused, nothing changes.
+    let none = drive::resume_after_answer(&pool, &fx, "m1").await;
+    assert_eq!(
+        none.unwrap_err().code,
+        "code_team_not_waiting_for_an_answer"
+    );
+    let waiting = ledger::load(&pool, "m1").await.unwrap().row;
+    assert_eq!(
+        (waiting.status, waiting.waiting.starts_with("answer:")),
+        (Status::Waiting, true)
+    );
+    // Running: refused.
+    ledger::set_status(&pool, "m1", Status::Running, "")
+        .await
+        .unwrap();
+    assert!(drive::resume_after_answer(&pool, &fx, "m1").await.is_err());
+    // Finished: refused, and stays finished.
+    ledger::set_status(&pool, "m1", Status::Finished, "")
+        .await
+        .unwrap();
+    assert!(drive::resume_after_answer(&pool, &fx, "m1").await.is_err());
+    assert_eq!(
+        ledger::load(&pool, "m1").await.unwrap().row.status,
+        Status::Finished
+    );
+    // A loop waiting for the pilot is not waiting for an answer either.
+    ledger::set_status(&pool, "m1", Status::Waiting, &format!("decision:{card}"))
+        .await
+        .unwrap();
+    record_answer(&pool, &card, seq).await;
+    assert!(drive::resume_after_answer(&pool, &fx, "m1").await.is_err());
+    assert_eq!(
+        fx.emitted().len(),
+        2,
+        "no turn went out from a refused resume"
+    );
+}
+
+#[tokio::test]
+async fn two_resumes_made_together_drive_once() {
+    let pool = pool().await;
+    let fx = Script::default();
+    let (card, seq) = waiting_for_an_answer(&pool, &fx).await;
+    record_answer(&pool, &card, seq).await;
+    let before = fx.emitted().len();
+    let (a, b) = tokio::join!(
+        drive::resume_after_answer(&pool, &fx, "m1"),
+        drive::resume_after_answer(&pool, &fx, "m1")
+    );
+    assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
+    assert_eq!(fx.emitted().len(), before + 1, "one turn, not two");
 }
