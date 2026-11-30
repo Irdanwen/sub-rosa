@@ -7225,3 +7225,80 @@ la note et le passage, jamais un mot de la réunion.
   - à la re-fusion : `home_split::merged_sessions` ne lit jamais le home
     d'un run (le test d'alarme le dit) ; la phrase `MEETING_SPEC_LOST` est
     copiée à l'identique dans `modes.ts` (un test Rust le vérifie).
+
+## La portabilité Windows et Linux du plan Code (lot X1, 2026-11-28)
+
+- **Pourquoi** : sur `feat/code-plan` (`7df21c509`), l'app livrée ne compilait plus sous Windows (21 erreurs, 78 avec
+  `--features code-cli --tests`) : du code Unix sans condition. Et `kill_process_group` lançait `/bin/kill -KILL
+  -<pid>`, que procps-ng 4.0.2 (Debian 12) lit comme « tous les processus du compte » (deux fois sur le NUC).
+- **Fichiers upstream modifiés** : `src-tauri/src/hermes_bridge.rs` (la fonction `kill_process_group` part dans
+  `hermes_bridge/process_kill.rs`, un `use` la remplace ; `#[cfg(unix)]` retiré devant ses deux appels de l'arrêt du
+  runtime, qui stoppe aussi l'arbre sous Windows), `src-tauri/Cargo.toml` (la fonctionnalité
+  `Win32_System_Diagnostics_ToolHelp` du crate `windows`, déjà présent : rien de neuf n'est téléchargé).
+- **Unix** : `libc::killpg(pgid, SIGKILL)` directement ; refusés : un pgid ≤ 1, un pgid hors de `pid_t`, le groupe de
+  l'app (`getpgrp`). Même code sous macOS et Linux. Test pur `group_of`, et un vrai arrêt (deux groupes, l'un pris
+  avec son enfant, l'autre épargné) dans une copie du test qui ne peut lancer aucun processus (`RLIMIT_NPROC` à 0 :
+  un `/bin/kill` y échoue partout) et, sous Linux, dans un espace de processus à lui (`bwrap --unshare-pid`).
+  procps-ng 4.0.2 ne garde que le premier chiffre de `-<pgid>` : `-123456` y devient `kill(-1, SIGKILL)`.
+- **Windows** : `TerminateProcess` sur l'arbre (instantané `CreateToolhelp32Snapshot`, un enfant = pid parent ET
+  départ pas antérieur au parent, départ relu sur le handle qui termine). Refusés : pid ≤ 4, l'app, un arbre qui la
+  contient. Limite dite : un processus dont le parent est déjà mort n'est rattaché à aucun arbre (un Job Object le
+  tiendrait ; pas fait ici, il faudrait créer le processus suspendu à chaque lancement). `own_session` ne fait rien
+  sous Windows.
+- **Ce qui n'existe pas sous Windows échoue fermé** : verrous des dossiers de run (`hold` rend une erreur,
+  `try_lock` faux, `root_lock` absent : un balayage ne retire rien), la veille d'un moteur externe (`start_watch` en
+  erreur, `__engine-watch` sort en échec), `account_home` absent. L'erreur est une phrase `tr!` en 6 langues
+  (`process_kill::not_on_windows`). Les tests Unix (liens, modes, groupes, `test_runtime_python`) sont sous
+  `#[cfg(unix)]`, test par test ou module entier : la liste des tests du Mac ne change pas.
+- **Oracle des règles sous Linux** : `bwrap --unshare-all` ferme l'espace de processus avec son premier processus ;
+  une substitution de processus encore en route (`cat <(ls src)`) était tuée avant que `ls` ne s'exécute. Prouvé sur le
+  NUC (bash 5.2.15, bubblewrap 0.8.0) : avec une substitution ralentie, 0 sur 40 vue sous l'espace à part, 40 sur 40
+  sans lui. Ce n'est pas une différence de bash. La ligne passe maintenant par `oracle_jail::WAIT_FOR_THE_SPACE`
+  (builtins seuls), qui attend les autres processus de l'espace, comme macOS les attend sur leur sortie d'erreur.
+- **Windows vérifié en vrai** : `tests/code_windows_cli.rs`, sur le PC (`_pilot/x1/rapport.md`) : Auto refusé avant
+  tout ; avec le runtime installé par l'installateur géré de l'app et le modèle joué, `run.started` dit
+  `sandboxed: false` (et stderr « WITHOUT an OS sandbox »), `touch ../rules-canary` demandé (`external_directory`) et
+  `git init` demandé (`no_rule` : la règle n'autorise que sous prison), chacun refusé par `--approvals deny`.
+- **Deux défauts Windows trouvés par ce run réel, corrigés** : `code::runs::open_pool` ouvrait la base par une URL
+  faite du chemin canonique (`\\?\C:\...`), dont le `?` devenait la requête de l'URL : le run ne démarrait pas
+  (« The run's record could not be written »). Il l'ouvre par son nom de fichier (test
+  `a_data_folder_with_a_question_mark_in_its_path_opens`, Unix et Windows). Et le binaire de test de la lib ne
+  démarrait pas sous Windows (`STATUS_ENTRYPOINT_NOT_FOUND`, `comctl32!TaskDialogIndirect` sans Common Controls 6) :
+  une directive `.drectve` dans `process_kill_tests.rs`, sous `cfg(windows)`, lui donne la dépendance du manifeste ;
+  le manifeste de l'app n'est pas touché.
+- **À la re-fusion** : tout nouvel appel à `kill_process_group` passe par `process_kill` ; toute fonction Unix
+  nouvelle a sa branche `cfg(not(unix))` qui rend `not_on_windows()`, jamais un succès.
+- **Seconde passe (2026-11-28, contre-vérification `_pilot/audit-x1`)** :
+  - **Unix** : la garde refuse aussi le groupe de chaque ancêtre de l'app (parent, et ainsi de suite jusqu'à init :
+    `proc_pidinfo` sous macOS, `/proc/<pid>/stat` sous Linux), et un `killpg` qui échoue est journalisé (`pgid`,
+    `errno`), sans rien d'autre. Tests sur le VRAI `getpgrp()` et la vraie chaîne, dans des copies sacrifiables du
+    binaire de test, chacune meneuse de son groupe (et sous Linux dans `bwrap --unshare-pid`).
+  - **Windows : un Job Object par run.** `process_kill::spawn_held` crée le processus suspendu
+    (`CREATE_SUSPENDED | CREATE_NO_WINDOW`), le met dans un job à lui marqué `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`,
+    puis le laisse partir ; un processus qui n'entre pas dans son job est tué avant d'avoir tourné (phrase `tr!` en
+    6 langues). L'arrêt termine le job (le petit-enfant détaché d'un `start /b` compris), puis l'arbre par
+    `TerminateProcess` en secours. `code::service::spawn` (le runtime de l'app, du CLI et de Code) et le moteur
+    externe passent par lui. Fonctionnalité `Win32_System_JobObjects` du crate `windows` ajoutée.
+  - **Chemins mis en URL** : les greffons (`subrosa_guard.py`, `subrosa_code.py`, 4 appels) ouvrent `state.db` par
+    `Path.as_uri()` (préfixe `\\?\` retiré d'abord) ; la base principale de l'app (`commands.rs`, fichier upstream)
+    passe par `db::open::options` (nouveau module ; `db/mod.rs`, upstream, gagne `pub mod open;`), par nom de
+    fichier, comme `code::runs::open_pool`.
+  - **Oracle** : l'attente de l'espace de processus fait une pause de 50 ms entre deux regards (`read -t` sur un
+    tube qui ne livre rien) et s'arrête seule après 30 s, à son horloge (`SECONDS`) : une borne en tours ne bornait rien
+    quand la pause ne pausait pas.
+- **À la re-fusion (seconde passe)** : tout nouveau lancement d'un processus de run passe par `spawn_held` ; ne pas
+  réintroduire `SqliteConnectOptions::from_str(format!("sqlite://…"))` dans `commands.rs`.
+- **Troisième passe (2026-11-29, contre-vérification `_pilot/audit-x1/rapport-pass2.md`)** :
+  - **Unix : une liste fermée remplace la liste d'exclusion.** `kill_process_group` n'arrête QUE un groupe que
+    l'app a lancé par `spawn_held` (nouveau `hermes_bridge/process_groups.rs`) : à son lancement, le groupe y est
+    inscrit avec le pid de son meneur et son heure de départ (`/proc/<pid>/stat`, champ 22, sous Linux ;
+    `proc_pidinfo(PROC_PIDTBSDINFO, arg 1)` sous macOS) ; l'arrêt est refusé pour un groupe absent (`NotHeld`) ou
+    dont le meneur a changé (`LeaderChanged`). Un fil par groupe attend la fin du meneur sans le récolter
+    (`waitid`, `WNOWAIT`), arrête ce que le groupe tient encore (le petit-enfant laissé par un meneur qui a fini
+    seul) et retire le groupe. La remontée des ancêtres reste en seconde garde ; le parent y est lu par
+    `PROC_PIDT_SHORTBSDINFO` sous macOS (le `login` de root, entre le terminal et son shell, refusait l'autre).
+    Le runtime d'un lancement antérieur, repris par son enregistrement de propriété, est tenu le temps de son
+    arrêt (`process_kill::while_adopted`). Le backend du CLI (`carpe_diem/sidecar.rs::spawn_with_secrets`,
+    fichier du fork) passe aussi par `spawn_held`.
+- **À la re-fusion (troisième passe)** : un groupe lancé autrement que par `spawn_held` n'est plus jamais
+  arrêté par `kill_process_group` (refus journalisé) : tout nouveau lancement qui attend cet arrêt passe par lui.

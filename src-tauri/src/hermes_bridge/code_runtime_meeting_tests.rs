@@ -4,11 +4,13 @@
 //! same everywhere, and Linux and Windows are where the refusal matters.
 
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::Stdio;
 
 use super::*;
 
 /// The notes' read tools, by name (`june_context_mcp.py --scope=read-only`).
+#[cfg(unix)]
 const NOTES_TOOLS: &[&str] = &[
     "search_project_files",
     "search_meeting_notes",
@@ -21,7 +23,10 @@ const NOTES_TOOLS: &[&str] = &[
 /// runtime launches it (its command, its arguments, its environment with
 /// the runtime's placeholders filled by `values`, as the runtime's
 /// environment fills them), asked `tools/list`: the tools it offers, by
-/// server.
+/// server. Unix only: the python over the runtime's code is homed in
+/// temporary folders by `test_runtime_python`, a Unix test helper (the
+/// config half of the test below runs everywhere).
+#[cfg(unix)]
 fn launched_tools(config: &str, values: &[(&str, String)]) -> Vec<(String, Vec<String>)> {
     use std::io::{Read as _, Write as _};
     let parsed: serde_yaml::Value = serde_yaml::from_str(config).unwrap();
@@ -141,48 +146,51 @@ fn a_meeting_chats_runtime_is_offered_no_notes_server() {
         if !meeting {
             continue;
         }
-        // Third pass, b5: the servers are launched with what a runtime gives
-        // them (the app's own code service, a ticket for the folder, the
-        // working folder), so each lists its tools: an empty list fails.
-        let service = crate::code::service::ensure_started()
-            .expect("the code service did not start, so no server lists a tool");
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path().canonicalize().unwrap();
-        let values = [
-            (crate::code::structure::URL_ENV, service.tools_url()),
-            (
-                crate::code::structure::TICKET_ENV,
-                crate::code::structure::issue_ticket(&root),
-            ),
-            (
-                crate::code::toolchain::FOLDER_ENV,
-                root.to_string_lossy().into_owned(),
-            ),
-        ];
-        let launched = launched_tools(&config, &values);
-        let names: Vec<&str> = launched.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                crate::code::structure::mcp::SERVER_NAME,
-                crate::code::checks::mcp::SERVER
-            ],
-            "{launched:?}"
-        );
-        for (server, tools) in &launched {
-            assert!(!tools.is_empty(), "{server} listed no tool: {launched:?}");
-        }
-        assert_eq!(launched[0].1, crate::code::structure::mcp::TOOLS);
-        assert!(
-            launched[1].1.iter().any(|tool| tool == "run_checks"),
-            "{launched:?}"
-        );
-        for (server, tools) in &launched {
-            for tool in tools {
-                assert!(
-                    !NOTES_TOOLS.contains(&tool.as_str()),
-                    "{server} offers {tool} to a meeting's run"
-                );
+        #[cfg(unix)]
+        {
+            // Third pass, b5: the servers are launched with what a runtime gives
+            // them (the app's own code service, a ticket for the folder, the
+            // working folder), so each lists its tools: an empty list fails.
+            let service = crate::code::service::ensure_started()
+                .expect("the code service did not start, so no server lists a tool");
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path().canonicalize().unwrap();
+            let values = [
+                (crate::code::structure::URL_ENV, service.tools_url()),
+                (
+                    crate::code::structure::TICKET_ENV,
+                    crate::code::structure::issue_ticket(&root),
+                ),
+                (
+                    crate::code::toolchain::FOLDER_ENV,
+                    root.to_string_lossy().into_owned(),
+                ),
+            ];
+            let launched = launched_tools(&config, &values);
+            let names: Vec<&str> = launched.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(
+                names,
+                [
+                    crate::code::structure::mcp::SERVER_NAME,
+                    crate::code::checks::mcp::SERVER
+                ],
+                "{launched:?}"
+            );
+            for (server, tools) in &launched {
+                assert!(!tools.is_empty(), "{server} listed no tool: {launched:?}");
+            }
+            assert_eq!(launched[0].1, crate::code::structure::mcp::TOOLS);
+            assert!(
+                launched[1].1.iter().any(|tool| tool == "run_checks"),
+                "{launched:?}"
+            );
+            for (server, tools) in &launched {
+                for tool in tools {
+                    assert!(
+                        !NOTES_TOOLS.contains(&tool.as_str()),
+                        "{server} offers {tool} to a meeting's run"
+                    );
+                }
             }
         }
     }

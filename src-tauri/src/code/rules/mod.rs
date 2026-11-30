@@ -66,6 +66,7 @@ pub mod shell_readers;
 #[cfg(test)]
 mod agent_config_tests;
 #[cfg(test)]
+#[cfg(unix)]
 mod corpus_tests;
 #[cfg(test)]
 mod glob_tests;
@@ -102,6 +103,7 @@ mod secrets_audit_tests;
 #[cfg(unix)]
 mod secrets_moves_tests;
 #[cfg(test)]
+#[cfg(unix)]
 mod secrets_tests;
 #[cfg(test)]
 mod semantics_tests;

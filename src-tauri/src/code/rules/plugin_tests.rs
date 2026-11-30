@@ -514,6 +514,7 @@ fn a_live_terminal_keeps_its_baseline() {
 /// the folder before the trust): a shell that leaves a mark when run
 /// leaves none.
 #[test]
+#[cfg(unix)]
 fn a_background_command_runs_the_guard_or_asks_and_no_shell_is_probed() {
     let Some(toy) = Toy::new("rules-plugin-background") else {
         return;

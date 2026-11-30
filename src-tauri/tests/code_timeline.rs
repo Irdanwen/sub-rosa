@@ -24,6 +24,7 @@ use std::process::Command;
 
 // Python over the runtime's code, homed in temporary folders only (H1 of
 // the second audit of C8.3): the same file as the unit tests' helper.
+#[cfg(unix)]
 #[path = "../src/code/test_runtime_python.rs"]
 mod test_runtime_python;
 
@@ -626,6 +627,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 /// runtime uses, on a corpus that covers what used to differ (a byte order
 /// mark, Windows line endings, multi-hunk patches). Runs on the installed
 /// runtime and on the vendored files, or on the vendored files alone.
+#[cfg(unix)]
 #[test]
 fn the_plugins_edit_strategy_is_the_runtimes() {
     let mut runs = 0;
@@ -668,6 +670,7 @@ fn the_plugins_edit_strategy_is_the_runtimes() {
 /// (`tools/environments/local.py`, `_make_run_env`), and once the plugin
 /// has loaded, that environment has neither the token nor the path of the
 /// file it came in, and the file is gone.
+#[cfg(unix)]
 #[test]
 fn the_agents_commands_never_see_the_code_services_token() {
     for (hermes, python, _) in runtime_sources() {

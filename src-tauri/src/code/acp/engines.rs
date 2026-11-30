@@ -181,6 +181,7 @@ mod tests {
         platform.join("bin")
     }
 
+    #[cfg(unix)]
     fn adapter_package(root: &Path) -> PathBuf {
         let dir = root.join("lib/node_modules/@agentclientprotocol/claude-agent-acp");
         std::fs::create_dir_all(dir.join("dist")).unwrap();
@@ -200,6 +201,7 @@ mod tests {
     /// Lot C4.5: what is installed on the PATH is found, Hermes is the
     /// default, an engine missing says what to do.
     #[test]
+    #[cfg(unix)]
     fn engines_are_found_on_the_path_and_hermes_is_the_default() {
         let root = tempfile::tempdir().unwrap();
         let opencode_bin = opencode_package(root.path());

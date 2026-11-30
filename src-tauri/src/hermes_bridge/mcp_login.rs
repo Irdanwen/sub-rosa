@@ -4,6 +4,9 @@
 
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crate::domain::types::AppError;
 
 use super::HermesBridgeConnection;
 
@@ -57,6 +60,24 @@ pub(super) fn build_hermes_mcp_login_command(
         );
     }
     cmd
+}
+
+/// Runs the sign-in `cmd`, held for its stop (its job on Windows, its group
+/// on macOS and Linux), and waits up to `timeout`: past it, the whole run
+/// goes (`kill_process_group`), so what the CLI started neither outlives it
+/// nor keeps the pipes its output is read from open (lot X1, third pass,
+/// B-H).
+pub(super) fn run_login(
+    cmd: &mut Command,
+    timeout: Duration,
+) -> Result<super::bounded_wait::BoundedOutput, AppError> {
+    let child = super::process_kill::spawn_held(cmd).map_err(|error| {
+        AppError::new(
+            "hermes_mcp_oauth_login_failed",
+            format!("Could not run `hermes mcp login`. {error}"),
+        )
+    })?;
+    super::wait_with_timeout(child, timeout, true)
 }
 
 #[cfg(test)]

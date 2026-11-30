@@ -3716,13 +3716,7 @@ pub async fn hermes_mcp_oauth_login(
     // its piped output to find the authorization URL; we never persist it.
     let join = tauri::async_runtime::spawn_blocking(move || {
         let _live = mark.as_deref().map(jail_reaper::live_run);
-        let child = cmd.spawn().map_err(|error| {
-            AppError::new(
-                "hermes_mcp_oauth_login_failed",
-                format!("Could not run `hermes mcp login`. {error}"),
-            )
-        })?;
-        let finished = wait_with_timeout(child, MCP_OAUTH_LOGIN_TIMEOUT);
+        let finished = mcp_login::run_login(&mut cmd, MCP_OAUTH_LOGIN_TIMEOUT);
         if let Some(mark) = mark {
             let _ = jail_reaper::reap_mark(&mark);
         }
@@ -3872,7 +3866,7 @@ pub async fn hermes_reset_bundled_skill(
                 format!("Could not run `hermes skills reset`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_RESET_TIMEOUT)
+        wait_with_timeout(child, SKILL_RESET_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4143,7 +4137,7 @@ pub async fn hermes_skill_tap_list(
                 format!("Could not run `hermes skills tap list`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_TAP_TIMEOUT)
+        wait_with_timeout(child, SKILL_TAP_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4210,7 +4204,7 @@ pub async fn hermes_skill_tap_add(
                 format!("Could not run `hermes skills tap add`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_TAP_TIMEOUT)
+        wait_with_timeout(child, SKILL_TAP_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4262,7 +4256,7 @@ pub async fn hermes_skill_tap_remove(
                 format!("Could not run `hermes skills tap remove`. {error}"),
             )
         })?;
-        wait_with_timeout(child, SKILL_TAP_TIMEOUT)
+        wait_with_timeout(child, SKILL_TAP_TIMEOUT, false)
     })
     .await
     .map_err(|error| {
@@ -4804,62 +4798,8 @@ fn write_bundle_file(bundles_dir: &Path, path: &Path, content: &str) -> Result<(
     Ok(())
 }
 
-/// The captured outcome of a bounded CLI wait.
-struct BoundedOutput {
-    stdout: String,
-    stderr: String,
-    exit_success: bool,
-    timed_out: bool,
-}
-
-/// Waits up to `timeout` for a child with piped stdout/stderr, then captures
-/// whatever it produced. On timeout the child is killed and `timed_out` is set;
-/// the partial output (which usually already contains the authorization URL the
-/// CLI prints first) is still returned so June can open the browser.
-fn wait_with_timeout(mut child: Child, timeout: Duration) -> Result<BoundedOutput, AppError> {
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let exit_success;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                exit_success = status.success();
-                break;
-            }
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    timed_out = true;
-                    exit_success = false;
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-            Err(error) => {
-                return Err(AppError::new(
-                    "hermes_mcp_oauth_login_failed",
-                    format!("Could not wait for the sign-in. {error}"),
-                ));
-            }
-        }
-    }
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    use std::io::Read as _;
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut stdout);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-    }
-    Ok(BoundedOutput {
-        stdout,
-        stderr,
-        exit_success,
-        timed_out,
-    })
-}
+// A short-lived CLI's bounded wait, in a file of its own (lot X1, third pass).
+use bounded_wait::wait_with_timeout;
 
 // ----------------------------------------------------------------------------
 // External skill directories (read-only filesystem status).
@@ -5710,7 +5650,6 @@ fn shutdown_hermes_process(process: Option<HermesProcess>) {
         // forked dies with it rather than detaching and outliving the app (the
         // child spawns into its own group; see the spawn site). Then kill and
         // reap the tracked child itself.
-        #[cfg(unix)]
         kill_process_group(process.child.id());
         let _ = process.child.kill();
         match process.child.wait() {
@@ -5743,7 +5682,6 @@ fn shutdown_hermes_process(process: Option<HermesProcess>) {
 /// child spawns into its own process group, so this also reaps any worker it
 /// forked (JUN-338).
 fn reap_unregistered_child(child: &mut Child, ownership_record: Option<&Path>) {
-    #[cfg(unix)]
     kill_process_group(child.id());
     let _ = child.kill();
     if child.wait().is_ok() {
@@ -6110,13 +6048,16 @@ fn reap_orphaned_hermes_runtimes_in_dir(directory: &Path) -> Result<(), AppError
                 })?;
             }
             HermesOwnershipAction::Reap => {
-                kill_process_group(record.runtime_pid);
-                jail_reaper::reap_an_earlier_run(record.jail_mark.as_deref());
-                if !wait_for_recorded_hermes_runtime_exit(
-                    record.runtime_pid,
-                    &record.runtime_start,
-                    HERMES_ORPHAN_EXIT_TIMEOUT,
-                )? {
+                let ended = process_kill::while_adopted(record.runtime_pid, || {
+                    kill_process_group(record.runtime_pid);
+                    jail_reaper::reap_an_earlier_run(record.jail_mark.as_deref());
+                    wait_for_recorded_hermes_runtime_exit(
+                        record.runtime_pid,
+                        &record.runtime_start,
+                        HERMES_ORPHAN_EXIT_TIMEOUT,
+                    )
+                });
+                if !ended? {
                     return Err(AppError::new(
                         "hermes_runtime_orphan_stuck",
                         "An orphaned Hermes runtime process group would not exit.",
@@ -6167,25 +6108,9 @@ fn wait_for_recorded_hermes_runtime_exit(
     }
 }
 
-/// Best-effort SIGKILL to a whole process group, addressed by the leader's pid
-/// (a negative target is a process group). Shells out to `/bin/kill` to stay
-/// dependency-free, matching the module's other system-utility spawns. Only
-/// meaningful for a child started in its own session
-/// (`sandbox_profile::own_session`), whose pid is its group id.
-#[cfg(unix)]
-fn kill_process_group(pid: u32) {
-    // What a jailed runtime started outside its group, gathered while the
-    // parent links still lead there (ADR-0140, D5).
-    let doomed = jail_reaper::doomed_with(pid);
-    let _ = Command::new("/bin/kill")
-        .arg("-KILL")
-        .arg(format!("-{pid}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = doomed.kill();
-}
+// The stop of a runtime's whole tree: `killpg(2)` on Unix, the tree's
+// `TerminateProcess` on Windows, each with its refusals (lot X1).
+use process_kill::kill_process_group;
 
 async fn resolve_hermes_command(
     app: &AppHandle,
@@ -7994,6 +7919,7 @@ async fn wait_for_hermes(base_url: &str, token: &str) -> Result<(), AppError> {
 
 mod admin_once;
 mod admin_settings;
+mod bounded_wait;
 mod builtin_mcp;
 pub(crate) mod code_runtime;
 mod connectors_mcp;
@@ -8027,6 +7953,7 @@ pub(crate) mod jailed_run;
 mod local_reads;
 mod mcp_login;
 mod mcp_oauth_origin;
+pub(crate) mod process_kill;
 mod project_memory;
 mod provider_proxy;
 use provider_proxy::provider_models_body;
@@ -8101,60 +8028,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn kill_process_group_reaps_a_forked_child() {
-        use std::os::unix::process::CommandExt as _;
-
-        // A parent in its own process group that forks a long-lived grandchild.
-        // A bare kill of the parent would leave the `sleep` orphaned; the
-        // group-addressed kill must take both down.
-        let mut parent = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("/bin/sleep 300 & sleep 300")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn test process group");
-        let pid = parent.id();
-
-        kill_process_group(pid);
-
-        // The parent must be gone promptly; if the group kill missed it, this
-        // wait would hang for the full 300s sleep.
-        let start = Instant::now();
-        loop {
-            match parent.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if start.elapsed() < Duration::from_secs(5) => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Ok(None) => {
-                    let _ = parent.kill();
-                    panic!("process group was not killed");
-                }
-                Err(error) => panic!("wait failed: {error}"),
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn reap_unregistered_child_group_kills_on_post_spawn_error() {
         use std::os::unix::process::CommandExt as _;
 
         // Mirrors a runtime spawned but not yet registered when an error path
         // (poisoned lock, teardown handshake) fires: the child and any worker it
         // forked must both die rather than orphan.
-        let mut child = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("/bin/sleep 300 & sleep 300")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn unregistered child");
+        let mut child = process_kill::spawn_held(
+            Command::new("/bin/sh")
+                .arg("-c")
+                .arg("/bin/sleep 300 & sleep 300")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("spawn unregistered child");
 
         reap_unregistered_child(&mut child, None);
 
@@ -8193,14 +8082,15 @@ mod tests {
     fn spawn_hermes_test_process_group() -> Child {
         use std::os::unix::process::CommandExt as _;
 
-        Command::new("/bin/sleep")
-            .arg("300")
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn disposable Hermes test process group")
+        process_kill::spawn_held(
+            Command::new("/bin/sleep")
+                .arg("300")
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null()),
+        )
+        .expect("spawn disposable Hermes test process group")
     }
 
     #[cfg(target_os = "macos")]
@@ -8227,7 +8117,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     impl Drop for DetachedHermesTestProcessGroup {
         fn drop(&mut self) {
-            kill_process_group(self.0);
+            process_kill::while_adopted(self.0, || kill_process_group(self.0));
         }
     }
 

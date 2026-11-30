@@ -139,6 +139,16 @@ pub fn may_switch(run_id: &str, folder: Option<&Path>) -> Result<(), Unavailable
 mod tests {
     use super::*;
 
+    /// On Windows, the facts say so, and Auto is never available, whatever
+    /// else holds (lot X1).
+    #[cfg(windows)]
+    #[test]
+    fn auto_is_never_available_on_windows() {
+        assert!(facts("x1-run", None).windows);
+        assert_eq!(available("x1-run", None), Err(Unavailable::NoSandbox));
+        assert_eq!(may_switch("x1-run", None), Err(Unavailable::NoSandbox));
+    }
+
     const ALL: Facts = Facts {
         windows: false,
         proxy: true,

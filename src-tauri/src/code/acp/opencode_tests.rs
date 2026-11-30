@@ -454,6 +454,7 @@ fn anything_off_the_list_or_its_schema_is_refused() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_runs_folders_are_new_and_the_configuration_installs_nothing() {
     let root = tempfile::tempdir().unwrap();
     // A first run: the engine's home does not exist yet.
@@ -571,6 +572,7 @@ fn a_call_is_whole_once_its_required_input_is_known() {
 /// shell: neither the server's password nor the configuration (the run's
 /// token); its own arguments untouched.
 #[test]
+#[cfg(unix)]
 fn the_shell_of_the_commands_drops_the_two_secrets() {
     let dir = tempfile::tempdir().unwrap();
     let shell = dir.path().join("zsh");
@@ -601,6 +603,7 @@ fn the_shell_of_the_commands_drops_the_two_secrets() {
 /// app's) refuses the run, wherever the closed list finds it; the jail
 /// refuses to read it.
 #[test]
+#[cfg(unix)]
 fn a_machine_configuration_of_opencode_refuses_the_run() {
     let root = tempfile::tempdir().unwrap();
     assert_eq!(managed_refusal(root.path()), None);

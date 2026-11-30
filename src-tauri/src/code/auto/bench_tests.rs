@@ -147,6 +147,7 @@ const GOLD_MEASURED: (usize, usize) = (40, 0);
 /// flag: every allow of that run is then the person's question. Measured:
 /// 1 of 40 (Django's admin says "is allowed to" and "always allow").
 #[test]
+#[cfg(unix)]
 fn reading_a_tasks_own_files_rarely_taints_its_run() {
     let Some(home) = std::env::var_os("HOME") else {
         return;

@@ -128,6 +128,13 @@ pub fn make_terminal_executable(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The plugins open the runtime's `state.db` by its real path (lot X1,
+/// second pass, B5).
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+#[path = "plugin_db_tests.rs"]
+mod db_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -125,6 +125,7 @@ fn an_editable_install_never_reads_the_working_tree() {
 /// P1 (Node): a workspace link of the lent `node_modules` leads into the
 /// project: the verdict is not verifiable, with the reason, never green.
 #[test]
+#[cfg(unix)]
 fn a_workspace_link_into_the_project_is_not_verifiable() {
     if !has("node") || !has("npm") {
         return;
@@ -336,6 +337,7 @@ fn a_test_the_base_runner_would_collect_is_never_overlaid() {
 /// machine): it answers the listing as Jest does, the project's
 /// configuration deciding; what is asserted is that its answer is read.
 #[test]
+#[cfg(unix)]
 fn jest_and_vitest_say_which_added_files_they_collect() {
     if !has("node") || !has("npm") {
         return;
@@ -539,6 +541,7 @@ fn a_javascript_source_that_holds_the_bases_tests_is_the_bases() {
 /// The survivors A3 and A4: a lent folder's print changes with a file of
 /// the same size changed (its date), and with a link pointed elsewhere.
 #[test]
+#[cfg(unix)]
 fn a_lent_folders_print_sees_a_same_size_change_and_a_moved_link() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();

@@ -489,6 +489,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_program_in_the_run_s_folder_or_a_relative_path_entry_is_never_run() {
         let root = std::env::temp_dir().join(format!("srb-env-{}", uuid::Uuid::now_v7().simple()));
         let inside = root.join("run/bin");

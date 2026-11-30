@@ -999,6 +999,7 @@ fn runtime_sources() -> Vec<(PathBuf, PathBuf)> {
 /// Runs `script` with the runtime's files importable; `utils` (which pulls
 /// in YAML) is stood in by its one function the guardrails use when the
 /// source is the vendored copy.
+#[cfg(unix)]
 fn run_in_runtime(source: &Path, python: &Path, script: &str, args: &[&str]) -> serde_json::Value {
     let prelude = r#"
 import json, sys, types
@@ -1072,6 +1073,7 @@ fn the_vendored_runtime_files_are_the_pinned_ones() {
 /// chat read the same page three times; the app's own rule, which counts
 /// identical calls in a row, lets them through too.
 #[test]
+#[cfg(unix)]
 fn the_runtime_keeps_its_hard_stops_off_and_test_fix_test_runs() {
     let config: serde_json::Value = serde_yaml::from_str(CONFIG_BLOCK).unwrap();
     let config = config["tool_loop_guardrails"].to_string();
@@ -1143,6 +1145,7 @@ print(json.dumps({"hard": config.hard_stop_enabled, "exact": config.exact_failur
 /// The stand-in the runtime writes for a kept result, made by its own code,
 /// is what the plugin finds: the call, the path and the length.
 #[test]
+#[cfg(unix)]
 fn the_plugin_reads_the_runtimes_own_stand_in() {
     let (_dir, home) = plugin_home();
     let guards = home.join("plugins/subrosa_code/guards.py");
