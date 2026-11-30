@@ -291,3 +291,49 @@ one surviving mutant, two blind spots) is answered by structure.
    named `appicon-1024.png` is the file the plan calls `AppIcon-1024.png`: said
    replaced, replaced, never a twin (replayed on the Mac). Hard links are not
    counted on Windows (one name is assumed there).
+
+## Addendum 2026-11-30: the finishing of the third audit (lot C8.9)
+
+The third audit closed the lot at 9.5 with five low defects. What changes:
+
+1. **D7: a place the system will not let the app write is refused before
+   the price.** `Root::unwritable` (descriptors, nothing followed, nothing
+   made) asks, for every file of the plan, that the folder which holds it (or
+   the first folder of the way that exists) be writable (`faccessat`, which
+   also says a read-only volume) and that neither it nor the file in place
+   carry an immutable or append-only flag (`st_flags` on macOS, the
+   `FS_IOC_GETFLAGS` ioctl on Linux). It is read at the quote, before the
+   card, after the yes and at the write, like every other cause of a blocked
+   place, with the words "cannot be written" (`Why::ReadOnly`, `Why::Locked`).
+   A read-only FILE in a writable folder is not refused: it is replaced by a
+   rename. Where the system refuses in the last instant anyway (a folder made
+   read-only, a folder at a file's name, a step closed), the branch that said
+   "refused" now keeps the picture like the three others: it is said paid for
+   and offered again, never thrown away.
+2. **D8.** A stated cost above `COST_FACTOR` times the quote is said in the
+   sentence the agent reads on a failure too (`operator::OVERSTATED_SAID`,
+   one text for a success and a failure), not only in `cost_overstated`.
+3. **D9.** `operator::quote_stands_in(estimated, overstated)` is the one rule
+   behind `maybe_billed`, the sentence ("may have charged") and the window's
+   outcome (`Unconfirmed`). A 200 that holds no picture (no image, an
+   unreadable one, plain words) with no cost stated counts the quote and says
+   all three; with a cost stated it says none. `may_have_billed` is gone.
+4. **D10: the sentence "swept after 30 minutes" is now true.** A picture is
+   swept when it is older than a quote lives, or when no live quote of the
+   process holds it and it is past a grace of 60 seconds (the instant between
+   its writing and its quote). The sweep runs when a picture is kept, at every
+   quote (over every store the process has seen) and at the start of the
+   app (`maintain_in_background`, which sees every store). The folder of a
+   store keeps to `MAX_KEPT_FILES` (32, the quotes' own ceiling) and
+   `MAX_KEPT_BYTES` (256 MiB): past them the oldest goes first, what no quote
+   holds before what one does. A restart loses the quotes, so what it leaves
+   is swept at the next start or quote, within the grace.
+5. **D11.** The SHA-256 of a picture is taken when it is received and
+   compared when the kept file is read back: a file replaced on disk since
+   (by another valid picture too) is not written, the kept file is removed and
+   the agent is told to ask again, as for a file that cannot be read.
+6. **T1.** A test says directly that nothing is written when the list of
+   files to replace changes by one for another while the request is in flight.
+
+The sentence of the card for a blocked place now says "(a folder, a link, a
+file, or a read-only or locked place)", in the six languages.
