@@ -74,6 +74,25 @@ pub fn overlaps(a: &[String], b: &[String]) -> bool {
     a.iter().any(|x| b.iter().any(|y| related(x, y)))
 }
 
+/// Whether the file `name` (relative to a tree, `/`-separated) is outside a
+/// card's principal scope. What cannot be read as plain places (an empty
+/// scope, a glob, `..`) may touch anything, so nothing is outside it.
+#[must_use]
+pub fn outside(scope: &[String], name: &str) -> bool {
+    let Some(places) = scope
+        .iter()
+        .map(|entry| parts(entry))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    if places.is_empty() {
+        return false;
+    }
+    let file: Vec<&str> = name.split('/').filter(|part| !part.is_empty()).collect();
+    !places.iter().any(|place| related(place, &file))
+}
+
 /// The cards to start now, in the order given, among `waiting` (cards that
 /// have not begun), beside `active` (cards at work): at most `limit` at
 /// work in all, none whose scope may touch an active card's or one picked

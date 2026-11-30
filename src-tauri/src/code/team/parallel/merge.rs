@@ -49,6 +49,9 @@ pub enum Sent {
     Unsupported,
     /// Another merge is under way in this folder.
     Busy,
+    /// The tree changed after its own last turn, with no turn of its own
+    /// open (the files).
+    Changed(Vec<String>),
     /// The tree is not ready (merged, paused, gone).
     NotReady,
 }
@@ -63,6 +66,7 @@ impl Sent {
             Self::Dirty(_) => "dirty",
             Self::Unsupported => "git_too_old",
             Self::Busy => "busy",
+            Self::Changed(_) => "changed",
             Self::NotReady => "not_ready",
         }
     }
@@ -91,6 +95,10 @@ impl Sent {
             ),
             Self::Unsupported => "This git cannot merge without touching your folder (it needs 2.38 or later): nothing was merged.".into(),
             Self::Busy => "A merge is already under way in this folder.".into(),
+            Self::Changed(names) => format!(
+                "This task's tree changed after its last turn, with no turn of its own open ({}): nothing was merged.",
+                files(names)
+            ),
             Self::NotReady => "This task's tree is not ready to merge.".into(),
         }
     }
@@ -143,6 +151,18 @@ pub async fn controlled(pool: &SqlitePool, mandate: &str, task: &str) -> bool {
         .rev()
         .find(|line| line.phase == LoopPhase::Decision)
         .is_some_and(|line| line.state == State::Settled && line.outcome == Some(Outcome::Done))
+}
+
+/// What the tree's own last turn left of it, from the lines (`treeEnd`):
+/// the link of the chain a later look compares with.
+#[must_use]
+pub fn last_end(snapshot: &ledger::Snapshot, task: &str) -> Option<String> {
+    snapshot
+        .lines_of(task)
+        .into_iter()
+        .rev()
+        .find_map(|line| line.detail["treeEnd"].as_str().map(str::to_string))
+        .filter(|end| !end.is_empty())
 }
 
 #[derive(Clone)]
@@ -377,6 +397,21 @@ pub async fn merge(
     let Some(settings) = rows::settings(pool, mandate).await? else {
         return Ok(Err(Sent::NotReady));
     };
+    // What the tree holds is what its own last turn left: a change made
+    // since, with no turn of its own open, is not merged but looked at.
+    if let Ok(snapshot) = ledger::load(pool, mandate).await {
+        if let Some(last) = last_end(&snapshot, task) {
+            let (data_owned, folder) = (data.to_path_buf(), row.path());
+            let gap = tokio::task::spawn_blocking(move || {
+                super::watch::chain_gap(&data_owned, &folder, &last)
+            })
+            .await
+            .map_err(blocking_error)??;
+            if !gap.is_empty() {
+                return Ok(Err(Sent::Changed(gap)));
+            }
+        }
+    }
     let (data_owned, row_owned) = (data.to_path_buf(), row.clone());
     let (expect_ref, expect_head) = (settings.main_ref.clone(), settings.expected_head.clone());
     let prep = tokio::task::spawn_blocking(move || {

@@ -100,7 +100,7 @@ pub fn allowed(phase: Phase, outcome: Outcome) -> bool {
     };
     match phase {
         Phase::Interview | Phase::Mandate => outcome == Ok,
-        Phase::Checks => matches!(outcome, Ok | Adopted | Refused | Silent | Lost),
+        Phase::Checks => matches!(outcome, Ok | Adopted | Refused | Silent | Lost | Escaped),
         Phase::Code => matches!(outcome, Handoff | Question | Silent | Lost | Escaped),
         Phase::Control => matches!(
             outcome,
@@ -228,6 +228,9 @@ pub(super) fn card_next(snapshot: &Snapshot, card: &CardRow) -> Next {
     let lost = last.state == State::Lost;
     match last.phase {
         Phase::Checks => {
+            if outcome == Outcome::Escaped {
+                return Next::Idle(Idle::WaitingPilot(card.id.clone()));
+            }
             if lost || matches!(outcome, Outcome::Refused | Outcome::Silent) {
                 reprise(task, Phase::Checks, attempt, checks_role(card))
             } else {

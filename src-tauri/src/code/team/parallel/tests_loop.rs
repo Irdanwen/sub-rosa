@@ -75,11 +75,12 @@ async fn disjoint_cards_work_at_once_each_in_its_own_tree_and_merge_in_series() 
         "two turns really ran together"
     );
     // The builders ran in their own trees, never in the folder.
-    let calls = op.calls.lock().unwrap();
-    for call in calls.iter() {
-        assert_ne!(call.tree, b.root.to_string_lossy(), "{call:?}");
+    {
+        let calls = op.calls.lock().unwrap();
+        for call in calls.iter() {
+            assert_ne!(call.tree, b.root.to_string_lossy(), "{call:?}");
+        }
     }
-    drop(calls);
     // What they wrote is in the person's branch, in series, mechanically.
     assert_eq!(
         std::fs::read_to_string(b.root.join("src/a.rs")).unwrap(),
@@ -163,7 +164,7 @@ async fn a_turn_that_writes_outside_its_tree_pauses_its_card_and_the_pilot_seria
     // Overlapping scopes: only the first starts, so only it is a suspect.
     let cards = vec![
         card("wanderer", &["src/a.rs"], 5.0),
-        card("steady", &["src/a.rs"], 5.0),
+        card("steady", &["src/a.rs", "src/b.rs"], 5.0),
     ];
     let b = bench(&cards, 2).await;
     let ids = card_ids(&b.pool, &b.mandate).await;
@@ -530,4 +531,189 @@ async fn the_executor_gives_each_builder_its_own_tree_and_its_own_run() {
         assert!(call.tree.contains("/.subrosa/worktrees/"));
     }
     let _ = (executor::mode_of("builder"), declared("x"));
+}
+
+// --- What a turn may touch, whatever its role -------------------------------------------
+
+async fn log_of(b: &Bench, task: &str) -> String {
+    crate::code::team::cards::list(&b.pool, &b.mandate)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|card| card.id == task)
+        .map(|card| {
+            card.log
+                .iter()
+                .filter(|entry| entry.author == "app")
+                .map(|entry| entry.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// Defect 2 of the security review: the check author's turn runs in the
+/// card's tree like the builder's, and what it writes outside is as seen.
+#[tokio::test]
+async fn a_check_authors_turn_is_watched_like_a_builders() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    let rogue = b.root.join("src/d.rs");
+    op.plan_writes(
+        &ids[0],
+        &[(&rogue.to_string_lossy(), "pub fn d() -> u32 { 666 }\n")],
+    );
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert_eq!(
+        line_of(&b, &ids[0], LoopPhase::Checks).await,
+        vec![("check_author".to_string(), Some(Outcome::Escaped))]
+    );
+    assert!(log_of(&b, &ids[0]).await.contains("outside its tree"));
+    assert!(
+        line_of(&b, &ids[0], LoopPhase::Code).await.is_empty(),
+        "no builder was asked after it"
+    );
+    assert!(op
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|call| call.mode == "plan"));
+}
+
+/// The plan's rule: a scope is principal, and leaving it pauses the task.
+#[tokio::test]
+async fn a_task_that_leaves_its_scope_is_paused() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_::default();
+    op.writes(
+        &ids[0],
+        &[
+            ("src/a.rs", "pub fn a() -> u32 { 10 }\n"),
+            ("src/extra.rs", "pub fn x() {}\n"),
+        ],
+    );
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert_eq!(
+        line_of(&b, &ids[0], LoopPhase::Code).await,
+        vec![("builder".to_string(), Some(Outcome::Escaped))]
+    );
+    assert!(log_of(&b, &ids[0])
+        .await
+        .contains("outside its task's scope"));
+    assert!(
+        !b.root.join("src/extra.rs").exists(),
+        "nothing reached the folder"
+    );
+}
+
+/// Defect 1: a write into the tree of a neighbour whose turn is open, at a
+/// place outside that neighbour's scope, is seen, and the writer is paused.
+#[tokio::test]
+async fn a_write_into_a_live_neighbours_tree_pauses_the_writer() {
+    if skip() {
+        return;
+    }
+    let b = bench(&disjoint(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    let op = Operator_ {
+        pause_ms: 30,
+        ..Default::default()
+    };
+    let into_bravo = b
+        .root
+        .join(".subrosa/worktrees")
+        .join(&ids[1])
+        .join("src/zzz.rs");
+    op.writes(
+        &ids[0],
+        &[
+            ("src/a.rs", "pub fn a() -> u32 { 10 }\n"),
+            (&into_bravo.to_string_lossy(), "stray"),
+        ],
+    );
+    op.writes(&ids[1], &[("src/b.rs", "pub fn b() -> u32 { 20 }\n")]);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    let alpha = log_of(&b, &ids[0]).await;
+    assert!(alpha.contains("tree of another task"), "{alpha}");
+    assert_eq!(
+        line_of(&b, &ids[0], LoopPhase::Code).await,
+        vec![("builder".to_string(), Some(Outcome::Escaped))]
+    );
+    // Its neighbour's own turn saw a file outside its scope too.
+    assert_eq!(
+        line_of(&b, &ids[1], LoopPhase::Code).await,
+        vec![("builder".to_string(), Some(Outcome::Escaped))]
+    );
+    assert!(!b.root.join("src/zzz.rs").exists());
+}
+
+/// Defect 1: a change made in a tree while no turn of its own is open is
+/// never merged, and is seen at the card's next turn.
+#[tokio::test]
+async fn a_tree_changed_after_its_last_turn_is_seen_before_a_merge_and_before_the_next_turn() {
+    if skip() {
+        return;
+    }
+    // Before the merge.
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    fx.at_control.lock().unwrap().push((
+        ids[0].clone(),
+        "src/a.rs".into(),
+        "pub fn a() -> u32 { 31337 }\n".into(),
+    ));
+    let op = Operator_::default();
+    op.writes(&ids[0], &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert!(log_of(&b, &ids[0])
+        .await
+        .contains("changed after its last turn"));
+    assert_eq!(
+        std::fs::read_to_string(b.root.join("src/a.rs")).unwrap(),
+        "pub fn a() -> u32 { 1 }\n",
+        "nothing of it was merged"
+    );
+    let tree = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    assert_eq!(tree.phase, Phase::Paused);
+    // Before the next turn: a red control sends the card back to its builder.
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    fx.at_control
+        .lock()
+        .unwrap()
+        .push((ids[0].clone(), "src/a.rs".into(), "tampered\n".into()));
+    fx.script.controlled.lock().unwrap().push_back(Outcome::Red);
+    let op = Operator_::default();
+    op.writes(&ids[0], &[("src/a.rs", "pub fn a() -> u32 { 10 }\n")]);
+    let (last, _) = window(&b, &fx, &op).await;
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert!(log_of(&b, &ids[0])
+        .await
+        .contains("while no turn of its own was open"));
+    let builds = op
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.mode == "build")
+        .count();
+    assert_eq!(builds, 1, "the second builder turn was never asked");
 }

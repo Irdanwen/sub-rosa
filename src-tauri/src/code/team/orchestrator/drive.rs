@@ -526,10 +526,6 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
                 // A card's builder is its own, never another card's: its run
                 // is kept for the card's attempt only.
                 let session = card_session(snapshot, &card.id, step.attempt);
-                match parallel_glue::marks_for(pool, fx, snapshot, &card.id).await {
-                    Ok(marks) => detail["marks"] = marks,
-                    Err(flow) => return flow,
-                }
                 detail["resume"] = json!(session);
                 session
             } else {
@@ -701,6 +697,14 @@ async fn turn<E: Effects>(
         budget::estimate(price, prompt.len(), 8_000)
     };
     let floor = budget::estimate(price, prompt.len(), 1_000);
+    // Every turn that runs in a tree of a parallel loop is watched, whatever
+    // its role: what it may do is not what it did.
+    if row.parallel > 0 {
+        match parallel_glue::marks_for(pool, fx, snapshot, &card.id, tree).await {
+            Ok(marks) => detail["marks"] = marks,
+            Err(flow) => return flow,
+        }
+    }
     detail["model"] = json!(model);
     detail["promptChars"] = json!(prompt.len());
     // What a window is later handed to make: the registry holds the turn, so a
@@ -964,6 +968,23 @@ async fn resume_line<E: Effects>(
         ));
     };
     let mut detail = line.detail.clone();
+    // A turn that ran in a tree of a parallel loop (it was handed a prompt
+    // to make: the seats of the verdict were not) is looked at first,
+    // whatever its role, and a write outside what it may touch is the card's
+    // pause whatever the reply says (lot C7.7). What its tree holds now is
+    // the next link of the chain.
+    if snapshot.row.parallel > 0 && line.detail["prompt"].is_string() {
+        let seen = parallel_glue::escaped(pool, fx, snapshot, line, &card.scope).await?;
+        detail["treeEnd"] = json!(seen.own_end);
+        if !seen.escapes.is_empty() {
+            let (text, found) = parallel_glue::said(&seen.escapes);
+            detail["escapes"] = found;
+            parallel_glue::pause(pool, &card.id, &text).await?;
+            kill_point!("escaped_before_settle");
+            ledger::settle(pool, line_id, Outcome::Escaped, &detail).await?;
+            return Ok(());
+        }
+    }
     let outcome = match line.phase {
         Phase::Checks => {
             let work = Work {
@@ -985,19 +1006,6 @@ async fn resume_line<E: Effects>(
             }
         }
         Phase::Code => {
-            if snapshot.row.parallel > 0 && line.role == "builder" {
-                // A write outside the tree is the card's pause, whatever
-                // the reply says (lot C7.7).
-                let escapes = parallel_glue::escaped(pool, fx, snapshot, line).await?;
-                if !escapes.is_empty() {
-                    let (text, found) = parallel_glue::said(&escapes);
-                    detail["escapes"] = found;
-                    parallel_glue::pause(pool, &card.id, &text).await?;
-                    kill_point!("escaped_before_settle");
-                    ledger::settle(pool, line_id, Outcome::Escaped, &detail).await?;
-                    return Ok(());
-                }
-            }
             match turns::read_builder(&line.reply) {
             BuilderReply::Handoff(note) => {
                 detail["handoff"] = note;

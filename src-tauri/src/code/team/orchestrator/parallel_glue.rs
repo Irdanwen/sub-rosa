@@ -14,7 +14,7 @@ use super::drive::{live, Effects, Flow};
 use super::ledger::{self, Line, Snapshot};
 use super::plan_set::Ctx;
 use crate::code::team::cards::{self, Author, LogKind};
-use crate::code::team::parallel::watch::{self, Escape, Marks};
+use crate::code::team::parallel::watch::{self, Escape, Marks, Watched};
 use crate::code::team::parallel::{clean, merge, rows, trees, Phase as TreePhase};
 use crate::domain::types::AppError;
 
@@ -115,37 +115,53 @@ pub(super) async fn card_tree<E: Effects>(
     }
 }
 
-/// The trees that no builder works in now, with their folders: the ones a
-/// write of another's would land in unseen by their own builder.
-async fn idle_trees(
+/// Every other tree of the loop that can be looked at, with what the watch
+/// needs of it: its scope, whether a turn of its card is open now, and what
+/// its own last turn left.
+async fn watched(
     pool: &SqlitePool,
     snapshot: &Snapshot,
     own: &str,
-) -> Result<Vec<(String, PathBuf)>, AppError> {
+) -> Result<Vec<Watched>, AppError> {
     let busy: Vec<&str> = snapshot
         .lines
         .iter()
         .filter(|line| line.state.is_open() && live(&line.id))
         .map(|line| line.task_id.as_str())
         .collect();
+    let scopes: std::collections::HashMap<String, Vec<String>> =
+        cards::list(pool, &snapshot.row.mandate_id)
+            .await?
+            .into_iter()
+            .map(|card| (card.id, card.scope))
+            .collect();
     Ok(rows::of_mandate(pool, &snapshot.row.mandate_id)
         .await?
         .into_iter()
         .filter(|row| {
-            row.task_id != own
-                && matches!(row.phase, TreePhase::Ready | TreePhase::Paused)
-                && !busy.contains(&row.task_id.as_str())
+            row.task_id != own && matches!(row.phase, TreePhase::Ready | TreePhase::Paused)
         })
-        .map(|row| (row.task_id.clone(), row.path()))
+        .map(|row| Watched {
+            live: busy.contains(&row.task_id.as_str()),
+            last_end: merge::last_end(snapshot, &row.task_id),
+            scope: scopes.get(&row.task_id).cloned().unwrap_or_default(),
+            folder: row.path(),
+            task: row.task_id,
+        })
         .collect())
 }
 
-/// The marks of a builder's turn, taken before its line is written.
+/// The marks of a turn that runs in `tree`, taken before its line is
+/// written, for ANY role: a turn is watched because it has a folder in a
+/// tree of the loop, not because of what its role may do. A tree that
+/// changed since its own last turn left it, with no turn of its own open, is
+/// the card's pause before anything is asked of it.
 pub(super) async fn marks_for<E: Effects>(
     pool: &SqlitePool,
     fx: &E,
     snapshot: &Snapshot,
     card: &str,
+    tree: &str,
 ) -> Result<Value, Flow> {
     if snapshot.row.parallel == 0 {
         return Ok(Value::Null);
@@ -155,42 +171,75 @@ pub(super) async fn marks_for<E: Effects>(
             "A loop in parallel needs the app's data folder.".into(),
         ));
     };
-    let others = idle_trees(pool, snapshot, card)
+    let others = watched(pool, snapshot, card)
         .await
         .map_err(|e| on_error(&e))?;
-    let root = PathBuf::from(&snapshot.row.tree);
-    let taken = tokio::task::spawn_blocking(move || watch::take(&data, &root, &others))
+    let settings = rows::settings(pool, &snapshot.row.mandate_id)
         .await
-        .map_err(|error| Flow::Stop(error.to_string()))?
-        .map_err(|error| on_error(&error))?;
-    serde_json::to_value(taken).map_err(|error| Flow::Stop(error.to_string()))
+        .map_err(|e| on_error(&e))?;
+    let main_ref = settings.map(|s| s.main_ref).unwrap_or_default();
+    let (root, own) = (PathBuf::from(&snapshot.row.tree), PathBuf::from(tree));
+    let marks =
+        tokio::task::spawn_blocking(move || watch::take(&data, &root, &own, &others, &main_ref))
+            .await
+            .map_err(|error| Flow::Stop(error.to_string()))?
+            .map_err(|error| on_error(&error))?;
+    if let Some(last) = merge::last_end(snapshot, card) {
+        if last != marks.own {
+            let data = fx.team_data_dir().unwrap_or_default();
+            let folder = PathBuf::from(tree);
+            let gap = tokio::task::spawn_blocking(move || watch::chain_gap(&data, &folder, &last))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let why = Escape {
+                place: "chain".into(),
+                names: gap,
+            }
+            .sentence();
+            return match pause(pool, card, &why).await {
+                Ok(()) => Err(Flow::Continue),
+                Err(error) => Err(on_error(&error)),
+            };
+        }
+    }
+    serde_json::to_value(marks).map_err(|error| Flow::Stop(error.to_string()))
 }
 
-/// What a builder's answered turn wrote outside its own tree, since its
-/// marks. A parallel builder's line with no marks is read as an escape: the
-/// check fails closed.
+/// What a turn that ran in `line.tree` wrote outside it since its marks, and
+/// the tree as it stands (the chain's next link). A parallel turn's line with
+/// no marks counts as an escape: the check fails closed.
 pub async fn escaped<E: Effects>(
     pool: &SqlitePool,
     fx: &E,
     snapshot: &Snapshot,
     line: &Line,
-) -> Result<Vec<Escape>, AppError> {
+    scope: &[String],
+) -> Result<watch::Seen, AppError> {
     let Some(data) = fx.team_data_dir() else {
-        return Ok(Vec::new());
+        return Ok(watch::Seen {
+            escapes: Vec::new(),
+            own_end: String::new(),
+        });
     };
     let Some(marks) = serde_json::from_value::<Marks>(line.detail["marks"].clone()).ok() else {
-        return Ok(vec![Escape {
-            place: "marks".into(),
-            names: vec!["the turn's marks are missing".into()],
-        }]);
+        return Ok(watch::Seen {
+            escapes: vec![Escape {
+                place: "marks".into(),
+                names: vec!["the turn's marks are missing".into()],
+            }],
+            own_end: String::new(),
+        });
     };
-    let others: Vec<(String, PathBuf)> = idle_trees(pool, snapshot, &line.task_id)
+    let others: Vec<Watched> = watched(pool, snapshot, &line.task_id)
         .await?
         .into_iter()
-        .filter(|(task, _)| marks.others.contains_key(task))
+        .filter(|other| marks.others.contains_key(&other.task))
         .collect();
-    let root = PathBuf::from(&snapshot.row.tree);
-    tokio::task::spawn_blocking(move || watch::escapes(&data, &root, &others, &marks))
+    let (root, own) = (PathBuf::from(&snapshot.row.tree), PathBuf::from(&line.tree));
+    let scope = scope.to_vec();
+    tokio::task::spawn_blocking(move || watch::escapes(&data, &root, &own, &scope, &others, &marks))
         .await
         .map_err(|error| AppError::new("code_team_watch_failed", error.to_string()))?
 }
@@ -208,9 +257,11 @@ pub(super) async fn merge_step<E: Effects>(
     let mandate = snapshot.row.mandate_id.as_str();
     match merge::merge(pool, &data, mandate, task).await {
         Ok(Ok(merged)) => {
-            if let merge::Merged::Commit { names, .. } = merged {
-                watch::note_merge(names);
-            }
+            let names = match merged {
+                merge::Merged::Commit { names, .. } => names,
+                merge::Merged::Nothing => std::collections::BTreeSet::new(),
+            };
+            watch::note_merge(std::path::Path::new(&snapshot.row.tree), names);
             if let Ok(Some(row)) = rows::of_task(pool, task).await {
                 let _ = clean::clear(pool, &data, &row).await;
             }

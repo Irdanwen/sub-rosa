@@ -149,6 +149,9 @@ pub async fn card_ids(pool: &SqlitePool, mandate: &str) -> Vec<String> {
 pub struct Effs {
     pub script: Script,
     pub data: PathBuf,
+    /// Written into the folder of a card's control, as a stray process
+    /// would after the turn is over: (the card's folder ends with, name, text).
+    pub at_control: Mutex<Vec<(String, String, String)>>,
 }
 
 impl Effs {
@@ -156,6 +159,7 @@ impl Effs {
         Self {
             script: Script::default(),
             data: data.to_path_buf(),
+            at_control: Mutex::new(Vec::new()),
         }
     }
 }
@@ -177,6 +181,13 @@ impl Effects for Effs {
         self.script.visible_checks(work).await
     }
     async fn control(&self, work: &Work<'_>) -> Controlled {
+        for (end, name, text) in self.at_control.lock().unwrap().iter() {
+            if work.tree.ends_with(end.as_str()) {
+                let path = std::path::Path::new(work.tree).join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+        }
         self.script.control(work).await
     }
     fn surface_listening(&self) -> bool {
@@ -210,6 +221,8 @@ pub struct Writes {
 pub struct Operator_ {
     pub calls: Mutex<Vec<Call>>,
     pub plan: Mutex<Vec<(String, Writes)>>,
+    /// What the check author's turns (plan mode) write, by folder ending.
+    pub plan_plan: Mutex<Vec<(String, Writes)>>,
     pub pause_ms: u64,
     pub live: std::sync::atomic::AtomicUsize,
     pub peak: std::sync::atomic::AtomicUsize,
@@ -230,6 +243,20 @@ impl Operator_ {
     }
 }
 
+impl Operator_ {
+    pub fn plan_writes(&self, tree_ends_with: &str, files: &[(&str, &str)]) {
+        self.plan_plan.lock().unwrap().push((
+            tree_ends_with.to_string(),
+            Writes {
+                files: files
+                    .iter()
+                    .map(|(name, text)| ((*name).to_string(), (*text).to_string()))
+                    .collect(),
+            },
+        ));
+    }
+}
+
 impl Operator for Operator_ {
     async fn run(&self, call: &Call) -> Outcome {
         use std::sync::atomic::Ordering::SeqCst;
@@ -239,9 +266,13 @@ impl Operator for Operator_ {
         if self.pause_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(self.pause_ms)).await;
         }
-        if call.mode == "build" {
-            let writes: Vec<Writes> = self
-                .plan
+        {
+            let book = if call.mode == "build" {
+                &self.plan
+            } else {
+                &self.plan_plan
+            };
+            let writes: Vec<Writes> = book
                 .lock()
                 .unwrap()
                 .iter()

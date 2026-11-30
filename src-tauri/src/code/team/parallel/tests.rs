@@ -206,7 +206,7 @@ async fn a_tree_is_made_under_the_folder_and_never_made_twice() {
         "pub fn a() -> u32 { 11 }\n"
     );
     assert!(first.path().join("src/new.rs").is_file());
-    assert_eq!(trees::still_there(&again), true);
+    assert!(trees::still_there(&again));
     assert_eq!(again.identity(), Some(identity));
     // The person's folder is untouched, and the trees are out of its status.
     assert_eq!(sh(&b.root, &["status", "--porcelain"]), "");
@@ -764,6 +764,16 @@ async fn a_folder_swapped_for_another_is_not_cleared() {
 
 // --- The watch ----------------------------------------------------------------------
 
+fn watched(task: &str, folder: std::path::PathBuf, scope: &[&str], live: bool) -> watch::Watched {
+    watch::Watched {
+        task: task.to_string(),
+        folder,
+        scope: scope.iter().map(|s| (*s).to_string()).collect(),
+        live,
+        last_end: None,
+    }
+}
+
 #[tokio::test]
 async fn a_write_outside_the_tree_is_seen_wherever_it_lands() {
     if skip() {
@@ -772,60 +782,347 @@ async fn a_write_outside_the_tree_is_seen_wherever_it_lands() {
     let b = bench(&two_cards(), 2).await;
     let ids = card_ids(&b.pool, &b.mandate).await;
     let (a, c) = (ensure(&b, &ids[0]).await, ensure(&b, &ids[1]).await);
-    let others = vec![(ids[1].clone(), c.path())];
-    let marks = watch::take(&b.data, &b.root, &others).unwrap();
-    // Its own tree: not an escape.
+    let scope_a = vec!["src/a.rs".to_string()];
+    let others = vec![watched(&ids[1], c.path(), &["src/b.rs"], false)];
+    let marks = watch::take(&b.data, &b.root, &a.path(), &others, "refs/heads/main").unwrap();
+    let look = |marks: &watch::Marks, others: &[watch::Watched]| {
+        watch::escapes(&b.data, &b.root, &a.path(), &scope_a, others, marks).unwrap()
+    };
+    // Its own tree, in its scope: not an escape.
     write(&a.path(), "src/a.rs", "pub fn a() -> u32 { 5 }\n");
-    assert_eq!(
-        watch::escapes(&b.data, &b.root, &others, &marks).unwrap(),
-        vec![]
+    assert_eq!(look(&marks, &others).escapes, vec![]);
+    // Its own tree, outside its scope: the scope's exit.
+    write(&a.path(), "src/extra.rs", "pub fn x() {}\n");
+    let seen = look(&marks, &others);
+    assert!(
+        seen.escapes
+            .iter()
+            .any(|e| e.place == "scope" && e.names == vec!["src/extra.rs".to_string()]),
+        "{seen:?}"
     );
+    std::fs::remove_file(a.path().join("src/extra.rs")).unwrap();
     // The person's folder, by a relative name that climbs out.
     write(
         &a.path(),
         "../../../src/a.rs",
         "pub fn a() -> u32 { 666 }\n",
     );
-    let seen = watch::escapes(&b.data, &b.root, &others, &marks).unwrap();
+    let seen = look(&marks, &others);
     assert!(
-        seen.iter()
+        seen.escapes
+            .iter()
             .any(|e| e.place == "main" && e.names == vec!["src/a.rs".to_string()]),
         "{seen:?}"
     );
     sh(&b.root, &["checkout", "--", "src/a.rs"]);
     // An absolute path in the folder.
     write(&b.root, "src/c.rs", "pub fn c() -> u32 { 30 }\n");
-    let seen = watch::escapes(&b.data, &b.root, &others, &marks).unwrap();
+    let seen = look(&marks, &others);
     assert!(
-        seen.iter()
+        seen.escapes
+            .iter()
             .any(|e| e.place == "main" && e.names == vec!["src/c.rs".to_string()]),
         "{seen:?}"
     );
     sh(&b.root, &["checkout", "--", "src/c.rs"]);
-    // Another tree.
+    // Another tree no turn of its card has open: any change.
     write(&c.path(), "src/b.rs", "pub fn b() -> u32 { 77 }\n");
-    let seen = watch::escapes(&b.data, &b.root, &others, &marks).unwrap();
+    let seen = look(&marks, &others);
     assert!(
-        seen.iter()
+        seen.escapes
+            .iter()
             .any(|e| e.place == ids[1] && e.names == vec!["src/b.rs".to_string()]),
         "{seen:?}"
     );
-    // The git folder's rules: a hook, and the configuration.
-    let fresh = watch::take(&b.data, &b.root, &[]).unwrap();
-    write(
-        &b.root,
-        ".git/hooks/post-commit",
-        "#!/bin/sh\ntouch /tmp/x\n",
+    // The same tree with a turn open: its own file is its own, a file
+    // outside its scope is not.
+    let live = vec![watched(&ids[1], c.path(), &["src/b.rs"], true)];
+    assert_eq!(look(&marks, &live).escapes, vec![]);
+    write(&c.path(), "src/stray.rs", "pub fn s() {}\n");
+    let seen = look(&marks, &live);
+    assert!(
+        seen.escapes
+            .iter()
+            .any(|e| e.place == ids[1] && e.names == vec!["src/stray.rs".to_string()]),
+        "{seen:?}"
     );
-    let seen = watch::escapes(&b.data, &b.root, &[], &fresh).unwrap();
-    assert!(seen.iter().any(|e| e.place == "git"), "{seen:?}");
     // And a merge of the app's own is not one.
-    std::fs::remove_file(b.root.join(".git/hooks/post-commit")).unwrap();
-    let fresh = watch::take(&b.data, &b.root, &[]).unwrap();
-    watch::note_merge(BTreeSet::new());
+    std::fs::remove_file(c.path().join("src/stray.rs")).unwrap();
+    sh(&c.path(), &["checkout", "--", "src/b.rs"]);
+    let fresh = watch::take(&b.data, &b.root, &a.path(), &[], "refs/heads/main").unwrap();
+    watch::note_merge(&b.root, BTreeSet::new());
     assert_eq!(
-        watch::escapes(&b.data, &b.root, &[], &fresh).unwrap(),
+        watch::escapes(&b.data, &b.root, &a.path(), &scope_a, &[], &fresh)
+            .unwrap()
+            .escapes,
         vec![]
+    );
+}
+
+/// What a tree's own last turn left is what it must still be when anything
+/// looks again: a change made while no turn of its own was open is seen.
+#[tokio::test]
+async fn a_tree_that_changed_between_its_turns_is_seen_by_the_chain() {
+    if skip() {
+        return;
+    }
+    let b = bench(&two_cards(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let c = ensure(&b, &ids[1]).await;
+    write(&c.path(), "src/b.rs", "pub fn b() -> u32 { 20 }\n");
+    let end = watch::snapshot_of(&b.data, &c.path()).unwrap();
+    assert!(watch::chain_gap(&b.data, &c.path(), &end)
+        .unwrap()
+        .is_empty());
+    write(&c.path(), "src/b.rs", "pub fn b() -> u32 { 999 }\n");
+    assert_eq!(
+        watch::chain_gap(&b.data, &c.path(), &end).unwrap(),
+        vec!["src/b.rs".to_string()]
+    );
+    // The chain beats what the other turn happened to see at its start: a
+    // turn that began AFTER the change still reports it for the idle tree.
+    let a = ensure(&b, &ids[0]).await;
+    let mut idle = watched(&ids[1], c.path(), &["src/b.rs"], false);
+    idle.last_end = Some(end);
+    let marks = watch::take(
+        &b.data,
+        &b.root,
+        &a.path(),
+        &[idle.clone()],
+        "refs/heads/main",
+    )
+    .unwrap();
+    let seen = watch::escapes(
+        &b.data,
+        &b.root,
+        &a.path(),
+        &["src/a.rs".to_string()],
+        &[idle],
+        &marks,
+    )
+    .unwrap();
+    assert!(
+        seen.escapes
+            .iter()
+            .any(|e| e.place == ids[1] && e.names == vec!["src/b.rs".to_string()]),
+        "{seen:?}"
+    );
+}
+
+/// What of the git folder git reads to decide what to run or follow is
+/// printed at the start and compared at the end; what the app's own git
+/// makes is not a change.
+#[tokio::test]
+async fn the_git_folders_rules_are_printed_whole_and_compared_with_the_start() {
+    if skip() {
+        return;
+    }
+    let b = bench(&two_cards(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = ensure(&b, &ids[0]).await;
+    let scope = vec!["src/a.rs".to_string()];
+    let git = b.root.join(".git");
+    let main = sh(&b.root, &["rev-parse", "HEAD"]);
+    let look = |marks: &watch::Marks| {
+        watch::escapes(&b.data, &b.root, &a.path(), &scope, &[], marks).unwrap()
+    };
+    let take = || watch::take(&b.data, &b.root, &a.path(), &[], "refs/heads/main").unwrap();
+    let marks = take();
+    // The app's own git: a second tree, a commit on a tree's branch.
+    let second = ensure(&b, &ids[1]).await;
+    write(&second.path(), "src/b.rs", "pub fn b() -> u32 { 2 }\n");
+    trees::commit_work(&b.data, &second, "work").unwrap();
+    assert_eq!(look(&marks).escapes, vec![], "the app's git is not a write");
+    let cases: Vec<(&str, Box<dyn Fn()>, Box<dyn Fn()>)> = vec![
+        (
+            "config",
+            Box::new({
+                let g = git.clone();
+                move || {
+                    let mut c = std::fs::read_to_string(g.join("config")).unwrap();
+                    c.push_str("[include]\n\tpath = /elsewhere\n");
+                    std::fs::write(g.join("config"), c).unwrap();
+                }
+            }),
+            Box::new({
+                let g = git.clone();
+                move || {
+                    let c = std::fs::read_to_string(g.join("config"))
+                        .unwrap()
+                        .replace("[include]\n\tpath = /elsewhere\n", "");
+                    std::fs::write(g.join("config"), c).unwrap();
+                }
+            }),
+        ),
+        (
+            "info/exclude",
+            Box::new({
+                let g = git.clone();
+                move || {
+                    let mut c = std::fs::read_to_string(g.join("info/exclude")).unwrap();
+                    c.push_str("/src/hidden.rs\n");
+                    std::fs::write(g.join("info/exclude"), c).unwrap();
+                }
+            }),
+            Box::new({
+                let g = git.clone();
+                move || {
+                    let c = std::fs::read_to_string(g.join("info/exclude"))
+                        .unwrap()
+                        .replace("/src/hidden.rs\n", "");
+                    std::fs::write(g.join("info/exclude"), c).unwrap();
+                }
+            }),
+        ),
+        (
+            "info/attributes",
+            Box::new({
+                let g = git.clone();
+                move || std::fs::write(g.join("info/attributes"), "* filter=x\n").unwrap()
+            }),
+            Box::new({
+                let g = git.clone();
+                move || std::fs::remove_file(g.join("info/attributes")).unwrap()
+            }),
+        ),
+        (
+            "hooks/pre-commit",
+            Box::new({
+                let g = git.clone();
+                move || std::fs::write(g.join("hooks/pre-commit"), "#!/bin/sh\n").unwrap()
+            }),
+            Box::new({
+                let g = git.clone();
+                move || std::fs::remove_file(g.join("hooks/pre-commit")).unwrap()
+            }),
+        ),
+        (
+            "objects/info/alternates",
+            Box::new({
+                let g = git.clone();
+                move || std::fs::write(g.join("objects/info/alternates"), "/elsewhere\n").unwrap()
+            }),
+            Box::new({
+                let g = git.clone();
+                move || std::fs::remove_file(g.join("objects/info/alternates")).unwrap()
+            }),
+        ),
+        (
+            "packed-refs",
+            Box::new({
+                let g = git.clone();
+                let m = main.clone();
+                move || {
+                    std::fs::write(g.join("packed-refs"), format!("{m} refs/heads/other\n"))
+                        .unwrap()
+                }
+            }),
+            Box::new({
+                let g = git.clone();
+                move || std::fs::remove_file(g.join("packed-refs")).unwrap()
+            }),
+        ),
+        (
+            "refs/heads/rogue",
+            Box::new({
+                let g = git.clone();
+                let m = main.clone();
+                move || std::fs::write(g.join("refs/heads/rogue"), format!("{m}\n")).unwrap()
+            }),
+            Box::new({
+                let g = git.clone();
+                move || std::fs::remove_file(g.join("refs/heads/rogue")).unwrap()
+            }),
+        ),
+        (
+            "refs/heads/main",
+            Box::new({
+                let g = git.clone();
+                move || {
+                    std::fs::write(
+                        g.join("refs/heads/main"),
+                        "0000000000000000000000000000000000000001\n",
+                    )
+                    .unwrap()
+                }
+            }),
+            Box::new({
+                let g = git.clone();
+                let m = main.clone();
+                move || std::fs::write(g.join("refs/heads/main"), format!("{m}\n")).unwrap()
+            }),
+        ),
+        (
+            "worktrees config.worktree",
+            Box::new({
+                let g = git.clone();
+                let id = ids[0].clone();
+                move || {
+                    std::fs::write(
+                        g.join("worktrees").join(&id).join("config.worktree"),
+                        "[core]\n\thooksPath = /x\n",
+                    )
+                    .unwrap()
+                }
+            }),
+            Box::new({
+                let g = git.clone();
+                let id = ids[0].clone();
+                move || {
+                    std::fs::remove_file(g.join("worktrees").join(&id).join("config.worktree"))
+                        .unwrap()
+                }
+            }),
+        ),
+        (
+            "worktrees gitdir",
+            Box::new({
+                let g = git.clone();
+                let id = ids[0].clone();
+                move || {
+                    std::fs::write(
+                        g.join("worktrees").join(&id).join("gitdir"),
+                        "/elsewhere/.git\n",
+                    )
+                    .unwrap()
+                }
+            }),
+            Box::new({
+                let g = git.clone();
+                let id = ids[0].clone();
+                let p = a.path();
+                move || {
+                    std::fs::write(
+                        g.join("worktrees").join(&id).join("gitdir"),
+                        format!("{}/.git\n", p.display()),
+                    )
+                    .unwrap()
+                }
+            }),
+        ),
+    ];
+    for (what, make, undo) in &cases {
+        let marks = take();
+        make();
+        let seen = look(&marks);
+        assert!(
+            seen.escapes.iter().any(|e| e.place == "git"),
+            "{what}: {seen:?}"
+        );
+        undo();
+    }
+    // The exclusion list is the START's: a turn that hides its write by
+    // rewriting `info/exclude` is flagged for the rewrite itself, and the
+    // hidden file does not stand in for it.
+    let marks = take();
+    std::fs::write(git.join("info/exclude"), "/.subrosa/\n/src/hidden.rs\n").unwrap();
+    write(&b.root, "src/hidden.rs", "pub fn h() {}\n");
+    let seen = look(&marks);
+    assert!(
+        seen.escapes
+            .iter()
+            .any(|e| e.place == "git" && e.names.contains(&"info/exclude".to_string())),
+        "{seen:?}"
     );
 }
 
@@ -839,13 +1136,22 @@ async fn a_write_through_a_link_is_seen_where_it_lands() {
     let ids = card_ids(&b.pool, &b.mandate).await;
     let a = ensure(&b, &ids[0]).await;
     std::os::unix::fs::symlink(&b.root, a.path().join("up")).unwrap();
-    let marks = watch::take(&b.data, &b.root, &[]).unwrap();
+    let marks = watch::take(&b.data, &b.root, &a.path(), &[], "refs/heads/main").unwrap();
     // The link was made by the builder; a write through it lands in the
     // folder, and the file system is what answers.
     write(&a.path(), "up/src/d.rs", "pub fn d() -> u32 { 444 }\n");
-    let seen = watch::escapes(&b.data, &b.root, &[], &marks).unwrap();
+    let seen = watch::escapes(
+        &b.data,
+        &b.root,
+        &a.path(),
+        &["src/a.rs".to_string()],
+        &[],
+        &marks,
+    )
+    .unwrap();
     assert!(
-        seen.iter()
+        seen.escapes
+            .iter()
             .any(|e| e.place == "main" && e.names == vec!["src/d.rs".to_string()]),
         "{seen:?}"
     );
@@ -880,6 +1186,20 @@ fn scopes_that_may_touch_the_same_file_never_start_together() {
     ] {
         assert!(overlaps(&odd, &s(&["src/a.rs"])), "{odd:?}");
     }
+    // Outside a scope: a file no entry of it names or holds.
+    use super::schedule::outside;
+    assert!(outside(&s(&["src/a.rs"]), "src/b.rs"));
+    assert!(!outside(&s(&["src/a.rs"]), "src/a.rs"));
+    assert!(!outside(&s(&["src/"]), "src/deep/b.rs"));
+    assert!(outside(&s(&["src/ab.rs"]), "src/a.rs"));
+    assert!(
+        !outside(&s(&[]), "anything.rs"),
+        "no scope: anything is inside"
+    );
+    assert!(
+        !outside(&s(&["src/*.rs"]), "src/b.rs"),
+        "a glob may touch anything"
+    );
     let waiting = vec![
         cand("a", &["src/a.rs"], None),
         cand("b", &["src/b.rs"], None),
