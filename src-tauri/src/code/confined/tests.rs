@@ -165,3 +165,80 @@ fn a_walk_never_follows_a_folder_swapped_for_a_link() {
     assert!(again.contains(&("sub.real/inside.txt".to_string(), Kind::File)));
     assert!(again.iter().all(|(name, _)| !name.contains("SECRET_NAME")));
 }
+
+/// A file made with `write_new_file` never replaces what stands at its name:
+/// the entry that appeared is untouched, whatever it is, and no temporary
+/// name is left behind (lot C8.9, pass 3: the window between the last look
+/// and the move is closed by the rename, not by a look).
+#[cfg(unix)]
+#[test]
+fn a_new_file_never_replaces_what_stands_at_its_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let root = Root::open(&folder).unwrap();
+    root.write_new_file("a/b/new.png", b"first", Mode::Keep)
+        .unwrap();
+    assert_eq!(std::fs::read(folder.join("a/b/new.png")).unwrap(), b"first");
+    let refused = root
+        .write_new_file("a/b/new.png", b"second", Mode::Keep)
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Refusal::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(folder.join("a/b/new.png")).unwrap(), b"first");
+    // A link is an entry too: it is not written through, nor replaced.
+    let outside = folder.join("outside.txt");
+    std::fs::write(&outside, b"OUTSIDE").unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("a/b/link.png")).unwrap();
+    assert!(root
+        .write_new_file("a/b/link.png", b"third", Mode::Keep)
+        .is_err());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"OUTSIDE");
+    assert!(folder.join("a/b/link.png").is_symlink());
+    // A folder in the way is said as such.
+    std::fs::create_dir(folder.join("a/b/dir.png")).unwrap();
+    assert!(matches!(
+        root.write_new_file("a/b/dir.png", b"x", Mode::Keep),
+        Err(Refusal::FolderInTheWay)
+    ));
+    // Nothing but the entries made by hand and the one new file is left.
+    let mut left: Vec<String> = std::fs::read_dir(folder.join("a/b"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, vec!["dir.png", "link.png", "new.png"]);
+    // Where the volume has no exclusive rename, a free name still takes it
+    // and an entry still refuses it.
+    TEST_NO_RENAME_NEW.with(|f| f.set(true));
+    root.write_new_file("a/b/plain.png", b"plain", Mode::Keep)
+        .unwrap();
+    let again = root.write_new_file("a/b/plain.png", b"again", Mode::Keep);
+    TEST_NO_RENAME_NEW.with(|f| f.set(false));
+    assert!(again.is_err());
+    assert_eq!(
+        std::fs::read(folder.join("a/b/plain.png")).unwrap(),
+        b"plain"
+    );
+}
+
+/// A file with other names is counted, not followed.
+#[cfg(unix)]
+#[test]
+fn the_names_of_a_file_are_counted_without_following_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let root = Root::open(&folder).unwrap();
+    std::fs::write(folder.join("one"), b"1").unwrap();
+    assert_eq!(root.link_count("one"), Some(1));
+    std::fs::hard_link(folder.join("one"), folder.join("two")).unwrap();
+    assert_eq!(root.link_count("one"), Some(2));
+    assert_eq!(root.link_count("two"), Some(2));
+    std::os::unix::fs::symlink(folder.join("one"), folder.join("sym")).unwrap();
+    // The link itself has one name, whatever it points at.
+    assert_eq!(root.link_count("sym"), Some(1));
+    assert_eq!(root.link_count("missing"), None);
+    assert_eq!(root.link_count("nope/deeper"), None);
+}

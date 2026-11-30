@@ -19,9 +19,16 @@
 //!   app's; the operator's own words (an error body, a model id outside a
 //!   plain shape, a transport error) go to the local log, never to the
 //!   model.
+//! - **No id of the operator's is repeated** (third pass). The agent is
+//!   told the models the app knows (`known_models.json`, frozen from the
+//!   catalog the site publishes), never an id read from today's price
+//!   table; the others are counted, not named.
 //! - **Where every Studio request leaves.** The media proxy's client
 //!   (`carpe_diem::media`, the declared egress), protected mode's guard
 //!   (ADR-0084), the key read from the keychain at the line that sends it.
+
+use std::sync::LazyLock;
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -33,6 +40,14 @@ use crate::redacted::Redacted;
 const MAX_ANSWER_BYTES: usize = 24 * 1024 * 1024;
 /// The header the operator states a request's cost in.
 pub const COST_HEADER: &str = "x-carpe-cost-usdc-micro";
+/// How long the paid request waits for its answer (the media client's own
+/// delay, set here so a test can lower it).
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+/// A cost the operator states above this many times the quote is not
+/// believed: the quote is counted instead, and the person is told. The
+/// price table is the operator's too, and a header cannot be allowed to
+/// freeze a run on a figure nobody saw (pinned by a test).
+pub const COST_FACTOR: f64 = 4.0;
 
 /// Where the Studio's requests go, and with which key.
 #[derive(Clone)]
@@ -40,6 +55,8 @@ pub struct Operator {
     /// The stored base (`…/v1` or `…/router`).
     pub base: String,
     pub key: Redacted<String>,
+    /// How long the paid request waits for its answer.
+    pub timeout: Duration,
 }
 
 #[cfg(test)]
@@ -72,7 +89,11 @@ pub fn current() -> Result<Operator, String> {
     if !key.expose_str().starts_with("cdm_") {
         return Err("The Studio of a code run is priced and paid through Carpe Diem; the stored key is not a Carpe Diem key.".into());
     }
-    Ok(Operator { base, key })
+    Ok(Operator {
+        base,
+        key,
+        timeout: REQUEST_TIMEOUT,
+    })
 }
 
 /// The operator's kind for a picture from nothing, and for an edit.
@@ -109,22 +130,39 @@ fn priced(table: &Value) -> Vec<Priced> {
         .collect()
 }
 
-/// Whether a model id of the operator's table may be repeated to the agent:
-/// a plain id (letters, digits, `.`, `_`, `:`, `-`, at most 64), never a
-/// sentence. A table is the operator's text: only what has the shape of an
-/// id leaves it.
+/// The models of each kind the app knows, frozen from the catalog the site
+/// publishes (`website/src/models/snapshot.json`, checked 2026-10-16): the
+/// only ids the agent is ever told, whatever today's price table holds.
+static KNOWN: LazyLock<(Vec<String>, Vec<String>)> = LazyLock::new(|| {
+    let list: Value =
+        serde_json::from_str(include_str!("known_models.json")).unwrap_or(Value::Null);
+    let of = |kind: &str| -> Vec<String> {
+        list.get(kind)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| id.as_str().map(str::to_string))
+            .collect()
+    };
+    (of(GENERATE_KIND), of(EDIT_KIND))
+});
+
+/// Whether the app knows `model` as a model of `kind`.
 #[must_use]
-pub fn plain_model_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id.starts_with(|c: char| c.is_ascii_alphanumeric())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+pub fn is_known(model: &str, kind: &str) -> bool {
+    let (generators, editors) = &*KNOWN;
+    let list = if kind == EDIT_KIND {
+        editors
+    } else {
+        generators
+    };
+    list.iter().any(|known| known == model)
 }
 
-/// The price of `model` for `kind`, or why it has none: the cheapest of
-/// that kind named, so the agent can choose one (never chosen for it).
+/// The price of `model` for `kind`, or why it has none: the cheapest known
+/// models of that kind named (never one chosen for the agent), the others
+/// only counted: an id the operator's table holds and the app does not know
+/// is the operator's text, and is never repeated.
 pub fn price_of(table: &Value, model: &str, kind: &str) -> Result<f64, String> {
     let all = priced(table);
     if let Some(found) = all.iter().find(|p| p.model == model) {
@@ -140,19 +178,35 @@ pub fn price_of(table: &Value, model: &str, kind: &str) -> Result<f64, String> {
             "{model} is a {said} model; this request needs a {kind} model."
         ));
     }
-    let mut same: Vec<&Priced> = all
+    let of_kind: Vec<&Priced> = all.iter().filter(|p| p.kind == kind).collect();
+    let mut known: Vec<&Priced> = of_kind
         .iter()
-        .filter(|p| p.kind == kind && plain_model_id(&p.model))
+        .copied()
+        .filter(|p| is_known(&p.model, kind))
         .collect();
-    same.sort_by(|a, b| a.usd.total_cmp(&b.usd));
-    let named: Vec<String> = same
+    known.sort_by(|a, b| a.usd.total_cmp(&b.usd).then_with(|| a.model.cmp(&b.model)));
+    let named: Vec<String> = known
         .iter()
         .take(10)
         .map(|p| format!("{} (${:.4})", p.model, p.usd))
         .collect();
+    let others = of_kind.len() - named.len();
+    let tail = match (named.is_empty(), others) {
+        (true, 0) => String::new(),
+        (true, n) => {
+            format!(" The operator prices {n} other {kind} models that this app does not name.")
+        }
+        (false, 0) => String::new(),
+        (false, 1) => " One other model is priced and not named here.".to_string(),
+        (false, n) => format!(" {n} other models are priced and not named here."),
+    };
+    let choose = if named.is_empty() {
+        String::new()
+    } else {
+        format!(" Choose one of: {}.", named.join(", "))
+    };
     Err(format!(
-        "{model} has no published price for a {kind} model, so it is not used. Choose one of: {}.",
-        named.join(", ")
+        "{model} has no published price for a {kind} model, so it is not used.{choose}{tail}"
     ))
 }
 
@@ -271,12 +325,26 @@ pub struct Answer {
     /// it refused: it may have charged (a server error, a line cut after
     /// the send). Said to the person and to the agent.
     pub maybe_billed: bool,
+    /// The operator stated a cost far above the quote and the quote was
+    /// counted instead.
+    pub overstated: bool,
 }
 
-/// The cost of an answer of `status` that stated `stated` micro-dollars.
+/// Whether the operator's stated cost is above what is believed: more than
+/// [`COST_FACTOR`] times the quote.
+#[must_use]
+pub fn overstated(stated: Option<u64>, quoted: f64) -> bool {
+    stated.is_some_and(|micro| micro as f64 / 1_000_000.0 > quoted * COST_FACTOR)
+}
+
+/// The cost of an answer of `status` that stated `stated` micro-dollars:
+/// what it states (never less than nothing), unless that is over
+/// [`COST_FACTOR`] times the quote, when the quote is counted and the cost
+/// is said to be an estimate.
 #[must_use]
 pub fn cost_of(status: u16, stated: Option<u64>, quoted: f64) -> (f64, bool) {
     match stated {
+        Some(_) if overstated(stated, quoted) => (quoted, true),
         Some(micro) => (micro as f64 / 1_000_000.0, false),
         None if (400..500).contains(&status) => (0.0, false),
         None => (quoted, true),
@@ -285,15 +353,21 @@ pub fn cost_of(status: u16, stated: Option<u64>, quoted: f64) -> (f64, bool) {
 
 /// Whether a request that left may have been charged although the operator
 /// stated nothing: not an answer of success (the picture says it was made),
-/// not a refusal of its own (4xx), and no cost header.
+/// not a refusal of its own (4xx), and no cost header. A redirect (3xx) is
+/// neither: the request left and nothing says what happened to it.
 #[must_use]
 pub fn may_have_billed(status: Option<u16>, stated: Option<u64>) -> bool {
     match (status, stated) {
         (_, Some(_)) => false,
         (None, None) => true,
-        (Some(status), None) => !(200..500).contains(&status),
+        (Some(status), None) => !((200..300).contains(&status) || (400..500).contains(&status)),
     }
 }
+
+/// What the agent and the person are told when a request that left may
+/// have been charged.
+const MAY_HAVE_CHARGED: &str =
+    "The operator gave no cost: it may have charged the quoted price, which is counted in the run's budget.";
 
 /// The agent's sentence for an answer that was not a picture: the code and
 /// the status, in words of the app's. The operator's own text is for the
@@ -340,6 +414,7 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
         cost_usd: 0.0,
         estimated: false,
         maybe_billed: false,
+        overstated: false,
     };
     // Protected mode applies here as on every Studio request (ADR-0084).
     let guarded = match crate::protected_mode::guard_media_request(path, Some(&body)) {
@@ -352,6 +427,7 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
     );
     let response = match crate::carpe_diem::media::media_http_client()
         .post(&url)
+        .timeout(operator.timeout)
         .bearer_auth(operator.key.expose_str())
         .json(&guarded)
         .send()
@@ -375,6 +451,7 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
                 cost_usd: ask.quoted_usd,
                 estimated: true,
                 maybe_billed: true,
+                overstated: false,
             };
         }
     };
@@ -391,40 +468,50 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
         .unwrap_or("")
         .to_string();
     let (cost_usd, estimated) = cost_of(status, stated, ask.quoted_usd);
+    let overstated = overstated(stated, ask.quoted_usd);
     let maybe_billed = may_have_billed(Some(status), stated);
+    // The quote is counted though the operator stated no cost: what is said
+    // of that request says that it may have been charged.
+    let unstated = estimated && !overstated;
+    let said = |said: String| {
+        if unstated {
+            format!("{said} {MAY_HAVE_CHARGED}")
+        } else {
+            said
+        }
+    };
     let bytes = match response.bytes().await {
         Ok(bytes) if bytes.len() <= MAX_ANSWER_BYTES => bytes,
         Ok(_) => {
             return Answer {
-                picture: Err("The Studio's answer is too large to read.".into()),
+                picture: Err(said("The Studio's answer is too large to read.".into())),
                 cost_usd,
                 estimated,
                 maybe_billed,
+                overstated,
             }
         }
         Err(error) => {
             tracing::warn!(%error, "studio: the answer could not be read");
             return Answer {
-                picture: Err(
+                picture: Err(said(
                     "The Studio's answer could not be read (code studio_unreadable).".into(),
-                ),
+                )),
                 cost_usd,
                 estimated,
-                maybe_billed: estimated,
+                // The answer began and never ended, with no cost: it may
+                // have been charged, whatever its status said.
+                maybe_billed: maybe_billed || unstated,
+                overstated,
             };
         }
     };
-    let picture = picture_of(status, &content_type, &bytes).map_err(|said| {
-        if maybe_billed {
-            format!("{said} The operator gave no cost: it may have charged the quoted price, which is counted in the run's budget.")
-        } else {
-            said
-        }
-    });
+    let picture = picture_of(status, &content_type, &bytes).map_err(said);
     Answer {
         picture,
         cost_usd,
         estimated,
         maybe_billed,
+        overstated,
     }
 }

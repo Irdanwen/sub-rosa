@@ -14,6 +14,11 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
 
 import { RunStudio } from "../components/code/RunStudio";
+import de from "../locales/de.json";
+import es from "../locales/es.json";
+import fr from "../locales/fr.json";
+import itCatalog from "../locales/it.json";
+import ptBR from "../locales/pt-BR.json";
 import { CODE_STUDIO_EVENT, type StudioCard, type StudioOutcome } from "../lib/code/studio";
 
 const ICONS: StudioCard = {
@@ -31,6 +36,7 @@ const ICONS: StudioCard = {
   watermarked: false,
   watermarkMeasured: true,
   replaces: [],
+  keptUsd: null,
   sandboxed: true,
 };
 
@@ -45,6 +51,7 @@ const ENDED: StudioOutcome = {
   count: 13,
   costUsd: 0.0055,
   replaces: [],
+  overstated: false,
 };
 
 beforeEach(() => {
@@ -235,5 +242,73 @@ describe("how a request ended", () => {
       ),
     ).toBeTruthy();
     expect(screen.getByText("Now it would replace: a/b.png.")).toBeTruthy();
+  });
+});
+
+describe("the third pass of the Studio's cards", () => {
+  it("offers to write a picture already paid for, and charges nothing more", async () => {
+    mocks.invoke
+      .mockResolvedValueOnce(snapshot([{ ...ICONS, keptUsd: 0.0055 }]))
+      .mockResolvedValueOnce(undefined);
+    render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "This picture is already paid for ($0.0055, counted in the run). Writing it sends nothing and charges nothing more.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Generate for/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Write the files" }));
+    await waitFor(() =>
+      expect(mocks.invoke).toHaveBeenLastCalledWith("code_studio_answer", {
+        request: { id: "studio_1", generate: true },
+      }),
+    );
+  });
+
+  it("says a picture is kept when the list changed, a place that is in the way, a cost not believed", async () => {
+    mocks.invoke.mockResolvedValueOnce(
+      snapshot(
+        [],
+        [
+          { ...ENDED, id: "a", kind: "changed", count: 0, costUsd: 0.0055 },
+          { ...ENDED, id: "b", kind: "blocked", count: 0, costUsd: 0 },
+          { ...ENDED, id: "c", kind: "blocked", count: 0, costUsd: 0.0055 },
+          { ...ENDED, id: "d", overstated: true, costUsd: 0.01 },
+        ],
+      ),
+    );
+    render(<RunStudio sessionId="s1" />);
+    expect(
+      await screen.findByText(
+        "The files to replace changed while the picture was made. Nothing was written. The picture ($0.0055) is kept: the assistant will ask again, you will see the new list, and writing it costs nothing more.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Something stands where the Studio writes (a folder, a link or a file): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Something stands where the Studio writes (a folder, a link or a file). Nothing was written. The picture ($0.0055) is kept: clear the place, and the assistant will ask again with no new charge.",
+      ),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "The operator stated a cost far above the quote: the quote is counted in the run's budget instead.",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("reads the limit of the mask in good French and in the five other languages", () => {
+    const key =
+      "Only key shapes and NAME=value settings are recognised: a password or token written in a sentence, in any language (such as 'mot de passe : ...'), is not. Read the description before you generate.";
+    const said = (catalog: Record<string, string>) => catalog[key];
+    expect(said(fr)).toContain("Seules les formes de clés");
+    expect(said(fr)).not.toContain("Seuls les formes");
+    expect(said(de)).toContain("Erkannt werden nur Schlüsselformen");
+    expect(said(es)).toContain("Solo se reconocen las formas de claves");
+    expect(said(itCatalog)).toContain("Vengono riconosciute solo le forme delle chiavi");
+    expect(said(ptBR)).toContain("Só são reconhecidos formatos de chaves");
   });
 });

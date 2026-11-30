@@ -51,7 +51,14 @@ function StudioEnded({ outcome, onDismiss }: { outcome: StudioOutcome; onDismiss
       {outcome.kind === "made" && outcome.replaces.length ? (
         <span className="code-studio-card-body">{t("It replaced: {files}.", { files })}</span>
       ) : null}
-      {outcome.kind === "changed" && outcome.replaces.length ? (
+      {outcome.overstated ? (
+        <span className="code-studio-card-body">
+          {t(
+            "The operator stated a cost far above the quote: the quote is counted in the run's budget instead.",
+          )}
+        </span>
+      ) : null}
+      {(outcome.kind === "changed" || outcome.kind === "blocked") && outcome.replaces.length ? (
         <span className="code-studio-card-body">
           {t("Now it would replace: {files}.", { files })}
         </span>
@@ -87,10 +94,19 @@ function endedSentence(outcome: StudioOutcome, price: string): string {
         "The request left but the Studio never confirmed it: the operator may have charged {price}, which is counted in the run's budget. Nothing was written.",
         { price },
       );
+    case "blocked":
+      return outcome.costUsd > 0
+        ? t(
+            "Something stands where the Studio writes (a folder, a link or a file). Nothing was written. The picture ({price}) is kept: clear the place, and the assistant will ask again with no new charge.",
+            { price },
+          )
+        : t(
+            "Something stands where the Studio writes (a folder, a link or a file): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.",
+          );
     case "changed":
       return outcome.costUsd > 0
         ? t(
-            "The files to replace changed while the picture was made. Nothing was written and {price} was charged: say yes again to the new list.",
+            "The files to replace changed while the picture was made. Nothing was written. The picture ({price}) is kept: the assistant will ask again, you will see the new list, and writing it costs nothing more.",
             { price },
           )
         : t(
@@ -134,6 +150,14 @@ function StudioRequest({ card, onGone }: { card: StudioCard; onGone: () => void 
               { model: card.model, price, count: card.files.length, path: card.path },
             )}
       </span>
+      {card.keptUsd !== null ? (
+        <span className="code-studio-card-body">
+          {t(
+            "This picture is already paid for ({price}, counted in the run). Writing it sends nothing and charges nothing more.",
+            { price: formatUsd(card.keptUsd) },
+          )}
+        </span>
+      ) : null}
       {card.source ? (
         <span className="code-studio-card-body">
           {t("It starts from {path}, which is sent to the Studio.", { path: card.source })}
@@ -180,7 +204,11 @@ function StudioRequest({ card, onGone }: { card: StudioCard; onGone: () => void 
           disabled={busy !== null}
           onClick={() => answer(true)}
         >
-          {busy === "generate" ? t("Generating") : t("Generate for {price}", { price })}
+          {busy === "generate"
+            ? t("Generating")
+            : card.keptUsd !== null
+              ? t("Write the files")
+              : t("Generate for {price}", { price })}
         </button>
         <button
           type="button"

@@ -608,7 +608,49 @@ mod unix {
         /// not a folder (a link is replaced, not followed), with the mode
         /// `mode` resolves from the file in place.
         pub fn write_file(&self, name: &str, bytes: &[u8], mode: Mode) -> Result<(), Refusal> {
-            self.put(name, |parent, last, temporary| {
+            self.write_with(name, bytes, mode, false)
+        }
+
+        /// Puts `bytes` at `name` only where nothing is: the file is made
+        /// beside its name and moved there with a rename that never
+        /// replaces (`RENAME_EXCL` on macOS and iOS, `RENAME_NOREPLACE` on
+        /// Linux), so an entry that appears between the caller's last look
+        /// and the move is never written over. It comes back as an
+        /// [`Refusal::Io`] of kind `AlreadyExists`. Where the volume has no
+        /// such rename, the name is seen free and a plain rename follows
+        /// (a window of microseconds, as before).
+        pub fn write_new_file(&self, name: &str, bytes: &[u8], mode: Mode) -> Result<(), Refusal> {
+            self.write_with(name, bytes, mode, true)
+        }
+
+        /// How many names the entry at `name` has on disk (hard links
+        /// included), not followed: `Some(1)` for a file of its own,
+        /// `None` when nothing is there.
+        pub fn link_count(&self, name: &str) -> Option<u64> {
+            let walked = self.walk_unfenced(name, false).ok()??;
+            // SAFETY: fstatat into a zeroed stat buffer we own, not
+            // following a link.
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: as above.
+            let result = unsafe {
+                libc::fstatat(
+                    walked.parent.as_raw_fd(),
+                    walked.last.as_ptr(),
+                    &mut stat,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            };
+            (result == 0).then_some(u64::from(stat.st_nlink))
+        }
+
+        fn write_with(
+            &self,
+            name: &str,
+            bytes: &[u8],
+            mode: Mode,
+            exclusive: bool,
+        ) -> Result<(), Refusal> {
+            self.put_with(name, exclusive, |parent, last, temporary| {
                 let current = file_mode_at(parent, last);
                 let target = mode.resolve(current);
                 // Created at its final mode before a byte is written (a
@@ -705,6 +747,17 @@ mod unix {
             name: &str,
             make: impl FnOnce(&OwnedFd, &CStr, &CStr) -> std::io::Result<()>,
         ) -> Result<(), Refusal> {
+            self.put_with(name, false, make)
+        }
+
+        /// [`Root::put`], moved into place without replacing what stands
+        /// there when `exclusive`.
+        fn put_with(
+            &self,
+            name: &str,
+            exclusive: bool,
+            make: impl FnOnce(&OwnedFd, &CStr, &CStr) -> std::io::Result<()>,
+        ) -> Result<(), Refusal> {
             let Some(Walked { parent, last, .. }) = self.walk(name, true)? else {
                 return Err(Refusal::NotInside);
             };
@@ -716,7 +769,12 @@ mod unix {
                 let _ = unlink_at(&parent, &temporary, false);
                 return Err(error.into());
             }
-            if let Err(error) = rename_at(&parent, &temporary, &last) {
+            let moved = if exclusive {
+                super::replace::put_back(&parent, &temporary, &last)
+            } else {
+                rename_at(&parent, &temporary, &last)
+            };
+            if let Err(error) = moved {
                 let _ = unlink_at(&parent, &temporary, false);
                 return Err(error.into());
             }
@@ -1669,6 +1727,32 @@ mod portable {
             let _ = std::fs::remove_file(&path);
             std::fs::rename(&temporary, &path)?;
             Ok(())
+        }
+
+        /// Puts `bytes` at `name` only where nothing is (a hard link never
+        /// replaces, then the temporary name goes): an entry there comes
+        /// back as an [`Refusal::Io`] of kind `AlreadyExists`.
+        pub fn write_new_file(&self, name: &str, bytes: &[u8], _mode: Mode) -> Result<(), Refusal> {
+            let path = self.place(name, true)?.ok_or(Refusal::NotInside)?;
+            if kind_of(&path) == Kind::Folder {
+                return Err(Refusal::FolderInTheWay);
+            }
+            let last = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let temporary = path.with_file_name(temporary_name(&last));
+            std::fs::write(&temporary, bytes)?;
+            let linked = std::fs::hard_link(&temporary, &path);
+            let _ = std::fs::remove_file(&temporary);
+            linked?;
+            Ok(())
+        }
+
+        /// Hard links are not counted here: a file is one name.
+        pub fn link_count(&self, name: &str) -> Option<u64> {
+            let path = self.place(name, false).ok()??;
+            (kind_of(&path) != Kind::Missing).then_some(1)
         }
 
         pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {

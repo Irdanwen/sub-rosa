@@ -32,12 +32,21 @@
 //!   records them in that step, the provenance journal with it, and the
 //!   review lists them.
 //!
-//! **Nothing is replaced without being said** (second pass). The quote, the
-//! card and the result list the files that already exist where the Studio
-//! writes and would be replaced. The person's Generate covers that list: it
-//! is read again when they answer, before anything is sent, and again at the
-//! write; if it changed, nothing is sent or written and the same quote can
-//! be asked again, with the new list on a new card.
+//! **Nothing is replaced without being said, and nothing is paid for a file
+//! that cannot be written** (second and third pass). Before anything is sent
+//! (at the quote, again when the person answers, again at the write) every
+//! file's place is looked at through the folder's descriptors, never followed:
+//! an ordinary file is listed (the quote, the card and the result say it would
+//! be replaced); a folder, a link (symbolic or hard), a file where a folder
+//! should be, a link on the way: refused with the cause, with nothing sent and
+//! nothing spent. The person's Generate covers the list of files it replaces:
+//! read again when they answer, before anything is sent, and at the write,
+//! where a file the list did not hold is made with a rename that never replaces
+//! (a file that appears in the instant between the last look and the move is
+//! not written over). If the list changed while the picture was made, the
+//! picture that was paid for is **kept** in the run's private folder (outside
+//! the working folder), and the same quote shows the new list on a new card:
+//! Generate then writes it, sending nothing and charging nothing more.
 //!
 //! **What the Studio returns is untrusted for the agent.** The tool's
 //! result is labelled `other` by name (`trust-sources.json`), and it holds
@@ -111,7 +120,67 @@ struct Quote {
     watermark_measured: bool,
     /// An edit's picture, relative to the folder.
     source: Option<String>,
+    /// The picture the person paid for, kept when the files it was to
+    /// replace changed while it was made: writing it again costs nothing.
+    kept: Option<Kept>,
     at: Instant,
+}
+
+/// A picture paid for and not written, in the run's private folder.
+#[derive(Clone, Debug)]
+struct Kept {
+    file: PathBuf,
+    /// What it cost, already counted in the run.
+    usd: f64,
+}
+
+/// The folder of the store where kept pictures wait, outside the working
+/// folder.
+const KEPT_DIR: &str = "studio-kept";
+
+/// Keeps a picture paid for in `store_dir`, private to the person (0600 in
+/// a 0700 folder); what stayed longer than a quote lives is swept.
+fn keep(store_dir: &Path, id: &str, picture: &[u8], usd: f64) -> Result<Kept, String> {
+    use std::io::Write as _;
+    let folder = store_dir.join(KEPT_DIR);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
+    }
+    // Whatever an earlier run left and nobody can ask for any more.
+    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|age| age > QUOTE_LIFE);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let file = folder.join(format!("{id}.picture"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options
+        .open(&file)
+        .and_then(|mut out| out.write_all(picture))
+        .map_err(|e| e.to_string())?;
+    Ok(Kept { file, usd })
+}
+
+/// A kept picture is no longer wanted.
+fn forget(kept: &Option<Kept>) {
+    if let Some(kept) = kept {
+        let _ = std::fs::remove_file(&kept.file);
+    }
 }
 
 static QUOTES: LazyLock<Mutex<HashMap<String, Quote>>> =
@@ -186,6 +255,9 @@ pub struct Card {
     pub watermark_measured: bool,
     /// The files that exist now where this writes: Generate replaces them.
     pub replaces: Vec<String>,
+    /// The picture was paid for already (this much, counted in the run):
+    /// Generate writes it, sends nothing and charges nothing more.
+    pub kept_usd: Option<f64>,
     /// The run's jail holds (never on Windows: "No sandbox").
     pub sandboxed: bool,
 }
@@ -203,6 +275,8 @@ pub enum OutcomeKind {
     Unconfirmed,
     /// The files it would replace changed after the person's answer.
     Changed,
+    /// A folder, a link or a file stands where the files go.
+    Blocked,
     /// Anything else that wrote nothing.
     Failed,
 }
@@ -219,6 +293,9 @@ pub struct Outcome {
     pub cost_usd: f64,
     /// The files that were replaced (or would have been).
     pub replaces: Vec<String>,
+    /// The operator stated a cost far above the quote: the quote was
+    /// counted instead.
+    pub overstated: bool,
     #[serde(skip)]
     at: Instant,
 }
@@ -413,23 +490,109 @@ fn person_home() -> PathBuf {
     std::env::var_os(name).map_or_else(PathBuf::new, PathBuf::from)
 }
 
-/// The files of `files` that exist now in `root` (whatever they are, a link
-/// included: written over, a link is replaced). Read through descriptors,
-/// never followed. Each is said before the person pays, and the same list
-/// is read again when they answer and when the files are written.
-fn existing(root: &Path, files: &[String]) -> Vec<String> {
+/// Why a file cannot be written where the plan puts it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Why {
+    /// A folder stands at the file's name.
+    Folder,
+    /// A link (symbolic) stands at the file's name.
+    Link,
+    /// The file has other names: writing it would be writing theirs.
+    OtherNames,
+    /// Neither a file, a folder nor a link (a socket, a pipe).
+    Other,
+    /// A link, or a file, stands where a folder of the way should.
+    OnTheWay,
+    /// The place cannot be looked at.
+    Unreadable,
+}
+
+/// A file of the plan that cannot be written, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Blocked {
+    file: String,
+    why: Why,
+}
+
+impl Blocked {
+    /// Why, in the app's words: the file is the agent's own path.
+    fn cause(&self) -> String {
+        let file = &self.file;
+        match self.why {
+            Why::Folder => format!("{file} is a folder: the Studio does not write over a folder."),
+            Why::Link => format!("{file} is a link: the Studio does not write over a link, nor through one."),
+            Why::OtherNames => format!("{file} is a file with other names (a hard link): the Studio does not write over it."),
+            Why::Other => format!("{file} is neither a file nor a folder: the Studio does not write over it."),
+            Why::OnTheWay => format!("A link or a file is on the way to {file}: the Studio does not write through one."),
+            Why::Unreadable => format!("The place of {file} cannot be looked at."),
+        }
+    }
+
+    /// What can be done about it.
+    fn advice(&self) -> &'static str {
+        match self.why {
+            Why::Folder => "Choose another place, or move the folder.",
+            Why::Link | Why::OnTheWay => "Choose another place, or remove it.",
+            Why::OtherNames => "Choose another place, or replace it with a copy.",
+            Why::Other | Why::Unreadable => "Choose another place.",
+        }
+    }
+
+    /// The refusal of a quote or of a generate, before anything is sent.
+    fn said(&self) -> String {
+        format!(
+            "{} Nothing was sent and nothing was spent. {}",
+            self.cause(),
+            self.advice()
+        )
+    }
+}
+
+/// What the files of a plan find where they go: the ordinary files that
+/// would be replaced, and what cannot be written at all.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+struct Ground {
+    replaces: Vec<String>,
+    blocked: Vec<Blocked>,
+}
+
+/// Looks at the place of every file of `files` in `root`, through the
+/// folder's descriptors and never following anything (the same reading at
+/// the quote, when the person answers and at the write): an ordinary file
+/// with one name is replaced; a missing one is new; anything else is in the
+/// way.
+fn ground_of(root: &Path, files: &[String]) -> Ground {
+    use crate::code::confined::{Kind, Refusal};
+    let mut ground = Ground::default();
     let Ok(folder) = crate::code::confined::Root::open(root) else {
-        return Vec::new();
+        ground.blocked.push(Blocked {
+            file: files.first().cloned().unwrap_or_default(),
+            why: Why::Unreadable,
+        });
+        return ground;
     };
-    files
-        .iter()
-        .filter(|name| {
-            // A name that cannot be reached (a link on the way) is not
-            // replaced: the write is refused there.
-            matches!(folder.kind(name), Ok(kind) if kind != crate::code::confined::Kind::Missing)
-        })
-        .cloned()
-        .collect()
+    for name in files {
+        let why = match folder.kind(name) {
+            Ok(Kind::Missing) => continue,
+            Ok(Kind::File) if folder.link_count(name).is_some_and(|names| names > 1) => {
+                Why::OtherNames
+            }
+            Ok(Kind::File) => {
+                ground.replaces.push(name.clone());
+                continue;
+            }
+            Ok(Kind::Folder) => Why::Folder,
+            Ok(Kind::Link) => Why::Link,
+            Ok(Kind::Other) => Why::Other,
+            Err(Refusal::LinkOnTheWay) => Why::OnTheWay,
+            Err(_) => Why::Unreadable,
+        };
+        ground.blocked.push(Blocked {
+            file: name.clone(),
+            why,
+        });
+    }
+    ground
 }
 
 /// " It replaces 2 existing files: a, b." for the agent (each name a plain
@@ -563,8 +726,13 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             }
             None => None,
         };
-        let replaces = existing(root, &plan.files);
-        Ok((plan, source, request.model, replaces))
+        // Before any price is read, before anything is offered: a place the
+        // Studio cannot write is refused with its cause.
+        let ground = ground_of(root, &plan.files);
+        if let Some(blocked) = ground.blocked.first() {
+            return Err(refused("code_studio_way", blocked.said()));
+        }
+        Ok((plan, source, request.model, ground.replaces))
     })
     .await;
     let (plan, source, model, replaces) = match checked {
@@ -601,7 +769,13 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
     let files = plan.files.clone();
     {
         let mut quotes = lock(&QUOTES);
-        quotes.retain(|_, q| q.at.elapsed() < QUOTE_LIFE);
+        quotes.retain(|_, q| {
+            let alive = q.at.elapsed() < QUOTE_LIFE;
+            if !alive {
+                forget(&q.kept);
+            }
+            alive
+        });
         while quotes.len() >= MAX_QUOTES {
             let Some(oldest) = quotes
                 .iter()
@@ -610,7 +784,9 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             else {
                 break;
             };
-            quotes.remove(&oldest);
+            if let Some(gone) = quotes.remove(&oldest) {
+                forget(&gone.kept);
+            }
         }
         quotes.insert(
             id.clone(),
@@ -623,6 +799,7 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
                 watermarked,
                 watermark_measured,
                 source,
+                kept: None,
                 at: Instant::now(),
             },
         );
@@ -714,17 +891,24 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
             "A run of the command line has no window for the person to answer, so the Studio is not asked.",
         );
     }
-    if !fits(&guard, quote.price_usd) {
+    // A picture already paid for costs nothing more: only a new request
+    // has to fit what the run has left.
+    if quote.kept.is_none() && !fits(&guard, quote.price_usd) {
         return over_budget(&guard, quote.price_usd);
     }
-    // What the person's Generate covers: the files that exist right now.
-    let replaces = {
+    // What the person's Generate covers: the files that exist right now. A
+    // place that cannot be written is refused here, before any card.
+    let ground = {
         let (folder, files) = (quote.root.clone(), quote.plan.files.clone());
-        match blocking(&folder, move |root| Ok(existing(root, &files))).await {
-            Ok(replaces) => replaces,
+        match blocking(&folder, move |root| Ok(ground_of(root, &files))).await {
+            Ok(ground) => ground,
             Err(answer) => return answer,
         }
     };
+    if let Some(blocked) = ground.blocked.first() {
+        return refused("code_studio_way", blocked.said());
+    }
+    let replaces = ground.replaces;
     // The quote is used once, whatever the person answers (but for a list
     // that changed under their answer: it can be asked again).
     lock(&QUOTES).remove(id);
@@ -750,6 +934,7 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
         watermarked: quote.watermarked,
         watermark_measured: quote.watermark_measured,
         replaces: replaces.clone(),
+        kept_usd: quote.kept.as_ref().map(|kept| kept.usd),
         sandboxed: !cfg!(windows),
     };
     lock(&CARDS).insert(id.to_string(), Waiting { card, reply });
@@ -761,47 +946,77 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
     let gesture = match answered {
         Ok(Ok(Answer::Generate(gesture))) => gesture,
         Ok(Ok(Answer::Decline)) => {
+            forget(&quote.kept);
             return (
                 200,
-                json!({"generated": false, "message": "The person declined: nothing was asked of the Studio and nothing was spent. Do not ask again for this asset unless they say so."}),
-            )
+                json!({"generated": false, "message": if quote.kept.is_some() {
+                    "The person declined to write the picture that was already paid for: nothing was written and nothing more was spent. Do not ask again for this asset unless they say so."
+                } else {
+                    "The person declined: nothing was asked of the Studio and nothing was spent. Do not ask again for this asset unless they say so."
+                }}),
+            );
         }
         _ => {
+            forget(&quote.kept);
             return (
                 200,
-                json!({"generated": false, "message": "The person did not answer in time: nothing was asked of the Studio and nothing was spent."}),
-            )
+                json!({"generated": false, "message": if quote.kept.is_some() {
+                    "The person did not answer in time: nothing was written and nothing more was spent. The picture that was paid for is gone."
+                } else {
+                    "The person did not answer in time: nothing was asked of the Studio and nothing was spent."
+                }}),
+            );
         }
     };
     // The gesture covered the list the card showed. Before anything is sent
     // (so before anything is charged), it is read again.
     let now = {
         let (folder, files) = (quote.root.clone(), quote.plan.files.clone());
-        match blocking(&folder, move |root| Ok(existing(root, &files))).await {
+        match blocking(&folder, move |root| Ok(ground_of(root, &files))).await {
             Ok(now) => now,
             Err(answer) => return answer,
         }
     };
-    if now != replaces {
-        lock(&QUOTES).insert(
-            id.to_string(),
-            Quote {
-                at: Instant::now(),
-                ..quote.clone()
-            },
-        );
-        record(Outcome {
-            id: id.to_string(),
-            session_id: session.clone(),
-            kind: OutcomeKind::Changed,
-            model: quote.model.clone(),
-            path: quote.plan.dest.clone(),
-            count: quote.plan.files.len(),
-            cost_usd: 0.0,
-            replaces: now,
+    if now.blocked.is_empty() && now.replaces == replaces {
+        return made(&gesture, &window, &guard, &quote, id, &session, &replaces).await;
+    }
+    // Asked again: the same quote (and its kept picture, if it has one)
+    // shows the new list on a new card.
+    lock(&QUOTES).insert(
+        id.to_string(),
+        Quote {
             at: Instant::now(),
-        });
-        return (
+            ..quote.clone()
+        },
+    );
+    let blocked = now.blocked.first().cloned();
+    record(Outcome {
+        id: id.to_string(),
+        session_id: session.clone(),
+        kind: if blocked.is_some() {
+            OutcomeKind::Blocked
+        } else {
+            OutcomeKind::Changed
+        },
+        model: quote.model.clone(),
+        path: quote.plan.dest.clone(),
+        count: quote.plan.files.len(),
+        cost_usd: 0.0,
+        replaces: now.replaces,
+        overstated: false,
+        at: Instant::now(),
+    });
+    match blocked {
+        Some(blocked) => (
+            200,
+            json!({
+                "generated": false,
+                "blocked": true,
+                "cost_usd": 0.0,
+                "message": format!("After the person chose Generate: {} Nothing was sent, nothing was spent and nothing was written. {} Then call studio_asset_generate with the same id again.", blocked.cause(), blocked.advice()),
+            }),
+        ),
+        None => (
             200,
             json!({
                 "generated": false,
@@ -809,9 +1024,29 @@ async fn generate(root: &Path, id: &str) -> (u16, Value) {
                 "cost_usd": 0.0,
                 "message": "The files this would replace changed after the person chose Generate: nothing was sent, nothing was spent and nothing was written. Their yes covered the list they saw. Call studio_asset_generate with the same id again: they will see the new list.",
             }),
-        );
+        ),
     }
-    made(&gesture, &window, &guard, &quote, &session, &replaces).await
+}
+
+/// Tests only: what runs in the instant between the last look at the files
+/// and their writing, for the folder it is keyed by.
+#[cfg(test)]
+type BeforeWrite = Box<dyn Fn() + Send>;
+#[cfg(test)]
+static BEFORE_WRITE: LazyLock<Mutex<HashMap<PathBuf, BeforeWrite>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Why the files could not be written when the picture was in hand.
+enum WriteStop {
+    /// The files to replace are not the list the person's yes covered.
+    Changed,
+    /// A folder, a link or a file stands where one goes.
+    Blocked(Blocked),
+    /// A file appeared where a new one goes, between the last look and the
+    /// move: not written over (`written` files went before it).
+    Appeared { file: String, written: usize },
+    /// Anything else the writer refused.
+    Refused(String),
 }
 
 /// The picture asked for, on the person's gesture, and its files written.
@@ -820,10 +1055,11 @@ async fn made(
     window: &Window,
     guard: &RunGuard,
     quote: &Quote,
+    id: &str,
     session: &str,
     replaces: &[String],
 ) -> (u16, Value) {
-    let ended = |kind: OutcomeKind, cost: f64, count: usize| {
+    let ended = |kind: OutcomeKind, cost: f64, count: usize, overstated: bool| {
         record(Outcome {
             id: format!("{}_done", window.call_id),
             session_id: session.to_string(),
@@ -833,69 +1069,92 @@ async fn made(
             count,
             cost_usd: cost,
             replaces: replaces.to_vec(),
+            overstated,
             at: Instant::now(),
         });
     };
-    let source = match quote.source.clone() {
-        // Read again, and judged again: what is sent is what is there now.
-        Some(relative) => {
-            let read = blocking(&quote.root, move |root| {
-                if is_secret(root, &relative) {
-                    return Err(refused(
-                        "code_studio_secret",
-                        "The picture to start from is a secret file: nothing of it goes to the Studio.",
-                    ));
-                }
-                read_source(root, &relative)
-            })
-            .await;
-            match read {
-                Ok(read) => Some(read),
-                Err(answer) => return answer,
+    // The picture: the one already paid for, or a new request.
+    let (picture, cost_usd, estimated, overstated, fresh) = if let Some(kept) = &quote.kept {
+        match std::fs::read(&kept.file) {
+            Ok(bytes) => (bytes, kept.usd, false, false, false),
+            Err(_) => {
+                forget(&quote.kept);
+                ended(OutcomeKind::Failed, 0.0, 0, false);
+                return (
+                    200,
+                    json!({"generated": false, "cost_usd": 0.0, "message": "The picture that was paid for could not be read back, so nothing was written and nothing more was spent. Ask studio_asset_quote again: that is a new request, and a new price."}),
+                );
             }
         }
-        None => None,
-    };
-    let operator = match operator::current() {
-        Ok(operator) => operator,
-        Err(message) => return refused("code_studio_no_operator", message),
-    };
-    let ask = operator::Ask {
-        model: quote.model.clone(),
-        prompt: quote.prompt.clone(),
-        source,
-        quoted_usd: quote.price_usd,
-    };
-    // The quote is held of the budget in one step under the guard's lock,
-    // before anything is sent: requests answered together never pass on
-    // the same remainder (the code wiki's hold, lot C8.3). Nothing can
-    // return between the hold and its settling.
-    let Some(held) = guard.try_reserve_side(quote.price_usd, quote.price_usd) else {
-        return over_budget(guard, quote.price_usd);
-    };
-    let answer = operator::make(gesture, &operator, &ask).await;
-    // Settled at what it cost, whatever the picture became: the operator's
-    // figure counted (above the quote too), then the hold given back; a
-    // request it did not charge costs nothing.
-    guard.settle_side(held, answer.cost_usd);
-    let cost = json!(answer.cost_usd);
-    let picture = match answer.picture {
-        Ok(picture) => picture,
-        Err(message) => {
-            let kind = if answer.maybe_billed {
-                OutcomeKind::Unconfirmed
-            } else if answer.cost_usd == 0.0 {
-                OutcomeKind::Refused
-            } else {
-                OutcomeKind::Failed
-            };
-            ended(kind, answer.cost_usd, 0);
-            return (
-                200,
-                json!({"generated": false, "message": message, "cost_usd": cost, "maybe_billed": answer.maybe_billed}),
-            );
+    } else {
+        let source = match quote.source.clone() {
+            // Read again, and judged again: what is sent is what is there now.
+            Some(relative) => {
+                let read = blocking(&quote.root, move |root| {
+                    if is_secret(root, &relative) {
+                        return Err(refused(
+                            "code_studio_secret",
+                            "The picture to start from is a secret file: nothing of it goes to the Studio.",
+                        ));
+                    }
+                    read_source(root, &relative)
+                })
+                .await;
+                match read {
+                    Ok(read) => Some(read),
+                    Err(answer) => return answer,
+                }
+            }
+            None => None,
+        };
+        let operator = match operator::current() {
+            Ok(operator) => operator,
+            Err(message) => return refused("code_studio_no_operator", message),
+        };
+        let ask = operator::Ask {
+            model: quote.model.clone(),
+            prompt: quote.prompt.clone(),
+            source,
+            quoted_usd: quote.price_usd,
+        };
+        // The quote is held of the budget in one step under the guard's lock,
+        // before anything is sent: requests answered together never pass on
+        // the same remainder (the code wiki's hold, lot C8.3). Nothing can
+        // return between the hold and its settling.
+        let Some(held) = guard.try_reserve_side(quote.price_usd, quote.price_usd) else {
+            return over_budget(guard, quote.price_usd);
+        };
+        let answer = operator::make(gesture, &operator, &ask).await;
+        // Settled at what it cost, whatever the picture became: the operator's
+        // figure counted (above the quote too, but for one far above it: the
+        // quote is counted then), the hold given back; a request it did not
+        // charge costs nothing.
+        guard.settle_side(held, answer.cost_usd);
+        match answer.picture {
+            Ok(picture) => (
+                picture,
+                answer.cost_usd,
+                answer.estimated,
+                answer.overstated,
+                true,
+            ),
+            Err(message) => {
+                let kind = if answer.maybe_billed {
+                    OutcomeKind::Unconfirmed
+                } else if answer.cost_usd == 0.0 {
+                    OutcomeKind::Refused
+                } else {
+                    OutcomeKind::Failed
+                };
+                ended(kind, answer.cost_usd, 0, answer.overstated);
+                return (
+                    200,
+                    json!({"generated": false, "message": message, "cost_usd": answer.cost_usd, "maybe_billed": answer.maybe_billed, "cost_overstated": answer.overstated}),
+                );
+            }
         }
     };
+    let cost = json!(cost_usd);
     // Made and written off the service's thread; written only while the
     // call is open, in its step.
     let (plan, run, call_id, covered) = (
@@ -904,77 +1163,185 @@ async fn made(
         window.call_id.clone(),
         replaces.to_vec(),
     );
+    let bytes = picture.clone();
     let done = tokio::task::spawn_blocking(move || {
-        let files = preset::render(&plan, &picture)?;
+        let files = preset::render(&plan, &bytes)?;
         let names: Vec<String> = files.iter().map(|(name, _)| name.clone()).collect();
-        let written = run.while_call_open(&call_id, || -> Result<(), String> {
-            // The person's yes covered a list of files to replace: another
-            // one is theirs to say again.
-            if existing(run.folder(), &names) != covered {
-                return Err(CHANGED.to_string());
+        let written = run.while_call_open(&call_id, || -> Result<(), WriteStop> {
+            // The person's yes covered a list of files to replace, and
+            // nothing in the way: another list is theirs to say again.
+            let now = ground_of(run.folder(), &names);
+            if let Some(blocked) = now.blocked.into_iter().next() {
+                return Err(WriteStop::Blocked(blocked));
+            }
+            if now.replaces != covered {
+                return Err(WriteStop::Changed);
             }
             let root = run
                 .store()
                 .fenced_root()
-                .map_err(|error| error.to_string())?;
-            for (name, bytes) in &files {
-                root.write_file(name, bytes, crate::code::confined::Mode::Keep)
-                    .map_err(|refusal| format!("{name}: {refusal}"))?;
+                .map_err(|error| WriteStop::Refused(error.to_string()))?;
+            #[cfg(test)]
+            if let Some(hook) = lock(&BEFORE_WRITE).remove(run.folder()) {
+                hook();
+            }
+            for (n, (name, bytes)) in files.iter().enumerate() {
+                let mode = crate::code::confined::Mode::Keep;
+                // A file the person's yes did not list is made where nothing
+                // stands, by a rename that never replaces: one that appears
+                // in the instant after the last look is not written over.
+                let wrote = if covered.contains(name) {
+                    root.write_file(name, bytes, mode)
+                } else {
+                    root.write_new_file(name, bytes, mode)
+                };
+                match wrote {
+                    Ok(()) => {}
+                    Err(crate::code::confined::Refusal::Io(error))
+                        if !covered.contains(name)
+                            && error.kind() == std::io::ErrorKind::AlreadyExists =>
+                    {
+                        return Err(WriteStop::Appeared {
+                            file: name.clone(),
+                            written: n,
+                        });
+                    }
+                    Err(refusal) => return Err(WriteStop::Refused(format!("{name}: {refusal}"))),
+                }
             }
             Ok(())
         });
         Ok::<_, String>((names, written))
     })
     .await;
+    // A picture paid for is never thrown away for what the folder was: it is
+    // kept, and the same quote offers to write it again.
+    let keep_it = |what: &str| -> Result<(), String> {
+        if !fresh {
+            // It was kept already: the quote that comes back holds it still.
+            lock(&QUOTES).insert(
+                id.to_string(),
+                Quote {
+                    at: Instant::now(),
+                    ..quote.clone()
+                },
+            );
+            return Ok(());
+        }
+        let kept = keep(window.run.store().dir(), id, &picture, cost_usd)
+            .map_err(|error| format!("{what} ({error})"))?;
+        lock(&QUOTES).insert(
+            id.to_string(),
+            Quote {
+                kept: Some(kept),
+                at: Instant::now(),
+                ..quote.clone()
+            },
+        );
+        Ok(())
+    };
+    let kept_sentence = |kept: Result<(), String>| {
+        match kept {
+        Ok(()) => " The picture is kept by the app, outside the folder. Call studio_asset_generate with the same id again: the person will see the new list and can write the files without a new request and without paying again.",
+        Err(_) => " The picture could not be kept: a new quote is a new request, and a new price.",
+    }
+    };
     let (names, written) = match done {
         Ok(Ok(done)) => done,
         Ok(Err(message)) => {
-            ended(OutcomeKind::Failed, answer.cost_usd, 0);
+            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
             return (
                 200,
                 json!({"generated": false, "message": format!("The files could not be made: {message}. Nothing was written."), "cost_usd": cost}),
             );
         }
         Err(_) => {
-            ended(OutcomeKind::Failed, answer.cost_usd, 0);
+            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
             return (
                 200,
                 json!({"generated": false, "message": "The files could not be made. Nothing was written.", "cost_usd": cost}),
             );
         }
     };
+    let counted = if fresh {
+        " (counted in the run's budget)"
+    } else {
+        ""
+    };
     match written {
         Some(Ok(())) => {
-            ended(OutcomeKind::Made, answer.cost_usd, names.len());
+            forget(&quote.kept);
+            ended(OutcomeKind::Made, cost_usd, names.len(), overstated);
+            let mut said = format!("The files are in the folder, as changes the person reviews like any other.{} Reference them where the app needs them; do not describe what the picture shows unless you open it.", files_said("replaced", replaces));
+            if overstated {
+                said.push_str(" The operator stated a cost far above the quote: the quote is counted in the run's budget instead.");
+            }
+            if !fresh {
+                said.push_str(" This picture had been paid for already: nothing more was charged.");
+            }
             (
                 200,
                 json!({
                     "generated": true,
                     "model": quote.model,
                     "cost_usd": cost,
-                    "cost_estimated": answer.estimated,
+                    "cost_estimated": estimated,
+                    "cost_overstated": overstated,
+                    "cost_already_counted": !fresh,
                     "files": names,
                     "replaced": replaces,
-                    "message": format!("The files are in the folder, as changes the person reviews like any other.{} Reference them where the app needs them; do not describe what the picture shows unless you open it.", files_said("replaced", replaces)),
+                    "message": said,
                 }),
             )
         }
-        Some(Err(message)) if message == CHANGED => {
-            ended(OutcomeKind::Changed, answer.cost_usd, 0);
+        Some(Err(WriteStop::Changed)) => {
+            let kept = keep_it("kept");
+            let outcome = if kept.is_ok() {
+                OutcomeKind::Changed
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(outcome, cost_usd, 0, overstated);
             (
                 200,
-                json!({"generated": false, "replaces_changed": true, "message": "The files this would replace changed while the picture was being made: nothing was written. The picture was paid for (counted in the run's budget); the person must say yes again to the new list.", "cost_usd": cost}),
+                json!({"generated": false, "replaces_changed": true, "message": format!("The files this would replace changed while the picture was being made: nothing was written. The picture was paid for{counted}.{}", kept_sentence(kept)), "cost_usd": cost}),
             )
         }
-        Some(Err(message)) => {
-            ended(OutcomeKind::Failed, answer.cost_usd, 0);
+        Some(Err(WriteStop::Blocked(blocked))) => {
+            let kept = keep_it("kept");
+            let outcome = if kept.is_ok() {
+                OutcomeKind::Blocked
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(outcome, cost_usd, 0, overstated);
+            (
+                200,
+                json!({"generated": false, "blocked": true, "message": format!("While the picture was being made: {} Nothing was written. The picture was paid for{counted}.{} {}", blocked.cause(), kept_sentence(kept), blocked.advice()), "cost_usd": cost}),
+            )
+        }
+        Some(Err(WriteStop::Appeared { file, written })) => {
+            let kept = keep_it("kept");
+            let outcome = if kept.is_ok() {
+                OutcomeKind::Changed
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(outcome, cost_usd, 0, overstated);
+            (
+                200,
+                json!({"generated": false, "replaces_changed": true, "message": format!("A file appeared at {file} in the instant the files were being written: it was not written over. {written} file(s) went before it and are in this step, to review or undo. The picture was paid for{counted}.{}", kept_sentence(kept)), "cost_usd": cost}),
+            )
+        }
+        Some(Err(WriteStop::Refused(message))) => {
+            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
             (
                 200,
                 json!({"generated": false, "message": format!("The files could not all be written ({message}); what was written is in this step, to review or undo."), "cost_usd": cost}),
             )
         }
         None => {
-            ended(OutcomeKind::Failed, answer.cost_usd, 0);
+            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
             (
                 200,
                 json!({"generated": false, "message": "The step of this call closed before the files could be written: nothing was written.", "cost_usd": cost}),
@@ -982,10 +1349,6 @@ async fn made(
         }
     }
 }
-
-/// The write's refusal when the list of files to replace is not the one the
-/// person's yes covered.
-const CHANGED: &str = "the files to replace changed";
 
 #[cfg(test)]
 mod tests;

@@ -226,3 +226,68 @@ six low defects) is answered by structure, not by chasing languages.
    generator's pictures (the gate's run); for an edit model it is deduced
    from the operator's catalog (`standard` tier), and the quote and the card
    say "deduced from the catalog, not measured".
+
+## Addendum 2026-11-30: nothing is paid for a file that cannot be written, no id of the operator's is repeated, a picture paid for is kept
+
+The confirmation of the second pass (9.4 out of 10, six low defects D1 to D6,
+one surviving mutant, two blind spots) is answered by structure.
+
+1. **D2: the places are looked at before anything is sent.** `ground_of` reads
+   the place of every file of the plan through the folder's descriptors,
+   never following anything, at the quote, when the person answers, and at the
+   write. An ordinary file with one name is listed as replaced (and only
+   that). A folder, a symbolic link, a hard link (a file with other names), a
+   file that is neither (a pipe), a link or a file where a folder of the way
+   should be: refused with the cause (`code_studio_way`), before any price is
+   read at the quote and before any card at the generate, with nothing sent
+   and nothing spent. Found after the person's yes and before the send, or at
+   the write, the same rules apply (outcome `blocked`).
+2. **D1 supersedes "a plain id may be repeated" (second pass, item 1).** The
+   agent is told only the models the app knows: `known_models.json`, frozen
+   from the catalog the site publishes (checked 2026-10-16, a test holds every
+   id to that catalog and to the plain shape). The cheapest known models of
+   the kind are named, today's other ids are only counted ("N other models are
+   priced and not named here"). "Nothing foreign to mark" is now true: no id
+   read from the operator's table reaches the agent. An id the agent names
+   itself that the table prices is still accepted (it is the agent's word and
+   the table's price). The list ages with the catalog; refreshing it is a
+   deliberate edit, not a fetch.
+3. **D3: the picture paid for is never thrown away in silence.** When the
+   files to replace changed while the picture was made, or something stands
+   in the way at the write, the picture is kept in the run's private store
+   (`<store>/studio-kept/<id>.picture`, 0600 in a 0700 folder, outside the
+   working folder, swept after 30 minutes like the quote). The same id shows a
+   new card with the NEW list, said "already paid for"; Generate writes it
+   with no new request, no new quote and no budget check (the cost was
+   counted when it was paid). Decline or no answer discards it, said. If it
+   cannot be kept, the result and the outcome say so. The kept file does not
+   survive the app (the quote is in memory): a restart discards it at the next
+   sweep, and the person is not told, as the run is gone too.
+4. **D4 and A6: the delay is the client's, set where a test can lower it.**
+   `Operator.timeout` (300 s by default, `REQUEST_TIMEOUT`) is applied to the
+   paid request. A delay after the request left counts the quote and says the
+   operator may have charged (`studio_cut`); a test lowers it and proves it.
+5. **A4 and A5.** The list is compared by its content at both reads (the
+   second pass compared them correctly; no test pinned it against a swap of
+   the same length: two do now).
+6. **D5.** A redirect (3xx) counts the quote and says it may have charged.
+   An unreadable body with no cost says it too, in the sentence the agent
+   reads. A cost stated above `COST_FACTOR` (4, pinned by a test) times the
+   quote is not believed: the quote is counted (never the figure, never
+   less), the result says `cost_overstated`, and the window says so.
+7. **D6.** A French sentence of the card read "Seuls les formes": fixed; the
+   five other catalogs were read and are right (a test holds the sentence in
+   all six).
+8. **The last instant.** A file that is new is made beside its name and moved
+   with `renameat2(RENAME_NOREPLACE)` (Linux) or `renameatx_np(RENAME_EXCL)`
+   (macOS), which never replaces: `Root::write_new_file`. A file that appears
+   between the last look and the move is refused by the kernel and said
+   ("not written over"), the picture kept. Where the volume has no such
+   rename, the name is seen free and a plain rename follows (a window of
+   microseconds, as before). A file the person's yes covered is still
+   replaced by an ordinary rename: it is theirs, said and agreed, and its
+   content is not compared again (a swap of one file's content in the same
+   instant is not detected; the list is). On APFS, which ignores case, a file
+   named `appicon-1024.png` is the file the plan calls `AppIcon-1024.png`: said
+   replaced, replaced, never a twin (replayed on the Mac). Hard links are not
+   counted on Windows (one name is assumed there).

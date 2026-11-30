@@ -6003,7 +6003,6 @@
   "The file's notes become the workflow's description.": "Die Notizen der Datei werden zur Beschreibung des Workflows.",
   "The files of the working folder, and your editor": "Die Dateien des Arbeitsordners und dein Editor",
   "The files to replace changed after you chose Generate, so nothing was sent. The assistant will ask again, and you will see the new list.": "Die zu ersetzenden Dateien haben sich nach Ihrer Wahl von Erzeugen geändert, daher wurde nichts gesendet. Der Assistent fragt erneut, und Sie sehen die neue Liste.",
-  "The files to replace changed while the picture was made. Nothing was written and {price} was charged: say yes again to the new list.": "Die zu ersetzenden Dateien haben sich geändert, während das Bild erstellt wurde. Nichts wurde geschrieben und {price} wurden berechnet: Bestätigen Sie die neue Liste erneut.",
   "The film": "Der Film",
   "The first thing your assistant says in a new conversation.": "Das Erste, was dein Assistent in einer neuen Unterhaltung sagt.",
   "The first time, macOS asks to allow Screen Recording. Allow it in System Settings, then share again.": "Beim ersten Mal fragt macOS nach der Erlaubnis für die Bildschirmaufnahme. Erlaube sie in den Systemeinstellungen und teile dann erneut.",
@@ -7646,5 +7645,11 @@
   "Zone tools": "Bereichswerkzeuge",
   "Zoom": "Zoom",
   "Zoom in": "Vergrößern",
-  "Zoom out": "Verkleinern"
+  "Zoom out": "Verkleinern",
+  "The files to replace changed while the picture was made. Nothing was written. The picture ({price}) is kept: the assistant will ask again, you will see the new list, and writing it costs nothing more.": "Die zu ersetzenden Dateien haben sich geändert, während das Bild entstand. Es wurde nichts geschrieben. Das Bild ({price}) wird aufbewahrt: Der Assistent fragt erneut, Sie sehen die neue Liste, und das Schreiben kostet nichts mehr.",
+  "Something stands where the Studio writes (a folder, a link or a file). Nothing was written. The picture ({price}) is kept: clear the place, and the assistant will ask again with no new charge.": "Dort, wo das Studio schreibt, steht etwas im Weg (ein Ordner, ein Link oder eine Datei). Es wurde nichts geschrieben. Das Bild ({price}) wird aufbewahrt: Räumen Sie die Stelle frei, dann fragt der Assistent ohne neue Kosten erneut.",
+  "Something stands where the Studio writes (a folder, a link or a file): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.": "Dort, wo das Studio schreibt, steht etwas im Weg (ein Ordner, ein Link oder eine Datei): Es wurde nichts gesendet und nichts berechnet. Räumen Sie die Stelle frei, dann fragt der Assistent erneut.",
+  "The operator stated a cost far above the quote: the quote is counted in the run's budget instead.": "Der Betreiber nannte Kosten weit über dem Angebot: Stattdessen wird das Angebot im Budget des Laufs verbucht.",
+  "This picture is already paid for ({price}, counted in the run). Writing it sends nothing and charges nothing more.": "Dieses Bild ist bereits bezahlt ({price}, im Lauf verbucht). Es zu schreiben sendet nichts und kostet nichts mehr.",
+  "Write the files": "Dateien schreiben"
 }

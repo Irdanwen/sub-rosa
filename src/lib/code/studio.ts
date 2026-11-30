@@ -37,11 +37,20 @@ export type StudioCard = {
   watermarkMeasured: boolean;
   /** The files that exist now where this writes: Generate replaces them. */
   replaces: string[];
+  /** The picture was paid for already (this much, counted in the run):
+   * Generate writes it and charges nothing more. */
+  keptUsd: number | null;
   sandboxed: boolean;
 };
 
 /** How a request the person said yes to ended (`OutcomeKind` in Rust). */
-export type StudioOutcomeKind = "made" | "refused" | "unconfirmed" | "changed" | "failed";
+export type StudioOutcomeKind =
+  | "made"
+  | "refused"
+  | "unconfirmed"
+  | "changed"
+  | "blocked"
+  | "failed";
 
 /** The end of a request, for the window once its card is gone (`Outcome`). */
 export type StudioOutcome = {
@@ -53,6 +62,8 @@ export type StudioOutcome = {
   count: number;
   costUsd: number;
   replaces: string[];
+  /** The operator stated a cost far above the quote: the quote was counted. */
+  overstated: boolean;
 };
 
 export type StudioSnapshot = { cards: StudioCard[]; outcomes: StudioOutcome[] };
