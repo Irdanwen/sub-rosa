@@ -1898,7 +1898,11 @@ writes over nor removes another's, and a wiki its own key cannot open is
 it. One **writer** at a time per wiki, between processes too (the wiki's
 **lock**, French *verrou*: a second writer waits, then is refused before
 anything is paid); `status` reads without it. Without the key, the status
-knows **counts** only (pages, parts), never which file changed.
+knows **counts** only (pages, parts, a part's size to a 4 KiB block), never
+which file changed. The wikis of the same folder under **other keys** (a key
+made again, another program's) are left as they are and said; only the
+person's `subrosa-code wiki forget --others`, or the dock's button, forgets
+them.
 `code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
 dock's Wiki tab the person's. An answer is the repository's text (trust label
 `repo`), never the person's word.

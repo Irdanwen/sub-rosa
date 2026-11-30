@@ -881,3 +881,92 @@ lot. The fourth counter-review's d3, d4a, d4b, d5 and d6: killed. d7 (the
 status without the key blind to a page withheld) has nothing left to
 mutate: the state no longer names a file, so the status without the key
 tells no page withheld (B29). 28 killed of 28 valid, one without object.
+
+## Addendum 2026-11-30: the finish before the merge, eighth pass
+
+The sixth counter-review (`_pilot/audit-c83/rapport-pass6.md`) rated the
+seventh pass 9.1 of 10 with no medium or high defect and five low ones
+(B31 to B35), and recommended closing after one small pass. This is that
+pass. No decision of the earlier passes changes.
+
+**Two tests for two mutants (B35, B34).** The lock of a wiki is held through
+every write of a reading, its last save included, and of a question:
+`b35_the_lock_is_held_through_every_write_of_a_reading_and_of_a_question`
+hooks each write and asks for the lock from inside it, in the same process
+(a second `flock` on a new descriptor is refused, as a second process's
+would be). A lock given back before a reading's last save (n1b, which only
+the auditor's tests killed) or before a question's (n1a) is a red test. The
+wiki's own folder is not one of "the other wikis"
+(`b34_the_wiki_itself_is_not_one_of_the_others`, n6, which lived): a key that
+reads alone sees none, in the state, in an answer and when forgetting them.
+Both are green on f742a29c7 by construction: they are there to kill mutants
+that head did not.
+
+**The state in clear keeps a block, not a size (B31).** `status` without the
+key told each part's exact size, and the sizes confirmed a guessed file (same
+path, same content, sealed by anyone's key weigh as many bytes): 3 of 6
+guesses were confirmed, 0 of 7 decoys. The sizes are now rounded up to a
+whole block of 4 KiB (`store::SIZE_BLOCK`, `store::block_up`), the state's
+only trace of a part's size, and `Manifest::missing` compares the rounded
+size of the file. Chosen over removing the size because `status` needs one:
+a part gone or of another size is seen without the key (the fifth pass's e15).
+The price, said: a part that changed by less than its block is no longer seen
+without the key (it is seen at once with it, the digest being the key's); a
+part that grew or shrank by a block or more still is. The directory listing
+of the store still shows a file's size to whoever can read the directory: the
+state in clear no longer adds to it.
+
+**A margin for the worst case (B33).** On the worst page the store takes (64
+sentences a page, 200 files, a reading) the room asked covered the store's
+peak by 0.26 % (38 838 388 for 38 747 082: 0.24 % measured again on the
+head), the margin of a rounding. The room asked now carries a written margin
+of 12 % (`ROOM_MARGIN_PERCENT`): the 10 % the pilot set as a floor, for the
+one term the room guesses (a model's text, bounded at 8 bytes a token), and
+2 % for the blocks a disk rounds each file up to (1.3 % measured on the same
+case). More would refuse a person who has the room: a first reading of this
+repository asks 2.6 times the wiki it leaves, 2.92 times with the margin,
+under the three times its test holds (884.9 MiB for a wiki of 303.4 MiB).
+It is a ratchet: `b33_the_worst_case_has_a_margin_of_at_least_ten_percent`
+holds the constant at 10 or more and the room over the measured peak of the
+worst case by 10 %.
+
+**Forgetting the other wikis, when the person asks (B32).** A key made again
+leaves its old wiki in a folder nothing opens (7 KiB in the audit's trial,
+about 3 MiB for a real repository), said by `status` but removed by nothing:
+`forget` removes this key's own only. `subrosa-code wiki forget --dir DIR
+--others` and the dock's "Forget the other wikis of this folder (N)" now
+remove the wikis of this folder that other keys' folders keep (their
+manifest, state and parts, as `forget` removes one), and nothing else: not
+this key's wiki, not another key's wiki of another folder, not the older
+place, not a program's pointer. It takes no keychain. A wiki another process
+holds the lock of is left and counted (`busy`), never removed under its
+writer. It is the person's gesture alone: no status, question, reading or
+`forget` calls it (tested), the dock asks the state only until the click, and
+the note says how (`To forget them, ask for it with ...`, in the six
+languages) where it said that the other wikis are left as they are. The
+command line says `{"forgot_others": N, "busy": M}`; the dock's action is
+`forget_others`.
+
+**The proof on the head.** The tests in their form for f742a29c7's interface
+(`_pilot/p8-c83/pass8/head/`), in a copy of f742a29c7 with its own target:
+B31 red (a part of 469 bytes told as is: "469 is not a block") and B33 red
+(0.24 % over the peak, 10 % asked); B34 and B35 green, as said. B32's tests
+have no head form: the function they test does not exist there.
+
+**Mutants (on the final code 6ca38bf34, a copy with its own target, os-june
+without debug information).** Two
+passages (`CARGO_BUILD_JOBS=2`), the barrier identical by `cmp` before and
+after each, the lot's 130 wiki tests as witnesses (green at each base), the
+dock against its vitest (13 tests, green). The pass's sixteen: n1a (the lock
+given back before a question's save), n1b (before a reading's last save),
+n6 (the wiki itself among the others), b31a, b31b (the size exact, or exact
+on one side only), b31c (a block of one byte), b31d (rounded down), b33a
+(a margin of 5 %), b33b (none), b32a (`--others` forgets the key's own
+too), b32b (a wiki being written is forgotten), b32c (forgetting its own
+wiki forgets the others too), b32d (the status forgets the others), b32e
+(the command line ignores `--others`), b32f (`--others` taken with any
+action), b32g (the dock's action forgets the wiki itself), b32h (the way to
+forget them left out of the note): killed, each by the test of its point
+(n1b only by `b35_...`, n6 by `b34_...`). The dock's three (the button always
+shown, the button forgetting the wiki itself, the others forgotten on load):
+killed. 19 killed of 19 valid, no survivor, none invalid.
