@@ -97,11 +97,11 @@ function endedSentence(outcome: StudioOutcome, price: string): string {
     case "blocked":
       return outcome.costUsd > 0
         ? t(
-            "Something stands where the Studio writes (a folder, a link or a file). Nothing was written. The picture ({price}) is kept: clear the place, and the assistant will ask again with no new charge.",
+            "Something stands where the Studio writes (a folder, a link, a file, or a read-only or locked place). Nothing was written. The picture ({price}) is kept: clear the place, and the assistant will ask again with no new charge.",
             { price },
           )
         : t(
-            "Something stands where the Studio writes (a folder, a link or a file): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.",
+            "Something stands where the Studio writes (a folder, a link, a file, or a read-only or locked place): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.",
           );
     case "changed":
       return outcome.costUsd > 0

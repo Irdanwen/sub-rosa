@@ -505,6 +505,11 @@ enum Why {
     OnTheWay,
     /// The place cannot be looked at.
     Unreadable,
+    /// The folder that holds it refuses the app's writes (permissions, or
+    /// a read-only volume).
+    ReadOnly,
+    /// The file, or its folder, carries an immutable flag.
+    Locked,
 }
 
 /// A file of the plan that cannot be written, and why.
@@ -525,6 +530,8 @@ impl Blocked {
             Why::Other => format!("{file} is neither a file nor a folder: the Studio does not write over it."),
             Why::OnTheWay => format!("A link or a file is on the way to {file}: the Studio does not write through one."),
             Why::Unreadable => format!("The place of {file} cannot be looked at."),
+            Why::ReadOnly => format!("{file} cannot be written: the folder that holds it (or its volume) is read-only for the app."),
+            Why::Locked => format!("{file} cannot be written: it, or the folder that holds it, is locked (an immutable flag)."),
         }
     }
 
@@ -535,6 +542,8 @@ impl Blocked {
             Why::Link | Why::OnTheWay => "Choose another place, or remove it.",
             Why::OtherNames => "Choose another place, or replace it with a copy.",
             Why::Other | Why::Unreadable => "Choose another place.",
+            Why::ReadOnly => "Choose another place, or make the folder writable.",
+            Why::Locked => "Choose another place, or unlock it.",
         }
     }
 
@@ -562,7 +571,7 @@ struct Ground {
 /// with one name is replaced; a missing one is new; anything else is in the
 /// way.
 fn ground_of(root: &Path, files: &[String]) -> Ground {
-    use crate::code::confined::{Kind, Refusal};
+    use crate::code::confined::{Kind, Refusal, Unwritable};
     let mut ground = Ground::default();
     let Ok(folder) = crate::code::confined::Root::open(root) else {
         ground.blocked.push(Blocked {
@@ -571,16 +580,31 @@ fn ground_of(root: &Path, files: &[String]) -> Ground {
         });
         return ground;
     };
+    // What the system would refuse at the write, read now, so that nothing is
+    // paid for a picture that cannot be written (a read-only folder, a
+    // locked file).
+    let unwritable = |name: &str| {
+        folder.unwritable(name).map(|why| match why {
+            Unwritable::ReadOnly => Why::ReadOnly,
+            Unwritable::Locked => Why::Locked,
+        })
+    };
     for name in files {
         let why = match folder.kind(name) {
-            Ok(Kind::Missing) => continue,
+            Ok(Kind::Missing) => match unwritable(name) {
+                Some(why) => why,
+                None => continue,
+            },
             Ok(Kind::File) if folder.link_count(name).is_some_and(|names| names > 1) => {
                 Why::OtherNames
             }
-            Ok(Kind::File) => {
-                ground.replaces.push(name.clone());
-                continue;
-            }
+            Ok(Kind::File) => match unwritable(name) {
+                Some(why) => why,
+                None => {
+                    ground.replaces.push(name.clone());
+                    continue;
+                }
+            },
             Ok(Kind::Folder) => Why::Folder,
             Ok(Kind::Link) => Why::Link,
             Ok(Kind::Other) => Why::Other,
@@ -1334,17 +1358,29 @@ async fn made(
             )
         }
         Some(Err(WriteStop::Refused(message))) => {
-            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
+            let kept = keep_it("kept");
+            let outcome = if kept.is_ok() {
+                OutcomeKind::Blocked
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(outcome, cost_usd, 0, overstated);
             (
                 200,
-                json!({"generated": false, "message": format!("The files could not all be written ({message}); what was written is in this step, to review or undo."), "cost_usd": cost}),
+                json!({"generated": false, "blocked": true, "message": format!("The files could not all be written ({message}); what was written is in this step, to review or undo. The picture was paid for{counted}.{}", kept_sentence(kept)), "cost_usd": cost}),
             )
         }
         None => {
-            ended(OutcomeKind::Failed, cost_usd, 0, overstated);
+            let kept = keep_it("kept");
+            let outcome = if kept.is_ok() {
+                OutcomeKind::Blocked
+            } else {
+                OutcomeKind::Failed
+            };
+            ended(outcome, cost_usd, 0, overstated);
             (
                 200,
-                json!({"generated": false, "message": "The step of this call closed before the files could be written: nothing was written.", "cost_usd": cost}),
+                json!({"generated": false, "message": format!("The step of this call closed before the files could be written: nothing was written. The picture was paid for{counted}.{}", kept_sentence(kept)), "cost_usd": cost}),
             )
         }
     }

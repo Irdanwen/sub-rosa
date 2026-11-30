@@ -285,12 +285,12 @@ describe("the third pass of the Studio's cards", () => {
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Something stands where the Studio writes (a folder, a link or a file): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.",
+        "Something stands where the Studio writes (a folder, a link, a file, or a read-only or locked place): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.",
       ),
     ).toBeTruthy();
     expect(
       screen.getByText(
-        "Something stands where the Studio writes (a folder, a link or a file). Nothing was written. The picture ($0.0055) is kept: clear the place, and the assistant will ask again with no new charge.",
+        "Something stands where the Studio writes (a folder, a link, a file, or a read-only or locked place). Nothing was written. The picture ($0.0055) is kept: clear the place, and the assistant will ask again with no new charge.",
       ),
     ).toBeTruthy();
     expect(
@@ -310,5 +310,17 @@ describe("the third pass of the Studio's cards", () => {
     expect(said(es)).toContain("Solo se reconocen las formas de claves");
     expect(said(itCatalog)).toContain("Vengono riconosciute solo le forme delle chiavi");
     expect(said(ptBR)).toContain("Só são reconhecidos formatos de chaves");
+  });
+
+  it("names a read-only or locked place in the six languages", () => {
+    const key =
+      "Something stands where the Studio writes (a folder, a link, a file, or a read-only or locked place): nothing was sent and nothing was charged. Clear the place, and the assistant will ask again.";
+    const said = (catalog: Record<string, string>) => catalog[key];
+    expect(said(fr)).toContain("lecture seule");
+    expect(said(de)).toContain("schreibgeschützte");
+    expect(said(es)).toContain("solo lectura");
+    expect(said(itCatalog)).toContain("sola lettura");
+    expect(said(ptBR)).toContain("somente leitura");
+    expect(key).toContain("read-only");
   });
 });

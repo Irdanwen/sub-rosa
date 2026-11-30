@@ -1883,4 +1883,5 @@ fn live_gate_an_ios_icon_set_from_the_real_operator() {
     assert_eq!(files.len(), 13);
 }
 
+mod fin;
 mod pass3;

@@ -293,6 +293,9 @@ mod exclusive;
 mod read;
 #[path = "confined/replace.rs"]
 mod replace;
+#[cfg(unix)]
+#[path = "confined/writable.rs"]
+mod writable;
 pub use discard::Emptied;
 #[cfg(all(test, unix))]
 pub(crate) use discard::DURING_EMPTY;
@@ -300,6 +303,8 @@ pub use read::ReadRoot;
 pub use replace::{Aside, Detached, New, Old, Replaced, Settle, Verdict};
 #[cfg(all(test, unix))]
 pub(crate) use replace::{DURING_PRINT, TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
+#[cfg(unix)]
+pub use writable::Unwritable;
 
 #[cfg(all(test, unix))]
 #[path = "confined/fake.rs"]

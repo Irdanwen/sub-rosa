@@ -1,0 +1,242 @@
+//! Lot C8.9, finishing (ADR-0148, addendum of 2026-11-30): the last low
+//! defects of the third audit (D7 to D11, T1). Each test fails on
+//! `aa43904b6`, the head the finishing started from.
+
+use super::super as studio;
+use super::*;
+
+fn yes(card: &studio::Card) {
+    assert!(studio::answer(
+        &card.id,
+        studio::Answer::Generate(PersonGesture::for_tests())
+    ));
+}
+
+/// A generate of the quote `id`, answered Generate, in a call of its own.
+fn again(run: &Run, id: &str, call: &str) -> (studio::Card, Value) {
+    assert_eq!(run.step("begin", call, id)["tracked"], true);
+    let waiting = run.generate(id);
+    let card = run.card();
+    yes(&card);
+    let (status, made) = waiting.join().unwrap();
+    assert_eq!(status, 200, "{made}");
+    let _ = run.step("end", call, id);
+    (card, made)
+}
+
+fn kept_files(run: &Run) -> Vec<PathBuf> {
+    std::fs::read_dir(run.run.store().dir().join("studio-kept"))
+        .map(|entries| entries.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+const FIRST: &str = "ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png";
+
+/// A folder made read-only for a test, given back its mode when dropped (so
+/// the temporary folder can be removed).
+#[cfg(unix)]
+struct ReadOnly(PathBuf, u32);
+
+#[cfg(unix)]
+impl ReadOnly {
+    fn new(path: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+        let old = std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o555)).unwrap();
+        Self(path.to_path_buf(), old)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+    }
+}
+
+/// An immutable flag (`uchg`) put on a path for a test, taken off when
+/// dropped.
+#[cfg(target_os = "macos")]
+struct Locked(PathBuf);
+
+#[cfg(target_os = "macos")]
+impl Locked {
+    fn new(path: &Path) -> Self {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: chflags on a NUL-terminated path of a file the test owns.
+        assert_eq!(unsafe { libc::chflags(c.as_ptr(), libc::UF_IMMUTABLE) }, 0);
+        Self(path.to_path_buf())
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let c = std::ffi::CString::new(self.0.as_os_str().as_bytes()).unwrap();
+        // SAFETY: as above.
+        unsafe { libc::chflags(c.as_ptr(), 0) };
+    }
+}
+
+// --- D7: a place that cannot be written is refused before the price ---------
+
+/// A folder the person cannot write into (read-only, or under a read-only
+/// folder that has not made its own yet) is refused at the quote with its
+/// cause: nothing sent, nothing spent, no id. A read-only FILE in a folder
+/// that can be written is still replaced (a rename does not need it).
+#[cfg(unix)]
+#[test]
+fn a_place_that_cannot_be_written_is_refused_at_the_quote() {
+    for case in ["set-readonly", "ancestor-readonly", "root-readonly"] {
+        let run = run_of(&format!("ro-{case}"), Driver::App, 1.0);
+        let prompt = format!("A teal anchor icon, read-only: {case}");
+        let set = run.root.join(SET);
+        let _guard = match case {
+            "set-readonly" => {
+                std::fs::create_dir_all(&set).unwrap();
+                ReadOnly::new(&set)
+            }
+            "ancestor-readonly" => {
+                std::fs::create_dir_all(run.root.join("ios/App")).unwrap();
+                ReadOnly::new(&run.root.join("ios/App"))
+            }
+            _ => ReadOnly::new(&run.root),
+        };
+        let (status, refused) = run.quote(icon_request(&prompt, "z-image-turbo"));
+        assert_eq!(status, 400, "{case}: {refused}");
+        assert_eq!(refused["code"], "code_studio_way", "{case}: {refused}");
+        assert!(refused.get("id").is_none(), "{case}: {refused}");
+        let said = refused["error"].as_str().unwrap();
+        assert!(said.contains("cannot be written"), "{case}: {said}");
+        assert!(said.contains("Nothing was sent"), "{case}: {said}");
+        assert!(paid_for(&prompt).is_empty());
+        assert_eq!(run.guard.spent_usd(), 0.0);
+    }
+    // A read-only file replaced by a rename in a folder that can be written:
+    // not refused, and said to be replaced.
+    let run = run_of("ro-file", Driver::App, 1.0);
+    put(&run, FIRST, b"mine");
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(run.root.join(FIRST), std::fs::Permissions::from_mode(0o444))
+            .unwrap();
+    }
+    let (status, quote) = run.quote(icon_request(
+        "A teal anchor icon, a read-only file",
+        "z-image-turbo",
+    ));
+    assert_eq!(status, 200, "{quote}");
+    assert_eq!(quote["replaces"], json!([FIRST]));
+}
+
+/// A place that became read-only between the quote and the generate is
+/// refused before any card, and works once it can be written again.
+#[cfg(unix)]
+#[test]
+fn a_place_made_read_only_after_the_quote_is_refused_before_the_card() {
+    let run = run_of("ro-after", Driver::App, 1.0);
+    let prompt = "A teal anchor icon, read-only after the quote";
+    let (status, quote) = run.quote(icon_request(prompt, "z-image-turbo"));
+    assert_eq!(status, 200, "{quote}");
+    let id = quote["id"].as_str().unwrap().to_string();
+    std::fs::create_dir_all(run.root.join(SET)).unwrap();
+    let guard = ReadOnly::new(&run.root.join(SET));
+    assert_eq!(run.step("begin", "call-ro-after-1", &id)["tracked"], true);
+    let (status, refused) = run.generate(&id).join().unwrap();
+    assert_eq!(status, 400, "{refused}");
+    assert_eq!(refused["code"], "code_studio_way", "{refused}");
+    assert!(paid_for(prompt).is_empty());
+    drop(guard);
+    let (_, made) = again(&run, &id, "call-ro-after-2");
+    assert_eq!(made["generated"], true, "{made}");
+}
+
+/// The immutable flag macOS gives a file or a folder (`uchg`): refused at
+/// the quote, for a file that exists and for the folder that would hold it.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_locked_file_or_folder_is_refused_at_the_quote() {
+    let run = run_of("uchg", Driver::App, 1.0);
+    put(&run, FIRST, b"mine");
+    let prompt = "A teal anchor icon, locked";
+    {
+        let _file = Locked::new(&run.root.join(FIRST));
+        let (status, refused) = run.quote(icon_request(prompt, "z-image-turbo"));
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["code"], "code_studio_way", "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("locked"));
+    }
+    {
+        let _folder = Locked::new(&run.root.join(SET));
+        let (status, refused) = run.quote(icon_request(prompt, "z-image-turbo"));
+        assert_eq!(status, 400, "{refused}");
+        assert_eq!(refused["code"], "code_studio_way", "{refused}");
+    }
+    assert!(paid_for(prompt).is_empty());
+    assert_eq!(run.guard.spent_usd(), 0.0);
+    // Unlocked, it is quoted again.
+    assert_eq!(
+        run.quote(icon_request(prompt, "z-image-turbo")).0,
+        200,
+        "the flag is off"
+    );
+}
+
+/// The writer is refused in the last instant (after the last look: the
+/// folder became read-only, or a folder stands at a file's name): the
+/// picture paid for is kept and offered again, never thrown away.
+#[cfg(unix)]
+#[test]
+fn a_write_refused_in_the_last_instant_keeps_the_picture_paid_for() {
+    for case in ["read-only", "folder-at-file"] {
+        let run = run_of(&format!("refused-{case}"), Driver::App, 1.0);
+        let prompt = format!("A teal anchor icon, refused in the last instant: {case}");
+        let set = run.root.join(SET);
+        let guard = Arc::new(Mutex::new(None));
+        {
+            let (set, case, guard) = (set.clone(), case.to_string(), guard.clone());
+            studio::BEFORE_WRITE.lock().unwrap().insert(
+                run.run.folder().to_path_buf(),
+                Box::new(move || {
+                    std::fs::create_dir_all(&set).unwrap();
+                    if case == "read-only" {
+                        *guard.lock().unwrap() = Some(ReadOnly::new(&set));
+                    } else {
+                        std::fs::create_dir(set.join("AppIcon-1024.png")).unwrap();
+                    }
+                }),
+            );
+        }
+        let (status, quote) = run.quote(icon_request(&prompt, "z-image-turbo"));
+        assert_eq!(status, 200, "{quote}");
+        let id = quote["id"].as_str().unwrap().to_string();
+        assert_eq!(run.step("begin", "call-refused-1", &id)["tracked"], true);
+        let waiting = run.generate(&id);
+        yes(&run.card());
+        let (_, answer) = waiting.join().unwrap();
+        let _ = run.step("end", "call-refused-1", &id);
+        assert_eq!(answer["generated"], false, "{case}: {answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(said.contains("The picture was paid for"), "{case}: {said}");
+        assert!(said.contains("without paying again"), "{case}: {said}");
+        assert_eq!(kept_files(&run).len(), 1, "{case}: the picture was lost");
+        let ended = studio::outcomes_for(&run.session);
+        assert_eq!(ended[0].kind, studio::OutcomeKind::Blocked, "{case}");
+        assert!((run.guard.spent_usd() - 0.0055).abs() < 1e-9);
+        // The way is clear: the same id writes the kept picture, no second
+        // request, no second payment.
+        guard.lock().unwrap().take();
+        if case == "folder-at-file" {
+            std::fs::remove_dir(set.join("AppIcon-1024.png")).unwrap();
+        }
+        let (card, made) = again(&run, &id, "call-refused-2");
+        assert_eq!(card.kept_usd, Some(0.0055), "{case}");
+        assert_eq!(made["generated"], true, "{case}: {made}");
+        assert_eq!(paid_for(&prompt).len(), 1, "{case}: paid twice");
+        assert!((run.guard.spent_usd() - 0.0055).abs() < 1e-9);
+        assert!(kept_files(&run).is_empty());
+    }
+}
