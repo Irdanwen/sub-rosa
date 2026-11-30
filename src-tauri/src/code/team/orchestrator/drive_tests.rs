@@ -744,3 +744,25 @@ async fn a_seat_on_weights_nobody_knows_is_refused_never_allowed() {
         error.message
     );
 }
+
+#[tokio::test]
+async fn checks_owed_and_not_held_are_never_a_green() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    *fx.no_batch.lock().unwrap() = true;
+    drive::drive(&pool, &fx, "m1").await;
+    answer(&pool, &fx, CHECKS).await;
+    let end = answer(&pool, &fx, HANDOFF).await;
+    assert!(
+        matches!(&end, Drove::Waiting(why) if why.ends_with("not_verifiable")),
+        "{end:?}"
+    );
+    assert_eq!(
+        *fx.control_calls.lock().unwrap(),
+        0,
+        "nothing was run in place of the checks"
+    );
+    assert!(fx.judge_models.lock().unwrap().is_empty());
+}

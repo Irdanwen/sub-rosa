@@ -103,6 +103,9 @@ pub struct Script {
     pub judge_models: Mutex<Vec<Vec<String>>>,
     pub finished: Mutex<usize>,
     pub unpriced: Mutex<Vec<String>>,
+    /// An adoption that says adopted but names no batch.
+    pub no_batch: Mutex<bool>,
+    pub control_calls: Mutex<usize>,
 }
 
 impl Script {
@@ -142,7 +145,7 @@ impl Effects for Script {
             .unwrap_or(Outcome::Adopted);
         Adopted {
             outcome,
-            batch: if outcome == Outcome::Adopted {
+            batch: if outcome == Outcome::Adopted && !*self.no_batch.lock().unwrap() {
                 "batch1".into()
             } else {
                 String::new()
@@ -156,6 +159,7 @@ impl Effects for Script {
     }
 
     async fn control(&self, _work: &Work<'_>) -> Controlled {
+        *self.control_calls.lock().unwrap() += 1;
         let outcome = self
             .controlled
             .lock()
