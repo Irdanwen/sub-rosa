@@ -132,6 +132,14 @@ struct Kept {
     file: PathBuf,
     /// What it cost, already counted in the run.
     usd: f64,
+    /// The picture's SHA-256 when it was received: read again before the
+    /// file is written, so a file replaced on disk since is never written.
+    digest: Vec<u8>,
+}
+
+fn digest_of(bytes: &[u8]) -> Vec<u8> {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes).to_vec()
 }
 
 /// The folder of the store where kept pictures wait, outside the working
@@ -281,7 +289,11 @@ fn keep(store_dir: &Path, id: &str, picture: &[u8], usd: f64) -> Result<Kept, St
         MAX_KEPT_BYTES,
         KEPT_GRACE.as_secs(),
     );
-    Ok(Kept { file, usd })
+    Ok(Kept {
+        file,
+        usd,
+        digest: digest_of(picture),
+    })
 }
 
 /// A kept picture is no longer wanted.
@@ -1212,7 +1224,15 @@ async fn made(
     // The picture: the one already paid for, or a new request.
     let (picture, cost_usd, estimated, overstated, fresh) = if let Some(kept) = &quote.kept {
         match std::fs::read(&kept.file) {
-            Ok(bytes) => (bytes, kept.usd, false, false, false),
+            Ok(bytes) if digest_of(&bytes) == kept.digest => (bytes, kept.usd, false, false, false),
+            Ok(_) => {
+                forget(&quote.kept);
+                ended(OutcomeKind::Failed, 0.0, 0, false);
+                return (
+                    200,
+                    json!({"generated": false, "cost_usd": 0.0, "message": "The picture that was paid for changed on disk since the app kept it, so it was not written: nothing was written and nothing more was spent. Ask studio_asset_quote again: that is a new request, and a new price."}),
+                );
+            }
             Err(_) => {
                 forget(&quote.kept);
                 ended(OutcomeKind::Failed, 0.0, 0, false);

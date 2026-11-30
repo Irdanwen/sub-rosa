@@ -436,3 +436,62 @@ fn the_kept_folder_has_a_ceiling_in_number_and_in_size() {
     assert!(held.exists());
     assert!(others.iter().all(|p| !p.exists()));
 }
+
+// --- D11: the kept picture is checked again before it is written -----------
+
+/// A picture kept is written only if it is the picture that was kept: one
+/// replaced on disk (even by a valid one) is refused, said, and not written.
+#[test]
+fn a_kept_picture_changed_on_disk_is_not_written() {
+    let run = run_of("kept-tamper", Driver::App, 1.0);
+    let prompt = "A teal anchor icon, the kept picture is replaced";
+    let (id, answer) = in_flight(&run, prompt, "gated-p3-5", "call-tamper-1", || {
+        put(&run, SECOND, b"mine B");
+        std::fs::remove_file(run.root.join(SECOND)).unwrap();
+        put(&run, FIRST, b"mine A");
+    });
+    assert_eq!(answer["replaces_changed"], true, "{answer}");
+    let kept = kept_files(&run);
+    assert_eq!(kept.len(), 1);
+    std::fs::write(&kept[0], picture(1024 + 8)).unwrap();
+    assert_eq!(run.step("begin", "call-tamper-2", &id)["tracked"], true);
+    let waiting = run.generate(&id);
+    yes(&run.card());
+    let (_, made) = waiting.join().unwrap();
+    let _ = run.step("end", "call-tamper-2", &id);
+    assert_eq!(made["generated"], false, "{made}");
+    let said = made["message"].as_str().unwrap();
+    assert!(said.contains("changed"), "{said}");
+    assert!(said.contains("nothing was written"), "{said}");
+    assert_eq!(std::fs::read(run.root.join(FIRST)).unwrap(), b"mine A");
+    assert!(!run.root.join(SET).join("Contents.json").exists());
+    assert!(kept_files(&run).is_empty(), "the changed picture stayed");
+    assert_eq!(paid_for(prompt).len(), 1);
+}
+
+// --- T1: a list that changes while the picture is made writes nothing -------
+
+/// One file removed and another made while the request is in flight (the
+/// same number of files): nothing of the set is written, the files of the
+/// person are as they left them, and the picture is kept.
+#[test]
+fn a_list_that_changes_while_the_picture_is_made_writes_nothing() {
+    let run = run_of("t1", Driver::App, 1.0);
+    put(&run, FIRST, b"mine A");
+    let prompt = "A teal anchor icon, one file for another in flight";
+    let (_, answer) = in_flight(&run, prompt, "gated-p3-6", "call-t1", || {
+        std::fs::remove_file(run.root.join(FIRST)).unwrap();
+        put(&run, SECOND, b"mine B");
+    });
+    assert_eq!(answer["replaces_changed"], true, "{answer}");
+    assert_eq!(answer["generated"], false, "{answer}");
+    let mut written: Vec<String> = std::fs::read_dir(run.root.join(SET))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    written.sort();
+    assert_eq!(written, vec!["AppIcon-180.png".to_string()]);
+    assert_eq!(std::fs::read(run.root.join(SECOND)).unwrap(), b"mine B");
+    assert_eq!(kept_files(&run).len(), 1);
+}
