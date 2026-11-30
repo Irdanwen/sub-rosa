@@ -164,6 +164,9 @@ unicode-normalization = "0.1.25"
 # the general categories the provenance escaper reads (lot C8.2, third pass,
 # N3): Unicode 17.0.0, already in the tree through other crates.
 unicode-properties = { version = "0.1.4", default-features = false, features = ["general-category"] }
+# The confusables skeleton of UTS #39, so a refused learned rule is not
+# proposed again in another script (lot C8.5, third pass, B2).
+unicode-security = "0.1.3"
 zeroize = { version = "1", features = ["derive"] }
 tauri-plugin-clipboard-manager = "2.3.2"
 tauri-plugin-haptics = "2.3.2"

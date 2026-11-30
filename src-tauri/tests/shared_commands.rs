@@ -56,6 +56,9 @@ fn platform_specific(name: &str) -> bool {
         // comparing fingerprints on both screens (lot C6.2, pass 2): a phone
         // accepts nothing, and the trust it writes never travels.
         "code::approvals::desk::",
+        // Rules learned from a review of a working folder the desktop agent
+        // edits (lot C8.5, ADR-0145): a phone reviews no change.
+        "code::learned::",
         // The window takes a phone turn to hand it to a run it holds (lot
         // C6.3): only a desk runs runs.
         "code::phone::desk::",

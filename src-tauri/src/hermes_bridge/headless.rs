@@ -153,6 +153,22 @@ pub(crate) fn runtime_command(data_dir: &Path) -> Result<PathBuf, AppError> {
     ))
 }
 
+/// The runtime the app would run now, as it stands: the developer's
+/// override, the bundled runtime, or the managed one when it is the pinned
+/// version, with its layout (`runtime_layout::installed_at`). Never
+/// installs nor updates anything. `resolve_hermes_command` launches it, and
+/// the learned rules ask it (lot C8.5, fifth pass, E1: one resolution for
+/// both, so the runtime asked is the runtime launched).
+pub(crate) fn installed_hermes_runtime(
+    app: &tauri::AppHandle,
+) -> Option<super::runtime_layout::Installed> {
+    use tauri::Manager as _;
+    let command = std::env::var(super::JUNE_HERMES_COMMAND_ENV).ok();
+    let resources = app.path().resource_dir().ok();
+    let data = crate::app_paths::app_data_dir(app).ok();
+    super::runtime_layout::installed_at(command.as_deref(), resources.as_deref(), data.as_deref())
+}
+
 /// The agent runtime this build pins: its commit and its patches (a code
 /// bundle's print of the environment, lot C8.8).
 pub(crate) fn runtime_pin() -> String {

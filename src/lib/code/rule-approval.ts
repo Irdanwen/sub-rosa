@@ -92,6 +92,11 @@ export function ruleReasonText(reason: Reason, command: string): string {
     case "no_rule":
       return t("No rule covers {command} yet.", { command: command || detail });
     case "rule":
+      if (reason.source === "learned")
+        return t("A rule you accepted from your reviews, {rule}, asks first for {command}.", {
+          rule: text(reason.rule),
+          command: command || detail,
+        });
       return reason.source === "person"
         ? t("Your rule {rule} asks first for {command}.", { rule: text(reason.rule), command })
         : t("Sub Rosa asks first for {command}.", { command: command || detail });

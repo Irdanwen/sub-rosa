@@ -10,6 +10,7 @@ mod acp_engine;
 pub mod args;
 pub mod budget;
 mod engine_run;
+pub(crate) use engine_run::{INSTRUCTION_FILES, MAX_INSTRUCTIONS};
 pub mod gateway;
 pub mod gesture;
 mod provenance;

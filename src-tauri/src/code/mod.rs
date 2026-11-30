@@ -64,6 +64,8 @@
 //!   verified offline (lot C8.2, ADR-0131).
 //! - `bundle` (desktop): a finished run as one encrypted file, replayed or
 //!   resumed on another machine (lot C8.8, ADR-0143).
+//! - `learned` (desktop): rules distilled from the person's review, proposed
+//!   and never applied in silence (lot C8.5, ADR-0145).
 //! - `meeting` (desktop): a meeting note's spec, proposed by a model and
 //!   accepted by the person, starting a run in Plan whose pull request
 //!   cites the note (lot C8.4, ADR-0146).
@@ -103,6 +105,8 @@ pub mod git_panel;
 #[cfg(desktop)]
 pub mod guard;
 #[cfg(desktop)]
+pub mod learned;
+#[cfg(desktop)]
 pub mod meeting;
 #[cfg(desktop)]
 pub mod plugin;
@@ -138,3 +142,12 @@ pub mod timeline;
 pub mod toolchain;
 #[cfg(desktop)]
 pub mod trust;
+
+/// What the code surface forgets of a desktop chat the person deleted: the
+/// secret files it was allowed, and, for the learned rules, that its runs
+/// are gone (the rules stay as the person answered them, ADR-0145).
+#[cfg(desktop)]
+pub async fn forget_deleted_chat(app: &tauri::AppHandle, session_id: &str) {
+    rules::secret_sessions::forget(&[session_id]);
+    learned::commands::chat_deleted(app, session_id).await;
+}

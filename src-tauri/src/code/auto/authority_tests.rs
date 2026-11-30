@@ -16,6 +16,9 @@ const MAKERS: &[(&str, usize)] = &[
     ("src/code/cli/run.rs", 1),
     // The window's "Plan it in Code mode" on a meeting's spec (lot C8.4).
     ("src/code/meeting/commands.rs", 1),
+    // The window's answer to a rule learned from the person's review
+    // (accept, edit, refuse, withdraw: lot C8.5, ADR-0145).
+    ("src/code/learned/commands.rs", 1),
     // The window's approval card ("always", "this session"), and the clean
     // verdict's card "use the run's files to judge" (pass 3).
     ("src/code/rules/commands.rs", 2),

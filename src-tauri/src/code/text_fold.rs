@@ -1,14 +1,17 @@
 //! The one form words are compared on (lot C8.5, second pass, B2; lot
 //! C8.4, second pass, B1).
 //!
-//! The body of C8.5's `learned::fold`, line for line: C8.5's branch is not
-//! merged yet, so the meeting's copy check takes it from here. When C8.5
-//! merges, its `learned::fold` becomes `pub use crate::code::text_fold::fold`
-//! and the two are one function (ADR-0146, addendum of the second pass).
+//! C8.5's `learned::fold` and the meeting's copy check compare words on this
+//! one function; `learned::fold` re-exports it (merge of lot C8.5 into the
+//! code plan). The fillers of Hangul read as a space for both (C8.5, fourth
+//! pass, B2).
 
-/// NFKC (full width, compatibility forms), the format characters out (zero
-/// width, bidi marks), every quotation mark one `"`, the ideographic stops
-/// and every dash their plain forms, the spaces one space, lowercased.
+/// The one form every comparison of words starts from (lot C8.5, second
+/// pass, B2): NFKC (full width, compatibility forms), the format characters
+/// out (zero width, bidi marks), every quotation mark one `"`, the
+/// ideographic stops and every dash their plain forms, the spaces one
+/// space, lowercased. It never changes what is written: a sentence is
+/// written as the person wrote it.
 #[must_use]
 pub fn fold(text: &str) -> String {
     use unicode_normalization::UnicodeNormalization as _;
@@ -33,7 +36,7 @@ pub fn fold(text: &str) -> String {
             '\u{3002}' | '\u{ff61}' => '.',
             '\u{3001}' | '\u{ff64}' => ',',
             '\u{2010}'..='\u{2015}' | '\u{2212}' | '\u{fe58}' | '\u{fe63}' => '-',
-            c if c.is_whitespace() => ' ',
+            c if c.is_whitespace() || fills_a_space(c) => ' ',
             c => c,
         };
         out.push(plain);
@@ -42,6 +45,13 @@ pub fn fold(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase()
+}
+
+/// The fillers of Hangul that show as nothing or as a space (U+115F,
+/// U+1160, U+3164, U+FFA0): read as a space wherever words are compared
+/// (fourth pass, B2), never dropped, so `cat\u{3164}.env` is `cat .env`.
+pub(crate) fn fills_a_space(c: char) -> bool {
+    matches!(c, '\u{115f}' | '\u{1160}' | '\u{3164}' | '\u{ffa0}')
 }
 
 /// The first two steps of [`fold`] alone: NFKC (full width, compatibility

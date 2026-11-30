@@ -356,6 +356,16 @@ pub(crate) fn profile(jail: &Jail) -> String {
     render_profile(jail, &exec, &reads)
 }
 
+/// The same profile for another program the app asks one question of (lot
+/// C8.5, fourth pass: the installed runtime's verdict on a context file,
+/// `code::learned::runtime_judge`): no network, no program but those under
+/// `exec`, file contents read only from the system, `reads` and the jail's
+/// own, written only to its writes.
+#[cfg(target_os = "macos")]
+pub(crate) fn profile_for(jail: &Jail, exec: &[PathBuf], reads: &[PathBuf]) -> String {
+    render_profile(jail, exec, reads)
+}
+
 /// What a git under its profile may start, a closed list (audit of P5,
 /// D2): its own binary and its helpers in `<prefix>/libexec/git-core`,
 /// nothing else of the prefix (a developer folder holds python, perl and

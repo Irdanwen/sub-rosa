@@ -49,7 +49,7 @@ pub enum Locale {
 }
 
 impl Locale {
-    const ALL: [Self; 6] = [Self::En, Self::Fr, Self::De, Self::It, Self::Es, Self::PtBr];
+    pub const ALL: [Self; 6] = [Self::En, Self::Fr, Self::De, Self::It, Self::Es, Self::PtBr];
 
     /// A language tag reduced to a language the app has, English otherwise.
     /// The language subtag decides: `de-CH` is German, and any Portuguese

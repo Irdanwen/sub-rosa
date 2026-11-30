@@ -833,3 +833,37 @@ async fn an_empty_spec_is_not_accepted() {
     .unwrap_err();
     assert_eq!(error.code, "code_meeting_empty");
 }
+
+/// C8.5 merge, open question of the notes: the chat a task was launched into
+/// is deleted. `forget_deleted_chat` needs no meeting branch: the row keeps
+/// no sentence and no path, the panel reads `launched` (its note says a chat
+/// was started, which stays true) and offers "Propose a new spec", and the
+/// next proposal on the note is the task the panel then shows.
+#[tokio::test]
+async fn a_task_whose_chat_was_deleted_is_still_read_as_launched_and_proposes_anew() {
+    let pool = library().await;
+    let fake = Fake::answering(reply_json());
+    let task = proposed(&pool, &fake).await;
+    let done = accepted(&pool, &task).await;
+    store::launch(
+        &pool,
+        &task.task.id,
+        &done.print,
+        "run_gone",
+        "session-gone",
+    )
+    .await
+    .unwrap();
+    // The chat is deleted: nothing of the meeting task goes with it.
+    crate::code::rules::secret_sessions::forget(&["session-gone"]);
+    let kept = store::latest_for_note(&pool, NOTE).await.unwrap().unwrap();
+    assert_eq!(kept.status, Status::Launched);
+    assert!(!store::is_meeting_chat(&pool, "session-other")
+        .await
+        .unwrap());
+    // A new proposal on the note replaces it on the panel.
+    let again = proposed(&pool, &fake).await;
+    let latest = store::latest_for_note(&pool, NOTE).await.unwrap().unwrap();
+    assert_eq!(latest.id, again.task.id);
+    assert_eq!(latest.status, Status::Proposed);
+}

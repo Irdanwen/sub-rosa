@@ -74,6 +74,8 @@ const FILES: &[&str] = &[
     "rust-toolchain.toml",
     "flake.nix",
     "code-rules.json",
+    "code-learned.json",
+    "code-learned-rules.json",
     // What a build or a test run executes.
     "makefile",
     "gnumakefile",

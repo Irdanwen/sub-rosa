@@ -343,6 +343,12 @@ impl Verdict {
         match set.last_match(tool, subject, sandboxed) {
             Some(rule) if rule.action == Action::Allow => {}
             Some(rule) => {
+                // A learned rule (lot C8.5) holds until the person withdraws
+                // it from their reviews: "always" would keep an allow that
+                // never takes it away.
+                if rule.source == Source::Learned {
+                    self.keepable = false;
+                }
                 let code = if tool == "external_directory" {
                     "external_directory"
                 } else {
@@ -410,6 +416,7 @@ fn source_name(source: Source) -> &'static str {
         Source::Default => "Sub Rosa's defaults",
         Source::Person => "your settings",
         Source::Project => "the project's rules",
+        Source::Learned => "the rules you accepted from your reviews",
     }
 }
 
@@ -806,7 +813,7 @@ fn judge_sub(set: &RuleSet, ctx: &Context, original: &Sub) -> Verdict {
                 let mut identity = vec![base.to_string()];
                 identity.extend(original.words.iter().skip(1).map(|w| w.shown().to_string()));
                 let identity = identity.join(" ");
-                if let Some(rule) = set.rules.iter().rev().find(|rule| {
+                if let Some(rule) = set.rules.iter().chain(&set.learned).rev().find(|rule| {
                     rule.action == Action::Deny
                         && rule.applies("terminal", &identity, ctx.sandboxed)
                 }) {

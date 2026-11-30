@@ -1661,6 +1661,8 @@ mod global;
 
 #[path = "repo_git_jail.rs"]
 mod jail;
+#[cfg(target_os = "macos")]
+pub(crate) use jail::profile_for;
 pub use jail::Jail;
 #[cfg(test)]
 pub(crate) use jail::GIT_COMMANDS;

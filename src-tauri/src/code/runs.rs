@@ -266,6 +266,16 @@ pub async fn get(pool: &SqlitePool, id: &str) -> Result<Option<CodeRun>, AppErro
     Ok(row.as_ref().map(run_from))
 }
 
+/// The ids of every run of the chat `session_id`.
+pub async fn ids_for_session(pool: &SqlitePool, session_id: &str) -> Result<Vec<String>, AppError> {
+    let rows = query("SELECT id FROM code_runs WHERE session_id = ?1 ORDER BY created_at, id")
+        .bind(session_id)
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
+    Ok(rows.iter().map(|row| row.get("id")).collect())
+}
+
 /// The session's latest run.
 pub async fn latest_for_session(
     pool: &SqlitePool,

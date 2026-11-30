@@ -7302,3 +7302,113 @@ la note et le passage, jamais un mot de la réunion.
     fichier du fork) passe aussi par `spawn_held`.
 - **À la re-fusion (troisième passe)** : un groupe lancé autrement que par `spawn_held` n'est plus jamais
   arrêté par `kill_process_group` (refus journalisé) : tout nouveau lancement qui attend cet arrêt passe par lui.
+
+## Les règles apprises (lot C8.5, 2026-11-28, ADR-0145)
+
+Les parties qu'une personne annule dans la revue et les commentaires envoyés
+avec « Demander une correction » sont distillés par un modèle du TEE de
+Carpe Diem en règles PROPOSÉES ; la personne les accepte, les modifie ou les
+refuse. Une instruction acceptée va dans `AGENTS.md` du projet ; une règle
+de permission acceptée (`ask` ou `deny`, jamais `allow`) est un calque qui
+ne rend une décision que plus stricte.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/learned/` (`mod.rs`,
+  `distill.rs`, `agents_md.rs`, `commands.rs`, `tests.rs`, `gate_tests.rs`,
+  `corpus/`), `src/lib/code/learned-rules.ts`,
+  `src/components/code/review/LearnedRules.tsx`,
+  `src/test/code-learned-rules.test.tsx`, `docs/adr/0145-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : `code::learned::commands::code_learned_rules`
+    dans la liste desktop seulement (déclarée dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, le commentaire « Launch-at-login » finit sur quatre lignes au
+    lieu de cinq.
+  - `CONTEXT.md`, `docs/index.md` : « learned rule », « review signal » ;
+    ADR-0145 ; migrations 090 et 091 non utilisées.
+- **Fichiers fork modifiés** : `code/rules/mod.rs` (`Source::Learned`,
+  `RuleSet::learned`, `last_match` qui ne prend la règle apprise que si elle
+  est plus stricte, `use_home` qui nomme le dossier, `answer_trusting_with`
+  qui charge le calque), `code/rules/decide.rs` (le nom de la source, le
+  `deny` d'identité qui lit aussi le calque, une question d'une règle
+  apprise jamais « toujours »), `code/rules/tests.rs` (`Toy` visible dans le
+  crate), `code/auto/authority_tests.rs` (un faiseur de geste de plus),
+  `code/auto/sensitive.rs` (les deux fichiers), `code_review/mod.rs`
+  (`code_review_hunk` note une partie annulée), `code/mod.rs`,
+  `src/components/agent/CodeReviewPanel.tsx`,
+  `src/components/code/review/HunkReview.tsx`, `src/lib/code/rule-approval.ts`,
+  `src/styles/code-review.css`, les catalogues.
+- **À la re-fusion** : toute nouvelle façon de lire `RuleSet::rules` pour en
+  tirer une réponse doit lire aussi `RuleSet::learned` en ne la laissant
+  que durcir ; `secrets::rule` ne la lit jamais.
+- **Seconde passe (2026-11-28, addendum de l'ADR-0145)** :
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : dans
+    `delete_hermes_bridge_session`, la ligne
+    `secret_sessions::forget(...)` devient
+    `crate::code::forget_deleted_chat(&app, &request.session_id).await`
+    (même nombre de lignes : le fichier est tenu à sa taille), qui oublie
+    les secrets accordés au chat ET marque « run supprimé » les règles
+    apprises de ses runs. À la re-fusion : garder l'appel après la
+    suppression côté Hermes.
+  - Fichiers fork : `code/rules/secret_index.rs` (`secret_named_by`, la
+    règle de C3.5 pour un chemin du projet), `code/runs.rs`
+    (`ids_for_session`), `code/mod.rs` (`forget_deleted_chat`),
+    `code/learned/pass2_tests.rs`, `corpus/probes.json` et
+    `probe_replies.jsonl`, `file-size-ratchet.json` (`held`),
+    `scripts/file-size-ratchet.mjs`, `src/test/file-size-rules.ts`.
+- **Troisième passe (2026-11-28, addendum de l'ADR-0145)** : une
+  instruction est une phrase entière de la personne, recopiée ; le modèle ne
+  fait que la désigner.
+  - `src-tauri/Cargo.toml` : dépendance directe `unicode-security` 0.1.3
+    (squelette des confusables UTS #39, MIT/Apache ; tire `unicode-script`).
+  - `src-tauri/src/i18n.rs` (fork) : `Locale::ALL` devient public (les six
+    titres de la section d'`AGENTS.md`).
+  - `src-tauri/src/code/cli/engine_run.rs`, `cli/mod.rs` (fork) :
+    `MAX_INSTRUCTIONS` et `INSTRUCTION_FILES` exportés dans le crate (la
+    carte dit si Claude Code et opencode liront la ligne).
+  - Fichiers fork ajoutés : `code/learned/context_scan.rs` (le scanner de
+    Hermes, ses motifs lus par `include_str!` dans
+    `code/auto/corpus/hermes_scanner/tools/threat_patterns.py`, livré
+    compilé dans l'app sous la licence MIT de Nous Research, voir le
+    `__init__.py` de ce dossier), `code/learned/pass3_tests.rs`,
+    `code/auto/corpus/hermes_scanner/agent_context.py` (le chargement
+    d'`AGENTS.md` du runtime figé, fixture de test). Retiré :
+    `corpus/system-v2.txt`.
+- **Quatrième passe (2026-11-29, addendum de l'ADR-0145)** : le fichier que
+  le moteur lira, jugé par le moteur lui-même.
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : `HERMES_AGENT_INSTALL_COMMIT`
+    devient `pub(crate)` (le runtime figé des tests est relié au pin), rien
+    d'autre. `hermes_bridge/headless.rs` (fork) : `installed_hermes_command`,
+    la commande du runtime que l'app lancerait, sans rien installer.
+  - Fichiers fork : `code/repo_git.rs` et `repo_git_jail.rs` (`profile_for`,
+    le profil de git pour un autre programme), `code/learned/runtime_judge.rs`
+    et `runtime_judge.py` (le juge, lancé par l'interpréteur du runtime
+    installé), `code/learned/pass4_tests.rs`,
+    `code/auto/corpus/hermes_scanner/agent/` (les chargeurs de
+    `prompt_builder.py` figés au pin, fixture de test ; remplace
+    `agent_context.py`), `corpus/*.jsonl` (mesure `learned-rules-v5`).
+  - À la montée du runtime : si `threat_patterns.py` ou les deux fonctions
+    d'`agent_context.py` changent, les recopier (les deux tests de
+    comparaison le disent) et refaire la mesure.
+- **Cinquième passe (2026-11-29, addendum de l'ADR-0145)** : que ça marche
+  dans l'app livrée.
+  - `src-tauri/src/hermes_bridge.rs` (upstream) : `resolve_hermes_command`
+    prend ses trois premières branches (surcharge, runtime embarqué, runtime
+    géré au pin) de `headless::installed_hermes_runtime` ;
+    `bundled_hermes_command_candidates` et `managed_hermes_command` lisent
+    `runtime_layout` ; `pub(crate) mod runtime_layout;`. Le fichier y perd
+    des lignes. À la re-fusion : garder une seule résolution, celle de
+    `runtime_layout::installed_at`, pour le lancement et pour le juge.
+  - Fichiers fork : `hermes_bridge/runtime_layout.rs` (la disposition d'un
+    runtime : commande, interpréteur, sources ; le lanceur du bundle et le
+    venv), `hermes_bridge/headless.rs` (`installed_hermes_runtime` remplace
+    `installed_hermes_command`), `code/learned/folder.rs` (ce qui est vérifié
+    avant le juge, et l'ordre de chargement porté pour la carte seule),
+    `code/learned/pass5_tests.rs`, `corpus/audit_probes.json` et
+    `audit_probe_replies.jsonl`, `corpus/*.jsonl` (mesure
+    `learned-rules-v6`).
+  - `scripts/bundle-hermes-runtime.sh` : la disposition (`place_python`,
+    `lay_out_runtime`) est en deux fonctions, appelées par la construction
+    et par `--lay-out-only <arbre>`, ce que les tests appellent. Le script
+    Windows n'a pas été touché : sa disposition (`bin/hermes.exe`,
+    `python/current/python.exe`) est lue par `runtime_layout`, sans test
+    exécuté avant X1.

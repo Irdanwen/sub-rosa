@@ -157,6 +157,10 @@ pub enum Source {
     Default,
     Person,
     Project,
+    /// A rule the person accepted from their reviews (lot C8.5,
+    /// `code::learned`): an overlay that only ever makes a decision
+    /// stricter ([`RuleSet::last_match`]).
+    Learned,
 }
 
 /// A rule as a file writes it.
@@ -325,6 +329,10 @@ pub struct RuleSet {
     pub project_file_ignored: bool,
     /// The project's file was read: the person trusts the project.
     pub project_file_read: bool,
+    /// The rules the person accepted from their reviews of this project
+    /// (lot C8.5): never in `rules`, so the last match there is never one
+    /// of them; each can only raise what `rules` answer.
+    pub learned: Vec<Rule>,
 }
 
 impl RuleSet {
@@ -407,16 +415,46 @@ impl RuleSet {
             set_aside,
             project_file_ignored: present.is_some() && granted.is_none(),
             project_file_read,
+            learned: Vec::new(),
         }
     }
 
-    /// The last rule about `tool` that matches `subject`.
+    /// The last rule about `tool` that matches `subject`, unless a learned
+    /// rule (lot C8.5) is stricter: then that one. No rule already asks, so
+    /// a learned `ask` changes nothing there; a learned rule never answers
+    /// more loosely than `rules` would.
     #[must_use]
     pub fn last_match(&self, tool: &str, subject: &str, sandboxed: bool) -> Option<&Rule> {
-        self.rules
+        let base = self
+            .rules
             .iter()
             .rev()
-            .find(|rule| rule.applies(tool, subject, sandboxed))
+            .find(|rule| rule.applies(tool, subject, sandboxed));
+        let learned = self
+            .learned
+            .iter()
+            .rev()
+            .find(|rule| rule.applies(tool, subject, sandboxed));
+        stricter(base, learned)
+    }
+}
+
+/// How strict an answer is.
+fn strictness(action: Action) -> u8 {
+    match action {
+        Action::Allow => 0,
+        Action::Ask => 1,
+        Action::Deny => 2,
+    }
+}
+
+/// `learned` when it answers more strictly than `base`, else `base` (none
+/// asks): only ever stricter.
+fn stricter<'a>(base: Option<&'a Rule>, learned: Option<&'a Rule>) -> Option<&'a Rule> {
+    let floor = base.map_or(Action::Ask, |rule| rule.action);
+    match learned {
+        Some(rule) if strictness(rule.action) > strictness(floor) => Some(rule),
+        _ => base,
     }
 }
 
@@ -454,6 +492,8 @@ pub fn use_home(hermes_home: &Path) {
     if let Some(dir) = hermes_home.parent() {
         *person_file() = Some(dir.join(FILE_NAME));
         secret_sessions::use_dir(dir);
+        // The rules accepted from the person's reviews, beside theirs.
+        crate::code::learned::use_dir(dir);
     }
 }
 
@@ -721,6 +761,13 @@ pub fn answer_trusting_with(
         .filter(|session| !session.is_empty())
         .collect();
     set.rules.extend(session::rules_for(&sessions));
+    // What the person accepted from their reviews of this project (lot
+    // C8.5): an overlay that only makes an answer stricter.
+    if let Some(root) = root.as_deref() {
+        let (learned, set_aside) = crate::code::learned::rules_for(root);
+        set.learned = learned;
+        set.set_aside.extend(set_aside);
+    }
     let base = ask
         .cwd
         .as_deref()

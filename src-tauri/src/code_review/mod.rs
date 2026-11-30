@@ -656,6 +656,15 @@ pub async fn code_review_hunk(
         ));
     };
     let timeline = timeline_store(&app, &review.folder).await?;
+    // A reverted part is a gesture the learned rules read (lot C8.5).
+    let reverted = (request.action == hunks::HunkAction::Revert).then(|| {
+        (
+            review.folder.clone(),
+            review.run_id.clone(),
+            request.path.clone(),
+            request.hunk.text.clone(),
+        )
+    });
     blocking(move || {
         hunks::act_with(
             &store,
@@ -667,7 +676,11 @@ pub async fn code_review_hunk(
             request.stage,
         )
     })
-    .await
+    .await?;
+    if let Some((folder, run_id, path, part)) = reverted {
+        crate::code::learned::commands::note_revert(&app, &folder, &run_id, &path, &part);
+    }
+    Ok(())
 }
 
 #[tauri::command]

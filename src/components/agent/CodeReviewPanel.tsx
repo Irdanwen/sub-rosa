@@ -24,6 +24,7 @@ import {
   useHunkReview,
 } from "../code/review/HunkReview";
 import { AppearedRepositories } from "../code/review/AppearedRepositories";
+import { LearnedRules } from "../code/review/LearnedRules";
 import { ReviewSidePanel } from "../code/review/ReviewSidePanel";
 
 function statusLabel(status: FileChange["status"]): string {
@@ -279,6 +280,7 @@ export function CodeReviewPanel({
             onKept={load}
           />
         ) : null}
+        <LearnedRules sessionId={sessionId} />
         {changes.length > 0 ? <HunkReviewBar review={hunks} /> : null}
         {review && changes.length === 0 ? (
           <p className="code-review-note">{t("No changes since Code mode started.")}</p>

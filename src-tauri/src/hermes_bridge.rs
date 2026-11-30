@@ -41,7 +41,7 @@ const SANDBOX_EXEC_PATH: &str = "/usr/bin/sandbox-exec";
 // the audited pin-to-tag compatibility delta. (The fork bundles the pinned
 // runtime unpatched, so upstream's HERMES_RUNTIME_PATCH_SET / patched-source
 // hashes are intentionally absent.)
-const HERMES_AGENT_INSTALL_COMMIT: &str = "3ef6bbd201263d354fd83ec55b3c306ded2eb72a";
+pub(crate) const HERMES_AGENT_INSTALL_COMMIT: &str = "3ef6bbd201263d354fd83ec55b3c306ded2eb72a";
 /// The fork's patches a managed runtime carries (`scripts/patch-hermes-*.sh`,
 /// mirrored in `hermes_bridge/managed_install.*`). Recorded in `runtime.json`:
 /// a runtime installed before a patch was added is reinstalled, not kept.
@@ -2523,7 +2523,7 @@ pub async fn delete_hermes_bridge_session(
     )
     .await?;
     crate::reply_ratings::forget_deleted_session(&app, &request.session_id).await;
-    crate::code::rules::secret_sessions::forget(&[request.session_id.as_str()]);
+    crate::code::forget_deleted_chat(&app, &request.session_id).await;
     Ok(deleted)
 }
 
@@ -6116,30 +6116,19 @@ async fn resolve_hermes_command(
     app: &AppHandle,
     hermes_home: &Path,
 ) -> Result<HermesCommandResolution, AppError> {
-    if let Ok(command) = std::env::var(JUNE_HERMES_COMMAND_ENV) {
-        let command = command.trim();
-        if !command.is_empty() {
-            return Ok(HermesCommandResolution {
-                command: command.to_string(),
-                source: HermesCommandSource::EnvOverride,
-            });
-        }
-    }
-
-    if let Some(command) = bundled_hermes_command(app) {
+    // The override, the bundled runtime or the managed one at the pin: the
+    // same resolution the learned rules ask (lot C8.5, fifth pass, E1).
+    if let Some(found) = headless::installed_hermes_runtime(app) {
         return Ok(HermesCommandResolution {
-            command: command.to_string_lossy().into_owned(),
-            source: HermesCommandSource::BundledRuntime,
+            command: found.command.to_string_lossy().into_owned(),
+            source: match found.from {
+                runtime_layout::InstalledFrom::Override => HermesCommandSource::EnvOverride,
+                runtime_layout::InstalledFrom::Bundled => HermesCommandSource::BundledRuntime,
+                runtime_layout::InstalledFrom::Managed => HermesCommandSource::ManagedRuntime,
+            },
         });
     }
-
     let managed_command = managed_hermes_command(app)?;
-    if managed_command.exists() && managed_hermes_runtime_current(app)? {
-        return Ok(HermesCommandResolution {
-            command: managed_command.to_string_lossy().into_owned(),
-            source: HermesCommandSource::ManagedRuntime,
-        });
-    }
 
     if let Err(error) = install_managed_hermes_runtime(app, hermes_home).await {
         if let Some(command) = user_local_hermes_command() {
@@ -6181,28 +6170,12 @@ fn bundled_hermes_command(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|path| path.exists())
 }
 
+/// The bundled runtime's commands, in order (`runtime_layout::bundled`).
 fn bundled_hermes_command_candidates(resource_dir: &Path) -> Vec<PathBuf> {
-    let hermes_root = resource_dir.join("native").join("hermes");
-    if cfg!(target_os = "windows") {
-        vec![
-            hermes_root
-                .join("hermes-agent")
-                .join("venv")
-                .join("Scripts")
-                .join("hermes.exe"),
-            hermes_root.join("bin").join("hermes.exe"),
-            hermes_root.join("hermes.exe"),
-        ]
-    } else {
-        vec![
-            hermes_root
-                .join("hermes-agent")
-                .join("venv")
-                .join("bin")
-                .join("hermes"),
-            hermes_root.join("bin").join("hermes"),
-        ]
-    }
+    runtime_layout::bundled(resource_dir)
+        .into_iter()
+        .map(|layout| layout.command)
+        .collect()
 }
 
 fn managed_hermes_runtime_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
@@ -6212,11 +6185,7 @@ fn managed_hermes_runtime_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
 }
 
 fn managed_hermes_command(app: &AppHandle) -> Result<PathBuf, AppError> {
-    Ok(hermes_venv_command(
-        &managed_hermes_runtime_dir(app)?
-            .join("hermes-agent")
-            .join("venv"),
-    ))
+    Ok(runtime_layout::managed(&managed_hermes_runtime_dir(app)?).command)
 }
 
 fn managed_hermes_runtime_current(app: &AppHandle) -> Result<bool, AppError> {
@@ -7956,6 +7925,7 @@ mod mcp_oauth_origin;
 pub(crate) mod process_kill;
 mod project_memory;
 mod provider_proxy;
+pub(crate) mod runtime_layout;
 use provider_proxy::provider_models_body;
 pub mod quarantine;
 pub(crate) mod sandbox_profile;
