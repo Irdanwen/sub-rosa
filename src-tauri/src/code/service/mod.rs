@@ -50,6 +50,9 @@
 
 mod auto_routes;
 mod http;
+mod team;
+pub use team::spawn_of_command;
+use team::team_standing;
 pub mod unattended;
 
 use std::collections::HashMap;
@@ -414,13 +417,6 @@ fn spawn_named(command: &std::process::Command) -> Option<String> {
         .map(|value| value.to_string_lossy().into_owned())
 }
 
-/// The spawn `apply_env` named on `command`, for the team (lot C7.1),
-/// which marks its runtime before it starts.
-#[must_use]
-pub fn spawn_of_command(command: &std::process::Command) -> Option<String> {
-    spawn_named(command)
-}
-
 /// Whether the app still holds the pipe of `spawn` (tests).
 #[cfg(all(test, unix))]
 pub(crate) fn holds_pipe(spawn: &str) -> bool {
@@ -517,29 +513,6 @@ fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
 /// prepared) to the folder it runs in.
 pub fn bind_spawn_folder(spawn: &str, folder: &Path) {
     lock(&SPAWNS).entry(spawn.to_string()).or_default().folder = Some(folder.to_path_buf());
-}
-
-/// A session's standing in a team (lot C7.1): asked with the spawn of the
-/// request's token, and the runs that follow the session by its own id or
-/// through its lineage (which may only make it stricter).
-fn team_standing(
-    request: &http::Request,
-    own: &str,
-    session: &str,
-    lineage: &[String],
-) -> crate::code::team::guard::Standing {
-    let caller = spawn_of(request, own).flatten();
-    let mut runs: Vec<String> = Vec::new();
-    if let Some(run) = run_for(session) {
-        runs.push(run.run_id.clone());
-    }
-    if let Some(run) = lookup(lineage) {
-        runs.push(run.run_id.clone());
-    }
-    if let Some(run_id) = crate::code::guard::run_following(lineage) {
-        runs.push(run_id);
-    }
-    crate::code::team::guard::standing(caller.as_deref(), session, &runs)
 }
 
 /// The spawn a request's token was handed to; `Some(None)` for the
