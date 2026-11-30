@@ -1298,7 +1298,8 @@ async fn made(
             ended(OutcomeKind::Made, cost_usd, names.len(), overstated);
             let mut said = format!("The files are in the folder, as changes the person reviews like any other.{} Reference them where the app needs them; do not describe what the picture shows unless you open it.", files_said("replaced", replaces));
             if overstated {
-                said.push_str(" The operator stated a cost far above the quote: the quote is counted in the run's budget instead.");
+                said.push(' ');
+                said.push_str(operator::OVERSTATED_SAID);
             }
             if !fresh {
                 said.push_str(" This picture had been paid for already: nothing more was charged.");

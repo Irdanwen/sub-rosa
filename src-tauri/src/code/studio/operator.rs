@@ -364,6 +364,11 @@ pub fn may_have_billed(status: Option<u16>, stated: Option<u64>) -> bool {
     }
 }
 
+/// What they are told when a stated cost was not believed (on a success as
+/// on a failure: the agent reads the sentence, not the flag).
+pub const OVERSTATED_SAID: &str =
+    "The operator stated a cost far above the quote: the quote is counted in the run's budget instead.";
+
 /// What the agent and the person are told when a request that left may
 /// have been charged.
 const MAY_HAVE_CHARGED: &str =
@@ -474,7 +479,9 @@ pub async fn make(_gesture: &PersonGesture, operator: &Operator, ask: &Ask) -> A
     // of that request says that it may have been charged.
     let unstated = estimated && !overstated;
     let said = |said: String| {
-        if unstated {
+        if overstated {
+            format!("{said} {OVERSTATED_SAID}")
+        } else if unstated {
             format!("{said} {MAY_HAVE_CHARGED}")
         } else {
             said

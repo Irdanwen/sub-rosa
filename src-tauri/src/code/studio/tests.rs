@@ -79,6 +79,8 @@ fn pricing() -> Value {
         {"model": "partial-model", "type": "image", "costUsd": 0.01},
         {"model": "partial-cost-model", "type": "image", "costUsd": 0.01},
         {"model": "bighdr-model", "type": "image", "costUsd": 0.01},
+        {"model": "failbig-400", "type": "image", "costUsd": 0.01},
+        {"model": "failbig-503", "type": "image", "costUsd": 0.01},
     ]});
     let gated: Vec<Value> = (1..=12)
         .map(|n| json!({"model": format!("gated-p3-{n}"), "type": "image", "costUsd": 0.0055}))
@@ -271,6 +273,13 @@ fn serve(mut stream: std::net::TcpStream, seen: &Mutex<Vec<Seen>>) {
                 let _ = stream.write_all(head.as_bytes());
                 let _ = stream.write_all(b"{\"images\":[\"AAAA");
             }
+            // A failure that states a cost far above the quote.
+            Some(model @ ("failbig-400" | "failbig-503")) => respond(
+                &mut stream,
+                if model == "failbig-400" { 400 } else { 503 },
+                &[json_type, (operator::COST_HEADER, "99999000000".into())],
+                br#"{"error":"nope"}"#,
+            ),
             // A cost header far above the quote.
             Some("bighdr-model") => {
                 let encoded = base64::engine::general_purpose::STANDARD.encode(&*PICTURE);

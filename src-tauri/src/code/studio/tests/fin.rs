@@ -240,3 +240,27 @@ fn a_write_refused_in_the_last_instant_keeps_the_picture_paid_for() {
         assert!(kept_files(&run).is_empty());
     }
 }
+
+// --- D8: a cost far above the quote is said in the sentence on a failure ----
+
+/// The agent reads the sentence, not the flag: a failure that states a cost
+/// far above the quote says that the quote is counted instead.
+#[test]
+fn a_cost_far_above_the_quote_on_a_failure_is_said_in_the_sentence() {
+    for (model, status) in [("failbig-400", 400), ("failbig-503", 503)] {
+        let run = run_of(&format!("big-{model}"), Driver::App, 1.0);
+        let answer = generated(
+            &run,
+            &format!("A kite icon, {model} states 99,999 dollars"),
+            model,
+            &format!("call-{model}"),
+        );
+        assert_eq!(answer["generated"], false, "{answer}");
+        assert_eq!(answer["cost_usd"], 0.01, "{answer}");
+        assert_eq!(answer["cost_overstated"], true, "{answer}");
+        let said = answer["message"].as_str().unwrap();
+        assert!(said.contains(&status.to_string()), "{said}");
+        assert!(said.contains("far above the quote"), "{model}: {said}");
+        assert!(said.contains("counted in the run's budget"), "{said}");
+    }
+}
