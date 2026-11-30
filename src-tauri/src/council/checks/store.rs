@@ -37,6 +37,9 @@ const LATEST: &str = "latest";
 /// and each round it did not get.
 const ROUND: &str = "round";
 const ROUND_SETTLED: &str = "round-settled";
+const ROUND_ANSWERED: &str = "round-answered";
+const ROUND_SILENT: &str = "round-silent";
+const ROUND_RETRY: &str = "round-retry";
 const ROUND_AGAIN: &str = "round-again";
 
 /// Why the store refused.
@@ -573,11 +576,92 @@ impl Store {
             return Err(Broken::Io("the card's round was never opened".into()));
         }
         let dir = self.task_dir(task)?;
+        // Pass 10 (F4): a round whose author gave no answer settles only
+        // once an answer came (a retry's).
+        if self.round_silent(task) && !Self::exists(&dir.join(ROUND_ANSWERED)) {
+            self.count_round_again(task, "unanswered")?;
+            return Err(Broken::Io("the card's round has no answer yet".into()));
+        }
         match write_owned(&dir.join(ROUND_SETTLED), b"settled") {
             Ok(()) => Ok(()),
             Err(_) if std::fs::symlink_metadata(dir.join(ROUND_SETTLED)).is_ok() => {
                 self.count_round_again(task, "settled")?;
                 Err(Broken::Io("the card's round was already settled".into()))
+            }
+            Err(broken) => Err(broken),
+        }
+    }
+
+    fn exists(path: &std::path::Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok()
+    }
+
+    /// Keeps that the author answered the card's round (pass 10, F4): the
+    /// round is consumed.
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be written.
+    pub fn mark_answered(&self, task: &str) -> Result<(), Broken> {
+        let dir = self.task_dir(task)?;
+        match write_owned(&dir.join(ROUND_ANSWERED), b"answered") {
+            Err(_) if Self::exists(&dir.join(ROUND_ANSWERED)) => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Keeps that the author gave no answer (pass 10, F4): the round is
+    /// tried, without an answer, and counted ("no answer").
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be written.
+    pub fn mark_silent(&self, task: &str) -> Result<(), Broken> {
+        let dir = self.task_dir(task)?;
+        let again = Self::exists(&dir.join(ROUND_RETRY));
+        self.count_round_again(
+            task,
+            if again {
+                "no answer again"
+            } else {
+                "no answer"
+            },
+        )?;
+        match write_owned(&dir.join(ROUND_SILENT), b"silent") {
+            Err(_) if Self::exists(&dir.join(ROUND_SILENT)) => Ok(()),
+            other => other,
+        }
+    }
+
+    /// Whether the card's round was tried and the author gave no answer
+    /// (never answered since).
+    #[must_use]
+    pub fn round_silent(&self, task: &str) -> bool {
+        self.task_dir(task).is_ok_and(|dir| {
+            Self::exists(&dir.join(ROUND_SILENT)) && !Self::exists(&dir.join(ROUND_ANSWERED))
+        })
+    }
+
+    /// Opens the ONE retry of a round the author did not answer (pass 10,
+    /// F4): a file only one call can create, so no second retry, ever.
+    ///
+    /// # Errors
+    ///
+    /// The round was not tried without an answer, was settled, or was
+    /// already retried; each is counted.
+    pub fn retry_round(&self, task: &str) -> Result<(), Broken> {
+        let dir = self.task_dir(task)?;
+        if !self.round_silent(task) || Self::exists(&dir.join(ROUND_SETTLED)) {
+            self.count_round_again(task, "retry refused")?;
+            return Err(Broken::Io("the card's round has nothing to retry".into()));
+        }
+        match write_owned(&dir.join(ROUND_RETRY), b"retried") {
+            Ok(()) => Ok(()),
+            Err(_) if Self::exists(&dir.join(ROUND_RETRY)) => {
+                self.count_round_again(task, "retry refused")?;
+                Err(Broken::Io(
+                    "the card's round was already retried once".into(),
+                ))
             }
             Err(broken) => Err(broken),
         }

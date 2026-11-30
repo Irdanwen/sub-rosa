@@ -76,6 +76,12 @@ pub fn read_said(reply: &str) -> Result<Said, String> {
     let text = block.trim();
     let object: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text)
         .map_err(|_| "the answer block is not one JSON object".to_string())?;
+    // Pass 10 (F2, F6): a number JSON does not keep exactly decides nothing.
+    if let Some(number) = inexact_number(text) {
+        return Ok(Said::Undecided(format!(
+            "the answer holds a number JSON does not keep exactly ({number}): the card's words cannot be checked on it"
+        )));
+    }
     if object.len() != 1 {
         return Err("the answer holds exactly one of returns, raises, undecided".into());
     }
@@ -103,17 +109,101 @@ pub fn read_said(reply: &str) -> Result<Said, String> {
     }
 }
 
-/// Whether the card's own text writes `name`, as a whole word: the only
-/// exceptions the author may say E raises (its written precondition).
+/// The exception classes whose names do not end in `Error` or
+/// `Exception`, which the languages the round check runs on define.
+const OTHER_EXCEPTIONS: [&str; 6] = [
+    "StopIteration",
+    "StopAsyncIteration",
+    "KeyboardInterrupt",
+    "SystemExit",
+    "GeneratorExit",
+    "ExceptionGroup",
+];
+
+/// The names too general to be a precondition by themselves: prose says
+/// "Error handling" without naming an exception.
+const BARE: [&str; 3] = ["Error", "Exception", "BaseException"];
+
+/// What `c` makes of a name it touches: a letter, a digit, `_` or `-`
+/// glues, so `TypeErrors`, `non-TypeError`, `éTypeError` name nothing.
+fn glues(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// Where `name` stands in `text` as a whole word (nothing that glues on
+/// either side): the byte range of each occurrence.
+fn words_of(text: &str, name: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    if name.is_empty() {
+        return found;
+    }
+    for (at, _) in text.match_indices(name) {
+        let end = at + name.len();
+        let before = text[..at].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(glues) && !after.is_some_and(glues) {
+            found.push((at, end));
+        }
+    }
+    found
+}
+
+/// Whether the card's own text names the exception `name` (pass 10, F3):
+/// the only exceptions the author may say E raises (its written
+/// precondition). The rule, in three parts:
+///
+/// - `name` stands in the card as a whole word (no letter, digit, `_` or
+///   `-` against it): `Type` in `TypeError`, `éTypeError`, `non-TypeError`
+///   name nothing;
+/// - it has the form of an exception's name: ends in `Error` or
+///   `Exception` (`ValueError`, `SlugError`), or is one of the language's
+///   others ([`OTHER_EXCEPTIONS`]), or is a class the card's own code
+///   declares (`class NotFound(...)`, `class NotFound extends Error`);
+/// - a bare `Error` or `Exception` ([`BARE`]) counts only where the card
+///   writes it as code (in backticks) or right after a word that raises
+///   (`raise`, `raises`, `throw`, `throws`, ...): "Error handling is out of
+///   scope" names no exception.
+///
+/// What it lets through: a specific exception name written whole anywhere
+/// in the card, even in a sentence about the caller; what it keeps out: a
+/// word of prose, a part of a word, a bare general name in a sentence that
+/// does not raise it.
 #[must_use]
 pub fn named_by_card(interface: &str, name: &str) -> bool {
-    let Ok(word) = regex::Regex::new(&format!(
-        r"(?:^|[^A-Za-z0-9_]){}(?:$|[^A-Za-z0-9_])",
+    let words = words_of(interface, name);
+    if words.is_empty() {
+        return false;
+    }
+    let declared = regex::Regex::new(&format!(
+        r"\bclass\s+{}\s*(?:\(|extends\b|:|\{{)",
         regex::escape(name)
-    )) else {
+    ))
+    .is_ok_and(|class| class.is_match(interface));
+    if declared {
+        return true;
+    }
+    let shaped = (name.len() > "Error".len() && name.ends_with("Error"))
+        || (name.len() > "Exception".len() && name.ends_with("Exception"))
+        || OTHER_EXCEPTIONS.contains(&name);
+    if shaped {
+        return true;
+    }
+    if !BARE.contains(&name) {
+        return false;
+    }
+    let Ok(raising) =
+        regex::Regex::new(r"(?i)\b(?:raise|raises|raised|raising|throw|throws|thrown|throwing)\b")
+    else {
         return false;
     };
-    word.is_match(interface)
+    words.iter().any(|&(at, end)| {
+        let coded = interface[..at].ends_with('`') && interface[end..].starts_with('`');
+        let sentence = interface[..at]
+            .rsplit(['.', '\n', '!', '?'])
+            .next()
+            .unwrap_or_default();
+        coded || raising.is_match(sentence)
+    })
 }
 
 /// Where the round's check goes: beside the batch's first check, under
@@ -134,6 +224,91 @@ pub fn path_for(ecosystem: Ecosystem, existing: &[CheckFile]) -> Option<String> 
     } else {
         format!("{dir}/{name}")
     })
+}
+
+/// The template with each slot (`{name}`) replaced by its value, in ONE
+/// pass over the template (pass 10, F1): what a value holds is never read
+/// again, so a value (or an input E) that contains `{want}`, or any other
+/// slot's name, stays text.
+fn fill(template: &str, slots: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 256);
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at..];
+        let slot = slots.iter().find(|(name, _)| {
+            after.starts_with('{')
+                && after[1..].starts_with(name)
+                && after[1 + name.len()..].starts_with('}')
+        });
+        match slot {
+            Some((name, value)) => {
+                out.push_str(value);
+                rest = &after[name.len() + 2..];
+            }
+            None => {
+                out.push('{');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A number of the answer's text that JSON does not keep exactly (pass 10,
+/// F2 and F6), as the text writes it: an integer past 2^53 in absolute
+/// value (a reader that holds numbers as floats rounds it), `-0` and
+/// `-0.0` (an integer to one language, a negative zero to the other), a
+/// float that does not fit one. The strings of the text are skipped.
+fn inexact_number(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let (mut in_string, mut escaped, mut at) = (false, false, 0);
+    while at < bytes.len() {
+        let c = bytes[at];
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == b'\\' {
+                escaped = true;
+            } else if c == b'"' {
+                in_string = false;
+            }
+            at += 1;
+            continue;
+        }
+        if c == b'"' {
+            in_string = true;
+            at += 1;
+            continue;
+        }
+        if c == b'-' || c.is_ascii_digit() {
+            let start = at;
+            while at < bytes.len()
+                && matches!(bytes[at], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            {
+                at += 1;
+            }
+            let token = &text[start..at];
+            let integer = !token.contains(['.', 'e', 'E']);
+            let bad = if integer {
+                let digits = token.trim_start_matches('-');
+                token == "-0"
+                    || digits.len() > 16
+                    || digits.parse::<u64>().map_or(true, |n| n > (1u64 << 53))
+            } else {
+                token.parse::<f64>().map_or(true, |n| {
+                    !n.is_finite() || (n == 0.0 && token.starts_with('-'))
+                })
+            };
+            if bad {
+                return Some(token.chars().take(40).collect());
+            }
+            continue;
+        }
+        at += 1;
+    }
+    None
 }
 
 /// The round's check, from the app's template for `ecosystem`: one call
@@ -175,11 +350,15 @@ pub fn render(
                 .unwrap_or(&rival.path)
                 .strip_suffix(".py")?
                 .replace('/', ".");
-            PY_TEMPLATE
-                .replace("{module}", &module)
-                .replace("{call}", call)
-                .replace("{args}", &args)
-                .replace("{want}", &want)
+            fill(
+                PY_TEMPLATE,
+                &[
+                    ("module", &module),
+                    ("call", call),
+                    ("args", &args),
+                    ("want", &want),
+                ],
+            )
         }
         Ecosystem::NodeTest => {
             let depth = path.matches('/').count();
@@ -188,26 +367,194 @@ pub fn render(
             } else {
                 format!("{}{}", "../".repeat(depth), rival.path)
             };
-            JS_TEMPLATE
-                .replace("{module}", &super::separation::literal(&module))
-                .replace("{call}", call)
-                .replace("{args}", &args)
-                .replace("{want}", &want)
+            fill(
+                JS_TEMPLATE,
+                &[
+                    ("module", &super::separation::literal(&module)),
+                    ("call", call),
+                    ("args", &args),
+                    ("want", &want),
+                ],
+            )
         }
         _ => return None,
     };
     Some(CheckFile { path, content })
 }
 
+/// The mark of a value the call gave that JSON does not say (pass 10, F6):
+/// the check does not decide, it never counts as a red of its assertion.
+pub const NOT_JSON_MARK: &str = "SubrosaNotJson";
+
 /// pytest's template. The call's own exceptions are the project's (made by
 /// the separation, module `subrosa.project`): an outcome of E. Any other
 /// is the runner's: it propagates, and the test did not run its assertion.
-const PY_TEMPLATE: &str = "# Written by Sub Rosa from the check author's answer: one call on the\n# contested input, one assertion. Not the author's code.\nimport json\n\nfrom {module} import {call}\n\nARGS = json.loads({args})\nWANT = json.loads({want})\n\n\ndef _plain(value):\n    if isinstance(value, (list, tuple)):\n        return [_plain(item) for item in value]\n    if isinstance(value, dict):\n        return {key: _plain(item) for key, item in value.items()}\n    return value\n\n\ndef _outcome():\n    try:\n        got = {call}(*ARGS)\n    except Exception as error:\n        if type(error).__module__ != \"subrosa.project\":\n            raise\n        names = [kind.__name__ for kind in type(error).__mro__]\n        if \"raises\" in WANT and WANT[\"raises\"] in names:\n            return {\"raises\": WANT[\"raises\"]}\n        return {\"raises\": type(error).__name__}\n    return {\"returns\": _plain(got)}\n\n\ndef test_subrosa_round():\n    assert _outcome() == WANT\n";
+/// What the call gave is compared as JSON says it (pass 10, F6): a set,
+/// bytes, a key that is not text, a NaN, an infinity, a negative zero are
+/// not JSON, and the check stops with `SubrosaNotJson`, not with a red.
+const PY_TEMPLATE: &str = r####"# Written by Sub Rosa from the check author's answer: one call on the
+# contested input, one assertion. Not the author's code.
+import json
+import math
+
+from {module} import {call}
+
+ARGS = json.loads({args})
+WANT = json.loads({want})
+
+
+class SubrosaNotJson(Exception):
+    pass
+
+
+def _plain(value):
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0):
+            raise SubrosaNotJson("a number JSON does not keep: " + repr(value))
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    if isinstance(value, dict):
+        for key in value:
+            if not isinstance(key, str):
+                raise SubrosaNotJson("a key that is not text: " + repr(key))
+        return {key: _plain(item) for key, item in value.items()}
+    raise SubrosaNotJson("a value JSON does not say: " + type(value).__name__)
+
+
+def _same(got, want):
+    if isinstance(got, bool) or isinstance(want, bool):
+        return isinstance(got, bool) and isinstance(want, bool) and got == want
+    if isinstance(got, list) and isinstance(want, list):
+        return len(got) == len(want) and all(_same(a, b) for a, b in zip(got, want))
+    if isinstance(got, dict) and isinstance(want, dict):
+        return got.keys() == want.keys() and all(_same(got[key], want[key]) for key in got)
+    return got == want
+
+
+def _outcome():
+    try:
+        got = {call}(*ARGS)
+    except Exception as error:
+        if type(error).__module__ != "subrosa.project":
+            raise
+        names = [kind.__name__ for kind in type(error).__mro__]
+        if "raises" in WANT and WANT["raises"] in names:
+            return {"raises": WANT["raises"]}
+        return {"raises": type(error).__name__}
+    return {"returns": _plain(got)}
+
+
+def test_subrosa_round():
+    assert _same(_outcome(), WANT)
+"####;
 
 /// `node --test`'s template. The separation remakes the project's errors
 /// as classes of their own: one of the runner's own classes, or its
-/// refusal, propagates.
-const JS_TEMPLATE: &str = "// Written by Sub Rosa from the check author's answer: one call on the\n// contested input, one assertion. Not the author's code.\nimport { test } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { {call} } from {module};\n\nconst ARGS = JSON.parse({args});\nconst WANT = JSON.parse({want});\nconst RUNNER = new Set([Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError]);\n\nfunction outcome() {\n  let got;\n  try {\n    got = {call}(...ARGS);\n  } catch (error) {\n    if (!(error instanceof Error) || RUNNER.has(error.constructor) || error.name === \"SubrosaBoundary\") {\n      throw error;\n    }\n    const names = [];\n    for (let proto = Object.getPrototypeOf(error); proto; proto = Object.getPrototypeOf(proto)) {\n      names.push(proto.constructor?.name);\n    }\n    if (\"raises\" in WANT && names.includes(WANT.raises)) {\n      return { raises: WANT.raises };\n    }\n    return { raises: error.name };\n  }\n  return { returns: got };\n}\n\ntest(\"subrosa round\", () => {\n  assert.deepStrictEqual(outcome(), WANT);\n});\n";
+/// refusal, propagates. What the call gave is compared as JSON says it
+/// (pass 10, F6): `undefined`, a hole in an array, a `-0`, a NaN, an
+/// infinity, a `Map`, a `Set`, a function are not JSON, and the check
+/// stops with `SubrosaNotJson`, not with a red.
+const JS_TEMPLATE: &str = r####"// Written by Sub Rosa from the check author's answer: one call on the
+// contested input, one assertion. Not the author's code.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { {call} } from {module};
+
+const ARGS = JSON.parse({args});
+const WANT = JSON.parse({want});
+const RUNNER = new Set([Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError]);
+
+class SubrosaNotJson extends Error {
+  constructor(why) {
+    super("SubrosaNotJson: " + why);
+    this.name = "SubrosaNotJson";
+  }
+}
+
+function plain(value) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || Object.is(value, -0)) {
+      throw new SubrosaNotJson("a number JSON does not keep: " + String(value));
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const items = [];
+    for (let index = 0; index < value.length; index += 1) {
+      if (!(index in value)) {
+        throw new SubrosaNotJson("a hole in an array");
+      }
+      items.push(plain(value[index]));
+    }
+    return items;
+  }
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      throw new SubrosaNotJson("an object JSON does not say");
+    }
+    return Object.fromEntries(Object.keys(value).map((key) => [key, plain(value[key])]));
+  }
+  throw new SubrosaNotJson("a value JSON does not say: " + typeof value);
+}
+
+function outcome() {
+  let got;
+  try {
+    got = {call}(...ARGS);
+  } catch (error) {
+    if (!(error instanceof Error) || RUNNER.has(error.constructor) || error.name === "SubrosaBoundary") {
+      throw error;
+    }
+    const names = [];
+    for (let proto = Object.getPrototypeOf(error); proto; proto = Object.getPrototypeOf(proto)) {
+      names.push(proto.constructor?.name);
+    }
+    if ("raises" in WANT && names.includes(WANT.raises)) {
+      return { raises: WANT.raises };
+    }
+    return { raises: error.name };
+  }
+  return { returns: plain(got) };
+}
+
+test("subrosa round", () => {
+  assert.deepStrictEqual(outcome(), WANT);
+});
+"####;
+
+/// Whether the round check stopped because what the call gave is a value
+/// JSON does not say (pass 10, F6), and why: its test failed on anything but
+/// its assertion, with [`NOT_JSON_MARK`] first on the line.
+#[must_use]
+pub fn not_comparable(runs: &[Run], file: &str) -> Option<String> {
+    let run = runs
+        .iter()
+        .find(|run| run.files.iter().any(|name| name == file))?;
+    if run.timed_out || run.uncontained || run.disagreed {
+        return None;
+    }
+    run.tests
+        .as_ref()?
+        .iter()
+        .filter(|test| test.file == file && test.status == TestStatus::Failed)
+        .find_map(|test| {
+            let at = test.detail.find(NOT_JSON_MARK)?;
+            let rest = &test.detail[at + NOT_JSON_MARK.len()..];
+            Some(
+                rest.trim_start_matches([':', ' '])
+                    .chars()
+                    .take(120)
+                    .collect(),
+            )
+        })
+}
 
 /// Where the round's check stands on one side (pass 9, E1): `Some(true)`,
 /// its test passed; `Some(false)`, red BY ITS ASSERTION (the only one it

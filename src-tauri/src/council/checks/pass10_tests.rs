@@ -1,0 +1,318 @@
+//! Pass 10 of C7.3/C7.4, apart from `answer_tests.rs` (the file-size
+//! ratchet): the finishing of the round. The template filled in one pass
+//! (F1), a number JSON does not keep (F2, F6), an exception named by the
+//! card (F3), a round consumed only by an answer (F4), the seat's usage at
+//! the cap (F5).
+
+use super::answer::{ask, ask_again};
+use super::answer_tests::{dirs, fake_operator, proved};
+use super::round_check::{named_by_card, read_said, render, Said};
+use super::{objection, CheckFile, Ecosystem};
+
+fn existing() -> Vec<CheckFile> {
+    vec![CheckFile {
+        path: "tests/test_weak.py".into(),
+        content: String::new(),
+    }]
+}
+
+fn rival_on(path: &str, call: &str, args: serde_json::Value) -> objection::Rival {
+    objection::Rival {
+        path: path.into(),
+        content: "RIVAL".into(),
+        call: call.into(),
+        args: args.as_array().unwrap().clone(),
+        why: String::new(),
+    }
+}
+
+/// F1: the template is filled in ONE pass. A value, or an input E, that
+/// holds the name of a slot (`{want}`, `{call}`, `{args}`, `{module}`)
+/// stays text: the line that carries it is exactly the literal of the
+/// original value, in both runners.
+#[test]
+fn a_value_that_names_a_slot_stays_text() {
+    let literal =
+        |value: &serde_json::Value| super::separation::literal(&super::separation::literal(value));
+    for slot in ["{want}", "{call}", "{args}", "{module}", "{want}{want}"] {
+        let text = format!("x {slot} y");
+        let args = serde_json::json!([text, {"k": slot}]);
+        let value = serde_json::json!([slot, text]);
+        let wanted_want = literal(&serde_json::json!({ "returns": value }));
+        let wanted_args = literal(&args);
+        for (ecosystem, path, line_args, line_want, end) in [
+            (
+                Ecosystem::Pytest,
+                "src/slug.py",
+                "ARGS = json.loads(",
+                "WANT = json.loads(",
+                ")",
+            ),
+            (
+                Ecosystem::NodeTest,
+                "src/slug.mjs",
+                "const ARGS = JSON.parse(",
+                "const WANT = JSON.parse(",
+                ");",
+            ),
+        ] {
+            let file = render(
+                ecosystem,
+                &existing(),
+                &rival_on(path, "slugify", args.clone()),
+                &Said::Returns(value.clone()),
+            )
+            .unwrap();
+            assert!(
+                file.content
+                    .lines()
+                    .any(|line| line == format!("{line_args}{wanted_args}{end}")),
+                "{slot} {ecosystem:?}: the input was read again\n{}",
+                file.content
+            );
+            assert!(
+                file.content
+                    .lines()
+                    .any(|line| line == format!("{line_want}{wanted_want}{end}")),
+                "{slot} {ecosystem:?}: the value was read again\n{}",
+                file.content
+            );
+        }
+    }
+}
+
+fn said(body: &str) -> Result<Said, String> {
+    read_said(&format!("```subrosa-answer\n{body}\n```"))
+}
+
+/// F2 and F6: a number JSON does not keep exactly decides nothing: an
+/// integer past 2^53, a negative zero, wherever it stands in the value, is
+/// "the card does not decide", never a value the check would compare.
+#[test]
+fn a_number_json_does_not_keep_exactly_decides_nothing() {
+    for number in [
+        "15511210043330985984000000",
+        "18446744073709551617",
+        "18446744073709551616",
+        "9007199254740993",
+        "-9007199254740993",
+        "123456789012345678901234567890",
+        "-0",
+        "-0.0",
+        "[1, [9007199254740993]]",
+        "{\"k\": [0, -0]}",
+    ] {
+        let got = said(&format!("{{\"returns\": {number}}}"));
+        assert!(
+            matches!(&got, Ok(Said::Undecided(why)) if why.contains("does not keep")),
+            "{number}: {got:?}"
+        );
+    }
+    // What JSON keeps is a value.
+    for (number, value) in [
+        (
+            "9007199254740992",
+            serde_json::json!(9_007_199_254_740_992_u64),
+        ),
+        (
+            "-9007199254740992",
+            serde_json::json!(-9_007_199_254_740_992_i64),
+        ),
+        ("1e22", serde_json::json!(1e22)),
+        (
+            "0.30000000000000004",
+            serde_json::json!(0.300_000_000_000_000_04),
+        ),
+        ("0", serde_json::json!(0)),
+        ("0.0", serde_json::json!(0.0)),
+        ("-1", serde_json::json!(-1)),
+        (
+            "\"123456789012345678901234567890\"",
+            serde_json::json!("123456789012345678901234567890"),
+        ),
+        ("{\"-0\": \"-0\"}", serde_json::json!({"-0": "-0"})),
+        (
+            "[1, 2.5, \"a\\\"9007199254740993\"]",
+            serde_json::json!([1, 2.5, "a\"9007199254740993"]),
+        ),
+    ] {
+        let got = said(&format!("{{\"returns\": {number}}}"));
+        assert_eq!(got, Ok(Said::Returns(value)), "{number}");
+    }
+}
+
+/// F3: an exception is named by the card as an identifier of the language,
+/// never by a word of prose.
+#[test]
+fn an_exception_is_named_by_the_card_as_an_identifier_not_as_prose() {
+    for (card, name, wanted) in [
+        // The audit's card: prose, no exception.
+        (
+            "Error handling is out of scope for this card.",
+            "Error",
+            false,
+        ),
+        (
+            "Exception safety is the caller's concern.",
+            "Exception",
+            false,
+        ),
+        // A bare general name, raised or written as code.
+        ("slugify raises Error on None.", "Error", true),
+        ("Throws an Error when the text is empty.", "Error", true),
+        ("An empty text gives `Error`.", "Error", true),
+        ("It raises an Exception for None.", "Exception", true),
+        (
+            "Nothing is raised. Error handling is out of scope.",
+            "Error",
+            false,
+        ),
+        // A specific name, whole, anywhere in the card (the limit).
+        ("slugify gives TypeError on None.", "TypeError", true),
+        (
+            "The caller may see a ValueError of its own.",
+            "ValueError",
+            true,
+        ),
+        ("raises `SlugError`.", "SlugError", true),
+        (
+            "Stops with StopIteration when exhausted.",
+            "StopIteration",
+            true,
+        ),
+        // Not whole words.
+        ("TypeErrors are fine.", "TypeError", false),
+        ("éTypeError", "TypeError", false),
+        ("a non-TypeError result", "TypeError", false),
+        ("slugify gives TypeError on None.", "Type", false),
+        ("slugify gives TypeError on None.", "Error", false),
+        ("slugify gives TypeError on None.", "ValueError", false),
+        ("slugify gives TypeError on None.", "typeerror", false),
+        // A class the card's own code declares.
+        ("class NotFound(Exception): pass", "NotFound", true),
+        ("class NotFound extends Error {}", "NotFound", true),
+        ("NotFound handling lives elsewhere.", "NotFound", false),
+        // A name of no exception's form, though the card writes it.
+        ("slugify gives Oops on None.", "Oops", false),
+        ("", "TypeError", false),
+        ("TypeError", "", false),
+    ] {
+        assert_eq!(named_by_card(card, name), wanted, "{name} in {card:?}");
+    }
+}
+
+/// F4: a round is consumed only by an answer. An author that gave nothing
+/// leaves it tried without an answer: counted, never settled, open to ONE
+/// retry, never a loop; an answer, at either try, settles once.
+#[test]
+fn a_round_is_consumed_only_by_an_answer_and_retried_once() {
+    let (_dir, data, folder) = dirs();
+    let store = super::store::Store::open(&data, &folder).unwrap();
+    let judged = proved("slugify(\"a_b\")", "\"a-b\"", "\"a_b\"");
+    let silent = || None;
+    let answers = || Some("the reply".to_string());
+    // The first call gave nothing: tried, without an answer.
+    assert_eq!(ask(&store, "t1", &judged, &silent), Ok(None));
+    assert!(store.round_opened("t1") && store.round_silent("t1"));
+    assert!(
+        store.settle_round("t1").is_err(),
+        "a round without an answer cannot be settled"
+    );
+    // Without a try, nothing to retry; a round is not asked again by `ask`.
+    assert!(ask_again(&store, "never", &answers).is_err());
+    assert!(matches!(
+        ask(&store, "t1", &judged, &answers),
+        Err(ref reason) if reason.rule == "round_taken"
+    ));
+    // The explicit retry answers: the round settles, once.
+    assert_eq!(
+        ask_again(&store, "t1", &answers),
+        Ok(Some("the reply".into()))
+    );
+    assert!(!store.round_silent("t1"));
+    assert!(store.settle_round("t1").is_ok());
+    assert!(store.settle_round("t1").is_err(), "settled twice");
+    // Never a second retry.
+    assert!(matches!(
+        ask_again(&store, "t1", &answers),
+        Err(ref reason) if reason.rule == "retry_taken"
+    ));
+    let counted = store.rounds_refused("t1");
+    assert_eq!(counted.get("no answer"), Some(&1), "{counted:?}");
+    assert!(
+        counted.get("retry refused").copied().unwrap_or(0) >= 1,
+        "{counted:?}"
+    );
+    // Two silences: one retry, then nothing.
+    assert_eq!(ask(&store, "t2", &judged, &silent), Ok(None));
+    assert_eq!(ask_again(&store, "t2", &silent), Ok(None));
+    let loop_again = ask_again(&store, "t2", &answers);
+    assert!(
+        matches!(loop_again, Err(ref reason) if reason.rule == "retry_taken"),
+        "{loop_again:?}"
+    );
+    let counted = store.rounds_refused("t2");
+    assert_eq!(counted.get("no answer"), Some(&1), "{counted:?}");
+    assert_eq!(counted.get("no answer again"), Some(&1), "{counted:?}");
+    // An answered round is never retried.
+    assert_eq!(
+        ask(&store, "t3", &judged, &answers),
+        Ok(Some("the reply".into()))
+    );
+    assert!(ask_again(&store, "t3", &answers).is_err());
+    // A restart keeps it all.
+    let restarted = super::store::Store::open(&data, &folder).unwrap();
+    assert!(restarted.round_opened("t2") && restarted.round_silent("t2"));
+    assert!(ask_again(&restarted, "t2", &answers).is_err());
+}
+
+/// F5: the seat keeps what the cap needs of an incomplete reply: a 429 is a
+/// lost call (it may have been billed), a usage with a count missing is
+/// partial, and the sizes of the request and of the reply are kept.
+#[test]
+fn the_seat_keeps_what_the_cap_needs_of_an_incomplete_reply() {
+    let rival = "```subrosa-module\ndef slugify(text):\n    return text\n```\n```subrosa-rival\n{\"path\": \"slug.py\", \"call\": \"slugify\", \"args\": [\"a_b\"]}\n```";
+    let seat_on = |port: u16| {
+        objection::CarpeSeat::new(Box::new(move || {
+            Some((
+                format!("http://127.0.0.1:{port}"),
+                "cdm_test_only".to_string(),
+            ))
+        }))
+    };
+    // A 429: lost, with the request's size.
+    let (port, _) = fake_operator(
+        "429 Too Many Requests",
+        "",
+        "{\"error\": \"slow down\"}".into(),
+        1,
+    );
+    let seat = seat_on(port);
+    assert!(super::ObjectionSeat::contest(&seat, "the message").is_err());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let used = seat.used.lock().unwrap().clone();
+    assert_eq!(used.len(), 1, "a 429 is kept for the cap");
+    assert!(used[0].lost && used[0].asked_chars > 0, "{used:?}");
+    // A usage with the completion missing: partial. A whole one: not.
+    for (usage, partial) in [
+        (serde_json::json!({"prompt_tokens": 4000}), true),
+        (serde_json::json!({"completion_tokens": 900}), true),
+        (serde_json::json!({}), true),
+        (
+            serde_json::json!({"prompt_tokens": 1500, "completion_tokens": 900}),
+            false,
+        ),
+    ] {
+        let body = serde_json::json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": rival}}],
+            "usage": usage,
+        });
+        let (port, _) = fake_operator("200 OK", "", body.to_string(), 1);
+        let seat = seat_on(port);
+        super::ObjectionSeat::contest(&seat, "the message").unwrap();
+        let used = seat.used.lock().unwrap().clone();
+        assert_eq!(used[0].partial, partial, "{usage}");
+        assert_eq!(used[0].answered_chars, rival.len() as u64);
+        assert!(used[0].asked_chars > "the message".len() as u64);
+    }
+}

@@ -12,6 +12,8 @@ use super::*;
 /// call is made.
 struct Live {
     key: String,
+    /// The operator's root (Carpe Diem's, or a local one in a test).
+    base: String,
     cap_usd: f64,
     spent: std::sync::Mutex<Spent>,
 }
@@ -40,6 +42,24 @@ const DEAR: f64 = 2.0;
 fn counted(billed_micro: Option<u64>, estimated: f64) -> f64 {
     let billed = billed_micro.map_or(0.0, |micro| micro as f64 / 1_000_000.0);
     billed.max(estimated * DEAR)
+}
+
+/// The tokens a call counts at the cap (pass 10, F5): what its usage says
+/// of each count, a count it does not give at its whole budget, and never
+/// less than the sizes say (a text of N characters holds at least N / 4
+/// tokens): a usage of 1 and 1 on a request of thousands of characters
+/// counts what the request weighs.
+fn prudent_tokens(
+    prompt: Option<u64>,
+    completion: Option<u64>,
+    asked_chars: u64,
+    answered_chars: u64,
+    budget: (u64, u64),
+) -> (u64, u64) {
+    (
+        prompt.unwrap_or(budget.0).max(asked_chars / 4),
+        completion.unwrap_or(budget.1).max(answered_chars / 4),
+    )
 }
 
 /// The cost in a response's header, in micro-USDC.
@@ -91,6 +111,7 @@ impl Live {
             .unwrap_or(0.24);
         Some(Self {
             key,
+            base: "https://carpe-diem.xyz/api/operator".into(),
             cap_usd,
             spent: std::sync::Mutex::new(Spent::default()),
         })
@@ -116,23 +137,30 @@ impl Live {
             .ok()?;
         let key = self.key.clone();
         let asked_chars = system.len() + user.len();
-        let got: Option<(Option<u64>, serde_json::Value)> = runtime.block_on(async move {
+        let url = format!("{}/v1/chat/completions", self.base);
+        let got: Option<(u16, Option<u64>, serde_json::Value)> = runtime.block_on(async move {
             let client = crate::http_client::credentialed(Duration::from_secs(240))
                 .build()
                 .ok()?;
             let response = client
-                .post("https://carpe-diem.xyz/api/operator/v1/chat/completions")
+                .post(url)
                 .bearer_auth(key)
                 .json(&body)
                 .send()
                 .await
                 .ok()?;
+            let status = response.status().as_u16();
             let billed = billed_micro(response.headers());
-            Some((billed, response.json().await.ok()?))
+            Some((status, billed, response.json().await.ok()?))
         });
         // Pass 9 (E5): a call lost (a cut, a body not read) counts its
         // prudent estimate on its whole budget, two characters a token.
-        let Some((billed, value)) = got else {
+        // Pass 10 (F5): a status other than 200, a 429 too, counts as a lost
+        // call: it may have been billed.
+        let Some((billed, value)) = got
+            .filter(|(status, _, _)| *status == 200)
+            .map(|(_, billed, value)| (billed, value))
+        else {
             let estimated = 1.1 * ((asked_chars / 2) as f64 * 0.412e-6 + 6_000.0 * 1.925e-6);
             let mut spent = self.spent.lock().unwrap();
             spent.billed += counted(None, estimated);
@@ -142,9 +170,14 @@ impl Live {
             return None;
         };
         let usage = &value["usage"];
-        let (prompt, completion) = (
-            usage["prompt_tokens"].as_u64().unwrap_or(8_000),
-            usage["completion_tokens"].as_u64().unwrap_or(4_000),
+        let (prompt, completion) = prudent_tokens(
+            usage["prompt_tokens"].as_u64(),
+            usage["completion_tokens"].as_u64(),
+            asked_chars as u64,
+            value["choices"][0]["message"]["content"]
+                .as_str()
+                .map_or(0, |content| content.len() as u64),
+            (8_000, 4_000),
         );
         // The check author's (kimi) linear prices, fitted on pass 5's
         // ledger rows, a tenth above: the estimate, never the cap's.
@@ -262,11 +295,14 @@ fn seat_spent(seat: &super::super::objection::CarpeSeat) -> (Bill, usize) {
     let used = seat.used.lock().unwrap();
     let mut bill = Bill::default();
     for used in used.iter() {
-        let (prompt, completion) = if used.lost || used.prompt + used.completion == 0 {
-            (4_000, 12_000)
-        } else {
-            (used.prompt, used.completion)
-        };
+        let believed = !used.lost && !used.partial && used.prompt + used.completion > 0;
+        let (prompt, completion) = prudent_tokens(
+            believed.then_some(used.prompt),
+            believed.then_some(used.completion),
+            used.asked_chars,
+            used.answered_chars,
+            (4_000, 12_000),
+        );
         let estimated = 1.1 * (prompt as f64 * input + completion as f64 * output);
         bill.estimated += estimated;
         bill.billed += counted(used.billed_micro, estimated);
@@ -948,7 +984,7 @@ fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
                 completion: 900,
                 reasoning: 0,
                 billed_micro: Some(20_000),
-                lost: false,
+                ..Used::default()
             },
             0.02,
         ),
@@ -959,7 +995,7 @@ fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
                 completion: 900,
                 reasoning: 0,
                 billed_micro: Some(1000),
-                lost: false,
+                ..Used::default()
             },
             2.0 * small,
         ),
@@ -970,7 +1006,7 @@ fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
                 completion: 900,
                 reasoning: 0,
                 billed_micro: None,
-                lost: false,
+                ..Used::default()
             },
             2.0 * small,
         ),
@@ -981,7 +1017,7 @@ fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
                 completion: 900,
                 reasoning: 0,
                 billed_micro: Some(0),
-                lost: false,
+                ..Used::default()
             },
             2.0 * small,
         ),
@@ -992,7 +1028,7 @@ fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
                 completion: 900,
                 reasoning: 0,
                 billed_micro: Some(1),
-                lost: false,
+                ..Used::default()
             },
             2.0 * small,
         ),
@@ -1018,6 +1054,115 @@ fn the_cap_counts_the_larger_of_the_header_and_the_prudent_estimate() {
     }
     assert!(near(counted(Some(3_000_000), 0.5), 3.0));
     assert!(near(counted(None, 0.5), 1.0));
+}
+
+/// Pass 10 (F5): an incomplete usage counts its budget, never its partial
+/// word. A usage with the completion missing counts the seat's whole
+/// budget; a usage of 1 and 1 on a request of thousands of characters
+/// counts what the sizes weigh at least; a call refused for its rate
+/// counts as a lost one. The author's calls count the same.
+#[test]
+fn an_incomplete_usage_counts_its_budget_and_a_429_counts_too() {
+    use super::super::objection::{CarpeSeat, Used};
+    let (input, output) = seat_prices(super::super::objection::SEAT_MODEL);
+    let estimate = |prompt: f64, completion: f64| 1.1 * (prompt * input + completion * output);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    for (what, used, wanted) in [
+        (
+            "a usage with the prompt alone",
+            Used {
+                prompt: 4000,
+                completion: 0,
+                partial: true,
+                asked_chars: 16_000,
+                ..Used::default()
+            },
+            2.0 * estimate(4000.0, 12000.0),
+        ),
+        (
+            "a usage of 1 and 1",
+            Used {
+                prompt: 1,
+                completion: 1,
+                asked_chars: 40_000,
+                answered_chars: 8_000,
+                ..Used::default()
+            },
+            2.0 * estimate(10_000.0, 2_000.0),
+        ),
+        (
+            "a call refused for its rate (429)",
+            Used {
+                lost: true,
+                asked_chars: 8_000,
+                ..Used::default()
+            },
+            2.0 * estimate(4000.0, 12000.0),
+        ),
+        (
+            "a large request on a lost call counts its size",
+            Used {
+                lost: true,
+                asked_chars: 80_000,
+                ..Used::default()
+            },
+            2.0 * estimate(20_000.0, 12000.0),
+        ),
+    ] {
+        let seat = CarpeSeat::new(Box::new(|| None));
+        seat.used.lock().unwrap().push(used);
+        let (bill, _) = seat_spent(&seat);
+        assert!(
+            near(bill.billed, wanted),
+            "{what}: {} counted, {wanted} wanted",
+            bill.billed
+        );
+    }
+    // The author: a loopback operator answers what it is told.
+    let author = |status: &'static str, body: String| {
+        let (port, _) = super::super::answer_tests::fake_operator(status, "", body, 1);
+        let live = Live {
+            key: "cdm_test_only".into(),
+            base: format!("http://127.0.0.1:{port}"),
+            cap_usd: 10.0,
+            spent: std::sync::Mutex::new(Spent::default()),
+        };
+        let reply = live.ask("kimi", &"s".repeat(1000), &"u".repeat(39_000));
+        let counted = live.spent.lock().unwrap().billed;
+        (reply, counted)
+    };
+    let reply_of = |usage: serde_json::Value| {
+        serde_json::json!({
+            "choices": [{"finish_reason": "stop", "message": {"content": "x".repeat(8_000)}}],
+            "usage": usage,
+        })
+        .to_string()
+    };
+    let dear =
+        |prompt: f64, completion: f64| 2.0 * 1.1 * (prompt * 0.412e-6 + completion * 1.925e-6);
+    // 1 and 1: the request weighs 10 000 tokens, the reply 2 000.
+    let (reply, counted) = author(
+        "200 OK",
+        reply_of(serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1})),
+    );
+    assert!(reply.is_some());
+    assert!(counted >= dear(10_000.0, 2_000.0) - 1e-12, "{counted}");
+    // The completion missing: its whole budget.
+    let (_, counted) = author(
+        "200 OK",
+        reply_of(serde_json::json!({"prompt_tokens": 100})),
+    );
+    assert!(counted >= dear(10_000.0, 4_000.0) - 1e-12, "{counted}");
+    // No usage at all: the whole budget of both.
+    let (_, counted) = author("200 OK", reply_of(serde_json::json!({})));
+    assert!(counted >= dear(10_000.0, 4_000.0) - 1e-12, "{counted}");
+    // A 429, with a body that reads like an answer: a lost call.
+    let (reply, counted) = author(
+        "429 Too Many Requests",
+        reply_of(serde_json::json!({"prompt_tokens": 1, "completion_tokens": 1})),
+    );
+    assert!(reply.is_none());
+    assert!(counted >= dear(10_000.0, 4_000.0) - 1e-12, "{counted}");
 }
 
 /// Pass 7: pass 6's record, rebuilt into the seat's reply the app reads.
@@ -1156,6 +1301,20 @@ fn the_p8_rounds_replayed() {
     let Some(_one) = measured("rounds replayed") else {
         return;
     };
+    // Pass 10 (R2): `SUBROSA_AUTHOR_LIVE` asks the check author for real, in
+    // value, on each round (its recorded answer is not played), the seat's
+    // rival being the recorded one; `SUBROSA_REPLAY_ONLY` = f or r keeps the
+    // falsified or the real cards.
+    let live = if std::env::var_os("SUBROSA_AUTHOR_LIVE").is_some() {
+        let Some(live) = Live::from_env() else {
+            record("rounds replayed skipped: no SUBROSA_DEV_API_KEY");
+            return;
+        };
+        Some(live)
+    } else {
+        None
+    };
+    let only = std::env::var("SUBROSA_REPLAY_ONLY").ok();
     let (k, n) = std::env::var("SUBROSA_PART")
         .ok()
         .and_then(|part| {
@@ -1193,6 +1352,22 @@ fn the_p8_rounds_replayed() {
         };
         let prefix = format!("round {name} [{kind}] ");
         if written.lines().any(|line| line.starts_with(&prefix)) {
+            continue;
+        }
+        if only.as_deref().is_some_and(|only| only != kind) {
+            continue;
+        }
+        if live.as_ref().is_some_and(|live| {
+            must_stop(
+                Bill {
+                    billed: live.spent.lock().unwrap().billed,
+                    estimated: 0.0,
+                },
+                worst_card(0),
+                live.cap_usd,
+            )
+        }) {
+            record(&format!("{prefix}stopped at the cap"));
             continue;
         }
         let started = std::time::Instant::now();
@@ -1269,10 +1444,36 @@ fn the_p8_rounds_replayed() {
             returned: true,
         };
         let judged = report.contestation.clone().unwrap();
-        let answer =
-            super::super::answer::ask(&place.store, &task, &judged, &|| kept.answer.clone())
-                .ok()
-                .flatten();
+        let asked = super::super::answer::asked(&judged).unwrap();
+        let question = super::super::answer::question(
+            &case.interface,
+            &case.proposal.files,
+            case.proposal.ecosystem,
+            &judged,
+            index as u64,
+        );
+        let answer = super::super::answer::ask(&place.store, &task, &judged, &|| {
+            let Some(live) = &live else {
+                return kept.answer.clone();
+            };
+            let reply = live.ask(AUTHOR_MODEL, super::super::answer::system(asked), &question);
+            if let Some(out) = std::env::var_os("SUBROSA_MEASURE_OUT") {
+                let dir = Path::new(&out).parent().unwrap().join("answers");
+                std::fs::create_dir_all(&dir).unwrap();
+                let _ = std::fs::write(
+                    dir.join(format!("{name}.txt")),
+                    format!(
+                        "{question}\n\n=== the author's answer ===\n{}",
+                        reply
+                            .clone()
+                            .unwrap_or_else(|| "(nothing came back)".into())
+                    ),
+                );
+            }
+            reply
+        })
+        .ok()
+        .flatten();
         let settled = super::super::answer::settle(
             super::super::answer::Round {
                 card: &card,
@@ -1319,6 +1520,13 @@ fn the_p8_rounds_replayed() {
             millis(started),
             status_of(&report),
             contestation_text(report.contestation.as_ref())
+        ));
+    }
+    if let Some(live) = &live {
+        let spent = live.spent.lock().unwrap().clone();
+        record(&format!(
+            "author live: {} calls, counted at the cap {:.6}, estimated {:.6}; each {:?}",
+            spent.calls, spent.billed, spent.estimated, spent.each
         ));
     }
 }

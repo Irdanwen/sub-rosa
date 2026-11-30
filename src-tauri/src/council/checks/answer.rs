@@ -230,6 +230,12 @@ pub struct Round<'a> {
 /// written in the store BEFORE `author` is called, a file only one call
 /// can create. A round already opened asks nothing, and is counted.
 ///
+/// Pass 10 (F4): the round is consumed only if the author ANSWERED. A call
+/// that gave nothing (the network, a 5xx, a 429, a body not read: `author`
+/// gives `None`) leaves the round "tried, without an answer": counted
+/// ("no answer"), said (`author_silent`), and open to ONE explicit retry
+/// ([`ask_again`]), never to a loop.
+///
 /// # Errors
 ///
 /// The card's round was already opened (or the store cannot write it):
@@ -243,7 +249,38 @@ pub fn ask(
     store
         .open_round(task, &judged.input)
         .map_err(|broken| Reason::new("round_taken", "", 0, broken.message()))?;
-    Ok(author())
+    Ok(record(store, task, author()))
+}
+
+/// The ONE explicit retry of a round whose author gave no answer (pass 10,
+/// F4): only a round tried without an answer, never settled, never
+/// retried before. The retry is written before the author is asked again,
+/// a file only one call can create. Whatever comes of it, no other retry.
+///
+/// # Errors
+///
+/// The round has no unanswered attempt, or was settled, or was already
+/// retried: the author is not asked, and the refusal is counted.
+pub fn ask_again(
+    store: &super::store::Store,
+    task: &str,
+    author: &dyn Fn() -> Option<String>,
+) -> Result<Option<String>, Reason> {
+    store
+        .retry_round(task)
+        .map_err(|broken| Reason::new("retry_taken", "", 0, broken.message()))?;
+    Ok(record(store, task, author()))
+}
+
+/// Keeps what the author gave: an answer consumes the round, nothing
+/// leaves it tried without one.
+fn record(store: &super::store::Store, task: &str, reply: Option<String>) -> Option<String> {
+    if reply.is_some() {
+        let _ = store.mark_answered(task);
+    } else {
+        let _ = store.mark_silent(task);
+    }
+    reply
 }
 
 /// Runs the author's `reply` to the contestation of `round`.
@@ -265,6 +302,18 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     if !round.card.returned {
         return refused("answer", "The answer is the author's second batch.".into());
     }
+    // Pass 10 (F4): no answer, no round consumed. The round stays tried,
+    // without an answer, and settles when an answer comes.
+    if reply.is_none() {
+        let _ = round
+            .control
+            .store
+            .count_round_again(round.control.task, "unanswered");
+        return refused(
+            "author_silent",
+            "The check author gave no answer: the round stays open for one retry.".into(),
+        );
+    }
     // One round per card (pass 9, E3): opened before the author was asked,
     // settled once.
     if let Err(broken) = round.control.store.settle_round(round.control.task) {
@@ -281,15 +330,7 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     let ecosystem = loaded.manifest.ecosystem;
     // The author's value, and the check the app writes from it (pass 9).
     let (new_files, rendered): (Vec<CheckFile>, Option<CheckFile>) = match read(reply) {
-        Answer::Said(Said::Undecided(_)) => {
-            let mut report = round.report;
-            report.undecided = Some(judged.input.clone());
-            report.asked = Some(kind);
-            if let Ok(value) = serde_json::to_value(&report) {
-                let _ = round.control.store.keep_report(round.control.task, &value);
-            }
-            return Settled::Undecided(report);
-        }
+        Answer::Said(Said::Undecided(_)) => return undecided(round, &judged.input, kind),
         Answer::Said(said) => {
             if let Said::Raises(name) = &said {
                 if !round_check::named_by_card(&loaded.manifest.interface, name) {
@@ -330,10 +371,16 @@ pub fn settle(round: Round<'_>, reply: Option<&str>) -> Settled {
     // green there and red on the rival, the hole closed; green on both, or
     // not run on one side, refused. On the same result the rival gives what
     // the builder's code gives: the rival has no object (pass 7).
+    let on_builder = on_side(&round, &loaded, &new_files, None);
+    // Pass 10 (F6): what the builder's code gave on E is a value JSON does
+    // not say (a set, bytes, a NaN, a negative zero, `undefined`): the
+    // comparison decides nothing, the card does not decide E.
+    if let Side::NotJson = on_builder {
+        return undecided(round, &judged.input, kind);
+    }
     let expected = if kind == Asked::Proved {
-        let on_rival = on_side(&round, &loaded, &new_files, Some(&rival));
-        let on_builder = on_side(&round, &loaded, &new_files, None);
-        match separates(on_rival, on_builder) {
+        let on_rival = on_side(&round, &loaded, &new_files, Some(&rival)).verdict();
+        match separates(on_rival, on_builder.verdict()) {
             Ok(fails_on) => Some(fails_on),
             Err(cause) => {
                 return refused(
@@ -467,7 +514,7 @@ fn on_side(
     loaded: &super::store::Loaded,
     new_files: &[CheckFile],
     rival: Option<&super::objection::Rival>,
-) -> Option<bool> {
+) -> Side {
     let ecosystem = loaded.manifest.ecosystem;
     let overlay: Vec<CheckFile> = rival
         .map(|rival| CheckFile {
@@ -479,7 +526,7 @@ fn on_side(
     let mut extra =
         exec::Extra::for_card(&overlay, &loaded.manifest.deps, &loaded.manifest.interface);
     extra.shared = loaded.manifest.sufficiency.shared;
-    let runs = exec::run_checks_with(
+    let Ok(runs) = exec::run_checks_with(
         round.control.jail,
         round.control.timeline,
         round.control.tree,
@@ -487,12 +534,48 @@ fn on_side(
         new_files,
         &extra,
         &|| Ok(()),
-    )
-    .ok()?;
-    each_or_none(
+    ) else {
+        return Side::Verdict(None);
+    };
+    if new_files
+        .iter()
+        .any(|file| round_check::not_comparable(&runs, &file.path).is_some())
+    {
+        return Side::NotJson;
+    }
+    Side::Verdict(each_or_none(
         new_files
             .iter()
             .map(|file| round_check::by_the_assertion(&runs, &file.path))
             .collect(),
-    )
+    ))
+}
+
+/// Where the new checks stand on one side (pass 10, F6).
+enum Side {
+    /// Green, red by the assertion, or neither (see [`on_side`]).
+    Verdict(Option<bool>),
+    /// What the call gave is a value JSON does not say.
+    NotJson,
+}
+
+impl Side {
+    fn verdict(&self) -> Option<bool> {
+        match self {
+            Self::Verdict(verdict) => *verdict,
+            Self::NotJson => None,
+        }
+    }
+}
+
+/// "The card does not decide E": the card goes on with the sentence for
+/// the pilot, the report kept with it.
+fn undecided(round: Round<'_>, input: &str, kind: Asked) -> Settled {
+    let mut report = round.report;
+    report.undecided = Some(input.to_string());
+    report.asked = Some(kind);
+    if let Ok(value) = serde_json::to_value(&report) {
+        let _ = round.control.store.keep_report(round.control.task, &value);
+    }
+    Settled::Undecided(report)
 }

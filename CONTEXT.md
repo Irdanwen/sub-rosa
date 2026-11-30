@@ -779,8 +779,10 @@ ASSERTION sends the card back to the builder, any other red is "not run"
 and refused; an undecided card leaves saying which input the card does not
 decide. One round per card in all, proved or not, held by the app's store:
 written before the author is asked, so a second control, a report settled
-twice or a restart open nothing, and each is counted. A rival after it is
-counted, never acted on. No label.
+twice or a restart open nothing, and each is counted. A round is consumed
+only by an answer (pass 10): an author's call that gave nothing leaves it
+tried without an answer, counted and said, open to one explicit retry and
+never to a loop. A rival after it is counted, never acted on. No label.
 _Avoid_: second contestation, review question.
 
 **Round check** (check du tour):
@@ -790,7 +792,11 @@ seat wrote it, one assertion of equality on what the call gave (a value, or
 the name of an exception the project raised). The author's code never runs
 at the round. The static gate does not read it (it is the app's, matched
 byte for byte); at step 0 it must run, and may already pass when the stub
-gives what the card wants for that input.
+gives what the card wants for that input. Its template is filled in one pass
+(a value or an input that holds a slot's name stays text). A value JSON does
+not keep exactly (an integer past 2^53, a negative zero), or does not say
+(a set, bytes, a key that is not text, a NaN, `undefined`, a hole, a `Map`),
+decides nothing: the card does not decide that input, never "builder wrong".
 _Avoid_: the author's check, the pin.
 
 **Unverifiable green** (vert non vérifiable):

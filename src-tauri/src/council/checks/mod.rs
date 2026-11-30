@@ -300,6 +300,8 @@ impl Reason {
             "answer_is_code" => crate::tr!("The check author answered with code: the answer is a value, and Sub Rosa writes the check."),
             "raises_unnamed" => crate::tr!("The check author's answer names an exception the card's text does not name."),
             "round_taken" => crate::tr!("This card already had its round with the check author: it is never opened twice."),
+            "author_silent" => crate::tr!("The check author gave no answer: the round stays open for one retry."),
+            "retry_taken" => crate::tr!("This card's round has no unanswered attempt left to retry: it is retried once at most."),
             "pins_nothing" => crate::tr!("The check written for the contested input passes on both implementations, or does not run on one of them: it does not settle that input."),
             "cli" => crate::tr!("One of these checks runs the project's command line, so they ran without the separation: neither their red nor their green is verifiable."),
             "path" | "path_taken" | "bounds" => crate::tr!("This check is not a new test file where its runner looks for one."),
@@ -607,6 +609,9 @@ mod corpus_tests;
 #[cfg(target_os = "macos")]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod jail_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod pass10_tests;
 #[cfg(test)]
 #[cfg(target_os = "macos")]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

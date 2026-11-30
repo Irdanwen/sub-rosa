@@ -217,6 +217,11 @@ mod measure;
 // Pass 9: the answer a value, one round held by the store: `run_tests_round.rs`.
 #[path = "run_tests_round.rs"]
 mod round;
+
+// Pass 10: the template, the exceptions, the numbers, the retry, on the real
+// runners: `run_tests_value.rs`.
+#[path = "run_tests_value.rs"]
+mod value;
 use measure::{AUTHOR_MODEL, BUILDER_MODEL};
 
 // --- Each point of pass 2, under the real jail ----------------------------

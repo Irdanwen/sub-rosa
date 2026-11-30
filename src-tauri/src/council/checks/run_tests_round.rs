@@ -11,7 +11,7 @@ use super::*;
 /// with `seat`, then `tamper` (what the test changes before the round: the
 /// builder's tree, or the report), the author asked (the round opened in
 /// the store first) and its `answer` settled.
-fn round_with(
+pub(super) fn round_with(
     what: &str,
     case: &Case,
     code: &[(String, String)],
@@ -38,7 +38,7 @@ fn round_with(
 }
 
 /// The round of `report` settled with `reply`, on the folder as it is now.
-fn settle_on(
+pub(super) fn settle_on(
     place: &Place,
     case: &Case,
     task: &str,
@@ -84,13 +84,13 @@ fn settle_on(
     )
 }
 
-fn untouched(_: &Place, _: &mut super::super::Report) {}
+pub(super) fn untouched(_: &Place, _: &mut super::super::Report) {}
 
-fn played(reply: String) -> Played {
+pub(super) fn played(reply: String) -> Played {
     Played(std::sync::Mutex::new(Vec::new()), reply)
 }
 
-fn rule_of(settled: &Settled) -> Option<&'static str> {
+pub(super) fn rule_of(settled: &Settled) -> Option<&'static str> {
     match settled {
         Settled::Refused(reasons) => reasons.first().map(|reason| reason.rule),
         _ => None,

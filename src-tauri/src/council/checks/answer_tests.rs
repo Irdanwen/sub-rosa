@@ -93,7 +93,7 @@ fn on_the_same_result_the_author_is_told_the_input_alone() {
 
 /// A loopback operator that answers `status` with `headers` and `body` to
 /// each of up to `n` requests, and keeps each request.
-fn fake_operator(
+pub(super) fn fake_operator(
     status: &'static str,
     headers: &'static str,
     body: String,
@@ -252,7 +252,7 @@ fn the_answer_judges_the_builders_code_and_the_rival_shows_it_pins() {
 // --- Pass 9: the answer is a value, the app writes the check ---------------
 
 /// A folder of the person's and the app's data, apart.
-fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+pub(super) fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let (data, folder) = (base.join("data"), base.join("project"));
@@ -261,7 +261,7 @@ fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     (dir, data, folder)
 }
 
-fn proved(input: &str, builder: &str, rival: &str) -> objection::Contestation {
+pub(super) fn proved(input: &str, builder: &str, rival: &str) -> objection::Contestation {
     objection::Contestation {
         proved: true,
         set_aside: None,

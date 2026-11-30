@@ -317,6 +317,17 @@ pub struct Used {
     /// not read): it may have been billed, and its tokens are unknown.
     #[serde(default)]
     pub lost: bool,
+    /// Pass 10 (F5): the reply's usage was incomplete (a count missing, or
+    /// no usage at all): its tokens are not believed, the cap counts what
+    /// the sizes of the request and of the reply say at least.
+    #[serde(default)]
+    pub partial: bool,
+    /// The characters of the request (its system prompt and its message).
+    #[serde(default)]
+    pub asked_chars: u64,
+    /// The characters of the reply's content.
+    #[serde(default)]
+    pub answered_chars: u64,
 }
 
 /// Why a 200 reply holds nothing the app may read (pass 7): cut at its
@@ -445,10 +456,12 @@ impl super::ObjectionSeat for CarpeSeat {
         });
         // Pass 9 (E5): a call that went out and came back unread is kept,
         // lost, for the caller's cap: it may have been billed.
+        let asked_chars = (SYSTEM.len() + message.len()) as u64;
         let lost = || {
             if let Ok(mut used) = self.used.lock() {
                 used.push(Used {
                     lost: true,
+                    asked_chars,
                     ..Used::default()
                 });
             }
@@ -468,7 +481,9 @@ impl super::ObjectionSeat for CarpeSeat {
             )));
         }
         if status != 200 {
-            if status >= 500 {
+            // Pass 10 (F5): a call refused for its rate may still have been
+            // billed upstream: no call is free for the cap.
+            if status >= 500 || status == 429 {
                 lost();
             }
             return Err(SeatFailure::Unavailable(format!("status {status}")));
@@ -481,6 +496,12 @@ impl super::ObjectionSeat for CarpeSeat {
         };
         if let Ok(mut used) = self.used.lock() {
             used.push(Used {
+                partial: value["usage"]["prompt_tokens"].as_u64().is_none()
+                    || value["usage"]["completion_tokens"].as_u64().is_none(),
+                asked_chars,
+                answered_chars: value["choices"][0]["message"]["content"]
+                    .as_str()
+                    .map_or(0, |content| content.len() as u64),
                 prompt: value["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
                 completion: value["usage"]["completion_tokens"].as_u64().unwrap_or(0),
                 reasoning: value["usage"]["completion_tokens_details"]["reasoning_tokens"]
