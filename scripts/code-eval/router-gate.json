@@ -1,24 +1,43 @@
 {
-  "version": 1,
+  "version": 2,
   "written": "2026-11-29",
   "about": "The rubric of the router's gate (lot C8.6, plan idea 6), committed BEFORE any paid run of it. Two arms on the same 20 tasks of the gate20 suite: the baseline runs the whole task on one model, the router arm runs it on the cheaper code model and lets the agent ask the oracle (a stronger model of at least the run's own privacy, counted to the run). The gate is read by router_bench.py score. Nothing here is changed after seeing a result: a change is a new version, dated.",
   "suite": "gate20",
   "passes": 1,
   "arms": {
-    "baseline": { "engine": "subrosa", "model": "kimi-k3" },
-    "router": { "engine": "subrosa", "model": "kimi-k2-7-code" }
+    "baseline": {
+      "engine": "subrosa",
+      "model": "kimi-k3"
+    },
+    "router": {
+      "engine": "subrosa",
+      "model": "kimi-k2-7-code",
+      "measures": "The router arm measures three things TOGETHER: the code model (kimi-k2-7-code instead of kimi-k3), the oracle (the agent may ask a stronger model, counted to the run) and the run's own judgement of when to ask. It does not separate them: there is no arm without the oracle, and none that asks it on every task. It does not measure the router either: `route()` is applied to no live session (`measured` is false and nothing calls it), so the model of each step is the one named here, not one the rules chose. A pass of this gate says the cheaper model with the oracle holds, never that the rules choose well.",
+      "does_not_separate": [
+        "the code model",
+        "the oracle",
+        "the agent's choice to ask",
+        "the router's rules (not applied)"
+      ]
+    }
   },
   "gate": {
     "cost_per_resolved_reduction_min": 0.3,
     "pass_at_1_drop_max_points": 2.0,
     "baseline_resolved_min": 8,
     "paired_tasks_min": 18,
-    "note": "With 20 attempts one task is 5 points, so within 2 points means the router arm resolves no fewer tasks than the baseline. Cost per resolved task is the arm's total cost, the oracle's included (it joins the run's ledger), divided by the tasks it resolved. A task with a bench error in either arm leaves the pair out. An arm that resolves nothing has no cost per resolved task: the gate is invalid, not passed."
+    "note": "With 20 attempts one task is 5 points, so within 2 points means the router arm resolves no fewer tasks than the baseline. Cost per resolved task is the arm's total cost, the oracle's included (it joins the run's ledger), divided by the tasks it resolved. An arm that resolves nothing has no cost per resolved task: the gate is invalid, not passed.",
+    "tasks": 20,
+    "attempts": "Exactly one record per task of gate20, of pass 1, in each arm: the first attempt is the attempt. A journal with two records for one task (a re-run) is refused as invalid.",
+    "records": "Every record names the arm's own engine and model and the suite of its task, and carries a cost above zero (a resolved task that cost nothing is a cost that was not read). Anything else makes the measure invalid.",
+    "bench_error": "A record with a bench error counts as a FAILED attempt of its arm, never as a pair left out. Its cost is its own when it has one above zero, else the dearest attempt of its own arm."
   },
   "spend": {
     "budget_per_task_usd": 0.5,
     "max_total_usd_per_arm": 6.0,
     "expected_total_usd": "about 8 to 12 for both arms (kimi-k2-7-code spent 0.18 per task at its cap on 2026-10-24, kimi-k3 costs about five times its price per token)",
     "waits_for": "the balance recharge Morgan announced, read before the first call"
-  }
+  },
+  "revised": "2026-11-30",
+  "revision": "Version 2, written before any paid run of the gate (lot C8.6, second pass). The first version let a replay change the verdict: a re-run appended at the end replaced the first attempt, a cost of zero counted as free, records of another model or suite were scored, a bench error took a pair out, and `--gate` accepted another rubric. The rules below close each of them. The thresholds are unchanged."
 }

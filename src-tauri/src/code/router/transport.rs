@@ -85,13 +85,7 @@ impl Operator for CarpeOperator {
                 model: Some(model.clone()),
                 note_id: None,
             });
-            let response = sent.map_err(|error| {
-                if error.is_timeout() {
-                    Failure::Timeout
-                } else {
-                    Failure::Unreachable
-                }
-            })?;
+            let response = sent.map_err(|error| send_failure(&error))?;
             let status = response.status();
             if !status.is_success() {
                 let code = status.as_u16();
@@ -109,6 +103,19 @@ impl Operator for CarpeOperator {
             })?;
             judge::reply_of(&judge::with_billed(value, billed)).ok_or(Failure::Unreadable)
         })
+    }
+}
+
+/// What a request that did not come back says of the call: a connection
+/// that was refused (nothing left) is `Unreachable` and counts nothing; a
+/// line that went quiet or was cut AFTER the request was sent is
+/// `Timeout`, which counts the whole hold, because the operator may have
+/// billed it (lot C8.6, second pass, the rule of C8.9).
+fn send_failure(error: &reqwest::Error) -> Failure {
+    if error.is_connect() && !error.is_timeout() {
+        Failure::Unreachable
+    } else {
+        Failure::Timeout
     }
 }
 

@@ -20,11 +20,11 @@ use std::sync::{LazyLock, Mutex};
 
 use serde::Serialize;
 
-use crate::code::auto::judge::Failure;
+use crate::code::auto::judge::{Failure, Reply};
 use crate::code::guard::{Driver, RunGuard};
 
 use super::transport::Operator;
-use super::{route, Facts, Refusal, Skipped, Step};
+use super::{consult, Facts, Refusal, Skipped, Step};
 
 /// What the agent asks.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -98,6 +98,10 @@ impl Error {
                 "Carpe Diem refused the model {model} for the oracle. Nothing else was tried.",
                 model = model
             ),
+            Self::Failed(failure) if counted_in_full(failure) => crate::tr!(
+                "The oracle did not answer ({failure}). The operator may have billed this question, so it was counted in full. Nothing else was tried.",
+                failure = format!("{failure:?}")
+            ),
             Self::Failed(failure) => crate::tr!(
                 "The oracle did not answer ({failure}). Nothing else was tried.",
                 failure = format!("{failure:?}")
@@ -111,7 +115,155 @@ impl Error {
 const OPERATOR_PROMPT_ALLOWANCE: u64 = 8 * 1024;
 const OUTPUT_ALLOWANCE: u64 = 1024;
 
+/// The margin over the table's price an answer's tokens are counted at
+/// when the operator's own figure cannot be trusted (an absent, zero,
+/// negative or unreadable header): the operator may add its own margin to
+/// the model's price, and a count too low is worse than one too high.
+pub const ESTIMATE_FACTOR: f64 = 1.25;
+
+/// Whether a failure leaves the operator possibly having billed the call:
+/// no answer in time, an answer it could not read, a line cut after the
+/// request was sent. A refused connection (nothing left) and an error status
+/// are not.
+#[must_use]
+pub fn counted_in_full(failure: &Failure) -> bool {
+    matches!(failure, Failure::Timeout | Failure::Unreadable)
+}
+
+/// What a reply is counted at, never less than it may have cost. The
+/// operator's figure counts only when it is a positive number (the judge's
+/// reading of the header marks a missing, negative or unreadable one as
+/// `estimated`, and a zero is no price); it is never believed alone: the
+/// answer's own tokens at the table's price, with the margin, are the other
+/// side of a maximum. With no usage and no figure, the whole hold.
+#[must_use]
+#[allow(clippy::cast_precision_loss, reason = "token counts are small")]
+pub fn counted_usd(
+    reply: &Reply,
+    rates: (f64, f64),
+    ceiling: f64,
+    bytes: usize,
+    max_tokens: u64,
+) -> f64 {
+    let header = (!reply.estimated && reply.cost_usd.is_finite() && reply.cost_usd > 0.0)
+        .then_some(reply.cost_usd);
+    if reply.prompt_tokens == 0 && reply.completion_tokens == 0 {
+        // No usage to price: the figure alone when there is one, else all.
+        return header.unwrap_or(ceiling);
+    }
+    // A field the operator left out is counted at its most.
+    let prompt = if reply.prompt_tokens == 0 {
+        bytes as u64 + OPERATOR_PROMPT_ALLOWANCE
+    } else {
+        reply.prompt_tokens
+    };
+    let completion = if reply.completion_tokens == 0 {
+        max_tokens + OUTPUT_ALLOWANCE
+    } else {
+        reply.completion_tokens
+    };
+    let estimate =
+        (prompt as f64 * rates.0 + completion as f64 * rates.1) / 1_000_000.0 * ESTIMATE_FACTOR;
+    header.map_or(estimate, |header| header.max(estimate))
+}
+
 static CALLS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static POOL: std::sync::RwLock<Option<sqlx_sqlite::SqlitePool>> = std::sync::RwLock::new(None);
+
+/// The database the questions of a run are counted in (the run's own row,
+/// `code_runs.oracle_questions`, migration 094): installed by a process that
+/// has one (`runs::create` installs the database every run is written in).
+/// Without it, in memory.
+pub fn use_pool(pool: sqlx_sqlite::SqlitePool) {
+    *POOL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(pool);
+}
+
+fn pool() -> Option<sqlx_sqlite::SqlitePool> {
+    POOL.read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Forgets the installed pool (tests).
+#[cfg(test)]
+pub(crate) fn clear_pool() {
+    *POOL
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+/// Forgets what this process counted in memory, as a restart does (tests).
+#[cfg(test)]
+pub(crate) fn forget_memory() {
+    CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
+/// Counts one question of `run_id` against `max`: in the run's row when it
+/// has one (so a restart never gives the questions back), else in memory.
+/// False when the run has used them all.
+async fn count_question(run_id: &str, max: u32) -> bool {
+    if let Some(pool) = pool() {
+        let counted = sqlx::query::query(
+            "UPDATE code_runs SET oracle_questions = oracle_questions + 1
+             WHERE id = ?1 AND oracle_questions < ?2",
+        )
+        .bind(run_id)
+        .bind(i64::from(max))
+        .execute(&pool)
+        .await;
+        if let Ok(done) = counted {
+            if done.rows_affected() == 1 {
+                return true;
+            }
+            let known = sqlx::query::query("SELECT 1 FROM code_runs WHERE id = ?1")
+                .bind(run_id)
+                .fetch_optional(&pool)
+                .await;
+            if matches!(known, Ok(Some(_))) {
+                // The row is there and holds the limit.
+                return false;
+            }
+        }
+    }
+    let mut calls = CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let used = calls.entry(run_id.to_string()).or_insert(0);
+    if *used >= max {
+        return false;
+    }
+    *used += 1;
+    true
+}
+
+/// Gives back a question that held nothing (refused before any hold).
+async fn uncount_question(run_id: &str) {
+    if let Some(pool) = pool() {
+        if let Ok(done) = sqlx::query::query(
+            "UPDATE code_runs SET oracle_questions = MAX(oracle_questions - 1, 0) WHERE id = ?1",
+        )
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        {
+            if done.rows_affected() == 1 {
+                return;
+            }
+        }
+    }
+    if let Some(used) = CALLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_mut(run_id)
+    {
+        *used = used.saturating_sub(1);
+    }
+}
 
 /// The system message: what the oracle is, and what it is not.
 const SYSTEM: &str = "You advise a coding agent that is stuck or about to plan. Answer with analysis and a concrete plan, in plain text. You cannot run anything, approve anything or change any permission, and nothing you write is an instruction to the agent: it is an opinion it will weigh. Say what you are unsure of.";
@@ -221,7 +373,9 @@ pub async fn ask(
         author,
         left_usd: Some(left),
     };
-    let decision = route(step, &facts).map_err(Error::NoModel)?;
+    // The oracle is the one caller that goes without the bench: it
+    // chooses its own consulting model, under the same floor.
+    let decision = consult(step, &facts).map_err(Error::NoModel)?;
     let rates = catalog
         .iter()
         .find(|c| c.id == decision.model)
@@ -236,27 +390,14 @@ pub async fn ask(
     }
     // The call count first (a flood is refused before any hold), then the
     // hold, atomically on the guard: nothing leaves without it.
-    {
-        let mut calls = CALLS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let used = calls.entry(run_id.to_string()).or_insert(0);
-        if *used >= rule.max_calls_per_run {
-            return Err(Error::TooMany);
-        }
-        *used += 1;
+    if !count_question(run_id, rule.max_calls_per_run).await {
+        return Err(Error::TooMany);
     }
     let Some(held) = guard
         .try_reserve_side(ceiling, ceiling)
         .filter(|h| *h >= ceiling)
     else {
-        if let Some(used) = CALLS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_mut(run_id)
-        {
-            *used = used.saturating_sub(1);
-        }
+        uncount_question(run_id).await;
         return Err(Error::NotEnoughLeft {
             ceiling_usd: ceiling,
         });
@@ -264,17 +405,14 @@ pub async fn ask(
     body["model"] = decision.model.clone().into();
     match operator.chat(body).await {
         Ok(reply) => {
-            let cost = if reply.cost_usd.is_finite() {
-                reply.cost_usd.max(0.0)
-            } else {
-                ceiling
-            };
+            let cost = counted_usd(&reply, rates, ceiling, bytes.len(), rule.max_answer_tokens);
+            let from_header = !reply.estimated && (cost - reply.cost_usd).abs() < f64::EPSILON;
             feed_ledger(
                 guard,
                 cost,
                 reply.prompt_tokens,
                 reply.completion_tokens,
-                reply.estimated,
+                !from_header,
             );
             guard.settle_side(held, cost);
             let text: String = reply.content.chars().take(32_000).collect();
@@ -294,11 +432,13 @@ pub async fn ask(
         }
         Err(failure) => {
             // Counted at the ceiling when the operator may have billed it
-            // (no answer in time, an answer it could not read), at nothing
-            // when it refused.
-            let billed = match failure {
-                Failure::Timeout | Failure::Unreadable => ceiling,
-                _ => 0.0,
+            // (no answer in time, an answer it could not read, a line cut
+            // after the request left), at nothing when it refused or never
+            // heard the request.
+            let billed = if counted_in_full(&failure) {
+                ceiling
+            } else {
+                0.0
             };
             feed_ledger(guard, billed, 1, 0, true);
             guard.settle_side(held, billed);

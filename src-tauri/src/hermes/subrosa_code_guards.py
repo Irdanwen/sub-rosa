@@ -88,6 +88,32 @@ def signature(tool_name: str, args: Any) -> str:
     return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:32]
 
 
+ORACLE_TOOL = "mcp__subrosa_code__ask_oracle"
+
+
+def oracle_print(args: Any) -> str:
+    """The hash of the question an `ask_oracle` call carries (lot C8.6,
+    second pass): the SHA-256 (hex) of the compact JSON of its `context`,
+    `kind` and `question` with sorted keys, characters not escaped to ASCII,
+    `context` empty and `kind` `plan` when absent. The service writes the
+    same bytes for the question the MCP server receives and serves only the
+    window whose print it is. Empty (no window) when a field is not a string
+    or the question is missing."""
+    if not isinstance(args, dict) or not isinstance(args.get("question"), str):
+        return ""
+    context = args.get("context", "")
+    kind = args.get("kind", "plan")
+    if not isinstance(context, str) or not isinstance(kind, str):
+        return ""
+    text = json.dumps(
+        {"context": context, "kind": kind, "question": args["question"]},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def background_review() -> bool:
     """Whether this thread runs the runtime's background review (the fork
     `agent/background_review.py` starts every few turns: same session id and
@@ -148,22 +174,19 @@ def check_call(
     name = str(tool_name or "")
     if not session or not name:
         return None
-    answer = _report(
-        "/guard/check",
-        _with_lineage(
-            session,
-            {
-                "turn_id": str(turn_id or ""),
-                "tool_call_id": str(tool_call_id or ""),
-                "tool_name": name,
-                "signature": signature(name, args),
-                "api_request_id": str(api_request_id or ""),
-                "subagent": not_own(session),
-                "queued": queued_message(session),
-            },
-        ),
-        CHECK_TIMEOUT_S,
-    )
+    body = {
+        "turn_id": str(turn_id or ""),
+        "tool_call_id": str(tool_call_id or ""),
+        "tool_name": name,
+        "signature": signature(name, args),
+        "api_request_id": str(api_request_id or ""),
+        "subagent": not_own(session),
+        "queued": queued_message(session),
+    }
+    if name == ORACLE_TOOL:
+        # The oracle's call opens a window bound to this very question.
+        body["args_sha256"] = oracle_print(args)
+    answer = _report("/guard/check", _with_lineage(session, body), CHECK_TIMEOUT_S)
     if isinstance(answer, dict) and answer.get("action") == "block":
         message = str(answer.get("message") or "Not run: the run's guards refused this call.")
         return {"action": "block", "message": message}
@@ -351,6 +374,20 @@ def _report_kept(session_id: str = "", conversation_history: Any = None, **_: An
         )
 
 
+def _tool_ended(
+    tool_name: str = "",
+    tool_call_id: str = "",
+    session_id: str = "",
+    **_: Any,
+) -> None:
+    """`post_tool_call`: an oracle call ended, whatever its outcome (a
+    result, an error, a refusal before it ran): its window dies with it."""
+    session = str(session_id or "")
+    if str(tool_name or "") != ORACLE_TOOL or not session:
+        return
+    _report("/guard/end", _with_lineage(session, {"tool_call_id": str(tool_call_id or "")}))
+
+
 def install(ctx, post: Callable, lineage: Callable) -> None:
     """Registers the guards' observers; `post` and `lineage` are the
     timeline half's (the service's address and token stay there). Their
@@ -364,3 +401,4 @@ def install(ctx, post: Callable, lineage: Callable) -> None:
     register_hook("post_api_request", _post_api_request)
     register_hook("pre_api_request", _pre_api_request)
     register_hook("post_llm_call", _report_kept)
+    register_hook("post_tool_call", _tool_ended)

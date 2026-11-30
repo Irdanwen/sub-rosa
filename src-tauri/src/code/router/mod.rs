@@ -23,6 +23,8 @@ pub mod transport;
 pub mod window;
 
 #[cfg(test)]
+mod pass2_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::Serialize;
@@ -156,12 +158,20 @@ pub struct Refusal {
     pub step: Step,
     pub floor: Privacy,
     pub skipped: Vec<Skipped>,
+    /// The rules are still starting values (`measured` is false): the
+    /// router chooses for no live session.
+    pub unmeasured: bool,
 }
 
 impl Refusal {
     /// The sentence the person reads.
     #[must_use]
     pub fn sentence(&self) -> String {
+        if self.unmeasured {
+            return crate::tr!(
+                "The router's rules are not measured yet, so no model was chosen for this step."
+            );
+        }
         let causes = self
             .skipped
             .iter()
@@ -194,16 +204,41 @@ impl Cause {
 /// not in the catalog (nothing is known, so nothing goes lower).
 #[must_use]
 pub fn floor_of(facts: &Facts<'_>) -> Privacy {
+    // A model the catalog lists twice with two privacies has the STRICTER
+    // floor of the two: the run may be on either, so nothing goes lower
+    // than the more private one (lot C8.6, second pass).
+    let bare = crate::code::rules::secrets::bare_model(facts.author);
     let own = facts
         .catalog
         .iter()
-        .find(|c| c.id == crate::code::rules::secrets::bare_model(facts.author))
-        .map_or(Privacy::Tee, |c| c.privacy);
+        .filter(|c| c.id == bare)
+        .map(|c| c.privacy)
+        .max()
+        .unwrap_or(Privacy::Tee);
     if facts.sensitive {
         Privacy::Tee
     } else {
         own
     }
+}
+
+/// The candidate `id` as the router reads it: a model listed twice is as
+/// private as its LEAST private listing (which one serves cannot be told),
+/// and as dear as its dearest.
+fn listed<'a>(catalog: &'a [Candidate], id: &str) -> Option<Candidate> {
+    let mut all = catalog.iter().filter(|c| c.id == id);
+    let first = all.next()?.clone();
+    Some(
+        all.fold(first, |mut kept: Candidate, other: &'a Candidate| {
+            kept.privacy = kept.privacy.min(other.privacy);
+            kept.tools &= other.tools;
+            kept.rates = match (kept.rates, other.rates) {
+                (Some(a), Some(b)) => Some((a.0.max(b.0), a.1.max(b.1))),
+                _ => None,
+            };
+            kept
+        }),
+    )
 }
 
 /// The expected price of a call of `rule` on `candidate`.
@@ -214,30 +249,58 @@ fn estimate(candidate: &Candidate, rule: &rules::StepRule) -> Option<f64> {
     })
 }
 
-/// Chooses the model of `step`: the first listed model that is served, at
-/// least as private as the floor, able to call tools when the step does,
-/// not of the author's family for a verdict, priced, and within the budget
-/// left. Each one passed over is in the decision.
+/// Chooses the model of `step` for a live session: refused while the rules
+/// are starting values (`measured` is false in `router-rules.json`, set by
+/// the bench's gate and by nothing else). Nothing calls it yet.
 pub fn route(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
+    route_in(
+        rules::table().map_err(|_| refusal_of(step, facts))?,
+        step,
+        facts,
+    )
+}
+
+/// [`route`] against a given table (tests).
+pub fn route_in(table: &rules::Table, step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
+    if !table.measured {
+        return Err(Refusal {
+            unmeasured: true,
+            ..refusal_of(step, facts)
+        });
+    }
+    pick(table, step, facts)
+}
+
+/// The model the ORACLE consults for `step`. Only the oracle goes without
+/// the bench: it chooses its own consulting model, never the one a session
+/// runs on, and it holds the same floor (ADR-0149, addendum).
+pub fn consult(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
+    let table = rules::table().map_err(|_| refusal_of(step, facts))?;
+    pick(table, step, facts)
+}
+
+fn refusal_of(step: Step, facts: &Facts<'_>) -> Refusal {
+    Refusal {
+        step,
+        floor: floor_of(facts),
+        skipped: Vec::new(),
+        unmeasured: false,
+    }
+}
+
+/// The first listed model that is served, at least as private as the
+/// floor, able to call tools when the step does, not of the author's family
+/// for a verdict, priced, and within the budget left. Each one passed over
+/// is in the decision.
+fn pick(table: &rules::Table, step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
     let floor = floor_of(facts);
-    let Ok(table) = rules::table() else {
-        return Err(Refusal {
-            step,
-            floor,
-            skipped: Vec::new(),
-        });
-    };
     let Some(rule) = table.steps.get(step.key()) else {
-        return Err(Refusal {
-            step,
-            floor,
-            skipped: Vec::new(),
-        });
+        return Err(refusal_of(step, facts));
     };
     let author_family = crate::council::seats::model_family(facts.author);
     let mut skipped = Vec::new();
     for id in &rule.models {
-        let Some(candidate) = facts.catalog.iter().find(|c| &c.id == id) else {
+        let Some(candidate) = listed(facts.catalog, id) else {
             skipped.push(Skipped {
                 model: id.clone(),
                 cause: Cause::NotServed,
@@ -254,7 +317,7 @@ pub fn route(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
         } else if step == Step::Verdict && candidate.family.eq_ignore_ascii_case(&author_family) {
             Some(Cause::SameFamilyAsAuthor)
         } else {
-            match estimate(candidate, rule) {
+            match estimate(&candidate, rule) {
                 None => Some(Cause::NotPriced),
                 Some(needs) => {
                     facts
@@ -279,7 +342,7 @@ pub fn route(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
             model: id.clone(),
             privacy: candidate.privacy,
             floor,
-            est_usd: estimate(candidate, rule).unwrap_or(0.0),
+            est_usd: estimate(&candidate, rule).unwrap_or(0.0),
             skipped,
         });
     }
@@ -287,5 +350,6 @@ pub fn route(step: Step, facts: &Facts<'_>) -> Result<Decision, Refusal> {
         step,
         floor,
         skipped,
+        unmeasured: false,
     })
 }

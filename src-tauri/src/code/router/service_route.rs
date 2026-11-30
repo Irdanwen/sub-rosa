@@ -18,7 +18,15 @@ pub async fn ask(spawn: Option<String>, raw: &[u8]) -> (u16, Value) {
     let Some(spawn) = spawn else {
         return (409, json!({"error": unknown_sentence(Unknown::None)}));
     };
-    let caller = match window::take(&spawn) {
+    // The window of THIS question: the one whose print is the hash of what
+    // the call began with (lot C8.6, second pass).
+    let print = serde_json::from_slice::<Value>(raw)
+        .ok()
+        .and_then(|arguments| window::fingerprint(&arguments));
+    let Some(print) = print else {
+        return (409, json!({"error": unknown_sentence(Unknown::Changed)}));
+    };
+    let caller = match window::take(&spawn, &print) {
         Ok(caller) => caller,
         Err(why) => return (409, json!({"error": unknown_sentence(why)})),
     };
@@ -59,6 +67,9 @@ fn unknown_sentence(why: Unknown) -> String {
     match why {
         Unknown::None => crate::tr!(
             "The oracle could not tell which run is asking, so it asked nothing and charged nothing. Try the question again."
+        ),
+        Unknown::Changed => crate::tr!(
+            "This question is not the one the oracle's call began with, so the oracle asked nothing and charged nothing. Ask it again as you wrote it."
         ),
         Unknown::Several => crate::tr!(
             "Several oracle questions are open at once, so the oracle cannot tell which run each belongs to. Ask them one at a time."

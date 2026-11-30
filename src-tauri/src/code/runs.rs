@@ -108,6 +108,9 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     if let Some(model) = run.model {
         crate::code::router::author::note(run.id, model);
     }
+    // The oracle counts a run's questions in the run's own row (lot C8.6,
+    // second pass): the database every run is written in.
+    crate::code::router::oracle::use_pool(pool.clone());
     // A new run opens its provenance journal (lot C8.2, ADR-0131); a
     // resumed one goes on with its own.
     if inserted {

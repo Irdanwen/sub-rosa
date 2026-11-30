@@ -120,3 +120,62 @@ The oracle can cost the person money without their click: bounded by the run's
 budget they set, by $0.25 a question, 12 a run, and said in the answer. The
 guard gained the reserve of C8.3 (identical text, so the two branches merge
 cleanly).
+
+## Addendum 2026-11-30: the window is the call's own, the cost is counted at the worst, Plan may ask (second pass)
+
+An independent audit (4 medium defects, D1 to D4, and a fifth, D5) found what
+the first pass left open. Decisions, none of which reopens the privacy floor:
+
+1. **The window is the print of one call (D1, D5).** `/guard/check` of the
+   oracle's call opens a window holding the session, the tool call's id and
+   the SHA-256 of the exact question (`context`, `kind`, `question`, written
+   as compact JSON with sorted keys; the plugin's `oracle_print` and
+   `window::fingerprint` write the same bytes, a test holds them equal). The
+   key is (spawn, session, call id), so two runs of one runtime that carry the
+   same provider-made id are two windows. The tools' route consumes only the
+   window whose print is the question it receives: no other window serves,
+   even of the same runtime. A question that matches none is refused ("not the
+   one the call began with") and frees nothing. A window dies with its call:
+   the plugin reports the end of the call (`post_tool_call`, any outcome,
+   `/guard/end`), a spawn's end closes what is left (`close_spawn`, called
+   where the run's spawn is forgotten, and `close_run`), the ten minutes
+   remain the last resort. Two windows carrying one question are closed
+   together when it arrives, so the retry "one at a time" is served at once;
+   two parallel calls with different questions are each served for themselves.
+2. **The cost is counted at the worst when it is not sure (D2).** The count is
+   the maximum of the operator's header and an estimate: the answer's real
+   tokens at the table's price times 1.25 (`ESTIMATE_FACTOR`, fixed by a
+   test: the operator may add its own margin). A header that is absent, zero,
+   negative or unreadable is no price; a field of the usage the operator left
+   out counts at its most; with no usage and no header the whole hold is
+   counted. The rule of C8.9: a refused connection (nothing left) counts
+   nothing, a line cut or silent after the request was sent counts the whole
+   hold and the sentence says "the operator may have billed this question".
+3. **Plan may ask the oracle (D3).** It writes nothing and spends from the
+   run's own budget, under the same floor and hold. `ask_oracle` is in the
+   closed list of Plan's tools (`PLAN_READ_ONLY_TOOLS`), and Plan's refusal
+   sentence and the tool's description say so. A run held by a phone
+   instruction does not get it (`reads_only` excludes it): that hold changes
+   nothing and spends nothing until the person answers.
+4. **The bench has no way out (D4).** `router_bench.py score` takes the first
+   and only attempt of each of the 20 tasks (a second record is a refused
+   re-run), refuses a cost of zero or absent, another model, engine, suite or
+   task, scores a bench error as a failed attempt of its arm (never a pair
+   left out; its cost is its own, else its arm's dearest), and refuses a
+   rubric whose hash is not the committed one (`router-gate.json` version 2,
+   thresholds unchanged). The rubric now says what the router arm measures:
+   the code model, the oracle and the agent's choice to ask TOGETHER, and not
+   the router, which no session applies.
+5. **`measured` is read.** `route()` refuses while the rules are starting
+   values; only the oracle, which chooses its own consulting model and holds
+   the same floor, goes without (`consult`). The twelve questions are counted
+   in the run's row (`code_runs.oracle_questions`, migration 094), so a
+   restart gives none back; a process with no database counts in memory. A
+   model the catalog lists twice has the stricter floor as the run's own
+   author and the lower privacy as a candidate. A served value is carried by
+   a test through the real store (`secret_values::remember`).
+
+What this does not do: the real path (Hermes, plugin, MCP, a real run) is
+still unproved by any test of ours, and Hermes may hand the plugin arguments
+that differ from the MCP's (a refusal, never a wrong charge). The paid bench
+still waits for the recharge.

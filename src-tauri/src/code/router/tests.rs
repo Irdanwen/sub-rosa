@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use super::oracle::{self, Error, Request};
 use super::transport::{Boxed, Operator};
-use super::{route, Candidate, Cause, Facts, Privacy, Step};
+use super::{consult as route, Candidate, Cause, Facts, Privacy, Step};
 use crate::code::auto::judge::{Failure, Reply};
 use crate::code::guard::{Driver, RunGuard};
 
@@ -689,6 +689,12 @@ fn call_oracle(bearer: &str) -> (u16, serde_json::Value) {
     .unwrap()
 }
 
+/// The print of the question `call_oracle` asks.
+fn q_print() -> String {
+    window::fingerprint(&serde_json::json!({"question":"How do I split the parser?","kind":"plan"}))
+        .unwrap()
+}
+
 fn caller(run_id: &str, session: &str) -> Caller {
     Caller {
         run_id: run_id.into(),
@@ -720,7 +726,8 @@ fn two_runs_in_one_folder_never_take_each_others_call() {
     assert!(window::open(
         "spawn-B",
         "call-1",
-        caller("run-c86-B", "sess-c86-B")
+        caller("run-c86-B", "sess-c86-B"),
+        &q_print()
     ));
     let (status, _) = call_oracle(&token_a);
     assert_eq!(status, 409, "A's token finds no call of its own");
@@ -738,7 +745,8 @@ fn two_runs_in_one_folder_never_take_each_others_call() {
     assert!(window::open(
         "spawn-A",
         "call-2",
-        caller("run-c86-A", "sess-c86-A")
+        caller("run-c86-A", "sess-c86-A"),
+        &q_print()
     ));
     assert_eq!(call_oracle(&token_a).0, 200);
     assert!((guard_a.spent_usd() - 0.02).abs() < 1e-9);
@@ -772,11 +780,41 @@ fn an_unknown_caller_asks_nothing_and_charges_nothing() {
     assert_eq!(call_oracle(&token_for(folder.path(), "spawn-U")).0, 409);
     assert_eq!(call_oracle("Bearer nope").0, 401);
     // Two calls open at once: which is asking cannot be told, none is consumed.
-    window::open("spawn-U2", "c1", caller("run-c86-U", "sess-c86-U"));
-    window::open("spawn-U2", "c2", caller("run-c86-U", "sess-c86-U"));
+    window::open(
+        "spawn-U2",
+        "c1",
+        caller("run-c86-U", "sess-c86-U"),
+        &q_print(),
+    );
+    window::open(
+        "spawn-U2",
+        "c2",
+        caller("run-c86-U", "sess-c86-U2"),
+        &q_print(),
+    );
     let token = token_for(folder.path(), "spawn-U2");
     assert_eq!(call_oracle(&token).0, 409);
-    assert_eq!(window::take("spawn-U2"), Err(window::Unknown::Several));
+    assert_eq!(
+        window::open_count("spawn-U2"),
+        0,
+        "a refusal frees its windows"
+    );
+    window::open(
+        "spawn-U2",
+        "c1",
+        caller("run-c86-U", "sess-c86-U"),
+        &q_print(),
+    );
+    window::open(
+        "spawn-U2",
+        "c2",
+        caller("run-c86-U", "sess-c86-U2"),
+        &q_print(),
+    );
+    assert_eq!(
+        window::take("spawn-U2", &q_print()),
+        Err(window::Unknown::Several)
+    );
     assert_eq!(operator.calls.load(Ordering::SeqCst), 0);
     assert!(guard.spent_usd().abs() < f64::EPSILON);
     window::close_spawn("spawn-U2");
@@ -795,7 +833,8 @@ fn a_sensitive_session_always_gets_a_tee() {
     assert!(window::open(
         "spawn-S",
         "c1",
-        caller("run-c86-S", "sess-c86-S")
+        caller("run-c86-S", "sess-c86-S"),
+        &q_print()
     ));
     let (status, body) = call_oracle(&token_for(folder.path(), "spawn-S"));
     assert_eq!(status, 200, "{body}");
@@ -809,7 +848,8 @@ fn a_sensitive_session_always_gets_a_tee() {
         Caller {
             run_id: "run-c86-S".into(),
             lineage: vec!["sess-c86-X".into(), "sess-c86-child".into()]
-        }
+        },
+        &q_print()
     ));
     let (status, body) = call_oracle(&token_for(folder.path(), "spawn-S"));
     assert_eq!(status, 200, "{body}");
@@ -826,15 +866,20 @@ fn a_sensitive_session_always_gets_a_tee() {
 #[test]
 fn only_the_oracles_own_call_opens_a_window() {
     window::close_spawn("spawn-W");
-    let body =
-        |tool: &str| serde_json::json!({"tool_name": tool, "tool_call_id": "c9"}).to_string();
+    let body = |tool: &str| {
+        serde_json::json!({"tool_name": tool, "tool_call_id": "c9", "args_sha256": q_print()})
+            .to_string()
+    };
     window::note_check(
         body("read_file").as_bytes(),
         Some("run-W"),
         &["s".into()],
         Some("spawn-W"),
     );
-    assert_eq!(window::take("spawn-W"), Err(window::Unknown::None));
+    assert_eq!(
+        window::take("spawn-W", &q_print()),
+        Err(window::Unknown::None)
+    );
     // No run, or no spawn, is no window.
     window::note_check(
         body(window::TOOL).as_bytes(),
@@ -848,12 +893,15 @@ fn only_the_oracles_own_call_opens_a_window() {
         &["s".into()],
         None,
     );
-    assert_eq!(window::take("spawn-W"), Err(window::Unknown::None));
+    assert_eq!(
+        window::take("spawn-W", &q_print()),
+        Err(window::Unknown::None)
+    );
     window::note_check(
         body(window::TOOL).as_bytes(),
         Some("run-W"),
         &["s".into()],
         Some("spawn-W"),
     );
-    assert_eq!(window::take("spawn-W").unwrap().run_id, "run-W");
+    assert_eq!(window::take("spawn-W", &q_print()).unwrap().run_id, "run-W");
 }

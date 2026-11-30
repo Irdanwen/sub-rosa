@@ -489,7 +489,13 @@ pub fn clean_verdict(
 /// A run's runtime is gone (its calls were closed as orphans): the next
 /// beginning, from whichever spawn now serves it, claims it again.
 pub fn forget_run_spawn(run_id: &str) {
-    lock(&RUN_SPAWNS).remove(run_id);
+    let spawn = lock(&RUN_SPAWNS).remove(run_id);
+    // The runtime is gone: no oracle call of it will ever reach the tools
+    // (lot C8.6, second pass).
+    if let Some(spawn) = spawn {
+        crate::code::router::window::close_spawn(&spawn);
+    }
+    crate::code::router::window::close_run(run_id);
 }
 
 static SPAWNS: LazyLock<Mutex<HashMap<String, Spawn>>> =
@@ -1282,7 +1288,7 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
         // like every plugin route, and under the same spawn-bound tokens.
         // A call's check is its beginning (it may take over a run whose
         // runtime is gone); a usage or an output report is not.
-        ("POST", path @ ("/guard/check" | "/guard/usage" | "/guard/output")) => {
+        ("POST", path @ ("/guard/check" | "/guard/usage" | "/guard/output" | "/guard/end")) => {
             let Ok(asker) = serde_json::from_slice::<Asker>(&request.body) else {
                 return (
                     400,
@@ -1290,6 +1296,24 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 );
             };
             let lineage = lineage_of(&asker.session_id, &asker.lineage);
+            if path == "/guard/end" {
+                // A call ended (a result, an error, a refusal): its oracle
+                // window dies with it (lot C8.6, second pass). Only the
+                // spawn's own token reaches its windows.
+                #[derive(serde::Deserialize)]
+                struct End {
+                    #[serde(default)]
+                    tool_call_id: String,
+                }
+                if let (Some(spawn), Ok(end), Some(session)) = (
+                    spawn_of(request, own_token).flatten(),
+                    serde_json::from_slice::<End>(&request.body),
+                    lineage.first(),
+                ) {
+                    crate::code::router::window::close_call(&spawn, session, &end.tool_call_id);
+                }
+                return (200, json!({"tracked": true}));
+            }
             let begins = path == "/guard/check";
             let allowed = match lookup(&lineage) {
                 Some(run) => may_act(request, own_token, &run, begins).await,
@@ -1957,5 +1981,7 @@ pub(crate) fn coords_for_tests(
     coords
 }
 
+#[cfg(test)]
+mod c86_pass2_tests;
 #[cfg(test)]
 mod tests;
