@@ -1113,6 +1113,15 @@ async fn the_git_folders_rules_are_printed_whole_and_compared_with_the_start() {
             seen.escapes.iter().any(|e| e.place == "git"),
             "{what}: {seen:?}"
         );
+        // Named by the file itself, not by the repository's layout alone.
+        if !what.starts_with("worktrees") {
+            assert!(
+                seen.escapes
+                    .iter()
+                    .any(|e| e.place == "git" && e.names.iter().any(|name| name == what)),
+                "{what}: {seen:?}"
+            );
+        }
         undo();
     }
     // The exclusion list is the START's: a turn that hides its write by
