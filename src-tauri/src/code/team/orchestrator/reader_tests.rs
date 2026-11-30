@@ -109,7 +109,7 @@ async fn lost_loop() -> (sqlx_sqlite::SqlitePool, Script) {
     let fx = Script::default();
     drive::drive(&pool, &fx, "m1").await;
     answer(&pool, &fx, CHECKS).await;
-    drive::forget_process();
+    drive::forget_process_of(&pool).await;
     let fresh = Script::default();
     drive::resume_pool(&pool, &fresh).await;
     (pool, fresh)
@@ -242,7 +242,7 @@ async fn run_of_chat(pool: &sqlx_sqlite::SqlitePool, mandate: &str) -> &'static 
         .unwrap();
     query(
         "INSERT INTO code_runs (id, folder, session_id, engine, mode, model, budget_usd, spent_usd, status, source, created_at, updated_at)
-         VALUES (?, '/w/app', 's1', 'hermes', 'build', NULL, 3.0, 0.0, 'running', 'app', '2026-11-30T10:00:00Z', '2026-11-30T10:00:00Z')",
+         VALUES (?, '/w/app', 's1', 'hermes', 'build', NULL, 3.0, 0.0, 'running', 'cli', '2026-11-30T10:00:00Z', '2026-11-30T10:00:00Z')",
     )
     .bind(RUN)
     .execute(pool)

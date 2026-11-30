@@ -117,8 +117,10 @@ pub fn admit_row(object: &str, row: &Map<String, Value>, me: Option<&str>) -> Re
     }
     // Lot C7.6: the team's queue, or null, or absent (a writer from before
     // it): one bounded digest, closed like the rest.
-    if let Some(digest) = nullable(row, "team")? {
-        super::team::check(digest)?;
+    match row.get("team") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(digest)) => super::team::check(digest)?,
+        Some(_) => return Err(invalid()),
     }
     if let Some(device) = nullable(row, "device_id")? {
         if !safe_device(device) || me == Some(device) {

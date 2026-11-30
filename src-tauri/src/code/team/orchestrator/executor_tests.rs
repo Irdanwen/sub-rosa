@@ -4,6 +4,8 @@
 
 use std::sync::Mutex;
 
+use sqlx::query::query;
+
 use super::drive;
 use super::executor::{make_turn, mode_of, Call, CliOperator, Operator, Outcome, Policy};
 use super::ledger;
@@ -415,7 +417,7 @@ async fn a_line_that_is_not_open_or_not_asked_or_unknown_runs_nothing() {
         .await
         .is_err());
     // Not asked of this process (a restart forgot it, or another process).
-    drive::forget_process();
+    drive::forget_process_of(&pool).await;
     let error = run_claimed(&pool, &fake, &declared, &asked.line_id)
         .await
         .unwrap_err();
@@ -479,7 +481,9 @@ async fn a_loop_that_is_not_running_makes_no_turn() {
     let fx = Script::default();
     drive::drive(&pool, &fx, "m1").await;
     let asked = fx.last();
-    ledger::set_status(&pool, "m1", super::Status::Stopped, "stopped")
+    // The loop alone is stopped: its line is still the open one asked.
+    query("UPDATE code_team_loops SET status = 'stopped' WHERE mandate_id = 'm1'")
+        .execute(&pool)
         .await
         .unwrap();
     let fake = Fake::default();
