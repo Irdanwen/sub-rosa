@@ -289,6 +289,7 @@ not the upstream fix lands.
 - [qa/2026-09-05-public-readiness.md](qa/2026-09-05-public-readiness.md) — Studio discovery, model choice, recovery, localization, paid multimodal trials, artifact format fixes and remaining release checks
 
 - [qa/agent-driven-integration.md](qa/agent-driven-integration.md) — QA strategy (3 layers, skill-first agent-driven), and when to dispatch the opt-in `#[ignore]` Rust tests lane
+- [qa/code-parallel-bench.md](qa/code-parallel-bench.md) - the bench of real parallelism of a team's builders (lot C7.7): the free run, its measures, and the quote of the paid one
 - `qa/feature-user-stories.tsv` — story → code → test traceability matrix
 - `qa/agent-e2e-qa-runs/` — dated end-to-end QA run logs
 
