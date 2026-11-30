@@ -44,15 +44,15 @@ fn a_value_that_names_a_slot_stays_text() {
             (
                 Ecosystem::Pytest,
                 "src/slug.py",
-                "ARGS = json.loads(",
-                "WANT = json.loads(",
+                "_SR_ARGS = _sr_json.loads(",
+                "_SR_WANT = _sr_json.loads(",
                 ")",
             ),
             (
                 Ecosystem::NodeTest,
                 "src/slug.mjs",
-                "const ARGS = JSON.parse(",
-                "const WANT = JSON.parse(",
+                "const SR_ARGS = JSON.parse(",
+                "const SR_WANT = JSON.parse(",
                 ");",
             ),
         ] {
@@ -385,6 +385,96 @@ fn a_float_of_integer_value_past_2_53_decides_nothing() {
     ] {
         let got = said(&format!("{{\"returns\": {number}}}"));
         assert_eq!(got, Ok(Said::Returns(value)), "{number}");
+    }
+}
+
+/// Point 2 (pass 11): the template's own names live where no function of
+/// the project can take them. The project's function comes in under an
+/// alias (`_sr_call`, `sr_call`), its name stands once, in the import; every
+/// name the template binds at the top of the file carries the reserved
+/// prefix, bar the two the runners and the app read by name. Checked on the
+/// rendered files, for every name the audit cited and for a sentinel.
+#[test]
+fn the_templates_own_names_carry_a_reserved_prefix() {
+    let binder = regex::Regex::new(
+        r"(?m)^(?:(?:async\s+)?def|class|function|const|let|var)\s+([A-Za-z_$][\w$]*)|^([A-Za-z_][\w]*)\s*=|^import\s+(?:\{[^}]*\bas\s+([\w$]+)[^}]*\}|(?:[\w.]+\s+as\s+)?([\w$]+))|^from\s+\S+\s+import\s+[\w$]+\s+as\s+([\w$]+)",
+    )
+    .unwrap();
+    let reserved = |name: &str| {
+        ["_sr_", "_SR_", "sr_", "SR_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            || name == "SubrosaNotJson"
+            || name == "test_subrosa_round"
+    };
+    let cited = [
+        "plain",
+        "test",
+        "assert",
+        "json",
+        "math",
+        "ARGS",
+        "WANT",
+        "got",
+        "error",
+        "outcome",
+        "RUNNER",
+        "SubrosaNotJson",
+        "test_subrosa_round",
+        "want",
+        "call",
+        "module",
+        "args",
+        "same",
+        "names",
+        "value",
+        "item",
+        "key",
+        "kind",
+        "proto",
+        "items",
+        "index",
+    ];
+    for (ecosystem, path) in [
+        (Ecosystem::Pytest, "src/slug.py"),
+        (Ecosystem::NodeTest, "src/slug.mjs"),
+    ] {
+        for call in cited.iter().copied().chain(["zzcallzz"]) {
+            let file = render(
+                ecosystem,
+                &existing(),
+                &rival_on(path, call, serde_json::json!(["a"])),
+                &Said::Returns(serde_json::json!("a")),
+            )
+            .unwrap();
+            for found in binder.captures_iter(&file.content) {
+                let name = found
+                    .iter()
+                    .skip(1)
+                    .flatten()
+                    .next()
+                    .map_or("", |name| name.as_str());
+                assert!(
+                    reserved(name),
+                    "{ecosystem:?} {call}: the template binds `{name}`\n{}",
+                    file.content
+                );
+            }
+        }
+        // The sentinel stands once: where the project's name is imported.
+        let file = render(
+            ecosystem,
+            &existing(),
+            &rival_on(path, "zzcallzz", serde_json::json!(["a"])),
+            &Said::Returns(serde_json::json!("a")),
+        )
+        .unwrap();
+        assert_eq!(
+            file.content.matches("zzcallzz").count(),
+            1,
+            "{}",
+            file.content
+        );
     }
 }
 

@@ -181,6 +181,101 @@ fn a_value_that_holds_the_templates_syntax_survives_the_real_run() {
     }
 }
 
+/// Pass 11 (point 2): a function of the project that bears a name of the
+/// template's own (`json`, `got`, `ARGS`, `plain`, `test`, `assert`...)
+/// no longer stops the check from running: it comes in under an alias. On
+/// the real runners, each name the audit cited is a function that gives
+/// `"ok"`; the check says so (green), and says another value is wrong (red
+/// by its assertion). Not `assert` on node: that name is in the keyword list
+/// the separation shares between languages (`vet::KEYWORDS`), so a card that
+/// names a function `assert` is never proxied, whatever the template says;
+/// the template itself binds no such name (the unit test of the prefix).
+#[test]
+#[ignore = "real runners (pytest, node, vitest, cargo): the gate's checks-real steps"]
+fn a_function_of_the_project_may_bear_a_name_of_the_templates_own() {
+    let Some(_one) = measured("pass 11 names") else {
+        return;
+    };
+    let cited: [(Ecosystem, &[&str]); 2] = [
+        (
+            Ecosystem::Pytest,
+            &[
+                "json",
+                "math",
+                "ARGS",
+                "WANT",
+                "error",
+                "got",
+                "SubrosaNotJson",
+                "test_subrosa_round",
+            ],
+        ),
+        (
+            Ecosystem::NodeTest,
+            &[
+                "plain",
+                "outcome",
+                "test",
+                "RUNNER",
+                "ARGS",
+                "WANT",
+                "SubrosaNotJson",
+                "got",
+            ],
+        ),
+    ];
+    for (ecosystem, names) in cited {
+        let py = ecosystem == Ecosystem::Pytest;
+        let module_path = if py { "slug.py" } else { "src/slug.mjs" };
+        let code: String = names
+            .iter()
+            .map(|name| {
+                if py {
+                    format!("def {name}():\n    return \"ok\"\n\n\n")
+                } else {
+                    format!("export function {name}() {{ return \"ok\"; }}\n")
+                }
+            })
+            .collect();
+        let place = place(&[(module_path.to_string(), code)]);
+        let mut files: Vec<(String, CheckFile, bool)> = Vec::new();
+        for (index, name) in names.iter().enumerate() {
+            for (said, passes) in [("ok", true), ("not ok", false)] {
+                files.push((
+                    format!("{name} says {said}"),
+                    written(
+                        ecosystem,
+                        module_path,
+                        name,
+                        vec![],
+                        &Said::Returns(serde_json::json!(said)),
+                        index * 2 + usize::from(!passes),
+                    ),
+                    passes,
+                ));
+            }
+        }
+        let interface = format!(
+            "{} in {module_path}",
+            names
+                .iter()
+                .map(|n| format!("{}{n}()", if py { "" } else { "export function " }))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let just_files: Vec<CheckFile> = files.iter().map(|(_, file, _)| file.clone()).collect();
+        let runs = run_many(&place, ecosystem, &just_files, &interface);
+        for (what, file, passes) in &files {
+            assert_eq!(
+                by_the_assertion(&runs, &file.path),
+                Some(*passes),
+                "{ecosystem:?} {what}: {}",
+                runs.iter().map(|run| run.tail.clone()).collect::<String>()
+            );
+        }
+    }
+}
+
 /// What the app's check does with a value JSON does not say (pass 10, F6):
 /// what the call gave is a set, bytes, a key that is not text, a NaN, an
 /// infinity, a negative zero, `undefined`, a hole in an array, a `Map`: the

@@ -399,63 +399,67 @@ pub const NOT_JSON_MARK: &str = "SubrosaNotJson";
 /// What the call gave is compared as JSON says it (pass 10, F6): a set,
 /// bytes, a key that is not text, a NaN, an infinity, a negative zero are
 /// not JSON, and the check stops with `SubrosaNotJson`, not with a red.
+/// Every name of the template's own carries the reserved prefix (`_sr_`,
+/// `_SR_`; pass 11): the project's function comes in under the alias
+/// `_sr_call`, so no name of the project, whatever it is (`json`, `got`,
+/// `ARGS`), takes the place of one of the template.
 const PY_TEMPLATE: &str = r####"# Written by Sub Rosa from the check author's answer: one call on the
 # contested input, one assertion. Not the author's code.
-import json
-import math
+import json as _sr_json
+import math as _sr_math
 
-from {module} import {call}
+from {module} import {call} as _sr_call
 
-ARGS = json.loads({args})
-WANT = json.loads({want})
+_SR_ARGS = _sr_json.loads({args})
+_SR_WANT = _sr_json.loads({want})
 
 
 class SubrosaNotJson(Exception):
     pass
 
 
-def _plain(value):
+def _sr_plain(value):
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
-        if not math.isfinite(value) or (value == 0 and math.copysign(1.0, value) < 0):
+        if not _sr_math.isfinite(value) or (value == 0 and _sr_math.copysign(1.0, value) < 0):
             raise SubrosaNotJson("a number JSON does not keep: " + repr(value))
         return value
     if isinstance(value, (list, tuple)):
-        return [_plain(item) for item in value]
+        return [_sr_plain(item) for item in value]
     if isinstance(value, dict):
         for key in value:
             if not isinstance(key, str):
                 raise SubrosaNotJson("a key that is not text: " + repr(key))
-        return {key: _plain(item) for key, item in value.items()}
+        return {key: _sr_plain(item) for key, item in value.items()}
     raise SubrosaNotJson("a value JSON does not say: " + type(value).__name__)
 
 
-def _same(got, want):
+def _sr_same(got, want):
     if isinstance(got, bool) or isinstance(want, bool):
         return isinstance(got, bool) and isinstance(want, bool) and got == want
     if isinstance(got, list) and isinstance(want, list):
-        return len(got) == len(want) and all(_same(a, b) for a, b in zip(got, want))
+        return len(got) == len(want) and all(_sr_same(a, b) for a, b in zip(got, want))
     if isinstance(got, dict) and isinstance(want, dict):
-        return got.keys() == want.keys() and all(_same(got[key], want[key]) for key in got)
+        return got.keys() == want.keys() and all(_sr_same(got[key], want[key]) for key in got)
     return got == want
 
 
-def _outcome():
+def _sr_outcome():
     try:
-        got = {call}(*ARGS)
+        got = _sr_call(*_SR_ARGS)
     except Exception as error:
         if type(error).__module__ != "subrosa.project":
             raise
         names = [kind.__name__ for kind in type(error).__mro__]
-        if "raises" in WANT and WANT["raises"] in names:
-            return {"raises": WANT["raises"]}
+        if "raises" in _SR_WANT and _SR_WANT["raises"] in names:
+            return {"raises": _SR_WANT["raises"]}
         return {"raises": type(error).__name__}
-    return {"returns": _plain(got)}
+    return {"returns": _sr_plain(got)}
 
 
 def test_subrosa_round():
-    assert _same(_outcome(), WANT)
+    assert _sr_same(_sr_outcome(), _SR_WANT)
 "####;
 
 /// `node --test`'s template. The separation remakes the project's errors
@@ -463,16 +467,19 @@ def test_subrosa_round():
 /// refusal, propagates. What the call gave is compared as JSON says it
 /// (pass 10, F6): `undefined`, a hole in an array, a `-0`, a NaN, an
 /// infinity, a `Map`, a `Set`, a function are not JSON, and the check
-/// stops with `SubrosaNotJson`, not with a red.
+/// stops with `SubrosaNotJson`, not with a red. Every name of the
+/// template's own carries the reserved prefix (`SR_`, `sr_`; pass 11):
+/// the project's function comes in under the alias `sr_call`, so no name
+/// of the project, whatever it is, takes the place of one of the template.
 const JS_TEMPLATE: &str = r####"// Written by Sub Rosa from the check author's answer: one call on the
 // contested input, one assertion. Not the author's code.
-import { test } from "node:test";
-import assert from "node:assert/strict";
-import { {call} } from {module};
+import { test as sr_test } from "node:test";
+import sr_assert from "node:assert/strict";
+import { {call} as sr_call } from {module};
 
-const ARGS = JSON.parse({args});
-const WANT = JSON.parse({want});
-const RUNNER = new Set([Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError]);
+const SR_ARGS = JSON.parse({args});
+const SR_WANT = JSON.parse({want});
+const SR_RUNNER = new Set([Error, TypeError, RangeError, SyntaxError, ReferenceError, EvalError, URIError]);
 
 class SubrosaNotJson extends Error {
   constructor(why) {
@@ -481,7 +488,7 @@ class SubrosaNotJson extends Error {
   }
 }
 
-function plain(value) {
+function sr_plain(value) {
   if (value === null || typeof value === "string" || typeof value === "boolean") {
     return value;
   }
@@ -497,7 +504,7 @@ function plain(value) {
       if (!(index in value)) {
         throw new SubrosaNotJson("a hole in an array");
       }
-      items.push(plain(value[index]));
+      items.push(sr_plain(value[index]));
     }
     return items;
   }
@@ -506,33 +513,33 @@ function plain(value) {
     if (proto !== Object.prototype && proto !== null) {
       throw new SubrosaNotJson("an object JSON does not say");
     }
-    return Object.fromEntries(Object.keys(value).map((key) => [key, plain(value[key])]));
+    return Object.fromEntries(Object.keys(value).map((key) => [key, sr_plain(value[key])]));
   }
   throw new SubrosaNotJson("a value JSON does not say: " + typeof value);
 }
 
-function outcome() {
+function sr_outcome() {
   let got;
   try {
-    got = {call}(...ARGS);
+    got = sr_call(...SR_ARGS);
   } catch (error) {
-    if (!(error instanceof Error) || RUNNER.has(error.constructor) || error.name === "SubrosaBoundary") {
+    if (!(error instanceof Error) || SR_RUNNER.has(error.constructor) || error.name === "SubrosaBoundary") {
       throw error;
     }
     const names = [];
     for (let proto = Object.getPrototypeOf(error); proto; proto = Object.getPrototypeOf(proto)) {
       names.push(proto.constructor?.name);
     }
-    if ("raises" in WANT && names.includes(WANT.raises)) {
-      return { raises: WANT.raises };
+    if ("raises" in SR_WANT && names.includes(SR_WANT.raises)) {
+      return { raises: SR_WANT.raises };
     }
     return { raises: error.name };
   }
-  return { returns: plain(got) };
+  return { returns: sr_plain(got) };
 }
 
-test("subrosa round", () => {
-  assert.deepStrictEqual(outcome(), WANT);
+sr_test("subrosa round", () => {
+  sr_assert.deepStrictEqual(sr_outcome(), SR_WANT);
 });
 "####;
 
