@@ -176,7 +176,10 @@ UNFRAMED_MCP = {
     # applies a rewrite only inside that call's step. `git_read` (lot C3.2,
     # sixth pass) reads git through the app's confined git, and writes
     # nothing.
+    # `ask_oracle` (lot C8.6) writes nothing: it asks a model for advice and
+    # charges the run's budget; the run's guards still check its call.
     "subrosa_code": (
+        "ask_oracle",
         "find_symbol",
         "git_read",
         "structural_rewrite",

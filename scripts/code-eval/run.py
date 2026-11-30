@@ -15,7 +15,8 @@ task's `--budget-per-task` before starting it (lot C8.1, pass 6): a task
 starts only when the total left, after what was spent and what the tasks
 in flight reserved, holds a whole task's budget, so the series never goes
 over the total. Re-running the same command resumes: tasks already scored
-in `--out` are skipped.
+in `--out` are skipped. A task whose run broke on the bench's side is run
+again once, and the new record replaces the broken one (it carries `resumed`).
 """
 
 from __future__ import annotations
@@ -97,7 +98,7 @@ def run_one(task, pass_index: int, engine, run_name: str, slot: int) -> dict:
 
 
 def spent(path: Path) -> float:
-    return sum(r.get("cost_usd") or 0.0 for r in results.read(path))
+    return sum((r.get("cost_usd") or 0.0) + (r.get("resumed_cost_usd") or 0.0) for r in results.read(path))
 
 
 def main(argv: list[str] | None = None, engine_factory=engines.make) -> int:
@@ -148,7 +149,11 @@ def main(argv: list[str] | None = None, engine_factory=engines.make) -> int:
                 record = run_one(task, pass_index, engine, run_name, slot)
             finally:
                 slots.put(slot)
-            results.append(out, record)
+            if results.bench_error_of(out, task.id, pass_index):
+                # A retry replaces the broken record, once (lot C8.6).
+                results.resume(out, record)
+            else:
+                results.append(out, record)
         finally:
             if args.max_total_usd is not None:
                 with reserving:

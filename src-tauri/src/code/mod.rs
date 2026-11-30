@@ -62,6 +62,9 @@
 //! - `provenance` (desktop): the run's journal appended to only, chained
 //!   by hash and signed by this device's key, exported as a git note and
 //!   verified offline (lot C8.2, ADR-0131).
+//! - `router` (desktop): the written rules that choose a model per step, never
+//!   below the run's privacy, and the `ask_oracle` tool, advice counted to
+//!   the run's budget (lot C8.6, ADR-0149).
 //! - `bundle` (desktop): a finished run as one encrypted file, replayed or
 //!   resumed on another machine (lot C8.8, ADR-0143).
 //! - `learned` (desktop): rules distilled from the person's review, proposed
@@ -116,6 +119,8 @@ pub mod prompts;
 pub mod provenance;
 #[cfg(desktop)]
 pub mod repo_git;
+#[cfg(desktop)]
+pub mod router;
 #[cfg(desktop)]
 pub mod rules;
 #[cfg(desktop)]

@@ -61,12 +61,18 @@ const MAX_TICKETS: usize = 64;
 
 struct Ticket {
     root: PathBuf,
+    /// The runtime spawn the ticket was issued for (lot C8.6): who an MCP
+    /// call of this ticket's token is, for the tools that charge a run.
+    spawn: Option<String>,
     /// The token its last claim bought.
     token: Option<String>,
     at: Instant,
 }
 
 static TICKETS: LazyLock<Mutex<HashMap<String, Ticket>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The spawn each live token was bought for.
+static TOKEN_SPAWNS: LazyLock<Mutex<HashMap<String, String>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 /// Live tokens and their folder.
 static TOKENS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
@@ -87,6 +93,11 @@ fn random() -> String {
 
 /// A ticket for `folder` (canonical), for one runtime.
 pub fn issue_ticket(folder: &Path) -> String {
+    issue_ticket_for(folder, None)
+}
+
+/// A ticket for `folder`, for the runtime spawn `spawn`.
+pub fn issue_ticket_for(folder: &Path, spawn: Option<String>) -> String {
     let ticket = random();
     let mut tickets = lock(&TICKETS);
     while tickets.len() >= MAX_TICKETS {
@@ -99,12 +110,14 @@ pub fn issue_ticket(folder: &Path) -> String {
         };
         if let Some(token) = tickets.remove(&oldest).and_then(|kept| kept.token) {
             lock(&TOKENS).remove(&token);
+            lock(&TOKEN_SPAWNS).remove(&token);
         }
     }
     tickets.insert(
         ticket.clone(),
         Ticket {
             root: folder.to_path_buf(),
+            spawn,
             token: None,
             at: Instant::now(),
         },
@@ -121,9 +134,22 @@ fn claim(ticket: &str) -> Option<(String, PathBuf)> {
     let mut tokens = lock(&TOKENS);
     if let Some(previous) = kept.token.replace(token.clone()) {
         tokens.remove(&previous);
+        lock(&TOKEN_SPAWNS).remove(&previous);
     }
     tokens.insert(token.clone(), kept.root.clone());
+    if let Some(spawn) = &kept.spawn {
+        lock(&TOKEN_SPAWNS).insert(token.clone(), spawn.clone());
+    }
     Some((token, kept.root.clone()))
+}
+
+/// The runtime spawn a bearer token was bought for, when its ticket named
+/// one (a token the folder check has already accepted).
+#[must_use]
+pub fn spawn_of_token(authorization: Option<&str>) -> Option<String> {
+    folder_of(authorization)?;
+    let given = authorization?.strip_prefix("Bearer ")?;
+    lock(&TOKEN_SPAWNS).get(given).cloned()
 }
 
 /// The folder a bearer token was granted.
@@ -185,16 +211,17 @@ pub fn apply_env(command: &mut std::process::Command, working_dir: Option<&Path>
     };
     // This spawn (named just before, by the code service) runs in this
     // folder: its plugin's token acts only on runs of it.
-    if let Some(spawn) = command
+    let spawn = command
         .get_envs()
         .find(|(key, _)| *key == crate::code::service::SPAWN_ENV)
         .and_then(|(_, value)| value)
-    {
-        crate::code::service::bind_spawn_folder(&spawn.to_string_lossy(), &folder);
+        .map(|value| value.to_string_lossy().into_owned());
+    if let Some(spawn) = &spawn {
+        crate::code::service::bind_spawn_folder(spawn, &folder);
     }
     command
         .env(URL_ENV, coordinates.tools_url())
-        .env(TICKET_ENV, issue_ticket(&folder));
+        .env(TICKET_ENV, issue_ticket_for(&folder, spawn));
 }
 
 /// The open step of a `structural_rewrite_apply` call: the run that
@@ -424,6 +451,10 @@ pub async fn route(
             }
             Err(answer) => answer,
         },
+        // The oracle (lot C8.6): advice charged to the run of this folder.
+        "/structure/oracle" => {
+            crate::code::router::service_route::ask(spawn_of_token(authorization), raw).await
+        }
         _ => (404, json!({"error": "no such route"})),
     })
 }

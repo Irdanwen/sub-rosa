@@ -153,8 +153,13 @@ const READ_TOOLS: &[&str] = &["read_file", "search_files"];
 /// - `todo`: the run's todo list, kept by the runtime;
 /// - `web_search`: a search, under the egress rules;
 /// - the code MCP's reads: its symbols and structural search (never its
-///   rewrites, which change files).
+///   rewrites, which change files);
+/// - `ask_oracle`: advice from a stronger model (lot C8.6, second pass). It
+///   writes nothing and spends from the run's own budget, under the same
+///   floor and the same hold as in Build, so planning is where it is most
+///   useful (ADR-0149, addendum).
 pub const PLAN_READ_ONLY_TOOLS: &[&str] = &[
+    "mcp__subrosa_code__ask_oracle",
     "clarify",
     "todo",
     "web_search",
@@ -167,7 +172,10 @@ pub const PLAN_READ_ONLY_TOOLS: &[&str] = &[
 /// What a run held by a phone instruction may still call (lot C6.3).
 #[must_use]
 pub fn reads_only(tool: &str) -> bool {
-    READ_TOOLS.contains(&tool) || PLAN_READ_ONLY_TOOLS.contains(&tool)
+    // A run held by a phone instruction changes nothing, and spends nothing
+    // either: the oracle, which Plan allows, waits for the person's answer.
+    tool != crate::code::router::window::TOOL
+        && (READ_TOOLS.contains(&tool) || PLAN_READ_ONLY_TOOLS.contains(&tool))
 }
 
 /// What a call of Plan asks, as the plugin read it.
@@ -209,7 +217,7 @@ pub fn plan_gate(mode: Mode, call: &PlanCall<'_>, root: Option<&Path>) -> Option
         ));
     }
     Some(refusal(
-        "Plan mode reads only: no command or code runs. Read with read_file and search_files, write the plan to .subrosa/plan.md, and stop; the person approves it to switch to Build.",
+        "Plan mode reads only: no command or code runs. Read with read_file and search_files, write the plan to .subrosa/plan.md, and stop; the person approves it to switch to Build. You may ask the oracle for advice on the plan: it writes nothing and counts to this run's budget.",
     ))
 }
 

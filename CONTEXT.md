@@ -2228,6 +2228,16 @@ never runs the repository's hooks: the person runs them by committing
 from their terminal (the panel copies the message, never a command).
 _Avoid:_ "source control", "the agent commits".
 
+**Router** and **oracle** (lot C8.6, ADR-0149) — the router chooses a model
+for a step of a run (`explore`, `plan`, `debug`, `edit`, `verdict`) from
+written rules and the live catalog; privacy is its **floor** (never below the
+run's own model, a TEE for a secret) and cost never buys it down. A model
+passed over is named with its cause; none remains, a refusal says so. The
+**oracle** is the `ask_oracle` tool: advice from a stronger model, its
+ceiling held on the run's budget before the call, its answer untrusted text
+(`agent`) that approves and grants nothing.
+_Avoid:_ "fallback model", "smart routing", "the oracle decides".
+
 **Meeting spec** — what a meeting note's transcript gives a code run (lot
 C8.4, ADR-0146): its decisions, constraints, acceptance criteria, open
 questions and the files it points at, as fields. A model proposes it on the

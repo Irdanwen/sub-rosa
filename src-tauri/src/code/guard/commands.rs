@@ -145,18 +145,27 @@ pub(crate) async fn attach(app: &AppHandle, session_id: &str, run_id: &str) {
     if super::guard_for(session_id).is_some_and(|guard| guard.run_id == run_id) {
         return;
     }
-    let (budget, spent) = match crate::commands::repositories(app).await {
-        Ok(repos) => match runs::get(&repos.pool, run_id).await {
-            Ok(Some(row)) => (row.budget_usd, row.spent_usd),
-            _ => (None, 0.0),
-        },
-        Err(_) => (None, 0.0),
+    let row = match crate::commands::repositories(app).await {
+        Ok(repos) => runs::get(&repos.pool, run_id).await.ok().flatten(),
+        Err(_) => None,
     };
+    register_from_row(session_id, run_id, row.as_ref());
+}
+
+/// What `attach` registers, from the row it read: the guard of that row (its
+/// budget and what it spent), under the chat's session.
+pub(crate) fn register_from_row(session_id: &str, run_id: &str, row: Option<&runs::CodeRun>) {
+    super::register(session_id, guard_of_row(run_id, row));
+}
+
+/// The guard of an app run from its row. An app run is created with no
+/// budget of its own (`start_app_run`), and is guarded at the default one
+/// until the person sets another: so it always has a ceiling, and the oracle
+/// counts against it (lot C8.6, third pass).
+pub(crate) fn guard_of_row(run_id: &str, row: Option<&runs::CodeRun>) -> Arc<RunGuard> {
+    let (budget, spent) = row.map_or((None, 0.0), |row| (row.budget_usd, row.spent_usd));
     let budget = budget.unwrap_or(DEFAULT_APP_BUDGET_USD);
-    super::register(
-        session_id,
-        Arc::new(RunGuard::new(run_id, Driver::App, Some(budget), spent)),
-    );
+    Arc::new(RunGuard::new(run_id, Driver::App, Some(budget), spent))
 }
 
 /// Code mode is off for the chat: its run has no guard any more.
