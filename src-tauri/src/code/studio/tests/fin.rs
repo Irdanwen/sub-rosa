@@ -301,8 +301,8 @@ fn an_answer_without_a_picture_says_the_same_thing_in_the_flag_and_the_sentence(
             !stated,
             "{model}: {kind:?}"
         );
-        let counted = if stated { 0.01 } else { 0.01 };
-        assert_eq!(answer["cost_usd"], counted, "{model}");
+        // Counted either way: the stated cost is the quote's, or the quote.
+        assert_eq!(answer["cost_usd"], 0.01, "{model}");
         assert!((run.guard.spent_usd() - 0.01).abs() < 1e-9, "{model}");
         assert!(!run.root.join("ios").exists(), "{model}: wrote something");
     }
@@ -416,8 +416,10 @@ fn the_kept_folder_is_swept_at_the_start_but_never_a_live_quotes() {
 #[test]
 fn the_kept_folder_has_a_ceiling_in_number_and_in_size() {
     assert_eq!(studio::MAX_KEPT_FILES, 32);
-    assert!(studio::MAX_KEPT_BYTES >= 64 * 1024 * 1024);
-    assert!(studio::MAX_KEPT_BYTES <= 512 * 1024 * 1024);
+    const {
+        assert!(studio::MAX_KEPT_BYTES >= 64 * 1024 * 1024);
+        assert!(studio::MAX_KEPT_BYTES <= 512 * 1024 * 1024);
+    }
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("studio-kept");
     std::fs::create_dir_all(&folder).unwrap();
