@@ -130,8 +130,8 @@ pub struct Seen {
 
 /// What the app's merges changed, folder by folder: a merge in one folder is
 /// no business of a turn in another.
-static MERGES: LazyLock<Mutex<Vec<(String, BTreeSet<String>)>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
+type Merged = Vec<(String, BTreeSet<String>)>;
+static MERGES: LazyLock<Mutex<Merged>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// The app merged into `root`: these names changed in the person's tree by
 /// its own hand.

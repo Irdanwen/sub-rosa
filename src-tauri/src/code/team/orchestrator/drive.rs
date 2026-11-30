@@ -721,7 +721,7 @@ async fn turn<E: Effects>(
             attempt: step.attempt,
             turn: step.turn,
             role: step.role,
-            tree: tree,
+            tree,
             paid: true,
             wanted_usd: wanted,
             floor_usd: floor,

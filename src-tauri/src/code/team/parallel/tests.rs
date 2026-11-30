@@ -936,7 +936,8 @@ async fn the_git_folders_rules_are_printed_whole_and_compared_with_the_start() {
     write(&second.path(), "src/b.rs", "pub fn b() -> u32 { 2 }\n");
     trees::commit_work(&b.data, &second, "work").unwrap();
     assert_eq!(look(&marks).escapes, vec![], "the app's git is not a write");
-    let cases: Vec<(&str, Box<dyn Fn()>, Box<dyn Fn()>)> = vec![
+    type Step = Box<dyn Fn()>;
+    let cases: Vec<(&str, Step, Step)> = vec![
         (
             "config",
             Box::new({
