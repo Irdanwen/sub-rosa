@@ -277,7 +277,7 @@ fn every_launch_asks_the_folder_before_the_run_s_row() {
             "commands.rs",
             include_str!("../commands.rs"),
             "pub(crate) async fn ensure_live(",
-            "runs::get(",
+            "followed_row(",
         ),
         (
             "cli/timeline.rs",

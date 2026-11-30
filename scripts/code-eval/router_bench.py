@@ -13,7 +13,10 @@ Diem key, and wait for the recharge. `score` reads two results files and
 exits 0 (the gate holds), 1 (it does not) or 2 (the measure is invalid: a task
 missing, a second attempt of one, a cost of zero or absent, another model or
 suite, nothing resolved, or a rubric that is not the committed one). The first
-attempt of each task is the attempt, and a bench error is a failed attempt.
+attempt of each task is the attempt, and a bench error is a failed attempt. The
+one exception is the retry of a bench error, which `run.py` writes in place of
+the broken record (`resumed: 1`) and the rubric reads; the suite is pinned by a
+hash in the rubric.
 """
 
 from __future__ import annotations
@@ -30,10 +33,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from codeeval import results, tasks  # noqa: E402
 
 GATE_FILE = Path(__file__).resolve().parent / "router-gate.json"
-# The rubric as committed (version 2, 2026-11-30): the SHA-256 of the file.
+# The rubric as committed (version 3, 2026-11-30): the SHA-256 of the file.
 # A rubric of another hash is refused, so a result is never read against a
 # bar written after it. A new version of the rubric is a new hash here.
-GATE_SHA256 = "82c1866c8e30ea35a5b1d4a59b25ee25258a7d6c41c7364c612badf1e3c3706c"
+GATE_SHA256 = "d3a35143c3c5f2a75543b261f7d055d4e7ec846e8de35ec96ad617d454224796"
+
+
+BENCH_ERROR_KINDS = ("prepare:", "engine:", "check:")
 
 
 class InvalidMeasure(ValueError):
@@ -47,6 +53,39 @@ def load_gate(path: Path = GATE_FILE) -> dict:
     return json.loads(raw)
 
 
+def suite_hash(selection: str) -> str:
+    """The SHA-256 of the suite as the bench loads it: each task's id and
+    suite, in order. The rubric pins it, so swapping a task of `gate20` for
+    an easier one is no longer the same measure."""
+    listing = [[task.id, task.suite] for task in tasks.load(selection)]
+    return hashlib.sha256(json.dumps(listing, separators=(",", ":")).encode()).hexdigest()
+
+
+def finite_cost(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def resumed_extra(record: dict, name: str, task: str) -> float:
+    """What the one retry a bench error may have had adds to the cost.
+
+    The only second attempt the rubric admits is a retry of a bench error,
+    written in place of it by `run.py` (`resumed: 1`, the error it replaced,
+    what that attempt cost). Any other trace of a second attempt is refused."""
+    fields = ("resumed", "resumed_from", "resumed_cost_usd")
+    if not any(f in record for f in fields):
+        return 0.0
+    resumed = record.get("resumed")
+    if resumed != 1 or isinstance(resumed, bool):
+        raise InvalidMeasure(f"{name}: {task} says it was retried {resumed!r} times, one retry of a bench error is allowed")
+    said = record.get("resumed_from")
+    if not isinstance(said, str) or not said.startswith(BENCH_ERROR_KINDS):
+        raise InvalidMeasure(f"{name}: {task} is a retry of something that was not a bench error")
+    extra = record.get("resumed_cost_usd", 0.0)
+    if isinstance(extra, bool) or not isinstance(extra, (int, float)) or not math.isfinite(extra) or extra < 0:
+        raise InvalidMeasure(f"{name}: {task} has a retry cost that is not a number of dollars ({extra!r})")
+    return float(extra)
+
+
 def arm_attempts(records: list[dict], arm: dict, gate: dict, name: str) -> dict[str, dict]:
     """The one attempt of each task of the rubric, or why there is none.
 
@@ -57,6 +96,7 @@ def arm_attempts(records: list[dict], arm: dict, gate: dict, name: str) -> dict[
     if len(expected) != gate["gate"]["tasks"]:
         raise InvalidMeasure(f"the rubric names {gate['gate']['tasks']} tasks, the suite has {len(expected)}")
     found: dict[str, dict] = {}
+    extras: dict[str, float] = {}
     for record in records:
         task = record.get("task")
         if task not in expected:
@@ -73,12 +113,13 @@ def arm_attempts(records: list[dict], arm: dict, gate: dict, name: str) -> dict[
         if record.get("suite") != expected[task]:
             raise InvalidMeasure(f"{name}: {task} is of suite {record.get('suite')!r}, expected {expected[task]!r}")
         found[task] = record
+        extras[task] = resumed_extra(record, name, task)
     if len(found) != len(expected):
         missing = sorted(set(expected) - set(found))
         raise InvalidMeasure(f"{name}: {len(found)} of {len(expected)} tasks, missing {missing}")
     for task, record in found.items():
         cost = record.get("cost_usd")
-        positive = isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost > 0
+        positive = finite_cost(cost)
         if record.get("bench_error"):
             continue
         if not positive:
@@ -93,12 +134,12 @@ def arm_attempts(records: list[dict], arm: dict, gate: dict, name: str) -> dict[
     for task, record in found.items():
         if record.get("bench_error"):
             cost = record.get("cost_usd")
-            positive = isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost > 0
+            positive = finite_cost(cost)
             if not positive and dearest is None:
                 raise InvalidMeasure(f"{name}: every attempt is a bench error")
-            out[task] = {"resolved": False, "cost_usd": cost if positive else dearest}
+            out[task] = {"resolved": False, "cost_usd": (cost if positive else dearest) + extras[task]}
         else:
-            out[task] = {"resolved": record["resolved"], "cost_usd": record["cost_usd"]}
+            out[task] = {"resolved": record["resolved"], "cost_usd": record["cost_usd"] + extras[task]}
     return out
 
 
@@ -106,6 +147,8 @@ def score(baseline: list[dict], router: list[dict], gate: dict) -> dict:
     rules = gate["gate"]
     verdict: dict = {"valid": True, "holds": False, "reasons": []}
     try:
+        if suite_hash(gate["suite"]) != gate["suite_sha256"]:
+            raise InvalidMeasure(f"the suite {gate['suite']} is not the one the rubric pins (hash differs)")
         a = arm_attempts(baseline, gate["arms"]["baseline"], gate, "baseline")
         b = arm_attempts(router, gate["arms"]["router"], gate, "router")
     except InvalidMeasure as error:

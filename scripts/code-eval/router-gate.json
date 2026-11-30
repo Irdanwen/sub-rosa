@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "written": "2026-11-29",
   "about": "The rubric of the router's gate (lot C8.6, plan idea 6), committed BEFORE any paid run of it. Two arms on the same 20 tasks of the gate20 suite: the baseline runs the whole task on one model, the router arm runs it on the cheaper code model and lets the agent ask the oracle (a stronger model of at least the run's own privacy, counted to the run). The gate is read by router_bench.py score. Nothing here is changed after seeing a result: a change is a new version, dated.",
   "suite": "gate20",
@@ -28,9 +28,9 @@
     "paired_tasks_min": 18,
     "note": "With 20 attempts one task is 5 points, so within 2 points means the router arm resolves no fewer tasks than the baseline. Cost per resolved task is the arm's total cost, the oracle's included (it joins the run's ledger), divided by the tasks it resolved. An arm that resolves nothing has no cost per resolved task: the gate is invalid, not passed.",
     "tasks": 20,
-    "attempts": "Exactly one record per task of gate20, of pass 1, in each arm: the first attempt is the attempt. A journal with two records for one task (a re-run) is refused as invalid.",
+    "attempts": "Exactly one record per task of gate20, of pass 1, in each arm: the first attempt is the attempt. A journal with two records for one task (a re-run) is refused as invalid. The one exception is the retry of a bench error (below).",
     "records": "Every record names the arm's own engine and model and the suite of its task, and carries a cost above zero (a resolved task that cost nothing is a cost that was not read). Anything else makes the measure invalid.",
-    "bench_error": "A record with a bench error counts as a FAILED attempt of its arm, never as a pair left out. Its cost is its own when it has one above zero, else the dearest attempt of its own arm."
+    "bench_error": "A record with a bench error counts as a FAILED attempt of its arm, never as a pair left out. Its cost is its own when it has one above zero, else the dearest attempt of its own arm. A bench error is retried ONCE by run.py, which writes the retry IN PLACE of the broken record, marked `resumed: 1` with the error it replaced (`prepare:`, `engine:` or `check:`) and what that attempt cost (`resumed_cost_usd`, added to the task's cost). Only a bench error is ever replaced: a task that resolved or failed is never run again. A second failure is final and counts as a failed attempt. Any other mark of a second attempt makes the measure invalid."
   },
   "spend": {
     "budget_per_task_usd": 0.5,
@@ -39,5 +39,6 @@
     "waits_for": "the balance recharge Morgan announced, read before the first call"
   },
   "revised": "2026-11-30",
-  "revision": "Version 2, written before any paid run of the gate (lot C8.6, second pass). The first version let a replay change the verdict: a re-run appended at the end replaced the first attempt, a cost of zero counted as free, records of another model or suite were scored, a bench error took a pair out, and `--gate` accepted another rubric. The rules below close each of them. The thresholds are unchanged."
+  "revision": "Version 2, written before any paid run of the gate (lot C8.6, second pass). The first version let a replay change the verdict: a re-run appended at the end replaced the first attempt, a cost of zero counted as free, records of another model or suite were scored, a bench error took a pair out, and `--gate` accepted another rubric. The rules below close each of them. The thresholds are unchanged. Version 3 (third pass): a bench error may be retried once, written in place of the broken record, and the rubric reads that one form; the suite gate20 is pinned by `suite_sha256` (each task's id and suite, in order). Thresholds unchanged, still before any paid run.",
+  "suite_sha256": "4fe960ed7d4f50ae16fb844a1ce44f30711a7656457657eb39684bb06c37815b"
 }

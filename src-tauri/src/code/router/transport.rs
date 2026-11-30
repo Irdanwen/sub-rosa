@@ -107,15 +107,24 @@ impl Operator for CarpeOperator {
 }
 
 /// What a request that did not come back says of the call: a connection
-/// that was refused (nothing left) is `Unreachable` and counts nothing; a
-/// line that went quiet or was cut AFTER the request was sent is
+/// that was refused or never made, whether it failed at once or ran out of
+/// time connecting (nothing was sent), is `Unreachable` and counts nothing;
+/// a line that went quiet or was cut AFTER the request was sent is
 /// `Timeout`, which counts the whole hold, because the operator may have
-/// billed it (lot C8.6, second pass, the rule of C8.9).
-fn send_failure(error: &reqwest::Error) -> Failure {
-    if error.is_connect() && !error.is_timeout() {
-        Failure::Unreachable
-    } else {
-        Failure::Timeout
+/// billed it (lot C8.6, the rule of C8.9; third pass: a connect timeout is
+/// nothing sent).
+pub(super) fn send_failure(error: &reqwest::Error) -> Failure {
+    failure_of(error.is_connect(), error.is_timeout())
+}
+
+/// The reading of [`send_failure`], on what the error says (tests reach it
+/// without making a network fail in a given way).
+pub(super) fn failure_of(connect: bool, timeout: bool) -> Failure {
+    match (connect, timeout) {
+        // Never connected, refused or out of time: nothing was sent.
+        (true, _) => Failure::Unreachable,
+        // Connected, then quiet or cut: the request was sent.
+        (false, _) => Failure::Timeout,
     }
 }
 

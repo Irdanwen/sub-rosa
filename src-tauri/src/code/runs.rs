@@ -73,6 +73,19 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// What the process must know of a run wherever it meets it, created or
+/// followed again after a restart (lot C8.6, third pass): the model its
+/// verdicts must differ from, and the database its oracle questions are
+/// counted in (the run's own row, so a restart never gives them back). One
+/// function for both, so a run found live is never less known than one just
+/// created.
+pub fn adopt(pool: &SqlitePool, run_id: &str, model: Option<&str>) {
+    if let Some(model) = model {
+        crate::code::router::author::note(run_id, model);
+    }
+    crate::code::router::oracle::use_pool(pool.clone());
+}
+
 /// Inserts the run, or leaves an existing one as it is (a resumed run).
 /// The `WHERE NOT EXISTS` keeps a resumed run's insert from reaching the
 /// trigger of 086 that refuses to replace a run with a provenance journal
@@ -104,13 +117,7 @@ pub async fn create(pool: &SqlitePool, run: &NewRun<'_>) -> Result<(), AppError>
     .map_err(failed)?
     .rows_affected()
         > 0;
-    // The model a verdict must differ from (lot C8.6).
-    if let Some(model) = run.model {
-        crate::code::router::author::note(run.id, model);
-    }
-    // The oracle counts a run's questions in the run's own row (lot C8.6,
-    // second pass): the database every run is written in.
-    crate::code::router::oracle::use_pool(pool.clone());
+    adopt(pool, run.id, run.model);
     // A new run opens its provenance journal (lot C8.2, ADR-0131); a
     // resumed one goes on with its own.
     if inserted {

@@ -81,7 +81,7 @@ impl Error {
     pub fn sentence(&self) -> String {
         match self {
             Self::Invalid(why) => why.clone(),
-            Self::NoBudget => crate::tr!("The oracle needs a run with a budget: this run has none to count it against."),
+            Self::NoBudget => crate::tr!("The oracle needs a run with a budget: this run has none to count it against. Set one in the run bar (Run budget in dollars), then ask again."),
             Self::NoCatalog => crate::tr!("The oracle could not read the list of models now, so it asked none."),
             Self::TooMany => crate::tr!("This run has used all its oracle questions."),
             Self::TooLarge { ceiling_usd, cap_usd } => crate::tr!(
@@ -117,9 +117,15 @@ const OUTPUT_ALLOWANCE: u64 = 1024;
 
 /// The margin over the table's price an answer's tokens are counted at
 /// when the operator's own figure cannot be trusted (an absent, zero,
-/// negative or unreadable header): the operator may add its own margin to
-/// the model's price, and a count too low is worse than one too high.
+/// negative or unreadable header, or one under the tokens' price): the
+/// operator may add its own margin to the model's price, and a count too low
+/// is worse than one too high. A readable figure at least the tokens' price
+/// is counted as it is.
 pub const ESTIMATE_FACTOR: f64 = 1.25;
+
+/// Less than a micro-dollar, the resolution of the operator's figure: a
+/// figure equal to the tokens' price is not under it for a rounding error.
+const HEADER_TOLERANCE_USD: f64 = 1e-9;
 
 /// Whether a failure leaves the operator possibly having billed the call:
 /// no answer in time, an answer it could not read, a line cut after the
@@ -133,9 +139,10 @@ pub fn counted_in_full(failure: &Failure) -> bool {
 /// What a reply is counted at, never less than it may have cost. The
 /// operator's figure counts only when it is a positive number (the judge's
 /// reading of the header marks a missing, negative or unreadable one as
-/// `estimated`, and a zero is no price); it is never believed alone: the
-/// answer's own tokens at the table's price, with the margin, are the other
-/// side of a maximum. With no usage and no figure, the whole hold.
+/// `estimated`, and a zero is no price) and is at least the answer's own
+/// tokens at the table's price; any other figure is replaced by those tokens
+/// at that price with the margin. With no usage and no figure, the whole
+/// hold.
 #[must_use]
 #[allow(clippy::cast_precision_loss, reason = "token counts are small")]
 pub fn counted_usd(
@@ -162,9 +169,16 @@ pub fn counted_usd(
     } else {
         reply.completion_tokens
     };
-    let estimate =
-        (prompt as f64 * rates.0 + completion as f64 * rates.1) / 1_000_000.0 * ESTIMATE_FACTOR;
-    header.map_or(estimate, |header| header.max(estimate))
+    let tokens_usd = (prompt as f64 * rates.0 + completion as f64 * rates.1) / 1_000_000.0;
+    match header {
+        // A readable, positive figure at least the tokens' price is the
+        // operator's own bill: counted as it is, with no margin (lot C8.6,
+        // third pass).
+        Some(header) if header + HEADER_TOLERANCE_USD >= tokens_usd => header,
+        // Missing, unreadable, zero, or under the tokens' price: the tokens
+        // at the table's price, with the margin.
+        _ => tokens_usd * ESTIMATE_FACTOR,
+    }
 }
 
 static CALLS: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(|| Mutex::new(HashMap::new()));

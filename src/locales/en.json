@@ -6109,7 +6109,7 @@
   "The oracle did not answer ({failure}). Nothing else was tried.": "The oracle did not answer ({failure}). Nothing else was tried.",
   "The oracle did not answer ({failure}). The operator may have billed this question, so it was counted in full. Nothing else was tried.": "The oracle did not answer ({failure}). The operator may have billed this question, so it was counted in full. Nothing else was tried.",
   "The oracle gives advice for a plan or a bug, nothing else.": "The oracle gives advice for a plan or a bug, nothing else.",
-  "The oracle needs a run with a budget: this run has none to count it against.": "The oracle needs a run with a budget: this run has none to count it against.",
+  "The oracle needs a run with a budget: this run has none to count it against. Set one in the run bar (Run budget in dollars), then ask again.": "The oracle needs a run with a budget: this run has none to count it against. Set one in the run bar (Run budget in dollars), then ask again.",
   "The oracle's model has no price.": "The oracle's model has no price.",
   "The original note is no longer available. Your saved reference has been kept.": "The original note is no longer available. Your saved reference has been kept.",
   "The other members see this name. It is encrypted like everything else.": "The other members see this name. It is encrypted like everything else.",

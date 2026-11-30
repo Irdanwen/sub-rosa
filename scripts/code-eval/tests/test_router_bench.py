@@ -195,3 +195,64 @@ def test_the_plan_prints_two_commands_and_runs_nothing(capsys):
     assert rb.main(["plan"]) == 0
     out = capsys.readouterr().out
     assert out.count("run.py") == 2 and "not run" in out
+
+
+# --- third pass: a bench error is retried once, and the suite is pinned --------
+
+
+def test_the_suite_is_pinned_by_a_hash_in_the_rubric(monkeypatch):
+    assert GATE["suite_sha256"] == rb.suite_hash("gate20")
+    # One task swapped for another of the bench: not the same measure.
+    real = rb.tasks.load
+
+    def swapped(selection):
+        listing = real(selection)
+        other = next(t for t in real("all") if t.id not in {x.id for x in listing})
+        return [other, *listing[1:]]
+
+    monkeypatch.setattr(rb.tasks, "load", swapped)
+    verdict = rb.score(arm(10, 1.0), router(10, 0.3), GATE)
+    assert not verdict["valid"]
+    assert "hash differs" in verdict["reasons"][0]
+
+
+def retried(records: list[dict], index: int, **fields) -> None:
+    """Makes records[index] what run.py writes for the retry of a bench error."""
+    records[index].update(
+        {"resumed": 1, "resumed_from": "engine: the bench broke", "resumed_cost_usd": 0.2}, **fields
+    )
+
+
+def test_the_retry_of_a_bench_error_is_scored_with_the_broken_attempts_cost():
+    rout = router(10, 0.3)
+    retried(rout, 0)
+    verdict = rb.score(arm(10, 1.0), rout, GATE)
+    assert verdict["valid"], verdict
+    assert abs(verdict["cost_per_resolved"]["router"] - (0.3 * 20 + 0.2) / 10) < 1e-9
+
+
+def test_a_retry_that_failed_again_is_a_failed_attempt():
+    rout = router(10, 0.3)
+    retried(rout, 3, bench_error="check: broke again", resolved=None, cost_usd=None)
+    verdict = rb.score(arm(10, 1.0), rout, GATE)
+    assert verdict["valid"] and verdict["paired"] == 20
+
+
+def test_any_other_second_attempt_is_still_refused():
+    for fields in (
+        {"resumed": 2},
+        {"resumed": True},
+        {"resumed": 1, "resumed_from": ""},
+        {"resumed": 1, "resumed_from": "resolved: yes"},
+        {"resumed": 1, "resumed_from": "engine: x", "resumed_cost_usd": -1},
+        {"resumed": 1, "resumed_from": "engine: x", "resumed_cost_usd": float("nan")},
+        {"resumed_from": "engine: x"},
+        {"resumed_cost_usd": 0.1},
+    ):
+        rout = router(10, 0.3)
+        rout[0].update(fields)
+        assert not rb.score(arm(10, 1.0), rout, GATE)["valid"], fields
+    # Two records for one task stay refused, retry mark or not.
+    rout = router(10, 0.3)
+    again = dict(rout[0], resumed=1, resumed_from="engine: x", resumed_cost_usd=0.0)
+    assert not rb.score(arm(10, 1.0), rout + [again], GATE)["valid"]

@@ -18,7 +18,7 @@ use crate::redacted::Redacted;
 
 // --- a fake operator that keeps what it is sent -----------------------------
 
-enum Wire {
+pub(super) enum Wire {
     Json {
         status: u16,
         headers: Vec<(String, String)>,
@@ -28,8 +28,8 @@ enum Wire {
     Partial,
 }
 
-struct Server {
-    port: u16,
+pub(super) struct Server {
+    pub(super) port: u16,
     seen: Arc<Mutex<Vec<serde_json::Value>>>,
     stop: Arc<AtomicBool>,
 }
@@ -108,7 +108,9 @@ fn handle(
 }
 
 impl Server {
-    fn start(script: impl Fn(usize) -> (Duration, Wire) + Send + Sync + 'static) -> Self {
+    pub(super) fn start(
+        script: impl Fn(usize) -> (Duration, Wire) + Send + Sync + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         listener.set_nonblocking(true).unwrap();
@@ -134,12 +136,12 @@ impl Server {
         Self { port, seen, stop }
     }
 
-    fn bodies(&self) -> Vec<serde_json::Value> {
+    pub(super) fn bodies(&self) -> Vec<serde_json::Value> {
         self.seen.lock().unwrap().clone()
     }
 }
 
-fn answer(prompt: u64, completion: u64) -> String {
+pub(super) fn answer(prompt: u64, completion: u64) -> String {
     serde_json::json!({
         "choices": [{"message": {"content": "Split the parser first."}}],
         "usage": {"prompt_tokens": prompt, "completion_tokens": completion}
@@ -147,7 +149,7 @@ fn answer(prompt: u64, completion: u64) -> String {
     .to_string()
 }
 
-fn ok(headers: Vec<(&str, &str)>, body: String) -> (Duration, Wire) {
+pub(super) fn ok(headers: Vec<(&str, &str)>, body: String) -> (Duration, Wire) {
     (
         Duration::ZERO,
         Wire::Json {
@@ -162,13 +164,13 @@ fn ok(headers: Vec<(&str, &str)>, body: String) -> (Duration, Wire) {
 }
 
 /// The product's real transport, the catalog scripted.
-struct Hybrid {
+pub(super) struct Hybrid {
     catalog: Vec<Candidate>,
     wire: CarpeOperator,
 }
 
 impl Hybrid {
-    fn new(port: u16, catalog: Vec<Candidate>) -> Self {
+    pub(super) fn new(port: u16, catalog: Vec<Candidate>) -> Self {
         let base = format!("http://127.0.0.1:{port}");
         Self {
             catalog,
@@ -188,7 +190,7 @@ impl Operator for Hybrid {
     }
 }
 
-fn cand(id: &str, privacy: Privacy, tools: bool, rates: (f64, f64)) -> Candidate {
+pub(super) fn cand(id: &str, privacy: Privacy, tools: bool, rates: (f64, f64)) -> Candidate {
     Candidate {
         id: id.into(),
         family: crate::council::seats::model_family(id),
@@ -199,7 +201,7 @@ fn cand(id: &str, privacy: Privacy, tools: bool, rates: (f64, f64)) -> Candidate
 }
 
 /// The real prices of 2026-11-30 (USD per million tokens).
-fn catalog() -> Vec<Candidate> {
+pub(super) fn catalog() -> Vec<Candidate> {
     vec![
         cand("claude-opus-5-5", Privacy::Anonymized, true, (2.2, 11.0)),
         cand("claude-haiku-5-5", Privacy::Anonymized, true, (0.2, 1.0)),
@@ -210,7 +212,7 @@ fn catalog() -> Vec<Candidate> {
     ]
 }
 
-fn guard(budget: f64) -> Arc<RunGuard> {
+pub(super) fn guard(budget: f64) -> Arc<RunGuard> {
     Arc::new(RunGuard::new("run-a86", Driver::App, Some(budget), 0.0))
 }
 
@@ -224,7 +226,7 @@ fn left(guard: &RunGuard) -> f64 {
     }
 }
 
-fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+pub(super) fn run<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -232,7 +234,7 @@ fn run<T>(future: impl std::future::Future<Output = T>) -> T {
         .block_on(future)
 }
 
-fn req(question: &str, context: &str) -> Request {
+pub(super) fn req(question: &str, context: &str) -> Request {
     Request {
         question: question.into(),
         context: context.into(),
@@ -240,7 +242,7 @@ fn req(question: &str, context: &str) -> Request {
     }
 }
 
-fn marks() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
+pub(super) fn marks() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
     let held = crate::code::rules::secret_sessions::TEST_FOLDER
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -254,9 +256,9 @@ fn marks() -> (std::sync::MutexGuard<'static, ()>, tempfile::TempDir) {
 }
 
 /// What 30 000 prompt and 4 000 answer tokens cost at Opus's table price.
-const REAL_USD: f64 = 30_000.0 * 2.2e-6 + 4_000.0 * 11.0e-6;
+pub(super) const REAL_USD: f64 = 30_000.0 * 2.2e-6 + 4_000.0 * 11.0e-6;
 
-fn counted_with(
+pub(super) fn counted_with(
     headers: Vec<(&'static str, &'static str)>,
     body: String,
     run_id: &str,

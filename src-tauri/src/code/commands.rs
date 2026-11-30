@@ -232,6 +232,30 @@ pub(crate) async fn start_app_run(
     Ok((run, base))
 }
 
+/// The row of a run followed again, and what the process learns from it: its
+/// mode (lot C2.5), and, as for a run just created, its author and the
+/// database its oracle questions are counted in (lot C8.6, third pass). A run
+/// that is no longer running is not followed.
+pub(crate) async fn followed_row(
+    pool: &sqlx_sqlite::SqlitePool,
+    run_id: &str,
+) -> Result<runs::CodeRun, AppError> {
+    match runs::get(pool, run_id).await? {
+        Some(row) if row.status == "running" => {
+            crate::code::surface::modes::remember(
+                run_id,
+                crate::code::surface::modes::Mode::parse(&row.mode),
+            );
+            runs::adopt(pool, run_id, row.model.as_deref());
+            Ok(row)
+        }
+        _ => Err(AppError::new(
+            "code_timeline_not_running",
+            "This run is over: Code mode stopped it.",
+        )),
+    }
+}
+
 /// The chat's run, followed again (after a restart, or after it was let go
 /// for being idle), or found followed. A run that is no longer running (Code
 /// mode stopped it) is not followed.
@@ -247,21 +271,7 @@ pub(crate) async fn ensure_live(
     }
     let pool = crate::commands::repositories(app).await?.pool.clone();
     crate::code::provenance::journal::require_locks(&pool).await?;
-    match runs::get(&pool, run_id).await? {
-        Some(row) if row.status == "running" => {
-            // The service learns the run's mode from its row (lot C2.5).
-            crate::code::surface::modes::remember(
-                run_id,
-                crate::code::surface::modes::Mode::parse(&row.mode),
-            );
-        }
-        _ => {
-            return Err(AppError::new(
-                "code_timeline_not_running",
-                "This run is over: Code mode stopped it.",
-            ))
-        }
-    }
+    followed_row(&pool, run_id).await?;
     let store = open_store(app, folder).await?;
     crate::code::surface::repos::note_data_dir(&data_dir(app)?);
     let watched = folder.to_path_buf();

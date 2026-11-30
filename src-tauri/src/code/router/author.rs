@@ -27,3 +27,12 @@ pub fn of(run_id: &str) -> Option<String> {
         .get(run_id)
         .cloned()
 }
+
+/// Forgets what this process noted of `run_id`, as a restart does (tests).
+#[cfg(test)]
+pub(crate) fn forget(run_id: &str) {
+    AUTHORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(run_id);
+}

@@ -25,6 +25,8 @@ pub mod window;
 #[cfg(test)]
 mod pass2_tests;
 #[cfg(test)]
+mod pass3_tests;
+#[cfg(test)]
 mod tests;
 
 use serde::Serialize;

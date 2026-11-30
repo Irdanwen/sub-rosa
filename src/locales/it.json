@@ -6109,7 +6109,7 @@
   "The oracle did not answer ({failure}). Nothing else was tried.": "L'oracolo non ha risposto ({failure}). Non è stato provato nient'altro.",
   "The oracle did not answer ({failure}). The operator may have billed this question, so it was counted in full. Nothing else was tried.": "L'oracolo non ha risposto ({failure}). L'operatore potrebbe aver fatturato questa domanda, quindi è stata conteggiata per intero. Non è stato provato nessun altro modello.",
   "The oracle gives advice for a plan or a bug, nothing else.": "L'oracolo dà un parere su un piano o su un bug, nient'altro.",
-  "The oracle needs a run with a budget: this run has none to count it against.": "L'oracolo ha bisogno di un'esecuzione con un budget: questa non ne ha uno su cui contare la domanda.",
+  "The oracle needs a run with a budget: this run has none to count it against. Set one in the run bar (Run budget in dollars), then ask again.": "L'oracolo ha bisogno di un'esecuzione con un budget: questa non ne ha uno su cui contare la domanda. Impostane uno nella barra dell'esecuzione (Budget dell'esecuzione in dollari) e riprova a chiedere.",
   "The oracle's model has no price.": "Il modello dell'oracolo non ha un prezzo.",
   "The original note is no longer available. Your saved reference has been kept.": "La nota originale non è più disponibile. La tua copia di riferimento è stata conservata.",
   "The other members see this name. It is encrypted like everything else.": "Gli altri membri vedono questo nome. È cifrato come tutto il resto.",
