@@ -250,6 +250,9 @@ fn a_place_blocked_after_the_quote_is_refused_before_the_card() {
     let prompt = "A teal anchor icon, blocked after the quote";
     let (_, quote) = run.quote(icon_request(prompt, "z-image-turbo"));
     let id = quote["id"].as_str().unwrap().to_string();
+    // A card nobody answers waits a second here, not minutes (a card that
+    // should not have been shown must not hold the test for 8 minutes).
+    studio::short_wait_for_tests(&id);
     std::fs::create_dir_all(run.root.join(FIRST)).unwrap();
     assert_eq!(run.step("begin", "call-way-after-1", &id)["tracked"], true);
     let (status, refused) = run.generate(&id).join().unwrap();
@@ -261,6 +264,7 @@ fn a_place_blocked_after_the_quote_is_refused_before_the_card() {
     assert!(paid_for(prompt).is_empty());
     assert_eq!(run.guard.spent_usd(), 0.0);
     let _ = run.step("end", "call-way-after-1", &id);
+    studio::SHORT_WAITS.lock().unwrap().remove(&id);
     // The way is clear: the same quote is shown, and made.
     std::fs::remove_dir_all(run.root.join(FIRST)).unwrap();
     let (_, made) = again(&run, &id, "call-way-after-2");
