@@ -19,6 +19,7 @@
 
 import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
+import { messageFromError } from "../errors";
 import {
   parseTurnRequest,
   TEAM_EVENT,
@@ -105,7 +106,7 @@ async function make(turn: TeamTurnRequest) {
       costUsd: null,
       inputTokens: null,
       outputTokens: null,
-      error: cause instanceof Error ? cause.message : String(cause),
+      error: messageFromError(cause),
     };
   }
   try {
