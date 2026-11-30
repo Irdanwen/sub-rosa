@@ -717,3 +717,46 @@ async fn a_tree_changed_after_its_last_turn_is_seen_before_a_merge_and_before_th
         .count();
     assert_eq!(builds, 1, "the second builder turn was never asked");
 }
+
+/// A parallel turn whose line holds no marks is read as an escape: the
+/// check fails closed, whatever the reply says.
+#[tokio::test]
+async fn a_turn_without_its_marks_counts_as_an_escape() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let fx = Effs::new(&b.data);
+    drive::drive(&b.pool, &fx, &b.mandate).await;
+    let asked = fx.script.last();
+    sqlx::query::query(
+        "UPDATE code_team_lines SET detail_json = json_remove(detail_json, '$.marks') WHERE id = ?",
+    )
+    .bind(&asked.line_id)
+    .execute(&b.pool)
+    .await
+    .unwrap();
+    let op = Operator_::default();
+    let out = executor::run_claimed(&b.pool, &op, &declared, &asked.line_id)
+        .await
+        .unwrap();
+    let last = drive::report_turn(
+        &b.pool,
+        &fx,
+        &crate::code::team::orchestrator::turns::TurnReport {
+            line_id: asked.line_id.clone(),
+            reply: out.reply,
+            session: out.session,
+            cost_usd: out.cost_usd,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(last, Drove::Waiting(_)), "{last:?}");
+    assert_eq!(
+        line_of(&b, &ids[0], LoopPhase::Checks).await,
+        vec![("check_author".to_string(), Some(Outcome::Escaped))]
+    );
+}
