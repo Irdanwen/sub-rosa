@@ -400,6 +400,7 @@ fn the_templates_own_names_carry_a_reserved_prefix() {
         r"(?m)^(?:(?:async\s+)?def|class|function|const|let|var)\s+([A-Za-z_$][\w$]*)|^([A-Za-z_][\w]*)\s*=|^import\s+(?:\{[^}]*\bas\s+([\w$]+)[^}]*\}|(?:[\w.]+\s+as\s+)?([\w$]+))|^from\s+\S+\s+import\s+[\w$]+\s+as\s+([\w$]+)",
     )
     .unwrap();
+    let braced = regex::Regex::new(r"(?m)^import\s*\{([^}]*)\}").unwrap();
     let reserved = |name: &str| {
         ["_sr_", "_SR_", "sr_", "SR_"]
             .iter()
@@ -447,7 +448,6 @@ fn the_templates_own_names_carry_a_reserved_prefix() {
                 &Said::Returns(serde_json::json!("a")),
             )
             .unwrap();
-            let braced = regex::Regex::new(r"(?m)^import\s*\{([^}]*)\}").unwrap();
             let mut bound: Vec<String> = binder
                 .captures_iter(&file.content)
                 .map(|found| {
