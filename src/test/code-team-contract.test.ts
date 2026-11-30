@@ -30,6 +30,7 @@ const surface = import.meta.glob(
   [
     "../lib/code/team.ts",
     "../lib/code/team-turns.ts",
+    "../lib/code/team-lease.ts",
     "../components/code/team/*.tsx",
     "../components/mobile/screens/code/TeamPhone.tsx",
   ],
@@ -52,7 +53,7 @@ describe("the names the orchestrator emits", () => {
   it("and every command the surface sends is a command the desktop registers", () => {
     const registered = Object.values(lib)[0] ?? "";
     for (const name of Object.values(events.commands)) {
-      expect(source("commands.rs"), name).toContain(`pub async fn ${name}`);
+      expect(source("commands.rs"), name).toMatch(new RegExp(`pub (async )?fn ${name}\\b`));
       // Desktop only: registered once, in the desktop's list.
       const times = registered.split(`code::team::commands::${name},`).length - 1;
       expect(times, name).toBe(1);
@@ -110,13 +111,21 @@ describe("what the surface never does", () => {
       [name, text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "")] as const,
   );
 
-  it("arms no clock and holds no loop (ADR-0018)", () => {
+  it("arms no clock and holds no loop, but the lease's one renewal (ADR-0018)", () => {
     expect(files.length).toBeGreaterThan(8);
     for (const [name, text] of files) {
-      expect(text, name).not.toMatch(
-        /setInterval|setTimeout|requestAnimationFrame|while\s*\(true\)/,
-      );
+      expect(text, name).not.toMatch(/setInterval|requestAnimationFrame|while\s*\(true\)/);
+      if (name.endsWith("team-lease.ts")) continue;
+      expect(text, name).not.toMatch(/setTimeout/);
     }
+  });
+
+  it("lets the lease's timer renew the lease and do nothing else", () => {
+    const lease = files.find(([name]) => name.endsWith("team-lease.ts"))?.[1] ?? "";
+    expect(lease).toContain("setTimeout");
+    // The only command it sends is the listen one, and it reads no row.
+    expect(lease.match(/events\.commands\.\w+/g)).toEqual(["events.commands.listen"]);
+    expect(lease).not.toMatch(/teamStatus|teamLane|teamCards|teamDecide|teamStart|teamReport/);
   });
 
   it("never turns a model's text into markup or a link", () => {

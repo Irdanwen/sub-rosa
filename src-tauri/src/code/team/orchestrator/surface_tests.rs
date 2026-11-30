@@ -40,6 +40,29 @@ fn the_event_names_are_the_ones_the_surface_listens_to() {
     assert_eq!(names["maxReprises"], super::MAX_REPRISES);
 }
 
+const COMMANDS: &str = include_str!("../commands.rs");
+const LIB: &str = include_str!("../../../lib.rs");
+
+/// Every command the surface sends is one the desktop defines and registers,
+/// under the very name in the shared file (the lease's `code_team_loop_listen`
+/// with them: a window that says it listens by another name is not heard).
+#[test]
+fn the_commands_the_surface_sends_are_the_ones_the_desktop_registers() {
+    let names: Value = serde_json::from_str(EVENTS).unwrap();
+    for (_, name) in names["commands"].as_object().unwrap() {
+        let name = name.as_str().unwrap();
+        let defined = COMMANDS.contains(&format!("pub async fn {name}("))
+            || COMMANDS.contains(&format!("pub fn {name}("));
+        assert!(defined, "{name} is not defined in commands.rs");
+        assert_eq!(
+            LIB.matches(&format!("code::team::commands::{name},")).count(),
+            1,
+            "{name} is not registered once, in the desktop's list"
+        );
+    }
+    assert_eq!(names["commands"]["listen"], "code_team_loop_listen");
+}
+
 #[test]
 fn a_turn_request_serializes_as_the_surface_reads_it() {
     let sample = TurnRequest {
@@ -91,6 +114,18 @@ async fn the_view_has_the_shape_the_surface_reads_and_counts_what_may_have_been_
     let view = surface::view(&pool, "m1").await.unwrap();
     let fixture: Value = serde_json::from_str(VIEW).unwrap();
     assert_eq!(shape(&view), shape(&fixture));
+    // Exactly what the lost lines reserved: not what settled ones did.
+    let reserved_of = |state: &str| -> f64 {
+        view["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|line| line["state"] == state)
+            .map(|line| line["reservedUsd"].as_f64().unwrap())
+            .sum()
+    };
+    assert!(reserved_of("settled") > 0.0);
+    assert_eq!(view["maybeBilledUsd"].as_f64().unwrap(), reserved_of("lost"));
     assert!(view["maybeBilledUsd"].as_f64().unwrap() > 0.0);
     assert!(view["lines"]
         .as_array()
@@ -100,8 +135,20 @@ async fn the_view_has_the_shape_the_surface_reads_and_counts_what_may_have_been_
     assert_eq!(view["seats"].as_array().unwrap().len(), seats().len());
     // The call in flight holds its reservation, and an empty sum is not
     // negative zero (a screen would write "-0.00").
-    assert!(view["reserved"]["builder"].as_f64().unwrap() > 0.0);
+    assert!(reserved_of("intended") > 0.0);
+    assert_eq!(view["reserved"]["builder"].as_f64().unwrap(), reserved_of("intended"));
     assert!(view["spent"]["lead"].as_f64().unwrap().is_sign_positive());
+}
+
+#[tokio::test]
+async fn a_loop_with_no_lost_call_says_nothing_was_maybe_billed() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&pool, &fx, "m1").await;
+    let view = surface::view(&pool, "m1").await.unwrap();
+    assert_eq!(view["maybeBilledUsd"], 0.0);
 }
 
 #[tokio::test]

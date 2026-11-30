@@ -834,6 +834,18 @@ checks, code, control, decision, finish), each a **line** of a ledger
 model chooses.
 _Avoid_: agents talking, swarm, orchestration by the lead.
 
+**Team surface** (surface de l'équipe):
+The Team tab of the Code dock: the bar of the roles, the queue of the tasks,
+the conversation with the pilot, the folded lanes and the verdict, read from
+the loop's rows and its two events. It holds no phase and no clock, shows a
+model's text only as text, and sends only what the person did.
+_Avoid_: dashboard, control panel.
+
+**Lane** (couloir):
+The text of the coder's or of the checks' turns, folded until the person opens
+it, and read from the desktop only then.
+_Avoid_: thread, log.
+
 **Line** (ligne de la boucle):
 One turn or step of a phase, written before a paid call is made (its
 reservation with it) and settled after. `intended`: the call may be in

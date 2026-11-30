@@ -1,0 +1,94 @@
+/**
+ * The window's lease on the team's turns (lot C7.6, C7.5 pass 2): the
+ * desktop reserves and sends a turn only while a window says it listens, and
+ * says so for a lease of `leaseSeconds`. This is the only timer under the
+ * team's code, and it renews a lease: it never reads a row, never asks a
+ * state, and never starts a turn.
+ *
+ * The order is the rule: the listener on `june://code-team` is in place
+ * first, then the lease is taken, so a turn the desktop sends because of the
+ * lease always has an ear. The lease is held while a team surface is shown
+ * and the app is visible; it is released (`listening: false`) when the last
+ * surface goes or the app is hidden, and taken again, with the rows read
+ * again by the surface, when the app comes back.
+ */
+
+import { invoke } from "../tauri";
+import events from "./team-events.json";
+import { startTeamTurns } from "./team-turns";
+
+/** Renewed at two thirds of the lease, so one late renewal still holds. */
+const RENEW_MS = Math.floor((events.leaseSeconds * 1000 * 2) / 3);
+
+let holders = 0;
+let timer: ReturnType<typeof setTimeout> | null = null;
+let held = false;
+
+const say = (listening: boolean) =>
+  invoke<unknown>(events.commands.listen, { listening }).then(
+    () => true,
+    () => false,
+  );
+
+function visible() {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+function disarm() {
+  if (timer) clearTimeout(timer);
+  timer = null;
+}
+
+async function renew() {
+  disarm();
+  if (holders === 0 || !visible()) return;
+  await startTeamTurns();
+  held = await say(true);
+  if (holders > 0 && visible()) timer = setTimeout(() => void renew(), RENEW_MS);
+}
+
+async function release() {
+  disarm();
+  if (held) {
+    held = false;
+    await say(false);
+  }
+}
+
+function onVisibility() {
+  if (holders === 0) return;
+  void (visible() ? renew() : release());
+}
+
+/** A team surface is shown. Returns the function that says it is gone. */
+export function holdTeamLease(): () => void {
+  holders += 1;
+  if (holders === 1) document.addEventListener("visibilitychange", onVisibility);
+  void renew();
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    holders -= 1;
+    if (holders === 0) {
+      document.removeEventListener("visibilitychange", onVisibility);
+      void release();
+    }
+  };
+}
+
+/** Takes the lease now and says whether the desktop heard it: the start
+ * waits for this, so it never asks for a team no window listens to. */
+export async function ensureTeamLease(): Promise<boolean> {
+  await startTeamTurns();
+  held = await say(true);
+  return held;
+}
+
+/** For tests. */
+export function resetTeamLease() {
+  disarm();
+  holders = 0;
+  held = false;
+  document.removeEventListener("visibilitychange", onVisibility);
+}

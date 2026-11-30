@@ -12,7 +12,8 @@ import {
   teamStatus,
   waitingFor,
 } from "../../../lib/code/team";
-import { startTeamTurns, useTeamTurnState } from "../../../lib/code/team-turns";
+import { holdTeamLease } from "../../../lib/code/team-lease";
+import { useTeamTurnState } from "../../../lib/code/team-turns";
 import type { VeniceModelDto } from "../../../lib/tauri";
 import { TeamLanes } from "./TeamLanes";
 import { TeamPilot } from "./TeamPilot";
@@ -69,13 +70,14 @@ export function TeamSurface({ mandateId }: { mandateId: string }) {
   useEffect(() => {
     void read();
     void teamModelCatalog().then(setCatalog);
-    void startTeamTurns();
+    const release = holdTeamLease();
     const offs = [TEAM_EVENT, TEAM_CHANGED_EVENT].map((name) => listen(name, () => void read()));
     const visible = () => {
       if (document.visibilityState === "visible") void read();
     };
     document.addEventListener("visibilitychange", visible);
     return () => {
+      release();
       document.removeEventListener("visibilitychange", visible);
       for (const off of offs) void off.then((stop) => stop());
     };

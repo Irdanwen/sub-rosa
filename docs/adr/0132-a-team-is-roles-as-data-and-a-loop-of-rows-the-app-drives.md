@@ -106,3 +106,45 @@ team, or, worse, repeats a call that was paid for.
 The gate is paid and runs at the end of the palier. This lot prepares it
 (the quote by role, `docs` of the restart scenario in `_pilot/p7-c75/porte/`)
 without running it.
+
+## Addendum 2026-11-30: the team's surface (lot C7.6)
+
+The Team tab of the Code dock (`components/code/team/`), and a read-only
+queue on the phone (`components/mobile/screens/code/TeamPhone.tsx`).
+
+- **The surface reads, the orchestrator decides.** The webview holds no
+  phase and arms no clock. It reads the rows (`code_team_loop_status`) when it
+  mounts, when `june://code-team` or `june://code-team-changed` fires, when
+  the window comes back to the front, and after each gesture. The gestures
+  are the person's: start, answer the pilot (the answer is recorded, then
+  the resume goes through `resume_after_answer`, never around it), replan or
+  stop after two retries. A test reads the sources and refuses a timer, a
+  phase to go to, or markup built from a model's text.
+- **A model's text is text.** A plan, a coder's reply, a criterion's proof
+  are shown in a `<pre>` as characters, never as HTML, Markdown or a link;
+  long text is cut and opened whole on request.
+- **The cost is said before the start.** `code_team_loop_quote` quotes by
+  role without writing anything; the start is offered only once the quote is
+  on screen and, above the cards' budgets, only with the person's yes. What
+  is held for a call in flight and what may have been billed (a lost line) are
+  in the view, never recomputed in the webview.
+- **Privacy is the catalog's word.** Each role shows what
+  `model-privacy.ts` declares for its model, or "Privacy not stated": the
+  surface says nothing the operator did not.
+- **One contract, three files read by both sides.** The event names and
+  command names (`src/lib/code/team-events.json`) and the shapes of a turn, a
+  report and the view (`src/lib/code/fixtures/team-*.v1.json`) are read by a
+  Rust test (`orchestrator/surface_tests.rs`) and by the TypeScript tests,
+  which also read the Rust sources: a name or a field that moves on one side
+  only fails on both.
+- **The window's way of making a turn is a seam**
+  (`registerTeamTurnExecutor`). Until a Hermes session bound to its role
+  (`guard::bind`, `session_create_params`) is registered, the window says it
+  cannot make a team turn, offers no start, and reports nothing for a turn it
+  did not make (a report counts the reservation as spent). Registering it is
+  the first step of the gate of P7.
+- **The phone** shows a team only from a digest the run mirror carries, read
+  whole or not at all, and answers nothing. The mirror's closed column list
+  (ADR-0130) carries no team today: adding one is a wire change behind
+  ADR-0110's version gate, not made here. A question of the pilot is read
+  on the phone and answered on the computer.

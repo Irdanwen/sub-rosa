@@ -11,7 +11,9 @@
     "roster": "code_team_roster",
     "cards": "code_team_cards",
     "cardsCreate": "code_team_cards_create",
-    "cardAnswer": "code_team_card_answer"
+    "cardAnswer": "code_team_card_answer",
+    "listen": "code_team_loop_listen"
   },
-  "maxReprises": 2
+  "maxReprises": 2,
+  "leaseSeconds": 45
 }

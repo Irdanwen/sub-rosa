@@ -342,6 +342,7 @@ export function teamHandlers(state: {
     council_cycle_for_session: () => ({ id: TEAM_MANDATE }),
     code_team_loop_start: () => LAB_QUOTE.quote,
     code_team_loop_report: () => null,
+    code_team_loop_listen: () => null,
     code_team_loop_decide: () => "Waiting",
     code_team_card_answer: () => ({}),
     code_team_cards_create: () => [],

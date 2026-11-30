@@ -17,7 +17,9 @@ import {
   teamRoster,
   teamStart,
 } from "../../../lib/code/team";
-import { startTeamTurns, teamTurnsAvailable, useTeamTurnState } from "../../../lib/code/team-turns";
+import { ensureTeamLease } from "../../../lib/code/team-lease";
+import { teamTurnsAvailable, useTeamTurnState } from "../../../lib/code/team-turns";
+import { errorCode } from "../../../lib/code/timeline";
 import type { VeniceModelDto } from "../../../lib/tauri";
 import { UntrustedText } from "./UntrustedText";
 
@@ -69,11 +71,19 @@ export function TeamStart({ mandateId, onStarted }: { mandateId: string; onStart
     setBusy(true);
     setError(null);
     try {
-      await startTeamTurns();
+      // The listener first, then the lease: the desktop sends no turn to a
+      // window that has not said it listens.
+      await ensureTeamLease();
       await teamStart(mandateId, composition, preview.overBudget && accepted);
       onStarted();
     } catch (cause) {
-      setError(messageFromError(cause));
+      setError(
+        errorCode(cause) === "code_team_no_surface"
+          ? t(
+              "No window is listening for the team's turns yet. Nothing was reserved: try again in a moment.",
+            )
+          : messageFromError(cause),
+      );
     } finally {
       setBusy(false);
     }
