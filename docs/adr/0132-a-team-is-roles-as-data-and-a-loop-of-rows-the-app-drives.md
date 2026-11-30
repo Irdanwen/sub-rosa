@@ -293,3 +293,39 @@ migration 097); 0 is the loop above, unchanged. What the lot decides:
 The surface (C7.6) shows nothing of the trees yet; the phone's digest is
 unchanged. `serialize` rides the existing decision command (`action:
 "serialize"`, the other card's id in `text`).
+
+## Addendum 2026-11-30: what the security review of lot C7.7 changed
+
+Three medium defects of the first version of the watch, each with a test
+through the loop, the executor and real git, and a mutant:
+
+1. **A write into another tree was seen only in trees nobody worked in.**
+   The watch now attributes a change to a turn. Every turn that has a folder
+   in a tree writes its tree's snapshot into its line when it ends
+   (`treeEnd`), and that is the next link of a chain: the tree must still be
+   that when anything looks again, at the next turn of its own card (a
+   change made while no turn of its own was open pauses the card before
+   anything is asked of it), at the end of any other turn (an idle tree may
+   not change at all), and before its merge (`Sent::Changed`). A tree with a
+   turn open changes by that turn's own hand, so against another turn only a
+   file outside its principal scope counts. Said limit: a write into a live
+   neighbour's tree at a place of that neighbour's own scope cannot be told
+   from its own; where there is a jail, the jail refuses it. A task that
+   writes outside its own principal scope is paused too (the plan's rule).
+2. **The check ran after the builder's turns only.** It runs after every
+   turn that was handed a prompt to make in a tree of a parallel loop
+   (`detail.prompt`), whatever its role: the author of the checks was
+   outside it. A line with no marks counts as an escape.
+3. **The git folder's print was three names.** It now covers what git reads
+   to decide what to run, what to follow and what to ignore, from what the
+   app's trusted git already neutralizes or refuses (`repo_git::NEUTRAL`,
+   `repo_git::inspect`): the configuration (every key that names a program or
+   an include is in the file), `config.worktree`, `HEAD`, `packed-refs`,
+   `shallow`, `info/` (ignore rules, attributes, sparse checkout), `hooks/`,
+   `objects/info/` (alternates), every ref outside the app's own namespace
+   `refs/heads/subrosa/`, and a linked worktree's `HEAD`, `config.worktree`,
+   `commondir`, `gitdir` and `locked`. It is taken at the start and kept in
+   the marks; the end never decides what was compared, so a turn that
+   rewrites `info/exclude` to hide a write is flagged for the rewrite. A tree
+   the app's own git made or cleared meanwhile, and the branch a merge of
+   the app moved, are not changes.
