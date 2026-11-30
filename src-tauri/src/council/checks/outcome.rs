@@ -872,6 +872,16 @@ pub fn red_at_step_zero_sparing(
             }
         }
         for test in run.tests.iter().flatten() {
+            // Pass 10 (F6): the stub of a module that does not exist yet
+            // may give no value JSON can say (`undefined`): the round
+            // check then stops on its own mark, and still fails before the
+            // code, as it must.
+            let stopped_on_a_value = spared == Some(test.file.as_str())
+                && test.status == TestStatus::Failed
+                && test.detail.contains(super::round_check::NOT_JSON_MARK);
+            if stopped_on_a_value {
+                continue;
+            }
             if !matches!(test.status, TestStatus::Assertion | TestStatus::Passed) {
                 problems.push(refused(
                     "not_red_by_assertion",

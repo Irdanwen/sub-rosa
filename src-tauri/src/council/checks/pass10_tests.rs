@@ -316,3 +316,36 @@ fn the_seat_keeps_what_the_cap_needs_of_an_incomplete_reply() {
         assert!(used[0].asked_chars > "the message".len() as u64);
     }
 }
+
+/// F6, step 0: the stub of a module that does not exist yet may give a
+/// value JSON does not say (`undefined`): the app's round check then stops
+/// on its own mark, and that is a check that fails before the code, as step
+/// 0 wants. Only the round check the app wrote, only the mark.
+#[test]
+fn the_stub_of_a_new_module_may_stop_the_round_check_on_its_mark() {
+    use super::outcome::{red_at_step_zero_sparing, Run, TestResult, TestStatus};
+    let path = "tests/subrosa_round.test.mjs";
+    let run = |status: TestStatus, detail: &str| Run {
+        files: vec![path.into()],
+        exit: Some(1),
+        tests: Some(vec![TestResult {
+            file: path.into(),
+            name: "subrosa round".into(),
+            status,
+            detail: detail.into(),
+        }]),
+        ..Run::default()
+    };
+    let files = [path.to_string()];
+    let step_zero = |run: Run, spared: Option<&str>| {
+        red_at_step_zero_sparing(Ecosystem::NodeTest, &[run], &files, spared)
+    };
+    let mark = "SubrosaNotJson: a value JSON does not say: undefined";
+    assert!(step_zero(run(TestStatus::Failed, mark), Some(path)).is_ok());
+    // Any other failure that is not the assertion's is refused...
+    assert!(step_zero(run(TestStatus::Failed, "TypeError: x"), Some(path)).is_err());
+    assert!(step_zero(run(TestStatus::Errored, mark), Some(path)).is_err());
+    // ...and so is the mark in a check the app did not write.
+    assert!(step_zero(run(TestStatus::Failed, mark), None).is_err());
+    assert!(step_zero(run(TestStatus::Failed, mark), Some("tests/other.test.mjs")).is_err());
+}
