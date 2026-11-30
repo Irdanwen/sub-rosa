@@ -515,6 +515,16 @@ async fn finish(
 /// merge then returns where a death would have left it.
 #[cfg(test)]
 fn kill_here(name: &str, root: &str) {
+    let hooks: Vec<_> = HOOKS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(at, folder, _)| at == name && folder == root)
+        .map(|(_, _, hook)| hook.clone())
+        .collect();
+    for hook in hooks {
+        hook();
+    }
     if CUTS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -534,6 +544,14 @@ pub struct Cut;
 
 #[cfg(test)]
 pub static CUTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// What a test runs at a point of the merge, for the folder it names: the
+/// person's hand between two steps of it.
+#[cfg(test)]
+type Hook = (String, String, std::sync::Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+pub static HOOKS: Mutex<Vec<Hook>> = Mutex::new(Vec::new());
 
 /// A restart finds the merges that were under way and finishes or undoes
 /// them, from the row alone. The branch at the commit the merge made: done.

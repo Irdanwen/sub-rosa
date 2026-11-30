@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::layout;
-use super::merge::{self, Merged, Sent, CUTS};
+use super::merge::{self, Merged, Sent, CUTS, HOOKS};
 use super::rows::{self, TreeRow};
 use super::schedule::{admit, overlaps, would_cycle, Candidate, Wait};
 use super::tests_support::{bench, card, card_ids, sh, skip, Bench};
@@ -1349,4 +1349,40 @@ async fn what_the_snapshot_cannot_record_is_a_failure_to_check() {
             || (e.place == "main" && e.names.contains(&"big.bin".to_string()))),
         "{seen:?}"
     );
+}
+
+/// The person's hand between the check and the write: a path they change
+/// after the merge was checked clean is refused by `read-tree` itself, and
+/// what they wrote is theirs still.
+#[tokio::test]
+async fn a_path_changed_between_the_check_and_the_write_is_never_overwritten() {
+    if skip() {
+        return;
+    }
+    let b = bench(&two_cards(), 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = ensure(&b, &ids[0]).await;
+    write(&a.path(), "src/a.rs", "pub fn a() -> u32 { 10 }\n");
+    controlled(&b, &ids[0]).await;
+    let root = b.root.clone();
+    HOOKS.lock().unwrap().push((
+        "merge_after_begin".into(),
+        b.root.to_string_lossy().into_owned(),
+        std::sync::Arc::new(move || {
+            std::fs::write(root.join("src/a.rs"), "pub fn a() -> u32 { 4242 }\n").unwrap();
+        }),
+    ));
+    let sent = merge::merge(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    HOOKS.lock().unwrap().clear();
+    assert!(matches!(sent, Err(Sent::Dirty(_))), "{sent:?}");
+    assert_eq!(
+        std::fs::read_to_string(b.root.join("src/a.rs")).unwrap(),
+        "pub fn a() -> u32 { 4242 }\n"
+    );
+    assert_eq!(head(&b.root), sh(&b.root, &["rev-parse", "main"]));
+    assert_eq!(sh(&b.root, &["rev-list", "--count", "HEAD"]), "1");
+    let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    assert_eq!(row.phase, Phase::Ready, "the merge was given back");
 }
