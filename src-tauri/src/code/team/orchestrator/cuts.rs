@@ -41,7 +41,7 @@ use super::test_support::{
 };
 use super::turns::{TurnReport, TurnRequest};
 use super::verdict::{self, Case, Judged};
-use super::{kill_point, Outcome, Phase, State, Status};
+use super::{Outcome, Phase, State, Status};
 use crate::code::team::cards::{self, Author, LogKind};
 
 /// Every point of the loop where the bench cuts.
@@ -491,6 +491,7 @@ fn dir_of() -> PathBuf {
 /// `scripts/code-team-cuts.py`, never by the gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "driven by scripts/code-team-cuts.py"]
+#[allow(clippy::print_stdout)]
 async fn cuts_worker() {
     let seed: u64 = std::env::var("SUBROSA_CUT_SEED")
         .ok()
@@ -502,6 +503,7 @@ async fn cuts_worker() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "driven by scripts/code-team-cuts.py"]
+#[allow(clippy::print_stdout)]
 async fn cuts_verify() {
     let bad = verify(&dir_of()).await;
     for line in &bad {

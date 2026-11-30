@@ -17,8 +17,6 @@ use sqlx_sqlite::SqlitePool;
 
 use super::budget::{self, Price, Prices};
 pub use super::decision::{decide, Decision};
-#[allow(unused_imports)]
-use super::kill_point;
 use super::ledger::{self, Intent, LoadError, Refusal, SeatRow, Snapshot};
 use super::plan::{self, Idle, Next, Step};
 use super::turns::{self, BuilderReply, TurnReport, TurnRequest};

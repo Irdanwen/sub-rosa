@@ -276,7 +276,10 @@ async fn a_stop_is_never_undone_by_a_replan_made_with_it() {
             "round {round}: {replanned:?} {stopped:?}"
         );
         let status = ledger::load(&pool, "m1").await.unwrap().row.status;
-        if stopped.is_ok() {
+        if let Err(refused) = &stopped {
+            assert_eq!(replanned.as_ref().err().map(|e| e.code.as_str()), None);
+            assert_eq!(refused.code, "code_team_not_waiting");
+        } else {
             assert_eq!(status, Status::Stopped, "round {round}: a stop was undone");
             assert_eq!(
                 count(
@@ -286,9 +289,6 @@ async fn a_stop_is_never_undone_by_a_replan_made_with_it() {
                 .await,
                 1
             );
-        } else {
-            assert_eq!(replanned.as_ref().err().map(|e| e.code.as_str()), None);
-            assert_eq!(stopped.unwrap_err().code, "code_team_not_waiting");
         }
     }
 }

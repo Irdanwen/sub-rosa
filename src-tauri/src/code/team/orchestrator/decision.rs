@@ -22,8 +22,6 @@ use sqlx::row::Row as _;
 use sqlx_sqlite::SqlitePool;
 
 use super::drive::{drive_held, exclusive, Drove, Effects};
-#[allow(unused_imports)]
-use super::kill_point;
 use super::ledger;
 use super::Status;
 use crate::code::team::cards::{self, Author, LogKind};

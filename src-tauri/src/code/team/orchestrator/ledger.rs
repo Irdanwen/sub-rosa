@@ -10,8 +10,6 @@ use sqlx::query::query;
 use sqlx::row::Row as _;
 use sqlx_sqlite::SqlitePool;
 
-#[allow(unused_imports)]
-use super::kill_point;
 use super::{Illegible, Outcome, Phase, State, Status, FORMAT, LINE_ROLES};
 use crate::domain::types::AppError;
 

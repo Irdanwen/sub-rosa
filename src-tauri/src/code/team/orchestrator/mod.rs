@@ -73,7 +73,6 @@ macro_rules! kill_point {
         $crate::code::team::orchestrator::cut_here($name).await;
     };
 }
-pub(crate) use kill_point;
 
 /// Where a test holds a task, and the flag the task raises once it is held.
 #[cfg(test)]
