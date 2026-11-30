@@ -290,3 +290,44 @@ async fn a_third_reprise_cannot_be_written_at_all() {
         Err(Refusal::Db(_))
     ));
 }
+
+#[tokio::test]
+async fn a_card_budget_holds_a_call_below_the_roles_cap() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let card = first_card(&pool, "m1").await;
+    query("UPDATE code_team_loops SET caps_json = '{\"builder\": 10.0}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    query("UPDATE code_team_tasks SET budget_usd = 1.0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let held = ledger::intend(&pool, &intent("m1", &card, "builder", "/t1", 3.0))
+        .await
+        .unwrap();
+    assert!(
+        (held.reserved_usd - 1.0).abs() < 1e-9,
+        "the card has 1.0, not the cap's 10"
+    );
+    // What the open reservation holds is not available to a second call.
+    ledger::answer(&pool, &held.id, "r", 0.0, &serde_json::json!({}))
+        .await
+        .unwrap();
+    ledger::settle(&pool, &held.id, Outcome::Handoff, &serde_json::json!({}))
+        .await
+        .unwrap();
+    query("UPDATE code_team_tasks SET spent_usd = 1.0")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let none = ledger::intend(&pool, &intent("m1", &card, "builder", "/t1", 0.5)).await;
+    assert_eq!(
+        none.unwrap_err(),
+        Refusal::NoBudget {
+            role: "builder".into()
+        }
+    );
+}
