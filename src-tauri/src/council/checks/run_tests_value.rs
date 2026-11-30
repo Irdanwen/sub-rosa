@@ -568,6 +568,14 @@ fn a_word_of_prose_or_part_of_a_name_is_no_exception_the_card_names() {
     );
     let longer = super::super::corpus_tests::PY_INTERFACE.replace("TypeError on", "TypeErrors on");
     assert!(longer.contains("TypeErrors"));
+    let class = format!(
+        "{} The helper is `class Slugger: pass`.",
+        super::super::corpus_tests::PY_INTERFACE
+    );
+    let link = format!(
+        "{} See x.y/ValueError.html.",
+        super::super::corpus_tests::PY_INTERFACE
+    );
     for (what, interface, name) in [
         ("prose", prose.as_str(), "Error"),
         ("a name inside a longer word", longer.as_str(), "TypeError"),
@@ -586,6 +594,9 @@ fn a_word_of_prose_or_part_of_a_name_is_no_exception_the_card_names() {
             super::super::corpus_tests::PY_INTERFACE,
             "ValueError",
         ),
+        // Pass 11 (point 3): a class that is no exception, a name in a link.
+        ("a class that is no exception", class.as_str(), "Slugger"),
+        ("a name in a link", link.as_str(), "ValueError"),
     ] {
         let reply = block(&format!("{{\"raises\": \"{name}\"}}"));
         let (settled, _) = round_on(what, Some(interface), ROUND_CODE, ROUND_UNDERSCORE, &reply);

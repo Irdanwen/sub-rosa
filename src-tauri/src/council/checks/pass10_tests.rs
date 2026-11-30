@@ -478,3 +478,51 @@ fn the_templates_own_names_carry_a_reserved_prefix() {
     }
 }
 
+/// Point 3 (pass 11): a name written in an address, and a class that
+/// derives from no exception, are no exception the card names.
+#[test]
+fn a_link_or_a_class_that_is_no_exception_names_no_exception() {
+    for (card, name, wanted) in [
+        // A name in an address.
+        (
+            "see https://docs.python.org/3/library/exceptions.html#ValueError",
+            "ValueError",
+            false,
+        ),
+        ("see x.y/ValueError.html for it", "ValueError", false),
+        ("docs.python.org/ValueError", "ValueError", false),
+        ("(www.example.com/a/TypeError)", "TypeError", false),
+        // The same name, written as a name, beside an address.
+        (
+            "see https://x.y/a, raises ValueError on None",
+            "ValueError",
+            true,
+        ),
+        (
+            "raises ValueError, see x.y/ValueError.html",
+            "ValueError",
+            true,
+        ),
+        ("TypeError/ValueError on None", "ValueError", true),
+        ("TypeError/ValueError on None", "TypeError", true),
+        // A class the card declares: an exception only if it derives from one.
+        ("class Slugger: pass", "Slugger", false),
+        ("class Slugger(object): pass", "Slugger", false),
+        ("class Slugger { }", "Slugger", false),
+        ("class Slugger extends Base {}", "Slugger", false),
+        ("class NotFound(Exception): pass", "NotFound", true),
+        ("class NotFound(Mixin, ValueError): pass", "NotFound", true),
+        ("class NotFound(errors.SlugError): pass", "NotFound", true),
+        ("class NotFound extends Error {}", "NotFound", true),
+        (
+            "class NotFound extends errors.SlugError {}",
+            "NotFound",
+            true,
+        ),
+        // A class that is no exception, with an exception's name.
+        ("class SlugError: pass", "SlugError", true),
+    ] {
+        assert_eq!(named_by_card(card, name), wanted, "{name} in {card:?}");
+    }
+}
+

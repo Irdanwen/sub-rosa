@@ -158,28 +158,34 @@ fn words_of(text: &str, name: &str) -> Vec<(usize, usize)> {
 /// - it has the form of an exception's name: ends in `Error` or
 ///   `Exception` (`ValueError`, `SlugError`), or is one of the language's
 ///   others ([`OTHER_EXCEPTIONS`]), or is a class the card's own code
-///   declares (`class NotFound(...)`, `class NotFound extends Error`);
+///   declares as an exception (`class NotFound(Exception)`,
+///   `class NotFound extends Error`; a class that derives from no
+///   exception, `class Slugger:`, is none);
+/// - it does not stand in a link (`https://...`, `x.y/ValueError.html`);
 /// - a bare `Error` or `Exception` ([`BARE`]) counts only where the card
 ///   writes it as code (in backticks) or right after a word that raises
 ///   (`raise`, `raises`, `throw`, `throws`, ...): "Error handling is out of
 ///   scope" names no exception.
 ///
-/// What it lets through: a specific exception name written whole anywhere
-/// in the card, even in a sentence about the caller; what it keeps out: a
-/// word of prose, a part of a word, a bare general name in a sentence that
-/// does not raise it.
+/// What it lets through (the limits, in ADR-0132's addendum of 2026-11-30):
+/// a specific exception name written whole anywhere in the card, even in a
+/// sentence about the caller and even in a sentence that denies it
+/// ("never raises ValueError": telling a denial from a statement takes a
+/// list of turns of phrase, which this does not keep), a name in a comment
+/// of the card's code, a name of the right form that no code raises
+/// (`NoError`); what it keeps out: a word of prose, a part of a word, a
+/// bare general name in a sentence that does not raise it, a name in a
+/// link, a class that is no exception.
 #[must_use]
 pub fn named_by_card(interface: &str, name: &str) -> bool {
-    let words = words_of(interface, name);
+    let words: Vec<(usize, usize)> = words_of(interface, name)
+        .into_iter()
+        .filter(|&(at, end)| !in_a_link(interface, at, end))
+        .collect();
     if words.is_empty() {
         return false;
     }
-    let declared = regex::Regex::new(&format!(
-        r"\bclass\s+{}\s*(?:\(|extends\b|:|\{{)",
-        regex::escape(name)
-    ))
-    .is_ok_and(|class| class.is_match(interface));
-    if declared {
+    if declares_an_exception(interface, name) {
         return true;
     }
     let shaped = (name.len() > "Error".len() && name.ends_with("Error"))
@@ -204,6 +210,61 @@ pub fn named_by_card(interface: &str, name: &str) -> bool {
             .unwrap_or_default();
         coded || raising.is_match(sentence)
     })
+}
+
+/// Whether a name has the form of an exception's: ends in `Error` or
+/// `Exception` (but is not only that), is one of the language's others, or
+/// is one of the general names ([`BARE`]).
+fn exception_shaped(name: &str) -> bool {
+    (name.len() > "Error".len() && name.ends_with("Error"))
+        || (name.len() > "Exception".len() && name.ends_with("Exception"))
+        || OTHER_EXCEPTIONS.contains(&name)
+        || BARE.contains(&name)
+}
+
+/// Whether the card's own code declares `name` as a class that derives
+/// from an exception (pass 11, point 3): `class NotFound(Exception)`,
+/// `class NotFound(Mixin, ValueError)`, `class NotFound extends Error`. A
+/// class that derives from nothing, or from a class that is no exception's
+/// (`class Slugger:`, `class Slugger(object)`), is no exception.
+fn declares_an_exception(interface: &str, name: &str) -> bool {
+    let escaped = regex::escape(name);
+    let python = regex::Regex::new(&format!(r"\bclass\s+{escaped}\s*\(([^)]*)\)"));
+    let script = regex::Regex::new(&format!(
+        r"\bclass\s+{escaped}\s+extends\s+([A-Za-z_$][\w$.]*)"
+    ));
+    let derives = |pattern: Result<regex::Regex, regex::Error>| {
+        pattern.is_ok_and(|pattern| {
+            pattern.captures_iter(interface).any(|found| {
+                found[1].split(',').any(|base| {
+                    base.trim()
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|last| exception_shaped(last.trim()))
+                })
+            })
+        })
+    };
+    derives(python) || derives(script)
+}
+
+/// Whether the occurrence at `at..end` is a part of a link: the stretch of
+/// the text with no space around it holds `://`, or begins with a domain
+/// (`docs.python.org/...`, `x.y/ValueError.html`). A name in an address is
+/// no exception the card names (pass 11, point 3). `TypeError/ValueError`
+/// is two names, not an address.
+fn in_a_link(text: &str, at: usize, end: usize) -> bool {
+    let start = text[..at].rfind(char::is_whitespace).map_or(0, |space| {
+        space + text[space..].chars().next().map_or(1, char::len_utf8)
+    });
+    let stop = text[end..]
+        .find(char::is_whitespace)
+        .map_or(text.len(), |space| end + space);
+    let chunk = &text[start..stop];
+    let Ok(domain) = regex::Regex::new(r"^\W*(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/") else {
+        return false;
+    };
+    chunk.contains("://") || domain.is_match(chunk)
 }
 
 /// Where the round's check goes: beside the batch's first check, under
