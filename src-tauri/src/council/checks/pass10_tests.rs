@@ -526,3 +526,44 @@ fn a_link_or_a_class_that_is_no_exception_names_no_exception() {
     }
 }
 
+/// Point 5 (pass 11): the step-zero sparing of the mark is for the round's
+/// check alone. Another file of the same run, with a test red on its
+/// assertion AND a test that stopped on the mark, is not spared: only the
+/// file named by the round is. Two files, in one run.
+#[test]
+fn the_mark_is_spared_to_the_round_check_and_to_no_other_file_of_the_run() {
+    use super::outcome::{red_at_step_zero_sparing, Run, TestResult, TestStatus};
+    let round = "tests/subrosa_round.test.mjs";
+    let other = "tests/other.test.mjs";
+    let mark = "SubrosaNotJson: a value JSON does not say: undefined";
+    let test = |file: &str, status: TestStatus, detail: &str, name: &str| TestResult {
+        file: file.into(),
+        name: name.into(),
+        status,
+        detail: detail.into(),
+    };
+    let files = [other.to_string(), round.to_string()];
+    let run = |tests: Vec<TestResult>| Run {
+        files: files.to_vec(),
+        exit: Some(1),
+        tests: Some(tests),
+        ..Run::default()
+    };
+    // The round's check on its mark, the other file red on its assertion:
+    // the step holds.
+    let fine = run(vec![
+        test(other, TestStatus::Assertion, "", "red"),
+        test(round, TestStatus::Failed, mark, "subrosa round"),
+    ]);
+    assert!(red_at_step_zero_sparing(Ecosystem::NodeTest, &[fine], &files, Some(round)).is_ok());
+    // The other file has a test red on its assertion (so it passes the rule
+    // of a red file) and another that stopped with the same mark: refused.
+    let borrowed = run(vec![
+        test(other, TestStatus::Assertion, "", "red"),
+        test(other, TestStatus::Failed, mark, "stopped"),
+        test(round, TestStatus::Failed, mark, "subrosa round"),
+    ]);
+    assert!(
+        red_at_step_zero_sparing(Ecosystem::NodeTest, &[borrowed], &files, Some(round)).is_err()
+    );
+}
