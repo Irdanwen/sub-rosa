@@ -264,11 +264,10 @@ fn b31_a_size_is_rounded_up_to_a_block_of_4_kib() {
 /// margin is written (`ROOM_MARGIN_PERCENT`) and held at 10 or more.
 #[test]
 fn b33_the_worst_case_has_a_margin_of_at_least_ten_percent() {
-    assert!(
-        super::ROOM_MARGIN_PERCENT >= 10,
-        "the margin written is {} %",
-        super::ROOM_MARGIN_PERCENT
-    );
+    // Read through `black_box` so a margin under the floor is a red test,
+    // not a constant clippy folds away or a build that fails.
+    let written = std::hint::black_box(super::ROOM_MARGIN_PERCENT);
+    assert!(written >= 10, "the margin written is {written} %");
     let files: Vec<(String, String)> = (0..200)
         .map(|i| {
             (
