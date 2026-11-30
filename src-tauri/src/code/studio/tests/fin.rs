@@ -307,3 +307,132 @@ fn an_answer_without_a_picture_says_the_same_thing_in_the_flag_and_the_sentence(
         assert!(!run.root.join("ios").exists(), "{model}: wrote something");
     }
 }
+
+const SECOND: &str = "ios/App/Assets.xcassets/AppIcon.appiconset/AppIcon-180.png";
+
+/// A request that leaves and waits at `gate` while the test changes the
+/// folder under it; returns the quote's id and the result once released.
+fn in_flight(
+    run: &Run,
+    prompt: &str,
+    gate: &str,
+    call: &str,
+    change: impl FnOnce(),
+) -> (String, Value) {
+    let (status, quote) = run.quote(icon_request(prompt, gate));
+    assert_eq!(status, 200, "{quote}");
+    let id = quote["id"].as_str().unwrap().to_string();
+    assert_eq!(run.step("begin", call, &id)["tracked"], true);
+    OPEN_GATES.lock().unwrap().remove(gate);
+    let waiting = run.generate(&id);
+    let card = run.card();
+    yes(&card);
+    let until = Instant::now() + Duration::from_secs(20);
+    while paid_for(prompt).is_empty() {
+        assert!(Instant::now() < until, "the request never left");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    change();
+    OPEN_GATES.lock().unwrap().insert(gate.to_string());
+    let (_, made) = waiting.join().unwrap();
+    let _ = run.step("end", call, &id);
+    (id, made)
+}
+
+// --- D10: the kept folder is swept at the start and at every quote ----------
+
+fn aged(path: &Path, minutes: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60))
+        .unwrap();
+}
+
+fn kept_folder(run: &Run) -> PathBuf {
+    let folder = run.run.store().dir().join("studio-kept");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn orphan(folder: &Path, name: &str, age_minutes: u64, bytes: usize) -> PathBuf {
+    let path = folder.join(format!("{name}.picture"));
+    std::fs::write(&path, vec![7u8; bytes]).unwrap();
+    aged(&path, age_minutes);
+    path
+}
+
+/// A run that closed and a quote never asked again leave a picture on disk:
+/// the next quote sweeps what is older than a quote lives, and what no quote
+/// of this process holds; what is young stays.
+#[test]
+fn the_kept_folder_is_swept_at_every_quote() {
+    let run = run_of("sweep-quote", Driver::App, 1.0);
+    studio::sweep_kept_at_start(run.run.store().dir().parent().unwrap());
+    let folder = kept_folder(&run);
+    let old = orphan(&folder, "old", 31, 10);
+    let orphaned = orphan(&folder, "orphan", 5, 10);
+    let young = orphan(&folder, "young", 0, 10);
+    let (status, quote) = run.quote(icon_request(
+        "A teal anchor icon, a quote sweeps",
+        "z-image-turbo",
+    ));
+    assert_eq!(status, 200, "{quote}");
+    assert!(!old.exists(), "a picture older than a quote lives stayed");
+    assert!(!orphaned.exists(), "a picture no quote holds stayed");
+    assert!(young.exists(), "a picture just kept was swept");
+}
+
+/// At the start of the app no quote is alive, so every picture a run left
+/// is swept (the stores are many, one folder each); a picture a live quote
+/// holds is never swept.
+#[test]
+fn the_kept_folder_is_swept_at_the_start_but_never_a_live_quotes() {
+    let run = run_of("sweep-start", Driver::App, 1.0);
+    let folder = kept_folder(&run);
+    let left = orphan(&folder, "left-by-a-run", 5, 10);
+    let prompt = "A teal anchor icon, a live quote keeps its picture";
+    let (id, answer) = in_flight(&run, prompt, "gated-p3-4", "call-sweep-start-1", || {
+        std::fs::create_dir_all(run.root.join(SET)).unwrap();
+        put(&run, SECOND, b"mine B");
+        std::fs::remove_file(run.root.join(SECOND)).unwrap();
+        put(&run, FIRST, b"mine A");
+    });
+    assert_eq!(answer["replaces_changed"], true, "{answer}");
+    let live = kept_files(&run)
+        .into_iter()
+        .find(|path| path != &left)
+        .unwrap();
+    aged(&live, 5);
+    studio::sweep_kept_at_start(run.run.store().dir().parent().unwrap());
+    assert!(!left.exists(), "a picture nobody holds stayed at the start");
+    assert!(live.exists(), "a live quote's picture was swept");
+    let (_, made) = again(&run, &id, "call-sweep-start-2");
+    assert_eq!(made["generated"], true, "{made}");
+    assert_eq!(paid_for(prompt).len(), 1);
+}
+
+/// The folder has a ceiling in number and in size: the oldest goes first,
+/// what no quote holds before what one does.
+#[test]
+fn the_kept_folder_has_a_ceiling_in_number_and_in_size() {
+    assert_eq!(studio::MAX_KEPT_FILES, 32);
+    assert!(studio::MAX_KEPT_BYTES >= 64 * 1024 * 1024);
+    assert!(studio::MAX_KEPT_BYTES <= 512 * 1024 * 1024);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("studio-kept");
+    std::fs::create_dir_all(&folder).unwrap();
+    let held = orphan(&folder, "held", 9, 100);
+    let mut others = Vec::new();
+    for n in 0..6u64 {
+        others.push(orphan(&folder, &format!("other-{n}"), 8 - n, 100));
+    }
+    let live = std::collections::HashSet::from([held.clone()]);
+    // By number: 3 stay, the held one first, then the youngest.
+    studio::sweep_kept_with(&folder, &live, 3, u64::MAX, u64::MAX);
+    assert!(held.exists());
+    let left: Vec<_> = others.iter().filter(|p| p.exists()).collect();
+    assert_eq!(left, vec![&others[4], &others[5]]);
+    // By size: 150 bytes keeps one 100-byte file, the held one.
+    studio::sweep_kept_with(&folder, &live, 32, 150, u64::MAX);
+    assert!(held.exists());
+    assert!(others.iter().all(|p| !p.exists()));
+}

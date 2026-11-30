@@ -138,8 +138,114 @@ struct Kept {
 /// folder.
 const KEPT_DIR: &str = "studio-kept";
 
+/// The most pictures kept in one store, and the most bytes: past them the
+/// oldest goes first (what no quote holds before what one does).
+pub const MAX_KEPT_FILES: usize = MAX_QUOTES;
+pub const MAX_KEPT_BYTES: u64 = 256 * 1024 * 1024;
+/// A picture no quote holds is left this long: the instant between its
+/// writing and its quote's insertion is never swept.
+const KEPT_GRACE: Duration = Duration::from_secs(60);
+
+/// The folders that hold every store (`<root>/<hash>/studio-kept`) this
+/// process has seen, swept at every quote.
+static KEPT_ROOTS: LazyLock<Mutex<std::collections::HashSet<PathBuf>>> =
+    LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+
+/// The kept pictures a live quote holds.
+fn live_kept() -> std::collections::HashSet<PathBuf> {
+    lock(&QUOTES)
+        .values()
+        .filter_map(|quote| quote.kept.as_ref().map(|kept| kept.file.clone()))
+        .collect()
+}
+
+/// Sweeps one `studio-kept` folder: a picture older than a quote lives goes;
+/// so does one no live quote holds once it is past the grace (`grace_secs`);
+/// then, past `max_files` or `max_bytes`, the oldest goes first, what no
+/// quote holds before what one does.
+pub fn sweep_kept_with(
+    folder: &Path,
+    live: &std::collections::HashSet<PathBuf>,
+    max_files: usize,
+    max_bytes: u64,
+    grace_secs: u64,
+) {
+    struct Entry {
+        path: PathBuf,
+        age: Duration,
+        len: u64,
+        live: bool,
+    }
+    let mut left = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let age = meta
+            .modified()
+            .ok()
+            .and_then(|at| at.elapsed().ok())
+            .unwrap_or_default();
+        let path = entry.path();
+        let held = live.contains(&path);
+        if age > QUOTE_LIFE || (!held && age.as_secs() > grace_secs) {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        left.push(Entry {
+            path,
+            age,
+            len: meta.len(),
+            live: held,
+        });
+    }
+    left.sort_by_key(|entry| (entry.live, std::cmp::Reverse(entry.age)));
+    let mut count = left.len();
+    let mut bytes: u64 = left.iter().map(|entry| entry.len).sum();
+    for entry in left {
+        if count <= max_files && bytes <= max_bytes {
+            break;
+        }
+        let _ = std::fs::remove_file(&entry.path);
+        count -= 1;
+        bytes = bytes.saturating_sub(entry.len);
+    }
+}
+
+/// Sweeps the kept pictures of every store this process knows of.
+fn sweep_kept_everywhere() {
+    let roots: Vec<PathBuf> = {
+        let mut roots = lock(&KEPT_ROOTS);
+        roots.retain(|root| root.is_dir());
+        roots.iter().cloned().collect()
+    };
+    let live = live_kept();
+    for root in roots {
+        for store in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+            sweep_kept_with(
+                &store.path().join(KEPT_DIR),
+                &live,
+                MAX_KEPT_FILES,
+                MAX_KEPT_BYTES,
+                KEPT_GRACE.as_secs(),
+            );
+        }
+    }
+}
+
+/// At the start of the app (and whenever the stores are maintained): the
+/// stores at `root` are known from now on, and what runs left behind that no
+/// quote of this process holds is swept. A restart loses the quotes, so
+/// their pictures are of no use to anybody.
+pub fn sweep_kept_at_start(root: &Path) {
+    lock(&KEPT_ROOTS).insert(root.to_path_buf());
+    sweep_kept_everywhere();
+}
+
 /// Keeps a picture paid for in `store_dir`, private to the person (0600 in
-/// a 0700 folder); what stayed longer than a quote lives is swept.
+/// a 0700 folder); what stayed longer than a quote lives is swept, with
+/// what no quote holds, and the folder keeps to its ceiling.
 fn keep(store_dir: &Path, id: &str, picture: &[u8], usd: f64) -> Result<Kept, String> {
     use std::io::Write as _;
     let folder = store_dir.join(KEPT_DIR);
@@ -149,17 +255,8 @@ fn keep(store_dir: &Path, id: &str, picture: &[u8], usd: f64) -> Result<Kept, St
         use std::os::unix::fs::PermissionsExt as _;
         let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700));
     }
-    // Whatever an earlier run left and nobody can ask for any more.
-    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|at| at.elapsed().ok())
-            .is_some_and(|age| age > QUOTE_LIFE);
-        if old {
-            let _ = std::fs::remove_file(entry.path());
-        }
+    if let Some(root) = store_dir.parent() {
+        lock(&KEPT_ROOTS).insert(root.to_path_buf());
     }
     let file = folder.join(format!("{id}.picture"));
     let mut options = std::fs::OpenOptions::new();
@@ -173,6 +270,17 @@ fn keep(store_dir: &Path, id: &str, picture: &[u8], usd: f64) -> Result<Kept, St
         .open(&file)
         .and_then(|mut out| out.write_all(picture))
         .map_err(|e| e.to_string())?;
+    // Whatever an earlier run left and nobody can ask for any more; this
+    // picture is held, though its quote is not yet.
+    let mut live = live_kept();
+    live.insert(file.clone());
+    sweep_kept_with(
+        &folder,
+        &live,
+        MAX_KEPT_FILES,
+        MAX_KEPT_BYTES,
+        KEPT_GRACE.as_secs(),
+    );
     Ok(Kept { file, usd })
 }
 
@@ -828,6 +936,10 @@ async fn quote(root: &Path, request: QuoteBody) -> (u16, Value) {
             },
         );
     }
+    // The pictures kept in every store are looked at at every quote: one a
+    // closed run left, or a restart orphaned, does not wait for the next
+    // picture to be kept.
+    let _ = tokio::task::spawn_blocking(sweep_kept_everywhere).await;
     (
         200,
         json!({
