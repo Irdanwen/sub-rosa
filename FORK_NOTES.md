@@ -7462,3 +7462,24 @@ ne rend une décision que plus stricte.
     Windows n'a pas été touché : sa disposition (`bin/hermes.exe`,
     `python/current/python.exe`) est lue par `runtime_layout`, sans test
     exécuté avant X1.
+
+## La boucle de l'équipe (lot C7.5, 2026-11-30, ADR-0132, migration 095)
+
+Les sept phases d'une équipe sont des lignes (`code_team_loops`, `code_team_lines`),
+pilotées par l'app (`src-tauri/src/code/team/orchestrator/`) : l'écriture de la ligne d'un
+appel payant, avec sa réservation sur le plafond du rôle et le budget de la carte, précède
+l'appel ; un redémarrage lit une ligne restée ouverte comme perdue (comptée, jamais rejouée
+sauf en reprise comptée, deux par carte puis le pilote) ; un tour à la fois par carte, un
+écrivain par arbre (index partiels) ; tout ce qui est illisible arrête la boucle. Le
+balayage du lancement l'appelle (`background::sweep`).
+
+Fichiers amont ou partagés touchés (à relire à un re-merge) :
+- `src-tauri/src/background.rs` : un appel, `#[cfg(desktop)]`, après `sweep_left_homes` ;
+- `src-tauri/src/lib.rs` : quatre commandes de la boucle dans la liste desktop, et quatre
+  commentaires resserrés (le plafond de 2000 lignes ne bouge pas) ;
+- `src-tauri/src/db/migrations.rs` : 095 à la suite de 087 ;
+- `src-tauri/src/code/team/cards.rs` : `create_more` (le replan du pilote) ;
+- `src-tauri/src/council/checks/{exec_on_green,deps}.rs` et `hermes_bridge/sandbox_profile.rs` :
+  portage (la fifo de l'exécution séparée n'existe que sous Unix, deux fonctions de profil
+  et un test réservés à macOS) ; les passes de C7.3/C7.4 ne les touchent pas.
+- locales : 14 phrases de la boucle dans les six langues et `backend-messages.json`.

@@ -364,6 +364,7 @@ fn evaluate(
 /// One end of a pipe of the app's, opened without ever blocking for good:
 /// the writing end retried while no reader is there (bounded), the reading
 /// end opened at once; then both made blocking again.
+#[cfg(unix)]
 fn open_fifo(path: &Path, write: bool) -> Option<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt as _;
     use std::os::unix::io::AsRawFd as _;
@@ -394,6 +395,13 @@ fn open_fifo(path: &Path, write: bool) -> Option<std::fs::File> {
         }
     }
     Some(file)
+}
+
+/// No pipe of the app's is opened off Unix: the separated run needs a jail
+/// this build has not (lot C7.5 found it compiling for Windows).
+#[cfg(not(unix))]
+fn open_fifo(_path: &Path, _write: bool) -> Option<std::fs::File> {
+    None
 }
 
 /// The most bytes the app reads of one answer of the project's process:

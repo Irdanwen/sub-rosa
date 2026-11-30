@@ -1307,6 +1307,7 @@ pub(super) fn app_jail_profile(jail: &AppJail<'_>) -> String {
 /// The project's dependency folders, never written (lot C7.3/C7.4, pass 2):
 /// a deny written after every grant (the last matching rule wins), so the
 /// checks may use them as they were at step 0.
+#[cfg(target_os = "macos")]
 pub(crate) fn dependency_folders_read_only(working_dir: &Path) -> String {
     let working_dir =
         std::fs::canonicalize(working_dir).unwrap_or_else(|_| working_dir.to_path_buf());
@@ -1333,7 +1334,7 @@ pub(crate) fn dependency_folders_read_only(working_dir: &Path) -> String {
 
 /// A Code mode runtime's jail as the app writes it (lot C4.1b), for the
 /// checks' tests: the store must stay out of its reach.
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) fn code_runtime_profile_for_tests(
     app_data: &Path,
     hermes_home: &Path,

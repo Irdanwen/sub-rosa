@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 
 use super::cards::{self, Author, Card, LogEntry, LogKind};
+use super::orchestrator;
 use super::pins::{self, SETTINGS_FILE};
 use super::roles::{Roles, Roster};
 use crate::domain::types::AppError;
@@ -102,4 +103,127 @@ pub async fn code_team_card_answer(
         Some(question),
     )
     .await
+}
+
+fn loop_error(why: impl std::fmt::Display) -> AppError {
+    AppError::new("code_team_loop_failed", why.to_string())
+}
+
+/// Starts the loop of a mandate whose cards exist, on `composition`: the
+/// quote is made, shown in the answer, and refused past the cards' budgets
+/// unless `confirmed`. The first turn goes out at once.
+#[tauri::command]
+pub async fn code_team_loop_start(
+    app: AppHandle,
+    mandate_id: String,
+    composition: String,
+    confirmed: bool,
+) -> Result<orchestrator::budget::Quote, AppError> {
+    let roster = code_team_roster(app.clone(), composition.clone()).await?;
+    let seats: Vec<orchestrator::ledger::SeatRow> = roster
+        .seats
+        .iter()
+        .map(|seat| orchestrator::ledger::SeatRow {
+            role: seat.role.clone(),
+            model: seat.model.clone(),
+        })
+        .collect();
+    let repos = crate::commands::repositories(&app).await?;
+    let folder = repos
+        .council_mandate(&mandate_id)
+        .await
+        .map_err(loop_error)?
+        .and_then(|cycle| cycle.working_dir)
+        .filter(|dir| !dir.trim().is_empty())
+        .ok_or_else(|| loop_error("The mandate has no working folder."))?;
+    let tree = std::fs::canonicalize(&folder)
+        .map_err(loop_error)?
+        .to_string_lossy()
+        .into_owned();
+    let brief = orchestrator::turns::brief_of(std::path::Path::new(&tree));
+    let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
+    let quote = orchestrator::drive::start(
+        &repos.pool,
+        &|model: &str| orchestrator::drive::Effects::price(&fx, model),
+        &orchestrator::drive::Launch {
+            mandate_id: &mandate_id,
+            composition: &composition,
+            seats: &seats,
+            tree: &tree,
+            brief: &brief,
+            confirmed,
+        },
+    )
+    .await?;
+    let pool = repos.pool.clone();
+    tauri::async_runtime::spawn(async move {
+        orchestrator::drive::drive(&pool, &fx, &mandate_id).await;
+    });
+    Ok(quote)
+}
+
+/// The window reports a turn it made: the loop keeps it and goes on.
+#[tauri::command]
+pub async fn code_team_loop_report(
+    app: AppHandle,
+    report: orchestrator::turns::TurnReport,
+) -> Result<(), AppError> {
+    let repos = crate::commands::repositories(&app).await?;
+    let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
+    orchestrator::drive::report_turn(&repos.pool, &fx, &report).await?;
+    Ok(())
+}
+
+/// What the pilot decides, or the person's answer given: `resume`,
+/// `replan`, `ask` or `stop`.
+#[tauri::command]
+pub async fn code_team_loop_decide(
+    app: AppHandle,
+    mandate_id: String,
+    action: String,
+    task_id: Option<String>,
+    text: Option<String>,
+) -> Result<String, AppError> {
+    let repos = crate::commands::repositories(&app).await?;
+    let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
+    let (task, text) = (task_id.unwrap_or_default(), text.unwrap_or_default());
+    let drove = match action.as_str() {
+        "resume" => orchestrator::drive::resume_after_answer(&repos.pool, &fx, &mandate_id).await?,
+        "replan" => {
+            let decision = orchestrator::drive::Decision::Replan {
+                task_id: task,
+                proposal: text,
+            };
+            orchestrator::drive::decide(&repos.pool, &fx, &mandate_id, decision).await?
+        }
+        "ask" => {
+            let decision = orchestrator::drive::Decision::Ask {
+                task_id: task,
+                question: text,
+            };
+            orchestrator::drive::decide(&repos.pool, &fx, &mandate_id, decision).await?
+        }
+        "stop" => {
+            orchestrator::drive::decide(
+                &repos.pool,
+                &fx,
+                &mandate_id,
+                orchestrator::drive::Decision::Stop,
+            )
+            .await?
+        }
+        _ => return Err(loop_error("Unknown decision.")),
+    };
+    Ok(format!("{drove:?}"))
+}
+
+/// The loop's rows, for the surface: its status, what it waits for, what
+/// each role has spent against its cap, and every line.
+#[tauri::command]
+pub async fn code_team_loop_status(
+    app: AppHandle,
+    mandate_id: String,
+) -> Result<serde_json::Value, AppError> {
+    let repos = crate::commands::repositories(&app).await?;
+    orchestrator::drive::view(&repos.pool, &mandate_id).await
 }

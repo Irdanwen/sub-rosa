@@ -11,6 +11,8 @@
 //!   `pre_tool_call`, read where the agent cannot write;
 //! - [`cards`]: the task cards made from a mandate (migration 087), the
 //!   request word for word, the log appended to only;
+//! - [`orchestrator`]: the loop of the seven phases on durable rows, the
+//!   budget by role and the restart (lot C7.5);
 //! - [`commands`]: the desktop's commands.
 //!
 //! Why `code::` and not `council::`: a team is a mode of a code run, its
@@ -23,6 +25,7 @@
 pub mod cards;
 pub mod commands;
 pub mod guard;
+pub mod orchestrator;
 pub mod pins;
 pub mod roles;
 

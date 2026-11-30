@@ -377,6 +377,28 @@ pub async fn create(
     cards: &[NewCard],
     remaining_usd: f64,
 ) -> Result<Vec<Card>, AppError> {
+    create_with(pool, mandate_id, cards, remaining_usd, false).await
+}
+
+/// Cards added after the first ones, at the pilot's decision to replan or
+/// split (lot C7.5): the same copy of the request and the same bounds, at
+/// the positions after the last. The mandate must already have cards.
+pub async fn create_more(
+    pool: &SqlitePool,
+    mandate_id: &str,
+    cards: &[NewCard],
+    remaining_usd: f64,
+) -> Result<Vec<Card>, AppError> {
+    create_with(pool, mandate_id, cards, remaining_usd, true).await
+}
+
+async fn create_with(
+    pool: &SqlitePool,
+    mandate_id: &str,
+    cards: &[NewCard],
+    remaining_usd: f64,
+    more: bool,
+) -> Result<Vec<Card>, AppError> {
     check_cards(cards)?;
     check_total(cards, remaining_usd)?;
     let mut tx = pool.begin().await.map_err(storage)?;
@@ -401,12 +423,27 @@ pub async fn create(
         .fetch_optional(&mut *tx)
         .await
         .map_err(storage)?;
-    if existing.is_some() {
-        return Err(AppError::new(
-            "code_team_cards_exist",
-            "This mandate's cards are already made.",
-        ));
+    if existing.is_some() != more {
+        return Err(if more {
+            AppError::new(
+                "code_team_cards_missing",
+                "A replan adds to the cards of a mandate that has some.",
+            )
+        } else {
+            AppError::new(
+                "code_team_cards_exist",
+                "This mandate's cards are already made.",
+            )
+        });
     }
+    let first: i64 = query(
+        "SELECT COALESCE(MAX(position), -1) + 1 AS next FROM code_team_tasks WHERE mandate_id = ?",
+    )
+    .bind(mandate_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(storage)?
+    .get("next");
     let request: String = row.get("request");
     let print = sha256_hex(&request);
     let questions: Vec<CouncilQuestionDto> = row
@@ -425,7 +462,7 @@ pub async fn create(
              SELECT ?, id, ?, request, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM council_mandates WHERE id = ?",
         )
         .bind(&id)
-        .bind(i64::try_from(position).unwrap_or(i64::MAX))
+        .bind(first + i64::try_from(position).unwrap_or(i64::MAX))
         .bind(&print)
         .bind(&card.title)
         .bind(&card.objective)

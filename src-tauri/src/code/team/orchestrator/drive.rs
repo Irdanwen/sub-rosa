@@ -1,0 +1,1037 @@
+//! The loop itself: [`drive`] takes the next step of [`super::plan::next`]
+//! until a turn is out, the pilot is awaited, or the work is done.
+//!
+//! A turn of a model is never awaited here. The loop writes its line (the
+//! reservation with it), asks the window for the turn through
+//! [`Effects::emit`], and returns: the answer comes back through
+//! [`report_turn`], a command, which keeps the reply and drives again. No
+//! promise and no bare task holds the work (ADR-0018): what is in flight is
+//! a row, and whether this process is the one making the call is [`live`].
+
+use std::collections::HashSet;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
+use serde_json::{json, Value};
+use sqlx_sqlite::SqlitePool;
+
+use super::budget::{self, Price, Prices};
+use super::ledger::{self, Intent, LoadError, Refusal, SeatRow, Snapshot};
+use super::plan::{self, Idle, Next, Step};
+use super::turns::{self, BuilderReply, TurnReport, TurnRequest};
+use super::{Outcome, Phase, State, Status, MAX_REPRISES};
+use crate::code::team::cards::{self, Author, Card, LogKind};
+use crate::code::team::roles;
+use crate::domain::types::AppError;
+
+// --- What is alive -----------------------------------------------------------
+
+static LIVE: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn live_set() -> MutexGuard<'static, HashSet<String>> {
+    LIVE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether THIS process is making the call of `line_id`. Memory, never the
+/// database: after a restart nothing is live, which is how a line left
+/// `intended` is known for lost.
+#[must_use]
+pub fn live(line_id: &str) -> bool {
+    live_set().contains(line_id)
+}
+
+fn mark_live(line_id: &str) {
+    live_set().insert(line_id.to_string());
+}
+
+fn unmark(line_id: &str) {
+    live_set().remove(line_id);
+}
+
+/// Forgets every live line: what a restart is, for a test.
+#[cfg(test)]
+pub fn forget_process() {
+    live_set().clear();
+}
+
+// --- What the world does for the loop ----------------------------------------
+
+/// A card and what it needs to be worked on.
+pub struct Work<'a> {
+    pub mandate_id: &'a str,
+    pub card: &'a Card,
+    pub tree: &'a str,
+    pub author_model: &'a str,
+    pub builder_model: &'a str,
+    /// The tree before the builder's code (step 0), once taken.
+    pub base_tree: Option<&'a str>,
+    /// The print of the adopted batch, once adopted.
+    pub batch: Option<&'a str>,
+}
+
+/// What the check author's reply became.
+pub struct Adopted {
+    /// `Adopted`, `Refused`, `Ok` (a kind that takes none) or `Silent`.
+    pub outcome: Outcome,
+    pub batch: String,
+    pub reasons: String,
+}
+
+/// What a control found. The exit codes decided it, never a model.
+pub struct Controlled {
+    pub outcome: Outcome,
+    /// The failing output exactly, for the builder's reprise.
+    pub failing: String,
+    pub report: Value,
+}
+
+/// What the seats said.
+pub struct Judged {
+    /// `None`: no readable answer.
+    pub held: Option<bool>,
+    pub cost_usd: f64,
+    pub why: String,
+}
+
+/// What the loop asks of the world. The app's own implementation is
+/// [`super::effects::AppEffects`]; the tests', a script.
+#[allow(async_fn_in_trait)]
+pub trait Effects: Sync {
+    fn price(&self, model: &str) -> Option<Price>;
+    /// Asks the window to make a turn: `Ok` once it is handed over.
+    fn emit(&self, turn: &TurnRequest) -> Result<(), String>;
+    /// The tree before the builder's code, taken for this card.
+    async fn base_tree(&self, work: &Work<'_>) -> Result<String, String>;
+    /// Adopts the check author's reply. No model, no cost.
+    async fn adopt(&self, work: &Work<'_>, reply: &str) -> Adopted;
+    /// The adopted checks' text, for the builder to read.
+    async fn visible_checks(&self, work: &Work<'_>) -> Vec<(String, String)>;
+    /// Runs the checks over the builder's tree, then the project's.
+    async fn control(&self, work: &Work<'_>) -> Controlled;
+    /// The seats judge the card on the evidence. A paid call.
+    async fn judge(&self, work: &Work<'_>, models: &[String], control: &Controlled) -> Judged;
+    /// The whole mandate is done: the global verdict, the review, the PR.
+    async fn finish(&self, mandate_id: &str) -> Result<(), String>;
+}
+
+// --- The loop -----------------------------------------------------------------
+
+/// How a drive ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Drove {
+    /// A turn is out: the report continues the loop.
+    Parked(String),
+    /// The pilot, or the person, is awaited.
+    Waiting(String),
+    Finished,
+    /// Said, not skipped.
+    Stopped(String),
+    NotRunning,
+}
+
+fn storage(error: &AppError) -> String {
+    format!("{}: {}", error.code, error.message)
+}
+
+async fn stop(pool: &SqlitePool, mandate: &str, why: String) -> Drove {
+    let _ = ledger::set_status(pool, mandate, Status::Failed, &why).await;
+    Drove::Stopped(why)
+}
+
+/// Takes the loop of `mandate_id` as far as it goes.
+pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
+    // A loop is a bounded thing: a plan that never settles would be a bug,
+    // and stops here rather than spins.
+    for _ in 0..10_000 {
+        let snapshot = match ledger::load(pool, mandate_id).await {
+            Ok(snapshot) => snapshot,
+            Err(LoadError::Missing) => return Drove::NotRunning,
+            Err(LoadError::Illegible(bad)) => return stop(pool, mandate_id, bad.sentence()).await,
+            Err(LoadError::Db(error)) => return Drove::Stopped(storage(&error)),
+        };
+        match plan::next(&snapshot, &live) {
+            Next::Idle(Idle::NotRunning) => return Drove::NotRunning,
+            Next::Idle(Idle::InFlight(line)) => return Drove::Parked(line),
+            Next::Idle(Idle::Finished) => {
+                let _ = ledger::set_status(pool, mandate_id, Status::Finished, "").await;
+                return Drove::Finished;
+            }
+            Next::Idle(Idle::WaitingPilot(task)) => {
+                return wait(pool, mandate_id, &format!("decision:{task}")).await;
+            }
+            Next::Idle(Idle::WaitingAnswer(task)) => {
+                return wait(pool, mandate_id, &format!("answer:{task}")).await;
+            }
+            Next::Recover(ids) => {
+                for id in ids {
+                    if let Err(error) = ledger::lose(pool, &id).await {
+                        return Drove::Stopped(storage(&error));
+                    }
+                }
+            }
+            Next::Resume(id) => {
+                if let Err(error) = resume_line(pool, fx, &snapshot, &id).await {
+                    return stop(pool, mandate_id, storage(&error)).await;
+                }
+            }
+            Next::MarkDone(task) => {
+                if let Err(error) = ledger::set_card_status(pool, &task, "done").await {
+                    return Drove::Stopped(storage(&error));
+                }
+            }
+            Next::Pilot { task_id, why } => {
+                let _ = ledger::set_card_status(pool, &task_id, "paused").await;
+                return wait(
+                    pool,
+                    mandate_id,
+                    &format!("decision:{task_id}:{}", why.as_str()),
+                )
+                .await;
+            }
+            Next::Stop(bad) => return stop(pool, mandate_id, bad.sentence()).await,
+            Next::Finish => match finish(pool, fx, &snapshot).await {
+                Ok(()) => return Drove::Finished,
+                Err(why) => return stop(pool, mandate_id, why).await,
+            },
+            Next::Run(step) => match run_step(pool, fx, &snapshot, &step).await {
+                Flow::Continue => {}
+                Flow::Parked(line) => return Drove::Parked(line),
+                Flow::Stop(why) => return stop(pool, mandate_id, why).await,
+            },
+        }
+    }
+    stop(pool, mandate_id, "The loop did not settle.".into()).await
+}
+
+async fn wait(pool: &SqlitePool, mandate: &str, why: &str) -> Drove {
+    let _ = ledger::set_status(pool, mandate, Status::Waiting, why).await;
+    Drove::Waiting(why.to_string())
+}
+
+async fn finish<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) -> Result<(), String> {
+    fx.finish(&snapshot.row.mandate_id).await?;
+    ledger::note(
+        pool,
+        &Intent {
+            mandate_id: &snapshot.row.mandate_id,
+            task_id: "",
+            phase: Phase::Finish,
+            attempt: 0,
+            turn: 0,
+            role: "app",
+            tree: &snapshot.row.tree,
+            paid: false,
+            wanted_usd: 0.0,
+            floor_usd: 0.0,
+            detail: json!({}),
+        },
+        Outcome::Finished,
+    )
+    .await
+    .map_err(|error| storage(&error))?;
+    ledger::set_status(pool, &snapshot.row.mandate_id, Status::Finished, "")
+        .await
+        .map_err(|error| storage(&error))
+}
+
+enum Flow {
+    Continue,
+    Parked(String),
+    Stop(String),
+}
+
+fn family(model: &str) -> Option<&'static str> {
+    roles::family_of(model)
+}
+
+/// The families of the roster the loop froze, checked at every turn: the
+/// check author and every verdict seat on another family than the
+/// builder's, and every model known. Refused otherwise, never bent.
+fn families_hold(row: &ledger::LoopRow) -> Result<(), String> {
+    let builder = row
+        .model_of("builder")
+        .and_then(family)
+        .ok_or("The builder's model has no known family.")?;
+    for role in ["check_author", "verdict"] {
+        for model in row.models_of(role) {
+            let found = family(model)
+                .ok_or_else(|| format!("The {role}'s model {model} has no known family."))?;
+            if found == builder {
+                return Err(format!(
+                    "The {role} would run on the builder's family ({builder}): refused."
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn card_of<'a>(cards: &'a [Card], id: &str) -> Option<&'a Card> {
+    cards.iter().find(|card| card.id == id)
+}
+
+/// The last value `key` of a card's lines' detail, searching newest first.
+fn detail_of(snapshot: &Snapshot, task: &str, phase: Phase, key: &str) -> Option<String> {
+    snapshot
+        .lines_of(task)
+        .into_iter()
+        .rev()
+        .filter(|line| line.phase == phase)
+        .find_map(|line| line.detail[key].as_str().map(str::to_string))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, step: &Step) -> Flow {
+    let mandate = snapshot.row.mandate_id.as_str();
+    let cards = match cards::list(pool, mandate).await {
+        Ok(cards) => cards,
+        Err(error) => return Flow::Stop(storage(&error)),
+    };
+    let Some(card) = card_of(&cards, &step.task_id) else {
+        return Flow::Stop("A card of the loop is gone.".into());
+    };
+    if let Err(why) = families_hold(&snapshot.row) {
+        return Flow::Stop(why);
+    }
+    let row = &snapshot.row;
+    let base_tree = detail_of(snapshot, &card.id, Phase::Checks, "baseTree");
+    let batch = detail_of(snapshot, &card.id, Phase::Checks, "batch").filter(|b| !b.is_empty());
+    let work = Work {
+        mandate_id: mandate,
+        card,
+        tree: &row.tree,
+        author_model: row.model_of("check_author").unwrap_or_default(),
+        builder_model: row.model_of("builder").unwrap_or_default(),
+        base_tree: base_tree.as_deref(),
+        batch: batch.as_deref(),
+    };
+    let note = |role: &'static str, outcome: Outcome, detail: Value| {
+        let intent = Intent {
+            mandate_id: mandate,
+            task_id: &card.id,
+            phase: step.phase,
+            attempt: step.attempt,
+            turn: step.turn,
+            role,
+            tree: &row.tree,
+            paid: false,
+            wanted_usd: 0.0,
+            floor_usd: 0.0,
+            detail,
+        };
+        async move { ledger::note(pool, &intent, outcome).await }
+    };
+    match step.phase {
+        Phase::Checks => {
+            let _ = ledger::set_card_status(pool, &card.id, "checks").await;
+            if step.role == "app" {
+                return done(note("app", Outcome::Ok, json!({"batch": ""})).await);
+            }
+            let base = match fx.base_tree(&work).await {
+                Ok(base) => base,
+                Err(why) => return Flow::Stop(format!("The tree could not be captured: {why}")),
+            };
+            let prompt = turns::author_prompt(&row.brief, &role_block("check_author"), card);
+            turn(
+                pool,
+                fx,
+                snapshot,
+                step,
+                card,
+                &prompt,
+                json!({"baseTree": base}),
+                None,
+            )
+            .await
+        }
+        Phase::Code => {
+            let _ = ledger::set_card_status(pool, &card.id, "building").await;
+            let visible = fx.visible_checks(&work).await;
+            let failing = detail_of(snapshot, &card.id, Phase::Control, "failing")
+                .filter(|_| step.attempt > 0);
+            let prompt = turns::builder_prompt(
+                &row.brief,
+                &role_block("builder"),
+                card,
+                &visible,
+                failing.as_deref(),
+            );
+            let session = Some(row.builder_session.clone()).filter(|s| !s.is_empty());
+            turn(pool, fx, snapshot, step, card, &prompt, json!({}), session).await
+        }
+        Phase::Control => {
+            let _ = ledger::set_card_status(pool, &card.id, "checking").await;
+            if step.turn == 0 {
+                let takes_checks = matches!(card.check_kind.as_str(), "red_green" | "green_green");
+                if !takes_checks {
+                    // A card of a kind with no checks: nothing to run, and
+                    // the seats judge on the evidence.
+                    return done(note("app", Outcome::Ok, json!({"failing": ""})).await);
+                }
+                if batch.is_none() {
+                    // Checks were owed and none are held: never a green.
+                    return done(
+                        note(
+                            "app",
+                            Outcome::NotVerifiable,
+                            json!({"failing": "No adopted checks are held for this card."}),
+                        )
+                        .await,
+                    );
+                }
+                let controlled = fx.control(&work).await;
+                return done(
+                    note(
+                        "app",
+                        controlled.outcome,
+                        json!({"failing": controlled.failing, "report": controlled.report}),
+                    )
+                    .await,
+                );
+            }
+            seats(pool, fx, snapshot, step, card, &work).await
+        }
+        Phase::Decision => {
+            let controls: Vec<&ledger::Line> = snapshot
+                .lines_of(&card.id)
+                .into_iter()
+                .filter(|line| line.phase == Phase::Control && line.attempt == step.attempt)
+                .collect();
+            let green = controls.iter().any(|line| {
+                line.turn == 0
+                    && matches!(
+                        line.outcome,
+                        Some(Outcome::Ok | Outcome::Green | Outcome::GreenUnverified)
+                    )
+            });
+            let held = controls
+                .iter()
+                .any(|line| line.turn == 1 && line.outcome == Some(Outcome::Held));
+            let outcome = if green && held {
+                Outcome::Done
+            } else if step.attempt < MAX_REPRISES {
+                Outcome::Retry
+            } else {
+                Outcome::Pilot
+            };
+            if let Err(error) = note("app", outcome, json!({})).await {
+                return Flow::Stop(storage(&error));
+            }
+            match outcome {
+                Outcome::Done => {
+                    let _ = ledger::set_card_status(pool, &card.id, "done").await;
+                }
+                Outcome::Retry if step.attempt >= 1 => {
+                    // A reprise that failed too: the builder's session is
+                    // made new.
+                    let _ = ledger::set_builder_session(pool, mandate, "").await;
+                }
+                Outcome::Pilot => {
+                    let _ = ledger::set_card_status(pool, &card.id, "paused").await;
+                    let _ = ledger::set_builder_session(pool, mandate, "").await;
+                }
+                _ => {}
+            }
+            Flow::Continue
+        }
+        Phase::Interview | Phase::Mandate | Phase::Finish => {
+            Flow::Stop("A mandate-level phase was asked of a card.".into())
+        }
+    }
+}
+
+fn done(result: Result<ledger::Line, AppError>) -> Flow {
+    match result {
+        Ok(_) => Flow::Continue,
+        Err(error) => Flow::Stop(storage(&error)),
+    }
+}
+
+fn role_block(role: &str) -> String {
+    roles::Roles::shipped()
+        .ok()
+        .and_then(|roles| roles.role(role).map(|found| found.prompt.clone()))
+        .unwrap_or_default()
+}
+
+/// Writes the line of a paid turn (reserving), then asks the window.
+#[allow(clippy::too_many_arguments)]
+async fn turn<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    snapshot: &Snapshot,
+    step: &Step,
+    card: &Card,
+    prompt: &str,
+    mut detail: Value,
+    session: Option<String>,
+) -> Flow {
+    let row = &snapshot.row;
+    let Some(model) = row.model_of(step.role).map(str::to_string) else {
+        return Flow::Stop(format!(
+            "The roster has no model for the {} seat.",
+            step.role
+        ));
+    };
+    let Some(price) = fx.price(&model) else {
+        return Flow::Stop(format!(
+            "The operator has no price for {model}: the {} seat cannot be reserved.",
+            step.role
+        ));
+    };
+    let wanted = if step.role == "builder" {
+        (card.budget_usd - card.spent_usd).max(0.0) * budget::BUILDER_TURN_FRACTION
+    } else {
+        budget::estimate(price, prompt.len(), 8_000)
+    };
+    let floor = budget::estimate(price, prompt.len(), 1_000);
+    detail["model"] = json!(model);
+    detail["promptChars"] = json!(prompt.len());
+    detail["priceIn"] = json!(price.0);
+    detail["priceOut"] = json!(price.1);
+    let line = match ledger::intend(
+        pool,
+        &Intent {
+            mandate_id: &row.mandate_id,
+            task_id: &card.id,
+            phase: step.phase,
+            attempt: step.attempt,
+            turn: step.turn,
+            role: step.role,
+            tree: &row.tree,
+            paid: true,
+            wanted_usd: wanted,
+            floor_usd: floor,
+            detail,
+        },
+    )
+    .await
+    {
+        Ok(line) => line,
+        Err(Refusal::NoBudget { role }) => {
+            return Flow::Stop(format!(
+                "The {role} has no budget left for this call: nothing was spent."
+            ))
+        }
+        Err(Refusal::Busy) => {
+            return Flow::Stop(
+                "A turn of this card, or a builder in this folder, is already open.".into(),
+            )
+        }
+        Err(Refusal::NotRunning) => return Flow::Stop("The loop is not running.".into()),
+        Err(Refusal::Db(why)) => return Flow::Stop(why),
+    };
+    mark_live(&line.id);
+    let request = TurnRequest {
+        line_id: line.id.clone(),
+        mandate_id: row.mandate_id.clone(),
+        task_id: card.id.clone(),
+        phase: step.phase,
+        role: step.role.to_string(),
+        model,
+        attempt: step.attempt,
+        turn: step.turn,
+        session,
+        tree: row.tree.clone(),
+        prompt: prompt.to_string(),
+        reserved_usd: line.reserved_usd,
+    };
+    if let Err(why) = fx.emit(&request) {
+        // The window never got it: no call was made, nothing was billed.
+        unmark(&line.id);
+        let _ = ledger::answer(pool, &line.id, "", 0.0, &json!({"error": why})).await;
+        let _ = ledger::settle(pool, &line.id, Outcome::Silent, &json!({"error": why})).await;
+        return Flow::Continue;
+    }
+    Flow::Parked(line.id)
+}
+
+/// The seats judge: a paid call made in this process, on a line of its own.
+async fn seats<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    snapshot: &Snapshot,
+    step: &Step,
+    card: &Card,
+    work: &Work<'_>,
+) -> Flow {
+    let row = &snapshot.row;
+    let models: Vec<String> = row
+        .models_of("verdict")
+        .iter()
+        .map(|m| (*m).to_string())
+        .collect();
+    let Some(first) = models.first() else {
+        return Flow::Stop("The roster has no verdict seat.".into());
+    };
+    let Some(price) = fx.price(first) else {
+        return Flow::Stop(format!("The operator has no price for {first}."));
+    };
+    let controlled = snapshot
+        .lines_of(&card.id)
+        .into_iter()
+        .rev()
+        .find(|line| line.phase == Phase::Control && line.turn == 0)
+        .map(|line| Controlled {
+            outcome: line.outcome.unwrap_or(Outcome::Silent),
+            failing: line.detail["failing"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            report: line.detail["report"].clone(),
+        })
+        .unwrap_or(Controlled {
+            outcome: Outcome::Silent,
+            failing: String::new(),
+            report: Value::Null,
+        });
+    let chars = card.objective.len() + card.interface.len() + controlled.failing.len() + 4_000;
+    let wanted = budget::estimate(price, chars, 4_000) * (models.len() as f64);
+    let line = match ledger::intend(
+        pool,
+        &Intent {
+            mandate_id: &row.mandate_id,
+            task_id: &card.id,
+            phase: Phase::Control,
+            attempt: step.attempt,
+            turn: 1,
+            role: "verdict",
+            tree: &row.tree,
+            paid: true,
+            wanted_usd: wanted,
+            floor_usd: wanted / 2.0,
+            detail: json!({"models": models, "promptChars": chars}),
+        },
+    )
+    .await
+    {
+        Ok(line) => line,
+        Err(Refusal::NoBudget { role }) => {
+            return Flow::Stop(format!(
+                "The {role} has no budget left for this call: nothing was spent."
+            ))
+        }
+        Err(other) => return Flow::Stop(format!("The seats' line was refused: {other:?}")),
+    };
+    mark_live(&line.id);
+    let judged = fx.judge(work, &models, &controlled).await;
+    let cost = budget::counted(Some(judged.cost_usd), None, price, chars, line.reserved_usd);
+    let outcome = match judged.held {
+        Some(true) => Outcome::Held,
+        Some(false) => Outcome::NotHeld,
+        None => Outcome::Silent,
+    };
+    let detail = json!({"models": models, "why": judged.why});
+    let kept = ledger::answer(pool, &line.id, &judged.why, cost, &detail).await;
+    unmark(&line.id);
+    match kept {
+        Ok(_) => match ledger::settle(pool, &line.id, outcome, &detail).await {
+            Ok(_) => Flow::Continue,
+            Err(error) => Flow::Stop(storage(&error)),
+        },
+        Err(error) => Flow::Stop(storage(&error)),
+    }
+}
+
+// --- The report of a turn -------------------------------------------------------
+
+/// A turn ended: its reply is kept (and its cost counted), then the app's
+/// step on it is made, then the loop goes on. A report for a line that is
+/// not open, or that this process did not ask for, changes nothing: one
+/// answer per call.
+pub async fn report_turn<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    report: &TurnReport,
+) -> Result<Drove, AppError> {
+    let Some(line) = ledger::line(pool, &report.line_id).await? else {
+        return Err(AppError::new(
+            "code_team_line_unknown",
+            "There is no such turn.",
+        ));
+    };
+    if line.state != State::Intended || !live(&line.id) {
+        return Ok(Drove::Parked(line.id));
+    }
+    let price = (
+        line.detail["priceIn"].as_f64().unwrap_or(0.0),
+        line.detail["priceOut"].as_f64().unwrap_or(0.0),
+    );
+    let chars = usize::try_from(line.detail["promptChars"].as_u64().unwrap_or(0)).unwrap_or(0);
+    let tokens = (report.input_tokens.is_some() || report.output_tokens.is_some())
+        .then_some((report.input_tokens, report.output_tokens));
+    let cost = if report.reply.is_some() || report.cost_usd.is_some() || tokens.is_some() {
+        budget::counted(report.cost_usd, tokens, price, chars, line.reserved_usd)
+    } else {
+        // Nothing came back and nothing was said of its cost: it may have
+        // been billed, so the whole reservation counts.
+        line.reserved_usd
+    };
+    let mut detail = line.detail.clone();
+    if let Some(session) = &report.session {
+        detail["session"] = json!(session);
+    }
+    if let Some(error) = &report.error {
+        detail["error"] = json!(error);
+    }
+    ledger::answer(
+        pool,
+        &line.id,
+        report.reply.as_deref().unwrap_or_default(),
+        cost,
+        &detail,
+    )
+    .await?;
+    unmark(&line.id);
+    let snapshot = match ledger::load(pool, &line.mandate_id).await {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            return Err(AppError::new(
+                "code_team_loop_unreadable",
+                "The loop cannot be read.",
+            ))
+        }
+    };
+    resume_line(pool, fx, &snapshot, &line.id).await?;
+    Ok(drive(pool, fx, &snapshot.row.mandate_id).await)
+}
+
+/// The app's step on the reply of an answered line: made again, free, when
+/// it was cut. Never a call.
+async fn resume_line<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    snapshot: &Snapshot,
+    line_id: &str,
+) -> Result<(), AppError> {
+    let Some(line) = snapshot.lines.iter().find(|line| line.id == line_id) else {
+        return Ok(());
+    };
+    if line.state != State::Answered {
+        return Ok(());
+    }
+    let mandate = snapshot.row.mandate_id.as_str();
+    let cards = cards::list(pool, mandate).await?;
+    let Some(card) = card_of(&cards, &line.task_id) else {
+        return Err(AppError::new(
+            "code_team_card_gone",
+            "A card of the loop is gone.",
+        ));
+    };
+    let mut detail = line.detail.clone();
+    let outcome = match line.phase {
+        Phase::Checks => {
+            let work = Work {
+                mandate_id: mandate,
+                card,
+                tree: &snapshot.row.tree,
+                author_model: snapshot.row.model_of("check_author").unwrap_or_default(),
+                builder_model: snapshot.row.model_of("builder").unwrap_or_default(),
+                base_tree: line.detail["baseTree"].as_str(),
+                batch: None,
+            };
+            if line.reply.trim().is_empty() {
+                Outcome::Silent
+            } else {
+                let adopted = fx.adopt(&work, &line.reply).await;
+                detail["batch"] = json!(adopted.batch);
+                detail["reasons"] = json!(adopted.reasons);
+                adopted.outcome
+            }
+        }
+        Phase::Code => match turns::read_builder(&line.reply) {
+            BuilderReply::Handoff(note) => {
+                detail["handoff"] = note;
+                if let Some(session) = line.detail["session"].as_str() {
+                    ledger::set_builder_session(pool, mandate, session).await?;
+                }
+                Outcome::Handoff
+            }
+            BuilderReply::Question(text) => {
+                let seq = match card
+                    .log
+                    .iter()
+                    .rev()
+                    .find(|entry| entry.kind == "question" && entry.author == "builder")
+                    .filter(|entry| entry.text == text)
+                {
+                    Some(entry) => entry.seq,
+                    None => {
+                        cards::append(
+                            pool,
+                            &card.id,
+                            LogKind::Question,
+                            Author::Builder,
+                            &text,
+                            None,
+                        )
+                        .await?
+                        .seq
+                    }
+                };
+                detail["questionSeq"] = json!(seq);
+                Outcome::Question
+            }
+            BuilderReply::Silent => {
+                ledger::set_builder_session(pool, mandate, "").await?;
+                Outcome::Silent
+            }
+        },
+        _ => Outcome::Silent,
+    };
+    ledger::settle(pool, line_id, outcome, &detail).await?;
+    Ok(())
+}
+
+// --- The sweep ---------------------------------------------------------------------
+
+/// The launch's sweep over a pool: every running loop is driven. A line
+/// left `intended` by the process that died is lost and counted, a line
+/// left `answered` has its step made again, and a turn is asked again only
+/// as a counted reprise. [`resume_unfinished`] is this with the app's
+/// pool and effects.
+pub async fn resume_pool<E: Effects>(pool: &SqlitePool, fx: &E) -> Vec<(String, Drove)> {
+    let mut done = Vec::new();
+    for mandate in ledger::running(pool).await.unwrap_or_default() {
+        let drove = drive(pool, fx, &mandate).await;
+        done.push((mandate, drove));
+    }
+    done
+}
+
+/// Called by `crate::background::sweep`, on a cold launch and on resume.
+pub async fn resume_unfinished(app: &tauri::AppHandle) {
+    let Ok(repos) = crate::commands::repositories(app).await else {
+        return;
+    };
+    let fx = super::effects::AppEffects::priced(app.clone()).await;
+    for (mandate, drove) in resume_pool(&repos.pool, &fx).await {
+        tracing::info!(mandate = %mandate, ?drove, "the team's loop was resumed");
+    }
+}
+
+// --- Start, and the pilot's decision --------------------------------------------------
+
+/// What the start is given.
+pub struct Launch<'a> {
+    pub mandate_id: &'a str,
+    pub composition: &'a str,
+    pub seats: &'a [SeatRow],
+    pub tree: &'a str,
+    pub brief: &'a str,
+    /// The person has read the quote and accepts it past the cards' budgets.
+    pub confirmed: bool,
+}
+
+/// Starts the loop of a mandate whose cards exist: the roster's families
+/// held, every model priced, the quote made and shown (refused past the
+/// cards' budgets unless the person confirmed), the caps set. Returns the
+/// quote.
+pub async fn start(
+    pool: &SqlitePool,
+    prices: &dyn Prices,
+    launch: &Launch<'_>,
+) -> Result<budget::Quote, AppError> {
+    let cards = cards::list(pool, launch.mandate_id).await?;
+    if cards.is_empty() {
+        return Err(AppError::new(
+            "code_team_loop_no_cards",
+            "The team starts from the cards of a mandate the council issued.",
+        ));
+    }
+    let roster = ledger::LoopRow {
+        mandate_id: launch.mandate_id.to_string(),
+        composition: launch.composition.to_string(),
+        seats: launch.seats.to_vec(),
+        tree: launch.tree.to_string(),
+        caps: Default::default(),
+        brief: String::new(),
+        builder_session: String::new(),
+        status: Status::Running,
+        waiting: String::new(),
+        updated_at: String::new(),
+    };
+    families_hold(&roster).map_err(|why| AppError::new("code_team_family", why))?;
+    if launch.brief.len() > turns::MAX_BRIEF_BYTES {
+        return Err(AppError::new(
+            "code_team_brief_too_long",
+            "The repository brief is too long.",
+        ));
+    }
+    let quote = budget::quote(launch.seats, cards.len(), prices)?;
+    let total: f64 = cards.iter().map(|card| card.budget_usd).sum();
+    if quote.total_usd > total && !launch.confirmed {
+        let mut refused = AppError::new(
+            "code_team_quote_over_budget",
+            "The quote is above the cards' budgets: confirm it, or change the cards.",
+        );
+        refused.details = Some(json!({"quote": quote, "budgetUsd": total}));
+        return Err(refused);
+    }
+    let caps = budget::caps(total, launch.seats);
+    for seat in launch.seats {
+        if !caps.contains_key(&seat.role) {
+            return Err(AppError::new(
+                "code_team_no_cap",
+                format!(
+                    "The {} seat has no budget: nothing would be spent.",
+                    seat.role
+                ),
+            ));
+        }
+    }
+    ledger::start(
+        pool,
+        &ledger::Start {
+            mandate_id: launch.mandate_id,
+            composition: launch.composition,
+            seats: launch.seats,
+            tree: launch.tree,
+            caps: &caps,
+            brief: launch.brief,
+        },
+    )
+    .await?;
+    Ok(quote)
+}
+
+/// The pilot's decision on a card the loop gave back.
+pub enum Decision {
+    /// New cards replace the card, a replan or a split.
+    Replan {
+        task_id: String,
+        proposal: String,
+    },
+    /// A question for the person, put on the card's log.
+    Ask {
+        task_id: String,
+        question: String,
+    },
+    Stop,
+}
+
+/// Applies the pilot's decision. No reprise is given back: a card that used
+/// its two is replaced by new cards, asked about, or the team stops.
+pub async fn decide<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    mandate_id: &str,
+    decision: Decision,
+) -> Result<Drove, AppError> {
+    let snapshot = match ledger::load(pool, mandate_id).await {
+        Ok(snapshot) => snapshot,
+        Err(_) => {
+            return Err(AppError::new(
+                "code_team_loop_unreadable",
+                "The loop cannot be read.",
+            ))
+        }
+    };
+    if snapshot.row.status != Status::Waiting {
+        return Err(AppError::new(
+            "code_team_not_waiting",
+            "The team is not waiting for a decision.",
+        ));
+    }
+    match decision {
+        Decision::Stop => {
+            ledger::set_status(pool, mandate_id, Status::Stopped, "stopped").await?;
+            Ok(Drove::Stopped("stopped".into()))
+        }
+        Decision::Ask { task_id, question } => {
+            cards::append(
+                pool,
+                &task_id,
+                LogKind::Question,
+                Author::Lead,
+                &question,
+                None,
+            )
+            .await?;
+            Ok(Drove::Waiting(format!("answer:{task_id}")))
+        }
+        Decision::Replan { task_id, proposal } => {
+            let Some(card) = snapshot.cards.iter().find(|card| card.id == task_id) else {
+                return Err(AppError::new(
+                    "code_team_task_unknown",
+                    "There is no such task card.",
+                ));
+            };
+            if card.status != "paused" {
+                return Err(AppError::new(
+                    "code_team_not_paused",
+                    "Only a card the loop gave back is replaced.",
+                ));
+            }
+            let new = cards::parse_proposal(&proposal)?;
+            let caps: f64 = snapshot.row.caps.values().sum();
+            let counted: f64 = snapshot.lines.iter().map(ledger::Line::counted_usd).sum();
+            let open: f64 = snapshot
+                .cards
+                .iter()
+                .filter(|other| {
+                    !matches!(other.status.as_str(), "done" | "failed") && other.id != task_id
+                })
+                .map(|other| other.budget_usd)
+                .sum();
+            let remaining = caps - counted - open;
+            cards::create_more(pool, mandate_id, &new, remaining).await?;
+            ledger::set_card_status(pool, &task_id, "failed").await?;
+            ledger::set_status(pool, mandate_id, Status::Running, "").await?;
+            Ok(drive(pool, fx, mandate_id).await)
+        }
+    }
+}
+
+/// The person answered a question the loop waits on: it goes on.
+pub async fn resume_after_answer<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    mandate_id: &str,
+) -> Result<Drove, AppError> {
+    ledger::set_status(pool, mandate_id, Status::Running, "").await?;
+    Ok(drive(pool, fx, mandate_id).await)
+}
+
+/// The loop as the surface reads it.
+///
+/// # Errors
+///
+/// A loop that is missing or cannot be read.
+pub async fn view(pool: &SqlitePool, mandate_id: &str) -> Result<Value, AppError> {
+    let snapshot = match ledger::load(pool, mandate_id).await {
+        Ok(snapshot) => snapshot,
+        Err(LoadError::Missing) => {
+            return Err(AppError::new(
+                "code_team_loop_missing",
+                "This mandate has no loop.",
+            ))
+        }
+        Err(LoadError::Illegible(bad)) => {
+            return Err(AppError::new("code_team_loop_illegible", bad.sentence()))
+        }
+        Err(LoadError::Db(error)) => return Err(error),
+    };
+    let spent: serde_json::Map<String, Value> = snapshot
+        .row
+        .caps
+        .keys()
+        .map(|role| (role.clone(), json!(snapshot.counted_by_role(role))))
+        .collect();
+    let lines: Vec<Value> = snapshot
+        .lines
+        .iter()
+        .map(|line| {
+            json!({
+                "id": line.id, "taskId": line.task_id, "phase": line.phase.as_str(),
+                "attempt": line.attempt, "turn": line.turn, "role": line.role,
+                "state": line.state.as_str(), "outcome": line.outcome.map(Outcome::as_str),
+                "reservedUsd": line.reserved_usd, "costUsd": line.cost_usd,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "status": snapshot.row.status.as_str(), "waiting": snapshot.row.waiting,
+        "composition": snapshot.row.composition, "caps": snapshot.row.caps,
+        "spent": spent, "lines": lines,
+    }))
+}

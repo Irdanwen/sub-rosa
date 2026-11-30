@@ -843,6 +843,10 @@ pub fn run() {
             code::team::commands::code_team_cards_create,
             code::team::commands::code_team_cards,
             code::team::commands::code_team_card_answer,
+            code::team::commands::code_team_loop_start,
+            code::team::commands::code_team_loop_report,
+            code::team::commands::code_team_loop_decide,
+            code::team::commands::code_team_loop_status,
             code::phone::code_phone_send,
             code::phone::code_phone_turns_list,
             code::phone::desk::code_phone_turn_claim,
@@ -1494,21 +1498,17 @@ pub fn run() {
             // Debug-only: `SUBROSA_VOICE_SELFTEST=1` runs the voice loop once (ADR-0093).
             #[cfg(debug_assertions)]
             voice::selftest::spawn_if_requested(app.handle());
-            // Pause a recording when a call or Siri interrupts the audio
-            // session (the input goes silent anyway; a pause resumes).
+            // Pause a recording when a call or Siri interrupts the audio session.
             #[cfg(target_os = "ios")]
             audio::ios_session::install_interruption_observer();
-            // Drop WKWebView's keyboard form-assistant bar (prev/next + Done);
-            // Sub Rosa's single-field inputs don't use it. See keyboard_ios.
+            // Drop WKWebView's keyboard form-assistant bar. See keyboard_ios.
             #[cfg(target_os = "ios")]
             keyboard_ios::hide_form_assistant_bar();
             // Links opened without an app handle ("Top up") reach Safari
             // through the one kept here. See open_url.
             #[cfg(target_os = "ios")]
             open_url::remember_app(app.handle());
-            // Questions from the Apple Watch (ADR-0095): the session is
-            // activated now, so a launch in the background for a watch
-            // message receives it.
+            // Apple Watch questions (ADR-0095): activate now so a background launch gets them.
             watch_relay::setup(app.handle());
             // Carpe Diem fork: load settings, then start the june-api sidecar
             // pointed at Carpe Diem (or mark "unconfigured" for onboarding).
@@ -1545,9 +1545,7 @@ pub fn run() {
             // finishes launching: BGTaskScheduler rejects (and throws on) a
             // launch handler registered any later.
             ios_background::setup(app.handle());
-            // Work killed in transit by a suspension, a kill, or a quit in a
-            // previous session. `Resumed` doesn't fire on a cold launch, so
-            // the sweep has to run here too.
+            // Work killed in transit last session: `Resumed` doesn't fire on a cold launch.
             background::sweep_detached(app.handle());
             // Assignments, the daily brief and errands while the app is open,
             // the menu bar included (ADR-0091).

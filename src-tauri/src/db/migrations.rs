@@ -708,6 +708,14 @@ pub async fn run_migrations(_pool: &SqlitePool) -> Result<(), sqlx::error::Error
         split_sql_statements(include_str!("../../migrations/087_code_team_tasks.sql")),
     )
     .await?;
+    // The loop of a team: its seven phases as rows (lot C7.5).
+    replay_statements(
+        _pool,
+        "095_code_team_loop.sql",
+        include_str!("../../migrations/095_code_team_loop.sql"),
+        split_sql_statements(include_str!("../../migrations/095_code_team_loop.sql")),
+    )
+    .await?;
     // Lot C6.4: the sandbox of a code run, on its row and its mirror. The
     // number is the lot's provisional one (ADR-0130 addendum of 2026-11-18).
     replay_statements(

@@ -460,6 +460,7 @@ fn the_store_gives_back_what_was_adopted_and_nothing_else() {
     assert!(store.load("../task", &manifest.batch).is_err());
 }
 
+#[cfg(unix)]
 #[test]
 fn any_change_in_the_store_fails_the_load() {
     type Spoil = fn(&Path);
@@ -1012,6 +1013,7 @@ fn the_store_is_read_again_before_each_launch() {
 /// The runner is never one the folder holds: the resolver refuses a match
 /// under a forbidden root, and the capture the run exports never records
 /// `node_modules` (so no runner of the project's reaches the export).
+#[cfg(unix)]
 #[test]
 fn no_runner_comes_from_the_folder_or_the_export() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -1116,6 +1118,7 @@ fn the_runs_folder_is_validated() {
 /// A launcher that picks its role from its name is never run by its
 /// resolved path: rustup's `cargo` becomes the toolchain's own, a shim
 /// named otherwise is refused.
+#[cfg(unix)]
 #[test]
 fn a_launcher_named_otherwise_is_never_run_by_its_real_path() {
     use std::os::unix::fs::PermissionsExt as _;

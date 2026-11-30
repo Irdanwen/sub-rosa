@@ -827,6 +827,27 @@ the interface expected, the **check kind**, the principal scope and the
 card's budget.
 _Avoid_: ticket, issue, subtask.
 
+**Team loop** (boucle de l'équipe):
+What the app runs over a mandate's cards, in seven phases (interview, mandate,
+checks, code, control, decision, finish), each a **line** of a ledger
+(migration 095). Which step comes next is the app's, read from the lines; no
+model chooses.
+_Avoid_: agents talking, swarm, orchestration by the lead.
+
+**Line** (ligne de la boucle):
+One turn or step of a phase, written before a paid call is made (its
+reservation with it) and settled after. `intended`: the call may be in
+flight. `answered`: the reply is kept and only the app's free step is left.
+`settled`: done. `lost`: left open by a process that is gone, possibly billed,
+counted as spent, never replayed but as a reprise.
+_Avoid_: job, task row, step row.
+
+**Reprise** (reprise):
+A card's second or third try at a phase after a failure (a red control, a
+refused batch, a silent turn, a lost call). Two at most per card, none given
+back; then the pilot decides.
+_Avoid_: retry loop, attempt without limit.
+
 **Check kind** (type de check):
 How a task's checks prove it: `red_green` (they fail on an assertion first),
 `green_green` (green before and after), `proof` (judged on evidence) or

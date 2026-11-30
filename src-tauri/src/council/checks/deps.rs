@@ -450,6 +450,7 @@ mod tests {
     /// A link anywhere in a lent folder: inside it (pnpm), or outside every
     /// folder the builder writes; a link into the project, the runs, or to
     /// nothing, and the folder is not lent.
+    #[cfg(unix)]
     #[test]
     fn links_inside_a_lent_folder_are_held_to_where_they_resolve() {
         let dir = tempfile::tempdir().unwrap();
@@ -542,6 +543,7 @@ mod tests {
     /// both. A package past that walk's bound, or a folder that looks like a
     /// package linked from where the walk does not look, makes the folder
     /// unprintable; and a package's files are printed by their content.
+    #[cfg(unix)]
     #[test]
     fn a_workspace_package_is_lent_only_if_the_builders_jail_holds_it_read_only() {
         let dir = tempfile::tempdir().unwrap();
@@ -572,11 +574,15 @@ mod tests {
             print(&folder)
         );
         // The jail's read-only list is that very set.
-        let profile = crate::hermes_bridge::sandbox_profile::dependency_folders_read_only(&folder);
-        assert!(
-            profile.contains("packages/p7\"") && !profile.contains("packages/p8\""),
-            "{profile}"
-        );
+        #[cfg(target_os = "macos")]
+        {
+            let profile =
+                crate::hermes_bridge::sandbox_profile::dependency_folders_read_only(&folder);
+            assert!(
+                profile.contains("packages/p7\"") && !profile.contains("packages/p8\""),
+                "{profile}"
+            );
+        }
         // Within the bound: lent, every package read-only.
         std::fs::remove_file(folder.join("packages/p7/node_modules/p8")).unwrap();
         assert!(
@@ -621,6 +627,7 @@ mod tests {
         assert!(prints[0].1.contains("is not a regular file"), "{prints:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_link_back_into_the_folder_is_unprintable() {
         let dir = tempfile::tempdir().unwrap();
