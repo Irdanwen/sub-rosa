@@ -1605,3 +1605,23 @@ async fn a_tool_off_the_runs_list_refuses_the_request_and_closes_the_run() {
     }
     assert_eq!(bench.fake.messages().len(), 1);
 }
+
+#[test]
+fn a_balance_reading_is_in_the_accounts_credits_not_the_model_tables() {
+    // The account's credit is a hundredth of a dollar (`/v1/credits`), the
+    // sidecar model table's a thousandth: the two must never be mixed up.
+    let service = Service::new(Source::Fixed {
+        root: "http://127.0.0.1:9".into(),
+        key: Redacted::new("cdm_unit_test".to_string()),
+    });
+    service.observe_balance(500.0);
+    assert!((service.balance().available_usd - 5.0).abs() < 1e-12);
+    assert!((crate::carpe_diem::settings::ACCOUNT_CREDITS_PER_USD - 100.0).abs() < f64::EPSILON);
+    assert!(
+        (crate::carpe_diem::settings::ACCOUNT_CREDITS_PER_USD * 10.0
+            - crate::code::router::CREDITS_PER_USD)
+            .abs()
+            < f64::EPSILON,
+        "the two credits differ by ten, and the code names both"
+    );
+}

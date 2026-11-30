@@ -22,6 +22,12 @@ use tauri::{AppHandle, Manager, State};
 use super::branding;
 use crate::redacted::Redacted;
 
+/// Credits to the dollar in the ACCOUNT's balance (`/v1/credits`,
+/// `availableCredits`): 1 credit is $0.01. Not the unit of the sidecar's
+/// model table (`code::router::CREDITS_PER_USD`, 1 credit is $0.001): the two
+/// are both called "credits" and differ by a factor of ten.
+pub const ACCOUNT_CREDITS_PER_USD: f64 = 100.0;
+
 const SETTINGS_FILE: &str = "carpe-diem.json";
 const KEYCHAIN_ACCOUNT: &str = "api-key";
 const ACTIVE_CREDENTIAL: &str = "active-credential";
@@ -589,7 +595,7 @@ async fn carpe_diem_credits(
     let pool_usdc = credits
         .get("availableUsdc")
         .and_then(serde_json::Value::as_f64)
-        .unwrap_or(pool_available / 100.0);
+        .unwrap_or(pool_available / ACCOUNT_CREDITS_PER_USD);
 
     // Rail-aware: the footer must show the balance that ACTUALLY pays, not always
     // the credits pool — a prepaid rail spends the prepaid account, and showing
@@ -852,7 +858,7 @@ async fn fetch_billing(
     let available_usdc = credits
         .get("availableUsdc")
         .and_then(serde_json::Value::as_f64)
-        .unwrap_or(available_credits / 100.0);
+        .unwrap_or(available_credits / ACCOUNT_CREDITS_PER_USD);
 
     // Rail + prepaid status are best-effort: a partial account (no prepaid) must
     // still render a credits-only picture, never break the panel.
@@ -955,7 +961,7 @@ fn venice_available_credits(rate_limits: &serde_json::Value) -> Option<f64> {
     if usd.is_none() && diem.is_none() {
         return None;
     }
-    Some((usd.unwrap_or(0.0) + diem.unwrap_or(0.0)) * 100.0)
+    Some((usd.unwrap_or(0.0) + diem.unwrap_or(0.0)) * ACCOUNT_CREDITS_PER_USD)
 }
 
 fn unreachable_result(

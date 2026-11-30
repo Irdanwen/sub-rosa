@@ -1068,10 +1068,11 @@ impl Service {
         Ok(())
     }
 
-    /// A balance reading, in credits (100 credits = $1).
+    /// A balance reading, in the account's credits (`ACCOUNT_CREDITS_PER_USD`:
+    /// 100 credits = $1, not the sidecar model table's credit).
     fn observe_balance(&self, credits: f64) {
         let mut reading = self.balance();
-        reading.available_usd = credits / 100.0;
+        reading.available_usd = credits / crate::carpe_diem::settings::ACCOUNT_CREDITS_PER_USD;
         reading.at = Some(Instant::now());
         reading.spent_since = 0.0;
     }
