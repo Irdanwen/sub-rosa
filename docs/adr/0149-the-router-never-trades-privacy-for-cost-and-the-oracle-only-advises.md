@@ -179,3 +179,61 @@ What this does not do: the real path (Hermes, plugin, MCP, a real run) is
 still unproved by any test of ours, and Hermes may hand the plugin arguments
 that differ from the MCP's (a refusal, never a wrong charge). The paid bench
 still waits for the recharge.
+
+## Addendum 2026-11-30: the finish (third pass)
+
+The confirmation of the second pass (9.3 out of 10, no medium or high defect)
+left three low ones and a few limits. Decisions:
+
+1. **One way to know a run (B1).** `runs::adopt` installs what the process
+   must know of a run: its author (the model a verdict must differ from) and
+   the database its oracle questions are counted in. It is called from
+   `runs::create` and from `commands::followed_row`, which `ensure_live` reads
+   the row through, so a run found live after a restart is as known as one
+   just created, and its twelve questions and its author are not lost. There
+   is no second copy of the installation.
+2. **A true header is counted as it is (B2).** A readable, positive header at
+   least the tokens' price (to a micro-dollar) is the operator's own bill and
+   is counted without margin; the margin of 1.25 applies only when the header
+   is missing, unreadable, zero, or under the tokens' price. The factor is
+   still fixed by a test, and the figure the agent reads is the figure
+   counted.
+3. **A bench failure does not spoil the bench (B3).** `run.py` retries a task
+   whose run broke on the bench's side ONCE, and writes the retry IN PLACE of
+   the broken record (`resumed: 1`, the error it replaces, and what that
+   attempt cost, which `score` adds). Only a bench error is ever replaced: a
+   task that resolved or failed is never run again, and a second failure is
+   final. `score` accepts that one form and refuses any other mark of a second
+   attempt. `gate20` is pinned by a hash in the rubric (`suite_sha256`: each
+   task's id and suite, in order), so the rubric is version 3, written before
+   any paid run; the thresholds are unchanged. The pin covers which tasks, not
+   the content of their files.
+4. **The app run without a budget (point 4).** The sentence of the refusal now
+   says why and where to set a budget (the run bar, "Run budget in dollars"),
+   in the six languages. A fact the audit did not have: `start_app_run`
+   creates the row without a budget, but the guard `attach` registers
+   (`guard_of_row`) gives such a run the default budget of $2 until the
+   person sets another. So an app run always has a ceiling and the oracle is
+   served against it; the refusal appears only for a run no guard follows. A
+   test builds the row exactly as `start_app_run` does and asks through that
+   guard.
+5. **A connect timeout sent nothing.** A connection that ran out of time
+   connecting counts nothing (the rule of C8.9); only a line that connected
+   and then went quiet or was cut counts the whole hold. `failure_of` reads
+   `is_connect` alone.
+
+Limits written, not corrected, because a structure would not correct them:
+
+- **A secret cut between the question and the context, or reversed,** is not
+  a value the detector holds, so the question may go to a model that is not a
+  TEE. It is a detector of values, not of fragments; the privacy floor of the
+  run's own model still holds.
+- **The residue of D1.** If the plugin's check of run B is lost while run A's
+  window carries the same words, A's window serves B's identical question and
+  A is charged. It needs identical words and a lost check; the window carries
+  no session identity the tools' route could compare, because the route is
+  behind a folder token. Accepted: the cost is bounded by A's own budget.
+- **A positive header under the tokens' price is ignored** (the maximum
+  counts): conservative by construction.
+- **The bench's records are not signed.** `resumed` and the costs are
+  written by `run.py` and read by `score` on trust in the journal.
