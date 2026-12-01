@@ -645,7 +645,51 @@ pub fn finish(engine_home: &Path, run_id: &str) -> std::io::Result<usize> {
     }
     super::config::remove_whatever(&folders.state_root)?;
     super::config::remove_whatever(&folders.config)?;
+    // What earlier runs kept does not pile up for ever (L86): the run just
+    // finished stays whatever its age.
+    if let Some(root) = to.parent() {
+        tidy_kept(root, run_id, std::time::SystemTime::now());
+    }
     Ok(kept)
+}
+
+/// The most runs whose kept database stays: the newest, by their folder's
+/// time.
+pub const KEPT_RUNS: usize = 20;
+/// How long a run's kept database stays, at most.
+pub const KEPT_DAYS: u64 = 30;
+
+/// Removes the kept databases of runs past [`KEPT_RUNS`] (the newest stay)
+/// or older than [`KEPT_DAYS`], never `keep` (the run that just ended).
+/// Only real folders of `root` are looked at, and a link is never
+/// followed; what cannot be removed is left, and said nowhere: a ménage
+/// that fails costs disk, never a run.
+pub fn tidy_kept(root: &Path, keep: &str, now: std::time::SystemTime) {
+    let mut runs: Vec<(std::time::SystemTime, PathBuf, bool)> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
+            meta.is_dir().then(|| {
+                (
+                    meta.modified().unwrap_or(now),
+                    entry.path(),
+                    entry.file_name() == std::ffi::OsStr::new(keep),
+                )
+            })
+        })
+        .collect();
+    // Newest first.
+    runs.sort_by(|a, b| b.0.cmp(&a.0));
+    let oldest_kept = now
+        .checked_sub(std::time::Duration::from_secs(KEPT_DAYS * 24 * 3600))
+        .unwrap_or(std::time::UNIX_EPOCH);
+    for (rank, (modified, path, is_keep)) in runs.into_iter().enumerate() {
+        if !is_keep && (rank >= KEPT_RUNS || modified < oldest_kept) {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
 }
 
 /// The `mode` and `model` options a session says it has
