@@ -6496,6 +6496,7 @@
   "The team stopped and said why.": "The team stopped and said why.",
   "The team was already resumed.": "The team was already resumed.",
   "The team was stopped.": "The team was stopped.",
+  "The team's guard could not be set on its runtime, so the run did not start.": "The team's guard could not be set on its runtime, so the run did not start.",
   "The terminal opens once you trust this project.": "The terminal opens once you trust this project.",
   "The terminal's environment changed {name} since the run began, which can change what commands run.": "The terminal's environment changed {name} since the run began, which can change what commands run.",
   "The text is sent and stored unencrypted, unlike your synced notes.": "The text is sent and stored unencrypted, unlike your synced notes.",

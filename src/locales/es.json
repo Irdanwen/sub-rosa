@@ -6496,6 +6496,7 @@
   "The team stopped and said why.": "El equipo se detuvo y dice por qué.",
   "The team was already resumed.": "El equipo ya se reanudó.",
   "The team was stopped.": "El equipo fue detenido.",
+  "The team's guard could not be set on its runtime, so the run did not start.": "No se pudo aplicar la protección del equipo a su entorno de ejecución, así que la ejecución no empezó.",
   "The terminal opens once you trust this project.": "El terminal se abre cuando confíes en este proyecto.",
   "The terminal's environment changed {name} since the run began, which can change what commands run.": "El entorno del terminal cambió {name} desde que empezó la ejecución, lo que puede cambiar lo que ejecutan los comandos.",
   "The text is sent and stored unencrypted, unlike your synced notes.": "El texto se envía y se guarda sin cifrar, a diferencia de tus notas sincronizadas.",
