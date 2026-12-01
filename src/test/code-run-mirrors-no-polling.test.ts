@@ -59,10 +59,13 @@ const CLOSED_PACKAGES = new Set([
 /// module is sealed"), so no clock is reached through it.
 /// `account-sync-events` left the list then: it imports far past it (the
 /// readers listen to `subrosa://sync-updated` themselves).
+/// L132 adds the keyboard hook the key screen's confirmation takes its focus
+/// from (spec modal-focus): it imports `react` only, and arms no timer.
 const CLOSED_MODULES = new Set([
   "src/lib/tauri.ts",
   "src/lib/i18n.ts",
   "src/lib/errors.ts",
+  "src/lib/modal-focus.ts",
   "src/components/mobile/StackHeader.tsx",
   "src/components/ui/EmptyState.tsx",
 ]);

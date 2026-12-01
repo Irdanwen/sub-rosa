@@ -1,4 +1,3 @@
-import { readFileSync } from "node:fs";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +15,8 @@ import {
   type RunMirror,
 } from "../lib/code/supervision";
 import { steeringPartLabel } from "../lib/hermes-session-steer";
+// Read through Vite (?raw), never node:fs: the test tsconfig has no @types/node.
+import phoneSource from "../../src-tauri/src/code/phone/mod.rs?raw";
 
 // The phone's supervision screens (lot C6.3): what they show, what they
 // sign, and what they never offer.
@@ -636,8 +637,7 @@ describe("the sandbox of the run's machine", () => {
   it("says why the desk refused a turn, and what to do, for every word the desk can write (L114)", () => {
     // The closed list is the desk's (`code::phone::OUTCOMES`): read from
     // its source, so a word added there without its sentence here fails.
-    const source = readFileSync("src-tauri/src/code/phone/mod.rs", "utf8");
-    const list = /pub const OUTCOMES: &\[&str\] = &\[([\s\S]*?)\];/.exec(source)?.[1] ?? "";
+    const list = /pub const OUTCOMES: &\[&str\] = &\[([\s\S]*?)\];/.exec(phoneSource)?.[1] ?? "";
     const words = [...list.matchAll(/^\s*"([a-z_:]+)",/gm)].map((m) => m[1] as string);
     expect(words).toContain("not_accepted:key");
     const turn = (outcome: string | null): PhoneTurn => ({
