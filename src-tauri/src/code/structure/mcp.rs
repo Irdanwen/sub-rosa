@@ -33,8 +33,42 @@ pub const TOOLS: &[&str] = &[
 pub fn write_script(dir: &Path) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(SCRIPT_NAME);
-    std::fs::write(&path, SCRIPT)?;
+    replace_file(&path, SCRIPT.as_bytes())?;
     Ok(path)
+}
+
+/// Puts `bytes` at `path` in one step: written whole to a file of its own
+/// in the same folder, then renamed over `path`. A runtime that starts
+/// while another one rewrites the script (every start rewrites it) reads
+/// the old script or the new one, never a half of either (L249). What
+/// stood at `path` is replaced, not written through: a link is replaced as
+/// a link and its target is left as it is.
+pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let folder = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let temporary = folder.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    written
 }
 
 fn quoted(text: &str) -> String {

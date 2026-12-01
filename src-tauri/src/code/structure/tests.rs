@@ -1355,3 +1355,72 @@ fn a_real_runtime_offers_the_structural_tools() {
     offered.sort();
     assert_eq!(offered, expected);
 }
+
+/// L249: the two MCP scripts are written whole and put in place by a rename,
+/// so a runtime that starts while another rewrites them reads the old
+/// script or the new one, never a truncated one. A second name of the old
+/// file (a hard link) keeps the old content: the file was replaced, not
+/// written through. No temporary file is left, and a failure leaves the old
+/// script as it was.
+#[cfg(unix)]
+#[test]
+fn the_mcp_scripts_are_replaced_whole_never_written_through() {
+    type Install = fn(&std::path::Path) -> std::io::Result<std::path::PathBuf>;
+    let both: [(&str, Install, &str); 2] = [
+        (
+            "structure",
+            mcp::write_script,
+            include_str!("../../hermes/subrosa_code_mcp.py"),
+        ),
+        (
+            "checks",
+            crate::code::checks::mcp::install,
+            include_str!("../../hermes/subrosa_checks_mcp.py"),
+        ),
+    ];
+    for (name, install, script) in both {
+        let dir = tempfile::tempdir().unwrap();
+        let path = install(dir.path()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), script, "{name}");
+        // An older script stands there, with another name of its own.
+        std::fs::write(&path, "old script").unwrap();
+        let elsewhere = dir.path().join("old-name");
+        std::fs::hard_link(&path, &elsewhere).unwrap();
+        let again = install(dir.path()).unwrap();
+        assert_eq!(again, path, "{name}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), script, "{name}");
+        assert_eq!(
+            std::fs::read_to_string(&elsewhere).unwrap(),
+            "old script",
+            "{name}: the old file was written through"
+        );
+        // A link at the script's name is replaced, never written through.
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target");
+        std::fs::write(&target, "not ours").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        install(dir.path()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&target).unwrap(),
+            "not ours",
+            "{name}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), script, "{name}");
+        // Nothing but the script and the extra name is left in the folder.
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 2, "{name}: {left:?}");
+        assert!(left.iter().all(|file| !file.ends_with(".tmp")), "{left:?}");
+    }
+    // A folder that cannot take the new file leaves the old script.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("script.py");
+    std::fs::write(&path, "kept").unwrap();
+    let blocked = dir.path().join("script.py").join("inside");
+    assert!(mcp::replace_file(&blocked, b"new").is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+}

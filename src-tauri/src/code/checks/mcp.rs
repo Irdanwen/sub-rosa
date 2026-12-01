@@ -26,7 +26,7 @@ const CALL_TIMEOUT_S: u32 = 1600;
 pub fn install(dir: &Path) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(SCRIPT_NAME);
-    std::fs::write(&path, SCRIPT)?;
+    crate::code::structure::mcp::replace_file(&path, SCRIPT.as_bytes())?;
     Ok(path)
 }
 
