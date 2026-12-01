@@ -977,6 +977,10 @@ async fn start(
     let data_dir = crate::app_paths::app_data_dir(app).map_err(|e| failed(e.to_string()))?;
     let home = home_path(&data_dir, run_id)
         .ok_or_else(|| failed("the run's id is not one the app makes".into()))?;
+    // The code wiki answers this runtime's agent: installed before its
+    // tools server claims its token, which offers `code_wiki_ask` only
+    // where the wiki is (lot C8.3, second pass, B7).
+    crate::code::wiki::install_app(&data_dir);
     sweep_homes(app, &data_dir, Some(&home)).await;
     let sandboxed = super::home_split::home_for_mode(app, false)?;
     let command = super::resolve_hermes_command(app, &sandboxed)

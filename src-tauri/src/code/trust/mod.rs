@@ -226,6 +226,17 @@ fn latest(a: store::Record, b: store::Record, now: chrono::DateTime<chrono::Utc>
     }
 }
 
+/// Whether the person's standing answer for `root` (canonical) in `store`
+/// trusted the folder, whatever it has become since: a folder trusted once
+/// and changed since is one whose rules no longer count, which the code
+/// wiki says (lot C8.3, fifth pass, B19).
+#[must_use]
+pub fn trusted_once(root: &Path, store: Option<&Path>) -> bool {
+    store
+        .and_then(|store| answer_for(root, store))
+        .is_some_and(|record| record.choice == Choice::Trusted)
+}
+
 /// The inventory of `root` (canonical), only when the person trusts the
 /// folder as it is now, against the answers in `store`. It carries the
 /// bytes it hashed (`Inventory::bytes`, `Inventory::rules_bytes`): a

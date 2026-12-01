@@ -736,7 +736,7 @@ pub struct Noted {
 
 /// Records `noted` for the project at `root` and its run `run_id`. A secret
 /// file's part is never kept (its print is): a secret by C3.5's rule, its
-/// name or another name of a secret (`secret_index::secret_named_by`, a hard
+/// name or another name of a secret (`secret_index::file_is_secret`, a hard
 /// link included). Nothing of the part is judged by what it says: it is
 /// shown to the model labelled, and it can teach no rule that permits (the
 /// instructions' kinds, second pass). Returns the signal's id.
@@ -759,11 +759,8 @@ pub fn note(store: &Path, root: &Path, run_id: &str, noted: &Noted) -> Result<St
     let part = noted.part.as_deref().unwrap_or_default();
     let part_print = crate::code::provenance::format::sha256_hex(part.as_bytes());
     let home = rules_home().map(PathBuf::from).unwrap_or_default();
-    let secret = crate::code::rules::secret_index::secret_named_by(
-        root,
-        Path::new(noted.path.trim()),
-        &home,
-    );
+    let secret =
+        crate::code::rules::secret_index::file_is_secret(root, Path::new(noted.path.trim()), &home);
     let excerpt = (!secret && !part.trim().is_empty()).then(|| cut(part, MAX_TEXT));
     let key = project_key(root)?;
     let signal = Signal {
@@ -1642,6 +1639,8 @@ pub fn rules_in(path: &Path, root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
                     source: Source::Learned,
                     index: 0,
                     message: format!("{RULES_FILE} could not be read: {error}"),
+                    whole_file: true,
+                    line: None,
                 });
                 return (Vec::new(), set_aside);
             }
@@ -1654,6 +1653,8 @@ pub fn rules_in(path: &Path, root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
                 source: Source::Learned,
                 index: 0,
                 message: format!("{RULES_FILE} could not be read: {error}"),
+                whole_file: true,
+                line: None,
             });
             return (Vec::new(), set_aside);
         }
@@ -1686,11 +1687,15 @@ pub fn rules_in(path: &Path, root: &Path) -> (Vec<Rule>, Vec<SetAside>) {
                     "the learned rule {} would permit, so it is not used",
                     rule.shown()
                 ),
+                whole_file: false,
+                line: None,
             }),
             Err(message) => set_aside.push(SetAside {
                 source: Source::Learned,
                 index,
                 message,
+                whole_file: false,
+                line: None,
             }),
         }
     }

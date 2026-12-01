@@ -343,7 +343,9 @@ keyring = { version = "3", features = ["windows-native"] }
 # Authorization and Threading: the browser extension's pipe gets a DACL for
 # the current user only (browser_extension/pipe_security.rs). ToolHelp: a
 # runtime's tree is stopped by its snapshot, JobObjects: what a run starts
-# is held in a job its stop ends (hermes_bridge/process_kill.rs).
+# is held in a job its stop ends (hermes_bridge/process_kill.rs). Storage:
+# the number of names of an open file, and its identity, are asked of its
+# handle (code/wiki/source.rs, code/rules/secret_index.rs).
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -351,6 +353,7 @@ windows = { version = "0.62", features = [
     "Win32_System_JobObjects",
     "Win32_Security",
     "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",

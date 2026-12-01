@@ -61,21 +61,27 @@ const MAX_TICKETS: usize = 64;
 
 struct Ticket {
     root: PathBuf,
-    /// The runtime spawn the ticket was issued for (lot C8.6): who an MCP
-    /// call of this ticket's token is, for the tools that charge a run.
+    /// The runtime spawn the ticket was issued for (`code::service`'s name;
+    /// lots C8.6 and C8.3): who an MCP call of this ticket's token is, as the
+    /// app knows it, never as a request says. The tools that charge a run
+    /// need it.
     spawn: Option<String>,
     /// The token its last claim bought.
     token: Option<String>,
     at: Instant,
 }
 
+/// What a token was granted: the folder, and the spawn it was handed to.
+#[derive(Clone, Debug)]
+pub struct Grant {
+    pub root: PathBuf,
+    pub spawn: Option<String>,
+}
+
 static TICKETS: LazyLock<Mutex<HashMap<String, Ticket>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-/// The spawn each live token was bought for.
-static TOKEN_SPAWNS: LazyLock<Mutex<HashMap<String, String>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Live tokens and their folder.
-static TOKENS: LazyLock<Mutex<HashMap<String, PathBuf>>> =
+/// Live tokens and what they were granted.
+static TOKENS: LazyLock<Mutex<HashMap<String, Grant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn lock<T>(mutex: &'static Mutex<T>) -> std::sync::MutexGuard<'static, T> {
@@ -110,7 +116,6 @@ pub fn issue_ticket_for(folder: &Path, spawn: Option<String>) -> String {
         };
         if let Some(token) = tickets.remove(&oldest).and_then(|kept| kept.token) {
             lock(&TOKENS).remove(&token);
-            lock(&TOKEN_SPAWNS).remove(&token);
         }
     }
     tickets.insert(
@@ -134,12 +139,14 @@ fn claim(ticket: &str) -> Option<(String, PathBuf)> {
     let mut tokens = lock(&TOKENS);
     if let Some(previous) = kept.token.replace(token.clone()) {
         tokens.remove(&previous);
-        lock(&TOKEN_SPAWNS).remove(&previous);
     }
-    tokens.insert(token.clone(), kept.root.clone());
-    if let Some(spawn) = &kept.spawn {
-        lock(&TOKEN_SPAWNS).insert(token.clone(), spawn.clone());
-    }
+    tokens.insert(
+        token.clone(),
+        Grant {
+            root: kept.root.clone(),
+            spawn: kept.spawn.clone(),
+        },
+    );
     Some((token, kept.root.clone()))
 }
 
@@ -147,23 +154,26 @@ fn claim(ticket: &str) -> Option<(String, PathBuf)> {
 /// one (a token the folder check has already accepted).
 #[must_use]
 pub fn spawn_of_token(authorization: Option<&str>) -> Option<String> {
-    folder_of(authorization)?;
-    let given = authorization?.strip_prefix("Bearer ")?;
-    lock(&TOKEN_SPAWNS).get(given).cloned()
+    grant_of(authorization)?.spawn
 }
 
-/// The folder a bearer token was granted.
-fn folder_of(authorization: Option<&str>) -> Option<PathBuf> {
+/// What a bearer token was granted.
+fn grant_of(authorization: Option<&str>) -> Option<Grant> {
     use subtle::ConstantTimeEq as _;
     let given = authorization?.strip_prefix("Bearer ")?.as_bytes();
     let tokens = lock(&TOKENS);
     let mut found = None;
-    for (token, root) in tokens.iter() {
+    for (token, grant) in tokens.iter() {
         if bool::from(given.ct_eq(token.as_bytes())) {
-            found = Some(root.clone());
+            found = Some(grant.clone());
         }
     }
     found
+}
+
+/// The folder a bearer token was granted.
+fn folder_of(authorization: Option<&str>) -> Option<PathBuf> {
+    grant_of(authorization).map(|grant| grant.root)
 }
 
 /// Whether a request to `path` carries a folder token: checked on the
@@ -356,16 +366,24 @@ pub async fn route(
     if path == "/structure/claim" {
         return Some(match body::<ClaimBody>(raw) {
             Ok(request) => match claim(&request.ticket) {
+                // `wiki`: whether this process answers the code wiki's
+                // questions (lot C8.3, second pass, B7): its server offers
+                // `code_wiki_ask` only then (an ACP session has no wiki).
                 Some((token, root)) => (
                     200,
-                    json!({"token": token, "folder": root.to_string_lossy()}),
+                    json!({
+                        "token": token,
+                        "folder": root.to_string_lossy(),
+                        "wiki": crate::code::wiki::installed().is_some(),
+                    }),
                 ),
                 None => (401, json!({"error": "this ticket is unknown"})),
             },
             Err(answer) => answer,
         });
     }
-    let folder = folder_of(authorization);
+    let grant = grant_of(authorization);
+    let folder = grant.as_ref().map(|grant| grant.root.clone());
     if path == "/structure/parse" {
         if !(plugin || folder.is_some()) {
             return Some((401, json!({"error": "unauthorized"})));
@@ -394,6 +412,11 @@ pub async fn route(
     // for the person.
     if let Some(answer) = crate::code::studio::route(path, raw, &root).await {
         return Some(answer);
+    }
+    // The code wiki (lot C8.3): a question about the token's folder.
+    if path == "/structure/wiki/ask" {
+        let spawn = grant.and_then(|grant| grant.spawn);
+        return Some(crate::code::wiki::route_ask(&root, spawn.as_deref(), raw).await);
     }
     let deadline = walk::Deadline::after(walk::REQUEST_BUDGET);
     Some(match path {

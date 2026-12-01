@@ -224,6 +224,21 @@ fn a_new_file_never_replaces_what_stands_at_its_name() {
     );
 }
 
+/// The names of a file are counted on every system, a hard link included
+/// (Windows asks an open handle, lot C8.3, tenth pass).
+#[test]
+fn the_names_of_a_file_are_counted_on_every_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().canonicalize().unwrap();
+    let root = Root::open(&folder).unwrap();
+    std::fs::write(folder.join("one"), b"1").unwrap();
+    assert_eq!(root.link_count("one"), Some(1));
+    std::fs::hard_link(folder.join("one"), folder.join("two")).unwrap();
+    assert_eq!(root.link_count("one"), Some(2));
+    assert_eq!(root.link_count("two"), Some(2));
+    assert_eq!(root.link_count("missing"), None);
+}
+
 /// A file with other names is counted, not followed.
 #[cfg(unix)]
 #[test]

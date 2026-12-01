@@ -1,0 +1,20 @@
+{
+  "chi": {
+    "url": "https://github.com/go-chi/chi",
+    "tag": "v5.2.1",
+    "commit": "71307f9b7e4e9527638bc951c42b782cd1560331",
+    "language": "Go"
+  },
+  "zustand": {
+    "url": "https://github.com/pmndrs/zustand",
+    "tag": "v5.0.3",
+    "commit": "3f9127f4ebc9c846ac6ace3f502af199280ae884",
+    "language": "TypeScript"
+  },
+  "itsdangerous": {
+    "url": "https://github.com/pallets/itsdangerous",
+    "tag": "2.2.0",
+    "commit": "096c8d42545d3b68ea21a4f890fb2b2d8979c0bd",
+    "language": "Python"
+  }
+}

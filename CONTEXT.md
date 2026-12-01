@@ -1861,6 +1861,69 @@ journal names the bundle (`source: bundle-…`).
 _Avoid:_ "resume" for it in prose (`run --resume` continues a run of one's
 own, on its session).
 
+**Code wiki** (French *wiki du code*) — a working folder read by a model in
+a TEE into **pages** (one per file, one per folder, and the **architecture**
+page with its "to do X" sentences), each sentence citing a file and a line,
+and the **index** that answers a question about the folder from those pages
+and its **passages** (pieces of its files): keywords and BGE-M3 vectors fused
+by RRF (lot C8.3, ADR-0144). It stays on the device, sealed; secret files
+never enter it. A **reading** reads again only what changed (by fingerprint);
+a wiki older than its files is **stale** and says so; a **citation** keeps
+the **fingerprint** of the whole file it was read from and is checked every
+time it is read: it **holds** while the file is unchanged, is **to review**
+(French *à revoir*) once the file changed in any way, until the file is read
+again, and is **gone** once the file left the snapshot; only a citation that
+holds is given, and no line is ever looked for elsewhere. A **page**'s
+**sources** are the files it was written from (a folder's page, its files';
+the architecture, its pages'), with their fingerprints: a page one of whose
+sources changed is **to review** (given, and said so), a page one of whose
+sources left the snapshot (removed, marked as a secret, of several names,
+unreadable) is **withheld** (French *retenue*: given to no one, the person or
+a model, until a reading writes it again), and both are counted as stale. A
+**file of several names** (French *fichier à plusieurs noms*: a hard link,
+more than one name for one file, asked of the open descriptor) never enters
+the wiki, whatever it is; the status, a reading and an answer's note say
+which, as they say a file **not text** (French *pas du texte*: larger than
+192 KiB, not UTF-8, or holding a NUL byte), left out by name. It is kept as
+one sealed **manifest** and sealed **parts** (French *morceaux*: one per file
+of the folder, one per page of a folder or of the architecture, the vectors
+in binary): a save writes the parts that changed, then the manifest last; a
+part the manifest names that is missing or damaged makes its pages **to
+review**, never given until the next reading, which writes it again. A
+folder of more files than the wiki reads (4 000) is refused before anything
+is paid, its count said. Every **key** of the wiki (the app's, the CLI's, a
+process's own) keeps its wikis in a folder of its own: a key never opens,
+writes over nor removes another's, and a wiki its own key cannot open is
+**left as it is** (French *laissé tel quel*), said, until the person forgets
+it. One **writer** at a time per wiki, between processes too (the wiki's
+**lock**, French *verrou*: a second writer waits, then is refused before
+anything is paid); `status` reads without it. Without the key, the status
+knows **counts** only (pages, parts, a part's size to a 4 KiB block), never
+which file changed. The wikis of the same folder under **other keys** (a key
+made again, another program's) are left as they are and said; only the
+person's `subrosa-code wiki forget --others`, or the dock's button, forgets
+them, once confirmed (how many and how much are told first), by descriptor and
+never through a link. A forgetting cut short leaves its **remains** (French
+*restes*: a mark, the state, the parts, no manifest, so no wiki): counted and
+told with the other wikis, cleared by the same confirmed gesture, and finished
+for the program's own key by a status. On Windows the same forgetting works by
+path, and is safe in practice by the open lock that holds a folder still,
+not by construction.
+`code_wiki_ask` is the agent's way to it (MCP `subrosa_code`), the
+dock's Wiki tab the person's. An answer is the repository's text (trust label
+`repo`), never the person's word.
+_Avoid:_ "documentation" (the repository's own), "summary" (the long-form
+summary's), "memory" (the person's facts), "chunk" in prose for a part (the
+code's word, not the reader's), "trial write" for what is asked before
+anything is paid (the free space is read, nothing is written, sixth pass), "owner" for a key's folder (a
+key has a folder; the person owns every one), "moved" (French *déplacée*) and
+"ambiguous" for a citation, and "window" or "context" for what it keeps
+(the fourth and second passes' words, removed by the fifth: no citation is
+ever moved to another line), "stale"
+for a citation to review (stale is the wiki's, when a file changed), "repo map" for the wiki (the
+**repository map**, Aider's PageRank of definitions, is a measured option of
+the answers, off unless the measure says otherwise).
+
 **Phase** (of a run) — where a running run is, for a person following it
 from elsewhere: **working** (a turn under way), **waiting** (on the person's
 decision), **idle** (the turn ended, ready to read or to take another),

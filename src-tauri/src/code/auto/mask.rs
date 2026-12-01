@@ -65,6 +65,29 @@ pub fn mask(text: &str, home: Option<&str>) -> String {
     out
 }
 
+/// [`mask`] for a text whose lines are numbered (the code wiki, lot C8.3,
+/// second pass): the same masks, each line masked alone, and a private key
+/// block masked line by line to its end, so every line keeps its number.
+#[must_use]
+pub fn mask_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_key = false;
+    for line in text.split_inclusive('\n') {
+        let (body, end) = line
+            .strip_suffix('\n')
+            .map_or((line, ""), |body| (body, "\n"));
+        let begins = body.contains("-----BEGIN") && body.contains("PRIVATE KEY-----");
+        if in_key || begins {
+            out.push_str(MASK);
+            in_key = !(body.contains("-----END") && body.contains("PRIVATE KEY-----"));
+        } else {
+            out.push_str(&mask(body, None));
+        }
+        out.push_str(end);
+    }
+    out
+}
+
 /// Passwords by where they stand (see the module).
 fn passwords(text: &str) -> String {
     static RULES: std::sync::LazyLock<Vec<(regex::Regex, &'static str)>> = std::sync::LazyLock::new(

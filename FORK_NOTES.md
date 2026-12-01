@@ -7452,3 +7452,29 @@ l'étape de l'appel, comme des changements à relire.
   au délai du serveur `subrosa_code`, garder 600 s (la carte attend
   8 minutes) ; un nouvel outil du serveur va dans `mcp::TOOLS`, dans
   `UNFRAMED_MCP` s'il n'écrit rien, et dans `trust-sources.json`.
+
+## Le wiki privé du code (lot C8.3, 2026-11-27, ADR-0144)
+
+- **Tout est côté fork**, rien dans `june-api/` : `src-tauri/src/code/wiki/` (lecture map-reduce, index hybride,
+  empreintes, citations revérifiées, magasin scellé, clé de l'appareil, commande `code_wiki`, sous-commande
+  `subrosa-code wiki`), l'outil `code_wiki_ask` de `hermes/subrosa_code_mcp.py` (route `/structure/wiki/ask` dans
+  `code/structure/mod.rs`), l'étiquette `repo` dans `src/lib/code/trust-sources.json`, l'onglet Wiki du dock
+  (`src/components/code/wiki/WikiPanel.tsx`, `src/lib/code/wiki.ts`, `src/styles/code-wiki.css`).
+- **Fichiers amont touchés** : `src-tauri/src/lib.rs` (une ligne `code::wiki::commands::code_wiki` dans la liste
+  desktop, déjà propre au fork ; deux lignes de commentaire du plugin autostart réunies en une pour le plafond de
+  2000 lignes). Aucun autre.
+- **`structure::walk`** : le parcours confiné est factorisé (`walk`), `files` (les langages connus) et
+  `every_file` (tout fichier qu'un prédicat garde, pour le wiki) le partagent. Même ordre, mêmes refus.
+- **Le banc** (`scripts/code-eval/codeeval/engines.py`) lance chaque run avec `SUBROSA_CODE_WIKI_EPHEMERAL=1` :
+  le wiki d'une tâche est scellé par une clé du seul processus, jamais par le trousseau.
+- **À la re-fusion** : un nouvel outil de `subrosa_code` va dans `structure::mcp::TOOLS`, dans le script et dans
+  la table des étiquettes ; `code::wiki::` est dans la liste des préfixes propres au bureau de
+  `tests/shared_commands.rs`.
+
+## Après la fusion de C8.3 (le wiki du code, 2026-12-01)
+
+- **Rien de neuf côté amont** : le wiki reste tout du côté fork (`code/wiki/`, `hermes/subrosa_code_mcp.py`, route `/structure/wiki/ask`, l'onglet Wiki du dock). Fichiers amont touchés par la fusion : `lib.rs` (une ligne `code::wiki::commands::code_wiki`, commentaire « Launch-at-login » resserré en deux lignes pour tenir le plafond de 2000 lignes), `Cargo.toml` (`Win32_Storage_FileSystem`).
+- **`structure/mod.rs`** : le jeton d'un billet porte son `Grant { root, spawn }` (C8.3) ; `spawn_of_token` (C8.6, le conseiller) en est une vue, sans seconde table (`TOKEN_SPAWNS` supprimée). Un nouvel outil de `subrosa_code` va dans `mcp::TOOLS`, dans `UNFRAMED_MCP` s'il n'écrit rien, dans `trust-sources.json`.
+- **`secret_index`** : `secret_named_by(id, index, home)` (C8.3) est la primitive ; la version booléenne de C8.4/C8.5 s'appelle `file_is_secret(root, relative, home)`. **Sous Windows le compte de liens est réel** : `shared_id`, `file_id_at` et `links_at` demandent à un handle (`GetFileInformationByHandle`), `name_count` est public, `confined::Root::link_count` (version sans descripteurs) l'utilise. Un handle qu'on ne peut pas ouvrir compte pour un seul nom (échec ouvert, rare).
+- **`SetAside`** a deux champs de plus (`whole_file`, `line`) : les constructeurs de `learned/mod.rs` les écrivent.
+- **À la re-fusion** : un test dont la garde est « Windows ne compte pas les liens durs » est périmé ; `code::wiki::` est dans la liste des préfixes propres au bureau de `tests/shared_commands.rs`.

@@ -419,6 +419,11 @@ fn shown(run: Option<crate::code::runs::CodeRun>, mode: Mode) -> RunMode {
 #[tauri::command]
 pub async fn code_run_mode(app: AppHandle, request: ModeRequest) -> Result<RunMode, AppError> {
     let run = run_of(&app, &request.session_id).await?;
+    // The code wiki's tool answers the agent of this app's runs, each
+    // question charged to the run of the session that asks (lot C8.3).
+    if let Ok(dir) = crate::app_paths::app_data_dir(&app) {
+        crate::code::wiki::install_app(&dir);
+    }
     let mode = run
         .as_ref()
         .map_or(Mode::Build, |run| Mode::parse(&run.mode));

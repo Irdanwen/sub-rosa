@@ -153,41 +153,140 @@ impl Index {
     }
 }
 
+/// The identity of the file at `path` (`meta` is its metadata): the device
+/// and the inode on Unix, the volume and the file index on Windows, where
+/// they are asked of an open handle (`GetFileInformationByHandle`, lot C8.3,
+/// tenth pass: a second name of a secret is seen there too). `None` where
+/// the system tells no identity.
 #[cfg(unix)]
-fn file_id(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+fn file_id_at(_path: &Path, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     Some((meta.dev(), meta.ino()))
 }
 
-#[cfg(not(unix))]
-fn file_id(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+#[cfg(windows)]
+fn file_id_at(path: &Path, meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    if meta.is_dir() {
+        return None;
+    }
+    handle::of(path).map(|info| info.id)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id_at(_: &Path, _: &std::fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
-/// The identity of the file `path` names, when it has more than one name.
+/// How many names the file at `path` has (`meta` is its metadata): its
+/// link count, 1 where the system cannot tell.
 #[cfg(unix)]
-#[must_use]
-pub fn shared_id(path: &Path) -> Option<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt as _;
-    let meta = std::fs::metadata(path).ok()?;
-    (meta.is_file() && meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
-}
-
-#[cfg(not(unix))]
-#[must_use]
-pub fn shared_id(_: &Path) -> Option<(u64, u64)> {
-    None
-}
-
-#[cfg(unix)]
-fn links(meta: &std::fs::Metadata) -> u64 {
+fn links_at(_path: &Path, meta: &std::fs::Metadata) -> u64 {
     use std::os::unix::fs::MetadataExt as _;
     meta.nlink()
 }
 
-#[cfg(not(unix))]
-fn links(_: &std::fs::Metadata) -> u64 {
+#[cfg(windows)]
+fn links_at(path: &Path, meta: &std::fs::Metadata) -> u64 {
+    if meta.is_dir() {
+        return 1;
+    }
+    handle::of(path).map_or(1, |info| info.links)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn links_at(_: &Path, _: &std::fs::Metadata) -> u64 {
     1
+}
+
+/// How many names the file at `path` has, not following a link (a link has
+/// one): `None` when nothing is there.
+#[must_use]
+pub fn name_count(path: &Path) -> Option<u64> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() {
+        return Some(1);
+    }
+    Some(links_at(path, &meta))
+}
+
+/// The identity of the file `path` names, when it has more than one name.
+#[must_use]
+pub fn shared_id(path: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    (meta.is_file() && links_at(path, &meta) > 1)
+        .then(|| file_id_at(path, &meta))
+        .flatten()
+}
+
+/// The identity and the number of names of a file, asked of an open handle
+/// (Windows has no `nlink` in the standard library's stable metadata).
+#[cfg(windows)]
+mod handle {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use std::path::Path;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+
+    /// `FILE_READ_ATTRIBUTES`: nothing of the file's content is asked.
+    const READ_ATTRIBUTES: u32 = 0x0080;
+    /// Read, write and delete shared: a file another process holds open
+    /// is still asked.
+    const SHARE_ALL: u32 = 0x0000_0007;
+
+    pub struct Info {
+        /// The volume's serial number and the file's index on it.
+        pub id: (u64, u64),
+        /// `nNumberOfLinks`.
+        pub links: u64,
+    }
+
+    pub fn of(path: &Path) -> Option<Info> {
+        let file = std::fs::OpenOptions::new()
+            .access_mode(READ_ATTRIBUTES)
+            .share_mode(SHARE_ALL)
+            .open(path)
+            .ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is the open file's, alive for the whole call,
+        // and `info` is a structure of the size the call writes.
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &raw mut info) }.ok()?;
+        Some(Info {
+            id: (
+                u64::from(info.dwVolumeSerialNumber),
+                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            ),
+            links: u64::from(info.nNumberOfLinks),
+        })
+    }
+}
+
+/// What a file of more than one name is another name of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OtherName {
+    /// A secret of the project, by its name there.
+    Project(String),
+    /// A file of the home's credential folders.
+    Home,
+}
+
+/// The secret the file of identity `id` (one of more than one name, from
+/// [`shared_id`]) is another name of, whatever its own name (lot C3.5,
+/// fourth pass): a secret of the project `index` lists, else a file of the
+/// home's credential folders. The decision's rule (the code wiki, lot
+/// C8.3, leaves out every file of more than one name instead).
+#[must_use]
+pub fn secret_named_by(id: (u64, u64), index: Option<&Index>, home: &Path) -> Option<OtherName> {
+    if let Some(entry) = index.and_then(|index| index.by_id(id)) {
+        return Some(OtherName::Project(entry.relative.clone()));
+    }
+    home_secret_ids(home)
+        .iter()
+        .any(|(each, _)| *each == id)
+        .then_some(OtherName::Home)
 }
 
 /// The regular files under `root` (no link followed, `.git` aside, folders
@@ -224,8 +323,8 @@ fn other_names_skipping(
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            if links(&meta) > 1 {
-                if let Some(id) = file_id(&meta).filter(|id| ids.contains(id)) {
+            if links_at(&path, &meta) > 1 {
+                if let Some(id) = file_id_at(&path, &meta).filter(|id| ids.contains(id)) {
                     found.push((path, id));
                 }
             }
@@ -265,12 +364,13 @@ pub fn aliases(working_dir: Option<&Path>, home: &Path) -> Vec<PathBuf> {
                 out.push(root.join(&entry.relative));
                 continue;
             }
-            let Ok(meta) = std::fs::metadata(root.join(&entry.relative)) else {
+            let named = root.join(&entry.relative);
+            let Ok(meta) = std::fs::metadata(&named) else {
                 continue;
             };
             // Its names, less those the folder holds.
             let here = index.entries.iter().filter(|e| e.id == Some(id)).count() as u64;
-            missing.insert(id, links(&meta).saturating_sub(here));
+            missing.insert(id, links_at(&named, &meta).saturating_sub(here));
         }
     }
     // A file of the home's credential folders: all its names, its own
@@ -331,9 +431,10 @@ fn home_secret_ids(home: &Path) -> Vec<((u64, u64), u64)> {
                     continue;
                 }
                 let Ok(meta) = entry.metadata() else { continue };
-                if kind.is_file() && links(&meta) > 1 {
-                    if let Some(id) = file_id(&meta) {
-                        out.push((id, links(&meta) - 1));
+                let path = entry.path();
+                if kind.is_file() && links_at(&path, &meta) > 1 {
+                    if let Some(id) = file_id_at(&path, &meta) {
+                        out.push((id, links_at(&path, &meta) - 1));
                     }
                 }
             }
@@ -346,7 +447,7 @@ fn home_secret_ids(home: &Path) -> Vec<((u64, u64), u64)> {
 /// credential folders (a hard link to `~/.ssh/id_work`).
 #[must_use]
 pub fn names_a_home_secret(path: &Path, home: &Path) -> bool {
-    shared_id(path).is_some_and(|id| home_secret_ids(home).iter().any(|(each, _)| *each == id))
+    shared_id(path).is_some_and(|id| secret_named_by(id, None, home) == Some(OtherName::Home))
 }
 
 /// Whether `relative`, a file of the project at `root`, is a secret file by
@@ -357,7 +458,7 @@ pub fn names_a_home_secret(path: &Path, home: &Path) -> bool {
 /// project takes such a file as a secret: it fails closed (lot C8.5,
 /// second pass, B3).
 #[must_use]
-pub fn secret_named_by(root: &Path, relative: &Path, home: &Path) -> bool {
+pub fn file_is_secret(root: &Path, relative: &Path, home: &Path) -> bool {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let named = root.join(relative);
     let real = named.canonicalize().unwrap_or_else(|_| named.clone());
@@ -368,7 +469,7 @@ pub fn secret_named_by(root: &Path, relative: &Path, home: &Path) -> bool {
         return false;
     };
     let index = for_root(&root);
-    index.by_id(id).is_some() || !index.complete || names_a_home_secret(&real, home)
+    !index.complete || secret_named_by(id, Some(&index), home).is_some()
 }
 
 /// Walks `root` for its secret files, within `deadline`. A link is never
@@ -445,13 +546,13 @@ fn build_with(root: &Path, deadline: Duration, searched_too: bool) -> Index {
                     .is_some_and(super::secret_names::is_secret_path);
             if secret {
                 let meta = std::fs::metadata(&path).ok();
-                if meta.as_ref().is_some_and(|meta| links(meta) > 1) {
+                if meta.as_ref().is_some_and(|meta| links_at(&path, meta) > 1) {
                     shared = true;
                 }
                 entries.push(Entry {
                     relative: relative.to_string_lossy().into_owned(),
                     searched: false,
-                    id: meta.as_ref().and_then(file_id),
+                    id: meta.as_ref().and_then(|meta| file_id_at(&path, meta)),
                     alias: false,
                 });
             }
@@ -797,5 +898,77 @@ mod tests {
         for path in ["/p/src/main.rs", "/p/README.md"] {
             assert!(!change_matters(Path::new(path)), "{path}");
         }
+    }
+}
+
+/// A file's other names are counted and seen on every system (lot C8.3,
+/// tenth pass): Unix asks `nlink`, Windows asks the open handle. A hard
+/// link is made without a privilege on both.
+#[cfg(test)]
+mod names_tests {
+    use super::*;
+
+    fn folder() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        (tmp, root)
+    }
+
+    #[test]
+    fn a_file_with_one_name_has_none_shared() {
+        let (_tmp, root) = folder();
+        std::fs::write(root.join("one.txt"), b"1").unwrap();
+        assert_eq!(name_count(&root.join("one.txt")), Some(1));
+        assert_eq!(shared_id(&root.join("one.txt")), None);
+        assert_eq!(name_count(&root.join("missing.txt")), None);
+    }
+
+    #[test]
+    fn a_hard_link_is_another_name_with_the_same_identity() {
+        let (_tmp, root) = folder();
+        std::fs::write(root.join("a.txt"), b"1").unwrap();
+        std::fs::hard_link(root.join("a.txt"), root.join("b.txt")).unwrap();
+        assert_eq!(name_count(&root.join("a.txt")), Some(2));
+        assert_eq!(name_count(&root.join("b.txt")), Some(2));
+        let a = shared_id(&root.join("a.txt")).expect("a has two names");
+        assert_eq!(shared_id(&root.join("b.txt")), Some(a));
+        // Another file of its own never shares it.
+        std::fs::write(root.join("c.txt"), b"1").unwrap();
+        assert_eq!(shared_id(&root.join("c.txt")), None);
+        // A folder has no such identity.
+        assert_eq!(shared_id(&root), None);
+    }
+
+    #[test]
+    fn a_second_name_of_a_secret_is_a_secret_whatever_it_is_called() {
+        let (_tmp, root) = folder();
+        let home = root.join("home");
+        std::fs::create_dir_all(root.join("project/keys")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let project = root.join("project");
+        std::fs::write(project.join("keys/id_rsa"), b"SECRET").unwrap();
+        std::fs::write(project.join("plain.txt"), b"plain").unwrap();
+        std::fs::hard_link(project.join("keys/id_rsa"), project.join("logo.png")).unwrap();
+        assert!(file_is_secret(&project, Path::new("keys/id_rsa"), &home));
+        assert!(
+            file_is_secret(&project, Path::new("logo.png"), &home),
+            "a hard link to a secret went unseen"
+        );
+        assert!(!file_is_secret(&project, Path::new("plain.txt"), &home));
+    }
+
+    #[test]
+    fn a_second_name_of_a_file_of_a_credential_folder_of_the_home_is_a_secret() {
+        let (_tmp, root) = folder();
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(root.join("project")).unwrap();
+        std::fs::write(home.join(".ssh/id_work"), b"SECRET").unwrap();
+        std::fs::hard_link(home.join(".ssh/id_work"), root.join("project/deploy.txt")).unwrap();
+        assert!(file_is_secret(
+            &root.join("project"),
+            Path::new("deploy.txt"),
+            &home
+        ));
     }
 }

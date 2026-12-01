@@ -3,7 +3,7 @@
 //!
 //! Names only, never a byte of a file, read without running anything and
 //! without following a link. A secret file is left out by C3.5's rule, the
-//! one the run's decisions apply (`secret_index::secret_named_by`): its
+//! one the run's decisions apply (`secret_index::file_is_secret`): its
 //! name, the name a link at it leads to, and a hard link to a secret of the
 //! project or of the home's credential folders under an ordinary name
 //! (second pass, B2). Its name never reaches the model, the spec or the
@@ -35,7 +35,7 @@ const SKIPPED: &[&str] = &[
 /// the person whose home is `home`.
 #[must_use]
 pub fn is_secret(root: &Path, relative: &str, home: &Path) -> bool {
-    crate::code::rules::secret_index::secret_named_by(root, Path::new(relative), home)
+    crate::code::rules::secret_index::file_is_secret(root, Path::new(relative), home)
 }
 
 /// Whether the name `relative` carries what the masker hides (third pass,

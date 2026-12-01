@@ -13,7 +13,8 @@ pub const APPLY_TOOL: &str = "mcp__subrosa_code__structural_rewrite_apply";
 
 /// The tools the server offers, as the runtime names them
 /// (`mcp__<server>__<tool>`). Only `structural_rewrite_apply` and
-/// `studio_asset_generate` (lot C8.9) write, each inside its own step.
+/// `studio_asset_generate` (lot C8.9) write, each inside its own step
+/// (`code_wiki_ask` keeps the wiki, outside the folder).
 pub const TOOLS: &[&str] = &[
     "structural_search",
     "structural_rewrite",
@@ -24,6 +25,7 @@ pub const TOOLS: &[&str] = &[
     "ask_oracle",
     "studio_asset_quote",
     "studio_asset_generate",
+    "code_wiki_ask",
 ];
 
 /// Writes the script into `dir`, a folder the runtime's jail cannot write

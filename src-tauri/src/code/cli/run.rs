@@ -599,9 +599,7 @@ async fn drive<W: Write>(
     // protected-mode switches that the guard ledger, the rendered config and
     // the chat proxy (`protected_mode::check_chat`) enforce. Without the
     // second load they all read protected mode as off.
-    let config_dir = default_config_dir().unwrap_or_else(|| data_dir.to_path_buf());
-    settings::load_from_config_dir(&config_dir);
-    crate::protected_mode::load_from_config_dir(&config_dir);
+    load_settings(&config_dir_of(data_dir));
     // A bundle's replay (lot C8.8, ADR-0143) asks no model: no key, no
     // backend, the recorded answers served by its player.
     let player = ctx
@@ -644,6 +642,17 @@ async fn drive<W: Write>(
                     Some((base.clone(), Redacted::new(secret.clone())))
                 })),
             ));
+        }
+
+        // The code wiki of the run's folder (lot C8.3): the run's key, its
+        // cost metered by the run's ledger.
+        if crate::code::wiki::installed().is_none() {
+            crate::code::wiki::install_cli(
+                data_dir,
+                &base_url,
+                &key,
+                crate::code::wiki::model::WIKI_MODEL,
+            );
         }
 
         // The `/v1` rail: the default `/router` rail streams no usage, and the
@@ -887,8 +896,8 @@ async fn drive<W: Write>(
             ctx.state.spent_usd,
         ));
         crate::code::guard::register(&stored, guard.clone());
-        // A side call's hold (the oracle, lot C8.6) reads what the run spent
-        // where its budget is metered: the process ledger.
+        // A side call's hold (the oracle, lot C8.6, and the code wiki, lot C8.3) reads
+        // what the run spent where its budget is metered: the process ledger.
         let (before, baseline) = (ctx.state.spent_usd, ctx.budget.report_baseline());
         guard.read_spent_with(crate::code::guard::SpentReader(Arc::new(move || {
             BudgetMeter::new(0.0, before, baseline).spent_usd(cache_stats::snapshot())
@@ -1728,6 +1737,19 @@ pub(super) fn read_prompt(source: &PromptSource) -> Result<String, String> {
         return Err("The prompt is empty.".into());
     }
     Ok(text)
+}
+
+/// The app's settings, read without an app handle, as a run reads them:
+/// the base URL and the protected-mode switches (`subrosa-code wiki` too,
+/// lot C8.3 second pass, B5).
+pub(super) fn load_settings(config_dir: &Path) {
+    settings::load_from_config_dir(config_dir);
+    crate::protected_mode::load_from_config_dir(config_dir);
+}
+
+/// The folder of the app's settings, `data_dir` when none is known.
+pub(super) fn config_dir_of(data_dir: &Path) -> PathBuf {
+    default_config_dir().unwrap_or_else(|| data_dir.to_path_buf())
 }
 
 /// The key from the environment first (taken out of it by `main`, see

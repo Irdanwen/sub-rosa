@@ -51,6 +51,7 @@
 mod auto_routes;
 mod http;
 pub mod unattended;
+mod wiki_routes;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -309,6 +310,11 @@ impl Spawn {
     /// Whether this spawn's runtime still runs. Unknown (never told of its
     /// process): taken as running, so its run is not taken from it.
     fn alive(&self) -> bool {
+        #[cfg(test)]
+        if self.started.as_deref() == Some(SLOW_START_FOR_TESTS) {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            return true;
+        }
         let Some(pid) = self.pid else {
             return true;
         };
@@ -441,6 +447,27 @@ pub fn spawned(command: &std::process::Command, pid: u32) {
     #[cfg(unix)]
     lock(&PIPES).retain(|(_, kept, _)| *kept != spawn);
 }
+
+/// Whether the runtime of `spawn` still runs (never told of its process:
+/// taken as running), for the code wiki's call windows (lot C8.3). As
+/// `may_act_on` does it: the entry copied under the lock, the lock let go,
+/// the look at the process (`ps`, which blocks) on a blocking thread, so a
+/// slow look holds no other request. A look that does not finish is a
+/// runtime that does not run (fail closed); the caller looks again when it
+/// acts.
+pub async fn spawn_alive(spawn: &str) -> bool {
+    let known = lock(&SPAWNS).get(spawn).cloned();
+    match known {
+        None => true,
+        Some(known) => tokio::task::spawn_blocking(move || known.alive())
+            .await
+            .unwrap_or(false),
+    }
+}
+
+/// A process start that makes [`Spawn::alive`] take its time (tests).
+#[cfg(test)]
+pub(crate) const SLOW_START_FOR_TESTS: &str = "a start that takes its time";
 
 /// Records the process of `spawn` (and, for tests, a start of their choice).
 pub(crate) fn record_spawn(spawn: &str, pid: u32, started: Option<String>) {
@@ -1195,6 +1222,10 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
             }
+        }
+        // The code wiki's question (lot C8.3): `wiki_routes`.
+        ("POST", "/wiki/open") | ("POST", "/wiki/close") => {
+            wiki_routes::route(request, own_token).await
         }
         ("POST", "/step/end") => {
             let Ok(body) = serde_json::from_slice::<End>(&request.body) else {

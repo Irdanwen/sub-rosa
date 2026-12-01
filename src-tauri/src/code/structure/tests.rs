@@ -939,6 +939,16 @@ fn an_apply_is_bound_to_the_call_that_asked_for_it() {
 
 // --- the MCP server and the plugin, from a real Python -----------------------
 
+/// The tools a server of this process offers: the code wiki's question
+/// only where the wiki is (lot C8.3, second pass; no test installs it).
+fn offered_here() -> Vec<&'static str> {
+    mcp::TOOLS
+        .iter()
+        .copied()
+        .filter(|tool| *tool != "code_wiki_ask" || crate::code::wiki::installed().is_some())
+        .collect()
+}
+
 fn rpc(child: &mut std::process::Child, messages: &[Value]) -> Vec<Value> {
     let stdin = child.stdin.as_mut().unwrap();
     for message in messages {
@@ -1021,7 +1031,9 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(tools, mcp::TOOLS);
+    // The wiki's question only where the wiki is (no test installs it).
+    let offered = offered_here();
+    assert_eq!(tools, offered);
     let search = &replies[2]["result"]["structuredContent"];
     assert_eq!(search["matches"][0]["file"], "src/a.py");
     assert_eq!(search["matches"][0]["variables"]["$$$A"], "\"hi\", name");
@@ -1056,7 +1068,7 @@ fn the_mcp_server_claims_its_folder_and_relays_every_tool() {
     );
     assert_eq!(
         replies[0]["result"]["tools"].as_array().unwrap().len(),
-        mcp::TOOLS.len()
+        offered.len()
     );
     assert_eq!(
         replies[1]["result"]["structuredContent"]["symbols"][0]["name"],
@@ -1299,7 +1311,7 @@ fn a_real_runtime_offers_the_structural_tools() {
                 .filter_map(|tool| tool["name"].as_str().map(str::to_string))
                 .filter(|name| name.starts_with("mcp__subrosa_code__"))
                 .collect();
-            if offered.len() == mcp::TOOLS.len() {
+            if offered.len() == offered_here().len() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -1323,7 +1335,7 @@ fn a_real_runtime_offers_the_structural_tools() {
         .map(|dir| dir.count())
         .unwrap_or(0);
     assert_eq!(files, 0, "a coordinates file was written");
-    if offered.len() != mcp::TOOLS.len() {
+    if offered.len() != offered_here().len() {
         let logs = data.path().join("code-cli/hermes/logs");
         for entry in std::fs::read_dir(&logs).into_iter().flatten().flatten() {
             let text = std::fs::read_to_string(entry.path()).unwrap_or_default();
@@ -1334,7 +1346,7 @@ fn a_real_runtime_offers_the_structural_tools() {
             eprintln!("--- {}:\n{}", entry.path().display(), tail.join("\n"));
         }
     }
-    let mut expected: Vec<String> = mcp::TOOLS
+    let mut expected: Vec<String> = offered_here()
         .iter()
         .map(|tool| format!("mcp__subrosa_code__{tool}"))
         .collect();

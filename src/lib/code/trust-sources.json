@@ -10,6 +10,7 @@
     "mcp__subrosa_code__find_symbol": "repo",
     "mcp__subrosa_code__structural_search": "repo",
     "mcp__subrosa_code__git_read": "repo",
+    "mcp__subrosa_code__code_wiki_ask": "repo",
     "mcp__subrosa_checks__run_checks": "repo",
     "mcp__subrosa_code__ask_oracle": "agent",
     "mcp__subrosa_code__studio_asset_quote": "other",

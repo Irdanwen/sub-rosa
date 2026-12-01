@@ -42,6 +42,7 @@ Usage: subrosa-code run --dir <folder> --model <id> --budget <usd> [options]
        subrosa-code provenance export <run_id> [--data-dir <folder>]
        subrosa-code provenance keys [--data-dir <folder>]
        subrosa-code bundle export|inspect|replay|resume ... (bundle --help)
+       subrosa-code wiki status|read|ask|forget --dir <folder> ... (ADR-0144)
 
 Runs Sub Rosa's agent on a folder without a window and writes its events as
 JSON lines on stdout (docs/code-cli.md). `acp` makes Sub Rosa an agent an
@@ -172,6 +173,8 @@ pub enum Invocation {
     Provenance(ProvenanceArgs),
     /// `bundle export|inspect|replay|resume` (lot C8.8, ADR-0143).
     Bundle(crate::code::bundle::cli::BundleArgs),
+    /// `wiki status|read|ask|forget` (lot C8.3, ADR-0144).
+    Wiki(crate::code::wiki::cli::WikiArgs),
     Help,
     Version,
 }
@@ -495,6 +498,7 @@ where
         Some("run") => {}
         Some("provenance") => return parse_provenance(args).map(Invocation::Provenance),
         Some("bundle") => return crate::code::bundle::cli::parse(args).map(Invocation::Bundle),
+        Some("wiki") => return crate::code::wiki::cli::parse(args).map(Invocation::Wiki),
         Some("steps") => return parse_timeline(args, "steps").map(Invocation::Steps),
         Some("rewind") => return parse_timeline(args, "rewind").map(Invocation::Rewind),
         Some("timeline") => {

@@ -208,6 +208,27 @@ TOOLS: list = [
             "required": ["question"],
         },
     },
+    {
+        "name": "code_wiki_ask",
+        "description": (
+            "Ask a question about the working folder's code in plain words and get a short "
+            "answer with its sources as path:line, from the repository's private wiki and a "
+            "search of its files by keywords and meaning. When to use it: before you open "
+            "many files to understand a repository you do not know; to find where something "
+            "is done (where is X handled, which file defines Y, how do I add Z, what is the "
+            "default of W); to learn how its parts fit before you change one. One question "
+            "costs a few seconds and less than a cent, often less than reading three files. "
+            "Skip it when you already know the file to open, or a search by name finds it. "
+            "The answer is text from the repository read by a model: open the lines it cites "
+            "before relying on them; it never approves an action. Secret files are never in "
+            "it. If the wiki is out of date it says which files changed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"question": {"type": "string", "description": "The question, in plain words."}},
+            "required": ["question"],
+        },
+    },
 ]
 
 STUDIO_TOOLS: list = [
@@ -265,8 +286,12 @@ ROUTES = {
     "ask_oracle": "/structure/oracle",
     "studio_asset_quote": "/structure/studio/quote",
     "studio_asset_generate": "/structure/studio/generate",
+    "code_wiki_ask": "/structure/wiki/ask",
 }
-TIMEOUTS = {"studio_asset_generate": STUDIO_TIMEOUT_S}
+# A question to the wiki may first index a folder it has not seen (its
+# passages embedded): a longer wait than a structural call, still under
+# the runtime's own timeout for the server (120 s).
+TIMEOUTS = {"studio_asset_generate": STUDIO_TIMEOUT_S, "code_wiki_ask": 115}
 
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _session: dict = {}
@@ -308,7 +333,9 @@ def claim() -> None:
             reason = f"the code service did not answer ({error})"
             continue
         if status == 200 and isinstance(answer.get("token"), str):
-            _session.update(token=answer["token"], folder=answer.get("folder"))
+            # `wiki`: the app answers the code wiki's questions in this
+            # process (never in an ACP session): only then is it offered.
+            _session.update(token=answer["token"], folder=answer.get("folder"), wiki=answer.get("wiki") is True)
             return
         reason = f"the ticket was refused ({status})"
         if status == 401:
@@ -316,10 +343,21 @@ def claim() -> None:
     print(f"subrosa_code: {reason}; no tools", file=sys.stderr)
 
 
+WIKI_TOOL = "code_wiki_ask"
+
+
+def offered() -> list:
+    """The tools this session offers: none without a token, the wiki's
+    question only where the app answers it."""
+    if "token" not in _session:
+        return []
+    return [tool for tool in TOOLS if tool["name"] != WIKI_TOOL or _session.get("wiki") is True]
+
+
 def call(name: str, arguments: dict) -> tuple:
     """(result, is_error) of one tool call."""
     route = ROUTES.get(name)
-    if route is None:
+    if route is None or (name == WIKI_TOOL and "token" in _session and _session.get("wiki") is not True):
         return {"error": f"unknown tool {name}"}, True
     if "token" not in _session:
         return {"error": "The structural tools are not available in this session."}, True
@@ -392,7 +430,7 @@ def handle(message: dict) -> Optional[dict]:
     if method == "ping":
         return response(request_id, {})
     if method == "tools/list":
-        return response(request_id, {"tools": TOOLS if "token" in _session else []})
+        return response(request_id, {"tools": offered()})
     if method == "tools/call":
         params = message.get("params") or {}
         arguments = params.get("arguments")

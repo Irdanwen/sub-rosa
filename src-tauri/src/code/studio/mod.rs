@@ -633,7 +633,7 @@ fn plain_inside(root: &Path, written: &str, what: &str) -> Result<String, (u16, 
 /// names it never sends, and C3.5's rule with its index).
 fn is_secret(root: &Path, relative: &str) -> bool {
     crate::path_confinement::is_secret_file(Path::new(relative))
-        || crate::code::rules::secret_index::secret_named_by(
+        || crate::code::rules::secret_index::file_is_secret(
             root,
             Path::new(relative),
             &person_home(),

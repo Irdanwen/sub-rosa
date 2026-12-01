@@ -152,6 +152,8 @@ pub mod timeline;
 pub mod toolchain;
 #[cfg(desktop)]
 pub mod trust;
+#[cfg(desktop)]
+pub mod wiki;
 
 /// What the code surface forgets of a desktop chat the person deleted: the
 /// secret files it was allowed, and, for the learned rules, that its runs

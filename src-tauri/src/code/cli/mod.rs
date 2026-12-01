@@ -73,6 +73,10 @@ pub fn main_with_args(args: Vec<String>) -> i32 {
         }
         Ok(args::Invocation::Provenance(provenance_args)) => provenance::main(&provenance_args),
         Ok(args::Invocation::Bundle(bundle_args)) => crate::code::bundle::cli::main(bundle_args),
+        // Before the async runtime starts any thread (see `take_env_key`).
+        Ok(args::Invocation::Wiki(wiki_args)) => {
+            crate::code::wiki::cli::main(wiki_args, run::take_env_key())
+        }
         Ok(args::Invocation::Acp(acp_args)) => acp_engine::serve_main(&acp_args),
         Ok(args::Invocation::AcpSession(session_args)) => acp_engine::session_main(session_args),
         Ok(args::Invocation::Trust(trust_args)) => acp_engine::trust_main(&trust_args),
@@ -211,6 +215,22 @@ pub(crate) async fn run_job(args: args::RunArgs, key: Option<Redacted<String>>) 
 /// for a bundle's resumption (lot C8.8).
 pub(crate) fn take_env_key() -> Option<Redacted<String>> {
     run::take_env_key()
+}
+
+/// The run's key and base: the environment's key, else the app's.
+pub(crate) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, Redacted<String>)> {
+    run::resolve_key(env_key)
+}
+
+/// Reads the person's settings in `config_dir` as a run reads them (their
+/// base URL, the protected-mode switches).
+pub(crate) fn load_settings(config_dir: &std::path::Path) {
+    run::load_settings(config_dir);
+}
+
+/// The folder of the app's settings, as a run finds it.
+pub(crate) fn config_dir_of(data_dir: &std::path::Path) -> std::path::PathBuf {
+    run::config_dir_of(data_dir)
 }
 
 /// What to do, read as `run` reads it (a file, stdin or the text).

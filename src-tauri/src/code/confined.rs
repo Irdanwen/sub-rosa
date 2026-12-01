@@ -1664,10 +1664,14 @@ mod portable {
             Ok(())
         }
 
-        /// Hard links are not counted here: a file is one name.
+        /// How many names the entry at `name` has (hard links included,
+        /// asked of an open handle on Windows), not followed.
         pub fn link_count(&self, name: &str) -> Option<u64> {
             let path = self.place(name, false).ok()??;
-            (kind_of(&path) != Kind::Missing).then_some(1)
+            if kind_of(&path) == Kind::Missing {
+                return None;
+            }
+            crate::code::rules::secret_index::name_count(&path)
         }
 
         pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {

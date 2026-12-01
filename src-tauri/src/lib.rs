@@ -275,9 +275,8 @@ pub fn run() {
     let builder = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        // Launch-at-login. LaunchAgent (not AppleScript): the entry survives macOS
-        // upgrades and shows in System Settings -> General -> Login Items. Turning
-        // it on stays the person's action (Settings, onboarding), not the plugin's.
+        // Launch-at-login. LaunchAgent (not AppleScript): it survives macOS upgrades and shows
+        // in System Settings -> General -> Login Items. Turning it on stays the person's action.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
@@ -754,6 +753,7 @@ pub fn run() {
             code::bundle::commands::code_bundle_share,
             code::studio::commands::code_studio_requests,
             code::studio::commands::code_studio_answer,
+            code::wiki::commands::code_wiki,
             hermes_bridge::code_runtime::code_runtime_connect,
             code::egress_proxy::commands::code_run_allow_host,
             code::guard::commands::code_full_output,
