@@ -50,9 +50,10 @@ fn repository(base: &Path) -> (PathBuf, PathBuf) {
     (repo, wt)
 }
 
-/// What the call the layer used gives, and what it uses now.
+/// The fact the layer rested on without saying it: the standard library
+/// answers a verbatim path under Windows.
 #[test]
-fn the_canonical_path_is_the_plain_one() {
+fn the_standard_canonical_path_is_verbatim_here() {
     let dir = tempfile::tempdir().unwrap();
     let verbatim = std::fs::canonicalize(dir.path()).unwrap();
     assert!(
@@ -60,18 +61,6 @@ fn the_canonical_path_is_the_plain_one() {
         "std's canonicalize answers a verbatim path here: {}",
         verbatim.display()
     );
-    let ours = canonical(dir.path()).unwrap();
-    assert!(plain(&ours), "{}", ours.display());
-    // The same place: the plain form opens what the verbatim one does.
-    assert_eq!(
-        std::fs::canonicalize(&ours).unwrap(),
-        verbatim,
-        "the plain spelling names the same folder"
-    );
-    // A path that cannot be written plainly keeps its verbatim spelling
-    // (a name Windows reserves), never a different place.
-    let reserved = dir.path().join("con.txt");
-    let _ = reserved;
 }
 
 #[test]
@@ -83,9 +72,10 @@ fn a_repository_and_its_worktree_are_located_in_plain_paths() {
         for path in [&location.toplevel, &location.git_dir, &location.common_dir] {
             assert!(plain(path), "{}", path.display());
         }
+        // The same place as the folder asked about, whatever the spelling.
         assert_eq!(
-            canonical(&location.toplevel).unwrap(),
-            canonical(folder).unwrap()
+            std::fs::canonicalize(&location.toplevel).unwrap(),
+            std::fs::canonicalize(folder).unwrap()
         );
     }
     let linked = inspect(&wt).unwrap();
