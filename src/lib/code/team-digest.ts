@@ -125,7 +125,9 @@ export type TeamDigest = {
   cap: number;
   maybe: number;
   tasks: TeamDigestTask[];
-  ask: { n: number; text: string } | null;
+  /** The pilot's open question: the card's number, the question's number in
+   * its log (what an answer signs) and its text. */
+  ask: { n: number; q: number; text: string } | null;
 };
 
 const DIGEST_KEYS = [
@@ -189,7 +191,7 @@ export function parseTeamDigest(raw: unknown): TeamDigest | null {
   const ask = digest.ask === null ? null : rec(digest.ask);
   if (
     digest.ask !== null &&
-    (!ask || !exactly(ask, ["n", "text"]) || !num(ask.n) || !str(ask.text))
+    (!ask || !exactly(ask, ["n", "q", "text"]) || !num(ask.n) || !num(ask.q) || !str(ask.text))
   ) {
     return null;
   }

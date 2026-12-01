@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { messageFromError } from "../../../../lib/errors";
 import { t } from "../../../../lib/i18n";
 import {
   formatUsd,
@@ -31,16 +33,34 @@ function statusLabel(status: string): string {
   }
 }
 
+/** The pilot's question a gesture answers: the card's number and the
+ * question's number, as the digest says them. */
+export type TeamAsk = { n: number; q: number };
+
 /**
- * A team's queue on the phone (lot C7.6): the same queue, read only. The
- * phone has no orchestrator, and the run's remote gestures (ADR-0130, C6.3)
- * are a message to the run's chat and the approval of a request: neither is
- * an answer to a task's question, so a question of the pilot is read here and
- * answered on the computer. The digest comes from the run mirror's `team`
- * column and is read whole or not at all: a digest this build does not read
- * (a later version, a key it does not know) is said, never shown in part.
+ * A team's queue on the phone (lot C7.6): the same queue, read only, with
+ * one gesture: answering the pilot's open question (pass 2, ADR-0132
+ * addendum). The phone has no orchestrator; the answer is a signed gesture
+ * of the pattern of C6.3 (`onAnswer`, which the screen binds to the run),
+ * judged by the computer against its own loop, and the phone says what
+ * became of it (`answerState`, the desk's word in a sentence). Without
+ * `onAnswer` the question is read here and answered on the computer. The
+ * digest comes from the run mirror's `team` column and is read whole or not
+ * at all: a digest this build does not read (a later version, a key it does
+ * not know) is said, never shown in part. The pilot's text is text.
  */
-export function TeamPhone({ team }: { team: unknown }) {
+export function TeamPhone({
+  team,
+  onAnswer,
+  answerState,
+}: {
+  team: unknown;
+  onAnswer?: (ask: TeamAsk, text: string) => Promise<unknown>;
+  answerState?: string | null;
+}) {
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const digest = parseTeamDigest(team);
   if (!digest) {
     return (
@@ -94,7 +114,54 @@ export function TeamPhone({ team }: { team: unknown }) {
           <pre className="team-text" data-untrusted="true">
             {digest.ask.text}
           </pre>
-          <p className="team-note">{t("Answer on your computer.")}</p>
+          {onAnswer && digest.waiting === "answer" ? (
+            <form
+              className="team-answer"
+              onSubmit={async (event) => {
+                event.preventDefault();
+                const ask = digest.ask;
+                const text = draft.trim();
+                if (!ask || !text || busy) return;
+                setBusy(true);
+                setError(null);
+                try {
+                  await onAnswer({ n: ask.n, q: ask.q }, text);
+                  setDraft("");
+                } catch (failure) {
+                  setError(messageFromError(failure));
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              <label className="team-answer-label" htmlFor="team-answer-text">
+                {t("Your answer to the pilot")}
+              </label>
+              <textarea
+                id="team-answer-text"
+                className="team-answer-text"
+                rows={3}
+                value={draft}
+                maxLength={1000}
+                onChange={(event) => setDraft(event.target.value)}
+              />
+              <button type="submit" className="team-answer-send" disabled={busy || !draft.trim()}>
+                {t("Send answer")}
+              </button>
+              {error ? (
+                <p className="team-note" role="alert">
+                  {error}
+                </p>
+              ) : null}
+            </form>
+          ) : (
+            <p className="team-note">{t("Answer on your computer.")}</p>
+          )}
+          {answerState ? (
+            <p className="team-note" role="status">
+              {answerState}
+            </p>
+          ) : null}
         </div>
       ) : null}
     </section>

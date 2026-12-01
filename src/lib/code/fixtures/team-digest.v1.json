@@ -19,5 +19,5 @@
       "budget": 0.6
     }
   ],
-  "ask": { "n": 3, "text": "Should a low balance cut a stream that already started?" }
+  "ask": { "n": 3, "q": 1, "text": "Should a low balance cut a stream that already started?" }
 }
