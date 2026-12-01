@@ -681,7 +681,7 @@ pub fn tidy_kept(root: &Path, keep: &str, now: std::time::SystemTime) {
         })
         .collect();
     // Newest first.
-    runs.sort_by(|a, b| b.0.cmp(&a.0));
+    runs.sort_by_key(|run| std::cmp::Reverse(run.0));
     let oldest_kept = now
         .checked_sub(std::time::Duration::from_secs(KEPT_DAYS * 24 * 3600))
         .unwrap_or(std::time::UNIX_EPOCH);
