@@ -8,18 +8,7 @@ use std::os::fd::FromRawFd as _;
 use std::os::fd::{AsRawFd as _, OwnedFd};
 
 use super::unix::{cstring, kind_at, open_dir_at, Root};
-use super::Kind;
-
-/// Why a name cannot be written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unwritable {
-    /// The folder that holds it (or the first one that exists on its way)
-    /// refuses the app's writes: permissions, or a read-only volume.
-    ReadOnly,
-    /// The file, or the folder that holds it, carries an immutable or
-    /// append-only flag.
-    Locked,
-}
+use super::{Kind, Unwritable};
 
 /// Whether the entry `name` of the folder `dir` (`.` for the folder itself)
 /// carries an immutable or append-only flag.

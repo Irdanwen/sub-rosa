@@ -303,18 +303,9 @@ pub use read::ReadRoot;
 pub use replace::{Aside, Detached, New, Old, Replaced, Settle, Verdict};
 #[cfg(all(test, unix))]
 pub(crate) use replace::{DURING_PRINT, TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
-#[cfg(unix)]
-pub use writable::Unwritable;
-
-/// Why a name cannot be written (lot C8.9). Without descriptors the only
-/// cause read is a read-only file: a rename over it is refused there.
-#[cfg(not(unix))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unwritable {
-    ReadOnly,
-    #[allow(dead_code)]
-    Locked,
-}
+#[path = "confined/unwritable.rs"]
+mod unwritable;
+pub use unwritable::Unwritable;
 
 #[cfg(all(test, unix))]
 #[path = "confined/fake.rs"]
@@ -1671,14 +1662,6 @@ mod portable {
             let _ = std::fs::remove_file(&temporary);
             linked?;
             Ok(())
-        }
-
-        /// A file the system marks read-only is refused a rename over it.
-        pub fn unwritable(&self, name: &str) -> Option<super::Unwritable> {
-            let path = self.place(name, false).ok()??;
-            let readonly = std::fs::symlink_metadata(&path)
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().readonly());
-            readonly.then_some(super::Unwritable::ReadOnly)
         }
 
         /// Hard links are not counted here: a file is one name.

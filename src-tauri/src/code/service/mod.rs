@@ -1095,7 +1095,7 @@ struct End {
     background: Option<Background>,
 }
 
-fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {
+pub(crate) fn lineage_of(session_id: &str, lineage: &[String]) -> Vec<String> {
     let mut all = vec![session_id.to_string()];
     all.extend(lineage.iter().take(16).cloned());
     all
@@ -1166,17 +1166,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 .filter(|_| body.tool_name == crate::code::structure::mcp::APPLY_TOOL)
                 .map(|id| (id, body.tool_call_id.clone(), run.clone()));
             // A Studio generate (lot C8.9) opens its step for its quote alike.
-            let studio = body
-                .rewrite_id
-                .clone()
-                .filter(|_| body.tool_name == crate::code::studio::GENERATE_TOOL)
-                .map(|id| {
-                    (
-                        id,
-                        body.tool_call_id.clone(),
-                        lineage_of(&body.session_id, &body.lineage),
-                    )
-                });
+            let studio = crate::code::studio::Ticket::of(&body.tool_name, &body.rewrite_id)
+                .map(|ticket| ticket.with(&body.tool_call_id, &body.session_id, &body.lineage));
             let call = CallBegin {
                 call_id: body.tool_call_id,
                 tool_name: body.tool_name,
@@ -1190,14 +1181,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
             let opener = spawn_of(request, own_token).flatten();
             match tokio::task::spawn_blocking(move || run.begin(call)).await {
                 Ok(Ok(tracked)) => {
-                    if let Some((id, call_id, lineage)) = studio.filter(|_| tracked) {
-                        crate::code::studio::open_window(
-                            &id,
-                            counted.clone(),
-                            &call_id,
-                            opener.clone(),
-                            lineage,
-                        );
+                    if let Some(ticket) = studio.filter(|_| tracked) {
+                        ticket.open(counted.clone(), opener.clone());
                     }
                     if let Some((id, call_id, run)) = apply.filter(|_| tracked) {
                         crate::code::structure::open_apply(&id, run, &call_id, opener);

@@ -318,6 +318,41 @@ struct Window {
 static WINDOWS: LazyLock<Mutex<HashMap<String, Window>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// A `studio_asset_generate` call that began, to open its window once the
+/// run tracked it: the quote's id, the call and the session's lineage.
+pub struct Ticket {
+    id: String,
+    call_id: String,
+    lineage: Vec<String>,
+}
+
+impl Ticket {
+    /// The quote `rewrite_id` names, when `tool` is the generate tool.
+    #[must_use]
+    pub fn of(tool: &str, rewrite_id: &Option<String>) -> Option<Self> {
+        let id = rewrite_id.clone().filter(|_| tool == GENERATE_TOOL)?;
+        Some(Self {
+            id,
+            call_id: String::new(),
+            lineage: Vec::new(),
+        })
+    }
+
+    /// The call's id and the lineage of its session.
+    #[must_use]
+    pub fn with(self, call_id: &str, session_id: &str, lineage: &[String]) -> Self {
+        Self {
+            call_id: call_id.to_string(),
+            lineage: crate::code::service::lineage_of(session_id, lineage),
+            ..self
+        }
+    }
+
+    pub fn open(self, run: Arc<RunTimeline>, spawn: Option<String>) {
+        open_window(&self.id, run, &self.call_id, spawn, self.lineage);
+    }
+}
+
 /// A `studio_asset_generate` call of a followed session began, for quote
 /// `id` (the plugin read it from the call's arguments).
 pub fn open_window(
