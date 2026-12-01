@@ -490,10 +490,9 @@ async fn a_signature_that_is_not_the_keys_answers_nothing() {
 #[tokio::test]
 async fn an_answer_is_bounded_on_the_phone_and_again_at_the_desk() {
     let a = asking().await;
-    let long = "Use it. "
-        .repeat(approvals::MAX_SUMMARY_CHARS / 8 + 1)
-        .trim()
-        .to_string();
+    // Twenty lines of 119 columns: every other rule holds, only the bound refuses.
+    let line = "Use it, ".repeat(15).trim().to_string();
+    let long = vec![line; approvals::MAX_SUMMARY_LINES].join("\n");
     assert!(long.chars().count() > approvals::MAX_SUMMARY_CHARS);
     let refused = crate::code::phone::send_answer(
         &a.b.phone,
