@@ -27,6 +27,7 @@ const room = (over: Partial<AccountStorageStatus> = {}): AccountStorageStatus =>
   releasing_chunks: 0,
   compact_ready: true,
   compact_blockers: [],
+  mirror_blockers: [],
   compact_pending: 0,
   send_audio: true,
   send_studio: true,
@@ -73,6 +74,21 @@ describe("the account's room", () => {
         "Files will take less space once every device runs the latest version: Mon iPhone Pro.",
       ),
     ).toBeInTheDocument();
+  });
+
+  it("names the devices the run mirrors wait for, and says nothing when none does (L80)", async () => {
+    mocks.invoke.mockResolvedValue(room({ mirror_blockers: ["Mon iPhone Pro", "Tablet"] }));
+    const { unmount } = render(<AccountStorageCard status={status} />);
+    expect(
+      await screen.findByText(
+        "Your Code runs will reach your other devices once every device runs the latest version: Mon iPhone Pro, Tablet.",
+      ),
+    ).toBeInTheDocument();
+    unmount();
+    mocks.invoke.mockResolvedValue(room());
+    render(<AccountStorageCard status={status} />);
+    expect(await screen.findByText("1.3 GB of 5.0 GB used")).toBeInTheDocument();
+    expect(screen.queryByText(/Your Code runs will reach/)).toBeNull();
   });
 
   it("lets this device keep its new recordings to itself", async () => {

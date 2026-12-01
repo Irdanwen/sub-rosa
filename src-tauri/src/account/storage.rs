@@ -126,6 +126,35 @@ pub(super) fn blockers_before(devices: &[Value], since: (u64, u64, u64)) -> Vec<
         .collect()
 }
 
+/// What `blockers_json` holds: the apps that hold the compact format back,
+/// and the apps that hold run mirrors back. (It held the first list alone
+/// before L80: [`read_blockers`] still reads that array.)
+pub(super) fn blockers_record(format: &[String], mirrors: &[String]) -> String {
+    json!({ "format": format, "mirrors": mirrors }).to_string()
+}
+
+/// The two lists of a `blockers_json`, in the order of [`blockers_record`]:
+/// the format's, then the mirrors'. An older record is the format's list
+/// alone; one that cannot be read names nobody.
+pub(super) fn read_blockers(text: &str) -> (Vec<String>, Vec<String>) {
+    let names = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(|name| name.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match serde_json::from_str::<Value>(text) {
+        Ok(list @ Value::Array(_)) => (names(&list), Vec::new()),
+        Ok(record @ Value::Object(_)) => (names(&record["format"]), names(&record["mirrors"])),
+        _ => (Vec::new(), Vec::new()),
+    }
+}
+
 pub(super) async fn refresh_gate(pool: &SqlitePool, s: &Session) -> Result<(), AppError> {
     let due = query("SELECT 1 FROM account_storage_state WHERE id=1 AND gate_checked_at<=?")
         .bind(now() - GATE_EVERY_SECONDS)
@@ -140,14 +169,17 @@ pub(super) async fn refresh_gate(pool: &SqlitePool, s: &Session) -> Result<(), A
     let blockers = format_blockers(&devices);
     // The list always holds the device asking; empty, it says nothing.
     let open = !devices.is_empty() && blockers.is_empty();
-    // Run mirrors wait for every app that reads them (ADR-0130).
-    let mirrors = !devices.is_empty() && super::code_runs::mirror_blockers(&devices).is_empty();
+    // Run mirrors wait for every app that reads them (ADR-0130). The apps
+    // that hold them back are kept beside the format's, so the panel can
+    // name them (L80).
+    let mirror_blockers = super::code_runs::mirror_blockers(&devices);
+    let mirrors = !devices.is_empty() && mirror_blockers.is_empty();
     super::code_runs::set_gate(pool, mirrors).await?;
     query(
         "UPDATE account_storage_state SET format_v2=?,blockers_json=?,gate_checked_at=? WHERE id=1",
     )
     .bind(open)
-    .bind(json!(blockers).to_string())
+    .bind(blockers_record(&blockers, &mirror_blockers))
     .bind(now())
     .execute(pool)
     .await?;
@@ -637,6 +669,10 @@ pub struct StorageStatus {
     pub compact_ready: bool,
     /// Devices whose app is too old for compact copies.
     pub compact_blockers: Vec<String>,
+    /// Devices whose app is too old to read Code run mirrors (L80): the
+    /// runs of this device wait to reach the other devices until they are
+    /// current.
+    pub mirror_blockers: Vec<String>,
     /// Files not yet in their compact form.
     pub compact_pending: i64,
     pub send_audio: bool,
@@ -672,8 +708,8 @@ pub(super) async fn status(pool: &SqlitePool) -> Result<StorageStatus, AppError>
         status.files_held = r.get::<i64, _>("files_held_until") > now();
         status.journal_held = r.get::<i64, _>("push_held_until") > now();
         status.compact_ready = r.get::<i64, _>("format_v2") == 1;
-        status.compact_blockers =
-            serde_json::from_str(&r.get::<String, _>("blockers_json")).unwrap_or_default();
+        (status.compact_blockers, status.mirror_blockers) =
+            read_blockers(&r.get::<String, _>("blockers_json"));
         status.send_audio = r.get::<i64, _>("send_audio") == 1;
         status.send_studio = r.get::<i64, _>("send_studio") == 1;
     }
@@ -766,6 +802,33 @@ mod tests {
             vec!["Phone", "Tablet", "Old laptop"]
         );
         assert!(format_blockers(&devices[..1]).is_empty());
+    }
+
+    #[test]
+    fn the_apps_that_hold_mirrors_back_are_kept_and_read_with_the_formats() {
+        let both = blockers_record(
+            &["Phone".to_string()],
+            &["Phone".to_string(), "Tablet".to_string()],
+        );
+        assert_eq!(
+            read_blockers(&both),
+            (
+                vec!["Phone".to_string()],
+                vec!["Phone".to_string(), "Tablet".to_string()]
+            )
+        );
+        // The record an earlier version wrote: the format's list alone.
+        assert_eq!(
+            read_blockers(r#"["Phone"]"#),
+            (vec!["Phone".to_string()], Vec::new())
+        );
+        for unreadable in ["", "not json", "7", r#"{"format":3}"#] {
+            assert_eq!(
+                read_blockers(unreadable),
+                (Vec::new(), Vec::new()),
+                "{unreadable}"
+            );
+        }
     }
 
     #[test]

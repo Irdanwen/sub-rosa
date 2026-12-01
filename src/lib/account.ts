@@ -167,6 +167,8 @@ export type AccountStorageStatus = {
   releasing_chunks: number;
   compact_ready: boolean;
   compact_blockers: string[];
+  /** Devices whose app is too old to read Code run mirrors. */
+  mirror_blockers: string[];
   compact_pending: number;
   send_audio: boolean;
   send_studio: boolean;

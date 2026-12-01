@@ -119,6 +119,14 @@ export function AccountStorageCard({ status }: { status: AccountStatus }) {
               )}
         </p>
       ) : null}
+      {storage.mirror_blockers.length > 0 ? (
+        <p className="settings-row-description">
+          {t(
+            "Your Code runs will reach your other devices once every device runs the latest version: {devices}.",
+            { devices: storage.mirror_blockers.join(", ") },
+          )}
+        </p>
+      ) : null}
       {storage.largest.length ? (
         <div className="account-storage-largest">
           <p className="settings-row-description">{t("Largest files")}</p>
