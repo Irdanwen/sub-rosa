@@ -80,6 +80,9 @@ macro_rules! kill_point {
 pub struct Held {
     pub at: &'static str,
     pub parked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Given, the task goes on once it is notified, instead of staying held
+    /// for ever (a pause, not a death).
+    pub resume: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 #[cfg(test)]
@@ -98,7 +101,10 @@ pub async fn cut_here(name: &str) {
         .filter(|held| held.at == name);
     if let Some(held) = held {
         held.parked.store(true, Ordering::SeqCst);
-        std::future::pending::<()>().await;
+        match &held.resume {
+            Some(resume) => resume.notified().await,
+            None => std::future::pending::<()>().await,
+        }
     }
     if std::env::var("SUBROSA_CUT_AT").as_deref() != Ok(name) {
         return;
@@ -139,6 +145,8 @@ mod drive_tests;
 mod ledger_tests;
 #[cfg(test)]
 mod money_tests;
+#[cfg(test)]
+mod pass3_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

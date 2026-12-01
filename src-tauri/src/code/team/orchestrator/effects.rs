@@ -105,9 +105,13 @@ impl Effects for AppEffects {
     }
 
     fn emit(&self, turn: &TurnRequest) -> Result<(), String> {
-        self.app
-            .emit(TEAM_EVENT, turn)
-            .map_err(|error| error.to_string())
+        // To the window that holds the lease, alone: a paid turn made by two
+        // windows would be one reservation and two calls.
+        super::surface::deliver(|window| {
+            self.app
+                .emit_to(window, TEAM_EVENT, turn)
+                .map_err(|error| error.to_string())
+        })
     }
 
     async fn base_tree(&self, work: &Work<'_>) -> Result<String, String> {
@@ -354,12 +358,14 @@ impl Effects for AppEffects {
     }
 
     async fn finish(&self, mandate_id: &str) -> Result<(), String> {
-        self.app
-            .emit(
-                TEAM_EVENT,
-                json!({"finished": true, "mandateId": mandate_id}),
-            )
-            .map_err(|error| error.to_string())
+        let event = json!({"finished": true, "mandateId": mandate_id});
+        // Said to the window that listens; when none does, to all (it is only
+        // an event, and nothing is paid for it).
+        match super::surface::holder() {
+            Some(window) => self.app.emit_to(window, TEAM_EVENT, event),
+            None => self.app.emit(TEAM_EVENT, event),
+        }
+        .map_err(|error| error.to_string())
     }
 }
 

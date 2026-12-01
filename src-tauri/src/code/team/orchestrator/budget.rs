@@ -28,6 +28,13 @@ pub const SHARES: &[(&str, u32)] = &[
     ("verdict", 70),
 ];
 
+/// The roles of the roster the loop never calls (pass 3, E3): the lead made
+/// the interview and the mandate before the cards existed, and the objection
+/// seat is a proof run since C7.3, not a call. The quote leaves them out, so
+/// it states what the loop can spend; their shares still sit in the caps (13
+/// % of the cards' budgets that no call of this loop draws).
+pub const NEVER_CALLED: &[&str] = &["lead", "objection"];
+
 /// Tokens of one card, the plan's example divided by its five cards.
 pub const CARD_INPUT_TOKENS: u64 = 600_000;
 pub const CARD_OUTPUT_TOKENS: u64 = 30_000;
@@ -104,7 +111,10 @@ pub fn quote(seats: &[SeatRow], cards: usize, prices: &dyn Prices) -> Result<Quo
     let output = (CARD_OUTPUT_TOKENS as f64) * (cards as f64);
     let mut per_role: BTreeMap<String, f64> = BTreeMap::new();
     let mut reprise = 0.0;
-    for (role, _) in SHARES {
+    for (role, _) in SHARES
+        .iter()
+        .filter(|(role, _)| !NEVER_CALLED.contains(role))
+    {
         let models: Vec<&SeatRow> = seats.iter().filter(|seat| seat.role == *role).collect();
         if models.is_empty() {
             continue;
