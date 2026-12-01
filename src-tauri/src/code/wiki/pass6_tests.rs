@@ -808,7 +808,8 @@ fn b23_every_part_a_question_writes_is_counted() {
 
 /// The free space read is the disk's: within a quarter of what `df` says
 /// for the same folder (the disk moves while it is read; a unit mistaken
-/// is a factor of 512 or 4 096).
+/// is a factor of 512 or 4 096). `df` is Unix's.
+#[cfg(unix)]
 #[test]
 fn b23_the_free_space_read_is_the_disks() {
     let dir = tempfile::tempdir().unwrap();

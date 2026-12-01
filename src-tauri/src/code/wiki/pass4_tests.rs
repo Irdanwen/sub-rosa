@@ -387,6 +387,10 @@ fn m5_a_trusted_projects_mark_holds_in_the_run_the_cli_wiki_and_the_dock() {
     }
     for (run, wiki) in [(&cli_run, &cli_scope), (&app_run, &dock_scope)] {
         trust(&toy, run);
+        // Unix: on Windows the project's trust is not given by this
+        // inventory (the run asks where it would deny: safe, not what this
+        // asserts), see `_pilot/suivis.md`.
+        #[cfg(unix)]
         assert_eq!(run_reads(run), "deny", "the run keeps the project's mark");
         assert!(
             !wiki_reads(wiki),

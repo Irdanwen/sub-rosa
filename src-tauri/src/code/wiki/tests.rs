@@ -1204,10 +1204,15 @@ fn a_spawn_that_fills_its_bound_blocks_no_other() {
 fn a_spawn_whose_runtime_ended_holds_no_window() {
     // A process that ran and ended: its pid is the spawn's, recorded with
     // a start that no live process has.
-    let mut child = std::process::Command::new("/usr/bin/true")
-        .stdin(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    #[cfg(unix)]
+    let mut command = std::process::Command::new("/usr/bin/true");
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "exit", "0"]);
+        command
+    };
+    let mut child = command.stdin(std::process::Stdio::null()).spawn().unwrap();
     let pid = child.id();
     child.wait().unwrap();
     let spawn = unique("spawn-ended");
