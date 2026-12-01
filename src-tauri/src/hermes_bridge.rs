@@ -6720,33 +6720,10 @@ fn write_june_web_proxy_coordinates(path: &Path, contents: &str) -> std::io::Res
 }
 
 fn hermes_python_command(hermes_command: &str) -> String {
-    let command_path = Path::new(hermes_command);
-    // The runtime's own layout first (`runtime_layout`): the bundle's
-    // launcher has no interpreter beside it, its Python is
-    // `python/current/...`; a lookup beside the command alone gave the
-    // `PATH`'s `python3` in the shipped app.
-    if let Some(layout) = runtime_layout::of_command(command_path) {
-        if layout.python.exists() {
-            return layout.python.to_string_lossy().into_owned();
-        }
-    }
-    if let Some(parent) = command_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        let candidates = if cfg!(target_os = "windows") {
-            ["python.exe", "python"]
-        } else {
-            ["python3", "python"]
-        };
-        for candidate in candidates {
-            let path = parent.join(candidate);
-            if path.exists() {
-                return path.to_string_lossy().into_owned();
-            }
-        }
-    }
-    default_python_command().to_string()
+    runtime_layout::python_of(Path::new(hermes_command)).map_or_else(
+        || default_python_command().to_string(),
+        |python| python.to_string_lossy().into_owned(),
+    )
 }
 
 fn default_python_command() -> &'static str {
@@ -7942,8 +7919,6 @@ pub mod session_owner;
 
 #[cfg(test)]
 mod config_tests;
-#[cfg(test)]
-mod runtime_python_tests;
 #[cfg(all(test, target_os = "macos"))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod toolchain_jail_tests;

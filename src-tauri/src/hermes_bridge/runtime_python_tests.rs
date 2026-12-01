@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::hermes_python_command;
+use crate::hermes_bridge::{default_python_command, hermes_python_command};
 
 fn touch(path: &Path) {
     std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
@@ -80,13 +80,10 @@ fn a_launcher_whose_embedded_python_is_missing_falls_back_to_the_path() {
     let (command, python) = shipped_bundle(resources.path());
     std::fs::remove_file(&python).expect("remove");
     let chosen = hermes_python_command(&command.to_string_lossy());
-    assert_eq!(chosen, super::default_python_command());
+    assert_eq!(chosen, default_python_command());
 }
 
 #[test]
 fn a_command_on_the_path_still_gets_the_path_python() {
-    assert_eq!(
-        hermes_python_command("hermes"),
-        super::default_python_command()
-    );
+    assert_eq!(hermes_python_command("hermes"), default_python_command());
 }
