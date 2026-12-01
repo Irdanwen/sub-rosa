@@ -116,7 +116,7 @@ export function TeamPhone({
           </pre>
           {onAnswer && digest.waiting === "answer" ? (
             <form
-              className="team-answer"
+              className="team-form"
               onSubmit={async (event) => {
                 event.preventDefault();
                 const ask = digest.ask;
@@ -134,18 +134,18 @@ export function TeamPhone({
                 }
               }}
             >
-              <label className="team-answer-label" htmlFor="team-answer-text">
+              <label className="team-label" htmlFor="team-answer-text">
                 {t("Your answer to the pilot")}
               </label>
               <textarea
                 id="team-answer-text"
-                className="team-answer-text"
+                className="team-input"
                 rows={3}
                 value={draft}
                 maxLength={1000}
                 onChange={(event) => setDraft(event.target.value)}
               />
-              <button type="submit" className="team-answer-send" disabled={busy || !draft.trim()}>
+              <button type="submit" className="btn btn-secondary" disabled={busy || !draft.trim()}>
                 {t("Send answer")}
               </button>
               {error ? (
