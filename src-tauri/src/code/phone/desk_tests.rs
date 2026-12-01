@@ -1400,10 +1400,12 @@ async fn shown_on_phone(b: &Bench, turn: &str) -> Option<String> {
 }
 
 /// L114: a turn the desk refuses is not left "Waiting for your Mac." for
-/// ever. Every refusal the desk can make of a turn, by its class: the
-/// outcome is published, admitted by the phone's closed list, and listed.
+/// ever. Each refusal the desk can make of a turn, by its class: the outcome
+/// is published, admitted by the phone's closed list, and listed. One test a
+/// class, one bench each: a bench migrates two databases, and a test that
+/// builds five of them under load is a test that waits for the machine.
 #[tokio::test]
-async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
+async fn a_turn_whose_key_was_never_accepted_says_so_to_the_phone() {
     // The key was never accepted here.
     let b = bench_with(false).await;
     let turn = say(&b, SAY, "Push the branch").await;
@@ -1417,7 +1419,10 @@ async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
         Some("not_accepted:key")
     );
     assert!(said(&b.run).is_empty());
+}
 
+#[tokio::test]
+async fn a_turn_held_back_past_its_ten_minutes_says_so_to_the_phone() {
     // Held back past its ten minutes.
     let b = bench().await;
     let turn = say(&b, SAY, "Run the linter").await;
@@ -1428,7 +1433,10 @@ async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
         shown_on_phone(&b, &turn).await.as_deref(),
         Some("not_accepted:expired")
     );
+}
 
+#[tokio::test]
+async fn a_turn_whose_expiry_the_desk_cannot_believe_says_the_clock_to_the_phone() {
     // An expiry half an hour away: the phone's clock is far from the desk's.
     let b = bench().await;
     let far = super::super::send(
@@ -1464,7 +1472,10 @@ async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
         shown_on_phone(&b, &far).await.as_deref(),
         Some("not_accepted:clock")
     );
+}
 
+#[tokio::test]
+async fn a_turn_the_desk_cannot_check_says_so_to_the_phone() {
     // A text the service changed: it cannot be checked.
     let b = bench().await;
     let turn = say(&b, SAY, "Rename the helper").await;
@@ -1479,7 +1490,10 @@ async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
         Some("not_accepted:invalid")
     );
     assert!(said(&b.run).is_empty());
+}
 
+#[tokio::test]
+async fn a_turn_that_reuses_a_served_nonce_says_so_to_the_phone() {
     // A second turn that reuses the nonce of a served one is another turn,
     // never served: the phone is told, not left waiting.
     let b = bench().await;
