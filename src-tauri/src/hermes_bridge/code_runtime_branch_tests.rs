@@ -36,8 +36,12 @@ fn fake_dashboard(
     std::sync::mpsc::Receiver<String>,
     std::thread::JoinHandle<()>,
 ) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap_or_else(|error| panic!("the fake dashboard has no port: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("the fake dashboard has no address: {error}"));
+    let url = format!("http://{address}");
     let (asked, heard) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
