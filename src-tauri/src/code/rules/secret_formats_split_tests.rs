@@ -686,16 +686,27 @@ fn v3_exempts_only_the_exact_public_forms() {
 /// distinct pairs.
 #[test]
 fn the_deduplication_is_linear() {
+    // The fastest of five runs of each size: a machine under load (a
+    // build, other suites) slows some runs, never every one of five, so
+    // the ratio measures the work and not the load (L222). A quadratic
+    // deduplication stays about sixteen times slower at four times the
+    // size, in its fastest run as in any.
+    const RUNS: usize = 5;
     let mut times = Vec::new();
     for kib in [64usize, 256] {
         let value = (0..kib * 1024 / 32)
             .map(|i| format!("password{i}=Tok{i:08}AbCdEfGh"))
             .collect::<Vec<_>>()
             .join(";");
-        let started = std::time::Instant::now();
-        let found = kept(".env", &format!("SOME_SETTING={value}\n"));
-        times.push(started.elapsed());
-        assert!(found.len() >= kib * 1024 / 32, "{}", found.len());
+        let text = format!("SOME_SETTING={value}\n");
+        let mut fastest = std::time::Duration::MAX;
+        for _ in 0..RUNS {
+            let started = std::time::Instant::now();
+            let found = kept(".env", &text);
+            fastest = fastest.min(started.elapsed());
+            assert!(found.len() >= kib * 1024 / 32, "{}", found.len());
+        }
+        times.push(fastest);
     }
     eprintln!("dedup: 64 KiB {:?}, 256 KiB {:?}", times[0], times[1]);
     // A value both readings of a path's parameters give (no `/` in it) is
