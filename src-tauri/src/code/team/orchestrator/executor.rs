@@ -218,7 +218,7 @@ impl AppOperator {
     /// The operator of an app whose runtime was resolved (its bundled one,
     /// or the managed one at the pin).
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         data_dir: PathBuf,
         runtime: Option<crate::hermes_bridge::headless::RuntimeChoice>,
     ) -> Self {

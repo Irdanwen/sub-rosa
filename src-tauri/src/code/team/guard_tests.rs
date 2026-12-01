@@ -269,7 +269,9 @@ fn a_session_keeps_the_role_it_was_given() {
             .code,
         "code_team_session_bound"
     );
-    assert!(bind(&unique("spawn"), &session, "lead", &run, &roster).is_err());
+    // Another runtime may serve the session (a resumed run), with its role.
+    assert!(bind(&unique("spawn"), &session, "lead", &run, &roster).is_ok());
+    assert!(bind(&unique("spawn"), &session, "lead", &unique("run"), &roster).is_err());
     // Council seats have no session, and empty ids are refused.
     assert!(bind(&spawn, &unique("s"), "verdict", &run, &roster).is_err());
     assert!(bind(&spawn, "", "lead", &run, &roster).is_err());

@@ -154,6 +154,7 @@ mod tests {
     /// A turn made in the app is metered on a backend of its own: inside its
     /// scope that backend answers, outside it (and in a task it spawns) the
     /// published one does, and the published one is never changed.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn a_scoped_session_answers_inside_its_scope_and_publishes_nothing() {
         let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());

@@ -277,7 +277,6 @@ pub(crate) struct AppHost {
 /// stdout, and its exit code.
 #[derive(Debug)]
 pub(crate) struct AppRun {
-    pub code: i32,
     pub lines: Vec<String>,
 }
 
@@ -412,7 +411,7 @@ pub(crate) async fn run_in_app(
     let env_key = host.key.clone();
     #[cfg(not(test))]
     let env_key = None;
-    let code = execute(
+    let _exit = execute(
         capture.clone(),
         &args,
         env_key,
@@ -432,7 +431,7 @@ pub(crate) async fn run_in_app(
         .lines()
         .map(str::to_string)
         .collect();
-    Ok(AppRun { code, lines })
+    Ok(AppRun { lines })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -579,7 +578,7 @@ async fn execute<W: Write>(
     // a clean tree (lot C8.1, pass 3), kept beside the run's records.
     if state.mode == RunMode::Auto {
         if let Some(run) = verdict_of {
-            clean_verdict_of_run(&data_dir, &state, run).await;
+            clean_verdict_of_run(data_dir, &state, run).await;
         }
     }
     if let Some(reason) = finish.reason.as_deref() {
@@ -601,10 +600,10 @@ async fn execute<W: Write>(
         remaining: finish.remaining,
     });
     state.last_seq = out.lines.last_seq();
-    if let Err(error) = state::save(&data_dir, &mut state) {
+    if let Err(error) = state::save(data_dir, &mut state) {
         eprintln!("The run's state could not be saved: {error}");
     }
-    crate::code::provenance::close_cli_run(&data_dir, &state.run_id, keychain).await;
+    crate::code::provenance::close_cli_run(data_dir, &state.run_id, keychain).await;
     match finish.status {
         RunStatus::Completed => EXIT_COMPLETED,
         RunStatus::Failed => EXIT_FAILED,

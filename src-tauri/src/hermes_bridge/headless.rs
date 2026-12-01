@@ -1917,6 +1917,7 @@ async fn start_proxy_on(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     mut stream: tokio::net::TcpStream,
     token: &str,
