@@ -1060,3 +1060,29 @@ The code that erases was not audited again. Four low points:
 **Measures.** Clippy green in the default build and in `code-cli`, library
 and tests (`--all-targets`). The mutants of this pass: see
 `_pilot/p8-c83/rapport-fin.md`.
+
+### Windows and the merge (lot C8.3 merged into the code plan, 2026-12-01)
+
+- **Forgetting on Windows is safe in practice, not by construction.** The
+  non-Unix variant of the store's `at` module works by path (no `openat`),
+  and its identity check compares the kind only. What keeps it safe is a rule
+  of the system: while the wiki's `.lock` is open in a key's folder, that
+  folder cannot be renamed (`PermissionDenied`), and the renaming of the
+  manifest, the clearing of the state and of the parts all come after the
+  lock. What is not shown: the window between opening the folder and taking
+  the lock (the worst case reasoned: an empty `.lock` made in the target of a
+  link, nothing erased; the account that ran the test cannot cross a junction
+  at all). The test that runs there
+  (`b36_a_junction_in_place_of_another_keys_folder_is_left_and_counted`) shows
+  a junction where a key's folder was is left, counted as a link, and what it
+  points at untouched.
+- **The number of names of a file is real on Windows.** The index of the
+  secrets (`rules::secret_index`: `shared_id`, the identity and the link
+  count of the walks) and the confined root's `link_count` ask an open handle
+  (`GetFileInformationByHandle`), as the wiki's reading already did. A second
+  name of a secret is seen there too, and the two Studio tests that waited
+  for it (a hard link to a secret, and one made while the card waits) run on
+  every system. A file whose handle cannot be opened counts for one name
+  (fail open, rare: the handle asks attributes only and shares everything).
+- **`secret_named_by`.** C8.3's primitive keeps the name; the boolean rule of
+  C8.4 and C8.5 is `file_is_secret`, written on it.
