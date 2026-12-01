@@ -20,6 +20,11 @@ const COMPETITOR = new Set(["yes", "partial", "no"]);
 // merge of the lots that each added a row on their own branch (C8.5's learned
 // rules, C8.6's router, C8.9's assets): each branch was right at its own
 // ceiling, the merged matrix has 59 rows and 40 open, none of them reopened.
+// The ceiling is the real count, checked row by row after the suivis merge
+// (2026-12-01): C8.5's learned rules, C8.6's router and C8.9's assets each
+// name an `Open:` clause (a gate with a person on real reviews, the paid
+// bench, a real app's icon set, the CLI) that no commit of the merged branch
+// does, so the three stay open.
 const OPEN_CEILING = 40;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
