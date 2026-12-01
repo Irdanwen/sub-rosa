@@ -43,11 +43,15 @@ fn rig() -> Option<Rig> {
         eprintln!("no installed runtime in {}; skipped", installed.display());
         return None;
     }
-    let data = tempfile::tempdir().unwrap();
+    // Outside the temp folders, which the jail may write (ADR-0140): under
+    // the (fake) HOME's caches, as the gate sets it up.
+    let caches = PathBuf::from(std::env::var_os("HOME")?).join("Library/Caches");
+    std::fs::create_dir_all(&caches).unwrap();
+    let data = tempfile::Builder::new().tempdir_in(&caches).unwrap();
     std::os::unix::fs::symlink(&installed, data.path().join("hermes-runtime")).unwrap();
     let root = data.path().join("hermes-runtime");
     let command = root.join("hermes-agent/venv/bin/hermes");
-    let work = tempfile::tempdir().unwrap();
+    let work = tempfile::Builder::new().tempdir_in(&caches).unwrap();
     let backend =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
     std::env::set_var("SUBROSA_DEV_API_KEY", "cdm_played");
