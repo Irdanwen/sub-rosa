@@ -267,6 +267,10 @@ pub(crate) struct AppHost {
     /// The runtime the app resolved for it (its bundled one, or the managed
     /// one at the pin).
     pub runtime: Option<headless::RuntimeChoice>,
+    /// A key given to the run in a test, where no keychain is to be had
+    /// (the gate runs under a fake HOME). Never in the app.
+    #[cfg(test)]
+    pub key: Option<Redacted<String>>,
 }
 
 /// What a run made in the app gave back: the lines it would have written on
@@ -404,10 +408,14 @@ pub(crate) async fn run_in_app(
     } = began;
     let capture = Capture::default();
     let stops = host.stops.clone();
+    #[cfg(test)]
+    let env_key = host.key.clone();
+    #[cfg(not(test))]
+    let env_key = None;
     let code = execute(
         capture.clone(),
         &args,
-        None,
+        env_key,
         &prompt,
         &data_dir,
         (state, resumed),

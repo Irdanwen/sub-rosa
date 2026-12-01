@@ -365,6 +365,10 @@ impl Operator for AppOperator {
                 roster: crate::code::team::roles::Roster::frozen(&call.composition, &call.seats),
             }),
             runtime: self.runtime.clone(),
+            #[cfg(test)]
+            key: std::env::var("SUBROSA_DEV_API_KEY")
+                .ok()
+                .map(crate::redacted::Redacted::new),
         };
         // The deadline stops the run at once (twice), as a second Ctrl-C
         // would: its turn closes, what was metered is counted, and the run
