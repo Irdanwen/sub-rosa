@@ -239,6 +239,17 @@ pub(super) async fn drive_held<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id
             }
             Err(LoadError::Db(error)) => return Drove::Stopped(storage(&error)),
         };
+        // What a restart finds of merges and trees is settled FIRST, so that
+        // the plan reads the rows as they stand after it.
+        if snapshot.row.parallel > 0 && !recovered {
+            recovered = true;
+            if let Err(error) = parallel_glue::recover(pool, fx, mandate_id).await {
+                if !ledger::transient(&error) {
+                    return stop(pool, mandate_id, storage(&error)).await;
+                }
+                return Drove::Later(storage(&error));
+            }
+        }
         let owned = match parallel_glue::context(pool, &snapshot).await {
             Ok(owned) => owned,
             Err(error) => {
@@ -249,15 +260,6 @@ pub(super) async fn drive_held<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id
             }
         };
         let parallel = owned.is_some();
-        if parallel && !recovered {
-            recovered = true;
-            if let Err(error) = parallel_glue::recover(pool, fx, mandate_id).await {
-                if !ledger::transient(&error) {
-                    return stop(pool, mandate_id, storage(&error)).await;
-                }
-                return Drove::Later(storage(&error));
-            }
-        }
         let nexts = match &owned {
             Some(owned) => plan_set::next_set(&snapshot, &live, &owned.ctx()),
             None => vec![plan::next(&snapshot, &live)],
