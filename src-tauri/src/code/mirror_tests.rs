@@ -213,6 +213,129 @@ fn a_title_with_a_path_mark_or_a_secret_is_dropped_whole() {
     );
 }
 
+/// L82, the title that is prose: one separator between two words, a
+/// credential's name with nothing given, a tilde that means "about".
+#[test]
+fn a_title_that_is_prose_is_kept() {
+    for title in [
+        "Fix CI/CD pipeline",
+        "Fix I/O error handling",
+        "Split client/server code",
+        "24/7 monitoring",
+        "Reset password flow",
+        "Add a password manager",
+        "Passwort zur\u{fc}cksetzen",
+        "Restablecer contrase\u{f1}a",
+        "Redefinir senha",
+        "R\u{e9}initialiser le mot de passe",
+        "Reimposta la password",
+        "Why \u{e9} the password reset slow",
+        "Estimate ~5 minutes",
+        "Fix the authorization bug",
+        "Add private key support",
+    ] {
+        assert_eq!(safe_title(title), title, "{title}");
+    }
+}
+
+/// L82, the title that is a path or a credential given, in the six
+/// languages, with every look-alike of a separator.
+#[test]
+fn a_title_that_holds_a_path_or_a_given_credential_is_dropped() {
+    for title in [
+        // Look-alikes of a slash: box drawing, a Philippine mark, fullwidth,
+        // fraction, division and big solidus.
+        "Open \u{2571}Users\u{2571}morgan\u{2571}x",
+        "Open \u{1735}Users\u{1735}morgan",
+        "Users\u{2571}morgan",
+        "Users\u{1735}morgan",
+        "\u{ff0f}etc",
+        "a\u{2044}b\u{2044}c",
+        "a\u{2215}b\u{2215}c",
+        "a\u{29f8}b\u{29f8}c",
+        // A relative path: a root, a file name, a share, a drive.
+        "Users/morgan",
+        "Fix src/main.rs",
+        "DOMAIN\\morgan",
+        "C:\\Users\\morgan",
+        "see ../secret",
+        "backup ~",
+        "open ~morgan/x",
+        // A credential given, in each language.
+        "my password is hunter2",
+        "password: hunter2",
+        "password hunter2",
+        "mon mot de passe est abc",
+        "mot de passe : abc",
+        "mdp=abc",
+        "Passwort: abc",
+        "das Passwort ist abc",
+        "la password \u{e8} abc",
+        "chiave segreta: abc",
+        "contrase\u{f1}a: abc",
+        "la contrasena es abc",
+        "clave privada = abc",
+        "senha: abc",
+        "a senha \u{e9} abc",
+        "chave secreta: abc",
+    ] {
+        assert_eq!(safe_title(title), "", "{title}");
+    }
+}
+
+/// L82, strict: a field that is not a title does not carry the name of a
+/// credential at all, whatever the language, and a separator's look-alike
+/// is a mark wherever it stands.
+#[test]
+fn the_names_of_a_credential_and_every_look_alike_slash_are_marks() {
+    for name in [
+        "password",
+        "mot de passe",
+        "Mots de passe",
+        "Passwort",
+        "Kennwort",
+        "parola d'ordine",
+        "chiave privata",
+        "contrase\u{f1}a",
+        "CONTRASENA",
+        "clave de api",
+        "palavra-passe",
+        "senha",
+        "chave secreta",
+        "cl\u{e9} priv\u{e9}e",
+    ] {
+        assert!(has_secret(name), "{name}");
+        assert!(has_secret(&format!("ok {name} ok")), "{name}");
+    }
+    // Not a name inside another word.
+    assert!(!has_secret("compassword"));
+    assert!(!has_secret("the sendmdpx module"));
+    // Every character Unicode's confusable table reads as a slash is a
+    // mark, found from the table itself and not from a list.
+    let mut slashes = 0;
+    for c in (0..=0x10_FFFF).filter_map(char::from_u32) {
+        let mut buffer = [0_u8; 4];
+        let alone: &str = c.encode_utf8(&mut buffer);
+        let skeleton: String = unicode_security::confusable_detection::skeleton(alone).collect();
+        if skeleton == "/" || skeleton == "\\" {
+            slashes += 1;
+            assert!(has_path_marks(alone), "U+{:04X}", c as u32);
+        }
+    }
+    // The table holds at least the ones the product was shown missing.
+    assert!(slashes >= 6, "{slashes}");
+    for c in [
+        '\u{2571}', '\u{1735}', '\u{ff0f}', '\u{2044}', '\u{2215}', '\u{29f8}',
+    ] {
+        assert!(has_path_marks(&c.to_string()), "U+{:04X}", c as u32);
+    }
+    assert!(!has_path_marks("Fix the build"));
+    // What only holds a slash in its reading is not one: `c/o` is U+2105.
+    for c in ['\u{2105}', '\u{2030}', '%'] {
+        assert!(!has_path_marks(&c.to_string()), "U+{:04X}", c as u32);
+    }
+}
+
 #[test]
 fn a_secret_is_found_at_the_start_of_a_word_not_inside_a_name() {
     for plain in [
