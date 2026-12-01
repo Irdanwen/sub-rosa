@@ -221,9 +221,66 @@ queue on the phone (`components/mobile/screens/code/TeamPhone.tsx`).
   kind in C6.3 (a signed answer to a task's open question, claimed by the
   desktop like a phone turn), and is left to its own lot.
 
-Limit, said: the roles' own tool guard (`code::team::guard`, bound by session
+Limit, said (lifted by the addendum of 2026-12-01): the roles' own tool guard (`code::team::guard`, bound by session
 in the app's process) is not bound inside the command line's process, which
 has its own code service. The roles are held there by the mode (Plan is read
 only for the lead and the check author), the jail, the rules and the diff
 checks of C7.3 and C7.4 (a diff touching a check or the harness fails the
 task). Binding the roles in the command line is a step of its own.
+
+## Addendum 2026-12-01: a team's turn is made in the app's process (lot C7.6, pass 2)
+
+The first pass made each turn by starting the `subrosa-code` program beside
+the app. The app bundle does not carry it, so a shipped app could not start a
+team. The decision of the pilot, kept: **the program is never added to the
+bundle, and a turn is made in the app's own process.**
+
+- **One core, two callers.** `code/cli/run.rs` is split: `run` (the program:
+  signals, the data folder's lock, orphans, stdout) and `run_in_app` (the app)
+  both end in the same `execute`, the same backend, proxy, runtime, jail,
+  guard, budget and events. There is no second engine. The app's call reads
+  the lines it would have written (`Capture`) and the executor reads them as
+  before (`executor::read`).
+- **What a run made in the app does not do.** It does not publish its
+  backend as the app's (`local_session::scoped`: a task-local, so only its own
+  proxy sends to it; the app's session is neither read nor changed), does not
+  tell the code rules which endpoint the process is on, does not reread the
+  settings from the disk, does not forget the app's session at its end, and
+  does not install signal handlers. Its backend is its own because the
+  app's default `/router` rail streams no usage and a budget could meter
+  nothing.
+- **The cost is the run's, or it is not known.** The ledger
+  (`cache_stats`) is the process's. The run's own proxy counts the
+  completions it forwarded; if the ledger counted a different number
+  (`BudgetMeter::shared`), something else of the app was metered meanwhile
+  and the run says its cost is incomplete: the loop counts the whole
+  reservation ("maybe billed"). This is conservative, not exact, and is the
+  price of a shared ledger. A per-run ledger would remove it and was left out.
+- **The runtime is the chat's.** The turn runs on the runtime
+  `installed_hermes_runtime` finds (the bundle's, or the managed one at the
+  pin); `code_team_turn_ready` is that and the jail (`possible()`), the test a
+  chat in Code mode passes. Linux and Windows have no jail, so no team there.
+- **The guard is bound.** `HeadlessOptions::team` makes `start_runtime` call
+  `guard::mark_team_command` after `apply_env`, and refuse to start a runtime
+  it cannot mark. The session is created with `guard::session_create_params`
+  (the role's model, fixed there) and bound by `guard::bind` before the first
+  prompt; a continuation the runtime forks at a compaction is bound from its
+  `session.info` frame (`continuation_of`); a resumed builder session is
+  rebound to its new spawn when role, run and model are the same, never to
+  another role. Nothing is read from `state.db`. A reading role that tries a
+  write is refused by the guard's own journal, not only by the mode.
+- **Places.** A runtime of a team's turn counts with the chats' (limit
+  `MAX_CODE_RUNTIMES`, 2) and a team holds at most `MAX_TEAM_RUNTIMES` (1):
+  one place always stays for a chat. The loop asks before it reserves
+  (`Effects::runtime_place`, `Drove::Later`, nothing spent) and the turn takes
+  the place under the chats' start lock for its whole length.
+- **The turn is still a row (ADR-0018).** The window still hands a line id
+  back; the process only carries the run while it lives and a restart reads
+  the row as lost and counted. A desktop turn takes no
+  `ios_background::BackgroundTask`.
+- **Said, not done.** The folder's trust is read from the command line's own
+  store, so a team's runtime starts as for a folder not trusted; the project's
+  own checks (lint, types) are not run by the loop (`Control::project` is
+  `None`); the premise that `council/checks` already started a runtime
+  through `headless` was wrong, and `start_runtime` needed the app's runtime
+  and a team mark, added here.
