@@ -630,6 +630,30 @@ async fn a_drive_that_waited_on_a_busy_database_leaves_a_wake_and_the_next_one_g
 }
 
 #[tokio::test]
+async fn a_sweep_that_cannot_read_the_running_loops_leaves_a_wake_for_all_of_them() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    WAKES.forget(ALL);
+    query("PRAGMA foreign_keys = OFF")
+        .execute(&pool)
+        .await
+        .unwrap();
+    query("DROP TABLE code_team_lines")
+        .execute(&pool)
+        .await
+        .unwrap();
+    query("ALTER TABLE code_team_loops RENAME TO code_team_loops_gone")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let swept = drive::resume_pool(&pool, &Script::default()).await;
+    assert!(swept.is_empty());
+    assert!(WAKES.when(ALL).is_some(), "the next hello sweeps again");
+    WAKES.forget(ALL);
+}
+
+#[tokio::test]
 async fn a_turn_out_past_its_deadline_is_looked_at_again_by_the_wake() {
     let pool = pool().await;
     mandate_with_cards(&pool, "m1", &["red_green"]).await;
