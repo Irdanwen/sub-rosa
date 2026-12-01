@@ -116,10 +116,12 @@ fn priced(table: &Value) -> Vec<Priced> {
         .into_iter()
         .flatten()
         .filter_map(|entry| {
-            let usd = entry
-                .get("costUsd")
-                .and_then(Value::as_f64)
-                .or_else(|| entry.get("costCredits")?.as_f64().map(|c| c / 100.0))?;
+            let usd = entry.get("costUsd").and_then(Value::as_f64).or_else(|| {
+                // `fixedCost` credits are the account's (a hundredth of a dollar),
+                // not the sidecar model table's (a thousandth).
+                let credits = entry.get("costCredits")?.as_f64()?;
+                Some(credits / crate::carpe_diem::settings::ACCOUNT_CREDITS_PER_USD)
+            })?;
             Some(Priced {
                 model: entry.get("model")?.as_str()?.to_string(),
                 kind: entry.get("type")?.as_str()?.to_string(),

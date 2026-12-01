@@ -1293,6 +1293,33 @@ fn the_request_sent_is_the_quote_and_nothing_chosen_for_it() {
     assert!(operator::price_of(&table, "qwen-image-2-1-turbo-edit", "image").is_err());
 }
 
+/// The table's `costCredits` is the account's credit (`ACCOUNT_CREDITS_PER_USD`),
+/// never the sidecar model table's: read through the real function, on an entry
+/// that states only credits, and checked against an entry that states both.
+#[test]
+fn a_price_in_credits_is_read_at_the_accounts_unit() {
+    let account = crate::carpe_diem::settings::ACCOUNT_CREDITS_PER_USD;
+    let table = pricing();
+    let both = table["fixedCost"]
+        .as_array()
+        .and_then(|all| all.iter().find(|e| e["model"] == "z-image-turbo"))
+        .expect("an entry that states both");
+    let ratio = both["costCredits"].as_f64().unwrap() / both["costUsd"].as_f64().unwrap();
+    assert!((ratio - account).abs() < 1e-9, "the operator's own pair");
+    let credits_only = json!({"fixedCost": [{"model": "m", "type": "image", "costCredits": 2.5}]});
+    let usd = operator::price_of(&credits_only, "m", "image");
+    // `m` is not a model the app knows, so it is refused: the unit is read by `priced`.
+    assert!(usd.is_err());
+    let known =
+        json!({"fixedCost": [{"model": "z-image-turbo", "type": "image", "costCredits": 2.5}]});
+    let usd = operator::price_of(&known, "z-image-turbo", "image").unwrap();
+    assert!((usd - 2.5 / account).abs() < 1e-12, "got {usd}");
+    assert!(
+        (account * 10.0 - crate::code::router::CREDITS_PER_USD).abs() < f64::EPSILON,
+        "the two credits differ by ten"
+    );
+}
+
 // --- second pass: what the operator wrote, what is replaced, what was charged -
 
 /// One generate of `model`, answered Generate: the agent's result.
