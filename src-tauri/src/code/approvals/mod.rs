@@ -32,8 +32,8 @@ use sqlx_sqlite::SqlitePool;
 
 use crate::domain::types::AppError;
 
-#[cfg(desktop)]
 pub mod clock;
+#[cfg(desktop)]
 pub mod desk;
 pub mod device_key;
 
