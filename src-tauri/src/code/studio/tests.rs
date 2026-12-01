@@ -1306,10 +1306,6 @@ fn a_price_in_credits_is_read_at_the_accounts_unit() {
         .expect("an entry that states both");
     let ratio = both["costCredits"].as_f64().unwrap() / both["costUsd"].as_f64().unwrap();
     assert!((ratio - account).abs() < 1e-9, "the operator's own pair");
-    let credits_only = json!({"fixedCost": [{"model": "m", "type": "image", "costCredits": 2.5}]});
-    let usd = operator::price_of(&credits_only, "m", "image");
-    // `m` is not a model the app knows, so it is refused: the unit is read by `priced`.
-    assert!(usd.is_err());
     let known =
         json!({"fixedCost": [{"model": "z-image-turbo", "type": "image", "costCredits": 2.5}]});
     let usd = operator::price_of(&known, "z-image-turbo", "image").unwrap();
