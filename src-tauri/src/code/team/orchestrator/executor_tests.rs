@@ -531,3 +531,23 @@ async fn a_loop_that_is_not_running_makes_no_turn() {
     assert_eq!(error.code, "code_team_turn_not_running");
     assert!(fake.calls.lock().unwrap().is_empty());
 }
+
+/// The chats and the team's turns are counted together, in both directions:
+/// a chat never starts on the place a team's turn holds (lot C7.6, pass 2).
+#[test]
+fn a_chat_never_starts_on_the_place_a_teams_turn_holds() {
+    use crate::hermes_bridge::code_runtime::{
+        chat_admits, team_admits, MAX_CODE_RUNTIMES, MAX_TEAM_RUNTIMES,
+    };
+    assert!(chat_admits(0, 0));
+    assert!(!chat_admits(
+        MAX_CODE_RUNTIMES - MAX_TEAM_RUNTIMES,
+        MAX_TEAM_RUNTIMES
+    ));
+    assert!(!chat_admits(MAX_CODE_RUNTIMES, 0));
+    assert!(!team_admits(0, MAX_TEAM_RUNTIMES), "the team's own limit");
+    assert!(
+        !team_admits(MAX_CODE_RUNTIMES, 0),
+        "the chats hold every place"
+    );
+}

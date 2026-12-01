@@ -422,3 +422,25 @@ fn a_resumed_session_is_rebound_to_its_new_runtime_but_never_to_another_role() {
     );
     forget_run(&run);
 }
+
+/// Two roles may sit on one model: a session of one role is never rebound to
+/// the other because the models match (lot C7.6, pass 2).
+#[test]
+fn a_session_is_never_rebound_to_a_role_that_shares_its_model() {
+    let (spawn, session, run) = (unique("spawn"), unique("s"), unique("run"));
+    let one_model = Roster::frozen(
+        "power",
+        &[
+            ("lead".to_string(), "kimi-k2-7-code".to_string()),
+            ("builder".to_string(), "kimi-k2-7-code".to_string()),
+        ],
+    );
+    bind(&spawn, &session, "lead", &run, &one_model).unwrap();
+    assert_eq!(
+        bind(&unique("spawn"), &session, "builder", &run, &one_model)
+            .unwrap_err()
+            .code,
+        "code_team_session_bound"
+    );
+    forget_run(&run);
+}
