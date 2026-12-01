@@ -123,6 +123,25 @@ static SERVICE: OnceLock<Option<Coordinates>> = OnceLock::new();
 static RUNS: LazyLock<Mutex<HashMap<String, Arc<RunTimeline>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Forks of a chat in Code mode, by the chat each forks (ADR-0153 addendum):
+/// a fork is followed by the run of its source, and is never a session of the
+/// run's own (`sessions_of` lists the chats the run was made for).
+static FORKS: LazyLock<Mutex<HashMap<String, String>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn forks() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+    FORKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The fork `branch` follows the run of `source`, while that chat is followed.
+pub fn alias_branch(branch: &str, source: &str) {
+    if branch != source {
+        forks().insert(branch.to_string(), source.to_string());
+    }
+}
+
 fn runs() -> std::sync::MutexGuard<'static, HashMap<String, Arc<RunTimeline>>> {
     RUNS.lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -148,6 +167,7 @@ pub fn register(session_id: &str, run: Arc<RunTimeline>) {
 
 /// Stops following `session_id`; returns the run that followed it.
 pub fn unregister(session_id: &str) -> Option<Arc<RunTimeline>> {
+    forks().retain(|_, source| source != session_id);
     runs().remove(session_id)
 }
 
@@ -160,6 +180,7 @@ pub fn unregister_if(session_id: &str, run: &Arc<RunTimeline>) -> bool {
         .is_some_and(|live| Arc::ptr_eq(live, run))
     {
         runs.remove(session_id);
+        forks().retain(|_, source| source != session_id);
         true
     } else {
         false
@@ -173,7 +194,11 @@ pub fn live_run_ids() -> std::collections::BTreeSet<String> {
 
 /// The run following `session_id`, if any.
 pub fn run_for(session_id: &str) -> Option<Arc<RunTimeline>> {
-    runs().get(session_id).cloned()
+    let source = forks().get(session_id).cloned();
+    let runs = runs();
+    runs.get(session_id)
+        .or_else(|| source.and_then(|source| runs.get(&source)))
+        .cloned()
 }
 
 /// The run with this id, whichever session it follows.

@@ -352,6 +352,20 @@ pub(crate) fn take_in_with(
     home: &Path,
     session_id: &str,
 ) -> Result<Handoff, AppError> {
+    take_in_with_branches(admin, sandboxed, home, session_id, &[])
+}
+
+/// [`take_in_with`], and the conversations of `branches` (the forks of a chat
+/// in Code mode, ADR-0153 addendum) with it: each one's export is read from
+/// the sandboxed home when it is there, and given with the rest. The
+/// conversation's revision is the chat's own, never a fork's.
+pub(crate) fn take_in_with_branches(
+    admin: &AdminOp<'_>,
+    sandboxed: &Path,
+    home: &Path,
+    session_id: &str,
+    branches: &[String],
+) -> Result<Handoff, AppError> {
     let (status, export) = admin(
         sandboxed,
         serde_json::json!({"op": "export_session", "session_id": session_id}),
@@ -363,7 +377,17 @@ pub(crate) fn take_in_with(
         404 => None,
         _ => return Err(moved_failed()),
     };
-    let handoff = record(session_id, export.as_ref());
+    let mut handoff = record(session_id, export.as_ref());
+    let export = match export {
+        Some(root) => Some(with_branches(
+            admin,
+            sandboxed,
+            root,
+            branches,
+            &mut handoff,
+        )?),
+        None => None,
+    };
     if let Some(sessions) = export {
         let given: Vec<&String> = handoff.given.keys().collect();
         let (status, _) = admin(
@@ -391,6 +415,59 @@ pub(crate) fn give_back_with(
     home: &Path,
     handoff: &Handoff,
 ) -> Result<Returned, AppError> {
+    give_back_with_branches(admin, sandboxed, home, handoff, &[])
+}
+
+/// The export `root` with the conversations of `branches` read from `from`
+/// added (one that is not there is left out), each id once. With `given`
+/// the ids are recorded, with their parents, as given.
+fn with_branches(
+    admin: &AdminOp<'_>,
+    from: &Path,
+    root: Value,
+    branches: &[String],
+    given: &mut Handoff,
+) -> Result<Value, AppError> {
+    let mut all = root.as_array().cloned().unwrap_or_default();
+    for branch in branches {
+        let (status, export) = admin(
+            from,
+            serde_json::json!({"op": "export_session", "session_id": branch}),
+        )?;
+        match status {
+            200 => {
+                let known: HashSet<String> = sessions_of(&Value::Array(all.clone()))
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                for session in export.as_array().cloned().unwrap_or_default() {
+                    let id = session.get("id").and_then(Value::as_str).unwrap_or("");
+                    if !known.contains(id) {
+                        all.push(session);
+                    }
+                }
+            }
+            404 => {}
+            _ => return Err(moved_failed()),
+        }
+    }
+    let merged = Value::Array(all);
+    for (id, parent) in sessions_of(&merged) {
+        given.given.entry(id).or_insert(parent);
+    }
+    Ok(merged)
+}
+
+/// [`give_back_with`], and the forks of the chat (`branches`) with it: what
+/// the run's home holds of each is admitted like a compression of the
+/// conversation (a new id that hangs from a given one).
+pub(crate) fn give_back_with_branches(
+    admin: &AdminOp<'_>,
+    sandboxed: &Path,
+    home: &Path,
+    handoff: &Handoff,
+    branches: &[String],
+) -> Result<Returned, AppError> {
     let session_id = handoff.session_id.as_str();
     let (status, export) = admin(
         home,
@@ -399,6 +476,10 @@ pub(crate) fn give_back_with(
     if status != 200 {
         return Err(moved_failed());
     }
+    // What the home holds of the forks. Not recorded as given: whatever the
+    // run made is new, and `admit` anchors it on what was given.
+    let mut unrecorded = handoff.clone();
+    let export = with_branches(admin, home, export, branches, &mut unrecorded)?;
     if handoff.given.is_empty() {
         return Ok(Returned::Kept {
             reason: "Sub Rosa has no record of what this run was given, so its conversation was not taken back and is archived.".into(),
@@ -520,3 +601,7 @@ pub(crate) fn carry_marks<'a>(sessions: impl IntoIterator<Item = &'a str> + Clon
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 #[path = "code_handoff_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "code_handoff_branch_tests.rs"]
+mod branch_tests;

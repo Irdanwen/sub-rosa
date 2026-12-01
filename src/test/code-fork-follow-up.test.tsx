@@ -1,0 +1,210 @@
+// The fork of a chat in Code mode receives its next messages (lot X2, second
+// pass, ADR-0153 addendum). The real fork path (`branchFromMessage`) and the
+// real gateways hook (`useHermesGateways`) run over a bridge that answers as
+// Rust does: the window tells it of the fork, and a chat's runtime is asked
+// of it by the chat's id. What the bridge decides lives in Rust's own tests
+// (`code_runtime::branch_tests`); here the window's half is held: it tells
+// Rust before it opens the fork, asks for the fork's own runtime, and resumes
+// the FORK (never its source) on the runtime that holds it.
+
+import { act, renderHook } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  type HermesGatewaysOptions,
+  useHermesGateways,
+} from "../lib/hermes-control-plane/use-hermes-gateways";
+import { branchFromMessage, type TurnRewriteDeps } from "../lib/hermes-turn-rewrite-actions";
+import type { HermesGatewayClient } from "../lib/hermes-gateway";
+import type { HermesSessionMessage } from "../lib/tauri";
+
+vi.mock("@tauri-apps/api/event", () => ({ emit: vi.fn(), listen: vi.fn() }));
+const tauri = vi.hoisted(() => ({
+  invoke: vi.fn(async (_command: string, _args?: unknown): Promise<unknown> => undefined),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: tauri.invoke, convertFileSrc: (p: string) => p }));
+
+const SOURCE = "20261201_090000_c0de01";
+const FORK = "20261201_090500_fork01";
+const RUN_WS = "ws://127.0.0.1:9/api/ws?token=run";
+
+const runtime = vi.hoisted(() => ({
+  clients: [] as Array<{ url?: string; requests: Array<{ method: string; params?: unknown }> }>,
+}));
+vi.mock("../lib/hermes-gateway", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/hermes-gateway")>();
+  class FakeClient {
+    state = {
+      url: undefined as string | undefined,
+      requests: [] as Array<{ method: string; params?: unknown }>,
+    };
+    constructor() {
+      runtime.clients.push(this.state);
+    }
+    async connect(url: string) {
+      this.state.url = url;
+    }
+    close() {}
+    onClose() {
+      return () => {};
+    }
+    onEvent() {
+      return () => {};
+    }
+    async request(method: string, params?: unknown) {
+      this.state.requests.push({ method, params });
+      if (method === "session.resume") {
+        const id = (params as { session_id: string }).session_id;
+        return { session_id: `rt-${id}` };
+      }
+      return {};
+    }
+  }
+  return { ...actual, HermesGatewayClient: FakeClient };
+});
+
+/** Rust's side of the contract, as far as the window can see it. */
+function bridge(options: { limit?: boolean } = {}) {
+  const forks = new Map<string, string>();
+  tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
+    const request = (args as { request: Record<string, string> } | undefined)?.request ?? {};
+    if (command === "code_meeting_branched") {
+      if (options.limit) {
+        throw { code: "code_branch_limit", message: "This run already has 16 branches." };
+      }
+      forks.set(request.branchSessionId ?? "", request.sourceSessionId ?? "");
+      return undefined;
+    }
+    if (command === "code_runtime_connect") {
+      const chat = forks.get(request.sessionId ?? "") ?? request.sessionId;
+      return chat === SOURCE
+        ? { connection: { wsUrl: RUN_WS }, runId: "run_x2" }
+        : { connection: null, runId: null };
+    }
+    if (command === "hermes_bridge_sessions") {
+      return { sessions: [{ id: FORK, parent_session_id: SOURCE }], total: 1 };
+    }
+    return undefined;
+  });
+  return forks;
+}
+
+const messages: HermesSessionMessage[] = [
+  { id: "m-1", role: "user", content: "Fix the timeline test." },
+  { id: "m-2", role: "assistant", content: "Done." },
+];
+
+function deps(opened: string[]): TurnRewriteDeps {
+  const gateway = {
+    request: vi.fn(async (method: string) =>
+      method === "session.branch" ? { session_id: "rt-fork" } : {},
+    ),
+  } as unknown as HermesGatewayClient;
+  return {
+    withLiveSession: async (_id, call) => call(gateway, "rt-source"),
+    isBusy: () => false,
+    storedMessages: () => messages,
+    replaceStoredMessages: () => undefined,
+    send: vi.fn(async () => undefined),
+    imagesReadable: async () => true,
+    sessionModel: () => undefined,
+    runtimeModel: (model) => model,
+    knownSessionIds: () => new Set([SOURCE]),
+    listSessions: async () => [
+      { id: FORK, parent_session_id: SOURCE } as unknown as Awaited<
+        ReturnType<TurnRewriteDeps["listSessions"]>
+      >[number],
+    ],
+    restoreDraft: vi.fn(),
+    notice: vi.fn(),
+    openBranch: vi.fn(async ({ storedSessionId }) => {
+      opened.push(storedSessionId);
+    }),
+  };
+}
+
+const notRunning = { running: false } as HermesGatewaysOptions["bridge"];
+
+function gateways() {
+  return renderHook(() =>
+    useHermesGateways({
+      bridge: notRunning,
+      startBridge: async () => notRunning,
+      initialRuntimeSessionIds: {},
+    }),
+  );
+}
+
+function sharedClient() {
+  const requests: string[] = [];
+  const client = {
+    async request(method: string) {
+      requests.push(method);
+      return { session_id: "shared-rt" };
+    },
+  } as unknown as HermesGatewayClient;
+  return { client, requests };
+}
+
+beforeEach(() => {
+  (window as unknown as { __TAURI_INTERNALS__?: object }).__TAURI_INTERNALS__ = {};
+  runtime.clients.length = 0;
+  tauri.invoke.mockReset();
+});
+
+describe("the fork of a chat in Code mode", () => {
+  it("is told to Rust, opened, and then resumed on the runtime that holds it", async () => {
+    bridge();
+    const opened: string[] = [];
+    const stored = await branchFromMessage(deps(opened), SOURCE, "m-1");
+    expect(stored).toBe(FORK);
+    expect(opened).toEqual([FORK]);
+
+    const shared = sharedClient();
+    const { result } = gateways();
+    let resolved: { runtimeSessionId: string } | undefined;
+    await act(async () => {
+      resolved = await result.current.resolveRuntimeSession(FORK, shared.client);
+    });
+    // The answer is the FORK's own session on the run's runtime, never the
+    // shared runtime's and never its source's.
+    expect(resolved?.runtimeSessionId).toBe(`rt-${FORK}`);
+    expect(shared.requests).toEqual([]);
+    const resumed = runtime.clients.flatMap((client) =>
+      client.requests.filter((request) => request.method === "session.resume"),
+    );
+    expect(resumed.map((request) => (request.params as { session_id: string }).session_id)).toEqual(
+      [FORK],
+    );
+    expect(runtime.clients.every((client) => client.url === RUN_WS)).toBe(true);
+    // And the source still resumes there too: one runtime, two chats.
+    await act(async () => {
+      resolved = await result.current.resolveRuntimeSession(SOURCE, shared.client);
+    });
+    expect(resolved?.runtimeSessionId).toBe(`rt-${SOURCE}`);
+  });
+
+  it("Rust is told before the fork is opened", async () => {
+    bridge();
+    const order: string[] = [];
+    const seams = deps([]);
+    seams.openBranch = vi.fn(async () => {
+      order.push("open");
+    });
+    const original = tauri.invoke.getMockImplementation();
+    tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "code_meeting_branched") order.push("told");
+      return original?.(command, args);
+    });
+    await branchFromMessage(seams, SOURCE, "m-1");
+    expect(order).toEqual(["told", "open"]);
+  });
+
+  it("is not opened, and says why in Rust's own words, when Rust cannot keep it", async () => {
+    bridge({ limit: true });
+    const opened: string[] = [];
+    await expect(branchFromMessage(deps(opened), SOURCE, "m-1")).rejects.toThrow(
+      "This run already has 16 branches.",
+    );
+    expect(opened).toEqual([]);
+  });
+});

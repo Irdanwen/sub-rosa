@@ -388,6 +388,10 @@ async fn connect(
     }
     let data_dir = crate::app_paths::app_data_dir(app)
         .map_err(|error| AppError::new("code_runtime_failed", error.to_string()))?;
+    // A fork of a chat in Code mode is served by its source's runtime, which
+    // holds it in its run's home (ADR-0153 addendum).
+    let source = crate::code_review::branch::root_of(&data_dir, session_id);
+    let session_id = source.as_str();
     let record = crate::code_review::record_in(&data_dir, session_id);
     let jail = cfg!(target_os = "macos") && super::sandbox_profile::jail_engages();
     let stopping = is_stopping(session_id);
@@ -580,6 +584,11 @@ pub(crate) async fn finish(app: &AppHandle, session_id: &str, run_id: Option<&st
     #[cfg(target_os = "macos")]
     if let Some(home) = home_path(&data_dir, run_id) {
         hand_back(app, &data_dir, &home, run_id, session_id).await;
+        // Code mode ended and the home went back: the forks are ordinary
+        // chats now. A home kept keeps their records for the sweep.
+        if !home.exists() {
+            crate::code_review::branch::forget_run(&data_dir, run_id);
+        }
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (data_dir, session_id);
@@ -694,6 +703,9 @@ pub(crate) enum CodeRoute {
 /// Where a chat's conversation is while Code mode runs it: `None` when it
 /// is in the sandboxed home (no Code mode, or not taken in yet).
 pub(crate) fn route_for(data_dir: &Path, session_id: &str) -> Option<CodeRoute> {
+    // A fork is read where its source is: the run's home holds both.
+    let source = crate::code_review::branch::root_of(data_dir, session_id);
+    let session_id = source.as_str();
     if let Some(runtime) = lock(&RUNTIMES).get_mut(session_id) {
         if matches!(runtime.child.try_wait(), Ok(None)) {
             return Some(CodeRoute::Live(runtime.connection.clone()));
@@ -1359,12 +1371,15 @@ async fn take_in(
         home.to_path_buf(),
         session_id.to_string(),
     );
+    // The forks of this run go in with it (ADR-0153 addendum).
+    let forks = crate::code_review::branch::of_run(data_dir, session_id, run_id);
     let handoff = tokio::task::spawn_blocking(move || {
-        code_handoff::take_in_with(
+        code_handoff::take_in_with_branches(
             &|home, request| admin_with(&python, &readers, home, request),
             &sandboxed_home,
             &run_home,
             &session,
+            &forks,
         )
     })
     .await
@@ -1416,12 +1431,14 @@ async fn give_back(
         });
     let (sandboxed_home, run_home, kept_handoff) =
         (sandboxed.clone(), home.to_path_buf(), handoff.clone());
+    let forks = crate::code_review::branch::of_run(data_dir, session_id, run_id);
     let returned = tokio::task::spawn_blocking(move || {
-        code_handoff::give_back_with(
+        code_handoff::give_back_with_branches(
             &|home, request| admin_with(&python, &readers, home, request),
             &sandboxed_home,
             &run_home,
             &kept_handoff,
+            &forks,
         )
     })
     .await

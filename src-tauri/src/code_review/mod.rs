@@ -39,6 +39,7 @@ use tauri::AppHandle;
 
 use crate::domain::types::AppError;
 
+pub(crate) mod branch;
 mod hunks;
 mod review;
 #[cfg(test)]
@@ -258,7 +259,7 @@ pub(crate) async fn followed_run(
         return Ok(None);
     };
     follow(app, &review).await;
-    let followed = crate::code::service::run_for(session_id.trim())
+    let followed = crate::code::service::run_for(&review.session_id)
         .is_some_and(|run| run.run_id == review.run_id);
     Ok(followed.then(|| (review.run_id.clone(), review.folder.clone())))
 }
@@ -277,7 +278,22 @@ async fn follow(app: &AppHandle, review: &timeline_review::Review) {
     .await
     {
         tracing::warn!(code = %error.code, "Code mode's run is not followed");
+        return;
     }
+    // The forks of the chat follow the same run (ADR-0153 addendum).
+    if let Ok(data_dir) = crate::app_paths::app_data_dir(app) {
+        for fork in branch::of_run(&data_dir, &review.session_id, &review.run_id) {
+            crate::code::service::alias_branch(&fork, &review.session_id);
+        }
+    }
+}
+
+/// The chat whose Code mode serves `session_id` (itself, unless it is a fork).
+fn fork_root(app: &AppHandle, session_id: &str) -> String {
+    crate::app_paths::app_data_dir(app).map_or_else(
+        |_| session_id.to_string(),
+        |base| branch::root_of(&base, session_id),
+    )
 }
 
 /// The session's store, named by a hash of its id so no id can name a path.
@@ -312,12 +328,20 @@ pub(crate) fn write_timeline_record_for_tests(
         base_tree: String::new(),
         in_repository: false,
     };
-    if let Err(error) = timeline_review::save(&store_in(data_dir, session_id), &review) {
+    if let Err(error) = timeline_review::save(&store_raw(data_dir, session_id), &review) {
         panic!("the record was not written: {error:?}");
     }
 }
 
+/// A chat's store. A fork of a chat in Code mode has none of its own: it is
+/// the store of the chat it forks, while that chat is in Code mode on the run
+/// the fork was made in (`branch`, ADR-0153 addendum).
 fn store_in(base: &std::path::Path, session_id: &str) -> PathBuf {
+    store_raw(base, &branch::root_of(base, session_id))
+}
+
+/// The store named by this very chat, whatever it forks.
+fn store_raw(base: &std::path::Path, session_id: &str) -> PathBuf {
     let hash = tree::sha(session_id.as_bytes());
     base.join("code-review").join(&hash[..32])
 }
@@ -370,7 +394,9 @@ pub async fn code_review_start(
     let mode = start_mode(request.mode.as_deref())?;
     let folder = request.folder.unwrap_or_default();
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &folder)?;
-    let session_id = request.session_id.trim().to_string();
+    // A fork of a chat in Code mode is on its source's run: the same folder
+    // keeps it, another is the source's to change (ADR-0153 addendum).
+    let session_id = fork_root(&app, request.session_id.trim());
     let existing = {
         let store = store.clone();
         blocking(move || load_record(&store)).await?
@@ -382,6 +408,12 @@ pub async fn code_review_start(
                 follow(&app, review).await;
             }
             return Ok(status_of(&record));
+        }
+        if session_id != request.session_id.trim() {
+            return Err(AppError::new(
+                "code_branch_folder",
+                "This branch works on its source chat's folder. Change the folder from that chat.",
+            ));
         }
         stop_record(&app, &store, &session_id, record).await?;
     }
@@ -691,7 +723,10 @@ pub async fn code_review_stop(app: AppHandle, request: CodeReviewRequest) -> Res
         blocking(move || load_record(&store)).await?
     };
     match loaded {
-        Some(record) => stop_record(&app, &store, request.session_id.trim(), record).await,
+        Some(record) => {
+            let session_id = fork_root(&app, request.session_id.trim());
+            stop_record(&app, &store, &session_id, record).await
+        }
         None => blocking(move || review::stop(&store)).await,
     }
 }

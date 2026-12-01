@@ -235,6 +235,18 @@ pub async fn code_meeting_branched(
         &request.source_session_id,
         &request.branch_session_id,
     )
-    .await
-    .map(|_| ())
+    .await?;
+    // A fork of a chat in Code mode follows that chat's run (ADR-0153
+    // addendum): its next messages go to the runtime that holds it.
+    let data_dir = crate::app_paths::app_data_dir(&app)
+        .map_err(|error| AppError::new("code_branch_failed", error.to_string()))?;
+    if crate::code_review::branch::adopt(
+        &data_dir,
+        &request.source_session_id,
+        &request.branch_session_id,
+    )? {
+        let source = crate::code_review::branch::root_of(&data_dir, &request.branch_session_id);
+        crate::code::service::alias_branch(&request.branch_session_id, &source);
+    }
+    Ok(())
 }

@@ -123,7 +123,19 @@ export async function meetingBranched(
 ): Promise<void> {
   try {
     await invoke<void>("code_meeting_branched", { request: { sourceSessionId, branchSessionId } });
-  } catch {
+  } catch (error) {
+    // A branch of a chat in Code mode that Rust cannot keep is said in
+    // Rust's own sentence, which is written for the person (ADR-0153
+    // addendum): the limit of branches, a record that did not write.
+    const code = (error as { code?: unknown } | null)?.code;
+    const message = (error as { message?: unknown } | null)?.message;
+    if (
+      typeof code === "string" &&
+      code.startsWith("code_branch_") &&
+      typeof message === "string"
+    ) {
+      throw new Error(message);
+    }
     // Said in the person's words, never Rust's own error (a database's, an
     // id's): what happened, and what to do (fourth pass, b10).
     throw new Error(

@@ -181,7 +181,8 @@ pub(super) async fn api_json(
             if let Some((source, rest)) = take_param(path, BRANCHES_OF) {
                 return branches_of(connections, &source, &rest).await;
             }
-            merged_sessions(connections, path).await
+            let page = merged_sessions(connections, path).await?;
+            Ok(with_followed_branches(connections, path, page).await)
         }
         ["api", "sessions", ..] if method == reqwest::Method::DELETE => {
             let sandboxed = on_home(
@@ -394,6 +395,102 @@ async fn branches_of(
         None => return merged_sessions(connections, rest).await,
     };
     Ok(only_branches_of(page, source))
+}
+
+/// The first page of the list with the forks of chats in Code mode added
+/// (lot X2, second pass, ADR-0153 addendum). A fork lives in its run's home,
+/// which the list of the two homes never reads; its row is asked of that
+/// runtime, and only for the ids the app itself recorded as forks of a run
+/// that is followed now (`code_review::branch`), never any other session of
+/// that home. Best effort: a runtime that does not answer adds nothing.
+pub(super) async fn with_followed_branches(
+    connections: &[HermesBridgeConnection],
+    path: &str,
+    mut page: Value,
+) -> Value {
+    let Some(first) = connections.first() else {
+        return page;
+    };
+    let data_dir = data_dir(Path::new(&first.hermes_home)).to_path_buf();
+    let forks = crate::code_review::branch::followed_all(&data_dir);
+    let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let number = |name: &str, default: usize| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    if forks.is_empty() || number("offset", 0) != 0 {
+        return page;
+    }
+    let limit = number("limit", 20);
+    let mut rows: Vec<Value> = page
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut added = 0usize;
+    let sources: std::collections::BTreeSet<&String> =
+        forks.iter().map(|(_, source)| source).collect();
+    for source in sources {
+        let asked = "/api/sessions?limit=100&offset=0&order=recent";
+        let read = match super::code_runtime::route_for(&data_dir, source) {
+            Some(super::code_runtime::CodeRoute::Live(connection)) => {
+                hermes_connection_json(&connection, reqwest::Method::GET, asked, None).await
+            }
+            Some(super::code_runtime::CodeRoute::Home { home, reader }) => {
+                admin_once::read_on(
+                    &first.command,
+                    &home,
+                    Some(reader),
+                    reqwest::Method::GET,
+                    asked,
+                    None,
+                )
+                .await
+            }
+            None => continue,
+        };
+        let Ok(read) = read else { continue };
+        let named: HashSet<&str> = forks
+            .iter()
+            .filter(|(_, of)| of == source)
+            .map(|(fork, _)| fork.as_str())
+            .collect();
+        for row in only_branches_of(read, source)
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            let known = rows
+                .iter()
+                .any(|kept| kept.get("id").and_then(Value::as_str) == Some(id));
+            if named.contains(id) && !known {
+                rows.push(row.clone());
+                added += 1;
+            }
+        }
+    }
+    if added > 0 {
+        let recent = query.contains("order=recent");
+        let key = |row: &Value| {
+            let stamp = |name: &str| row.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+            if recent {
+                stamp("last_active").max(stamp("started_at"))
+            } else {
+                stamp("started_at")
+            }
+        };
+        rows.sort_by(|a, b| key(b).total_cmp(&key(a)));
+        rows.truncate(limit.max(1));
+        let total = page.get("total").and_then(Value::as_u64).unwrap_or(0) + added as u64;
+        page["sessions"] = Value::Array(rows);
+        page["total"] = Value::from(total);
+    }
+    page
 }
 
 /// The session list of both homes, merged: each is asked for the first
