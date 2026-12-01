@@ -206,6 +206,19 @@ export function turnState(turn: PhoneTurn): string {
       return t(
         "Not stopped: the run's session is gone on your Mac. Its tools stay refused until the run ends.",
       );
+    // The desk refused the turn (L114): why, and what to do.
+    case "not_accepted:key":
+      return t(
+        "Not accepted: your Mac has not accepted this phone's key. On your Mac, accept it in Settings, under Code approvals from your phone, then send it again.",
+      );
+    case "not_accepted:expired":
+      return t("Not accepted: it reached your Mac too late. Send it again.");
+    case "not_accepted:clock":
+      return t(
+        "Not accepted: the time on your phone is far from your Mac's. Set your phone's clock to automatic, then send it again.",
+      );
+    case "not_accepted:invalid":
+      return t("Not accepted: your Mac could not check it. Send it again.");
     default:
       return t("Waiting for your Mac.");
   }

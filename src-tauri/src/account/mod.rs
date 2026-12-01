@@ -582,6 +582,14 @@ pub(super) async fn request_within(
     }
     let mut response = req.send().await.map_err(|_| error("account_network"))?;
     let status = response.status();
+    // The service's clock, the witness a device has of its own (L101).
+    if let Some(date) = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|value| value.to_str().ok())
+    {
+        crate::code::approvals::clock::note_server_date(date, chrono::Utc::now());
+    }
     if response
         .content_length()
         .is_some_and(|n| n > 16 * 1024 * 1024)

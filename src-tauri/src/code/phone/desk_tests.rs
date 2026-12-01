@@ -1365,3 +1365,244 @@ async fn an_outcome_another_device_wrote_is_ignored() {
     let turns = super::super::list_turns(&b.phone, &b.run).await.unwrap();
     assert_eq!(turns[0].outcome.as_deref(), Some("delivered"));
 }
+
+/// L114: what the phone's list shows of a turn after the desk's pass, the
+/// outcome rows carried through the receiver's closed list.
+async fn shown_on_phone(b: &Bench, turn: &str) -> Option<String> {
+    let mut carried = 0;
+    let rows = query("SELECT * FROM code_approval_requests WHERE rule=?1")
+        .bind(super::super::OUTCOME_RULE)
+        .fetch_all(&b.desk)
+        .await
+        .unwrap();
+    for row in &rows {
+        let id: String = row.get("id");
+        let map = row_of(&b.desk, "code_approval_requests", &id).await;
+        approvals::admit_request(&id, &map, Some("phone")).unwrap();
+        let present = query("SELECT 1 FROM code_approval_requests WHERE id=?1")
+            .bind(&id)
+            .fetch_optional(&b.phone)
+            .await
+            .unwrap()
+            .is_some();
+        if !present {
+            copy(&b.desk, &b.phone, "code_approval_requests", &id).await;
+            carried += 1;
+        }
+    }
+    let _ = carried;
+    super::super::list_turns(&b.phone, &b.run)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == turn)
+        .and_then(|t| t.outcome)
+}
+
+/// L114: a turn the desk refuses is not left "Waiting for your Mac." for
+/// ever. Every refusal the desk can make of a turn, by its class: the
+/// outcome is published, admitted by the phone's closed list, and listed.
+#[tokio::test]
+async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
+    // The key was never accepted here.
+    let b = bench_with(false).await;
+    let turn = say(&b, SAY, "Push the branch").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("not_accepted:key")
+    );
+    assert_eq!(
+        shown_on_phone(&b, &turn).await.as_deref(),
+        Some("not_accepted:key")
+    );
+    assert!(said(&b.run).is_empty());
+
+    // Held back past its ten minutes.
+    let b = bench().await;
+    let turn = say(&b, SAY, "Run the linter").await;
+    approvals_desk::settle(&b.desk, now() + chrono::Duration::minutes(11))
+        .await
+        .unwrap();
+    assert_eq!(
+        shown_on_phone(&b, &turn).await.as_deref(),
+        Some("not_accepted:expired")
+    );
+
+    // An expiry half an hour away: the phone's clock is far from the desk's.
+    let b = bench().await;
+    let far = super::super::send(
+        &b.phone,
+        &b.run,
+        SAY,
+        "Run the linter",
+        b.keys.clone(),
+        now(),
+        || {},
+    )
+    .await
+    .unwrap();
+    query("DELETE FROM code_approval_decisions WHERE request_id=?1")
+        .bind(&far)
+        .execute(&b.phone)
+        .await
+        .unwrap();
+    query("UPDATE code_approval_requests SET expires_at=?2 WHERE id=?1")
+        .bind(&far)
+        .bind((now() + chrono::Duration::minutes(30)).to_rfc3339())
+        .execute(&b.phone)
+        .await
+        .unwrap();
+    approvals::decide(&b.phone, &far, "once", b.keys.clone(), now(), || {})
+        .await
+        .unwrap();
+    copy(&b.phone, &b.desk, "code_approval_requests", &far).await;
+    let d = decision_of(&b.phone, &far).await;
+    copy(&b.phone, &b.desk, "code_approval_decisions", &d).await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(
+        shown_on_phone(&b, &far).await.as_deref(),
+        Some("not_accepted:clock")
+    );
+
+    // A text the service changed: it cannot be checked.
+    let b = bench().await;
+    let turn = say(&b, SAY, "Rename the helper").await;
+    query("UPDATE code_approval_requests SET summary='Delete the repository' WHERE id=?1")
+        .bind(&turn)
+        .execute(&b.desk)
+        .await
+        .unwrap();
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(
+        shown_on_phone(&b, &turn).await.as_deref(),
+        Some("not_accepted:invalid")
+    );
+    assert!(said(&b.run).is_empty());
+}
+
+/// L114: the refusal of a decision the desk has no say in, or a replay of a
+/// turn it served, says nothing: another desk's run is not this desk's to
+/// refuse aloud, and a served turn keeps the outcome it has.
+#[tokio::test]
+async fn a_replay_or_another_desks_run_publishes_no_refusal() {
+    let b = bench().await;
+    query("UPDATE code_run_mirrors SET device_id='nuc' WHERE run_id=?1")
+        .bind(&b.run)
+        .execute(&b.desk)
+        .await
+        .unwrap();
+    let turn = say(&b, SAY, "Run the tests").await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(outcome_of(&b.desk, &turn).await, None);
+
+    let b = bench().await;
+    let turn = say(&b, SAY, "Run the tests").await;
+    assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 1);
+    offer(&turn, &b.run, true);
+    assert!(take(&turn));
+    handed_over(&b.desk, &turn, true).await;
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("delivered")
+    );
+    // The same decision under another id: refused as a replay, silently.
+    let decision = decision_of(&b.desk, &turn).await;
+    let mut copy_row = row_of(&b.desk, "code_approval_decisions", &decision).await;
+    copy_row.insert("id".into(), Value::String(uuid::Uuid::new_v4().to_string()));
+    insert(&b.desk, "code_approval_decisions", &copy_row).await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("delivered")
+    );
+    // And a refusal never rewrites an outcome the turn already has.
+    publish_refusal(&b.desk, &turn, Refusal::SignatureInvalid).await;
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await.as_deref(),
+        Some("delivered")
+    );
+}
+
+/// Puts a reading of the service's clock back to "none" however the test
+/// ends.
+struct ClockReading;
+
+impl ClockReading {
+    fn of(offset: i64) -> Self {
+        approvals::clock::set_for_tests(Some(Some(offset)));
+        Self
+    }
+}
+
+impl Drop for ClockReading {
+    fn drop(&mut self) {
+        approvals::clock::set_for_tests(None);
+    }
+}
+
+/// L101: a phone whose clock the service's own `Date` shows far off signs
+/// nothing, instead of signing what the desk would set aside without a
+/// word. A clock within the limit signs as before.
+#[tokio::test]
+async fn a_phone_whose_clock_is_off_does_not_sign() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Run the tests").await;
+    {
+        let _off = ClockReading::of(20 * 60);
+        let sent = super::super::send(
+            &b.phone,
+            &b.run,
+            SAY,
+            "Run the linter",
+            b.keys.clone(),
+            now(),
+            || {},
+        )
+        .await;
+        assert_eq!(sent.unwrap_err().code, "code_approval_clock_off");
+        let decided =
+            approvals::decide(&b.phone, &turn, "once", b.keys.clone(), now(), || {}).await;
+        assert_eq!(decided.unwrap_err().code, "code_approval_clock_off");
+    }
+    {
+        let _behind = ClockReading::of(-20 * 60);
+        let sent = super::super::send(
+            &b.phone,
+            &b.run,
+            SAY,
+            "Run the linter",
+            b.keys.clone(),
+            now(),
+            || {},
+        )
+        .await;
+        assert_eq!(sent.unwrap_err().code, "code_approval_clock_off");
+    }
+    // Within the limit, or never told: it signs.
+    {
+        let _near = ClockReading::of(60);
+        assert!(super::super::send(
+            &b.phone,
+            &b.run,
+            SAY,
+            "Run the linter",
+            b.keys.clone(),
+            now(),
+            || {}
+        )
+        .await
+        .is_ok());
+    }
+    assert!(super::super::send(
+        &b.phone,
+        &b.run,
+        SAY,
+        "Run the tests again",
+        b.keys.clone(),
+        now(),
+        || {}
+    )
+    .await
+    .is_ok());
+}

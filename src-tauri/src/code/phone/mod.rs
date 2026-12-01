@@ -58,7 +58,7 @@ pub const OUTCOME_RULE: &str = "phone_outcome";
 /// What became of a phone turn, a closed list the phone translates: given to
 /// the run, not given (no live session of the run on that Mac, or the
 /// hand-over failed), stopped, not stopped (the interruption was not
-/// confirmed: the hold stands).
+/// confirmed: the hold stands), not accepted (the desk refused it).
 pub const OUTCOMES: &[&str] = &[
     "delivered",
     "not_delivered:no_session",
@@ -66,6 +66,14 @@ pub const OUTCOMES: &[&str] = &[
     "stopped",
     "not_stopped",
     "not_stopped:session_lost",
+    // The desk refused the turn before it reached the run (L114): the
+    // phone says why and what to do. The key was never accepted here, the
+    // turn is too old, the two clocks disagree, or it could not be
+    // checked (signature, text, run).
+    "not_accepted:key",
+    "not_accepted:expired",
+    "not_accepted:clock",
+    "not_accepted:invalid",
 ];
 /// The engines a phone turn may be given to: the ones the app hands a turn
 /// to through its runtime's gateway. A run of another engine is answered at
@@ -395,6 +403,9 @@ pub async fn send(
             "Say it in a few lines, without a full path or a secret.",
         ));
     }
+    // A phone whose clock is off by minutes: its turn would be set aside
+    // by the desk without a word (L101).
+    approvals::clock::guard()?;
     let (Some(me), Some(_)) = approvals::me(pool).await? else {
         return Err(AppError::new(
             "account_not_connected",

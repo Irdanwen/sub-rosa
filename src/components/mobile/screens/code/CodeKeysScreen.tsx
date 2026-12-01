@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { t } from "../../../../lib/i18n";
 import { messageFromError } from "../../../../lib/errors";
+import { useModalFocus } from "../../../../lib/modal-focus";
 import {
   type ApprovalKey,
   enrollApprovalKey,
@@ -39,6 +40,15 @@ export function CodeKeysScreen({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+  // The confirmation takes the keyboard while it is open (spec modal-focus):
+  // focus goes to the safe answer, Tab stays, Escape keeps the key, and
+  // focus goes back to the button that asked (L132).
+  const confirmation = useRef<HTMLElement | null>(null);
+  useModalFocus(confirmation, {
+    open: confirming !== null,
+    onClose: () => setConfirming(null),
+    initialFocusSelector: ".code-phone-secondary",
+  });
   const live = keys.data.filter((key) => !key.revokedAt);
   const own = live.find((key) => key.here);
   const others = live.filter((key) => !key.here);
@@ -148,7 +158,12 @@ export function CodeKeysScreen({
         ) : null}
 
         {confirming ? (
-          <section className="code-phone-card" aria-label={t("Revoke a key")}>
+          <section
+            ref={confirmation}
+            tabIndex={-1}
+            className="code-phone-card"
+            aria-label={t("Revoke a key")}
+          >
             <p className="code-phone-card-text">
               {t(
                 "A revoked key signs nothing again, on every device it reaches. This cannot be undone: set up a new key to answer from that phone.",

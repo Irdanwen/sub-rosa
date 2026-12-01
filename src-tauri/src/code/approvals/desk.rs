@@ -829,6 +829,9 @@ pub async fn settle(
                 .await
                 .map_err(failed)?
                 .is_some();
+        // A refusal of a phone turn is said to the phone (L114): whatever
+        // judged it, a turn's row was asked about.
+        let was_turn = turn.is_some() || early.is_some();
         let mut verdict = match early {
             Some(refusal) => Err(refusal),
             None => verify(
@@ -895,6 +898,10 @@ pub async fn settle(
             Err(super::Refusal::UnknownRequest) => {}
             Err(refusal) => {
                 tracing::warn!(request = %decision.request_id, decision = %decision.id, reason = refusal.as_str(), "code approvals: a phone decision was refused");
+                if was_turn {
+                    crate::code::phone::desk::publish_refusal(pool, &decision.request_id, refusal)
+                        .await;
+                }
             }
         }
     }

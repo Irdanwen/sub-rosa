@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +11,8 @@ import {
   isStopUtterance,
   sandboxState,
   supervisedRuns,
+  turnState,
+  type PhoneTurn,
   type RunMirror,
 } from "../lib/code/supervision";
 import { steeringPartLabel } from "../lib/hermes-session-steer";
@@ -299,6 +302,43 @@ describe("the runs and the keys", () => {
     await user.click(screen.getByRole("button", { name: "Revoke this key" }));
     await user.click(screen.getByRole("button", { name: "Revoke" }));
     expect(mocks.invoke).toHaveBeenCalledWith("code_approval_key_revoke", { keyId: "k1" });
+  });
+
+  it("gives the keyboard to the revoke confirmation, and gives it back (L132)", async () => {
+    keys = [
+      {
+        id: "k1",
+        deviceId: "phone",
+        deviceName: "iPhone",
+        declaredProtection: "secure_enclave_biometry",
+        fingerprint: "0A1B-2C3D-4E5F-6071-8293-A4B5-C6D7-E8F9",
+        createdAt: "2026-11-17T10:00:00Z",
+        revokedAt: null,
+        here: true,
+        acceptedHere: false,
+      },
+    ];
+    const user = userEvent.setup();
+    mocks.invoke.mockClear();
+    render(<CodeKeysScreen onBack={() => {}} />);
+    const ask = await screen.findByRole("button", { name: "Revoke this key" });
+    await user.click(ask);
+    // Focus moves to the safe answer, never to the destructive one.
+    const keep = screen.getByRole("button", { name: "Keep it" });
+    const revoke = screen.getByRole("button", { name: "Revoke" });
+    expect(keep).toHaveFocus();
+    // Tab stays inside the confirmation, both ways.
+    await user.tab();
+    expect(revoke).toHaveFocus();
+    await user.tab();
+    expect(keep).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(revoke).toHaveFocus();
+    // Escape keeps the key, and focus goes back to the button that asked.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Keep it" })).toBeNull();
+    expect(ask).toHaveFocus();
+    expect(mocks.invoke).not.toHaveBeenCalledWith("code_approval_key_revoke", expect.anything());
   });
 });
 
@@ -591,5 +631,35 @@ describe("the sandbox of the run's machine", () => {
     expect(sandboxState({ sandboxed: null })).toBe("unknown");
     expect(sandboxState({ sandboxed: true })).toBe("reported");
     expect(sandboxState({ sandboxed: false })).toBe("none");
+  });
+
+  it("says why the desk refused a turn, and what to do, for every word the desk can write (L114)", () => {
+    // The closed list is the desk's (`code::phone::OUTCOMES`): read from
+    // its source, so a word added there without its sentence here fails.
+    const source = readFileSync("src-tauri/src/code/phone/mod.rs", "utf8");
+    const list = /pub const OUTCOMES: &\[&str\] = &\[([\s\S]*?)\];/.exec(source)?.[1] ?? "";
+    const words = [...list.matchAll(/^\s*"([a-z_:]+)",/gm)].map((m) => m[1] as string);
+    expect(words).toContain("not_accepted:key");
+    const turn = (outcome: string | null): PhoneTurn => ({
+      id: "t",
+      runId: RUN,
+      kind: "phone_say",
+      text: "Run the tests",
+      createdAt: "2026-11-17T10:06:00Z",
+      outcome,
+    });
+    const pending = turnState(turn(null));
+    expect(pending).toBe("Waiting for your Mac.");
+    const sentences = new Set<string>();
+    for (const word of words) {
+      const sentence = turnState(turn(word));
+      expect(sentence, word).not.toBe(pending);
+      sentences.add(sentence);
+    }
+    expect(sentences.size).toBe(words.length);
+    expect(turnState(turn("not_accepted:key"))).toContain("accept it in Settings");
+    expect(turnState(turn("not_accepted:clock"))).toContain("clock");
+    // A word nobody wrote is no answer.
+    expect(turnState(turn("something_else"))).toBe(pending);
   });
 });

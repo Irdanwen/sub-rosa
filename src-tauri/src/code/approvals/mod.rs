@@ -33,6 +33,7 @@ use sqlx_sqlite::SqlitePool;
 use crate::domain::types::AppError;
 
 #[cfg(desktop)]
+pub mod clock;
 pub mod desk;
 pub mod device_key;
 
@@ -1005,6 +1006,9 @@ pub async fn decide(
             "A decision is to run it once or to refuse it.",
         )
     })?;
+    // A clock the desk would not accept an answer from says so here, not
+    // after the answer was set aside without a word (L101).
+    clock::guard()?;
     let (Some(me), Some(account)) = me(pool).await? else {
         return Err(AppError::new(
             "account_not_connected",

@@ -555,6 +555,57 @@ pub async fn publish_outcome(pool: &SqlitePool, run_id: &str, turn_id: &str, out
     }
 }
 
+/// What the phone is told of a turn the desk refused (L114): a word of
+/// [`OUTCOMES`], or none for a refusal that says nothing. A decision about
+/// another desk's run is not this desk's to refuse aloud, and a replay or a
+/// second decision on a turn already served (`NotOpen`, `NonceUsed`) leaves
+/// that turn's own outcome alone.
+#[must_use]
+pub fn refusal_outcome(refusal: Refusal) -> Option<&'static str> {
+    match refusal {
+        Refusal::UnknownRequest | Refusal::NotOpen | Refusal::NonceUsed => None,
+        Refusal::UnknownKey | Refusal::KeyNotAccepted | Refusal::KeyOfAnotherDevice => {
+            Some("not_accepted:key")
+        }
+        Refusal::Expired => Some("not_accepted:expired"),
+        Refusal::ExpiryMismatch => Some("not_accepted:clock"),
+        Refusal::RunMismatch
+        | Refusal::CallMismatch
+        | Refusal::ArgsMismatch
+        | Refusal::NonceMismatch
+        | Refusal::ChoiceInvalid
+        | Refusal::SignatureInvalid => Some("not_accepted:invalid"),
+    }
+}
+
+/// Publishes that the desk refused the phone turn `turn_id`, once: a turn
+/// that has an outcome keeps it (the desk never rewrites what it said of a
+/// turn it served). The run is the turn row's own.
+pub async fn publish_refusal(pool: &SqlitePool, turn_id: &str, refusal: Refusal) {
+    let Some(outcome) = refusal_outcome(refusal) else {
+        return;
+    };
+    let run: Result<Option<String>, _> =
+        query("SELECT run_id FROM code_approval_requests WHERE id=?1 AND rule=?2")
+            .bind(turn_id)
+            .bind(TURN_RULE)
+            .fetch_optional(pool)
+            .await
+            .map(|row| row.map(|row| row.get("run_id")));
+    let Ok(Some(run_id)) = run else {
+        return;
+    };
+    let said = query("SELECT 1 FROM code_approval_requests WHERE rule=?1 AND call_id=?2")
+        .bind(OUTCOME_RULE)
+        .bind(format!("outcome-{turn_id}"))
+        .fetch_optional(pool)
+        .await
+        .map(|row| row.is_some());
+    if matches!(said, Ok(false)) {
+        publish_outcome(pool, &run_id, turn_id, outcome).await;
+    }
+}
+
 /// Does what [`accepted`] (or [`sweep`]) decided. An instruction holds its
 /// run only when it is handed to a live session; with none, nothing is
 /// held and the phone is told it was not given. A stop goes to the run's
