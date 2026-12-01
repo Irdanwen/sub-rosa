@@ -3157,3 +3157,26 @@ and 180 seconds still end it. The CLI writes the budget's stop sentence once
 the run's last completion is metered, with the amount the last usage
 received billed (`run.finished`'s `cost_usd`), so the sentence and the bill
 agree.
+
+## Addendum 2026-12-01: the git layer's paths are plain under Windows (L362)
+
+`repo_git` found a repository with `std::fs::canonicalize` in five places:
+the folder `inspect` starts from, a `.git` file's target, the worktree's
+own `gitdir` file (`names_back`), a `commondir`, and a view's folder. Under
+Windows that call answers a verbatim path (`\\?\C:\...`). Measured on the
+PC (`ardanwen`, git 2.56, a real repository and a real linked worktree):
+every one of the five came back verbatim, `Location.toplevel`,
+`git_dir`, `common_dir` and `View.folder` included; `git -C <verbatim>`
+and a view's `GIT_WORK_TREE` accept it, but `GIT_DIR=<verbatim>` does not:
+`fatal: not a git repository: '\\?\C:\...\.git'`, exit 128. `on_repository`
+(the panel's and the timeline's git) hands exactly that to git, so no
+command of a repository the layer had found ran under Windows, and the
+C7.7 tests that go through git were skipped there for that reason.
+
+The five calls now go through one function, `repo_git::canonical`, which is
+`dunce::canonicalize` (already in the lockfile): the plain spelling when it
+names the same place, the verbatim one when only it can, and
+`std::fs::canonicalize` elsewhere. `repo_git_windows_tests.rs` runs a real
+git in a real repository and worktree: before the change three of its four
+tests fail (the paths are verbatim; `on_repository` is refused with exit
+128); after it all pass.
