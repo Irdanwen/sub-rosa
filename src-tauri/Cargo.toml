@@ -159,6 +159,10 @@ urlencoding = "2"
 # lockfile through reqwest, so no new crate is fetched.
 url = "2"
 uuid = { version = "1.11", features = ["serde", "v4", "v5", "v7"] }
+# A canonical path without Windows' verbatim prefix when the plain form names
+# the same place, for the git layer (L362). Already in the lockfile through
+# other crates, so no new crate is fetched.
+dunce = "1"
 unicode-normalization = "0.1.25"
 # What a person cannot see in a command an approval shows (lot C8.7), and
 # the general categories the provenance escaper reads (lot C8.2, third pass,

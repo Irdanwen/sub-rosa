@@ -1036,9 +1036,10 @@ nothing (unknown) for anything else, a failed write included.
   `not_accepted:key` (the key was never accepted on this Mac, or is
   unknown or another device's), `:expired`, `:clock` (an expiry the desk
   cannot believe) and `:invalid` (anything the desk could not check). The
-  phone tells why and what to do (`turnState`, six languages). A replay of
-  a served turn, and another desk's run, say nothing, and a turn that
-  already has an outcome never loses it.
+  phone tells why and what to do (`turnState`, six languages). The same
+  turn decided twice, and another desk's run, say nothing; a new turn that
+  reuses a served turn's nonce is never served and is told `:invalid`; and
+  a turn that already has an outcome never loses it.
 - **A phone whose clock is wrong does not sign (L101).** The desk set aside
   without a word what a phone dated more than ten minutes ahead. The
   account service's `Date` is the witness a device has; the offset of its

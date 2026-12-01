@@ -233,6 +233,18 @@ impl Refusal {
     }
 }
 
+/// The canonical path of `path`, written the way git and the rest of the app
+/// write one. Under Windows, `std::fs::canonicalize` answers a verbatim path
+/// (`\\?\C:\work`), which git does not take as a working tree or a git
+/// folder and which never equals the same place written plainly: the layer
+/// gave git a path git refused, and compared paths that named one place
+/// with two spellings (L362). `dunce` gives the plain spelling when it names
+/// the same place, and the verbatim one when only it can. On other systems
+/// it is `std::fs::canonicalize`.
+pub(crate) fn canonical(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    dunce::canonicalize(path)
+}
+
 /// The repository around `folder`, or `None`: no `.git` upward, or one the
 /// app will not read ([`inspect`] says why). It fails closed, and never
 /// lets git look for one.
@@ -254,7 +266,7 @@ pub fn refusal(folder: &Path) -> Option<Refusal> {
 /// level (`confined::Root`): a link anywhere under `objects/` or `refs/`
 /// refuses the repository.
 pub fn inspect(folder: &Path) -> Result<Location, Option<Refusal>> {
-    let start = std::fs::canonicalize(folder).map_err(|_| None)?;
+    let start = canonical(folder).map_err(|_| None)?;
     let mut dir = start.as_path();
     loop {
         let dotgit = dir.join(".git");
@@ -273,8 +285,7 @@ pub fn inspect(folder: &Path) -> Result<Location, Option<Refusal>> {
                         )
                     })
                     .ok_or(Some(Refusal::GitEntry))?;
-                let git_dir =
-                    std::fs::canonicalize(dir.join(named)).map_err(|_| Some(Refusal::GitEntry))?;
+                let git_dir = canonical(dir.join(named)).map_err(|_| Some(Refusal::GitEntry))?;
                 if !git_dir.starts_with(dir) && !names_back(&git_dir, dir) {
                     return Err(Some(Refusal::ForeignGitDir));
                 }
@@ -297,7 +308,7 @@ fn names_back(git_dir: &Path, toplevel: &Path) -> bool {
     let linked = git_dir.parent().and_then(Path::file_name) == Some("worktrees".as_ref())
         && read_regular(&git_dir.join("gitdir"))
             .and_then(|bytes| String::from_utf8(bytes).ok())
-            .and_then(|text| std::fs::canonicalize(text.trim()).ok())
+            .and_then(|text| canonical(text.trim()).ok())
             .is_some_and(|named| named == dotgit);
     let submodule = git_dir.ancestors().any(|ancestor| {
         ancestor.file_name() == Some("modules".as_ref())
@@ -376,7 +387,7 @@ fn location(toplevel: &Path, git_dir: PathBuf) -> Result<Location, Option<Refusa
                 .read("commondir", 4096)
                 .and_then(|bytes| String::from_utf8(bytes).ok())
                 .ok_or(Some(Refusal::ForeignCommonDir))?;
-            let common = std::fs::canonicalize(git_dir.join(text.trim()))
+            let common = canonical(git_dir.join(text.trim()))
                 .map_err(|_| Some(Refusal::ForeignCommonDir))?;
             // Only a linked worktree's: `<common>/worktrees/<name>`.
             let parent = git_dir.parent().ok_or(Some(Refusal::ForeignCommonDir))?;
@@ -1250,7 +1261,7 @@ impl View {
         let view = Self {
             dir: dir.clone(),
             toplevel: location.toplevel.clone(),
-            folder: std::fs::canonicalize(folder).ok()?,
+            folder: canonical(folder).ok()?,
             borrowed,
             empty_tree: if sha256 {
                 EMPTY_TREE_SHA256

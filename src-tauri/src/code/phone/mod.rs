@@ -403,9 +403,6 @@ pub async fn send(
             "Say it in a few lines, without a full path or a secret.",
         ));
     }
-    // A phone whose clock is off by minutes: its turn would be set aside
-    // by the desk without a word (L101).
-    approvals::clock::guard()?;
     let (Some(me), Some(_)) = approvals::me(pool).await? else {
         return Err(AppError::new(
             "account_not_connected",

@@ -557,13 +557,15 @@ pub async fn publish_outcome(pool: &SqlitePool, run_id: &str, turn_id: &str, out
 
 /// What the phone is told of a turn the desk refused (L114): a word of
 /// [`OUTCOMES`], or none for a refusal that says nothing. A decision about
-/// another desk's run is not this desk's to refuse aloud, and a replay or a
-/// second decision on a turn already served (`NotOpen`, `NonceUsed`) leaves
-/// that turn's own outcome alone.
+/// another desk's run is not this desk's to refuse aloud (the settle pass
+/// does not even ask), and a second decision on a turn already served
+/// (`NotOpen`) leaves that turn's own outcome alone. A turn that reuses a
+/// served turn's nonce (`NonceUsed`) is another turn, never served: the
+/// phone is told it could not be checked.
 #[must_use]
 pub fn refusal_outcome(refusal: Refusal) -> Option<&'static str> {
     match refusal {
-        Refusal::UnknownRequest | Refusal::NotOpen | Refusal::NonceUsed => None,
+        Refusal::UnknownRequest | Refusal::NotOpen => None,
         Refusal::UnknownKey | Refusal::KeyNotAccepted | Refusal::KeyOfAnotherDevice => {
             Some("not_accepted:key")
         }
@@ -573,6 +575,7 @@ pub fn refusal_outcome(refusal: Refusal) -> Option<&'static str> {
         | Refusal::CallMismatch
         | Refusal::ArgsMismatch
         | Refusal::NonceMismatch
+        | Refusal::NonceUsed
         | Refusal::ChoiceInvalid
         | Refusal::SignatureInvalid => Some("not_accepted:invalid"),
     }

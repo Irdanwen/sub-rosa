@@ -1479,6 +1479,55 @@ async fn a_turn_the_desk_refuses_says_why_to_the_phone() {
         Some("not_accepted:invalid")
     );
     assert!(said(&b.run).is_empty());
+
+    // A second turn that reuses the nonce of a served one is another turn,
+    // never served: the phone is told, not left waiting.
+    let b = bench().await;
+    let served = say(&b, SAY, "Run the tests").await;
+    assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 1);
+    let nonce: String = query("SELECT nonce FROM code_approval_requests WHERE id=?1")
+        .bind(&served)
+        .fetch_one(&b.phone)
+        .await
+        .unwrap()
+        .get("nonce");
+    let second = super::super::send(
+        &b.phone,
+        &b.run,
+        SAY,
+        "Run the tests",
+        b.keys.clone(),
+        now(),
+        || {},
+    )
+    .await
+    .unwrap();
+    query("DELETE FROM code_approval_decisions WHERE request_id=?1")
+        .bind(&second)
+        .execute(&b.phone)
+        .await
+        .unwrap();
+    query("UPDATE code_approval_requests SET nonce=?2 WHERE id=?1")
+        .bind(&second)
+        .bind(&nonce)
+        .execute(&b.phone)
+        .await
+        .unwrap();
+    approvals::decide(&b.phone, &second, "once", b.keys.clone(), now(), || {})
+        .await
+        .unwrap();
+    copy(&b.phone, &b.desk, "code_approval_requests", &second).await;
+    let d = decision_of(&b.phone, &second).await;
+    copy(&b.phone, &b.desk, "code_approval_decisions", &d).await;
+    assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 0);
+    assert_eq!(
+        verdict(&b.desk, &second).await,
+        Some(("refused".into(), "nonce_used".into()))
+    );
+    assert_eq!(
+        shown_on_phone(&b, &second).await.as_deref(),
+        Some("not_accepted:invalid")
+    );
 }
 
 /// L114: the refusal of a decision the desk has no say in, or a replay of a
