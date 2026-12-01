@@ -695,7 +695,8 @@ is proposed, never imposed. The app orchestrates: who acts next, how many
 retakes, when it stops are rows, never a model's choice. A team's **turn**
 is one run of the app's own code runtime made in the app's process, never the
 `subrosa-code` program, on the role's own model and with the role bound to its
-session by the guard.
+session by the guard. The phone may answer the pilot's open question by a signed
+gesture the desk judges from its own rows.
 _Avoid_: swarm, agents that talk to each other, crew.
 
 **Team role**:

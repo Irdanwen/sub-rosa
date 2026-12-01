@@ -284,3 +284,28 @@ bundle, and a turn is made in the app's own process.**
   `None`); the premise that `council/checks` already started a runtime
   through `headless` was wrong, and `start_runtime` needed the app's runtime
   and a team mark, added here.
+
+## Addendum 2026-12-01: the phone answers the pilot (lot C7.6, pass 2)
+
+This lifts the limit of the 2026-11-30 addendum ("the phone answers nothing").
+The team's mirror summary names the open question (`ask.q`, its number in the
+card's log), and the phone answers it by a signed gesture of C6.3, with no
+second channel: a `phone_answer` tool beside `phone_say` and `phone_stop`, the
+same row, the same ECDSA P-256 signature by the approval key, a nonce, an
+expiry, and a `call_id` `answer:<card>:<question>` that the hash covers with
+the exact text.
+
+- **The desk judges from its own rows.** It reads from the gesture only the
+  text and the two numbers. The run is the mandate's, the loop waits for
+  `answer:<this card>`, the question is the card's last and has no answer; two
+  possible loops for one run is a refusal, never a pick. Then signature,
+  nonce (once), expiry and an accepted key, as for every phone turn.
+- **It does what the desk's own answer does and nothing more:**
+  `cards::append(Answer, Person)`, then `drive::resume_after_answer` with its
+  own guards. A replayed, expired, already answered (from the desk or another
+  phone), foreign or forged gesture moves nothing, and the phone is told by a
+  result line (`answered`, `not_answered:closed|refused|failed`); a replay
+  never overwrites the first result.
+- **Approving or stopping a team from the phone** is only what C6.3 already
+  allows for a run (`phone_say`, `phone_stop`); no new gesture.
+- No migration and no new Tauri command.
