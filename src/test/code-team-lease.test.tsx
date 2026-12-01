@@ -143,3 +143,28 @@ describe("the start", () => {
 });
 
 void LAB_QUOTE;
+
+describe("the lease held by another window (C7.5 pass 3)", () => {
+  it("is said to the person, and never asked again on a clock", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mount({ [events.commands.listen]: () => ({ listening: false, heldBy: "other" }) });
+    await vi.waitFor(() =>
+      expect(screen.getByText(/followed in another window/i, { selector: "p" })).toBeTruthy(),
+    );
+    const asked = () => order().filter((c) => c === "lease:true").length;
+    const first = asked();
+    expect(first).toBeGreaterThanOrEqual(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(events.leaseSeconds * 1000 * 3);
+    });
+    expect(asked(), "no renewal on a clock while another window holds it").toBe(first);
+  });
+
+  it("says nothing when this window holds it", async () => {
+    mount({
+      [events.commands.listen]: () => ({ listening: true, leaseSeconds: 45, window: "main" }),
+    });
+    await waitFor(() => expect(order()).toContain("lease:true"));
+    expect(screen.queryByText(/followed in another window/i)).toBeNull();
+  });
+});
