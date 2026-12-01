@@ -108,3 +108,32 @@ fn git_reads_through_a_view_of_a_repository_and_of_its_worktree() {
         assert!(head.status.success());
     }
 }
+
+/// What the other layers do with a location: git run with its `GIT_DIR` and
+/// `GIT_WORK_TREE` (`on_repository`, the panel's and the timeline's). Git
+/// answers "not a git repository" to a verbatim `GIT_DIR` (exit 128), so
+/// every command of a repository found by `canonicalize` failed.
+#[test]
+fn git_runs_on_the_repository_the_layer_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, wt) = repository(dir.path());
+    for folder in [&repo, &wt] {
+        let location = inspect(folder).unwrap();
+        let listed = output(on_repository(&location, None, &[], false).arg("ls-files")).unwrap();
+        assert!(
+            listed.status.success(),
+            "{}: exit {:?}: {}",
+            folder.display(),
+            listed.status.code(),
+            String::from_utf8_lossy(&listed.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "a.txt");
+        let status =
+            output(on_repository(&location, None, &[], false).args(["status", "--short"])).unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+    }
+}
