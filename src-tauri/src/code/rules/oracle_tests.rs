@@ -1808,6 +1808,10 @@ fn a_substitution_that_outlives_bash_is_seen() {
 #[path = "oracle_wait_tests.rs"]
 mod wait_tests;
 
+/// What the Linux jail promises, run under the real `bwrap` (lot code-linux).
+#[path = "oracle_jail_real_tests.rs"]
+mod jail_real_tests;
+
 /// The fast oracle catches an engine that judges otherwise than bash
 /// runs: the last word of every judged run dropped on purpose.
 #[test]
