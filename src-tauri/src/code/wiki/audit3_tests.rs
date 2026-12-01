@@ -1044,14 +1044,18 @@ fn audit3_b12_the_file_replaced_once_open() {
     assert!(again.values().all(|t| !t.contains("CANARY-SWAP-62")));
 }
 
-#[cfg(unix)]
+/// Whether `path` is a regular file with more than one name now, asked of
+/// its open handle by the same call the reading uses (`fstat` on Unix,
+/// `GetFileInformationByHandle` on Windows, where the oracle is therefore
+/// the product's own question: a symlink is never opened).
 fn shared(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() > 1)
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && std::fs::File::open(path)
+            .and_then(|file| super::source::several_names(&file))
+            .unwrap_or(false)
 }
 
 /// The lot's B12 property, on other seeds and more trees.
-#[cfg(unix)]
 #[test]
 fn audit3_b12_the_lots_property_on_other_seeds() {
     let names = [

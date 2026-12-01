@@ -493,11 +493,15 @@ fn b11_an_unreadable_rules_file_stops_the_reading() {
 // B12, B13, B15, B16: a file of more than one name never enters
 // ---------------------------------------------------------------------------
 
-/// Whether `path` has more than one name now.
-#[cfg(unix)]
+/// Whether `path` is a regular file with more than one name now, asked of
+/// its open handle by the same call the reading uses (`fstat` on Unix,
+/// `GetFileInformationByHandle` on Windows, where the oracle is therefore
+/// the product's own question: a symlink is never opened).
 fn shared(path: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt as _;
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() > 1)
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file())
+        && std::fs::File::open(path)
+            .and_then(|file| super::source::several_names(&file))
+            .unwrap_or(false)
 }
 
 /// THE property of B12: whatever the generated tree (folders, files, hard
@@ -505,7 +509,6 @@ fn shared(path: &Path) -> bool {
 /// hard link is made between the walk and the reading (to the file being
 /// opened, or to one not read yet), no file sharing its inode enters; each
 /// one left out is said in the status, unread.
-#[cfg(unix)]
 #[test]
 fn b12_no_file_of_several_names_ever_enters() {
     let names = ["a.py", "b.md", "c.txt", "d.rs", "notes.md", "e.json"];
@@ -549,8 +552,12 @@ fn b12_no_file_of_several_names_ever_enters() {
         }
         if rng.random_bool(0.5) {
             let (from, _) = &files[rng.random_range(0..files.len() - 1)];
+            // A link is a Unix thing to make (on Windows it wants a privilege).
+            #[cfg(unix)]
             let _ =
                 std::os::unix::fs::symlink(toy.folder.join(from), toy.folder.join("docs/sym.md"));
+            #[cfg(not(unix))]
+            let _ = from;
         }
         // Hard links made between the walk and the reading.
         let folder = toy.folder.clone();
@@ -626,7 +633,6 @@ fn b12_no_file_of_several_names_ever_enters() {
 /// late link to `.env` and to a marked file, a hard link to a gitignored
 /// file, two names of an ordinary file. None enters, the status says
 /// them, and no model is sent their text.
-#[cfg(unix)]
 #[test]
 fn b12_the_audits_hard_links_never_enter_and_are_said() {
     let toy = toy(&[
