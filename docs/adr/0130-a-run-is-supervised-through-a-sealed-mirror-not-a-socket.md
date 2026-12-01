@@ -1000,3 +1000,56 @@ a profile that is there (`code_runtime::launch_mark`), `false` when the
 run works in the shared runtime and that runtime is known unrestricted (no
 jail engages on the machine, or Full mode: `mode_runtime_mark`), and
 nothing (unknown) for anything else, a failed write included.
+
+## Addendum 2026-12-01: before the release 1.98.0 (L82, L114, L80, L101, L132)
+
+- **The filters' look-alikes are derived, not listed (L82).** The promise
+  "any look-alike slash" had a hand list of nine characters; U+2571 (box
+  drawing) and U+1735 (Philippine mark) were missing. A separator is now
+  any character whose Unicode confusable prototype (UTS #39,
+  `unicode-security`, already a dependency) or whose compatibility form is
+  exactly `/` or `\`, and a test walks the whole code space against the
+  table. `c/o` (U+2105), `%` and the per mille sign are not slashes: their
+  reading holds one, they are not one.
+- **A title is prose, not a path.** `Fix CI/CD pipeline` was emptied for
+  its slash. A project, a model and a name keep the strict rule (a folder's
+  name never holds a separator). A title is judged word by word: a path is
+  a word with a backslash, two separators or more, a leading or trailing
+  one, a dotted segment, a drive or a scheme, a root folder's name before
+  a single separator (`Users/morgan`), a file name after it (`src/main.rs`),
+  a home (`~`, `~/x`, `~user`; not `~5`), or a home variable. A single
+  separator between two plain words is prose.
+- **The names of a credential, in the six languages.** `SECRET_NAMES`
+  (password, mot de passe, Passwort, Kennwort, parola d'ordine, contrasena,
+  senha, the private and secret keys...), read accent-folded at the start of
+  a word. A field that is not a title carries none at all. A title may
+  talk about one (`Reset password flow`) and may not give one: a `:`, `=` or
+  a quote after it, an "is" word then a word (`mon mot de passe est ...`,
+  an accented `e` standing alone being Italian's and Portuguese's), or a
+  word holding a digit or a symbol. Decision: `password hunter` (an
+  alphabetic word, no mark) is read as prose; the window is the title's
+  first line and a person chose to write it.
+- **A refused turn is said to the phone (L114, L147).** The desk wrote no
+  outcome for a turn it refused, so the phone read "Waiting for your Mac."
+  for ever. A refusal of a turn now publishes one of four words of
+  `OUTCOMES`, admitted by the receiver's closed list like the others:
+  `not_accepted:key` (the key was never accepted on this Mac, or is
+  unknown or another device's), `:expired`, `:clock` (an expiry the desk
+  cannot believe) and `:invalid` (anything the desk could not check). The
+  phone tells why and what to do (`turnState`, six languages). A replay of
+  a served turn, and another desk's run, say nothing, and a turn that
+  already has an outcome never loses it.
+- **A phone whose clock is wrong does not sign (L101).** The desk set aside
+  without a word what a phone dated more than ten minutes ahead. The
+  account service's `Date` is the witness a device has; the offset of its
+  last answer is kept (`approvals::clock`), and a device off by more than
+  five minutes (half what the desk tolerates) refuses to sign a turn or a
+  decision and says so. A device that never heard the service is not
+  refused.
+- **The apps that hold mirrors back are named (L80).** `blockers_json`
+  holds `{"format": [...], "mirrors": [...]}` (the older array is still
+  read as the format's list), and the account storage card says which
+  devices the runs wait for.
+- **The revoke confirmation takes the keyboard (L132)** from
+  `useModalFocus`: focus on "Keep it", Tab stays, Escape keeps the key,
+  focus returns to the button that asked.

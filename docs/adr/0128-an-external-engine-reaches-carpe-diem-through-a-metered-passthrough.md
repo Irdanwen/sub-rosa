@@ -843,3 +843,12 @@ accepted, read by the jail; the commands without the app's shell, with the
 password, with a writable `HOME`; a `/` prompt sent; a request granted at
 its deadline; a call allowing the next; the start's variable check
 removed; the backend left by the watch; a `gpt-` model not known.
+
+## Addendum 2026-12-01: what an engine's runs keep does not pile up (L86)
+
+`code-cli/opencode-kept/<run>/opencode.db` was kept for ever. `finish`
+now tidies that folder after it has kept the run's own: only the newest
+twenty runs stay (by their folder's time), none older than thirty days,
+and the run that just ended whatever its age. Only real folders are looked
+at, never a link. The same folder of the other engine
+(`claude-code-kept`) is not tidied yet.
