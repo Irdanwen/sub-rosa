@@ -376,3 +376,35 @@ fn a_frozen_roster_names_each_seats_model_and_family() {
     assert_eq!(frozen.model_of("builder"), Some("kimi-k2-7-code"));
     assert_eq!(frozen.model_of("lead"), None);
 }
+
+/// A resumed session is served by a new runtime: its role is the same, and
+/// only the spawn changes. Its role never does.
+#[test]
+fn a_resumed_session_is_rebound_to_its_new_runtime_but_never_to_another_role() {
+    let (first, second, session) = (unique("spawn"), unique("spawn"), unique("s"));
+    let run = unique("run");
+    let roster = roster("power");
+    bind(&first, &session, "builder", &run, &roster).unwrap();
+    let again = bind(&second, &session, "builder", &run, &roster).unwrap();
+    assert_eq!(again.spawn, second);
+    assert!(matches!(
+        standing(Some(&second), &session, std::slice::from_ref(&run)),
+        Standing::Bound(binding) if binding.spawn == second
+    ));
+    // The old runtime's token no longer speaks for it.
+    assert!(matches!(
+        standing(Some(&first), &session, std::slice::from_ref(&run)),
+        Standing::Strictest
+    ));
+    assert_eq!(
+        bind(&second, &session, "lead", &run, &roster).unwrap_err().code,
+        "code_team_session_bound"
+    );
+    assert_eq!(
+        bind(&second, &session, "builder", &unique("run"), &roster)
+            .unwrap_err()
+            .code,
+        "code_team_session_bound"
+    );
+    forget_run(&run);
+}

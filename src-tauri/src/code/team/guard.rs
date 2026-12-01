@@ -187,6 +187,17 @@ pub fn bind(
         if *existing == binding {
             return Ok(binding);
         }
+        // The same session of the same run, on the same role and model,
+        // served by a new runtime (the builder's run resumed at the next
+        // task): the role is the same, only its runtime is new.
+        if existing.role == binding.role
+            && existing.run_id == binding.run_id
+            && existing.model == binding.model
+        {
+            team.bindings.insert(session.to_string(), binding.clone());
+            team.spawns.insert(spawn.to_string());
+            return Ok(binding);
+        }
         return Err(AppError::new(
             "code_team_session_bound",
             "This session already has a role in a team; a role is fixed when its session is created.",
