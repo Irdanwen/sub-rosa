@@ -1074,6 +1074,8 @@ fn a_secret_file_never_goes_to_the_studio() {
     for (source, code) in [
         ("keys/id_rsa.png", "code_studio_secret"),
         ("secrets.png", "code_studio_secret"),
+        // Windows counts no hard link (ADR-0148): a second name of a secret goes unseen there.
+        #[cfg(unix)]
         ("logo.png", "code_studio_secret"),
         #[cfg(unix)]
         ("plain.png", "code_studio_secret"),
@@ -1112,6 +1114,7 @@ fn a_secret_file_never_goes_to_the_studio() {
 /// A picture to start from that becomes a secret between the quote and the
 /// person's Generate (a hard link made while the card waits) is judged
 /// again: nothing of it goes.
+#[cfg(unix)]
 #[test]
 fn a_picture_judged_again_when_the_person_answers() {
     let run = run_of("rejudge", Driver::App, 1.0);
