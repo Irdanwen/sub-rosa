@@ -31,6 +31,12 @@ use crate::code::hermes_adapter::{self, HermesAdapter};
 use crate::hermes_bridge::headless::{self, HeadlessOptions};
 use crate::redacted::Redacted;
 
+mod app;
+mod backend;
+use app::{follow_continuation, Capture};
+pub(crate) use app::{run_in_app, AppHost, AppRun, TeamSeat};
+pub(super) use backend::{start_backend, start_backend_for};
+
 pub const EXIT_COMPLETED: i32 = 0;
 pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
@@ -248,56 +254,6 @@ impl<W: Write> Ctx<'_, W> {
     }
 }
 
-/// A team's seat in a run made in the app (lot C7.6, pass 2): the role the
-/// session is bound to, on the roster the loop froze.
-pub(crate) struct TeamSeat {
-    pub role: String,
-    pub roster: crate::code::team::roles::Roster,
-}
-
-/// What a run made inside the app differs by. The app's process is not the
-/// run's: it is not stopped by a signal, does not own a data folder's lock
-/// for good, does not publish its backend as the app's, does not forget the
-/// app's session, and says what it read in lines of its own, not on stdout.
-pub(crate) struct AppHost {
-    /// Where a stop is asked: twice stops the run at once.
-    pub stops: watch::Receiver<u32>,
-    /// The seat, when the run is a team's.
-    pub team: Option<TeamSeat>,
-    /// The runtime the app resolved for it (its bundled one, or the managed
-    /// one at the pin).
-    pub runtime: Option<headless::RuntimeChoice>,
-    /// A key given to the run in a test, where no keychain is to be had
-    /// (the gate runs under a fake HOME). Never in the app.
-    #[cfg(test)]
-    pub key: Option<Redacted<String>>,
-}
-
-/// What a run made in the app gave back: the lines it would have written on
-/// stdout, and its exit code.
-#[derive(Debug)]
-pub(crate) struct AppRun {
-    pub lines: Vec<String>,
-}
-
-/// Stdout's place in the app: every line the run writes, kept.
-#[derive(Clone, Default)]
-struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl Write for Capture {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// What an invocation holds before it drives: the data folder's lock, and
 /// the run's state.
 struct Began {
@@ -373,65 +329,6 @@ pub(super) async fn run(args: RunArgs, env_key: Option<Redacted<String>>) -> i32
         None,
     )
     .await
-}
-
-/// One invocation of `subrosa-code run` made inside the app's process, the
-/// code of [`run`] itself (lot C7.6, pass 2): the same backend, proxy,
-/// runtime, jail, guard and budget, the same events, read from the lines
-/// they would have written. `args` is what the command line would have been
-/// given (`args::parse`), `prompt` what it would have read.
-///
-/// # Errors
-///
-/// The sentence of what stopped the run before it began (the folder is not
-/// admissible, another run holds the data folder, the state cannot be
-/// read): nothing was started, nothing was billed.
-pub(crate) async fn run_in_app(
-    args: RunArgs,
-    prompt: String,
-    data_dir: PathBuf,
-    host: AppHost,
-) -> Result<AppRun, String> {
-    if args.engine != Engine::Hermes {
-        return Err("A team's turn runs on the agent runtime of the app.".into());
-    }
-    let data_dir = headless::checked_data_dir(&data_dir, args.dir.as_deref())?;
-    if prompt.trim().is_empty() {
-        return Err("The prompt is empty.".into());
-    }
-    let began = begin(&args, &data_dir).map_err(|(message, _)| message)?;
-    let Began {
-        _lock,
-        state,
-        resumed,
-    } = began;
-    let capture = Capture::default();
-    let stops = host.stops.clone();
-    #[cfg(test)]
-    let env_key = host.key.clone();
-    #[cfg(not(test))]
-    let env_key = None;
-    let _exit = execute(
-        capture.clone(),
-        &args,
-        env_key,
-        &prompt,
-        &data_dir,
-        (state, resumed),
-        stops,
-        Some(host),
-    )
-    .await;
-    let bytes = capture
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    let lines = String::from_utf8_lossy(&bytes)
-        .lines()
-        .map(str::to_string)
-        .collect();
-    Ok(AppRun { lines })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -1534,27 +1431,6 @@ async fn open_session(
     Ok(runtime)
 }
 
-/// The runtime forked a team's session at a compaction: its continuation is
-/// bound to the same role, or it would have none (lot C7.6, pass 2).
-pub(super) fn follow_continuation(
-    frame: &Value,
-    runtime_session: &str,
-    spawn: &str,
-    role: &str,
-    run_id: &str,
-    roster: &crate::code::team::roles::Roster,
-) {
-    let Some(next) = crate::code::team::guard::continuation_of(frame, runtime_session) else {
-        return;
-    };
-    if let Err(error) = crate::code::team::guard::bind(spawn, &next, role, run_id, roster) {
-        eprintln!(
-            "The team's role could not follow its session: {}",
-            error.message
-        );
-    }
-}
-
 /// Whether a run of this process may wait on the phone (lot C6.4): only in
 /// a process that holds the desk (`serve`), and once its desk accepted a
 /// key. A plain `run` (no desk) never does.
@@ -1982,124 +1858,6 @@ pub(super) fn resolve_key(env_key: Option<Redacted<String>>) -> Option<(String, 
     match env_key {
         Some(key) => Some((settings::file_base_url(), key)),
         None => settings::credentials(),
-    }
-}
-
-/// Starts this build's `june` backend on a free port, hands it its secrets on
-/// stdin, waits for `/livez`, and points this process's client at it.
-pub(super) async fn start_backend(
-    data_dir: &Path,
-    base_url: &str,
-    key: &str,
-) -> Result<Child, String> {
-    start_backend_for(data_dir, base_url, key, true)
-        .await
-        .map(|(child, _)| child)
-}
-
-/// [`start_backend`], published as the process's backend (`publish`, the
-/// command line's) or kept for the run's own proxy (a team's turn in the
-/// app, lot C7.6 pass 2), which is then returned.
-pub(super) async fn start_backend_for(
-    data_dir: &Path,
-    base_url: &str,
-    key: &str,
-    publish: bool,
-) -> Result<(Child, Option<local_session::LocalSession>), String> {
-    let port = sidecar::free_port().map_err(|error| format!("No free local port: {error}"))?;
-    let token = local_session::new_bearer_token();
-    let mut command = sidecar::backend_program(resource_dir());
-    if let Some(bin) = std::env::var_os(BACKEND_BIN_ENV).filter(|bin| !bin.is_empty()) {
-        let cwd = command.get_current_dir().map(Path::to_path_buf);
-        command = Command::new(bin);
-        command.arg("serve");
-        // Only a folder that is there: a debug build's names the source
-        // tree it was built from, which another machine does not have
-        // (the run then failed with ENOENT, lot C6.4's machine trial).
-        if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
-            command.current_dir(cwd);
-        }
-    }
-    // Nothing credential-shaped from this process's environment: the key
-    // travels on the backend's stdin only, as the app's sidecar does.
-    crate::child_env::scrub(&mut command);
-    // The code rules are told which endpoint the process's backend is on
-    // only when this one is the process's (the command line's): a backend
-    // started for one turn in the app is not, and the app's own is left as it
-    // is.
-    if publish {
-        sidecar::configure_backend(&mut command, port, base_url);
-    } else {
-        sidecar::configure_backend_env(&mut command, port, base_url);
-    }
-    // Its own process group: a Ctrl-C in the terminal reaches this process,
-    // which stops the turn and then the backend, instead of killing the
-    // backend under a turn that is still closing.
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
-    let log_path = data_dir.join(headless::CODE_CLI_DIR).join("june-api.log");
-    let _ = std::fs::create_dir_all(data_dir.join(headless::CODE_CLI_DIR));
-    // Never stdout: it carries the run's events.
-    match crate::app_paths::open_capped_log(&log_path, 4 * 1024 * 1024)
-        .and_then(|out| out.try_clone().map(|err| (out, err)))
-    {
-        Ok((out, err)) => {
-            command.stdout(Stdio::from(out)).stderr(Stdio::from(err));
-        }
-        Err(_) => {
-            command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-    }
-    let mut child = sidecar::spawn_with_secrets(command, &token, key)
-        .map_err(|error| format!("The local backend could not start: {error}"))?;
-    let started = Instant::now();
-    loop {
-        if sidecar::probe(port).await {
-            break;
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            return Err(format!(
-                "The local backend stopped ({status}); see {}.",
-                log_path.display()
-            ));
-        }
-        if started.elapsed() > sidecar::HEALTH_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!(
-                "The local backend did not answer in time; see {}.",
-                log_path.display()
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    let session = local_session::LocalSession {
-        api_url: format!("http://127.0.0.1:{port}"),
-        bearer_token: crate::redacted::Redacted::new(token),
-        user_id: sidecar::LOCAL_USER_ID.to_string(),
-    };
-    if publish {
-        local_session::publish(session);
-        Ok((child, None))
-    } else {
-        // Never published: only the run's own proxy sends to it.
-        Ok((child, Some(session)))
-    }
-}
-
-/// Where a release build's `config.toml` sits next to the executable.
-fn resource_dir() -> Option<PathBuf> {
-    if cfg!(debug_assertions) {
-        return None;
-    }
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let bundle_resources = exe_dir.parent().map(|contents| contents.join("Resources"));
-    match bundle_resources {
-        Some(resources) if resources.join("config.toml").exists() => Some(resources),
-        _ => Some(exe_dir),
     }
 }
 
