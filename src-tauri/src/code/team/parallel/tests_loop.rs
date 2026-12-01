@@ -883,7 +883,8 @@ async fn a_restart_finishes_a_merge_the_process_died_in() {
     let fresh = Effs::new(&b.data);
     let swept = drive::resume_pool(&b.pool, &fresh).await;
     assert_eq!(swept.len(), 1);
-    assert_eq!(swept[0].1, Drove::Finished, "{swept:?}");
+    let said = log_of(&b, &ids[0]).await;
+    assert_eq!(swept[0].1, Drove::Finished, "{swept:?} {said}");
     let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
     assert!(
         matches!(row.phase, Phase::Merged | Phase::Cleaned),
