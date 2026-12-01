@@ -864,15 +864,14 @@ async fn a_restart_finishes_a_merge_the_process_died_in() {
         .unwrap()
         .push(("merge_after_apply".into(), root.clone()));
     let (b2, fx2, op2) = (b.clone(), fx.clone(), op.clone());
-    // The death is a thread of its own that panics where the merge is cut.
-    let died = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async { window(&b2, &fx2, &op2).await })
-    })
-    .join();
+    // The death is a task that panics where the merge is cut (a local one:
+    // the window's futures are not Send).
+    let local = tokio::task::LocalSet::new();
+    let died = local
+        .run_until(async move {
+            tokio::task::spawn_local(async move { window(&b2, &fx2, &op2).await }).await
+        })
+        .await;
     super::merge::CUTS
         .lock()
         .unwrap()
