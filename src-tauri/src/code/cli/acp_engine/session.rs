@@ -962,7 +962,7 @@ async fn open_and_relay(
                         if let Some(asked) = &relay.new_request {
                             let _ = facade_out.send(wire::respond_error(
                                 asked,
-                                -32603,
+                                policy::NOT_ARMED_CODE,
                                 &crate::code::service::unarmed_reason(),
                             ));
                         }

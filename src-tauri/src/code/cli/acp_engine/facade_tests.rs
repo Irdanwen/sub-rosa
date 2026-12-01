@@ -35,6 +35,9 @@ struct FakeSpawner {
     started: Arc<Mutex<Vec<Started>>>,
     /// Seconds each next process waits once its input closed.
     lingers: Arc<Mutex<std::collections::VecDeque<String>>>,
+    /// Whether the processes answer `session/new` as one whose runtime's
+    /// plugin never presented itself.
+    not_armed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Spawner for FakeSpawner {
@@ -45,6 +48,14 @@ impl Spawner for FakeSpawner {
             .arg(FAKE)
             .env("FAKE_ID", &spec.id)
             .env("FAKE_TOKEN", uuid::Uuid::new_v4().simple().to_string())
+            .env(
+                "FAKE_NOT_ARMED",
+                if self.not_armed.load(std::sync::atomic::Ordering::SeqCst) {
+                    "1"
+                } else {
+                    ""
+                },
+            )
             .env(
                 "FAKE_LINGER",
                 self.lingers
@@ -101,11 +112,24 @@ impl Editor {
     /// The same, the first processes lingering `lingers` seconds at their
     /// end.
     fn start_lingering(sandboxed: bool, deadline: Duration, lingers: &[&str]) -> Self {
+        Self::start_with(sandboxed, deadline, lingers, false)
+    }
+
+    /// The same, the processes answering `session/new` as a session whose
+    /// runtime's plugin never presented itself does.
+    fn start_not_armed() -> Self {
+        Self::start_with(false, Duration::from_secs(30), &[], true)
+    }
+
+    fn start_with(sandboxed: bool, deadline: Duration, lingers: &[&str], not_armed: bool) -> Self {
         let data = tempfile::tempdir().unwrap();
         let data_dir = data.path().canonicalize().unwrap();
         let (engine_in, to_engine) = std::io::pipe().unwrap();
         let (from_engine, engine_out) = std::io::pipe().unwrap();
         let spawner = FakeSpawner::default();
+        spawner
+            .not_armed
+            .store(not_armed, std::sync::atomic::Ordering::SeqCst);
         spawner
             .lingers
             .lock()
@@ -1095,4 +1119,27 @@ fn help_lists_only_the_commands_offered_here() {
         assert!(!text.contains(refused), "{text}");
     }
     editor.close();
+}
+
+/// L248: a session whose runtime's plugin never presented itself is refused
+/// to the editor with the facade's own sentence, read from the error's code
+/// alone: the text the process wrote is not the editor's to read.
+#[test]
+fn a_session_whose_plugin_never_presented_itself_is_refused_in_the_facades_words() {
+    let mut editor = Editor::start_not_armed();
+    editor.initialize();
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    editor.trust(&dir);
+    let refused = editor.open(&dir);
+    assert!(refused.get("result").is_none(), "{refused}");
+    assert_eq!(refused["error"]["code"], -32603, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains("code rules"), "{message}");
+    assert!(
+        !message.contains("the text of a runtime"),
+        "the process's own text reached the editor: {message}"
+    );
+    let (code, _) = editor.close();
+    assert_eq!(code, 0);
 }

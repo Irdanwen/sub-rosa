@@ -341,6 +341,13 @@ pub fn help_text() -> String {
 /// spent (its own: any such line of the runtime's is dropped).
 pub const SPENT_METHOD: &str = "_subrosa/spent";
 
+/// The error code a session's process answers `session/new` with when its
+/// runtime's plugin never presented itself (L248, ADR-0142). The facade
+/// reads the code, never the text: the sentence the editor is shown is the
+/// facade's own (`code::service::unarmed_reason`), so nothing a runtime
+/// writes can pose as it.
+pub const NOT_ARMED_CODE: i64 = -32010;
+
 /// Whether `dir` is the person's home folder (never a session's folder).
 #[must_use]
 pub fn is_home(dir: &Path) -> bool {

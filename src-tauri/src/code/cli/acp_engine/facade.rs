@@ -719,12 +719,24 @@ impl<S: Spawner> Facade<'_, S> {
                 link.phase = Phase::Opening { editor_id, request };
             }
             Phase::Opening { editor_id, request } if request == id => {
+                // A runtime whose plugin never presented itself (L248): said
+                // to the editor in the facade's own words, by the code alone.
+                let not_armed =
+                    matches!(&outcome, Err(error) if error.code == policy::NOT_ARMED_CODE);
                 let child = outcome
                     .ok()
                     .and_then(|result| result.get("sessionId")?.as_str().map(str::to_string))
                     .filter(|child| !child.is_empty());
                 let Some(child) = child else {
-                    return self.fail_opening(session, editor_id);
+                    return if not_armed {
+                        self.fail_opening_saying(
+                            session,
+                            editor_id,
+                            &crate::code::service::unarmed_reason(),
+                        )
+                    } else {
+                        self.fail_opening(session, editor_id)
+                    };
                 };
                 link.child_session = Some(child);
                 link.phase = Phase::Live;
@@ -942,15 +954,20 @@ impl<S: Spawner> Facade<'_, S> {
     }
 
     fn fail_opening(&mut self, session: &str, editor_id: Option<Value>) {
+        self.fail_opening_saying(
+            session,
+            editor_id,
+            "The session's Sub Rosa process could not open it; its log is in the CLI's folder.",
+        );
+    }
+
+    /// [`Self::fail_opening`] with the sentence the editor is told.
+    fn fail_opening_saying(&mut self, session: &str, editor_id: Option<Value>, said: &str) {
         match editor_id {
             Some(editor_id) => {
                 self.close(session);
                 self.sessions.remove(session);
-                self.refuse(
-                    &editor_id,
-                    INTERNAL_ERROR,
-                    "The session's Sub Rosa process could not open it; its log is in the CLI's folder.",
-                );
+                self.refuse(&editor_id, INTERNAL_ERROR, said);
             }
             // A replacement that could not open: the session ends.
             None => self.end(session),

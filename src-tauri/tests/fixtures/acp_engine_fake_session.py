@@ -206,6 +206,11 @@ def handle(message: dict) -> None:
     params = message.get("params") or {}
     if method == "initialize":
         send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/new" and os.environ.get("FAKE_NOT_ARMED"):
+        # What a session's process answers when its runtime's plugin never
+        # presented itself (L248): the code alone, the sentence is the
+        # facade's.
+        send({"id": rid, "error": {"code": -32010, "message": "the text of a runtime"}})
     elif method == "session/new":
         STATE["cwd"] = params.get("cwd")
         send({"id": rid, "result": {"sessionId": CHILD, "modes": {"currentModeId": "default", "availableModes": [
