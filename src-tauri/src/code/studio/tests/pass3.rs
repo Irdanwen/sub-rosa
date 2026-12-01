@@ -339,6 +339,7 @@ fn a_picture_paid_for_is_kept_when_the_list_changes_and_written_without_a_second
     assert!(!kept[0].starts_with(&run.root));
     assert!(kept[0].starts_with(run.run.store().dir()));
     assert_eq!(std::fs::read(&kept[0]).unwrap(), *PICTURE);
+    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(
