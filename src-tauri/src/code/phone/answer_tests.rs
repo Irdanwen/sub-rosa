@@ -531,6 +531,12 @@ async fn a_loop_that_no_longer_waits_for_that_answer_refuses_it() {
 #[tokio::test]
 async fn the_card_number_is_the_cards_position_and_no_other() {
     let a = asking().await;
+    // A fixture only: the rows say a card's place never changes, so the
+    // guard that says it is lifted to put this card second.
+    query("DROP TRIGGER code_team_tasks_request_fixed")
+        .execute(&a.b.desk)
+        .await
+        .unwrap();
     query("UPDATE code_team_tasks SET position=1 WHERE id=?1")
         .bind(&a.card)
         .execute(&a.b.desk)

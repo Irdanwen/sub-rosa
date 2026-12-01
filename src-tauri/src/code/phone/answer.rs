@@ -33,7 +33,7 @@ use crate::domain::types::AppError;
 
 /// What this desk's loop says the gesture answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Target {
+pub struct Target {
     pub mandate_id: String,
     pub task_id: String,
 }
