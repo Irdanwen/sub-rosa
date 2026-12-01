@@ -156,7 +156,7 @@ mod restart_tests;
 #[cfg(test)]
 mod surface_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 use serde::Serialize;
 

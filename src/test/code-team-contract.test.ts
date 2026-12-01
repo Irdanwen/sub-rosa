@@ -121,7 +121,9 @@ describe("the team's digest on a run mirror", () => {
     expect(parseTeamDigest({ ...digest, status: "dreaming" })).toBeNull();
     expect(parseTeamDigest({ ...digest, waiting: "decision:task_1" })).toBeNull();
     expect(parseTeamDigest({ ...digest, tasks: [{ ...digest.tasks[0], reply: "x" }] })).toBeNull();
-    expect(parseTeamDigest({ ...digest, ask: { n: 1, text: "a", model: "kimi" } })).toBeNull();
+    expect(
+      parseTeamDigest({ ...digest, ask: { n: 1, q: 1, text: "a", model: "kimi" } }),
+    ).toBeNull();
     expect(parseTeamDigest("not json")).toBeNull();
     expect(parseTeamDigest(null)).toBeNull();
   });

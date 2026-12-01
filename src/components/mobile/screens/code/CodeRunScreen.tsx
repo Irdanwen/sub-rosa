@@ -12,6 +12,7 @@ import {
   type PhoneTurn,
   type RunMirror,
   type SandboxState,
+  answerPilot,
   changedFiles,
   decideApproval,
   digestSteps,
@@ -319,6 +320,14 @@ export function CodeRunScreen({
       setDraft("");
     }, t("Sent. Your Mac checks it, then gives it to the run: its state shows below."));
 
+  /** The pilot's question answered by a signed gesture (lot C7.6): the
+   * team's own panel keeps the error, and the lists read again. */
+  const answerTeam = async (ask: { n: number; q: number }, text: string) => {
+    await answerPilot(runId, ask.n, ask.q, text);
+    await Promise.all([requests.reload(), turns.reload()]);
+  };
+  const lastAnswer = turns.data.find((turn) => turn.kind === "phone_answer");
+
   const stop = () =>
     act(
       () => stopRun(runId),
@@ -392,7 +401,15 @@ export function CodeRunScreen({
             <SandboxNote state={sandboxState(run)} />
           </section>
         ) : null}
-        {run?.team ? <TeamPhone team={run.team} /> : null}
+        {run?.team ? (
+          <TeamPhone
+            team={run.team}
+            onAnswer={run.here ? undefined : answerTeam}
+            answerState={
+              lastAnswer && lastAnswer.outcome !== "answered" ? turnState(lastAnswer) : null
+            }
+          />
+        ) : null}
 
         {approvals.map((request) => (
           <ApprovalCard

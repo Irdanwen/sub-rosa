@@ -68,7 +68,7 @@ pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<St
                     .take(MAX_ASK_CHARS)
                     .collect();
                 if !has_secret(&said) {
-                    ask = json!({"n": n, "text": said});
+                    ask = json!({"n": n, "q": question["seq"].as_i64().unwrap_or(0), "text": said});
                 }
             }
         }

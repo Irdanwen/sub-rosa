@@ -387,6 +387,6 @@ export function labTeamDigest(scenario: TeamScenario = "working") {
         budget: card.budgetUsd,
       };
     }),
-    ask: ask ? { n: 3, text: ask.text } : null,
+    ask: ask ? { n: 3, q: ask.seq, text: ask.text } : null,
   };
 }
