@@ -689,6 +689,10 @@ impl Session {
         }
         if let Some(mut runtime) = self.runtime.take() {
             let pid = runtime.pid();
+            // A test that makes a run in this process owns its runtime for
+            // the reaper's barrier (the binary's own tests are not under it).
+            #[cfg(all(test, unix))]
+            runtime.test_owns_its_tree();
             runtime.shutdown();
             if let Some(pid) = pid {
                 orphan::forget(&self.records.join(RUNTIME_RECORD), pid);
