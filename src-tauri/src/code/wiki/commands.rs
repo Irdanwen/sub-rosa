@@ -33,6 +33,11 @@ pub struct WikiRequest {
     pub session_id: String,
     #[serde(default)]
     pub question: Option<String>,
+    /// The person said yes to forgetting the other wikis, once told how
+    /// many and how much (ninth pass, B40). Only `forget_others` reads it,
+    /// and without it nothing is forgotten.
+    #[serde(default)]
+    pub confirmed: bool,
 }
 
 /// The folder a run was granted, validated as the mode's commands validate
@@ -88,9 +93,9 @@ pub(super) async fn dispatch(
             .await?,
         ),
         WikiAction::Forget => serde_json::to_value(super::forget_with(context, folder).await?),
-        WikiAction::ForgetOthers => {
-            serde_json::to_value(super::forget_others_with(context, folder).await?)
-        }
+        WikiAction::ForgetOthers => serde_json::to_value(
+            super::forget_others_with(context, folder, request.confirmed).await?,
+        ),
     };
     value.map_err(|error| AppError::new("code_wiki_store", error.to_string()))
 }

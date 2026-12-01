@@ -8,6 +8,7 @@ import {
   codeWikiRead,
   codeWikiStatus,
   sourceHolds,
+  type WikiOthers,
   type WikiAnswer,
   type WikiSource,
   type WikiState,
@@ -15,6 +16,8 @@ import {
 } from "../../../lib/code/wiki";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
+import { ConfirmDialog } from "../../ui/ConfirmDialog";
+import { formatBytes } from "../../settings/StorageSettingsSection";
 
 function dollars(usd: number): string {
   return usd < 0.01 ? "< $0.01" : `$${usd.toFixed(2)}`;
@@ -141,6 +144,25 @@ function heldBackNotes(wiki: WikiState): string[] {
   return notes;
 }
 
+/** What forgetting the other wikis did, one sentence each (ninth pass, B36, B40). */
+function othersNotes(done: WikiOthers): string[] {
+  const notes = [t("{count} wikis forgotten.", { count: done.forgotten })];
+  if (done.busy > 0) {
+    notes.push(
+      t("{count} left as they are: another program is writing them.", { count: done.busy }),
+    );
+  }
+  if (done.linked > 0) {
+    notes.push(
+      t("{count} folders are links, so they were left as they are.", { count: done.linked }),
+    );
+  }
+  if (done.failed > 0) {
+    notes.push(t("{count} could not be forgotten.", { count: done.failed }));
+  }
+  return notes;
+}
+
 /**
  * The code wiki in Code mode's dock (lot C8.3, ADR-0144): the state of the
  * folder's wiki, a reading the person starts after seeing what it costs,
@@ -154,6 +176,10 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState<WikiAnswer | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Forgetting the other wikis is asked twice (ninth pass, B40): the button
+  // only opens the confirmation, which tells how many and how much.
+  const [confirming, setConfirming] = useState(false);
+  const [forgotten, setForgotten] = useState<string[]>([]);
 
   const load = useCallback(() => {
     codeWikiStatus(sessionId)
@@ -197,8 +223,11 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
 
   const forgetOthers = () => {
     setError(null);
-    codeWikiForgetOthers(sessionId)
-      .then(load)
+    return codeWikiForgetOthers(sessionId)
+      .then((done) => {
+        setForgotten(othersNotes(done));
+        load();
+      })
       .catch((cause) => setError(messageFromError(cause)));
   };
 
@@ -245,12 +274,31 @@ export function WikiPanel({ sessionId }: { sessionId: string }) {
             type="button"
             className="btn btn-ghost"
             disabled={busy !== null}
-            onClick={forgetOthers}
+            onClick={() => setConfirming(true)}
           >
             {t("Forget the other wikis of this folder ({count})", { count: wiki.other_wikis })}
           </button>
         ) : null}
       </div>
+      {wiki ? (
+        <ConfirmDialog
+          open={confirming}
+          onClose={() => setConfirming(false)}
+          onConfirm={forgetOthers}
+          destructive
+          title={t("Forget the other wikis of this folder?")}
+          description={t(
+            "{count} other wikis of this folder, taking {size} on this device, will be removed for good. The wiki this device uses stays, and one another program is writing is left.",
+            { count: wiki.other_wikis, size: formatBytes(wiki.other_bytes) },
+          )}
+          confirmLabel={t("Forget {count} wikis", { count: wiki.other_wikis })}
+        />
+      ) : null}
+      {forgotten.map((note) => (
+        <p key={note} className="code-wiki-muted" role="status">
+          {note}
+        </p>
+      ))}
       <p className="code-wiki-muted">
         {t(
           "The wiki stays on this device, sealed, and is read by a model in a TEE. Secret files never enter it.",

@@ -149,7 +149,7 @@ fn b34_the_wiki_itself_is_not_one_of_the_others() {
     assert_eq!(answer.wiki.other_wikis, 0, "an answer counts its own wiki");
     // Forgetting the others leaves it, and says there were none.
     let done = rt()
-        .block_on(super::forget_others_with(&mine, &f.folder))
+        .block_on(super::forget_others_with(&mine, &f.folder, true))
         .unwrap();
     assert_eq!(done, store::Others::default(), "{done:?}");
     assert!(
@@ -333,15 +333,15 @@ fn b33_the_worst_case_has_a_margin_of_at_least_ten_percent() {
 
 /// Three keys that read the same folder, one that read another folder, an
 /// older wiki and a program's pointer, all under one data folder.
-struct Others {
-    f: Fx,
-    reader: Arc<Echo>,
-    embedder: Arc<Kept>,
-    other_folder: PathBuf,
-    legacy: PathBuf,
+pub(super) struct Others {
+    pub(super) f: Fx,
+    pub(super) reader: Arc<Echo>,
+    pub(super) embedder: Arc<Kept>,
+    pub(super) other_folder: PathBuf,
+    pub(super) legacy: PathBuf,
 }
 
-fn others() -> Others {
+pub(super) fn others() -> Others {
     let f = fx(&files(&[
         ("src/a.py", code("CANARY-F1", 3)),
         ("src/b.py", code("CANARY-F2", 3)),
@@ -370,7 +370,7 @@ fn others() -> Others {
     }
 }
 
-fn manifest_of(o: &Others, seed: u8, folder: &Path) -> bool {
+pub(super) fn manifest_of(o: &Others, seed: u8, folder: &Path) -> bool {
     store::path_of(&o.f.data, folder, &Held::from_bytes([seed; 32])).exists()
 }
 
@@ -385,13 +385,14 @@ fn b32_forgetting_the_others_removes_the_other_keys_wikis_of_this_folder_and_onl
     assert_eq!(status(&mine, &o.f.folder).wiki.other_wikis, 2, "control");
     let before = files_of(&kdir(&o.f, mine.key.as_ref()));
     let done = rt()
-        .block_on(super::forget_others_with(&mine, &o.f.folder))
+        .block_on(super::forget_others_with(&mine, &o.f.folder, true))
         .unwrap();
     assert_eq!(
         done,
         store::Others {
             forgotten: 2,
-            busy: 0
+            busy: 0,
+            ..store::Others::default()
         }
     );
     assert!(manifest_of(&o, 91, &o.f.folder), "its own wiki went");
@@ -427,7 +428,7 @@ fn b32_forgetting_the_others_removes_the_other_keys_wikis_of_this_folder_and_onl
     assert!(after.read && after.damaged_parts == 0, "{after:?}");
     assert_eq!(after.other_wikis, 0);
     let again = rt()
-        .block_on(super::forget_others_with(&mine, &o.f.folder))
+        .block_on(super::forget_others_with(&mine, &o.f.folder, true))
         .unwrap();
     assert_eq!(again, store::Others::default());
 }
@@ -480,13 +481,14 @@ fn b32_a_wiki_another_process_is_writing_is_left_and_counted() {
     let held = store::try_lock(&theirs, &o.f.folder).unwrap();
     assert!(held.is_some(), "control: the lock is taken");
     let done = rt()
-        .block_on(super::forget_others_with(&mine, &o.f.folder))
+        .block_on(super::forget_others_with(&mine, &o.f.folder, true))
         .unwrap();
     assert_eq!(
         done,
         store::Others {
             forgotten: 1,
-            busy: 1
+            busy: 1,
+            ..store::Others::default()
         }
     );
     assert!(
@@ -496,13 +498,14 @@ fn b32_a_wiki_another_process_is_writing_is_left_and_counted() {
     assert!(!manifest_of(&o, 93, &o.f.folder));
     drop(held);
     let later = rt()
-        .block_on(super::forget_others_with(&mine, &o.f.folder))
+        .block_on(super::forget_others_with(&mine, &o.f.folder, true))
         .unwrap();
     assert_eq!(
         later,
         store::Others {
             forgotten: 1,
-            busy: 0
+            busy: 0,
+            ..store::Others::default()
         }
     );
     assert!(!manifest_of(&o, 92, &o.f.folder));
@@ -516,14 +519,15 @@ fn b32_forgetting_the_others_asks_no_keychain() {
     let o = others();
     let blind = ctx_key(&o.f.data, o.reader.clone(), None, Arc::new(Never));
     let done = rt()
-        .block_on(super::forget_others_with(&blind, &o.f.folder))
+        .block_on(super::forget_others_with(&blind, &o.f.folder, true))
         .unwrap();
     // The pointer names 91's folder: it is this program's own, left.
     assert_eq!(
         done,
         store::Others {
             forgotten: 2,
-            busy: 0
+            busy: 0,
+            ..store::Others::default()
         }
     );
     assert!(manifest_of(&o, 91, &o.f.folder));
@@ -563,7 +567,7 @@ fn b32_the_command_line_and_the_dock_ask_for_it_by_name() {
     let args = |folder: &Path, others: bool| {
         let mut list = vec!["forget", "--dir", folder.to_str().unwrap()];
         if others {
-            list.push("--others");
+            list.extend(["--others", "--yes"]);
         }
         parse(words(&list).into_iter()).unwrap()
     };
@@ -578,6 +582,7 @@ fn b32_the_command_line_and_the_dock_ask_for_it_by_name() {
         action,
         session_id: "s".into(),
         question: None,
+        confirmed: true,
     };
     let value = rt()
         .block_on(dispatch(
@@ -586,7 +591,10 @@ fn b32_the_command_line_and_the_dock_ask_for_it_by_name() {
             &request(WikiAction::ForgetOthers),
         ))
         .unwrap();
-    assert_eq!(value, serde_json::json!({"forgotten": 2, "busy": 0}));
+    assert_eq!(
+        value,
+        serde_json::json!({"forgotten": 2, "busy": 0, "linked": 0, "failed": 0})
+    );
     assert!(manifest_of(&o, 91, &o.f.folder));
     assert!(!manifest_of(&o, 92, &o.f.folder));
     let again: WikiRequest =
@@ -614,53 +622,4 @@ fn b32_the_command_line_and_the_dock_ask_for_it_by_name() {
         manifest_of(&o, 93, &o.f.folder),
         "plain forget took the others"
     );
-}
-
-/// (m32i) The sentence that says how to forget them is the person's in the
-/// six languages, command line included.
-#[test]
-fn b32_the_way_to_forget_them_is_said_in_six_languages() {
-    use crate::i18n::Locale;
-    let state = super::ask::State {
-        other_wikis: 1,
-        ..super::ask::State::default()
-    };
-    let said = |locale| crate::i18n::with_locale(locale, || super::ask::note_of(&state));
-    let english = said(Locale::En);
-    assert!(
-        english.contains("To forget them, ask for it with `subrosa-code wiki forget --others`"),
-        "{english}"
-    );
-    for (locale, words) in [
-        (
-            Locale::Fr,
-            "Pour les oublier, demandez-le avec `subrosa-code wiki forget --others`",
-        ),
-        (
-            Locale::De,
-            "Um sie zu vergessen, fordern Sie es mit `subrosa-code wiki forget --others`",
-        ),
-        (
-            Locale::Es,
-            "Para olvidarlos, pídalo con `subrosa-code wiki forget --others`",
-        ),
-        (
-            Locale::It,
-            "Per dimenticarli, chiedilo con `subrosa-code wiki forget --others`",
-        ),
-        (
-            Locale::PtBr,
-            "Para esquecê-los, peça com `subrosa-code wiki forget --others`",
-        ),
-    ] {
-        let note = said(locale);
-        assert!(note.contains(words), "{locale:?}: {note}");
-        assert!(
-            !note.contains("To forget them"),
-            "{locale:?}: English left: {note}"
-        );
-    }
-    // Said only when there is something to forget.
-    let none = super::ask::note_of(&super::ask::State::default());
-    assert!(!none.contains("forget --others"), "{none}");
 }

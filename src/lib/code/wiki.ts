@@ -49,6 +49,8 @@ export type WikiState = {
   unopened: boolean;
   /** Wikis of this folder kept under another key on this device: never opened, never touched. */
   other_wikis: number;
+  /** What they take on disk (ninth pass, B40): told before the person confirms forgetting them. */
+  other_bytes: number;
 };
 
 export type WikiStatus = {
@@ -113,12 +115,19 @@ export function codeWikiForget(sessionId: string): Promise<boolean> {
   return invoke<boolean>("code_wiki", { request: { action: "forget", sessionId } });
 }
 
-/** What forgetting the other keys' wikis of the folder did (eighth pass, B32). */
-export type WikiOthers = { forgotten: number; busy: number };
+/** What forgetting the other keys' wikis of the folder did (eighth and ninth passes, B32, B36). */
+export type WikiOthers = { forgotten: number; busy: number; linked: number; failed: number };
 
-/** The person's gesture alone: the wikis of this folder that other keys' folders keep. */
+/**
+ * The person's gesture alone, and only after their yes (ninth pass, B40):
+ * the wikis of this folder that other keys' folders keep. Rust refuses the
+ * request without `confirmed`, so a caller that forgot to ask cannot erase.
+ * Call it from the confirmation's button, nowhere else.
+ */
 export function codeWikiForgetOthers(sessionId: string): Promise<WikiOthers> {
-  return invoke<WikiOthers>("code_wiki", { request: { action: "forget_others", sessionId } });
+  return invoke<WikiOthers>("code_wiki", {
+    request: { action: "forget_others", sessionId, confirmed: true },
+  });
 }
 
 /** A source is shown as trustworthy only when the answer was shown its

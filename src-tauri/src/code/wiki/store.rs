@@ -329,16 +329,7 @@ pub fn legacy_path_of(data_dir: &Path, folder: &Path) -> PathBuf {
 /// counted so the person is told (seventh pass, M11).
 #[must_use]
 pub fn other_wikis(data_dir: &Path, folder: &Path, own: Option<&Path>) -> usize {
-    let Ok(listing) = std::fs::read_dir(data_dir.join(DIR_NAME)) else {
-        return 0;
-    };
-    listing
-        .flatten()
-        .filter(|entry| is_key_dir(&entry.file_name().to_string_lossy()))
-        .map(|entry| entry.path())
-        .filter(|dir| own != Some(dir.as_path()))
-        .filter(|dir| manifest_at(dir, folder).is_file())
-        .count()
+    others_found(data_dir, folder, own).count
 }
 
 // ---------------------------------------------------------------------------
@@ -1527,73 +1518,12 @@ pub fn disk_bytes(dir: &Path, folder: &Path) -> u64 {
         .sum()
 }
 
-/// Forgets the wiki of `folder` in the key's folder `dir`: its manifest,
-/// its state, its parts, a manifest that does not open included (the
-/// person asked). Another key's folder, and the older place, are never
-/// touched (seventh pass, M11).
-pub fn forget(dir: &Path, folder: &Path) -> Result<bool, AppError> {
-    let _ = std::fs::remove_file(state_at(dir, folder));
-    let id = folder_id(folder);
-    if let Ok(listing) = std::fs::read_dir(dir) {
-        for entry in listing.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if part_name_is_ours(&name, &id) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
-    match std::fs::remove_file(manifest_at(dir, folder)) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(failed(error)),
-    }
-}
-
-/// What forgetting the other keys' wikis of a folder did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub struct Others {
-    /// Wikis removed, one for each other key's folder that kept one.
-    pub forgotten: usize,
-    /// Wikis left because another process was writing them at that moment.
-    pub busy: usize,
-}
-
-/// Forgets the wikis of `folder` the other keys' folders keep (another
-/// program's, or a key made again), `own` excepted: the manifest, the
-/// state and the parts of each, as [`forget`] removes one. It is the
-/// person's to ask and nothing calls it on its own (eighth pass, B32). A
-/// wiki another process holds the lock of is left, and counted. The older
-/// place and the other folders of the same key are never touched.
-pub fn forget_others(
-    data_dir: &Path,
-    folder: &Path,
-    own: Option<&Path>,
-) -> Result<Others, AppError> {
-    let mut done = Others::default();
-    let Ok(listing) = std::fs::read_dir(data_dir.join(DIR_NAME)) else {
-        return Ok(done);
-    };
-    let mut dirs: Vec<PathBuf> = listing
-        .flatten()
-        .filter(|entry| is_key_dir(&entry.file_name().to_string_lossy()))
-        .map(|entry| entry.path())
-        .filter(|dir| own != Some(dir.as_path()))
-        .filter(|dir| manifest_at(dir, folder).is_file())
-        .collect();
-    dirs.sort();
-    for dir in dirs {
-        match try_lock(&dir, folder) {
-            Ok(Some(_held)) => {
-                if forget(&dir, folder)? {
-                    done.forgotten += 1;
-                }
-            }
-            Ok(None) => done.busy += 1,
-            Err(cause) => return Err(failed(cause)),
-        }
-    }
-    Ok(done)
-}
+mod forget;
+#[cfg(test)]
+pub use forget::on_forget_step;
+pub use forget::{
+    finish_interrupted, forget, forget_others, others_found, Forgetting, Found, Others,
+};
 
 /// What `status` knows of a wiki without its key: counts, and its parts,
 /// never a file, not even by a digest (seventh pass, B29). Whoever could

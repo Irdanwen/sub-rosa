@@ -46,6 +46,7 @@ const STATE = {
   standing_unknown: false,
   unopened: false,
   other_wikis: 0,
+  other_bytes: 0,
 };
 
 const STATUS = {
@@ -304,37 +305,60 @@ describe("the code wiki panel", () => {
     await screen.findByText("The wiki is up to date: 2 pages over 12 files.");
     expect(screen.queryByText(/under another key/)).toBeNull();
   });
-  it("forgets the other keys' wikis only when the person asks (eighth pass, B32)", async () => {
-    const withOthers = { ...STATUS, wiki: { ...STATE, read: true, pages: 2, other_wikis: 2 } };
+  it("forgets the other keys' wikis only when the person asks and confirms (ninth pass, B40)", async () => {
+    const withOthers = {
+      ...STATUS,
+      wiki: { ...STATE, read: true, pages: 2, other_wikis: 2, other_bytes: 3 * 1024 * 1024 },
+    };
     let status = withOthers;
     mocks.invoke.mockImplementation(
       async (_command: string, args: { request: { action: string } }) => {
         if (args.request.action === "forget_others") {
           status = { ...STATUS, wiki: { ...STATE, read: true, pages: 2, other_wikis: 0 } };
-          return { forgotten: 2, busy: 0 };
+          return { forgotten: 2, busy: 1, linked: 0, failed: 0 };
         }
         return status;
       },
     );
     render(<WikiPanel sessionId="s1" />);
     const button = await screen.findByText("Forget the other wikis of this folder (2)");
-    // Never alone: only the state was asked until the click.
     const actions = () =>
       mocks.invoke.mock.calls.map(
         (call) => (call[1] as { request: { action: string } }).request.action,
       );
+    // Never alone: only the state was asked until the click.
     expect(actions()).toEqual(["status"]);
+    // The first gesture opens the confirmation and erases nothing.
     fireEvent.click(button);
+    expect(await screen.findByText("Forget the other wikis of this folder?")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "2 other wikis of this folder, taking 3.0 MB on this device, will be removed for good. The wiki this device uses stays, and one another program is writing is left.",
+      ),
+    ).toBeTruthy();
+    expect(actions()).toEqual(["status"]);
+    // Cancelling erases nothing either.
+    fireEvent.click(screen.getByText("Cancel"));
+    await waitFor(() =>
+      expect(screen.queryByText("Forget the other wikis of this folder?")).toBeNull(),
+    );
+    expect(actions()).toEqual(["status"]);
+    // The second gesture does, and says the person confirmed.
+    fireEvent.click(await screen.findByText("Forget the other wikis of this folder (2)"));
+    fireEvent.click(await screen.findByText("Forget 2 wikis"));
     await waitFor(() =>
       expect(mocks.invoke).toHaveBeenCalledWith("code_wiki", {
-        request: { action: "forget_others", sessionId: "s1" },
+        request: { action: "forget_others", sessionId: "s1", confirmed: true },
       }),
     );
+    expect(await screen.findByText("2 wikis forgotten.")).toBeTruthy();
+    expect(screen.getByText("1 left as they are: another program is writing them.")).toBeTruthy();
     await waitFor(() =>
       expect(screen.queryByText(/Forget the other wikis of this folder/)).toBeNull(),
     );
     // Its own wiki was never forgotten by that.
     expect(actions()).not.toContain("forget");
+    expect(actions().filter((action) => action === "forget_others")).toHaveLength(1);
   });
 
   it("offers no forgetting of other wikis when there are none", async () => {
@@ -346,7 +370,16 @@ describe("the code wiki panel", () => {
   });
 
   it("says the way to forget them in the six languages (eighth pass, B32)", async () => {
-    const sentence = "Forget the other wikis of this folder ({count})";
+    const sentences = [
+      "Forget the other wikis of this folder ({count})",
+      "Forget the other wikis of this folder?",
+      "Forget {count} wikis",
+      "{count} wikis forgotten.",
+      "{count} left as they are: another program is writing them.",
+      "{count} folders are links, so they were left as they are.",
+      "{count} could not be forgotten.",
+      "{count} other wikis of this folder, taking {size} on this device, will be removed for good. The wiki this device uses stays, and one another program is writing is left.",
+    ];
     const catalogs: Record<string, Record<string, string>> = {
       en,
       fr,
@@ -355,11 +388,15 @@ describe("the code wiki panel", () => {
       it: it_,
       "pt-BR": ptBR,
     };
-    for (const [locale, catalog] of Object.entries(catalogs)) {
-      const said = catalog[sentence];
-      expect(said, locale).toBeTruthy();
-      expect(said, locale).toContain("{count}");
-      if (locale !== "en") expect(said, locale).not.toBe(sentence);
+    for (const sentence of sentences) {
+      for (const [locale, catalog] of Object.entries(catalogs)) {
+        const said = catalog[sentence];
+        expect(said, `${locale}: ${sentence}`).toBeTruthy();
+        for (const hole of sentence.match(/\{\w+\}/g) ?? []) {
+          expect(said, `${locale}: ${sentence}`).toContain(hole);
+        }
+        if (locale !== "en") expect(said, `${locale}: ${sentence}`).not.toBe(sentence);
+      }
     }
   });
 });

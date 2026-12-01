@@ -125,6 +125,9 @@ pub struct State {
     /// program's, or a key made again): never opened, never touched
     /// (seventh pass, M11).
     pub other_wikis: usize,
+    /// What they take on disk, said before the person confirms forgetting
+    /// them (ninth pass, B40).
+    pub other_bytes: u64,
 }
 
 /// An answer.
@@ -434,7 +437,7 @@ pub fn note_of(state: &State) -> String {
         ));
         note.push(' ');
         note.push_str(&crate::tr!(
-            "To forget them, ask for it with `subrosa-code wiki forget --others` or in the dock: nothing forgets them on its own."
+            "The person can forget them from the dock of Code mode: nothing forgets them on its own."
         ));
     }
     if state.damaged_parts > 0 {

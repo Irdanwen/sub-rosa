@@ -52,6 +52,8 @@ mod pass7_tests;
 #[cfg(test)]
 mod pass8_tests;
 #[cfg(test)]
+mod pass9_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::HashMap;
@@ -889,18 +891,21 @@ async fn hold_store(
             Ok(None) if started.elapsed() < wait => {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;
             }
-            Ok(None) => {
-                return Err(AppError::new(
-                    "code_wiki_busy",
-                    crate::tr!(
-                        "Another program on this device is writing this folder's code wiki, so this waited {seconds} s and stopped: nothing was read or paid. Try again once it is done.",
-                        seconds = wait.as_secs()
-                    ),
-                ))
-            }
+            Ok(None) => return Err(busy_error(wait)),
             Err(cause) => return Err(unwritable(context, &cause)),
         }
     }
+}
+
+/// The refusal of a piece of work that waited for the wiki's lock in vain.
+fn busy_error(wait: std::time::Duration) -> AppError {
+    AppError::new(
+        "code_wiki_busy",
+        crate::tr!(
+            "Another program on this device is writing this folder's code wiki, so this waited {seconds} s and stopped: nothing was read or paid. Try again once it is done.",
+            seconds = wait.as_secs()
+        ),
+    )
 }
 
 /// Keeps the wiki; a failure is the person's to know (fifth pass, B18),
@@ -984,6 +989,11 @@ pub async fn status_with(context: &Context, folder: &Path) -> Result<Status, App
     let _held = lock.lock().await;
     let (snapshot, seen) = snapshot_for(context, &folder)?;
     let dir = store::owner_dir(&context.data_dir, context.key.as_ref());
+    // A forgetting of this folder's wiki that was cut short is finished
+    // before it is looked at (ninth pass, B39); it never makes a folder.
+    if let Some(dir) = &dir {
+        let _ = store::finish_interrupted(dir, &folder);
+    }
     let (mut state, pending, spent_usd) = match context.key.held() {
         Some(bytes) => {
             let (wiki, unopened) = match store::load_checked(&context.data_dir, &folder, &bytes) {
@@ -1013,7 +1023,9 @@ pub async fn status_with(context: &Context, folder: &Path) -> Result<Status, App
     };
     // An older wiki is said until this one is read; it is never removed.
     state.older_shape = !state.read && store::older_shape(&context.data_dir, &folder);
-    state.other_wikis = store::other_wikis(&context.data_dir, &folder, dir.as_deref());
+    let others = store::others_found(&context.data_dir, &folder, dir.as_deref());
+    state.other_wikis = others.count;
+    state.other_bytes = others.bytes;
     tell_names(&mut state, &seen);
     let chars: usize = pending.iter().map(|(_, chars)| chars).sum();
     Ok(Status {
@@ -1228,8 +1240,9 @@ pub async fn ask_with(
             .await
             .map(|mut answer| {
                 tell_names(&mut answer.wiki, &seen);
-                answer.wiki.other_wikis =
-                    store::other_wikis(&context.data_dir, &folder, Some(&dir));
+                let others = store::others_found(&context.data_dir, &folder, Some(&dir));
+                answer.wiki.other_wikis = others.count;
+                answer.wiki.other_bytes = others.bytes;
                 answer.note = ask::note_of(&answer.wiki);
                 answer
             });
@@ -1299,23 +1312,81 @@ pub async fn forget_with(context: &Context, folder: &Path) -> Result<bool, AppEr
     };
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    let _store = hold_store(context, &dir, &folder).await?;
-    store::forget(&dir, &folder)
+    // The store takes the wiki's lock inside the folder it opened, and
+    // never makes a folder that is gone (ninth pass, B39). A wiki another
+    // process is writing is waited for, as a reading waits (seventh pass,
+    // M10).
+    let started = std::time::Instant::now();
+    let wait = lock_wait(&context.data_dir);
+    loop {
+        match store::forget(&dir, &folder)? {
+            store::Forgetting::Forgot => return Ok(true),
+            store::Forgetting::Nothing | store::Forgetting::Gone => return Ok(false),
+            store::Forgetting::Linked => return Err(linked_error()),
+            store::Forgetting::Busy if started.elapsed() < wait => {
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+            store::Forgetting::Busy => return Err(busy_error(wait)),
+        }
+    }
+}
+
+/// The refusal to forget what sits behind a link (ninth pass, B36).
+fn linked_error() -> AppError {
+    AppError::new(
+        "code_wiki_linked",
+        crate::tr!(
+            "The folder of this key's wikis is a link, so nothing was forgotten: a link is never followed to remove files."
+        ),
+    )
+}
+
+/// The folder of the wikis of the key this program uses: the one it holds
+/// the key of, or failing that the one its pointer names, if that folder is
+/// there. Neither is an error: a program that does not know which wiki is
+/// its own forgets none of the others (ninth pass, B37).
+fn own_folder(context: &Context) -> Result<PathBuf, AppError> {
+    // A key held names its folder whether or not it keeps a wiki yet; a
+    // pointer does so only while the folder it names is there.
+    let held = context.key.held().is_some();
+    store::owner_dir(&context.data_dir, context.key.as_ref())
+        .filter(|own| held || own.is_dir())
+        .ok_or_else(|| {
+            AppError::new(
+                "code_wiki_owner_unknown",
+                crate::tr!(
+                    "This program does not know which of the wikis is its own, so nothing was forgotten. Read this folder or ask about it once, then ask again."
+                ),
+            )
+        })
 }
 
 /// Forgets the wikis of this folder the other keys' folders keep (another
 /// program's, or a key made again), never this key's own. The person's to
-/// ask, never done on its own (eighth pass, B32); it needs no keychain, as
-/// [`status_with`] and [`forget_with`] need none.
+/// ask and to confirm, never done on its own (eighth pass, B32; ninth pass,
+/// B40): `confirmed` says the person was shown how many and how much, and
+/// said yes. Without it nothing is touched. It needs no keychain, as
+/// [`status_with`] and [`forget_with`] need none, but it needs to know
+/// which wiki is the program's own: with neither a key held nor a valid
+/// pointer, none is forgotten (ninth pass, B37).
 pub async fn forget_others_with(
     context: &Context,
     folder: &Path,
+    confirmed: bool,
 ) -> Result<store::Others, AppError> {
+    if !confirmed {
+        return Err(AppError::new(
+            "code_wiki_unconfirmed",
+            crate::tr!(
+                "Forgetting the other wikis of this folder needs your confirmation: nothing was forgotten."
+            ),
+        ));
+    }
     let folder = canonical(folder)?;
-    let own = store::owner_dir(&context.data_dir, context.key.as_ref());
+    let own = own_folder(context)?;
     let lock = folder_lock(&folder);
     let _held = lock.lock().await;
-    store::forget_others(&context.data_dir, &folder, own.as_deref())
+    store::forget_others(&context.data_dir, &folder, &own)
 }
 
 /// Whether the repository map goes into the answers (ADR-0144's measure).

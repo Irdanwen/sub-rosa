@@ -26,6 +26,8 @@ pub struct WikiArgs {
     pub read_first: bool,
     /// `forget --others`: the wikis of the other keys' folders, not this key's.
     pub others: bool,
+    /// `--yes`: the person confirms forgetting them without being asked.
+    pub yes: bool,
     /// `off`, `on` or `both`.
     pub map: String,
     pub question: Option<String>,
@@ -36,7 +38,7 @@ pub struct WikiArgs {
 pub const USAGE: &str =
     "usage: subrosa-code wiki status|read|ask|forget --dir DIR [--data-dir DIR] \
 [--model ID] [--read] [--map off|on|both] [--question TEXT | --questions FILE [--out FILE]]\n\
-       subrosa-code wiki forget --dir DIR [--data-dir DIR] --others";
+       subrosa-code wiki forget --dir DIR [--data-dir DIR] --others [--yes]";
 
 /// Parses what follows `wiki`.
 pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
@@ -52,6 +54,7 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
         model: None,
         read_first: false,
         others: false,
+        yes: false,
         map: "off".to_string(),
         question: None,
         questions: None,
@@ -65,6 +68,7 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
             "--model" => parsed.model = Some(value()?),
             "--read" => parsed.read_first = true,
             "--others" => parsed.others = true,
+            "--yes" => parsed.yes = true,
             "--map" => {
                 let map = value()?;
                 if !["off", "on", "both"].contains(&map.as_str()) {
@@ -83,6 +87,9 @@ pub fn parse<I: Iterator<Item = String>>(args: I) -> Result<WikiArgs, String> {
     }
     if parsed.others && parsed.action != "forget" {
         return Err(format!("--others goes with forget\n{USAGE}"));
+    }
+    if parsed.yes && !parsed.others {
+        return Err(format!("--yes goes with forget --others\n{USAGE}"));
     }
     if parsed.action == "ask" && parsed.question.is_none() == parsed.questions.is_none() {
         return Err(format!("ask takes --question or --questions\n{USAGE}"));
@@ -186,6 +193,55 @@ fn print(value: &serde_json::Value, out: &mut dyn std::io::Write) {
     let _ = out.flush();
 }
 
+fn stdin_is_terminal() -> bool {
+    use std::io::IsTerminal as _;
+    std::io::stdin().is_terminal()
+}
+
+/// Whether the person said yes to forgetting the other wikis: `--yes`, or an
+/// answer at a terminal after being told how many there are and how much
+/// they take. Neither (a script without `--yes`) is a refusal, said. The
+/// count is of what a forgetting would remove, which is never more than what
+/// is told.
+pub(super) fn confirmed(
+    args: &WikiArgs,
+    context: &super::Context,
+    input: &mut dyn std::io::BufRead,
+    ask: &mut dyn std::io::Write,
+    terminal: bool,
+) -> Result<bool, crate::domain::types::AppError> {
+    if args.yes {
+        return Ok(true);
+    }
+    if !terminal {
+        return Err(crate::domain::types::AppError::new(
+            "code_wiki_unconfirmed",
+            crate::tr!(
+                "Forgetting the other wikis of this folder needs a yes: pass `--yes`, or run this in a terminal to be asked."
+            ),
+        ));
+    }
+    let folder = super::canonical(&args.dir)?;
+    let own = super::own_folder(context)?;
+    let found = super::store::others_found(&context.data_dir, &folder, Some(&own));
+    if found.count == 0 {
+        return Ok(true);
+    }
+    let _ = write!(
+        ask,
+        "{} ",
+        crate::tr!(
+            "Forget {count} other wiki(s) of this folder, {bytes} bytes in all? Type yes to forget them.",
+            count = found.count,
+            bytes = found.bytes
+        )
+    );
+    let _ = ask.flush();
+    let mut answer = String::new();
+    let _ = input.read_line(&mut answer);
+    Ok(["y", "yes"].contains(&answer.trim().to_lowercase().as_str()))
+}
+
 pub(super) async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
     let failed = |error: crate::domain::types::AppError| {
         eprintln!("{}: {}", error.code, error.message);
@@ -200,13 +256,50 @@ pub(super) async fn work(args: &WikiArgs, context: &super::Context) -> i32 {
             ),
             Err(error) => return failed(error),
         },
-        "forget" if args.others => match super::forget_others_with(context, &args.dir).await {
-            Ok(others) => print(
-                &serde_json::json!({"forgot_others": others.forgotten, "busy": others.busy}),
-                &mut stdout,
-            ),
-            Err(error) => return failed(error),
-        },
+        "forget" if args.others => {
+            // The person's yes comes first: how many and how much are told,
+            // and nothing is removed without it (ninth pass, B40).
+            match confirmed(
+                args,
+                context,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+                stdin_is_terminal(),
+            ) {
+                Ok(true) => {}
+                Ok(false) => {
+                    eprintln!("{}", crate::tr!("Nothing was forgotten."));
+                    return crate::code::cli::EXIT_COMPLETED;
+                }
+                Err(error) => return failed(error),
+            }
+            match super::forget_others_with(context, &args.dir, true).await {
+                Ok(others) => {
+                    if others.linked > 0 {
+                        eprintln!(
+                            "{}",
+                            crate::tr!(
+                                "{count} folder(s) of the wikis are links: they were left as they are.",
+                                count = others.linked
+                            )
+                        );
+                    }
+                    print(
+                        &serde_json::json!({
+                            "forgot_others": others.forgotten,
+                            "busy": others.busy,
+                            "linked": others.linked,
+                            "failed": others.failed,
+                        }),
+                        &mut stdout,
+                    );
+                    if others.failed > 0 {
+                        return crate::code::cli::EXIT_FAILED;
+                    }
+                }
+                Err(error) => return failed(error),
+            }
+        }
         "forget" => match super::forget_with(context, &args.dir).await {
             Ok(forgot) => print(&serde_json::json!({"forgot": forgot}), &mut stdout),
             Err(error) => return failed(error),
