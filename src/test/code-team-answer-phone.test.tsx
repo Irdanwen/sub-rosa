@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -130,6 +130,22 @@ describe("on the team's panel", () => {
     await waitFor(() => expect(screen.getByLabelText("Your answer to the pilot")).toHaveValue(""));
   });
 
+  it("sends once, however many times the form is submitted while it is busy", async () => {
+    let release: () => void = () => {};
+    const onAnswer = vi.fn(() => new Promise<void>((resolve) => (release = resolve)));
+    render(<TeamPhone team={labTeamDigest("answer")} onAnswer={onAnswer} />);
+    await userEvent.type(screen.getByLabelText("Your answer to the pilot"), "Use it");
+    const form = screen
+      .getByLabelText("Your answer to the pilot")
+      .closest("form") as HTMLFormElement;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    release();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send answer" })).toBeDisabled());
+  });
+
   it("keeps the words when the gesture fails, and says why", async () => {
     render(
       <TeamPhone
@@ -209,5 +225,14 @@ describe("on the run's screen", () => {
       expect(turnState(turn({ outcome }))).not.toBe("Waiting for your Mac.");
     }
     expect(turnState(turn({ outcome: null }))).toBe("Waiting for your Mac.");
+    // Only one word is a success, and every word is its own sentence.
+    const sentences = [
+      "answered",
+      "not_answered:closed",
+      "not_answered:refused",
+      "not_answered:failed",
+    ].map((outcome) => turnState(turn({ outcome })));
+    expect(new Set(sentences).size).toBe(4);
+    expect(sentences.slice(1).every((sentence) => sentence.startsWith("Not kept"))).toBe(true);
   });
 });
