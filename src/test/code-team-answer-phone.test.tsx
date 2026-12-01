@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -98,6 +98,17 @@ describe("on the team's panel", () => {
     expect(container.querySelector("textarea")).toBeNull();
   });
 
+  it("offers no field for a question the loop does not wait on the person for", () => {
+    const { container } = render(
+      <TeamPhone
+        team={{ ...labTeamDigest("answer"), waiting: "decision" }}
+        onAnswer={async () => {}}
+      />,
+    );
+    expect(container.querySelector("textarea")).toBeNull();
+    expect(screen.getByText("Answer on your computer.")).toBeInTheDocument();
+  });
+
   it("hands the question's numbers and the text, trimmed, to the gesture", async () => {
     const sent: unknown[] = [];
     render(
@@ -178,6 +189,14 @@ describe("on the run's screen", () => {
     render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
     const notes = await screen.findAllByText(/Not kept: the question was already answered/);
     expect(notes.length).toBeGreaterThan(0);
+  });
+
+  it("does not show an old answer's word beside a question that is open again", async () => {
+    turns = [turn({ outcome: "answered" })];
+    render(<CodeRunScreen runId={RUN} onBack={() => {}} onOpenKeys={() => {}} biometric />);
+    const panel = await screen.findByRole("region", { name: "Team" });
+    expect(within(panel).queryByRole("status")).toBeNull();
+    expect(within(panel).getByLabelText("Your answer to the pilot")).toBeInTheDocument();
   });
 
   it("names every word of the desk in a sentence", () => {
