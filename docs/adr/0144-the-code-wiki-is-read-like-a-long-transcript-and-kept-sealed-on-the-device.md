@@ -970,3 +970,48 @@ forget them left out of the note): killed, each by the test of its point
 (n1b only by `b35_...`, n6 by `b34_...`). The dock's three (the button always
 shown, the button forgetting the wiki itself, the others forgotten on load):
 killed. 19 killed of 19 valid, no survivor, none invalid.
+
+## Addendum 2026-12-01: forgetting the other wikis is safe by construction (ninth pass)
+
+The confirmation of the eighth pass (`_pilot/audit-c83/rapport-pass7.md`)
+found five low defects (B36 to B40), all in the code that erases. They are
+closed by the shape of the code, not by more checks around it.
+
+- **B36, nothing is erased through a link.** `store/forget.rs` opens the
+  store's folder once and works by descriptor: `fstatat` with
+  `AT_SYMLINK_NOFOLLOW` to look, `openat` with `O_NOFOLLOW | O_DIRECTORY` to
+  open, `unlinkat` and `renameat` to remove, never a path built again. A key
+  folder that is a link is left, counted and told. The folder opened must be
+  the one listed (same device and inode), and is checked again under the
+  wiki's lock. Two of the layers are redundant on purpose: a link listed as
+  a link never reaches the open, and a link the listing missed is refused by
+  `O_NOFOLLOW` (`ELOOP`) with the same result, "link". Hence two survivors
+  of the single mutants, `m1d` (the listing does not refuse a link) and `m1e`
+  (`fstatat` follows links): `m1e` is killed by a direct test of the listing
+  (`layer_tests`), `m1d` is an argued equivalence (same result by the open's
+  refusal) and the double mutants `m1ad`, `m1ae` (with `O_NOFOLLOW` removed
+  too) are killed, which shows each layer is needed.
+- **B37, no guess about whose wiki is whose.** Without a key held or a
+  pointer to a folder that is there, `forget --others` and the dock refuse
+  ("this program does not know which of the wikis is its own") and erase
+  nothing.
+- **B39, whole or not at all.** The manifest is renamed to
+  `.forgetting-<id>` first (a wiki without a manifest is none), then the
+  state and the parts go; a `.forgetting-*` left by a cut forgetting is
+  finished by the next forgetting or status. The lock is taken in the folder
+  already opened, so it never makes a key folder that is gone.
+- **B40, erasing is the person's gesture.** The note the model reads no
+  longer gives the command: it says the person can forget the other wikis
+  from the dock. The dock asks first (a confirmation with how many wikis and
+  how much space); the command line needs `--yes` or a yes typed at a
+  terminal; the API refuses without `confirmed`.
+- **B38.** The audit's tests for its two surviving mutants (`g1`, `g6`) are in
+  the repository; `g9` (no in-process lock), judged near-equivalent by the
+  audit, is killed by a test that holds the folder's lock.
+
+**Measures.** 152 `code::wiki` tests green on the Mac. 36 mutants on a copy
+with its own target: all killed except `m1d`, argued equivalent above. The
+Windows build of this branch does not compile at all (errors in
+`hermes_bridge/sandbox_profile*`, `code/cli/engine_run`, `acp/opencode`, none
+in the wiki): the non-Unix variant of the store's `at` module, a plain
+path-based fallback, is **not verified**.
