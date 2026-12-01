@@ -294,7 +294,7 @@ async fn a_busy_database_never_stops_a_loop() {
                     Err(error) => Drove::Stopped(format!("{}: {}", error.code, error.message)),
                 };
             }
-            let status = ledger::load(&pool, &m).await.unwrap().row.status;
+            let status = ledger::load_retrying(&pool, &m).await.unwrap().row.status;
             if status == Status::Failed || matches!(last, Drove::Stopped(_)) {
                 dead.push(format!("{last:?}"));
             }
@@ -383,7 +383,7 @@ async fn a_database_held_by_another_writer_leaves_the_loop_as_it_was() {
         .connect_with(crate::db::open::options(&path))
         .await
         .unwrap();
-    let mut writer = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let writer = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
     let fx = Script::default();
     let drove = drive::drive(&pool, &fx, "m1").await;
     assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
