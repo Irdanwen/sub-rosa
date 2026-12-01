@@ -806,6 +806,14 @@ fn a_fork_follows_the_run_of_its_source_and_only_while_it_does() {
     );
     unregister("session-fork-source");
     assert!(super::run_for("session-fork-branch").is_none());
+    // The chat follows a new run: the fork of the first one is not on it.
+    let next = run_in(&folder, &base.join("store-next"), "run_fork_follow_next");
+    register("session-fork-source", next.clone());
+    assert!(
+        super::run_for("session-fork-branch").is_none(),
+        "a fork of the ended run follows the chat's next run"
+    );
+    unregister("session-fork-source");
 }
 
 /// The token is checked on the headers, before any body is read: a request
