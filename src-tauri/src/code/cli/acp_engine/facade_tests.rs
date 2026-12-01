@@ -1128,8 +1128,7 @@ fn help_lists_only_the_commands_offered_here() {
 fn a_session_whose_plugin_never_presented_itself_is_refused_in_the_facades_words() {
     let mut editor = Editor::start_not_armed();
     editor.initialize();
-    let dir = tempfile::tempdir().unwrap();
-    let dir = dir.path().canonicalize().unwrap();
+    let (_keep, dir) = repo();
     editor.trust(&dir);
     let refused = editor.open(&dir);
     assert!(refused.get("result").is_none(), "{refused}");
