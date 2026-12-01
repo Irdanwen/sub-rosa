@@ -12,10 +12,12 @@ use super::{MAX_MODEL_CHARS, MAX_NAME_CHARS, MAX_PROJECT_CHARS, MAX_TITLE_CHARS,
 /// What a character is, as a path separator: `Slash` for `/` and its
 /// look-alikes, `Backslash` for `\\` and its look-alikes. The look-alikes are
 /// not a list of ours: a character is a separator when Unicode's own
-/// confusable table (UTS #39, `unicode-security`) or its compatibility form
-/// (fullwidth, `unicode-normalization`) reads as one, so the box-drawing
-/// diagonal U+2571, the Philippine mark U+1735, the fraction slash and
-/// every one the table learns later are caught (L82).
+/// confusable table (UTS #39, `unicode-security`) reads it as one, so the
+/// box-drawing diagonal U+2571, the Philippine mark U+1735, the fullwidth
+/// and the fraction slashes and every one the table learns later are caught
+/// (L82). The compatibility form (NFKC) was tried as a second source and
+/// found to add nothing: every character it turns into a slash the table
+/// already reads as one (measured over the whole code space).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Separator {
     Slash,
@@ -23,7 +25,6 @@ enum Separator {
 }
 
 fn separator_of(c: char) -> Option<Separator> {
-    use unicode_normalization::UnicodeNormalization as _;
     match c {
         '/' => return Some(Separator::Slash),
         '\\' => return Some(Separator::Backslash),
@@ -40,8 +41,7 @@ fn separator_of(c: char) -> Option<Separator> {
         "\\" => Some(Separator::Backslash),
         _ => None,
     };
-    let by_table = only(unicode_security::confusable_detection::skeleton(alone).collect());
-    by_table.or_else(|| only(alone.nfkc().collect()))
+    only(unicode_security::confusable_detection::skeleton(alone).collect())
 }
 
 /// Words that name a home or a path however they are spelled.

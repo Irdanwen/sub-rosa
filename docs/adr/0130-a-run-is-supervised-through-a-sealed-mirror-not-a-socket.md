@@ -1007,9 +1007,11 @@ nothing (unknown) for anything else, a failed write included.
   "any look-alike slash" had a hand list of nine characters; U+2571 (box
   drawing) and U+1735 (Philippine mark) were missing. A separator is now
   any character whose Unicode confusable prototype (UTS #39,
-  `unicode-security`, already a dependency) or whose compatibility form is
-  exactly `/` or `\`, and a test walks the whole code space against the
-  table. `c/o` (U+2105), `%` and the per mille sign are not slashes: their
+  `unicode-security`, already a dependency) is exactly `/` or `\`, and a
+  test walks the whole code space against the table. (The compatibility
+  form, NFKC, was tried as a second source: over the whole code space it
+  adds no character the table does not already hold, and a mutant that
+  dropped it survived, so it is not there.) `c/o` (U+2105), `%` and the per mille sign are not slashes: their
   reading holds one, they are not one.
 - **A title is prose, not a path.** `Fix CI/CD pipeline` was emptied for
   its slash. A project, a model and a name keep the strict rule (a folder's
