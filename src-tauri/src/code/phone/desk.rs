@@ -43,8 +43,9 @@ use sqlx_sqlite::{SqliteConnection, SqlitePool};
 use tauri::{AppHandle, Emitter as _, Manager as _};
 
 use super::{
-    intent_hash, parse_intent, short_id, stop_target, turn_hash, turn_text_ok, Intent, INTENT_RULE,
-    INTENT_TOOL, OUTCOMES, OUTCOME_RULE, SAY, STOP, TURN_RULE, TURN_TOOLS, TURN_TTL_SECONDS,
+    answer, intent_hash, parse_answer_call, parse_intent, short_id, stop_target, turn_hash,
+    turn_text_ok, Intent, ANSWER, INTENT_RULE, INTENT_TOOL, OUTCOMES, OUTCOME_RULE, SAY, STOP,
+    TURN_RULE, TURN_TOOLS, TURN_TTL_SECONDS,
 };
 use crate::code::approvals::{self, Choice, Decision, Pending, Refusal};
 use crate::code::guard::act::{runtime_session, Calls};
@@ -238,13 +239,16 @@ pub(crate) async fn turn_pending(
     let tool: String = row.get("tool");
     let text: String = row.get("summary");
     let call_id: String = row.get("call_id");
-    // Another desk's run: not this one's to judge aloud.
+    // Another desk's run: not this one's to judge aloud. An answer to the
+    // pilot is judged against the loop (below), not against a run still
+    // running: a team waits for the person while its chat's run is over.
     let ours = query(
         "SELECT 1 FROM code_runs r JOIN code_run_mirrors m ON m.run_id = r.id
-         WHERE r.id=?1 AND m.device_id IS ?2 AND m.device_id IS NOT NULL AND m.status='running'",
+         WHERE r.id=?1 AND m.device_id IS ?2 AND m.device_id IS NOT NULL AND (m.status='running' OR ?3)",
     )
     .bind(&run_id)
     .bind(me)
+    .bind(i64::from(tool == ANSWER))
     .fetch_optional(&mut *conn)
     .await
     .map_err(failed)?
@@ -260,6 +264,15 @@ pub(crate) async fn turn_pending(
         || (tool == STOP && stop_target(&text).is_none())
     {
         return Ok(Some(Err(Refusal::ArgsMismatch)));
+    }
+    // What the loop of this desk says the answer answers, from its own rows.
+    if tool == ANSWER {
+        let Some((card, question)) = parse_answer_call(&call_id) else {
+            return Ok(Some(Err(Refusal::CallMismatch)));
+        };
+        if let Err(refusal) = answer::target(conn, &run_id, card, question).await? {
+            return Ok(Some(Err(refusal)));
+        }
     }
     let Ok(expires) = chrono::DateTime::parse_from_rfc3339(&row.get::<String, _>("expires_at"))
     else {
@@ -341,6 +354,15 @@ pub enum Action {
         run_id: String,
         turn_id: String,
         target: Option<String>,
+    },
+    /// Record the answer on the pilot's question and resume the loop that
+    /// waits for it (lot C7.6, pass 2).
+    Answer {
+        run_id: String,
+        turn_id: String,
+        target: answer::Target,
+        question: i64,
+        text: String,
     },
 }
 
@@ -432,6 +454,38 @@ pub async fn accepted(
                 target: stop_target(&text).flatten(),
             }))
         }
+        (TURN_RULE, ANSWER) => {
+            let text = summary().await?;
+            let call_id: String = query("SELECT call_id FROM code_approval_requests WHERE id=?1")
+                .bind(request_id)
+                .fetch_one(pool)
+                .await
+                .map_err(failed)?
+                .get("call_id");
+            // Read again from the loop at the moment it acts: it may have
+            // moved since the judgment.
+            let target = match parse_answer_call(&call_id) {
+                Some((card, question)) => {
+                    let mut conn = pool.acquire().await.map_err(failed)?;
+                    answer::target(&mut conn, &run_id, card, question)
+                        .await?
+                        .ok()
+                        .map(|target| (target, question))
+                }
+                None => None,
+            };
+            let Some((target, question)) = target else {
+                publish_outcome(pool, &run_id, request_id, "not_answered:closed").await;
+                return Ok(None);
+            };
+            Ok(Some(Action::Answer {
+                run_id,
+                turn_id: request_id.to_string(),
+                target,
+                question,
+                text,
+            }))
+        }
         (INTENT_RULE, INTENT_TOOL) => {
             let status: String = row.get("status");
             if status != "claimed" {
@@ -493,6 +547,29 @@ pub async fn accepted(
         }
         _ => Ok(None),
     }
+}
+
+/// What the desk tells the phone of an answer to the pilot it refused at its
+/// FIRST judgment (lot C7.6, pass 2): a word of [`OUTCOMES`], so the phone
+/// never shows a gesture as pending for ever. A replay of a gesture already
+/// judged (it has its record) says nothing, so it can never overwrite what
+/// became of the first one.
+pub async fn note_refusal(pool: &SqlitePool, request_id: &str, refusal: Refusal) {
+    if refusal == Refusal::UnknownRequest {
+        return;
+    }
+    let Ok(Some(row)) =
+        query("SELECT run_id FROM code_approval_requests WHERE id=?1 AND rule=?2 AND tool=?3")
+            .bind(request_id)
+            .bind(TURN_RULE)
+            .bind(ANSWER)
+            .fetch_optional(pool)
+            .await
+    else {
+        return;
+    };
+    let run_id: String = row.get("run_id");
+    publish_outcome(pool, &run_id, request_id, answer::refused_word(refusal)).await;
 }
 
 #[cfg(test)]
@@ -563,6 +640,36 @@ pub async fn perform(pool: &SqlitePool, action: Action) {
     #[cfg(test)]
     lock(&PERFORMED).push(action.clone());
     match action {
+        Action::Answer {
+            run_id,
+            turn_id,
+            target,
+            question,
+            text,
+        } => {
+            let pool = pool.clone();
+            let work = async move {
+                #[cfg(not(test))]
+                if let Some(app) = APP.get() {
+                    let fx =
+                        crate::code::team::orchestrator::effects::AppEffects::priced(app.clone())
+                            .await;
+                    answer::give(&pool, &fx, &run_id, &turn_id, &target, question, &text).await;
+                    crate::code::team::orchestrator::reader::announce(app, &target.mandate_id);
+                }
+                #[cfg(test)]
+                {
+                    let fx = crate::code::team::orchestrator::test_support::Script::default();
+                    answer::give(&pool, &fx, &run_id, &turn_id, &target, question, &text).await;
+                }
+            };
+            // Off the synchronisation's pass in the app (the loop may drive
+            // a while); in a test, at once, so what it did can be read.
+            #[cfg(not(test))]
+            tauri::async_runtime::spawn(work);
+            #[cfg(test)]
+            work.await;
+        }
         Action::Say {
             run_id,
             turn_id,

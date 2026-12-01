@@ -212,7 +212,9 @@ fn performed(run: &str) -> Vec<Action> {
     lock(&PERFORMED)
         .iter()
         .filter(|a| match a {
-            Action::Say { run_id, .. } | Action::Stop { run_id, .. } => run_id == run,
+            Action::Say { run_id, .. }
+            | Action::Stop { run_id, .. }
+            | Action::Answer { run_id, .. } => run_id == run,
         })
         .cloned()
         .collect()
@@ -223,7 +225,7 @@ fn said(run: &str) -> Vec<String> {
         .into_iter()
         .filter_map(|a| match a {
             Action::Say { text, .. } => Some(text),
-            Action::Stop { .. } => None,
+            Action::Stop { .. } | Action::Answer { .. } => None,
         })
         .collect()
 }
@@ -713,7 +715,7 @@ fn stop_of(run: &str) -> (String, Option<String>) {
             Action::Stop {
                 turn_id, target, ..
             } => Some((turn_id, target)),
-            Action::Say { .. } => None,
+            Action::Say { .. } | Action::Answer { .. } => None,
         })
         .expect("a stop was decided")
 }
@@ -1365,3 +1367,6 @@ async fn an_outcome_another_device_wrote_is_ignored() {
     let turns = super::super::list_turns(&b.phone, &b.run).await.unwrap();
     assert_eq!(turns[0].outcome.as_deref(), Some("delivered"));
 }
+
+#[path = "answer_tests.rs"]
+mod answer_tests;

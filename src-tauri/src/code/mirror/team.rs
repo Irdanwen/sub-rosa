@@ -26,6 +26,11 @@ pub const MAX_TEAM_BYTES: usize = 4 * 1024;
 pub const MAX_TASKS: usize = 40;
 /// The pilot's question, in characters.
 pub const MAX_ASK_CHARS: usize = 280;
+/// The card numbers a digest names (their position, from 1).
+pub const CARD_RANGE: std::ops::RangeInclusive<i64> = 1..=1_000;
+/// The numbers of a question in a card's log (C7.6, pass 2): what the phone
+/// signs to answer exactly that question.
+pub const QUESTION_RANGE: std::ops::RangeInclusive<i64> = 1..=10_000;
 
 pub const TEAM_STATUSES: &[&str] = &["running", "waiting", "stopped", "finished", "failed"];
 pub const TEAM_WAITING: &[&str] = &["", "decision", "answer"];
@@ -134,10 +139,14 @@ pub fn check(text: &str) -> Result<(), AppError> {
     match &digest["ask"] {
         Value::Null => {}
         Value::Object(ask) => {
-            exact(ask, &["n", "text"])?;
+            exact(ask, &["n", "q", "text"])?;
             ask["n"]
                 .as_i64()
-                .filter(|n| (1..=1_000).contains(n))
+                .filter(|n| CARD_RANGE.contains(n))
+                .ok_or_else(invalid)?;
+            ask["q"]
+                .as_i64()
+                .filter(|q| QUESTION_RANGE.contains(q))
                 .ok_or_else(invalid)?;
             let text = ask["text"].as_str().ok_or_else(invalid)?;
             if text.chars().count() > MAX_ASK_CHARS
