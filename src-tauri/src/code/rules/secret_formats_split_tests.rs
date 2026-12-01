@@ -683,8 +683,10 @@ fn v3_exempts_only_the_exact_public_forms() {
 }
 
 /// D13-6, at the deduplication itself (L222): `Kept::add` of distinct values,
-/// four times as many, takes about four times as long, not sixteen. The
+/// eight times as many, takes about eight times as long, not sixty-four. The
 /// fastest of five runs of each size, so a loaded machine does not decide.
+/// (At four times the size a scan's cost reads about tenfold, cache effects
+/// being kind to the small one: a mutant that scans slipped through it.)
 #[test]
 fn the_index_of_kept_values_is_linear() {
     let fastest = |count: usize| {
@@ -702,11 +704,11 @@ fn the_index_of_kept_values_is_linear() {
             .min()
             .unwrap()
     };
-    let small = fastest(4_000);
+    let small = fastest(2_000);
     let large = fastest(16_000);
-    eprintln!("kept: 4000 {small:?}, 16000 {large:?}");
+    eprintln!("kept: 2000 {small:?}, 16000 {large:?}");
     assert!(
-        large < small.max(std::time::Duration::from_millis(1)) * 10,
+        large < small.max(std::time::Duration::from_millis(1)) * 24,
         "{small:?} {large:?}"
     );
 }
