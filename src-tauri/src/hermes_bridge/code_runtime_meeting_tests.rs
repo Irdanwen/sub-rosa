@@ -179,7 +179,14 @@ fn a_meeting_chats_runtime_is_offered_no_notes_server() {
             for (server, tools) in &launched {
                 assert!(!tools.is_empty(), "{server} listed no tool: {launched:?}");
             }
-            assert_eq!(launched[0].1, crate::code::structure::mcp::TOOLS);
+            // The wiki's question is offered only where the app answers it
+            // (the claim says so: lot C8.3), which a test process does not.
+            let offered: Vec<&str> = crate::code::structure::mcp::TOOLS
+                .iter()
+                .copied()
+                .filter(|tool| *tool != "code_wiki_ask" || crate::code::wiki::installed().is_some())
+                .collect();
+            assert_eq!(launched[0].1, offered);
             assert!(
                 launched[1].1.iter().any(|tool| tool == "run_checks"),
                 "{launched:?}"

@@ -16,8 +16,11 @@ const COMPETITOR = new Set(["yes", "partial", "no"]);
 // one. 38 since lot C8.8 did the same (a run shared and replayed, idea 11):
 // open for the trial on a second Mac and what it does not record yet. 39
 // since lot C8.9 did the same (assets made in the run, idea 12): open for
-// the person's review of a real app's set and the CLI's road.
-const OPEN_CEILING = 39;
+// the person's review of a real app's set and the CLI's road. 40 since the
+// merge of the lots that each added a row on their own branch (C8.5's learned
+// rules, C8.6's router, C8.9's assets): each branch was right at its own
+// ceiling, the merged matrix has 59 rows and 40 open, none of them reopened.
+const OPEN_CEILING = 40;
 
 type Row = { what: string; competitors: string[]; status: string; where: string };
 
