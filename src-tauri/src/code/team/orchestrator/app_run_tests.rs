@@ -78,7 +78,7 @@ fn call(rig: &Rig, role: &str, resume: Option<&str>, cmds: &str) -> Call {
         model: "fake-model".into(),
         mode: super::executor::mode_of(role),
         tree: rig.work.path().canonicalize().unwrap().to_string_lossy().into_owned(),
-        prompt: format!("SCENARIO=cmds CMDS={encoded} QUIET please"),
+        prompt: format!("SCENARIO=cmds CMDS={encoded} please"),
         budget_usd: 1.0,
         resume: resume.map(str::to_string),
     }
@@ -113,10 +113,12 @@ async fn a_builders_turn_is_made_in_the_app_and_its_run_is_kept() {
     let cost = first.cost_usd.expect("its cost is read");
     assert!(cost > 0.0 && cost < 0.01, "{cost}");
     let run = first.session.clone().expect("the run's id is kept");
+    let written = std::fs::read_to_string(rig.work.path().join("hello.txt"));
     assert_eq!(
-        std::fs::read_to_string(rig.work.path().join("hello.txt")).unwrap(),
-        "hi",
-        "the builder wrote in its tree"
+        written.as_deref().ok(),
+        Some("hi"),
+        "the builder wrote in its tree: {first:?} {:?}",
+        crate::code::team::guard::refusals()
     );
     // The next turn resumes the same run, and costs what it added.
     let second = operator
