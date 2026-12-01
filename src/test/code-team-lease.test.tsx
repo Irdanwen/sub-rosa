@@ -5,7 +5,7 @@ import { installLabBridge } from "../dev/code-lab-bridge";
 import { labTeamView, LAB_QUOTE, TEAM_MANDATE, teamHandlers } from "../dev/code-lab-team";
 import { TeamSurface } from "../components/code/team/TeamSurface";
 import events from "../lib/code/team-events.json";
-import { resetTeamLease } from "../lib/code/team-lease";
+import { ensureTeamLease, resetTeamLease } from "../lib/code/team-lease";
 import { registerTeamTurnExecutor, resetTeamTurns } from "../lib/code/team-turns";
 
 // The lease the window holds on the team's turns (C7.5 pass 2): the desktop
@@ -166,5 +166,15 @@ describe("the lease held by another window (C7.5 pass 3)", () => {
     });
     await waitFor(() => expect(order()).toContain("lease:true"));
     expect(screen.queryByText(/followed in another window/i)).toBeNull();
+  });
+});
+
+describe("a start made while another window holds the lease", () => {
+  it("is told the lease is not this window's", async () => {
+    lab = installLabBridge({
+      ...teamHandlers(view),
+      [events.commands.listen]: () => ({ listening: false, heldBy: "other" }),
+    });
+    expect(await ensureTeamLease()).toBe(false);
   });
 });
