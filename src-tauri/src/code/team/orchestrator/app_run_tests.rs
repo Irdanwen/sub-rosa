@@ -29,8 +29,16 @@ struct Rig {
 /// The installed runtime, linked into a data folder of the test's own so a
 /// run in progress in the app's is not disturbed.
 fn rig() -> Option<Rig> {
-    let installed = PathBuf::from(std::env::var_os("HOME")?)
-        .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime");
+    // The gate runs under a fake HOME, and names the installed runtime.
+    let installed = std::env::var_os("SUBROSA_INSTALLED_RUNTIME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            Some(
+                PathBuf::from(std::env::var_os("HOME")?).join(
+                    "Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime",
+                ),
+            )
+        })?;
     if !installed.join("runtime.json").exists() {
         eprintln!("no installed runtime in {}; skipped", installed.display());
         return None;
