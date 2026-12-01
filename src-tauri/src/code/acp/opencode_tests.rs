@@ -587,6 +587,30 @@ fn the_kept_databases_of_old_runs_are_tidied_away() {
     assert!(ending.exists(), "the run that just ended stays");
     assert!(outside.path().join("precious").exists());
     assert!(root.path().join("link").exists());
+
+    // `finish` tidies as it keeps: twenty-two earlier runs, a run that
+    // ends, and twenty runs are left, the one that ended among them.
+    let base = tempfile::tempdir().unwrap();
+    let home = base.path().join("opencode-home");
+    let kept_root = kept_dir(&home, "any").parent().unwrap().to_path_buf();
+    for n in 0..22 {
+        make(
+            &kept_root,
+            &format!("earlier-{n:02}"),
+            std::time::Duration::from_secs(60 * (n + 5)),
+        );
+    }
+    let folders = prepare(&home, "run-9", None).unwrap();
+    std::fs::create_dir_all(folders.data.join("opencode")).unwrap();
+    std::fs::write(folders.data.join("opencode/opencode.db"), b"db").unwrap();
+    assert_eq!(finish(&home, "run-9").unwrap(), 1);
+    let left: Vec<_> = std::fs::read_dir(&kept_root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left.len(), KEPT_RUNS, "{left:?}");
+    assert!(left.contains(&"run-9".to_string()), "{left:?}");
+    assert!(!left.contains(&"earlier-21".to_string()), "the oldest goes");
 }
 
 #[test]
