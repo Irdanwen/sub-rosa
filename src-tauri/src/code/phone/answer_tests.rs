@@ -506,3 +506,79 @@ async fn an_answer_is_bounded_on_the_phone_and_again_at_the_desk() {
     assert_eq!(approvals_desk::settle(&a.b.desk, now()).await.unwrap(), 0);
     assert!(is_prompt(&log_of(&a.b.desk, &a.card).await));
 }
+
+#[tokio::test]
+async fn a_loop_that_no_longer_waits_for_that_answer_refuses_it() {
+    let a = asking().await;
+    for (status, waiting) in [
+        (Status::Waiting, format!("decision:{}", a.card)),
+        (Status::Waiting, "answer:another".to_string()),
+        (Status::Running, String::new()),
+        (Status::Stopped, String::new()),
+    ] {
+        ledger::set_status(&a.b.desk, "m1", status, &waiting)
+            .await
+            .unwrap();
+        let mut conn = a.b.desk.acquire().await.unwrap();
+        assert_eq!(
+            answer::target(&mut conn, &a.b.run, a.n, a.q).await.unwrap(),
+            Err(Refusal::NotOpen),
+            "{status:?} {waiting}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_card_number_is_the_cards_position_and_no_other() {
+    let a = asking().await;
+    query("UPDATE code_team_tasks SET position=1 WHERE id=?1")
+        .bind(&a.card)
+        .execute(&a.b.desk)
+        .await
+        .unwrap();
+    let mut conn = a.b.desk.acquire().await.unwrap();
+    assert_eq!(
+        answer::target(&mut conn, &a.b.run, 2, a.q)
+            .await
+            .unwrap()
+            .unwrap()
+            .task_id,
+        a.card
+    );
+    for wrong in [1, 3] {
+        assert_eq!(
+            answer::target(&mut conn, &a.b.run, wrong, a.q)
+                .await
+                .unwrap(),
+            Err(Refusal::NotOpen),
+            "card {wrong}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn two_loops_of_one_run_waiting_for_the_same_number_are_never_guessed() {
+    let a = asking().await;
+    let fx = Script::default();
+    let other = waiting_for_the_pilot(&a.b.desk, &fx, "m2", "/t2").await;
+    query("UPDATE council_mandates SET session_id='sess-1' WHERE id='m2'")
+        .execute(&a.b.desk)
+        .await
+        .unwrap();
+    drive::decide(
+        &a.b.desk,
+        &fx,
+        "m2",
+        Decision::Ask {
+            task_id: other,
+            question: "And this one?".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let mut conn = a.b.desk.acquire().await.unwrap();
+    assert_eq!(
+        answer::target(&mut conn, &a.b.run, a.n, a.q).await.unwrap(),
+        Err(Refusal::RunMismatch)
+    );
+}
