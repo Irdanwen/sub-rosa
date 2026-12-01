@@ -256,6 +256,12 @@ pub fn with_billed(mut value: serde_json::Value, billed: Option<u64>) -> serde_j
             let usage = object
                 .entry("usage")
                 .or_insert_with(|| serde_json::json!({}));
+            // A `usage: null` (or any other shape) cannot hold the bill:
+            // it is replaced, or the bill would be lost and the reply
+            // counted at its doubled estimate.
+            if !usage.is_object() {
+                *usage = serde_json::json!({});
+            }
             if let Some(usage) = usage.as_object_mut() {
                 usage.insert("carpe_cost_usdc_micro".into(), micro.into());
             }

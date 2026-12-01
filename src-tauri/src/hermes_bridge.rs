@@ -6720,24 +6720,10 @@ fn write_june_web_proxy_coordinates(path: &Path, contents: &str) -> std::io::Res
 }
 
 fn hermes_python_command(hermes_command: &str) -> String {
-    let command_path = Path::new(hermes_command);
-    if let Some(parent) = command_path
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-    {
-        let candidates = if cfg!(target_os = "windows") {
-            ["python.exe", "python"]
-        } else {
-            ["python3", "python"]
-        };
-        for candidate in candidates {
-            let path = parent.join(candidate);
-            if path.exists() {
-                return path.to_string_lossy().into_owned();
-            }
-        }
-    }
-    default_python_command().to_string()
+    runtime_layout::python_of(Path::new(hermes_command)).map_or_else(
+        || default_python_command().to_string(),
+        |python| python.to_string_lossy().into_owned(),
+    )
 }
 
 fn default_python_command() -> &'static str {

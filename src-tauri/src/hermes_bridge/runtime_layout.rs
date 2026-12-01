@@ -124,6 +124,31 @@ pub(crate) fn of_command(command: &Path) -> Option<RuntimeLayout> {
         .then(|| launcher(root, command.to_path_buf()))
 }
 
+/// The interpreter that runs `command`'s MCP servers (the runtime's own,
+/// never the `PATH`'s): the layout's, when `command` is a known layout and
+/// its interpreter exists (the bundle's launcher has none beside it, its
+/// Python is `python/current/...`), else one beside the command (a venv, a
+/// developer's checkout). `None` when there is none: the caller falls back.
+pub(crate) fn python_of(command: &Path) -> Option<PathBuf> {
+    if let Some(layout) = of_command(command) {
+        if layout.python.exists() {
+            return Some(layout.python);
+        }
+    }
+    let parent = command
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())?;
+    let candidates = if cfg!(target_os = "windows") {
+        ["python.exe", "python"]
+    } else {
+        ["python3", "python"]
+    };
+    candidates
+        .into_iter()
+        .map(|candidate| parent.join(candidate))
+        .find(|path| path.exists())
+}
+
 /// Where the runtime the app runs now comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InstalledFrom {
@@ -186,3 +211,7 @@ pub(crate) fn installed_at(
         layout: Some(layout),
     })
 }
+
+#[cfg(test)]
+#[path = "runtime_python_tests.rs"]
+mod runtime_python_tests;
