@@ -1,13 +1,14 @@
 //! The executor (lot C7.6): the policy before the call, the builder's run
-//! kept, the report read from a run's lines, the command line against a
-//! stand-in program, and the loop carried by it across phases at no cost.
+//! kept, the report read from a run's lines, the run's arguments read by
+//! the command line's own parser, and the loop carried by it across phases
+//! at no cost. The run itself, on the real runtime, is `app_run_tests`.
 
 use std::sync::Mutex;
 
 use sqlx::query::query;
 
 use super::drive;
-use super::executor::{make_turn, mode_of, Call, CliOperator, Operator, Outcome, Policy};
+use super::executor::{make_turn, mode_of, AppOperator, Call, Operator, Outcome, Policy};
 use super::ledger;
 use super::test_support::{mandate_with_cards, pool, seats, started, Script, CHECKS, HANDOFF};
 use super::turns::TurnRequest;
@@ -212,111 +213,148 @@ async fn a_cost_the_run_leaves_incomplete_is_reported_as_unknown() {
     assert!(report.reply.is_some(), "what came back is kept");
 }
 
-/// A stand-in for the code command line: it records its arguments and
-/// writes the lines a run writes.
-fn stand_in(dir: &std::path::Path, finished: bool) -> std::path::PathBuf {
-    let program = dir.join("subrosa-code");
-    let end = if finished {
-        r#"echo '{"schema":1,"run_id":"run-9","seq":5,"at":"2026-11-30T10:00:00.000Z","type":"run.finished","status":"completed","cost_usd":0.55,"turns":1}'"#
-    } else {
-        ""
-    };
-    let script = format!(
-        r#"#!/bin/sh
-echo "$@" > "{args}"
-cat > "{prompt}"
-MODEL=""; SPENT=""
-while [ $# -gt 0 ]; do
-  if [ "$1" = "--model" ]; then MODEL="$2"; fi
-  if [ "$1" = "--resume" ]; then SPENT=',"spent_usd":0.35'; fi
-  shift
-done
-echo '{{"schema":1,"run_id":"run-9","seq":1,"at":"2026-11-30T10:00:00.000Z","type":"run.started","engine":"hermes","model":"'"$MODEL"'","mode":"build","dir":"/w","resumed":false,"sandboxed":true,"session_id":"s"'"$SPENT"'}}'
-echo '{{"schema":1,"run_id":"run-9","seq":2,"at":"2026-11-30T10:00:00.000Z","type":"message.completed","text":"Done, see the note.","interim":false}}'
-echo '{{"schema":1,"run_id":"run-9","seq":3,"at":"2026-11-30T10:00:00.000Z","type":"usage","input_tokens":900,"output_tokens":90,"cached_tokens":0,"cost_usd":0.55}}'
-{end}
-"#,
-        args = dir.join("args.txt").display(),
-        prompt = dir.join("prompt.txt").display(),
-    );
-    std::fs::write(&program, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    program
-}
-
-fn scratch(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("subrosa-c76-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn the_command_line_gets_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() {
-    let dir = scratch("cli");
-    let operator = CliOperator::at(&stand_in(&dir, true), Some("/data".into()));
-    let seats = seats();
-    let p = policy("power", &seats, &declared);
-    let report = make_turn(
-        &operator,
-        &p,
-        &turn("builder", "kimi-k2-7-code", Some("run-kept")),
+fn line(seq: u32, body: &str) -> String {
+    format!(
+        r#"{{"schema":1,"run_id":"run-9","seq":{seq},"at":"2026-11-30T10:00:00.000Z",{body}}}"#
     )
-    .await;
-    let args = std::fs::read_to_string(dir.join("args.txt")).unwrap();
-    for wanted in [
-        "run --dir /work/app",
-        "--model kimi-k2-7-code",
-        "--mode build",
-        "--budget 0.8000",
-        "--prompt-file -",
-        "--resume run-kept",
-        "--data-dir /data",
-    ] {
-        assert!(args.contains(wanted), "{wanted} in {args}");
+}
+
+/// The lines a run writes: it started (resumed, or not), said its answer,
+/// metered 0.55, and (when it `finished`) ended.
+fn run_lines(model: &str, resumed: bool, finished: bool) -> Vec<String> {
+    let spent = if resumed { r#","spent_usd":0.35"# } else { "" };
+    let mut lines = vec![
+        line(
+            1,
+            &format!(
+                r#""type":"run.started","engine":"hermes","model":"{model}","mode":"build","dir":"/w","resumed":{resumed},"sandboxed":true,"session_id":"s"{spent}"#
+            ),
+        ),
+        line(
+            2,
+            r#""type":"message.completed","text":"Done, see the note.","interim":false"#,
+        ),
+        line(
+            3,
+            r#""type":"usage","input_tokens":900,"output_tokens":90,"cached_tokens":0,"cost_usd":0.55"#,
+        ),
+    ];
+    if finished {
+        lines.push(line(
+            5,
+            r#""type":"run.finished","status":"completed","cost_usd":0.55,"turns":1"#,
+        ));
     }
+    lines
+}
+
+fn call(role: &str, model: &str, resume: Option<&str>) -> Call {
+    Call {
+        role: role.into(),
+        composition: "power".into(),
+        seats: seats()
+            .iter()
+            .map(|seat| (seat.role.clone(), seat.model.clone()))
+            .collect(),
+        model: model.into(),
+        mode: mode_of(role),
+        tree: "/work/app".into(),
+        prompt: "Brief. Task.".into(),
+        budget_usd: 0.8,
+        resume: resume.map(str::to_string),
+    }
+}
+
+#[test]
+fn the_run_is_asked_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() {
+    let operator = AppOperator::new("/data".into(), None);
+    let args = operator
+        .invocation(&call("builder", "kimi-k2-7-code", Some("run-kept")))
+        .unwrap();
+    assert_eq!(args.dir, Some("/work/app".into()));
+    assert_eq!(args.model.as_deref(), Some("kimi-k2-7-code"));
+    assert_eq!(args.mode, Some(crate::code::event::RunMode::Build));
+    assert_eq!(args.budget_usd, Some(0.8));
     assert_eq!(
-        std::fs::read_to_string(dir.join("prompt.txt")).unwrap(),
-        "Brief. Task."
+        args.prompt,
+        crate::code::cli::args::PromptSource::Text("Brief. Task.".into())
     );
-    assert_eq!(report.reply.as_deref(), Some("Done, see the note."));
-    assert_eq!(report.session.as_deref(), Some("run-9"));
+    assert_eq!(args.resume.as_deref(), Some("run-kept"));
+    assert_eq!(args.data_dir, Some("/data".into()));
+    // A role that only reads runs in Plan, and starts a run of its own.
+    let reading = operator
+        .invocation(&call("check_author", "openai-gpt-53-codex", None))
+        .unwrap();
+    assert_eq!(reading.mode, Some(crate::code::event::RunMode::Plan));
+    assert_eq!(reading.resume, None);
+    // What the parser refuses is a turn that does not start, never a guess.
+    let mut odd = call("lead", "claude-opus-5-5", None);
+    odd.prompt = "  ".into();
+    assert!(operator.invocation(&odd).is_err());
+}
+
+#[test]
+fn a_runs_cost_is_what_it_added_to_the_run_and_its_tokens_are_kept() {
     // The run's cost is cumulative: this turn cost what it added.
-    assert!(
-        (report.cost_usd.unwrap() - 0.20).abs() < 1e-9,
-        "{:?}",
-        report.cost_usd
-    );
-    assert_eq!(report.input_tokens, Some(900));
-    let _ = std::fs::remove_dir_all(dir);
+    let out = super::executor::read(&run_lines("kimi-k2-7-code", true, true));
+    assert!((out.cost_usd.unwrap() - 0.20).abs() < 1e-9, "{:?}", out.cost_usd);
+    assert_eq!(out.reply.as_deref(), Some("Done, see the note."));
+    assert_eq!(out.session.as_deref(), Some("run-9"));
+    assert_eq!(out.input_tokens, Some(900));
+    assert_eq!(out.model.as_deref(), Some("kimi-k2-7-code"));
+    assert!(!out.incomplete);
+    let first = super::executor::read(&run_lines("kimi-k2-7-code", false, true));
+    assert!((first.cost_usd.unwrap() - 0.55).abs() < 1e-9);
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn a_run_that_never_says_how_it_ended_may_have_been_billed() {
-    let dir = scratch("cut");
-    let operator = CliOperator::at(&stand_in(&dir, false), None);
-    let seats = seats();
-    let p = policy("power", &seats, &declared);
-    let report = make_turn(&operator, &p, &turn("lead", "claude-opus-5-5", None)).await;
-    assert_eq!(report.cost_usd, None);
-    assert!(report.error.unwrap().contains("without saying how"));
-    let _ = std::fs::remove_dir_all(dir);
+#[test]
+fn a_run_that_never_says_how_it_ended_may_have_been_billed() {
+    let out = super::executor::read(&run_lines("claude-opus-5-5", false, false));
+    assert_eq!(out.cost_usd, None);
+    assert!(out.incomplete);
+    assert!(out.error.unwrap().contains("without saying how"));
 }
 
 #[tokio::test]
-async fn a_program_that_does_not_start_bills_nothing_and_says_so() {
-    let operator = CliOperator::at(std::path::Path::new("/nonexistent/subrosa-code"), None);
+async fn a_run_whose_ledger_was_shared_with_the_app_says_its_cost_is_not_known() {
+    let mut lines = run_lines("claude-opus-5-5", false, false);
+    lines.push(line(
+        5,
+        r#""type":"run.finished","status":"completed","cost_usd":0.55,"cost_incomplete":true,"turns":1"#,
+    ));
+    let out = super::executor::read(&lines);
+    assert!(out.incomplete);
     let seats = seats();
     let p = policy("power", &seats, &declared);
-    let report = make_turn(&operator, &p, &turn("lead", "claude-opus-5-5", None)).await;
-    assert_eq!(report.cost_usd, Some(0.0));
-    assert!(report.error.unwrap().contains("did not start"));
+    struct Said(Outcome);
+    impl Operator for Said {
+        async fn run(&self, _call: &Call) -> Outcome {
+            self.0.clone()
+        }
+    }
+    let reported = make_turn(&Said(out), &p, &turn("lead", "claude-opus-5-5", None)).await;
+    assert_eq!(reported.cost_usd, None, "maybe billed");
+}
+
+/// A turn in the app takes a runtime place for its length, and the team
+/// never takes the chats' last one.
+#[tokio::test]
+async fn a_turn_without_a_runtime_place_makes_no_run_and_bills_nothing() {
+    use crate::hermes_bridge::code_runtime::{take_team_place, team_runtimes, MAX_TEAM_RUNTIMES};
+    let mut held = Vec::new();
+    while let Some(place) = take_team_place().await {
+        held.push(place);
+    }
+    assert_eq!(held.len(), MAX_TEAM_RUNTIMES, "the team holds no more");
+    assert_eq!(team_runtimes(), MAX_TEAM_RUNTIMES);
+    let operator = AppOperator::new("/data".into(), None);
+    let out = operator
+        .run(&call("lead", "claude-opus-5-5", None))
+        .await;
+    assert_eq!(out.cost_usd, Some(0.0), "nothing ran, nothing billed");
+    assert_eq!(out.error.as_deref(), Some(drive::NO_RUNTIME_PLACE));
+    drop(held);
+    assert_eq!(team_runtimes(), 0, "the places are given back");
 }
 
 fn reported(line_id: &str, out: super::executor::TurnOutput) -> super::turns::TurnReport {

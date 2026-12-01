@@ -120,6 +120,15 @@ impl BudgetMeter {
     pub fn cost_incomplete(&self, stats: CacheStats) -> bool {
         stats.unmetered_streams > self.baseline.unmetered_streams || stats.open_streams > 0
     }
+
+    /// The ledger counted a completion that is not the run's own (lot C7.6,
+    /// pass 2): in the app the ledger is the process's, and `own` is how
+    /// many completions the run's own proxy forwarded. More counted than
+    /// forwarded, or fewer, and what the ledger says is not this run's cost.
+    #[must_use]
+    pub fn shared(&self, stats: CacheStats, own: u64) -> bool {
+        stats.turns.saturating_sub(self.baseline.turns) != own
+    }
 }
 
 /// Dollars to the micro-dollar, so a JSON line does not carry float noise.
@@ -130,6 +139,23 @@ pub fn round_usd(value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    /// In the app the ledger is the process's: a completion that is not the
+    /// run's own, or one of its own the ledger missed, makes its cost not its
+    /// own to say (lot C7.6, pass 2).
+    #[test]
+    fn a_ledger_that_counted_more_or_fewer_than_the_runs_own_is_shared() {
+        let base = CacheStats {
+            turns: 5,
+            ..Default::default()
+        };
+        let meter = BudgetMeter::new(1.0, 0.0, base);
+        let now = |turns| CacheStats { turns, ..base };
+        assert!(!meter.shared(now(7), 2), "two counted, two forwarded");
+        assert!(meter.shared(now(8), 2), "another completion of the app");
+        assert!(meter.shared(now(6), 2), "one of its own the ledger missed");
+        assert!(!meter.shared(now(5), 0));
+    }
+
     use super::*;
 
     fn stats(turns: u64, cost_usdc_micro: u64) -> CacheStats {

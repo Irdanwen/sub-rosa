@@ -129,6 +129,8 @@ pub mod surface;
 pub mod turns;
 pub mod verdict;
 
+#[cfg(all(test, target_os = "macos"))]
+mod app_run_tests;
 #[cfg(test)]
 mod budget_tests;
 #[cfg(test)]

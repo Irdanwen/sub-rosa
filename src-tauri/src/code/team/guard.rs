@@ -198,6 +198,27 @@ pub fn bind(
     Ok(binding)
 }
 
+/// The session the runtime forked from the one it was serving at a
+/// compaction, as its `session.info` frame says (lot C7.6, pass 2): the
+/// stored id the frame names, when it belongs to `runtime_session` and is
+/// not that session's own. Anything else gives nothing, and the frame is
+/// left alone.
+#[must_use]
+pub fn continuation_of(frame: &Value, runtime_session: &str) -> Option<String> {
+    if frame.get("type").and_then(Value::as_str) != Some("session.info") {
+        return None;
+    }
+    if frame.get("session_id").and_then(Value::as_str) != Some(runtime_session) {
+        return None;
+    }
+    frame
+        .pointer("/payload/stored_session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| id_ok(id))
+        .map(str::to_string)
+}
+
 /// The team of `run_id` ends: its sessions' roles are forgotten, and the
 /// run is no team's any more. A spawn stays a team's while it lives.
 pub fn forget_run(run_id: &str) {

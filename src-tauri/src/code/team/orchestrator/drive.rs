@@ -131,6 +131,10 @@ pub trait Effects: Sync {
     /// Whether a surface listens to the turns (the handshake,
     /// [`super::surface`]): without one no turn is reserved.
     fn surface_listening(&self) -> bool;
+    /// Whether a runtime is free for a turn (lot C7.6, pass 2): the team
+    /// holds fewer places than it may, and the chats' own leave one. Asked
+    /// before any reservation, as the handshake is.
+    fn runtime_place(&self) -> bool;
     /// What each seat of the verdict is sent, made from the evidence of the
     /// card, BEFORE anything is reserved.
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String>;
@@ -141,6 +145,10 @@ pub trait Effects: Sync {
 }
 
 // --- The loop -----------------------------------------------------------------
+
+/// Said when a turn waits for a runtime: nothing was reserved.
+pub const NO_RUNTIME_PLACE: &str =
+    "No runtime is free for the team's turn: a chat in Code mode holds the place, or another turn of the team does. The turn waits.";
 
 /// How a drive ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -614,6 +622,12 @@ async fn turn<E: Effects>(
     // would be reserved, lost at the next launch, and counted as spent.
     if !fx.surface_listening() {
         return Flow::Later("No surface listens to the team's turns yet.".into());
+    }
+    // And a place for its runtime: a turn that would wait for one after
+    // being reserved would hold its price for nothing, and a team must never
+    // take the place a chat in Code mode needs.
+    if !fx.runtime_place() {
+        return Flow::Later(NO_RUNTIME_PLACE.into());
     }
     let wanted = if step.role == "builder" {
         (card.budget_usd - card.spent_usd).max(0.0) * budget::BUILDER_TURN_FRACTION

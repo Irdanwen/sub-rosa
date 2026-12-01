@@ -24,7 +24,9 @@ use std::io::Write as _;
 use crate::redacted::Redacted;
 
 pub use run::default_data_dir;
-pub(crate) use run::{EXIT_COMPLETED, EXIT_FAILED, EXIT_USAGE, PLAN_PREFIX};
+pub(crate) use run::{
+    run_in_app, AppHost, TeamSeat, EXIT_COMPLETED, EXIT_FAILED, EXIT_USAGE, PLAN_PREFIX,
+};
 
 /// Runs the command line `args` (without the program name) and returns the
 /// process exit code: 0 completed, 1 failed, 2 usage, 3 budget reached,

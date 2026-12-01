@@ -299,12 +299,12 @@ pub async fn code_team_loop_lane(
     orchestrator::reader::lane(&repos.pool, &line_id).await
 }
 
-/// Whether this window can have a team's turns made: the code command line is
-/// beside the app, and the jail engages here. Without both, no team starts.
+/// Whether this window can have a team's turns made: the app has the runtime
+/// a chat in Code mode runs on, and the jail engages here (the same test as
+/// that chat). Without both, no team starts.
 #[tauri::command]
-pub fn code_team_turn_ready() -> bool {
-    orchestrator::executor::CliOperator::find(None).is_some()
-        && crate::hermes_bridge::code_runtime::possible()
+pub fn code_team_turn_ready(app: AppHandle) -> bool {
+    orchestrator::executor::AppOperator::of(&app).is_some()
 }
 
 /// Makes the turn the loop asked of the window (`june://code-team`), on the
@@ -317,12 +317,11 @@ pub async fn code_team_turn(
     app: AppHandle,
     line_id: String,
 ) -> Result<orchestrator::executor::TurnOutput, AppError> {
-    use orchestrator::executor::{run_claimed, CliOperator};
+    use orchestrator::executor::{run_claimed, AppOperator};
     let repos = crate::commands::repositories(&app).await?;
-    let data_dir = crate::app_paths::app_data_dir(&app).ok();
-    let Some(operator) = CliOperator::find(data_dir) else {
+    let Some(operator) = AppOperator::of(&app) else {
         return Err(loop_error(
-            "The code command line is not beside the app: no turn can be made.",
+            "The app has no agent runtime to make a turn on here: no turn can be made.",
         ));
     };
     let catalog: std::collections::HashMap<String, Option<String>> =

@@ -1276,6 +1276,8 @@ fn a_real_runtime_offers_the_structural_tools() {
             context_length: None,
             supervised: false,
             acp: None,
+            team: false,
+            runtime: None,
         })
         .await
         .unwrap();

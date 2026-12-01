@@ -323,3 +323,56 @@ fn off_the_route_a_team_session_is_refused_and_on_it_is_not_judged_again() {
     assert!(off_route(&call).is_some());
     assert!(off_route(&ask(&unique("solo"), "terminal", json!({"command": "ls"}))).is_none());
 }
+
+/// A compaction forks the session: the runtime says so in a `session.info`
+/// frame of the run's own session, and only then is the continuation the
+/// same role's (lot C7.6, pass 2).
+#[test]
+fn a_continuation_is_read_only_from_its_own_sessions_info_frame() {
+    let frame = |kind: &str, session: &str, stored: serde_json::Value| {
+        json!({"type": kind, "session_id": session, "payload": {"stored_session_id": stored}})
+    };
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!("stored-2")), "live"),
+        Some("stored-2".to_string())
+    );
+    // Another event, another session's frame, a name that is no id, none.
+    assert_eq!(continuation_of(&frame("message.delta", "live", json!("x")), "live"), None);
+    assert_eq!(continuation_of(&frame("session.info", "other", json!("x")), "live"), None);
+    assert_eq!(continuation_of(&frame("session.info", "live", json!("")), "live"), None);
+    assert_eq!(continuation_of(&frame("session.info", "live", json!(7)), "live"), None);
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!("a\nb")), "live"),
+        None
+    );
+}
+
+/// A continuation bound to the role keeps its tools; one left unbound has
+/// none.
+#[test]
+fn a_continuation_bound_to_its_role_keeps_it_and_an_unbound_one_is_the_strictest() {
+    let (spawn, first, next) = (unique("spawn"), unique("s1"), unique("s2"));
+    let run = unique("run");
+    let roster = roster("power");
+    bind(&spawn, &first, "builder", &run, &roster).unwrap();
+    assert!(matches!(
+        standing(Some(&spawn), &next, std::slice::from_ref(&run)),
+        Standing::Strictest
+    ));
+    bind(&spawn, &next, "builder", &run, &roster).unwrap();
+    assert!(matches!(
+        standing(Some(&spawn), &next, std::slice::from_ref(&run)),
+        Standing::Bound(binding) if binding.role == "builder"
+    ));
+    forget_run(&run);
+}
+
+#[test]
+fn a_frozen_roster_names_each_seats_model_and_family() {
+    let frozen = Roster::frozen(
+        "power",
+        &[("builder".to_string(), "kimi-k2-7-code".to_string())],
+    );
+    assert_eq!(frozen.model_of("builder"), Some("kimi-k2-7-code"));
+    assert_eq!(frozen.model_of("lead"), None);
+}

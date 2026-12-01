@@ -75,6 +75,7 @@ fn the_clis_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
                 "not-a-tee-model".into(),
                 None,
                 None,
+                None,
             ))
             .unwrap();
         assert_eq!(
@@ -601,6 +602,8 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             context_length: None,
             supervised: false,
             acp: None,
+            team: false,
+            runtime: None,
         })
         .await
         .unwrap();

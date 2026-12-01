@@ -297,6 +297,10 @@ impl Effects for AppEffects {
         super::surface::listening()
     }
 
+    fn runtime_place(&self) -> bool {
+        crate::hermes_bridge::code_runtime::team_has_place()
+    }
+
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String> {
         let data = self.data_dir()?;
         let evidence =
