@@ -989,6 +989,8 @@ pub(crate) fn cli_profile_for_tests(
         context_length: None,
         supervised: false,
         acp: None,
+        team: false,
+        runtime: None,
     };
     let path = write_sandbox_profile_for_cli(&options, &code_hermes_home(data_dir), 4242)?;
     let mut ports = vec![1, 4242, egress.port()];
