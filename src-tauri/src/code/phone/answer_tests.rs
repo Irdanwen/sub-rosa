@@ -490,7 +490,11 @@ async fn a_signature_that_is_not_the_keys_answers_nothing() {
 #[tokio::test]
 async fn an_answer_is_bounded_on_the_phone_and_again_at_the_desk() {
     let a = asking().await;
-    let long = "a".repeat(approvals::MAX_SUMMARY_CHARS + 1);
+    let long = "Use it. "
+        .repeat(approvals::MAX_SUMMARY_CHARS / 8 + 1)
+        .trim()
+        .to_string();
+    assert!(long.chars().count() > approvals::MAX_SUMMARY_CHARS);
     let refused = crate::code::phone::send_answer(
         &a.b.phone,
         &a.b.run,
@@ -596,4 +600,61 @@ async fn two_loops_of_one_run_waiting_for_the_same_number_are_never_guessed() {
         answer::target(&mut conn, &a.b.run, a.n, a.q).await.unwrap(),
         Err(Refusal::RunMismatch)
     );
+}
+
+#[tokio::test]
+async fn the_phone_answers_only_another_devices_team_and_only_by_its_own_tool() {
+    let a = asking().await;
+    // The answer is listed with the phone's other turns.
+    answer_on_phone(&a, "Use the messages route", now()).await;
+    let turns = crate::code::phone::list_turns(&a.b.phone, &a.b.run)
+        .await
+        .unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].kind, ANSWER);
+    // The text path never sends an answer.
+    let refused = crate::code::phone::send(
+        &a.b.phone,
+        &a.b.run,
+        ANSWER,
+        "Use it",
+        a.b.keys.clone(),
+        now(),
+        || {},
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "code_phone_kind_invalid");
+    // A run this phone runs itself is not answered from here.
+    query("UPDATE code_run_mirrors SET device_id='phone' WHERE run_id=?1")
+        .bind(&a.b.run)
+        .execute(&a.b.phone)
+        .await
+        .unwrap();
+    let refused = crate::code::phone::send_answer(
+        &a.b.phone,
+        &a.b.run,
+        a.n,
+        a.q,
+        "Use it",
+        a.b.keys.clone(),
+        now(),
+        || {},
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "code_phone_question_closed");
+}
+
+#[tokio::test]
+async fn an_instruction_for_a_run_that_stopped_running_is_not_judged() {
+    let b = bench().await;
+    let turn = say(&b, SAY, "Run the tests").await;
+    query("UPDATE code_run_mirrors SET status='completed' WHERE run_id=?1")
+        .bind(&b.run)
+        .execute(&b.desk)
+        .await
+        .unwrap();
+    assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 0);
+    let _ = turn;
 }

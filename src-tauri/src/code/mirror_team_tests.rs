@@ -99,6 +99,14 @@ fn the_digest_is_closed_typed_and_bounded() {
         "ask extra",
         with("ask", json!({"n": 1, "q": 1, "text": "a", "model": "kimi"})),
     ));
+    refused.push((
+        "ask question out of range",
+        with("ask", json!({"n": 1, "q": 10_001, "text": "a"})),
+    ));
+    refused.push((
+        "ask without its question",
+        with("ask", json!({"n": 1, "text": "a"})),
+    ));
     let mut path = digest();
     path["tasks"][0]["title"] = json!("/Users/me/secret");
     refused.push(("title with a path", path));
