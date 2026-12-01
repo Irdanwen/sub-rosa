@@ -535,6 +535,7 @@ fn a_runs_folders_are_new_and_the_configuration_installs_nothing() {
 /// L86: the databases earlier runs kept do not pile up. The newest
 /// `KEPT_RUNS` stay, a run older than `KEPT_DAYS` goes whatever its rank,
 /// and the run that just ended stays whatever its age.
+#[cfg(unix)]
 #[test]
 fn the_kept_databases_of_old_runs_are_tidied_away() {
     let now = std::time::SystemTime::now();
