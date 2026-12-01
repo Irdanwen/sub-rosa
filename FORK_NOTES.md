@@ -7412,3 +7412,43 @@ ne rend une décision que plus stricte.
     Windows n'a pas été touché : sa disposition (`bin/hermes.exe`,
     `python/current/python.exe`) est lue par `runtime_layout`, sans test
     exécuté avant X1.
+
+## Le Studio au service du code (lot C8.9, 2026-11-29, ADR-0148)
+
+Un run de Code demande au Studio un jeu d'icônes iOS ou une image, avec un
+devis ; la personne voit le prix sur une carte de la barre du run et choisit
+Générer ou Refuser ; l'app fait les tailles et écrit les fichiers dans
+l'étape de l'appel, comme des changements à relire.
+
+- **Fichiers ajoutés** : `src-tauri/src/code/studio/` (`mod.rs`,
+  `commands.rs`, `operator.rs`, `preset.rs`, `tests.rs`),
+  `src/lib/code/studio.ts`, `src/components/code/RunStudio.tsx`,
+  `src/styles/code-studio.css`, `src/test/code-studio.test.tsx`,
+  `docs/adr/0148-…`.
+- **Fichiers upstream modifiés** :
+  - `src-tauri/src/lib.rs` : les deux commandes `code::studio::commands::*`
+    dans la liste desktop seulement (déclarées dans
+    `tests/shared_commands.rs`) ; pour rester sous le plafond de 2000
+    lignes, les commentaires du deep-link (3 lignes en 2) et de
+    launch-at-login (4 en 3) sont resserrés.
+  - `CONTEXT.md` (« Studio request »), `docs/index.md` (ADR-0148,
+    migration 093 inutilisée), `docs/parity/code.md` (une ligne).
+- **Fichiers fork modifiés** : `carpe_diem/media.rs` (`media_http_client`
+  visible dans le crate : la requête du Studio part du même client
+  déclaré), `code/structure/{mod,mcp}.rs` (les deux routes, les deux
+  outils, délai du serveur 120 → 600 s), `code/service/mod.rs` (le début
+  d'un `studio_asset_generate` ouvre sa fenêtre, sa fin la ferme),
+  `hermes/subrosa_code_mcp.py` (outils, routes, `STUDIO_TIMEOUT_S`),
+  `hermes/subrosa_code.py` (`STUDIO_TOOL`, `studio_refusal`, le devis non
+  encadré), `src/lib/code/trust-sources.json` (les deux outils `other`),
+  `code/auto/authority_tests.rs` (un 5e faiseur de `PersonGesture`),
+  `code/guard/mod.rs` (`reserved_usd`, `SpentReader`, `try_reserve_side`,
+  `settle_side` : **hunks identiques** à ceux de C8.3, à ne garder qu'une
+  fois à la fusion ; `guard_of_run` de C8.3 n'est pas repris),
+  `code/mod.rs`, `code/service/tests.rs`,
+  `src/components/agent/CodeModeControls.tsx`, `src/locales/*.json`.
+- **À la re-fusion** : la liste `MAKERS` gagne `studio/commands.rs` (la
+  garder triée avec celles de C8.4 et C8.5) ; si une autre branche touche
+  au délai du serveur `subrosa_code`, garder 600 s (la carte attend
+  8 minutes) ; un nouvel outil du serveur va dans `mcp::TOOLS`, dans
+  `UNFRAMED_MCP` s'il n'écrit rien, et dans `trust-sources.json`.

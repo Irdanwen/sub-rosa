@@ -23,6 +23,7 @@ import { ProjectTrust } from "../code/ProjectTrust";
 import { RunGuards } from "../code/RunGuards";
 import { RunNetwork } from "../code/RunNetwork";
 import { RunProvenance } from "../code/RunProvenance";
+import { RunStudio } from "../code/RunStudio";
 import { CodeDock } from "../code/dock/CodeDock";
 import { FilesPanel } from "../code/files/FilesPanel";
 import { GitPanel } from "../code/git/GitPanel";
@@ -150,6 +151,8 @@ export function CodeModeControls({
       {on ? <ModeSwitch sessionId={sessionId} /> : null}
       {on ? <RunGuards sessionId={sessionId} /> : null}
       {on ? <RunNetwork sessionId={sessionId} /> : null}
+      {/* What the run asks the Studio for, priced, waiting for the person (lot C8.9). */}
+      {on ? <RunStudio sessionId={sessionId} /> : null}
       {/* Its provenance journal (lot C8.2). */}
       {on ? <RunProvenance sessionId={sessionId} /> : null}
       {on ? (

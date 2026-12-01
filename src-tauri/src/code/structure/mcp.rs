@@ -12,7 +12,8 @@ pub const SCRIPT: &str = include_str!("../../hermes/subrosa_code_mcp.py");
 pub const APPLY_TOOL: &str = "mcp__subrosa_code__structural_rewrite_apply";
 
 /// The tools the server offers, as the runtime names them
-/// (`mcp__<server>__<tool>`). Only `structural_rewrite_apply` writes.
+/// (`mcp__<server>__<tool>`). Only `structural_rewrite_apply` and
+/// `studio_asset_generate` (lot C8.9) write, each inside its own step.
 pub const TOOLS: &[&str] = &[
     "structural_search",
     "structural_rewrite",
@@ -21,6 +22,8 @@ pub const TOOLS: &[&str] = &[
     "find_symbol",
     "git_read",
     "ask_oracle",
+    "studio_asset_quote",
+    "studio_asset_generate",
 ];
 
 /// Writes the script into `dir`, a folder the runtime's jail cannot write
@@ -37,7 +40,9 @@ fn quoted(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
 }
 
-/// The server's entry under `mcp_servers:`. Its environment names the
+/// The server's entry under `mcp_servers:`. Its timeout covers a Studio
+/// card the person may take minutes to answer (lot C8.9, `ANSWER_WAIT`);
+/// every other tool has its own, shorter, deadline. Its environment names the
 /// runtime's own variables: Hermes resolves `${...}` from the runtime's
 /// environment when it starts the server, so each runtime hands its server
 /// the ticket it was spawned with, though they share one `config.yaml`.
@@ -53,7 +58,7 @@ pub fn entry(python: &str, script: &Path) -> String {
       PYTHONUNBUFFERED: "1"
       {url}: "${{{url}}}"
       {ticket}: "${{{ticket}}}"
-    timeout: 120
+    timeout: 600
     connect_timeout: 10
 "#,
         command = quoted(python),

@@ -184,6 +184,9 @@ UNFRAMED_MCP = {
         "git_read",
         "structural_rewrite",
         "structural_search",
+        # The Studio's quote (lot C8.9) prices and writes nothing; its
+        # generate is framed, like an apply.
+        "studio_asset_quote",
         "symbols",
     ),
 }
@@ -897,11 +900,15 @@ def _veto(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any)
 # rewrite its arguments name, and the app applies that rewrite only inside
 # it (ADR-0125 addendum).
 APPLY_TOOL = "mcp__subrosa_code__structural_rewrite_apply"
+# The Studio's one paid tool (lot C8.9, ADR-0148): its step is opened for
+# the quote its arguments name, and the app writes the files only inside it.
+STUDIO_TOOL = "mcp__subrosa_code__studio_asset_generate"
 
 
 def rewrite_id_of(tool_name: str, args: Any) -> Optional[str]:
-    """The preview a `structural_rewrite_apply` call applies."""
-    if tool_name != APPLY_TOOL or not isinstance(args, dict):
+    """The preview a `structural_rewrite_apply` call applies, or the quote
+    a `studio_asset_generate` call makes."""
+    if tool_name not in (APPLY_TOOL, STUDIO_TOOL) or not isinstance(args, dict):
         return None
     value = args.get("id")
     return value if isinstance(value, str) and value else None
@@ -911,6 +918,8 @@ def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
     """Why a `structural_rewrite_apply` call is not run, when its step could
     not be opened: the app did not answer its beginning in time, or the
     session is not one a code run follows."""
+    if tool_name == STUDIO_TOOL:
+        return studio_refusal(began)
     if tool_name != APPLY_TOOL:
         return None
     if not isinstance(began, dict):
@@ -937,6 +946,31 @@ def apply_refusal(tool_name: str, began: Optional[dict]) -> Optional[str]:
             "reviewed. Make the change with patch instead."
         )
     return None
+
+
+def studio_refusal(began: Optional[dict]) -> Optional[str]:
+    """Why a `studio_asset_generate` call is not run: without its step, what
+    it would write could not be recorded or reviewed, so nothing is asked
+    of the person and nothing is spent."""
+    if isinstance(began, dict) and began.get("tracked") is True:
+        return None
+    if not isinstance(began, dict):
+        return (
+            "The app did not answer the start of this step in time, so the Studio was "
+            "not asked and nothing was spent. Send studio_asset_generate again with the same id."
+        )
+    if began.get("reason") == "another runtime":
+        return (
+            "The code run of this folder is served by another runtime of the app, so the "
+            "Studio was not asked. Ask from the conversation that runs it."
+        )
+    if began.get("reason") == "too many calls":
+        return (
+            "Too many tool calls are running at once in this run for the app to record "
+            "another, so the Studio was not asked. Wait for some to end, then send "
+            "studio_asset_generate again with the same id."
+        )
+    return "The Studio is asked only in Code mode, where what it writes is recorded and reviewed."
 
 
 def digest(args: Any) -> str:

@@ -523,7 +523,11 @@ mod unix_replace {
     /// Puts what was set aside back at its name, only where nothing stands:
     /// `rename_new`, or, where the volume has no such rename, a plain rename
     /// once the name is seen free. An entry at the name is never replaced.
-    fn put_back(dir: &OwnedFd, side: &CStr, last: &CStr) -> std::io::Result<()> {
+    pub(in crate::code::confined) fn put_back(
+        dir: &OwnedFd,
+        side: &CStr,
+        last: &CStr,
+    ) -> std::io::Result<()> {
         #[cfg(test)]
         let refused = TEST_NO_RENAME_NEW.with(std::cell::Cell::get);
         #[cfg(not(test))]
@@ -1031,6 +1035,8 @@ impl Replaced {
     }
 }
 
+#[cfg(unix)]
+pub(super) use unix_replace::put_back;
 #[cfg(unix)]
 pub use unix_replace::{Aside, Detached, Settle};
 #[cfg(all(test, unix))]

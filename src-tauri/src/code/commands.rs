@@ -57,6 +57,7 @@ fn maintain_in_background(app: &AppHandle) {
         return;
     };
     tauri::async_runtime::spawn_blocking(move || {
+        crate::code::studio::sweep_kept_at_start(&root);
         if let Err(error) = timeline::maintain(&root, &service::live_run_ids()) {
             tracing::warn!(code = %error.code, "timeline: maintenance did not finish");
         }

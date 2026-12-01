@@ -12,6 +12,8 @@
     "mcp__subrosa_code__git_read": "repo",
     "mcp__subrosa_checks__run_checks": "repo",
     "mcp__subrosa_code__ask_oracle": "agent",
+    "mcp__subrosa_code__studio_asset_quote": "other",
+    "mcp__subrosa_code__studio_asset_generate": "other",
     "web_search": "web",
     "web_extract": "web",
     "delegate_task": "agent",

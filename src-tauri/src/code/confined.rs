@@ -286,10 +286,16 @@ pub use unix::{Root, Staged, Stager};
 
 #[path = "confined/discard.rs"]
 mod discard;
+#[cfg(unix)]
+#[path = "confined/exclusive.rs"]
+mod exclusive;
 #[path = "confined/read.rs"]
 mod read;
 #[path = "confined/replace.rs"]
 mod replace;
+#[cfg(unix)]
+#[path = "confined/writable.rs"]
+mod writable;
 pub use discard::Emptied;
 #[cfg(all(test, unix))]
 pub(crate) use discard::DURING_EMPTY;
@@ -297,6 +303,8 @@ pub use read::ReadRoot;
 pub use replace::{Aside, Detached, New, Old, Replaced, Settle, Verdict};
 #[cfg(all(test, unix))]
 pub(crate) use replace::{DURING_PRINT, TEST_NO_EXCHANGE, TEST_NO_RENAME_NEW};
+#[cfg(unix)]
+pub use writable::Unwritable;
 
 #[cfg(all(test, unix))]
 #[path = "confined/fake.rs"]
@@ -314,8 +322,8 @@ mod unix {
     use std::path::{Path, PathBuf};
 
     use super::{
-        components, random_suffix, temporary_name, FileStat, Found, Kind, Mode, Read, Refusal,
-        Survey, Visit,
+        components, random_suffix, temporary_name, FileStat, Found, Kind, Read, Refusal, Survey,
+        Visit,
     };
 
     pub(super) fn last_error() -> std::io::Error {
@@ -604,51 +612,6 @@ mod unix {
             })
         }
 
-        /// Puts `bytes` at `name`, replacing whatever entry is there that is
-        /// not a folder (a link is replaced, not followed), with the mode
-        /// `mode` resolves from the file in place.
-        pub fn write_file(&self, name: &str, bytes: &[u8], mode: Mode) -> Result<(), Refusal> {
-            self.put(name, |parent, last, temporary| {
-                let current = file_mode_at(parent, last);
-                let target = mode.resolve(current);
-                // Created at its final mode before a byte is written (a
-                // `.env` at 0600 is never readable by others, even for an
-                // instant); a new file's mode is left to the umask.
-                let create = target.unwrap_or_else(|| mode.create());
-                // SAFETY: openat creating a new file under a name nobody
-                // else has (O_EXCL), never through a link (O_NOFOLLOW); the
-                // kernel applies the umask to the mode.
-                let fd = unsafe {
-                    libc::openat(
-                        parent.as_raw_fd(),
-                        temporary.as_ptr(),
-                        libc::O_WRONLY
-                            | libc::O_CREAT
-                            | libc::O_EXCL
-                            | libc::O_NOFOLLOW
-                            | libc::O_CLOEXEC,
-                        libc::c_uint::from(u16::try_from(create).unwrap_or(0o600)),
-                    )
-                };
-                if fd < 0 {
-                    return Err(last_error());
-                }
-                // SAFETY: fd is a fresh descriptor nobody else owns.
-                let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-                // The umask may have taken bits the file had: put them back
-                // before writing.
-                if let Some(exact) = target {
-                    let exact = libc::mode_t::try_from(exact).unwrap_or(0o644);
-                    // SAFETY: fchmod on the descriptor of the file just made.
-                    if unsafe { libc::fchmod(file.as_raw_fd(), exact) } != 0 {
-                        return Err(last_error());
-                    }
-                }
-                file.write_all(bytes)?;
-                Ok(())
-            })
-        }
-
         /// The bytes of the regular file at `name` (at most `max`), read
         /// without following a link on the way or at it, and without
         /// waiting on a FIFO: `None` for anything else.
@@ -688,7 +651,7 @@ mod unix {
         /// Puts a symbolic link to `target` at `name`.
         pub fn write_link(&self, name: &str, target: &OsStr) -> Result<(), Refusal> {
             let target = CString::new(target.as_bytes()).map_err(|_| Refusal::NotInside)?;
-            self.put(name, |parent, _, temporary| {
+            self.put(name, false, |parent, _, temporary| {
                 // SAFETY: symlinkat into a descriptor we own.
                 if unsafe {
                     libc::symlinkat(target.as_ptr(), parent.as_raw_fd(), temporary.as_ptr())
@@ -700,9 +663,13 @@ mod unix {
             })
         }
 
-        fn put(
+        /// Makes `name` with `make` beside it and moves it into place:
+        /// replacing what stands there, or only where nothing does when
+        /// `exclusive`.
+        pub(super) fn put(
             &self,
             name: &str,
+            exclusive: bool,
             make: impl FnOnce(&OwnedFd, &CStr, &CStr) -> std::io::Result<()>,
         ) -> Result<(), Refusal> {
             let Some(Walked { parent, last, .. }) = self.walk(name, true)? else {
@@ -716,7 +683,12 @@ mod unix {
                 let _ = unlink_at(&parent, &temporary, false);
                 return Err(error.into());
             }
-            if let Err(error) = rename_at(&parent, &temporary, &last) {
+            let moved = if exclusive {
+                super::replace::put_back(&parent, &temporary, &last)
+            } else {
+                rename_at(&parent, &temporary, &last)
+            };
+            if let Err(error) = moved {
                 let _ = unlink_at(&parent, &temporary, false);
                 return Err(error.into());
             }
@@ -1669,6 +1641,32 @@ mod portable {
             let _ = std::fs::remove_file(&path);
             std::fs::rename(&temporary, &path)?;
             Ok(())
+        }
+
+        /// Puts `bytes` at `name` only where nothing is (a hard link never
+        /// replaces, then the temporary name goes): an entry there comes
+        /// back as an [`Refusal::Io`] of kind `AlreadyExists`.
+        pub fn write_new_file(&self, name: &str, bytes: &[u8], _mode: Mode) -> Result<(), Refusal> {
+            let path = self.place(name, true)?.ok_or(Refusal::NotInside)?;
+            if kind_of(&path) == Kind::Folder {
+                return Err(Refusal::FolderInTheWay);
+            }
+            let last = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let temporary = path.with_file_name(temporary_name(&last));
+            std::fs::write(&temporary, bytes)?;
+            let linked = std::fs::hard_link(&temporary, &path);
+            let _ = std::fs::remove_file(&temporary);
+            linked?;
+            Ok(())
+        }
+
+        /// Hard links are not counted here: a file is one name.
+        pub fn link_count(&self, name: &str) -> Option<u64> {
+            let path = self.place(name, false).ok()??;
+            (kind_of(&path) != Kind::Missing).then_some(1)
         }
 
         pub fn read(&self, name: &str, max: u64) -> Option<Vec<u8>> {

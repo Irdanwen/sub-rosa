@@ -716,9 +716,11 @@ fn the_unframed_mcp_tools_are_the_ones_the_scripts_declare() {
     for (server, script) in scripts {
         let tools: std::collections::BTreeSet<String> = listed[server].iter().cloned().collect();
         let mut expected = declared(script);
-        // The one structural tool that writes the folder stays framed.
+        // The tools that write the folder stay framed: the structural
+        // apply, and the Studio's generate (lot C8.9).
         if server == "subrosa_code" {
             assert!(expected.remove("structural_rewrite_apply"));
+            assert!(expected.remove("studio_asset_generate"));
         }
         assert_eq!(
             tools, expected,

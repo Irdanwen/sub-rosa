@@ -1,0 +1,90 @@
+/* A run's Studio requests (lot C8.9): cards beneath the session bar, each
+ * with its price, the agent's description framed, and the person's choice. */
+
+.code-studio {
+  position: relative;
+  display: inline-flex;
+}
+
+.code-studio-cards {
+  position: absolute;
+  top: calc(100% + var(--sp-2));
+  left: 0;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  width: min(420px, 90vw);
+}
+
+.code-studio-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  border: 1px solid var(--popover-border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-3);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+  color: var(--popover-foreground);
+  font-size: var(--fs-sm);
+}
+
+.code-studio-card-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.code-studio-card-icon {
+  flex: none;
+  color: var(--primary);
+}
+
+.code-studio-card-title {
+  font-weight: var(--fw-medium);
+}
+
+.code-studio-card-body {
+  color: var(--muted-foreground);
+}
+
+.code-studio-card-unsandboxed {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--warning);
+}
+
+.code-studio-card-watermark {
+  color: var(--warning);
+}
+
+.code-studio-card-label {
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+}
+
+.code-studio-card-prompt {
+  margin: 0;
+  border-left: 2px solid var(--border);
+  padding-left: var(--sp-2);
+  max-height: 8em;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.code-studio-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.code-studio-generate {
+  font-variant-numeric: tabular-nums;
+}
+
+.code-studio-card-error {
+  color: var(--destructive);
+}

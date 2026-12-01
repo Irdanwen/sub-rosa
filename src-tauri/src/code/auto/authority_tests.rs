@@ -22,6 +22,9 @@ const MAKERS: &[(&str, usize)] = &[
     // The window's approval card ("always", "this session"), and the clean
     // verdict's card "use the run's files to judge" (pass 3).
     ("src/code/rules/commands.rs", 2),
+    // The window's Generate on a run's Studio card (lot C8.9, ADR-0148):
+    // the one gesture a Studio request may spend on.
+    ("src/code/studio/commands.rs", 1),
     // The window's "break the links and switch Auto on" (pass 2, D3).
     ("src/code/surface/modes.rs", 1),
 ];

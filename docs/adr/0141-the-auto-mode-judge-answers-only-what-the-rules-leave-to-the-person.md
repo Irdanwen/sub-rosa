@@ -2162,3 +2162,12 @@ rule only ever restricts, and one born of text the person did not write
 (the agent's or the repository's, labelled `repo`) is never proposed.
 `code-learned.json` and `code-learned-rules.json` join the sensitive
 files of decision 4.
+
+## Addendum 2026-12-01: a sixth maker of the person's gesture (lot C8.9)
+
+The closed list of the places that make a `PersonGesture` gains one, by
+[ADR-0148](0148-a-run-asks-the-studio-and-the-person-pays.md): the
+window's Generate on a run's Studio card (`code_studio_answer`,
+`src/code/studio/commands.rs`, held by `authority_tests::MAKERS`). It is
+the one gesture a paid request may spend on, and what comes back is
+labelled `other`, never `user`.
