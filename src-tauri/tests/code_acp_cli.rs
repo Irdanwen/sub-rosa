@@ -963,9 +963,13 @@ fn an_editor_session_whose_plugin_never_presented_itself_is_refused() {
         refused["result"]["sessionId"].is_null(),
         "a runtime whose plugin never presented itself opened a session: {refused}"
     );
+    // The facade's own sentence, in the person's language (the machine's
+    // locale: not read here), and not the generic "could not open it".
     let message = refused["error"]["message"].as_str().unwrap_or_default();
     assert!(
-        message.contains("code rules"),
+        message.contains("Sub Rosa")
+            && message.chars().count() > 100
+            && !message.contains("its log is in the CLI's folder"),
         "the editor is told why: {refused}\n{}",
         session_logs(&case)
     );
