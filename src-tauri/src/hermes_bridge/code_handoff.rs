@@ -346,6 +346,7 @@ pub(crate) type AdminOp<'a> = dyn Fn(&Path, Value) -> Result<(u16, Value), AppEr
 /// Takes the conversation out of `sandboxed` into the run's `home`, and
 /// says what was given. The export is the app's reading of the sandboxed
 /// home; the run's home receives it whole.
+#[cfg(test)]
 pub(crate) fn take_in_with(
     admin: &AdminOp<'_>,
     sandboxed: &Path,
@@ -409,6 +410,7 @@ pub(crate) fn take_in_with_branches(
 /// Gives the conversation back from the run's `home` to `sandboxed`, by
 /// the record of its take in. An error leaves both homes as they were (the
 /// caller keeps the run's home and tries again later).
+#[cfg(test)]
 pub(crate) fn give_back_with(
     admin: &AdminOp<'_>,
     sandboxed: &Path,

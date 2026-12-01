@@ -813,6 +813,15 @@ export function Sidebar({
     dispatchAgentEvent(AGENT_NEW_SESSION_EVENT);
   }
 
+  /** The Code space's first launch: a new chat whose folder the person
+   * picks at once, in the composer's own picker. */
+  function handleChooseCodeFolder() {
+    setSelectedAgentSessionId(undefined);
+    markAgentNewSessionPending();
+    onNewAgentSession();
+    dispatchAgentEvent(AGENT_NEW_SESSION_EVENT, { pickFolder: true });
+  }
+
   function togglePinnedAgentSession(sessionId: string) {
     setPinnedAgentSessionIds((current) => {
       const ordered = Array.from(current).filter((id) => id !== sessionId);
@@ -1207,6 +1216,7 @@ export function Sidebar({
                     folders={codeFolders}
                     renderRow={renderRow}
                     onNewChat={handleNewAgentSession}
+                    onChooseFolder={handleChooseCodeFolder}
                   />
                 );
               }

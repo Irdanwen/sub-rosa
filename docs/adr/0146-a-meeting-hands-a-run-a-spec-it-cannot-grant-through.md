@@ -618,5 +618,6 @@ Rust answers from that chat's own runtime, cut to the sessions whose parent is
 the source (`home_split::branches_of`, ADR-0153). `LISTED_HOMES` and the alarm
 test are unchanged. What the first addendum said of b2 stands, now proven on the
 real path (`code_runtime_branch_tests`, `code-branch-reaches-rust.test.tsx`)
-rather than against a fake list. **Remains**: the fork's follow-ups are not
-routed to its parent's runtime (ADR-0153, consequences).
+rather than against a fake list. **Closed 2026-12-02** (ADR-0153, addendum): the fork's follow-ups are routed to
+its source's runtime, and a fork of a meeting's chat that has a runtime of its
+own inherits its origin and its spec-only runtime with it.

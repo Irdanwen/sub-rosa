@@ -1,9 +1,9 @@
-import { IconCode } from "central-icons/IconCode";
 import { IconFolder1 } from "central-icons/IconFolder1";
 import type { ReactNode } from "react";
 import { workingDirDisplayName } from "../../lib/agent-session-working-dir";
 import { t } from "../../lib/i18n";
 import type { HermesSessionInfo } from "../../lib/tauri";
+import { CodeSpaceMark } from "../code/CodeSpaceMark";
 import { CodeSpaceTeam } from "./code-space-team";
 
 export type CodeFolderGroup = { folder: string; sessions: HermesSessionInfo[] };
@@ -32,19 +32,21 @@ export function CodeSpace({
   folders,
   renderRow,
   onNewChat,
+  onChooseFolder,
 }: {
   sessions: readonly HermesSessionInfo[];
   folders: ReadonlyMap<string, string>;
   renderRow: (session: HermesSessionInfo) => ReactNode;
   onNewChat: () => void;
+  /** Starts a chat and opens the folder picker the composer already has. */
+  onChooseFolder: () => void;
 }) {
   const groups = groupByFolder(sessions, folders);
   return (
     <section className="sidebar-section code-space" aria-label={t("Code")}>
       <div className="section-title code-space-title">
         <span className="section-title-label">
-          <IconCode size={14} aria-hidden />
-          {t("Code")}
+          <CodeSpaceMark />
         </span>
       </div>
       <div className="notes-nav-wrap">
@@ -53,11 +55,14 @@ export function CodeSpace({
             <div className="code-space-first">
               <p className="code-space-first-title">{t("Work on code, one folder at a time")}</p>
               <ol className="code-space-first-steps">
-                <li>{t("Start a chat and choose a working folder under the message box.")}</li>
+                <li>{t("Choose a working folder, or pick one under the message box.")}</li>
                 <li>{t("Press Code to list every file the assistant changes.")}</li>
                 <li>{t("Keep or revert each change. Nothing changes without your review.")}</li>
               </ol>
-              <button type="button" className="code-space-first-action" onClick={onNewChat}>
+              <button type="button" className="code-space-first-action" onClick={onChooseFolder}>
+                {t("Choose a folder")}
+              </button>
+              <button type="button" className="code-space-first-skip" onClick={onNewChat}>
                 {t("Start a chat")}
               </button>
             </div>

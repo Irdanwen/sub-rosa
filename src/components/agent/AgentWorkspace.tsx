@@ -343,6 +343,7 @@ import {
 } from "../../lib/agent-session-modes";
 import { filesystemRootWords, filterFilesystemEntries } from "./filesystem-root-words";
 import {
+  chooseWorkingFolder,
   forgetSessionWorkingDir,
   pushRecentWorkingDir,
   recentWorkingDirs,
@@ -665,6 +666,8 @@ export type AgentNewSessionDetail = {
   /** Seeds the composer with a category chip (and skips auto-submit) so the
    * user lands ready to type a tagged report instead of an ordinary message. */
   category?: ReportCategory;
+  /** Opens the folder picker once the new chat is ready. */
+  pickFolder?: boolean;
 };
 
 /** Frames the user's bug report for June: investigate and write a diagnosis
@@ -4064,13 +4067,8 @@ export function AgentWorkspace({
   async function pickWorkingDir() {
     setWorkdirMenuOpen(false);
     try {
-      const selected = await openFileDialog({
-        directory: true,
-        multiple: false,
-        title: t("Choose a working folder"),
-      });
-      if (!selected || Array.isArray(selected)) return;
-      await adoptWorkingDirCandidate(selected);
+      const selected = await chooseWorkingFolder();
+      if (selected) await adoptWorkingDirCandidate(selected);
     } catch (err) {
       setError(messageFromError(err));
     }
@@ -5145,6 +5143,7 @@ export function AgentWorkspace({
     } else {
       restoreComposerDraft(NEW_SESSION_DRAFT_KEY);
     }
+    if (request?.pickFolder) void pickWorkingDir();
     if (!initialPrompt) return;
     dispatchAgentSessionStatus({
       prompt: initialPrompt,

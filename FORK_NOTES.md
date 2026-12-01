@@ -7491,3 +7491,16 @@ l'étape de l'appel, comme des changements à relire.
   `src-tauri/src/hermes_bridge/{home_split,code_runtime}.rs`.
 - **À la re-fusion** : garder la ligne d'`AgentWorkspace`, le paramètre `branches_of` retiré avant la liste fusionnée, et le test
   `the_list_of_chats_never_reads_a_runs_home` (la liste générale ne lit toujours pas le home d'un run).
+
+## La bifurcation d'un chat en mode Code suit le run de sa source (lot X2, passe 2, 2026-12-02, ADR-0153)
+
+- **Tout est côté fork** : `src-tauri/src/code_review/{branch,branch_tests}.rs`, `hermes_bridge/code_handoff_branch_tests.rs`,
+  `src/components/code/CodeSpaceMark.tsx`, `chooseWorkingFolder` dans `src/lib/agent-session-working-dir.ts`.
+- **Fichiers amont touchés** : `src/components/agent/AgentWorkspace.tsx` (le sélecteur de dossier passe par
+  `chooseWorkingFolder`, une ligne `pickFolder` ; le fichier n'a pas grossi), `src-tauri/src/code/service/mod.rs`
+  (`alias_branch`, `run_for` regarde la source d'une bifurcation), `hermes_bridge/{code_runtime,code_handoff,home_split}.rs`,
+  `code_review/mod.rs` (`store_in` résout la bifurcation vers sa source), `code/meeting/commands.rs` (`code_meeting_branched`
+  enregistre la bifurcation).
+- **À la re-fusion** : garder `store_raw` pour tout code qui écrit un enregistrement au nom d'un chat précis, et le test
+  `the_list_of_chats_never_reads_a_runs_home` (la fusion des deux homes ne lit toujours pas un run ; seule
+  `with_followed_branches` lit les ids que l'app a enregistrés).

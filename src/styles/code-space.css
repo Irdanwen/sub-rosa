@@ -144,7 +144,7 @@
 
 /* --- the Code space's marks (fixed, no motion) ------------------------ */
 :root[data-space="code"] .sidebar {
-  background: color-mix(in oklch, var(--sidebar) 95%, var(--code-accent));
+  background: color-mix(in oklch, var(--sidebar), var(--code-accent) var(--code-tint));
 }
 
 :root[data-space="code"] .agent-composer-box {
@@ -162,6 +162,12 @@
 .code-space-title .section-title-label {
   gap: var(--sp-2);
   align-items: center;
+}
+
+.code-space-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
 
 .code-space-folder {
@@ -226,4 +232,16 @@
   color: var(--code-accent-ink);
   font: inherit;
   cursor: pointer;
+}
+
+.code-space-first-skip {
+  align-self: flex-start;
+  padding: var(--sp-1) var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }

@@ -51,6 +51,9 @@ const CLOSED_PACKAGES = new Set([
   "central-icons/IconMicrophone",
   "central-icons/IconChevronLeftMedium",
   "central-icons/IconExclamationCircle",
+  // Lot X2, second pass: the icon of the Code space's name, drawn by the one
+  // component the desktop's sidebar and the phone's runs screen share.
+  "central-icons/IconCode",
 ]);
 /// Lot C6.3 adds three modules its screens need: the error wording, the
 /// stack header and the shared empty state. Pass 2 of C6.3 (M5): a closed
@@ -65,6 +68,9 @@ const CLOSED_MODULES = new Set([
   "src/lib/errors.ts",
   "src/components/mobile/StackHeader.tsx",
   "src/components/ui/EmptyState.tsx",
+  // Lot X2, second pass: an icon and one sentence, no state, no effect, no
+  // import but the icon, the sentence's catalog and React's own types.
+  "src/components/code/CodeSpaceMark.tsx",
 ]);
 
 /// The shells that mount a reader without reading anything themselves (lot

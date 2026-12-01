@@ -168,6 +168,34 @@ describe("the sidebar's two spaces", () => {
     expect(screen.getByRole("button", { name: "Start a chat" })).toBeInTheDocument();
   });
 
+  it("first launch: the guide's button asks the composer's own folder picker, a second one is never made", async () => {
+    bridge.codeSessions = {};
+    localStorage.setItem("june.agent.sessionWorkingDirs", "{}");
+    setSpace("code", "restore");
+    sidebar();
+    const heard: Array<{ pickFolder?: boolean } | null> = [];
+    const listen = (event: Event) => heard.push((event as CustomEvent).detail ?? null);
+    window.addEventListener("june:agent:new-session", listen);
+    try {
+      await userEvent.click(await screen.findByRole("button", { name: "Choose a folder" }));
+      await waitFor(() => expect(heard).toEqual([{ pickFolder: true }]));
+      await userEvent.click(screen.getByRole("button", { name: "Start a chat" }));
+      await waitFor(() => expect(heard).toHaveLength(2));
+      expect(heard[1]?.pickFolder).toBeUndefined();
+    } finally {
+      window.removeEventListener("june:agent:new-session", listen);
+    }
+  });
+
+  it("names the space with the icon and the title the phone shows too", async () => {
+    setSpace("code", "restore");
+    sidebar();
+    await screen.findByText("Fix the timeline test");
+    const mark = document.querySelector(".code-space-title .code-space-mark");
+    expect(mark?.textContent).toBe("Code");
+    expect(mark?.querySelector("svg")).not.toBeNull();
+  });
+
   it("draws no team where there is none", async () => {
     setSpace("code", "restore");
     sidebar();

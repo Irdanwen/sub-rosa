@@ -28,8 +28,12 @@ recognised at a glance.
 3. **The mode is told without motion.** A teal accent (`--code-accent` for
    shapes, 3:1; `--code-accent-ink` for text, 4.5:1, in both themes, never
    derived from the Appearance accent, far in hue from the gold the Chat space
-   keeps), the icon and the title of the space, a 5 % tint of the sidebar, the
-   composer's border. `src/test/code-space-accent.test.ts` holds the numbers.
+   keeps), the icon and the title of the space, a tint of the sidebar
+   (`--code-tint`: 5 % in the light theme, 8 % in the dark, the same step of
+   about 1.06:1 over the plain sidebar, second pass), the composer's border.
+   `src/test/code-space-accent.test.ts` holds the numbers on three reference
+   grounds, and `code-space-accent-appearance.test.ts` on every ground the
+   seven Appearance accents draw, in both themes.
 4. **The only motion is seen on a pointer change.** The indicator slides in
    200 ms; the content leaves in 120 ms and enters in 180 ms, 10 px toward the
    side of the space chosen, `--sr-ease-out`, no bounce. A change by keyboard is
@@ -48,18 +52,18 @@ recognised at a glance.
    other chat. The general list is unchanged and still never reads a run's home
    (`the_list_of_chats_never_reads_a_runs_home`).
 7. **The phone** has no sidebar and no switch. It keeps its Code runs screens
-   (supervision, C6.3), unchanged.
+   (supervision, C6.3) and tells the space as the desktop does: the same
+   `CodeSpaceMark` (the icon and the title "Code"), the same two accent tokens
+   (a tinted, underlined header, the title, the back link and the phase in the
+   accent's ink), no motion of its own. A phone is a place where a run is read
+   and answered, not one where a space is chosen.
 
 ## Consequences
 
 - A fork of a chat in Code mode reaches `code_meeting_branched`, where a meeting
   chat's fork inherits its origin.
-- **What remains.** A fork of an ordinary chat in Code mode is opened, but its
-  follow-up messages are routed to the mode's runtime, which does not hold the
-  fork's session (it lives in the run's home): the send fails and says so. A
-  fork of a meeting chat is refused at its next send (no runtime of its own).
-  Giving a fork its parent's runtime is a decision of its own (it touches the
-  runtime registry and Auto's record) and is left open.
+- A fork of a chat in Code mode, or of a meeting's chat that has a runtime of
+  its own, receives its next messages (see the addendum below).
 - The Code space shows chats in Code mode only; a run started by the code CLI
   without a chat has no row (it has nothing to open).
 - No real hardware check, and no check of the Windows and Linux chord.
@@ -70,3 +74,58 @@ recognised at a glance.
   view into data.
 - Accent derived from `--brand`: the Appearance wheel would recolour the mode.
 - A slide on keyboard changes: seen dozens of times a day, it only slows.
+
+## Addendum 2026-12-02: a fork of a chat in Code mode follows its source's run
+
+The first pass opened the fork and left its next messages failing, because they
+were routed to the mode's runtime, which does not hold the fork's session (it
+is in the run's home). That was a limit, not a choice. It is gone.
+
+**A fork is a chat of its source's run.** ADR-0127 gives a chat in Code mode a
+runtime of its own, in a home of its own, for its run; ADR-0090 keeps the review
+(folder, base, changes) on that run; ADR-0146 keeps a meeting's chat on a
+runtime that reads its spec alone. Giving the fork a runtime of its own would
+have taken a second of the two places (`MAX_CODE_RUNTIMES`), moved its
+conversation out of the run's home, and split one run's changes between two
+runs. Routing it to its source's runtime keeps every property by construction:
+the same home (so the same folder trust file, the same rules plugin, the same
+jail profile and egress proxy), the same run (so the same changes to review),
+and the same secret hold (the proxy holds a home as soon as any session of it
+is marked).
+
+- **The record.** The window tells Rust of every fork before it opens it
+  (`code_meeting_branched`). When the source is in Code mode, Rust writes one
+  small file in `code-branches/` of the app's data folder, outside every jail:
+  the fork, its source (the first chat of the lineage, never a chain) and the
+  run. It is believed only while the source's record still names that run; when
+  Code mode stops or the run changes, the fork is an ordinary chat again. At
+  most 16 forks per run; one more is refused in words (`code_branch_limit`).
+- **What it reaches.** `code_runtime_connect` and the reads of its conversation
+  (`route_for`) resolve the fork to its source, so a message goes to, and an
+  answer comes from, the runtime that holds it. The review commands (status,
+  changes, keep, revert, hunk, folder trust) read the source's record: a fork
+  shows the mode and the folder of its source, and what it changes is the run's
+  changes. Turning Code mode off from a fork turns it off for the run, and
+  starting it on another folder from a fork is refused (change it from the
+  source). The service answers `run_for(fork)` with the source's run, and the
+  plugin's calls reach it by lineage (a fork's parent is its source).
+- **The conversation survives the run's home.** The run's home goes back to the
+  sandboxed home when Code mode stops, and is made again from it. Both moves now
+  carry the forks the app recorded for the run (`take_in_with_branches`,
+  `give_back_with_branches`): a fork made in the run is admitted like a
+  compression (a new id that hangs from a given one) and refused, with its
+  export archived, if it names another parent. Without the record a fork would
+  be lost with the home.
+- **The list.** A fork lives in the run's home, which the list of chats never
+  reads. The first page of the list adds the forks the app recorded for a
+  followed run (`with_followed_branches`), asked of that run's runtime and cut
+  to the recorded ids: no other session of that home is ever listed. The two
+  homes' merge (`merged_sessions`) is unchanged and its alarm test stands.
+- **Rejected.** A runtime per fork (a place, a home and a take in each; a run
+  split in two). A review record per fork (the run's changes shown twice, and
+  two chats to keep or revert them). Deriving the fork from the runtime's own
+  database (a jail-writable file naming who follows a run).
+- **Still open.** The run bar's budget and the budget guard read a chat's own
+  run rows (`code_run_guard`, `latest_for_session`): a fork shows no budget of
+  its own, but its calls are the run's and spend against the run's guard by
+  lineage. The phone supervises runs, never forks. No real hardware check.

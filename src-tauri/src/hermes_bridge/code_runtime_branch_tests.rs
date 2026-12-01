@@ -188,6 +188,7 @@ fn forked(session: &str, reply: serde_json::Value) -> Forked {
     forked_with(session, reply)
 }
 
+#[allow(clippy::unwrap_used)]
 fn forked_with(session: &str, reply: serde_json::Value) -> Forked {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
