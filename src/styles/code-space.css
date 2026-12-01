@@ -1,0 +1,229 @@
+/* The Chat | Code spaces of the desktop sidebar (lot X2).
+ *
+ * The mode is told by what does not move: the accent, the icon and the title,
+ * a barely tinted sidebar, the composer's border. The only motion is the
+ * switch's indicator (200 ms) and the content's slide (leaves in 120 ms,
+ * enters in 180 ms, 10 px), seen on a pointer change and never on a keyboard
+ * one. No bounce: a gesture seen dozens of times a day. */
+
+:root {
+  --space-slide: 10px;
+}
+
+/* --- the switch ---------------------------------------------------- */
+.space-switch {
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  padding: 2px;
+  border-radius: var(--r-md);
+  background: var(--sidebar-accent);
+  isolation: isolate;
+}
+
+.space-switch-indicator {
+  position: absolute;
+  z-index: -1;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: calc(var(--r-md) - 2px);
+  background: var(--card);
+  box-shadow: 0 1px 2px oklch(0% 0 none / 8%);
+  transform: translateX(0);
+  transition: transform 200ms var(--sr-ease-out);
+}
+
+.space-switch[data-space="code"] .space-switch-indicator {
+  transform: translateX(100%);
+  box-shadow:
+    0 1px 2px oklch(0% 0 none / 8%),
+    inset 0 -2px 0 0 var(--code-accent);
+}
+
+.space-switch-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  min-height: 28px;
+  border: 0;
+  border-radius: calc(var(--r-md) - 2px);
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: var(--fs-md);
+  cursor: pointer;
+  transition: color 120ms var(--sr-ease-out);
+}
+
+.space-switch-option[aria-pressed="true"] {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.space-switch[data-space="code"] .space-switch-option[aria-pressed="true"] {
+  color: var(--code-accent-ink);
+}
+
+.space-switch-option:focus-visible {
+  outline: 2px solid var(--code-accent);
+  outline-offset: 1px;
+}
+
+.space-switch-option:active {
+  transform: scale(0.97);
+  transition: transform var(--sr-t-fast) var(--sr-ease-out);
+}
+
+/* --- the stage ------------------------------------------------------ */
+.space-stage {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.space-stage[data-phase="out"] {
+  opacity: 0;
+  transform: translateX(calc(var(--space-slide) * -1));
+  transition:
+    opacity 120ms var(--sr-ease-out),
+    transform 120ms var(--sr-ease-out);
+}
+
+.space-stage[data-phase="out"][data-toward="chat"] {
+  transform: translateX(var(--space-slide));
+}
+
+.space-stage[data-phase="in"] {
+  animation: space-stage-in 180ms var(--sr-ease-out) both;
+}
+
+.space-stage[data-phase="in"][data-toward="chat"] {
+  animation-name: space-stage-in-from-left;
+}
+
+@keyframes space-stage-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--space-slide));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes space-stage-in-from-left {
+  from {
+    opacity: 0;
+    transform: translateX(calc(var(--space-slide) * -1));
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Reduced motion: the change is immediate, the fixed marks stay. */
+@media (prefers-reduced-motion: reduce) {
+  .space-switch-indicator,
+  .space-switch-option,
+  .space-stage {
+    transition: none;
+    animation: none;
+  }
+}
+
+/* --- the Code space's marks (fixed, no motion) ------------------------ */
+:root[data-space="code"] .sidebar {
+  background: color-mix(in oklch, var(--sidebar) 95%, var(--code-accent));
+}
+
+:root[data-space="code"] .agent-composer-box {
+  border-color: color-mix(in oklch, var(--code-accent) 60%, var(--border-subtle));
+}
+
+:root[data-space="code"] .agent-composer-box:focus-within {
+  border-color: var(--code-accent);
+}
+
+.code-space-title {
+  color: var(--code-accent-ink);
+}
+
+.code-space-title .section-title-label {
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+.code-space-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: var(--sp-2);
+}
+
+.code-space-folder-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-1) var(--sp-3);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+
+.code-space-folder-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.code-space-folder-count {
+  font-variant-numeric: tabular-nums;
+}
+
+.code-space-first {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: var(--sp-2);
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  border: 1px solid color-mix(in oklch, var(--code-accent) 35%, var(--border-subtle));
+  background: var(--card);
+  font-size: var(--fs-md);
+}
+
+.code-space-first-title {
+  margin: 0;
+  color: var(--code-accent-ink);
+  font-weight: 500;
+}
+
+.code-space-first-steps {
+  margin: 0;
+  padding-left: var(--sp-4);
+  color: var(--muted-foreground);
+}
+
+.code-space-first-action {
+  align-self: flex-start;
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--code-accent);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--code-accent-ink);
+  font: inherit;
+  cursor: pointer;
+}

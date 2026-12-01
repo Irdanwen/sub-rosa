@@ -608,3 +608,15 @@ pass took the accident away.
   message today. An ordinary chat that repeats the sentence of a hand-off
   made in this process loses its "Edit" wrongly: that is failing closed,
   and wanted.
+
+## Addendum 2026-12-01: the fork of a chat in Code mode reaches Rust (lot X2)
+
+The defect named in the fourth pass (the window's branch of a chat in Code mode
+failing before `code_meeting_branched`) is fixed without the general list
+reading a run's home: the window asks for `branchesOf` the source chat, and
+Rust answers from that chat's own runtime, cut to the sessions whose parent is
+the source (`home_split::branches_of`, ADR-0153). `LISTED_HOMES` and the alarm
+test are unchanged. What the first addendum said of b2 stands, now proven on the
+real path (`code_runtime_branch_tests`, `code-branch-reaches-rust.test.tsx`)
+rather than against a fake list. **Remains**: the fork's follow-ups are not
+routed to its parent's runtime (ADR-0153, consequences).

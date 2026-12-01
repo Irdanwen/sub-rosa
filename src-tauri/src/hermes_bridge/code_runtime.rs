@@ -1591,3 +1591,7 @@ mod tests;
 #[cfg(test)]
 #[path = "code_runtime_meeting_tests.rs"]
 mod meeting_tests;
+
+#[cfg(all(test, unix))]
+#[path = "code_runtime_branch_tests.rs"]
+mod branch_tests;

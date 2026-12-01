@@ -71,7 +71,10 @@ export type TurnRewriteDeps = {
   runtimeModel: (modelId: string) => string;
   /** The sessions the list holds now, and a fresh read of them. */
   knownSessionIds: () => ReadonlySet<string>;
-  listSessions: () => Promise<HermesSessionInfo[]>;
+  /** The sessions as the window lists them; `branchesOf` asks for the branches
+   * of one chat, read where that chat lives (a chat in Code mode lives in its
+   * run's own home). */
+  listSessions: (branchesOf?: string) => Promise<HermesSessionInfo[]>;
   /** Puts a message back in the session's composer: a rewind went through
    * but the new send did not, and the text must not be lost with it. */
   restoreDraft: (storedSessionId: string, text: string) => void;
@@ -167,7 +170,11 @@ async function branchSession(deps: TurnRewriteDeps, sourceSessionId: string, und
       return fork.sessionId;
     },
   );
-  const storedSessionId = findBranchStoredId(await deps.listSessions(), sourceSessionId, known);
+  const storedSessionId = findBranchStoredId(
+    await deps.listSessions(sourceSessionId),
+    sourceSessionId,
+    known,
+  );
   if (!storedSessionId) {
     throw new TurnRewriteError(t("Hermes did not return a branched session."));
   }

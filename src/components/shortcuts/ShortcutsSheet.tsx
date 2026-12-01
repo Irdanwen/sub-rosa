@@ -30,6 +30,8 @@ export function shortcutGroups(): Group[] {
         { keys: ["mod", "N"], label: t("New chat") },
         { keys: ["mod", "shift", "N"], label: t("New note") },
         { keys: ["mod", ","], label: t("Settings") },
+        { keys: ["alt", "mod", "←"], label: t("Chat space") },
+        { keys: ["alt", "mod", "→"], label: t("Code space") },
         { keys: ["?"], label: t("Keyboard shortcuts") },
       ],
     },

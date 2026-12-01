@@ -7478,3 +7478,16 @@ l'étape de l'appel, comme des changements à relire.
 - **`secret_index`** : `secret_named_by(id, index, home)` (C8.3) est la primitive ; la version booléenne de C8.4/C8.5 s'appelle `file_is_secret(root, relative, home)`. **Sous Windows le compte de liens est réel** : `shared_id`, `file_id_at` et `links_at` demandent à un handle (`GetFileInformationByHandle`), `name_count` est public, `confined::Root::link_count` (version sans descripteurs) l'utilise. Un handle qu'on ne peut pas ouvrir compte pour un seul nom (échec ouvert, rare).
 - **`SetAside`** a deux champs de plus (`whole_file`, `line`) : les constructeurs de `learned/mod.rs` les écrivent.
 - **À la re-fusion** : un test dont la garde est « Windows ne compte pas les liens durs » est périmé ; `code::wiki::` est dans la liste des préfixes propres au bureau de `tests/shared_commands.rs`.
+
+## Les espaces Chat et Code de la barre latérale (lot X2, 2026-12-01, ADR-0153)
+
+- **Tout est côté fork** : `src/components/sidebar/{SpaceSwitch,SpaceStage,CodeSpace,code-space-team,use-code-chats}`,
+  `src/lib/code/space.ts`, `src/styles/code-space.css`, les jetons `--code-accent*` de `tokens.css`.
+- **Fichiers amont touchés** : `src/components/sidebar/Sidebar.tsx` (la bascule, `SpaceStage` autour des listes de chats,
+  une fonction `renderRow` qui remplace deux blocs identiques), `src/components/agent/AgentWorkspace.tsx` (UNE ligne :
+  `listSessions: (branchesOf) => listHermesSessions({ branchesOf })`), `src/lib/{tauri,hermes-adapter,hermes-turn-rewrite-actions}.ts`
+  (`branchesOf`), `src/components/shortcuts/ShortcutsSheet.tsx` (deux raccourcis), `src-tauri/src/hermes_bridge.rs`
+  (`branches_of` dans la requête des sessions ; les trois blocs `trim/filter` repliés en une fermeture pour tenir le plafond),
+  `src-tauri/src/hermes_bridge/{home_split,code_runtime}.rs`.
+- **À la re-fusion** : garder la ligne d'`AgentWorkspace`, le paramètre `branches_of` retiré avant la liste fusionnée, et le test
+  `the_list_of_chats_never_reads_a_runs_home` (la liste générale ne lit toujours pas le home d'un run).

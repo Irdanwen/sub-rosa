@@ -5055,7 +5055,7 @@ export function AgentWorkspace({
       undefined,
     runtimeModel: (modelId) => desktopRuntimeModel(modelId, generationModelsRef.current),
     knownSessionIds: () => new Set(hermesSessionItemsRef.current.map((session) => session.id)),
-    listSessions: () => listHermesSessions(),
+    listSessions: (branchesOf) => listHermesSessions({ branchesOf }),
     restoreDraft: (_id, text) => editUserPrompt(text),
     notice: (sessionId, message) => setModelSwitchNotice({ message, sessionId }),
     openBranch: async ({ storedSessionId, runtimeSessionId, sourceSessionId }) => {

@@ -70,6 +70,10 @@ import { requestStudioTab } from "../studio/studio-keys";
 import { requestShortcutsSheet } from "../shortcuts/ShortcutsSheet";
 import { IconShortcut } from "central-icons/IconShortcut";
 import { SidebarCreateMenu } from "./SidebarCreateMenu";
+import { CodeSpace } from "./CodeSpace";
+import { SpaceStage } from "./SpaceStage";
+import { SpaceSwitch, useSpaceShortcut } from "./SpaceSwitch";
+import { useCodeChatFolders } from "./use-code-chats";
 
 const NO_AGENT_SESSIONS: HermesSessionInfo[] = [];
 
@@ -310,6 +314,11 @@ export function Sidebar({
         : allAgentSessions.filter((session) => !archivedAgentSessionIds?.has(session.id)),
     [allAgentSessions, archivedAgentSessionIds, forcedEmpty],
   );
+  // The Code space lists the chats whose Code mode is on (lot X2).
+  const codeFolders = useCodeChatFolders(
+    useMemo(() => agentSessions.map((session) => session.id), [agentSessions]),
+  );
+  useSpaceShortcut();
   const [pinnedAgentSessionIds, setPinnedAgentSessionIds] = useState<Set<string>>(() =>
     readPinnedAgentSessionIds(),
   );
@@ -396,10 +405,7 @@ export function Sidebar({
     [filteredAgentSessions, pinnedAgentSessionIds, pinnedAgentSessionOrder],
   );
   const visibleAgentSessions = useMemo(
-    () =>
-      filteredAgentSessions
-        .filter((session) => !pinnedAgentSessionIds.has(session.id))
-        .slice(0, AGENT_SIDEBAR_SESSION_LIMIT),
+    () => filteredAgentSessions.filter((session) => !pinnedAgentSessionIds.has(session.id)),
     [filteredAgentSessions, pinnedAgentSessionIds],
   );
 
@@ -1064,6 +1070,7 @@ export function Sidebar({
         />
       ) : (
         <>
+          <SpaceSwitch />
           <label
             className="sidebar-search"
             onMouseDown={(event) => {
@@ -1170,93 +1177,99 @@ export function Sidebar({
             ))}
           </nav>
 
-          {pinnedAgentSessions.length > 0 ? (
-            <section
-              className="sidebar-section sidebar-pinned-section"
-              aria-label={t("Pinned agent sessions")}
-            >
-              <div className="section-title">
-                <span className="section-title-label">{t("Pinned")}</span>
-              </div>
-              <div className="notes-nav sidebar-pinned-list">
-                {pinnedAgentSessions.map((session) => (
-                  <AgentSessionRow
-                    key={session.id}
-                    session={session}
-                    selected={activeView === "agent" && selectedAgentSessionId === session.id}
-                    working={workingAgentSessionIds.has(session.id)}
-                    waiting={waitingAgentSessionIds.has(session.id)}
-                    background={backgroundAgentSessionIds.has(session.id)}
-                    unread={unreadAgentSessionIds.has(session.id)}
-                    deleting={deletingAgentSessionIds.has(session.id)}
-                    menuOpen={menu?.kind === "agent-session" && menu.sessionId === session.id}
-                    onSelect={() => {
-                      setSelectedAgentSessionId(session.id);
-                      onSelectAgentSession(session);
-                    }}
-                    onOpenMenu={(anchor) => openMenuForAgentSession(session.id, anchor)}
+          <SpaceStage
+            render={(shown) => {
+              const isCode = shown === "code";
+              const inShown = (session: HermesSessionInfo) =>
+                codeFolders.has(session.id) === isCode;
+              const renderRow = (session: HermesSessionInfo) => (
+                <AgentSessionRow
+                  key={session.id}
+                  session={session}
+                  selected={activeView === "agent" && selectedAgentSessionId === session.id}
+                  working={workingAgentSessionIds.has(session.id)}
+                  waiting={waitingAgentSessionIds.has(session.id)}
+                  background={backgroundAgentSessionIds.has(session.id)}
+                  unread={unreadAgentSessionIds.has(session.id)}
+                  deleting={deletingAgentSessionIds.has(session.id)}
+                  menuOpen={menu?.kind === "agent-session" && menu.sessionId === session.id}
+                  onSelect={() => {
+                    setSelectedAgentSessionId(session.id);
+                    onSelectAgentSession(session);
+                  }}
+                  onOpenMenu={(anchor) => openMenuForAgentSession(session.id, anchor)}
+                />
+              );
+              if (isCode) {
+                return (
+                  <CodeSpace
+                    sessions={filteredAgentSessions.filter(inShown)}
+                    folders={codeFolders}
+                    renderRow={renderRow}
+                    onNewChat={handleNewAgentSession}
                   />
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          <section
-            className="sidebar-section sidebar-agent-section"
-            aria-label={t("Sessions")}
-            data-active={activeView === "agent" || activeView === "agent-sessions"}
-          >
-            <div className="section-title section-title-with-action">
-              <button
-                type="button"
-                className="section-title-label section-title-open"
-                onClick={() => onChangeView("agent-sessions")}
-              >
-                {t("Chats")}
-              </button>
-              {/* Same destination as the header — the hover affordance just
-               * makes the "this opens a list" behavior legible. */}
-              <button
-                type="button"
-                className="section-view-all"
-                onClick={() => onChangeView("agent-sessions")}
-              >
-                {t("View all")}
-              </button>
-            </div>
-            <div className="notes-nav-wrap">
-              <div className="notes-nav">
-                {visibleAgentSessions.length > 0 ? (
-                  visibleAgentSessions.map((session) => (
-                    <AgentSessionRow
-                      key={session.id}
-                      session={session}
-                      selected={activeView === "agent" && selectedAgentSessionId === session.id}
-                      working={workingAgentSessionIds.has(session.id)}
-                      waiting={waitingAgentSessionIds.has(session.id)}
-                      background={backgroundAgentSessionIds.has(session.id)}
-                      unread={unreadAgentSessionIds.has(session.id)}
-                      deleting={deletingAgentSessionIds.has(session.id)}
-                      menuOpen={menu?.kind === "agent-session" && menu.sessionId === session.id}
-                      onSelect={() => {
-                        setSelectedAgentSessionId(session.id);
-                        onSelectAgentSession(session);
-                      }}
-                      onOpenMenu={(anchor) => openMenuForAgentSession(session.id, anchor)}
-                    />
-                  ))
-                ) : (
-                  <div className="sidebar-empty">
-                    {agentSessions.length === 0
-                      ? t("No chats yet. Press ⌘N to start one.")
-                      : filteredAgentSessions.length === 0
-                        ? t("No matches")
-                        : t("No other sessions")}
-                  </div>
-                )}
-              </div>
-            </div>
-          </section>
+                );
+              }
+              const pinned = pinnedAgentSessions.filter(inShown);
+              const visible = visibleAgentSessions
+                .filter(inShown)
+                .slice(0, AGENT_SIDEBAR_SESSION_LIMIT);
+              return (
+                <>
+                  {pinned.length > 0 ? (
+                    <section
+                      className="sidebar-section sidebar-pinned-section"
+                      aria-label={t("Pinned agent sessions")}
+                    >
+                      <div className="section-title">
+                        <span className="section-title-label">{t("Pinned")}</span>
+                      </div>
+                      <div className="notes-nav sidebar-pinned-list">{pinned.map(renderRow)}</div>
+                    </section>
+                  ) : null}
+                  <section
+                    className="sidebar-section sidebar-agent-section"
+                    aria-label={t("Sessions")}
+                    data-active={activeView === "agent" || activeView === "agent-sessions"}
+                  >
+                    <div className="section-title section-title-with-action">
+                      <button
+                        type="button"
+                        className="section-title-label section-title-open"
+                        onClick={() => onChangeView("agent-sessions")}
+                      >
+                        {t("Chats")}
+                      </button>
+                      {/* Same destination as the header — the hover affordance just
+                       * makes the "this opens a list" behavior legible. */}
+                      <button
+                        type="button"
+                        className="section-view-all"
+                        onClick={() => onChangeView("agent-sessions")}
+                      >
+                        {t("View all")}
+                      </button>
+                    </div>
+                    <div className="notes-nav-wrap">
+                      <div className="notes-nav">
+                        {visible.length > 0 ? (
+                          visible.map(renderRow)
+                        ) : (
+                          <div className="sidebar-empty">
+                            {agentSessions.length === 0
+                              ? t("No chats yet. Press ⌘N to start one.")
+                              : filteredAgentSessions.length === 0
+                                ? t("No matches")
+                                : t("No other sessions")}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </section>
+                </>
+              );
+            }}
+          />
         </>
       )}
 
