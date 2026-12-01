@@ -971,4 +971,27 @@ mod names_tests {
             &home
         ));
     }
+
+    /// An index that could not list the whole project takes a file of more
+    /// than one name as a secret: it fails closed (lot C8.5, second pass,
+    /// B3), on every system.
+    #[test]
+    fn an_index_that_did_not_finish_takes_a_file_of_two_names_as_a_secret() {
+        let (_tmp, root) = folder();
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("a.txt"), b"plain").unwrap();
+        std::fs::write(project.join("alone.txt"), b"plain").unwrap();
+        std::fs::hard_link(project.join("a.txt"), project.join("b.txt")).unwrap();
+        // A whole index: nothing marks either name.
+        assert!(!file_is_secret(&project, Path::new("b.txt"), &home));
+        TEST_DEADLINE.with(|cell| cell.set(Some(Duration::ZERO)));
+        let two_names = file_is_secret(&project, Path::new("b.txt"), &home);
+        let one_name = file_is_secret(&project, Path::new("alone.txt"), &home);
+        TEST_DEADLINE.with(|cell| cell.set(None));
+        assert!(two_names, "an unfinished index let a second name go");
+        assert!(!one_name, "a file of one name was taken for a secret");
+    }
 }
