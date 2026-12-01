@@ -177,6 +177,8 @@ pub(crate) fn adopt(data_dir: &Path, source: &str, branch: &str) -> Result<bool,
 
 /// Forgets the forks of `run_id` (its Code mode ended and the forks' homes
 /// were given back): they are ordinary chats.
+// Only the macOS runtime has a home to give back (`code_runtime::finish`).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn forget_run(data_dir: &Path, run_id: &str) {
     for entry in std::fs::read_dir(dir(data_dir))
         .into_iter()

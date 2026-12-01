@@ -36,6 +36,19 @@ fn fake_dashboard(
     std::sync::mpsc::Receiver<String>,
     std::thread::JoinHandle<()>,
 ) {
+    fake_dashboard_n(body, 1)
+}
+
+/// The same dashboard, answering `answers` requests (a test that must see a
+/// second request made, and not only a first).
+fn fake_dashboard_n(
+    body: serde_json::Value,
+    answers: usize,
+) -> (
+    String,
+    std::sync::mpsc::Receiver<String>,
+    std::thread::JoinHandle<()>,
+) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap_or_else(|error| panic!("the fake dashboard has no port: {error}"));
     let address = listener
@@ -44,7 +57,10 @@ fn fake_dashboard(
     let url = format!("http://{address}");
     let (asked, heard) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+        for _ in 0..answers {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
             let mut buffer = [0u8; 4096];
             let read = stream.read(&mut buffer).unwrap_or(0);
             let request = String::from_utf8_lossy(&buffer[..read]).to_string();
@@ -167,6 +183,7 @@ struct Forked {
     heard: std::sync::mpsc::Receiver<String>,
     thread: Option<std::thread::JoinHandle<()>>,
     session: String,
+    answers: usize,
 }
 
 impl Drop for Forked {
@@ -177,19 +194,21 @@ impl Drop for Forked {
             let _ = runtime.child.wait();
         }
         if let Some(thread) = self.thread.take() {
-            // The dashboard answers one request: end it if nobody came.
-            let _ = std::net::TcpStream::connect(self.url.trim_start_matches("http://"));
+            // The dashboard answers a number of requests: end it if nobody came.
+            for _ in 0..self.answers {
+                let _ = std::net::TcpStream::connect(self.url.trim_start_matches("http://"));
+            }
             let _ = thread.join();
         }
     }
 }
 
 fn forked(session: &str, reply: serde_json::Value) -> Forked {
-    forked_with(session, reply)
+    forked_with(session, reply, 1)
 }
 
 #[allow(clippy::unwrap_used)]
-fn forked_with(session: &str, reply: serde_json::Value) -> Forked {
+fn forked_with(session: &str, reply: serde_json::Value, answers: usize) -> Forked {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -206,7 +225,7 @@ fn forked_with(session: &str, reply: serde_json::Value) -> Forked {
     );
     // The window tells Rust of the fork before it opens it.
     assert!(crate::code_review::branch::adopt(data.path(), session, FORK_ID).unwrap());
-    let (url, heard, thread) = fake_dashboard(reply);
+    let (url, heard, thread) = fake_dashboard_n(reply, answers);
     let completion = rt
         .block_on(
             crate::hermes_bridge::headless::start_provider_proxy_with_window("m".into(), None),
@@ -240,6 +259,7 @@ fn forked_with(session: &str, reply: serde_json::Value) -> Forked {
         heard,
         thread: Some(thread),
         session: session.to_string(),
+        answers,
     }
 }
 
@@ -377,6 +397,7 @@ fn the_list_shows_the_fork_and_no_other_session_of_the_runs_home() {
             {"id": "20261201_070000_stray1", "parent_session_id": session, "started_at": 6.0},
             {"id": "20261201_070100_stray2", "parent_session_id": null, "started_at": 7.0},
         ], "total": 3}),
+        2,
     );
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -401,7 +422,8 @@ fn the_list_shows_the_fork_and_no_other_session_of_the_runs_home() {
     // Newest first; the stray sessions of the run's home are not the app's.
     assert_eq!(ids, [FORK_ID, "20261201_060000_plain1"]);
     assert_eq!(listed["total"], 2);
-    // A later page adds nothing: the fork is on the first.
+    // A later page adds nothing: the fork is on the first (the runtime would
+    // answer a second ask, so a page that asked it would show the fork again).
     let later = rt.block_on(home_split::with_followed_branches(
         &connections,
         "/api/sessions?limit=20&offset=20&order=recent",
