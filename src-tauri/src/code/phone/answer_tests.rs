@@ -178,6 +178,15 @@ async fn a_signed_answer_is_kept_and_the_team_goes_on_through_the_real_resume() 
             ("answer".into(), "person".into(), Some(a.q)),
         ]
     );
+    // The words are the ones the phone signed, as the person said them.
+    let said: String =
+        query("SELECT text FROM code_team_task_log WHERE task_id=?1 AND kind='answer'")
+            .bind(&a.card)
+            .fetch_one(&a.b.desk)
+            .await
+            .unwrap()
+            .get("text");
+    assert_eq!(said, "Use the messages route");
     // The loop went on: the pilot is asked to decide again, as after an
     // answer from the desk.
     assert_eq!(
