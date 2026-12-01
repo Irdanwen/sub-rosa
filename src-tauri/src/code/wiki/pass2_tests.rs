@@ -2,6 +2,7 @@
 //! asked where the process reads its rules (M1), a secret known by what it
 //! is (M2), a citation never moved by a guess (M3), and the low findings
 //! B1 to B7. The counter-review's red tests are here, green.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -294,6 +295,7 @@ fn without_the_persons_rules_nothing_is_read() {
 // M2: a secret is known by what it is, not by its name
 // ---------------------------------------------------------------------------
 
+#[cfg(unix)]
 #[test]
 fn another_name_of_a_secret_never_enters() {
     let toy = toy(&[

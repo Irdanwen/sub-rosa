@@ -13,6 +13,8 @@
 //!
 //! The tests marked "head" in their comment use only what b0edba342 has, so
 //! the same text was run there and was red (`_pilot/p8-c83/pass6/head/`).
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -194,6 +196,7 @@ fn code(canary: &str, functions: usize) -> String {
 }
 
 /// Every file of the store's folder: its name, its inode and its size.
+#[cfg(unix)]
 fn listing(data: &Path) -> BTreeMap<String, (u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     super::tests::store_entries(data)
@@ -236,6 +239,7 @@ fn part_of(toy: &Toy, ctx: &Context, chunk: &str) -> PathBuf {
 /// (head) A question on a kept wiki of thirty files, nothing changed since:
 /// it writes again only the manifests, never the wiki's text (sixth pass,
 /// M9: on b0edba342 a question wrote the whole wiki again).
+#[cfg(unix)]
 #[test]
 fn m9_a_question_rewrites_only_what_changed() {
     let owned: Vec<(String, String)> = (0..30)
@@ -683,6 +687,7 @@ fn b23_a_full_disk_costs_nothing() {
 /// never less than the bytes it leaves on disk; a disk one byte short of
 /// those is refused before anything is paid; a disk with the room asked is
 /// not. For a reading, and for a question after a file changed.
+#[cfg(unix)]
 #[test]
 fn b23_the_room_asked_is_what_is_written() {
     let room_of = |data: &Path| {
@@ -830,6 +835,7 @@ fn b23_the_free_space_read_is_the_disks() {
 /// no wiki written again. Run ALONE (`SUBROSA_WIKI_ALONE=1`, `--exact`, one
 /// thread): the count is the process's.
 #[test]
+#[cfg(target_os = "macos")]
 fn b23_a_question_writes_no_trial() {
     if std::env::var_os("SUBROSA_WIKI_ALONE").is_none() {
         eprintln!("B23 rusage: skipped (run alone with SUBROSA_WIKI_ALONE=1)");
@@ -859,6 +865,7 @@ fn b23_a_question_writes_no_trial() {
     );
 }
 
+#[cfg(target_os = "macos")]
 fn disk_written() -> u64 {
     let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
     // SAFETY: this process's own id, a structure of the flavour's size.
@@ -1031,6 +1038,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 /// written again), nothing changed, then after one file changed. Every
 /// question must be answered (no refusal).
 #[test]
+#[cfg(target_os = "macos")]
 fn m9_measure_on_a_real_repository() {
     let Some(repo) = std::env::var_os("SUBROSA_WIKI_MEASURE") else {
         eprintln!("M9 measure: SUBROSA_WIKI_MEASURE not set, skipped");

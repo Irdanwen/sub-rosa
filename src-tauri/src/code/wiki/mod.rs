@@ -1321,7 +1321,9 @@ pub async fn forget_with(context: &Context, folder: &Path) -> Result<bool, AppEr
     loop {
         match store::forget(&dir, &folder)? {
             store::Forgetting::Forgot => return Ok(true),
-            store::Forgetting::Nothing | store::Forgetting::Gone => return Ok(false),
+            store::Forgetting::Nothing | store::Forgetting::Finished | store::Forgetting::Gone => {
+                return Ok(false)
+            }
             store::Forgetting::Linked => return Err(linked_error()),
             store::Forgetting::Busy if started.elapsed() < wait => {
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;

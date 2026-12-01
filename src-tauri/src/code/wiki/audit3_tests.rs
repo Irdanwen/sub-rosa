@@ -7,6 +7,7 @@
 //! it is made): "moved" is gone with the window, so a test that forbade
 //! `Check::Moved` forbids a valid citation; the lot's fourth-pass property
 //! replayed on other seeds has the fifth pass's rule as its oracle.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -804,21 +805,25 @@ fn audit3_b11_forms_that_empty_the_marks() {
     run("a folder in its place", &|person: &Path| {
         std::fs::create_dir_all(person).unwrap();
     });
-    run("a link to /dev/null", &|person: &Path| {
-        std::os::unix::fs::symlink("/dev/null", person).unwrap();
-    });
-    run("a dangling link", &|person: &Path| {
-        std::os::unix::fs::symlink(person.with_file_name("nowhere.json"), person).unwrap();
-    });
-    run("a link to itself (loop)", &|person: &Path| {
-        std::os::unix::fs::symlink(person, person).unwrap();
-    });
-    let good_for_link = good.clone();
-    run("a link to a good file (control)", &move |person: &Path| {
-        let real = person.with_file_name("real-rules.json");
-        std::fs::write(&real, &good_for_link).unwrap();
-        std::os::unix::fs::symlink(&real, person).unwrap();
-    });
+    // A link is a Unix thing to make (a link on Windows wants a privilege).
+    #[cfg(unix)]
+    {
+        run("a link to /dev/null", &|person: &Path| {
+            std::os::unix::fs::symlink("/dev/null", person).unwrap();
+        });
+        run("a dangling link", &|person: &Path| {
+            std::os::unix::fs::symlink(person.with_file_name("nowhere.json"), person).unwrap();
+        });
+        run("a link to itself (loop)", &|person: &Path| {
+            std::os::unix::fs::symlink(person, person).unwrap();
+        });
+        let good_for_link = good.clone();
+        run("a link to a good file (control)", &move |person: &Path| {
+            let real = person.with_file_name("real-rules.json");
+            std::fs::write(&real, &good_for_link).unwrap();
+            std::os::unix::fs::symlink(&real, person).unwrap();
+        });
+    }
     for line in &table {
         eprintln!("AUDIT3 B11 form: {line}");
     }
@@ -838,6 +843,7 @@ fn audit3_b11_forms_that_empty_the_marks() {
 
 /// A FIFO in the file's place: the reading waits for a writer (how long?).
 /// Unblocked by this test after 1.5 s (a writer opened and closed at once).
+#[cfg(unix)]
 #[test]
 fn audit3_b11_a_fifo_in_the_files_place() {
     let toy = toy(&[("src/app.py", PY)]);
@@ -1038,12 +1044,14 @@ fn audit3_b12_the_file_replaced_once_open() {
     assert!(again.values().all(|t| !t.contains("CANARY-SWAP-62")));
 }
 
+#[cfg(unix)]
 fn shared(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() > 1)
 }
 
 /// The lot's B12 property, on other seeds and more trees.
+#[cfg(unix)]
 #[test]
 fn audit3_b12_the_lots_property_on_other_seeds() {
     let names = [
@@ -1142,6 +1150,7 @@ fn audit3_b12_the_lots_property_on_other_seeds() {
 /// fills, simulated by this process's file size limit, RLIMIT_FSIZE, with
 /// SIGXFSZ ignored so a write past it fails with EFBIG). Run ALONE
 /// (`AUDIT3_FSIZE=1`, `--exact`, one thread): the limit is the process's.
+#[cfg(unix)]
 #[test]
 fn audit3_b14_a_store_with_room_for_the_trial_write_only() {
     if std::env::var_os("AUDIT3_FSIZE").is_none() {

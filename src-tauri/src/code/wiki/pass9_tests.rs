@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::key::{Held, WikiKey};
+use super::key::WikiKey;
 use super::pass7_tests::{ctx, ctx_key, files_of, read_folder, rt, status};
 use super::pass8_tests::{manifest_of, others, Others as World};
 use super::store;
@@ -51,11 +51,12 @@ fn tree(root: &Path) -> BTreeMap<String, String> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            // One separator on every system (a key is cut at its `/`).
             let rel = path
                 .strip_prefix(base)
                 .unwrap()
                 .to_string_lossy()
-                .into_owned();
+                .replace('\\', "/");
             let meta = std::fs::symlink_metadata(&path).unwrap();
             if meta.file_type().is_symlink() {
                 let to = std::fs::read_link(&path).unwrap();
@@ -556,10 +557,20 @@ fn b39_a_forgetting_cut_after_the_rename_leaves_none_and_the_next_one_finishes_i
         "another folder's wiki went"
     );
     // The next forgetting of the others finishes the other one's.
-    assert_eq!(left(&o, 93).len() >= 3, true);
+    assert!(left(&o, 93).len() >= 3);
+    // No wiki is kept, but the remains are cleared by the confirmed gesture
+    // and counted as what it removed (C8.3 fin, B41).
     let done = forget(&o);
-    assert_eq!(done, store::Others::default(), "nothing was kept: {done:?}");
+    assert_eq!(
+        done,
+        store::Others {
+            forgotten: 1,
+            ..store::Others::default()
+        },
+        "{done:?}"
+    );
     assert_eq!(left(&o, 93), Vec::<String>::new());
+    assert_eq!(forget(&o), store::Others::default());
     assert!(o.own_whole());
 }
 
@@ -848,13 +859,13 @@ fn b40_a_terminal_is_asked_how_many_and_how_much_and_only_yes_forgets() {
         (answer, String::from_utf8(asked).unwrap())
     };
     let (answer, asked) = ask(&args, "yes\n", true);
-    assert_eq!(answer.unwrap(), true);
+    assert!(answer.unwrap());
     assert!(asked.contains("2 other wiki(s)"), "{asked}");
     assert!(asked.contains(&format!("{expected} bytes")), "{asked}");
     for no in ["no\n", "\n", "", "nope\n", "yes please\n"] {
-        assert_eq!(ask(&args, no, true).0.unwrap(), false, "{no:?}");
+        assert!(!ask(&args, no, true).0.unwrap(), "{no:?}");
     }
-    assert_eq!(ask(&args, "Y\n", true).0.unwrap(), true);
+    assert!(ask(&args, "Y\n", true).0.unwrap());
     // A script is not asked, and says it needs `--yes`.
     let (answer, asked) = ask(&args, "yes\n", false);
     assert_eq!(answer.unwrap_err().code, "code_wiki_unconfirmed");
@@ -863,7 +874,7 @@ fn b40_a_terminal_is_asked_how_many_and_how_much_and_only_yes_forgets() {
     let mut with_yes = args.clone();
     with_yes.yes = true;
     let (answer, asked) = ask(&with_yes, "", false);
-    assert_eq!(answer.unwrap(), true);
+    assert!(answer.unwrap());
     assert_eq!(asked, "");
     nothing_went(&o);
 }
@@ -1004,4 +1015,217 @@ fn b38_two_forgettings_at_once_forget_each_wiki_once() {
         );
         assert!(o.own_whole(), "round {round}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The end of the lot (C8.3 fin): B41 and B44
+// ---------------------------------------------------------------------------
+
+/// Cuts every forgetting at `step`, as a crash would (the hook is removed by
+/// the caller).
+fn cut_every_forgetting_at(o: &World, step: &'static str) {
+    store::on_forget_step(
+        &o.f.folder,
+        Some(Box::new(move |label, _key| {
+            if label == step {
+                Err("cut".into())
+            } else {
+                Ok(())
+            }
+        })),
+    );
+}
+
+/// (B41) What a forgetting of ANOTHER key's wiki cut short leaves (its mark,
+/// its state, its parts) is no wiki, but it is counted, told by the status
+/// and cleared by the same confirmed gesture as a wiki, never without it. The
+/// ninth pass counted manifests only: the dock offered nothing and the
+/// remains stayed until a wiki of the folder came to be forgotten again.
+#[cfg(unix)]
+#[test]
+fn b41_the_remains_of_a_cut_forgetting_of_another_key_are_counted_and_cleared_when_confirmed() {
+    let o = others();
+    cut_every_forgetting_at(&o, "renamed");
+    let cut = forget(&o);
+    store::on_forget_step(&o.f.folder, None);
+    assert_eq!(cut.failed, 2, "{cut:?}");
+    for seed in [92u8, 93] {
+        assert!(!manifest_of(&o, seed, &o.f.folder), "{seed}: a manifest");
+        assert!(left(&o, seed).len() >= 3, "{seed}: no remains");
+    }
+    // Counted, with what they take, and told by the status (the dock's
+    // button shows on this count).
+    let found = store::others_found(&o.f.data, &o.f.folder, Some(&dir_of(&o, 91)));
+    assert_eq!(found.count, 2, "{found:?}");
+    let kept: u64 = [92u8, 93]
+        .iter()
+        .map(|seed| {
+            let id = store::folder_id(&o.f.folder);
+            files_of(&dir_of(&o, *seed))
+                .iter()
+                .filter(|(name, _)| name.contains(&id) && !name.ends_with(".lock"))
+                .map(|(_, bytes)| bytes.len() as u64)
+                .sum::<u64>()
+        })
+        .sum();
+    assert_eq!(found.bytes, kept, "the bytes told are the remains' bytes");
+    let mine = ctx(&o.f, o.reader.clone(), o.embedder.clone(), 91);
+    assert_eq!(status(&mine, &o.f.folder).wiki.other_wikis, 2);
+    // A status of this key never touches another key's folder.
+    assert!(left(&o, 92).len() >= 3 && left(&o, 93).len() >= 3);
+    // Without the person's yes, nothing goes.
+    let before = tree(&o.f.data);
+    let refused = rt().block_on(super::forget_others_with(&mine, &o.f.folder, false));
+    assert!(refused.is_err());
+    assert_eq!(
+        tree(&o.f.data),
+        before,
+        "an unconfirmed gesture removed something"
+    );
+    // With it, the remains are cleared as a wiki is, and counted so.
+    let done = forget(&o);
+    assert_eq!(done.forgotten, 2, "{done:?}");
+    assert_eq!((done.failed, done.busy, done.linked), (0, 0, 0), "{done:?}");
+    for seed in [92u8, 93] {
+        assert_eq!(left(&o, seed), Vec::<String>::new(), "{seed}");
+    }
+    assert_eq!(
+        store::others_found(&o.f.data, &o.f.folder, Some(&dir_of(&o, 91))).count,
+        0
+    );
+    assert!(
+        manifest_of(&o, 92, &o.other_folder),
+        "another folder's wiki"
+    );
+    assert!(o.own_whole());
+}
+
+/// (B41) A mark that is a link is remains too, and clearing it removes the
+/// link and never its target.
+#[cfg(unix)]
+#[test]
+fn b41_a_mark_that_is_a_link_is_cleared_and_its_target_is_left() {
+    let o = others();
+    let id = store::folder_id(&o.f.folder);
+    let d93 = dir_of(&o, 93);
+    for name in left(&o, 93) {
+        std::fs::remove_file(d93.join(name)).unwrap();
+    }
+    let v = victim(o.f.data.parent().unwrap(), &o.f.folder);
+    let target = v.join(format!("{id}.wiki"));
+    std::os::unix::fs::symlink(&target, d93.join(format!(".forgetting-{id}"))).unwrap();
+    let before = tree(&v);
+    let found = store::others_found(&o.f.data, &o.f.folder, Some(&dir_of(&o, 91)));
+    assert_eq!(found.count, 2, "{found:?}");
+    let done = forget(&o);
+    assert_eq!(done.forgotten, 2, "{done:?}");
+    assert_eq!(left(&o, 93), Vec::<String>::new());
+    assert_eq!(tree(&v), before, "the target of the link was touched");
+    assert!(o.own_whole());
+}
+
+/// (B41) The folder's own forgetting still says nothing was kept when it
+/// only cleared remains: `false`, as before.
+#[cfg(unix)]
+#[test]
+fn b41_clearing_the_remains_of_the_own_folder_says_nothing_was_kept() {
+    let o = others();
+    cut_every_forgetting_at(&o, "renamed");
+    let own = ctx(&o.f, o.reader.clone(), o.embedder.clone(), 91);
+    assert!(rt()
+        .block_on(super::forget_with(&own, &o.f.folder))
+        .is_err());
+    store::on_forget_step(&o.f.folder, None);
+    assert!(left(&o, 91).len() >= 3, "the cut left no remains");
+    let said = rt()
+        .block_on(super::forget_with(&own, &o.f.folder))
+        .unwrap();
+    assert!(!said, "remains were told as a wiki forgotten");
+    assert_eq!(left(&o, 91), Vec::<String>::new());
+}
+
+/// (B44, h5) The lock file of another key's folder is a link: it is never
+/// followed (no `O_NOFOLLOW` would make a file where it points, or write to
+/// the one there). The folder is counted failed, the other is forgotten.
+#[cfg(unix)]
+#[test]
+fn b44_a_lock_file_that_is_a_link_is_never_followed() {
+    for dangling in [true, false] {
+        let o = others();
+        let id = store::folder_id(&o.f.folder);
+        let outside = o.f.data.parent().unwrap().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let foreign = outside.join("foreign.lock");
+        if !dangling {
+            std::fs::write(&foreign, b"FOREIGN").unwrap();
+        }
+        let lock = dir_of(&o, 92).join(format!("{id}.lock"));
+        let _ = std::fs::remove_file(&lock);
+        std::os::unix::fs::symlink(&foreign, &lock).unwrap();
+        let own = tree(&dir_of(&o, 91));
+        let done = forget(&o);
+        if dangling {
+            assert!(!foreign.exists(), "a file was made through the link");
+        } else {
+            assert_eq!(std::fs::read(&foreign).unwrap(), b"FOREIGN");
+        }
+        assert_eq!((done.forgotten, done.failed), (1, 1), "{done:?}");
+        assert!(
+            manifest_of(&o, 92, &o.f.folder),
+            "the wiki behind the link went"
+        );
+        assert!(!manifest_of(&o, 93, &o.f.folder));
+        assert_eq!(tree(&dir_of(&o, 91)), own);
+        assert!(o.own_whole());
+    }
+}
+
+/// (B44, m1d) A link is listed, then a real folder takes its place before
+/// it is opened: the listing refused a link, so it is counted as one, and
+/// nothing is touched. Without the refusal at the listing the open would
+/// find a real folder, which is not the entry listed: the same safety, but
+/// told as a folder that went. The two layers are not equivalent for the
+/// count, and this is the test that tells them apart. (The swap runs at the
+/// step `listed`, which a link refused at the listing never reaches: it is
+/// there for the code that lets a link through, and never fires otherwise.)
+#[cfg(unix)]
+#[test]
+fn b44_a_link_listed_and_then_replaced_by_a_real_folder_is_counted_as_a_link() {
+    let o = others();
+    let v = victim(o.f.data.parent().unwrap(), &o.f.folder);
+    let aside = replace_by_link(&o, 93, &v, "aside93");
+    let d93 = dir_of(&o, 93);
+    let (back, gone) = (aside, d93);
+    let swapped = Arc::new(AtomicBool::new(false));
+    let flag = swapped.clone();
+    store::on_forget_step(
+        &o.f.folder,
+        Some(Box::new(move |step, key| {
+            if step == "listed"
+                && Some(key) == gone.file_name()
+                && !flag.swap(true, Ordering::SeqCst)
+            {
+                std::fs::remove_file(&gone).unwrap();
+                std::fs::rename(&back, &gone).unwrap();
+            }
+            Ok(())
+        })),
+    );
+    let (victim_before, own_before) = (tree(&v), tree(&dir_of(&o, 91)));
+    let done = forget(&o);
+    store::on_forget_step(&o.f.folder, None);
+    assert_eq!(
+        tree(&v),
+        victim_before,
+        "a file outside the store was touched"
+    );
+    assert_eq!(tree(&dir_of(&o, 91)), own_before);
+    assert_eq!(
+        done.linked,
+        1,
+        "told as something else than a link (swapped: {}): {done:?}",
+        swapped.load(Ordering::SeqCst)
+    );
+    assert_eq!(done.forgotten, 1, "{done:?}");
+    assert!(o.own_whole());
 }

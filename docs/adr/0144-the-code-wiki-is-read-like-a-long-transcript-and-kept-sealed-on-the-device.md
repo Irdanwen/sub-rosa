@@ -989,8 +989,9 @@ closed by the shape of the code, not by more checks around it.
   of the single mutants, `m1d` (the listing does not refuse a link) and `m1e`
   (`fstatat` follows links): `m1e` is killed by a direct test of the listing
   (`layer_tests`), `m1d` is an argued equivalence (same result by the open's
-  refusal) and the double mutants `m1ad`, `m1ae` (with `O_NOFOLLOW` removed
-  too) are killed, which shows each layer is needed.
+  refusal; **corrected in the tenth pass below: the same safety, not the
+  same count**) and the double mutants `m1ad`, `m1ae` (with `O_NOFOLLOW`
+  removed too) are killed, which shows each layer is needed.
 - **B37, no guess about whose wiki is whose.** Without a key held or a
   pointer to a folder that is there, `forget --others` and the dock refuse
   ("this program does not know which of the wikis is its own") and erase
@@ -1015,3 +1016,47 @@ Windows build of this branch does not compile at all (errors in
 `hermes_bridge/sandbox_profile*`, `code/cli/engine_run`, `acp/opencode`, none
 in the wiki): the non-Unix variant of the store's `at` module, a plain
 path-based fallback, is **not verified**.
+
+## Addendum 2026-12-01: the end of the lot, a short mechanical pass (tenth pass)
+
+The independent check of the ninth pass (`_pilot/audit-c83/rapport-pass8.md`,
+9.4 of 10, no medium or high defect) asked for one short pass, then closing.
+The code that erases was not audited again. Four low points:
+
+- **`m1d` is not an equivalence.** The ninth pass wrote that a link the
+  listing does not refuse is refused by the open (`O_NOFOLLOW`) "with the
+  same result". For every link present since the listing that is true. It is
+  not for a link listed and then replaced by a real folder before the open:
+  with the listing's refusal the entry is counted as a link (`Linked`);
+  without it the open succeeds on the new folder, which is not the entry
+  listed, and the identity check says `Gone`. **Same safety (no file is
+  touched either way), different count, in a narrow race.** The two layers
+  are both kept, and a test tells them apart
+  (`b44_a_link_listed_and_then_replaced_by_a_real_folder_is_counted_as_a_link`),
+  which kills `m1d` (called `m1dx` by the audit). The sentence of
+  `confirmed()` that the count told is "never more than what a forgetting
+  removes" was wrong too (a wiki can appear between the question and the
+  yes): it now says what is true, and `forgot_others` tells what went.
+- **`h5`, a lock file that is a link.** The protection existed (`O_NOFOLLOW`
+  on the `.lock`), no test guarded it. `b44_a_lock_file_that_is_a_link_is_never_followed`
+  does, for a dangling link and for one to a file.
+- **B41, the remains of a forgetting cut short under ANOTHER key.** They
+  were neither counted nor offered: `others_found` counted manifests only,
+  so the dock's button never showed for them, and only a new `forget
+  --others` finished them. They now count with the wikis (a `.forgetting-*`
+  mark beside the folder's id, or a wiki), their bytes included, so the
+  status tells them and the dock offers the gesture. They are cleared by
+  the same confirmed gesture as a wiki and never without it (a status
+  finishes the program's own folder only). `Forgetting::Finished` says a
+  forgetting only cleared remains; `forget_others` counts it among the
+  `forgotten`, and the folder's own `forget` still answers `false` for it
+  ("no wiki was kept").
+- **B43, the old tests were not portable.** Tests that are Unix by nature
+  (modes, FIFOs, `RLIMIT_FSIZE`, hard-link counts, inodes) are `cfg(unix)`;
+  the macOS-only disk measure (`proc_pid_rusage`) is `cfg(target_os = "macos")`
+  and no longer breaks Linux; the others are made portable (the separator of
+  a key, a lock file another handle holds).
+
+**Measures.** Clippy green in the default build and in `code-cli`, library
+and tests (`--all-targets`). The mutants of this pass: see
+`_pilot/p8-c83/rapport-fin.md`.

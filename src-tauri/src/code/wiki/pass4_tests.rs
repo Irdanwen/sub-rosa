@@ -9,6 +9,7 @@
 //! - B11: a rules file that cannot be read stops the reading.
 //! - B12, B13, B15, B16: a file of more than one name never enters.
 //! - B14: the store before the spending.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -405,6 +406,7 @@ fn m5_a_trusted_projects_mark_holds_in_the_run_the_cli_wiki_and_the_dock() {
 /// Every way a rules file cannot be read: the reading, the question and
 /// the status are refused with the file (and the line when it is known),
 /// nothing is paid, and nothing is read without the marks.
+#[cfg(unix)]
 #[test]
 fn b11_an_unreadable_rules_file_stops_the_reading() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -492,6 +494,7 @@ fn b11_an_unreadable_rules_file_stops_the_reading() {
 // ---------------------------------------------------------------------------
 
 /// Whether `path` has more than one name now.
+#[cfg(unix)]
 fn shared(path: &Path) -> bool {
     use std::os::unix::fs::MetadataExt as _;
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() > 1)
@@ -502,6 +505,7 @@ fn shared(path: &Path) -> bool {
 /// hard link is made between the walk and the reading (to the file being
 /// opened, or to one not read yet), no file sharing its inode enters; each
 /// one left out is said in the status, unread.
+#[cfg(unix)]
 #[test]
 fn b12_no_file_of_several_names_ever_enters() {
     let names = ["a.py", "b.md", "c.txt", "d.rs", "notes.md", "e.json"];
@@ -622,6 +626,7 @@ fn b12_no_file_of_several_names_ever_enters() {
 /// late link to `.env` and to a marked file, a hard link to a gitignored
 /// file, two names of an ordinary file. None enters, the status says
 /// them, and no model is sent their text.
+#[cfg(unix)]
 #[test]
 fn b12_the_audits_hard_links_never_enter_and_are_said() {
     let toy = toy(&[
@@ -724,6 +729,7 @@ fn b12_the_audits_hard_links_never_enter_and_are_said() {
 /// refuses writing): the reading and the question are refused with the
 /// cause before any model is asked, again and again; once it can be
 /// written, the reading goes on, and the trial write leaves nothing.
+#[cfg(unix)]
 #[test]
 fn b14_a_reading_the_store_cannot_keep_is_never_paid() {
     use std::os::unix::fs::PermissionsExt as _;

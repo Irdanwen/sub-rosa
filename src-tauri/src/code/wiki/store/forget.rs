@@ -3,7 +3,9 @@
 //! to a folder that is not the wiki's.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use serde::Serialize;
 
@@ -15,8 +17,12 @@ pub enum Forgetting {
     /// A wiki was kept there and is gone.
     Forgot,
     /// None was kept (a forgetting an earlier run did not finish, if there
-    /// was one, is finished).
+    /// was one, is finished by a status).
     Nothing,
+    /// None was kept, but what a forgetting cut short had left (its mark,
+    /// its state, its parts) was cleared now, when the person asked to
+    /// forget (C8.3 fin, B41).
+    Finished,
     /// Another process holds the wiki's lock: left as it is.
     Busy,
     /// The key's folder is a link (or was made one while looking): never
@@ -29,7 +35,8 @@ pub enum Forgetting {
 /// What forgetting the other keys' wikis of a folder did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Others {
-    /// Wikis removed, one for each other key's folder that kept one.
+    /// Wikis removed, one for each other key's folder that kept one, and
+    /// the remains of a forgetting cut short that were cleared (B41).
     pub forgotten: usize,
     /// Wikis left because another process was writing them at that moment.
     pub busy: usize,
@@ -45,7 +52,9 @@ pub struct Others {
 /// told it before they ask to forget it (ninth pass, B40).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Found {
-    /// Wikis kept under other keys.
+    /// Wikis kept under other keys, and the remains of a forgetting cut
+    /// short under other keys (C8.3 fin, B41): the person is told of both,
+    /// and the same confirmed gesture clears both.
     pub count: usize,
     /// What they take on disk.
     pub bytes: u64,
@@ -204,6 +213,9 @@ fn forget_named(
     if !kept && !half {
         return Ok(Forgetting::Nothing);
     }
+    // Only the remains of a forgetting, no wiki: clearing them is what the
+    // person asked for, and it is told apart from "nothing was kept".
+    let remains_only = !kept && half;
     let lock = std::ffi::OsString::from(format!("{id}.lock"));
     let Some(_held) = dir.lock(&lock).map_err(failed)? else {
         return Ok(Forgetting::Busy);
@@ -220,7 +232,11 @@ fn forget_named(
             .stat(&manifest)
             .is_ok_and(|stat| stat.kind == at::Kind::File)
     {
-        return Ok(Forgetting::Nothing);
+        return Ok(if remains_only && mode == Mode::Forget {
+            Forgetting::Finished
+        } else {
+            Forgetting::Nothing
+        });
     }
     dir.rename(&manifest, OsStr::new(&marker)).map_err(failed)?;
     step(folder, "renamed", name)?;
@@ -282,7 +298,11 @@ pub fn others_found(data_dir: &Path, folder: &Path, own: Option<&Path>) -> Found
         }
         let kept = std::fs::symlink_metadata(manifest_at(&dir, folder))
             .is_ok_and(|meta| meta.file_type().is_file());
-        if !meta.is_dir() || !kept {
+        // What a forgetting cut short left (its mark, whatever it is, as
+        // the forgetting itself takes it): counted as one more thing to
+        // clear, never as a wiki another program could read (B41).
+        let half = std::fs::symlink_metadata(dir.join(forgetting_name(&id))).is_ok();
+        if !meta.is_dir() || !(kept || half) {
             continue;
         }
         found.count += 1;
@@ -293,6 +313,7 @@ pub fn others_found(data_dir: &Path, folder: &Path, own: Option<&Path>) -> Found
             let file_name = file.file_name().to_string_lossy().into_owned();
             let ours = file_name == format!("{id}.wiki")
                 || file_name == format!("{id}.state")
+                || file_name == forgetting_name(&id)
                 || part_name_is_ours(&file_name, &id);
             if let (true, Ok(meta)) = (ours, file.metadata()) {
                 if meta.file_type().is_file() {
@@ -332,7 +353,7 @@ pub fn forget_others(data_dir: &Path, folder: &Path, own: &Path) -> Result<Other
     names.sort();
     for name in names {
         match forget_named(&root, &name, folder, Mode::Forget) {
-            Ok(Forgetting::Forgot) => done.forgotten += 1,
+            Ok(Forgetting::Forgot | Forgetting::Finished) => done.forgotten += 1,
             Ok(Forgetting::Busy) => done.busy += 1,
             Ok(Forgetting::Linked) => done.linked += 1,
             Ok(Forgetting::Nothing | Forgetting::Gone) => {}
@@ -378,6 +399,9 @@ mod at {
         CString::new(name.as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
     }
 
+    // The widths of `st_dev` and `st_ino` differ by system (a cast that is
+    // an identity on one is a widening on the other).
+    #[allow(clippy::unnecessary_cast)]
     fn stat_of(raw: &libc::stat) -> Stat {
         let mode = u32::from(raw.st_mode) & u32::from(libc::S_IFMT);
         let kind = if mode == u32::from(libc::S_IFDIR) {
@@ -680,7 +704,10 @@ mod at {
 /// folder is refused by the open, a link that the listing missed fails the
 /// identity check), so no test of the whole forgetting can tell one layer
 /// from the other: these two can.
-#[cfg(all(test, unix))]
+// Two attributes, not `all(test, unix)`: clippy's allowance of `unwrap` in
+// tests knows a plain `cfg(test)` only.
+#[cfg(test)]
+#[cfg(unix)]
 mod layer_tests {
     use super::at;
     use std::ffi::OsStr;

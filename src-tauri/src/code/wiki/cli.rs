@@ -201,8 +201,9 @@ fn stdin_is_terminal() -> bool {
 /// Whether the person said yes to forgetting the other wikis: `--yes`, or an
 /// answer at a terminal after being told how many there are and how much
 /// they take. Neither (a script without `--yes`) is a refusal, said. The
-/// count is of what a forgetting would remove, which is never more than what
-/// is told.
+/// count is of what a forgetting would remove at the time it is asked; a
+/// wiki that appears between the question and the yes is forgotten too, and
+/// the forgetting says what it removed.
 pub(super) fn confirmed(
     args: &WikiArgs,
     context: &super::Context,

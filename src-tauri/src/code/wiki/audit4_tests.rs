@@ -5,6 +5,7 @@
 //! files stops at its first failed periodic save). Taken as the auditor
 //! wrote them (`_pilot/audit-c83/d/audit4_tests.rs`), with only the helpers
 //! the four need.
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -219,6 +220,7 @@ fn no_rules(toy: &Toy) {
     );
 }
 
+#[cfg(unix)]
 fn chmod(path: &Path, mode: u32) {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -379,6 +381,7 @@ fn audit4_m7_a_top_level_file_marked_after_the_reading() {
 /// with the key and without it; then every file comes back as it was: no
 /// page is withheld any more; and a second reading keeps the property.
 /// Seed: drawn and printed (`AUDIT4_SEED` replays one).
+#[cfg(unix)]
 #[test]
 fn audit4_m7_every_derived_page_keeps_all_its_sources() {
     let seed: u64 = std::env::var("AUDIT4_SEED")
@@ -659,6 +662,7 @@ fn audit4_m7_every_derived_page_keeps_all_its_sources() {
 
 /// Twenty files, the store closed at the first map call: the reading stops
 /// at its first PERIODIC save (after eight pages), never maps every file.
+#[cfg(unix)]
 #[test]
 fn audit4_b18_a_reading_of_many_files_stops_at_its_first_failed_save() {
     let owned: Vec<(String, String)> = (0..20)

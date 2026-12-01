@@ -320,11 +320,15 @@ pub(super) fn files_of(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     entries
         .flatten()
         .filter(|e| e.metadata().is_ok_and(|m| m.is_file()))
-        .map(|e| {
-            (
-                e.file_name().to_string_lossy().into_owned(),
-                std::fs::read(e.path()).unwrap(),
-            )
+        // A lock file that another handle holds cannot be read under
+        // Windows: it is left out (it is no part of a wiki).
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            match std::fs::read(e.path()) {
+                Ok(bytes) => Some((name, bytes)),
+                Err(_) if cfg!(windows) && name.ends_with(".lock") => None,
+                Err(error) => panic!("{name} cannot be read: {error}"),
+            }
         })
         .collect()
 }

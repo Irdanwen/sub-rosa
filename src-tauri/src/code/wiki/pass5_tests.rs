@@ -12,6 +12,7 @@
 //!   are said by the status, a reading and an answer's note.
 //! - B22: a name made between the two questions of a file's names, and a
 //!   file of two names left out unread (a FIFO, whose reading shows).
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -456,6 +457,7 @@ fn ops_toy() -> Toy {
 /// wiki wrote from it, in clear or in a summary, goes to a model or to the
 /// embeddings any more, and the state counts the pages withheld, with or
 /// without the key, until a reading writes them again.
+#[cfg(unix)]
 #[test]
 fn m7_a_file_that_left_the_snapshot_leaves_nothing_of_it() {
     for shape in ["marked", "a second name", "unreadable", "removed"] {
@@ -711,6 +713,7 @@ fn m8_trials_made_together_never_meet() {
 /// app writes for no rules (`{"rules": []}`, however spaced) are no rules;
 /// any other file that does not follow the shape, a link to nothing
 /// included, stops the reading. The run sees the same file as unreadable.
+#[cfg(unix)]
 #[test]
 fn b17_only_the_apps_own_shape_of_no_rules_is_no_rules() {
     let entry = serde_json::json!({"tool": "secret_file", "pattern": "ops/prod-notes.txt", "action": "deny"});
@@ -793,6 +796,7 @@ fn b17_only_the_apps_own_shape_of_no_rules_is_no_rules() {
 /// call shuts its folder): the reading stops at the first save, returns the
 /// cause, writes no folder's page and no architecture, and counts what it
 /// paid; once the store opens again, a reading keeps what it reads.
+#[cfg(unix)]
 #[test]
 fn b18_a_save_that_fails_stops_the_reading() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -988,6 +992,7 @@ fn b22_a_name_made_between_the_two_questions_is_seen() {
 /// FIFO is read. Read under one name (the control), the bytes are taken;
 /// under two, the file is left out and the bytes are still in the pipe:
 /// left out without being read.
+#[cfg(unix)]
 #[test]
 fn b22_a_file_of_two_names_is_left_out_unread() {
     use std::os::unix::fs::OpenOptionsExt as _;
