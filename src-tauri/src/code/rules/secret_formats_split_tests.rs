@@ -682,6 +682,35 @@ fn v3_exempts_only_the_exact_public_forms() {
     }
 }
 
+/// D13-6, at the deduplication itself (L222): `Kept::add` of distinct values,
+/// four times as many, takes about four times as long, not sixteen. The
+/// fastest of five runs of each size, so a loaded machine does not decide.
+#[test]
+fn the_index_of_kept_values_is_linear() {
+    let fastest = |count: usize| {
+        let values: Vec<String> = (0..count).map(|i| format!("Tok{i:012}AbCdEfGh")).collect();
+        (0..5)
+            .map(|_| {
+                let mut kept = Kept::new(1);
+                let started = std::time::Instant::now();
+                for value in &values {
+                    kept.add(value, |_| true);
+                }
+                assert_eq!(kept.values.len(), count);
+                started.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let small = fastest(4_000);
+    let large = fastest(16_000);
+    eprintln!("kept: 4000 {small:?}, 16000 {large:?}");
+    assert!(
+        large < small.max(std::time::Duration::from_millis(1)) * 10,
+        "{small:?} {large:?}"
+    );
+}
+
 /// D13-6: the values kept are deduplicated in linear time: 256 KiB of
 /// distinct pairs.
 #[test]

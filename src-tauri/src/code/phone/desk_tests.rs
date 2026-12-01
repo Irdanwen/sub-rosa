@@ -1499,6 +1499,18 @@ async fn a_replay_or_another_desks_run_publishes_no_refusal() {
     let b = bench().await;
     let turn = say(&b, SAY, "Run the tests").await;
     assert_eq!(approvals_desk::settle(&b.desk, now()).await.unwrap(), 1);
+    // The turn is accepted and not handed over yet: a replay of its decision
+    // must not tell the phone it was refused.
+    let first = decision_of(&b.desk, &turn).await;
+    let mut early = row_of(&b.desk, "code_approval_decisions", &first).await;
+    early.insert("id".into(), Value::String(uuid::Uuid::new_v4().to_string()));
+    insert(&b.desk, "code_approval_decisions", &early).await;
+    approvals_desk::settle(&b.desk, now()).await.unwrap();
+    assert_eq!(
+        outcome_of(&b.desk, &turn).await,
+        None,
+        "a replay says nothing"
+    );
     offer(&turn, &b.run, true);
     assert!(take(&turn));
     handed_over(&b.desk, &turn, true).await;

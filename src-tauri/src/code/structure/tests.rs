@@ -1423,4 +1423,16 @@ fn the_mcp_scripts_are_replaced_whole_never_written_through() {
     let blocked = dir.path().join("script.py").join("inside");
     assert!(mcp::replace_file(&blocked, b"new").is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "kept");
+    // A replacement that fails after the new file was written leaves no
+    // temporary file behind: here a folder stands at the script's name.
+    let stuck = dir.path().join("stuck.py");
+    std::fs::create_dir_all(stuck.join("inside")).unwrap();
+    assert!(mcp::replace_file(&stuck, b"new").is_err());
+    assert!(stuck.join("inside").exists());
+    let temporary: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(temporary.is_empty(), "{temporary:?}");
 }

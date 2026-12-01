@@ -1674,3 +1674,7 @@ pub use verified::VerifiedEntry;
 #[cfg(test)]
 #[path = "repo_git_tests.rs"]
 mod tests;
+
+#[cfg(all(test, windows))]
+#[path = "repo_git_windows_tests.rs"]
+mod windows_tests;

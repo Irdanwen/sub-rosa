@@ -537,11 +537,10 @@ fn a_runs_folders_are_new_and_the_configuration_installs_nothing() {
 /// and the run that just ended stays whatever its age.
 #[test]
 fn the_kept_databases_of_old_runs_are_tidied_away() {
-    let root = tempfile::tempdir().unwrap();
     let now = std::time::SystemTime::now();
     let day = std::time::Duration::from_secs(24 * 3600);
-    let make = |name: &str, age: std::time::Duration| {
-        let dir = root.path().join(name);
+    let make = |root: &std::path::Path, name: &str, age: std::time::Duration| {
+        let dir = root.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("opencode.db"), b"db").unwrap();
         std::fs::File::open(&dir)
@@ -550,31 +549,40 @@ fn the_kept_databases_of_old_runs_are_tidied_away() {
             .unwrap();
         dir
     };
-    // Twenty-five runs, a minute apart, the newest first named `n00`.
+    // The rank: twenty-five runs, a minute apart, the newest first named
+    // `n00`. The twenty newest stay, the five others go.
+    let root = tempfile::tempdir().unwrap();
     let recent: Vec<_> = (0..25)
         .map(|n| {
             make(
+                root.path(),
                 &format!("n{n:02}"),
                 std::time::Duration::from_secs(60 * (n + 1)),
             )
         })
         .collect();
-    // One that is old and would rank among the newest if it were not.
-    let old = make("ancient", 40 * day);
-    // The run that just ended: older than the limit, kept all the same.
-    let ending = make("ending", 90 * day);
-    // A link is never followed, nor removed as a run.
-    let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("precious"), b"x").unwrap();
-    std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
-    tidy_kept(root.path(), "ending", now);
+    tidy_kept(root.path(), "n00", now);
     for dir in &recent[..KEPT_RUNS] {
         assert!(dir.exists(), "{}", dir.display());
     }
     for dir in &recent[KEPT_RUNS..] {
         assert!(!dir.exists(), "{}", dir.display());
     }
-    assert!(!old.exists(), "a run past its days goes");
+    // The age: a run older than the limit goes although its rank is high,
+    // one just inside the limit stays, and the run that just ended stays
+    // whatever its age.
+    let root = tempfile::tempdir().unwrap();
+    let young = make(root.path(), "young", 60 * std::time::Duration::from_secs(1));
+    let inside = make(root.path(), "inside", day * (KEPT_DAYS as u32 - 1));
+    let ancient = make(root.path(), "ancient", day * (KEPT_DAYS as u32 + 10));
+    let ending = make(root.path(), "ending", day * 90);
+    // A link is never followed, nor removed as a run.
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("precious"), b"x").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+    tidy_kept(root.path(), "ending", now);
+    assert!(young.exists() && inside.exists());
+    assert!(!ancient.exists(), "a run past its days goes");
     assert!(ending.exists(), "the run that just ended stays");
     assert!(outside.path().join("precious").exists());
     assert!(root.path().join("link").exists());
