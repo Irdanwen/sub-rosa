@@ -19,7 +19,6 @@
 //!   as forgotten, no in-process lock).
 #![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
-
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
