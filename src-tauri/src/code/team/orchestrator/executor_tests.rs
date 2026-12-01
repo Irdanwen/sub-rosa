@@ -214,9 +214,7 @@ async fn a_cost_the_run_leaves_incomplete_is_reported_as_unknown() {
 }
 
 fn line(seq: u32, body: &str) -> String {
-    format!(
-        r#"{{"schema":1,"run_id":"run-9","seq":{seq},"at":"2026-11-30T10:00:00.000Z",{body}}}"#
-    )
+    format!(r#"{{"schema":1,"run_id":"run-9","seq":{seq},"at":"2026-11-30T10:00:00.000Z",{body}}}"#)
 }
 
 /// The lines a run writes: it started (resumed, or not), said its answer,
@@ -297,7 +295,11 @@ fn the_run_is_asked_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() 
 fn a_runs_cost_is_what_it_added_to_the_run_and_its_tokens_are_kept() {
     // The run's cost is cumulative: this turn cost what it added.
     let out = super::executor::read(&run_lines("kimi-k2-7-code", true, true));
-    assert!((out.cost_usd.unwrap() - 0.20).abs() < 1e-9, "{:?}", out.cost_usd);
+    assert!(
+        (out.cost_usd.unwrap() - 0.20).abs() < 1e-9,
+        "{:?}",
+        out.cost_usd
+    );
     assert_eq!(out.reply.as_deref(), Some("Done, see the note."));
     assert_eq!(out.session.as_deref(), Some("run-9"));
     assert_eq!(out.input_tokens, Some(900));
@@ -348,9 +350,7 @@ async fn a_turn_without_a_runtime_place_makes_no_run_and_bills_nothing() {
     assert_eq!(held.len(), MAX_TEAM_RUNTIMES, "the team holds no more");
     assert_eq!(team_runtimes(), MAX_TEAM_RUNTIMES);
     let operator = AppOperator::new("/data".into(), None);
-    let out = operator
-        .run(&call("lead", "claude-opus-5-5", None))
-        .await;
+    let out = operator.run(&call("lead", "claude-opus-5-5", None)).await;
     assert_eq!(out.cost_usd, Some(0.0), "nothing ran, nothing billed");
     assert_eq!(out.error.as_deref(), Some(drive::NO_RUNTIME_PLACE));
     drop(held);

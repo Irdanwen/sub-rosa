@@ -357,6 +357,12 @@ pub(crate) fn admits(running: usize) -> bool {
     running < MAX_CODE_RUNTIMES
 }
 
+/// Whether a chat's runtime may start with `chats` running and `team` held
+/// by a team's turns: the two count together (lot C7.6, pass 2).
+pub(crate) fn chat_admits(chats: usize, team: usize) -> bool {
+    admits(chats + team)
+}
+
 /// The most runtimes a team's turns hold at once (lot C7.6, pass 2): one
 /// place is always left to a chat in Code mode, so a team never starves the
 /// chat the person has open, and the two together never pass
@@ -512,7 +518,7 @@ async fn connect(
             }
             // A dead runtime frees its place (D12).
             purge_dead();
-            if !admits(lock(&RUNTIMES).len() + team_runtimes()) {
+            if !chat_admits(lock(&RUNTIMES).len(), team_runtimes()) {
                 return Err(AppError::new(
                     "code_runtime_limit",
                     "Two chats in Code mode already run. Turn Code mode off in one of them, then send this message again.",

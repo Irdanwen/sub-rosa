@@ -378,13 +378,9 @@ impl Operator for AppOperator {
             stop.send_modify(|count| *count += 2);
             stop
         });
-        let ran = crate::code::cli::run_in_app(
-            args,
-            call.prompt.clone(),
-            self.data_dir.clone(),
-            host,
-        )
-        .await;
+        let ran =
+            crate::code::cli::run_in_app(args, call.prompt.clone(), self.data_dir.clone(), host)
+                .await;
         let past_deadline = deadline.is_finished();
         deadline.abort();
         let run = match ran {

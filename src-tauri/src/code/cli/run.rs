@@ -551,9 +551,12 @@ async fn execute<W: Write>(
     // In the app the ledger counts every completion of the process: when it
     // counted more than the run's own proxy forwarded, what the app did
     // meanwhile is in the cost, which is then not this run's to say.
-    let shared_ledger = own_completions
-        .is_some_and(|own| budget.shared(stats, own.load(Ordering::SeqCst)));
-    let cost_incomplete = budget.cost_incomplete(stats) || shared_ledger;
+    let cost_incomplete = budget.cost_unknown(
+        stats,
+        own_completions
+            .as_ref()
+            .map(|own| own.load(Ordering::SeqCst)),
+    );
     if cost_incomplete {
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
     }
@@ -1048,13 +1051,9 @@ async fn drive<W: Write>(
         team_spawn.as_deref(),
         ctx.state.hermes_session_id.as_deref(),
     ) {
-        if let Err(error) = crate::code::team::guard::bind(
-            spawn,
-            stored,
-            role,
-            &ctx.state.run_id,
-            roster,
-        ) {
+        if let Err(error) =
+            crate::code::team::guard::bind(spawn, stored, role, &ctx.state.run_id, roster)
+        {
             return Finish::failed(format!(
                 "The team's role could not be bound to its session, so the run did not start: {}",
                 error.message
@@ -1198,19 +1197,7 @@ async fn drive<W: Write>(
                 // The runtime forked this session at a compaction: its
                 // continuation is the same role, or it would have none.
                 if let (Some((role, roster)), Some(spawn)) = (&team, team_spawn.as_deref()) {
-                    if let Some(next) =
-                        crate::code::team::guard::continuation_of(&frame, &runtime_session)
-                    {
-                        if let Err(error) = crate::code::team::guard::bind(
-                            spawn,
-                            &next,
-                            role,
-                            &ctx.state.run_id,
-                            roster,
-                        ) {
-                            eprintln!("The team's role could not follow its session: {}", error.message);
-                        }
-                    }
+                    follow_continuation(&frame, &runtime_session, spawn, role, &ctx.state.run_id, roster);
                 }
                 if let Some(request_id) = hermes_adapter::terminal_read_request(&frame) {
                     // No window, so no terminal to read: answer at once rather
@@ -1546,6 +1533,27 @@ async fn open_session(
     state.hermes_session_id =
         Some(string_field(&created, &["stored_session_id"]).unwrap_or_else(|| runtime.clone()));
     Ok(runtime)
+}
+
+/// The runtime forked a team's session at a compaction: its continuation is
+/// bound to the same role, or it would have none (lot C7.6, pass 2).
+pub(super) fn follow_continuation(
+    frame: &Value,
+    runtime_session: &str,
+    spawn: &str,
+    role: &str,
+    run_id: &str,
+    roster: &crate::code::team::roles::Roster,
+) {
+    let Some(next) = crate::code::team::guard::continuation_of(frame, runtime_session) else {
+        return;
+    };
+    if let Err(error) = crate::code::team::guard::bind(spawn, &next, role, run_id, roster) {
+        eprintln!(
+            "The team's role could not follow its session: {}",
+            error.message
+        );
+    }
 }
 
 /// Whether a run of this process may wait on the phone (lot C6.4): only in

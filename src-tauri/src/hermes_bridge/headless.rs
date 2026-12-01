@@ -638,7 +638,10 @@ pub(crate) async fn start_runtime(
     // runtime lives less.
     write_update_check_of(
         options.data_dir,
-        options.runtime.as_ref().map(|runtime| runtime.root.as_path()),
+        options
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.root.as_path()),
         &hermes_home,
     );
 
@@ -911,7 +914,10 @@ fn write_sandbox_profile_for_cli(
             working_dir: options.working_dir,
             write_grant: options.write_grant,
             jail_tmp: &jail_tmp,
-            runtime_root: options.runtime.as_ref().map(|runtime| runtime.root.as_path()),
+            runtime_root: options
+                .runtime
+                .as_ref()
+                .map(|runtime| runtime.root.as_path()),
         },
         &loopback,
         &[port],

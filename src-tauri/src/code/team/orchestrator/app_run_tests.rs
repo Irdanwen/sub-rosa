@@ -34,9 +34,8 @@ fn rig() -> Option<Rig> {
         .map(PathBuf::from)
         .or_else(|| {
             Some(
-                PathBuf::from(std::env::var_os("HOME")?).join(
-                    "Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime",
-                ),
+                PathBuf::from(std::env::var_os("HOME")?)
+                    .join("Library/Application Support/xyz.carpediem.subrosa-dev/hermes-runtime"),
             )
         })?;
     if !installed.join("runtime.json").exists() {
@@ -84,7 +83,13 @@ fn call(rig: &Rig, role: &str, resume: Option<&str>, cmds: &str) -> Call {
         seats,
         model: model_of(role).into(),
         mode: super::executor::mode_of(role),
-        tree: rig.work.path().canonicalize().unwrap().to_string_lossy().into_owned(),
+        tree: rig
+            .work
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
         prompt: format!("SCENARIO=cmds CMDS={encoded} please"),
         budget_usd: 1.0,
         resume: resume.map(str::to_string),
@@ -115,7 +120,11 @@ async fn a_builders_turn_is_made_in_the_app_and_its_run_is_kept() {
     let write = r#"[["write_file", {"path": "hello.txt", "content": "hi"}]]"#;
     let first = operator.run(&call(&rig, "builder", None, write)).await;
     assert_eq!(first.error, None, "{first:?}");
-    assert_eq!(first.model.as_deref(), Some("kimi-k2-7-code"), "the role's model");
+    assert_eq!(
+        first.model.as_deref(),
+        Some("kimi-k2-7-code"),
+        "the role's model"
+    );
     assert!(!first.incomplete, "a run alone on the ledger meters whole");
     let cost = first.cost_usd.expect("its cost is read");
     assert!(cost > 0.0 && cost < 0.01, "{cost}");
@@ -132,7 +141,11 @@ async fn a_builders_turn_is_made_in_the_app_and_its_run_is_kept() {
         .run(&call(&rig, "builder", Some(&run), write))
         .await;
     assert_eq!(second.error, None, "{second:?}");
-    assert_eq!(second.session.as_deref(), Some(run.as_str()), "the run is kept");
+    assert_eq!(
+        second.session.as_deref(),
+        Some(run.as_str()),
+        "the run is kept"
+    );
     let added = second.cost_usd.expect("its cost is read");
     assert!(
         (added - cost).abs() < 0.001,
@@ -156,7 +169,10 @@ async fn a_role_that_only_reads_is_refused_a_write_by_the_guard_not_only_by_the_
     let before = crate::code::team::guard::refusals().len();
     let out = operator.run(&call(&rig, "check_author", None, leak)).await;
     assert_eq!(out.error, None, "{out:?}");
-    assert!(!rig.work.path().join("leak.txt").exists(), "nothing written");
+    assert!(
+        !rig.work.path().join("leak.txt").exists(),
+        "nothing written"
+    );
     let refusals = crate::code::team::guard::refusals();
     assert!(
         refusals[before..]

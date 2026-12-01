@@ -329,18 +329,28 @@ fn off_the_route_a_team_session_is_refused_and_on_it_is_not_judged_again() {
 /// same role's (lot C7.6, pass 2).
 #[test]
 fn a_continuation_is_read_only_from_its_own_sessions_info_frame() {
-    let frame = |kind: &str, session: &str, stored: serde_json::Value| {
-        json!({"type": kind, "session_id": session, "payload": {"stored_session_id": stored}})
-    };
+    let frame = |kind: &str, session: &str, stored: serde_json::Value| json!({"type": kind, "session_id": session, "payload": {"stored_session_id": stored}});
     assert_eq!(
         continuation_of(&frame("session.info", "live", json!("stored-2")), "live"),
         Some("stored-2".to_string())
     );
     // Another event, another session's frame, a name that is no id, none.
-    assert_eq!(continuation_of(&frame("message.delta", "live", json!("x")), "live"), None);
-    assert_eq!(continuation_of(&frame("session.info", "other", json!("x")), "live"), None);
-    assert_eq!(continuation_of(&frame("session.info", "live", json!("")), "live"), None);
-    assert_eq!(continuation_of(&frame("session.info", "live", json!(7)), "live"), None);
+    assert_eq!(
+        continuation_of(&frame("message.delta", "live", json!("x")), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "other", json!("x")), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!("")), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!(7)), "live"),
+        None
+    );
     assert_eq!(
         continuation_of(&frame("session.info", "live", json!("a\nb")), "live"),
         None
@@ -397,7 +407,9 @@ fn a_resumed_session_is_rebound_to_its_new_runtime_but_never_to_another_role() {
         Standing::Strictest
     ));
     assert_eq!(
-        bind(&second, &session, "lead", &run, &roster).unwrap_err().code,
+        bind(&second, &session, "lead", &run, &roster)
+            .unwrap_err()
+            .code,
         "code_team_session_bound"
     );
     assert_eq!(
