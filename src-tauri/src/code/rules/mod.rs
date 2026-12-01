@@ -109,6 +109,8 @@ mod secrets_tests;
 #[cfg(test)]
 mod semantics_tests;
 #[cfg(test)]
+mod subject_tests;
+#[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
 mod trust_audit6_tests;

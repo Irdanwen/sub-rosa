@@ -159,12 +159,31 @@ pub fn names_exactly(rule: &Rule, subject: &str) -> bool {
 #[must_use]
 pub fn subject(real: &Path, root: Option<&Path>, home: &Path) -> String {
     match root.and_then(|root| real.strip_prefix(root).ok()) {
-        Some(relative) if !relative.as_os_str().is_empty() => {
-            relative.to_string_lossy().into_owned()
+        Some(relative) if !relative.as_os_str().is_empty() => slashed(relative),
+        _ => {
+            let shown = super::paths::shown(real, home);
+            // Only the forms a rule's pattern is written for (`ops/*`,
+            // `~/.ssh/*`) take the rules' separator; an absolute path stays
+            // as the platform writes it.
+            if shown.starts_with("~") {
+                slashed(&shown)
+            } else {
+                shown.to_string_lossy().into_owned()
+            }
         }
-        _ => super::paths::shown(real, home)
-            .to_string_lossy()
-            .into_owned(),
+    }
+}
+
+/// `path` written with `/` between its names, as a rule's pattern writes
+/// it: a pattern such as `ops/*` never matches `ops\.env`, which is how
+/// Windows spells the same file (the project's `secret_file` marks fell
+/// open there, asked where they deny).
+fn slashed(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text.into_owned()
     }
 }
 
