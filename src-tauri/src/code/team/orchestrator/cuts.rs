@@ -15,7 +15,11 @@
 //! - I6 at most two reprises; I7 the numbers `n` are contiguous;
 //! - I9 the cap of every role holds; I10 a card's spend is what its lines
 //!   count; I11 a card done has its decision Done;
-//! - I12 a verdict line's outcome is the one its kept judgement says.
+//! - I12 a verdict line's outcome is the one its kept judgement says;
+//! - I13 the verdict is asked once a line, and every kept judgement was asked:
+//!   the operator writes `JUDGE <line> <usd>` before each verdict it makes,
+//!   and the verifier counts those calls against the verdict lines (a
+//!   judgement kept with no call, or a line asked twice, is a violation).
 //!
 //! Two ways to run it. In the gate, [`every_point_is_cut_and_the_ledger_holds`]
 //! cuts the process in memory (the task is held at the point and aborted,
@@ -143,7 +147,10 @@ impl Effects for Chaos {
     async fn judge(&self, models: &[String], case: &Case) -> Judged {
         let held = self.roll(10) < 7;
         self.s.judged.lock().unwrap().push_back(Some(held));
-        self.note("JUDGE 0.010000000");
+        let line = super::test_support::JUDGING
+            .try_with(Clone::clone)
+            .unwrap_or_default();
+        self.note(&format!("JUDGE {line} 0.010000000"));
         kill_point!("judge_in_flight");
         self.s.judge(models, case).await
     }
@@ -315,6 +322,11 @@ pub async fn verify(dir: &Path) -> Vec<String> {
             bad.push(format!("I1 call made twice for line {}", call.0));
         }
     }
+    let judged: Vec<&str> = log
+        .lines()
+        .filter_map(|line| line.strip_prefix("JUDGE "))
+        .filter_map(|rest| rest.split(' ').next())
+        .collect();
     let Ok(snapshot) = ledger::load(&pool, "m1").await else {
         return bad;
     };
@@ -397,6 +409,30 @@ pub async fn verify(dir: &Path) -> Vec<String> {
                 "I12 verdict line {} settled {:?} against {other:?}",
                 line.id, line.outcome
             )),
+        }
+    }
+    // I13: the verdict's calls against the verdict lines.
+    let mut asked = HashSet::new();
+    for line in &judged {
+        if !asked.insert(*line) {
+            bad.push(format!("I13 the verdict of line {line} was asked twice"));
+        }
+        if by_id.get(*line).is_none_or(|l| l.role != "verdict") {
+            bad.push(format!(
+                "I13 a verdict was asked for {line}, no verdict line"
+            ));
+        }
+    }
+    for line in snapshot.lines.iter().filter(|l| {
+        l.role == "verdict"
+            && matches!(l.state, State::Answered | State::Settled)
+            && verdict::read(&l.detail).is_some()
+    }) {
+        if !asked.contains(line.id.as_str()) {
+            bad.push(format!(
+                "I13 verdict line {} keeps a judgement nobody asked for",
+                line.id
+            ));
         }
     }
     let builders = snapshot

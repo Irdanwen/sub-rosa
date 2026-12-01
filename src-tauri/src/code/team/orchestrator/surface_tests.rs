@@ -1,31 +1,15 @@
 //! The handshake, and the deadline of a turn (pass 2 of C7.5: E2, E5).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sqlx::query::query;
 use sqlx::row::Row as _;
 
 use super::drive::{self, Drove};
 use super::ledger;
-use super::surface;
 use super::test_support::{mandate_with_cards, pool, price_of, seats, started, Script, CHECKS};
 use super::turns::TurnReport;
 use super::{State, Status};
-
-#[test]
-fn a_surface_listens_for_its_lease_and_not_a_moment_after() {
-    let now = Instant::now();
-    surface::bye();
-    assert!(!surface::listening_at(now));
-    surface::hello_at(now);
-    assert!(surface::listening_at(now));
-    assert!(surface::listening_at(
-        now + surface::LEASE - Duration::from_millis(1)
-    ));
-    assert!(!surface::listening_at(now + surface::LEASE));
-    surface::bye();
-    assert!(!surface::listening_at(now));
-}
 
 #[tokio::test]
 async fn a_loop_does_not_start_without_a_surface() {

@@ -169,25 +169,40 @@ pub async fn code_team_loop_start(
 /// says it listens to `june://code-team` (`listening: true`, once its
 /// listener is in place, then again before the lease the answer names runs
 /// out), or that it stops (`false`). The first hello after a launch drives
-/// the running loops again, which waited for it. Nothing starts or goes on
-/// without it.
+/// the running loops again, which waited for it, and every later hello drives
+/// those whose wake came due (a busy database, a turn past its deadline).
+/// Nothing starts or goes on without it.
+///
+/// One window holds the lease: the one whose label this command ran in. The
+/// answer of the holder is `{listening: true, leaseSeconds, window}`; a second
+/// window, while the first one's lease runs, gets `{listening: false,
+/// heldBy}` and is not sent any turn. The turns go to the holder alone.
 #[tauri::command]
 pub async fn code_team_loop_listen(
     app: AppHandle,
+    window: tauri::Window,
     listening: bool,
 ) -> Result<serde_json::Value, AppError> {
-    if !listening {
-        orchestrator::surface::bye();
-        return Ok(serde_json::json!({"listening": false}));
+    let heard = orchestrator::surface::SURFACE.listen(
+        window.label(),
+        listening,
+        std::time::Instant::now(),
+        &orchestrator::surface::WAKES,
+    );
+    match heard.relaunch {
+        orchestrator::surface::Relaunch::Nothing => {}
+        orchestrator::surface::Relaunch::All => {
+            tauri::async_runtime::spawn(async move {
+                orchestrator::drive::resume_wanted(&app, None).await;
+            });
+        }
+        orchestrator::surface::Relaunch::Some(mandates) => {
+            tauri::async_runtime::spawn(async move {
+                orchestrator::drive::resume_wanted(&app, Some(&mandates)).await;
+            });
+        }
     }
-    let was = orchestrator::surface::listening();
-    let lease = orchestrator::surface::hello();
-    if !was {
-        tauri::async_runtime::spawn(async move {
-            orchestrator::resume_unfinished(&app).await;
-        });
-    }
-    Ok(serde_json::json!({"listening": true, "leaseSeconds": lease.as_secs()}))
+    Ok(heard.answer)
 }
 
 /// The window reports a turn it made: the loop keeps it and goes on.

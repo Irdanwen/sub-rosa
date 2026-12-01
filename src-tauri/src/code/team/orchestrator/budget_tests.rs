@@ -4,16 +4,39 @@ use super::budget::{caps, counted, estimate, quote};
 use super::test_support::{price_of, seats};
 
 #[test]
-fn the_quote_prices_every_role_and_says_it_is_to_measure() {
+fn the_quote_prices_every_role_the_loop_calls_and_says_it_is_to_measure() {
     let quote = quote(&seats(), 5, &price_of).unwrap();
     assert!(quote.to_measure);
-    for role in ["lead", "builder", "check_author", "objection", "verdict"] {
+    for role in ["builder", "check_author", "verdict"] {
         assert!(quote.per_role[role] > 0.0, "{role}");
     }
-    assert!(quote.per_role["builder"] > quote.per_role["lead"]);
+    assert!(quote.per_role["builder"] > quote.per_role["check_author"]);
     let sum: f64 = quote.per_role.values().sum();
     assert!((sum - quote.total_usd).abs() < 1e-3);
     assert!(quote.reprise_usd > 0.0);
+}
+
+/// E3: the quote counts the roles the loop calls, never the lead (its work is
+/// done before the cards) or the objection seat (a proof run, not a call): 13
+/// % of the volume used to be quoted for calls that are never made.
+#[test]
+fn the_quote_leaves_out_the_roles_the_loop_never_calls() {
+    let quote = quote(&seats(), 5, &price_of).unwrap();
+    for role in super::budget::NEVER_CALLED {
+        assert!(!quote.per_role.contains_key(*role), "{role} is quoted");
+    }
+    // The builder, the author and the seats of the verdict share the
+    // volume of the cards by their shares: 75, 5 and 7 thousandths.
+    let called: u32 = super::budget::SHARES
+        .iter()
+        .filter(|(role, _)| !super::budget::NEVER_CALLED.contains(role))
+        .map(|(_, share)| *share)
+        .sum();
+    assert_eq!(called, 870);
+    // The caps keep every seated role: a role with a cap that is never
+    // called is the 13 % the quote no longer states.
+    let caps_of = caps(10.0, &seats());
+    assert!(caps_of.contains_key("lead") && caps_of.contains_key("objection"));
 }
 
 #[test]
