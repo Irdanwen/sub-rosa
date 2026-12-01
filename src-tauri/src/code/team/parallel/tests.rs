@@ -537,6 +537,12 @@ async fn a_branch_the_person_moved_and_a_path_they_changed_send_the_merge_back()
         .await
         .unwrap();
     assert_eq!(moved, Err(Sent::BaseMoved));
+    // Refused before anything was begun: no merge was written down.
+    let tree = rows::of_task(&b.pool, &ids[1]).await.unwrap().unwrap();
+    assert_eq!(
+        tree.merge_from, "",
+        "the base was compared before the merge began"
+    );
     assert!(!b
         .root
         .join("src/b.rs")
