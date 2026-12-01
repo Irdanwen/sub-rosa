@@ -1009,7 +1009,7 @@ closed by the shape of the code, not by more checks around it.
   the repository; `g9` (no in-process lock), judged near-equivalent by the
   audit, is killed by a test that holds the folder's lock.
 
-**Measures.** 152 `code::wiki` tests green on the Mac. 36 mutants on a copy
+**Measures.** 152 `code::wiki` tests green on the Mac. 33 Rust mutants and 5 for the dock, on a copy
 with its own target: all killed except `m1d`, argued equivalent above. The
 Windows build of this branch does not compile at all (errors in
 `hermes_bridge/sandbox_profile*`, `code/cli/engine_run`, `acp/opencode`, none
