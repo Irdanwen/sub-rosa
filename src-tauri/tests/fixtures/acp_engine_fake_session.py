@@ -225,7 +225,37 @@ def linger() -> None:
     time.sleep(float(os.environ.get("FAKE_LINGER", "0")))
 
 
+def load_plugin() -> None:
+    """Loads the app's real code plugin the way Hermes does, when this
+    process is the runtime of a session of the app (its coordinates came on
+    an inherited descriptor) and the plugin sits beside this file. The
+    plugin presents itself to the app's code service there, as the real one
+    does; a session whose runtime has no plugin beside it plays a runtime
+    whose plugin never loaded (L248)."""
+    if not os.environ.get("SUBROSA_CODE_COORDS_FD"):
+        return
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "subrosa_code.py")
+    if not os.path.exists(path):
+        return
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("subrosa_code", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["subrosa_code"] = module
+    spec.loader.exec_module(module)
+
+    class Ctx:
+        def register_hook(self, *_args, **_kwargs):
+            pass
+
+        def register_middleware(self, *_args, **_kwargs):
+            pass
+
+    module.register(Ctx())
+
+
 def main() -> None:
+    load_plugin()
     threading.Thread(target=reader, daemon=True).start()
     while True:
         message = INBOX.get()

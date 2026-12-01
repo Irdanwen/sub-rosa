@@ -1987,6 +1987,8 @@ RULES_TOOLS = frozenset(
 # jail and the edit veto remain, and the call goes on.
 RUNS_TOOLS = frozenset({"terminal", "execute_code", "process"})
 RULES_TIMEOUT_S = 2.0
+# How long the plugin waits for the app to hear it present itself (L248).
+ARMED_TIMEOUT_S = 5.0
 # The description of a rule's approval: a code the app translates
 # (`src/lib/code/rule-approval.ts`), followed by the card as JSON.
 RULE_APPROVAL_CODE = "subrosa-rule-approval "
@@ -4648,3 +4650,20 @@ def register(ctx) -> None:
         logger.warning("subrosa_code: loaded without the code service; every call runs untracked")
     else:
         logger.info("subrosa_code: loaded, steps go to the code service")
+        # Said to the app, which refuses a session whose runtime never
+        # presents itself (L248): a plugin that did not load, or that has
+        # no rules gate, must not leave a session running unruled.
+        _present_itself(register_hook is not None)
+
+
+def _present_itself(rules: bool) -> bool:
+    """Tells the code service this runtime's plugin is in place: its
+    rules' gate and its step timeline registered. The app's session waits
+    for it before it answers its editor. True when the service heard it."""
+    answer = _ask(
+        "/plugin/armed",
+        {"rules": bool(rules), "timeline": True},
+        ARMED_TIMEOUT_S,
+        "the code service did not hear this plugin present itself (%s)",
+    )
+    return bool(answer and answer.get("armed") is True)

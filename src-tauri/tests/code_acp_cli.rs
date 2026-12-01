@@ -641,29 +641,9 @@ fn an_editor_sessions_approval_and_write_enter_its_verified_journal() {
     let port = fake_operator();
     let home = home_of(&case, port);
     let node = node();
-    // The runtime's ACP server, played.
-    let runtime = case.base.join("runtime/hermes");
-    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    // Copied beside the case: the jail reads the case's folders, wherever
-    // the repository is (a mutation copy under /tmp).
-    let fixture = case.base.join("runtime/acp_engine_fake_session.py");
-    std::fs::copy(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp_engine_fake_session.py"),
-        &fixture,
-    )
-    .unwrap();
-    std::fs::write(
-        &runtime,
-        format!(
-            "#!/bin/sh\nexec /usr/bin/python3 -I {:?}\n",
-            fixture.display().to_string()
-        ),
-    )
-    .unwrap();
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    // The runtime's ACP server, played, with the app's real plugin beside
+    // it: it presents itself to the code service as the real one does.
+    let runtime = played_runtime(&case, true);
     let backend =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
     let binary = std::env::var_os("SUBROSA_CODE_BIN")
@@ -873,6 +853,164 @@ fn an_editor_sessions_approval_and_write_enter_its_verified_journal() {
         "the approved write: {writes:?}"
     );
     assert!(of("sandbox").iter().all(|body| body["sandboxed"] == true));
+}
+
+/// L248: a session whose runtime never presents its plugin to the code
+/// service (here a played runtime with no plugin: it did not load) is not
+/// opened. Before, the editor was told the session was open and every
+/// prompt ran with no rule and no step. Now `session/new` is answered with
+/// the reason, and nothing of the session runs. The sibling test above
+/// (`an_editor_sessions_approval_and_write_enter_its_verified_journal`) is
+/// the control: the same session with the real plugin loaded opens.
+#[test]
+#[ignore = "needs sandbox-exec and node"]
+fn an_editor_session_whose_plugin_never_presented_itself_is_refused() {
+    let case = case("editor-unarmed", &json!({}));
+    let port = fake_operator();
+    let home = home_of(&case, port);
+    let node = node();
+    let runtime = played_runtime(&case, false);
+    let backend =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
+    let binary = std::env::var_os("SUBROSA_CODE_BIN")
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_BIN_EXE_subrosa-code")),
+            PathBuf::from,
+        );
+    let env = |command: &mut Command| {
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env(
+                "PATH",
+                format!(
+                    "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                    node.parent().unwrap().display()
+                ),
+            )
+            .env("TMPDIR", "/tmp/srx")
+            .env("USER", std::env::var_os("USER").unwrap_or_default())
+            .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
+            .env("JUNE_HERMES_COMMAND", &runtime)
+            .env("SUBROSA_JUNE_API_BIN", &backend)
+            .stdin(Stdio::null());
+    };
+    let _ = std::fs::create_dir_all("/tmp/srx");
+    let trust = |extra: &[&str]| -> Value {
+        let mut command = Command::new(&binary);
+        command
+            .arg("trust")
+            .arg(&case.work)
+            .arg("--data-dir")
+            .arg(&case.data)
+            .args(extra);
+        env(&mut command);
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "trust: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let fingerprint = trust(&[])["fingerprint"].as_str().unwrap().to_string();
+    assert_eq!(trust(&["--fingerprint", &fingerprint])["state"], "trusted");
+
+    let mut command = Command::new(&binary);
+    command
+        .args(["acp", "--model", MODEL, "--budget", "0.50", "--data-dir"])
+        .arg(&case.data);
+    env(&mut command);
+    let mut facade = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to_facade = facade.stdin.take().unwrap();
+    let (lines_tx, lines) = std::sync::mpsc::channel::<Value>();
+    let stdout = facade.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str(&line) {
+                if lines_tx.send(value).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let mut send = move |value: &Value| {
+        to_facade
+            .write_all(format!("{value}\n").as_bytes())
+            .unwrap();
+        to_facade.flush().unwrap();
+    };
+    let until = |what: &str, wanted: &dyn Fn(&Value) -> bool| -> Value {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match lines.recv_timeout(left) {
+                Ok(value) if wanted(&value) => return value,
+                Ok(_) => {}
+                Err(_) => panic!("never came: {what}\n{}", session_logs(&case)),
+            }
+        }
+    };
+    send(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": 1, "clientCapabilities": {}}}));
+    until("initialize", &|v| v["id"] == 1);
+    send(&json!({"jsonrpc": "2.0", "id": 2, "method": "session/new",
+        "params": {"cwd": case.work, "mcpServers": []}}));
+    let refused = until("session/new", &|v| v["id"] == 2);
+    assert!(
+        refused["result"]["sessionId"].is_null(),
+        "a runtime whose plugin never presented itself opened a session: {refused}"
+    );
+    let message = refused["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("code rules"),
+        "the editor is told why: {refused}\n{}",
+        session_logs(&case)
+    );
+    // The session's process ended: the editor can open nothing on it.
+    drop(send);
+    let (code, _, _) = wait(facade, Duration::from_secs(120));
+    assert!(code.is_some(), "the facade ended by itself");
+}
+
+/// The runtime's ACP server, played (`fixtures/acp_engine_fake_session.py`),
+/// as the script the app starts in place of Hermes. With `plugin`, the
+/// app's real code plugin sits beside it and is loaded as Hermes loads it
+/// (it presents itself to the code service); without, the played runtime's
+/// plugin never loads (L248).
+fn played_runtime(case: &Case, plugin: bool) -> PathBuf {
+    let runtime = case.base.join("runtime/hermes");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    // Copied beside the case: the jail reads the case's folders, wherever
+    // the repository is (a mutation copy under /tmp).
+    let fixture = case.base.join("runtime/acp_engine_fake_session.py");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/acp_engine_fake_session.py"),
+        &fixture,
+    )
+    .unwrap();
+    if plugin {
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/hermes/subrosa_code.py"),
+            case.base.join("runtime/subrosa_code.py"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexec /usr/bin/python3 -I {:?}\n",
+            fixture.display().to_string()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    runtime
 }
 
 /// What the case's session processes logged (their log beside the CLI's

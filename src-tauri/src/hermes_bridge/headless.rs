@@ -237,6 +237,18 @@ fn offer_checks(cmd: &mut Command, offer: bool) {
     }
 }
 
+/// The code service's name for the spawn `cmd` was prepared for, or the
+/// refusal of a code runtime that has none (L248): without coordinates its
+/// plugin could run no rule and record no step, so it does not start.
+fn followed_spawn(cmd: &Command) -> Result<String, AppError> {
+    crate::code::service::spawn_named(cmd).ok_or_else(|| {
+        AppError::new(
+            "code_rules_not_armed",
+            crate::code::service::unarmed_reason(),
+        )
+    })
+}
+
 /// A running headless runtime. Dropping it reaps the whole process group.
 pub(crate) struct HeadlessRuntime {
     child: Option<Child>,
@@ -247,9 +259,17 @@ pub(crate) struct HeadlessRuntime {
     pub sandboxed: bool,
     /// The jail mark its processes carry, when it is jailed.
     mark: Option<String>,
+    /// The code service's name for this spawn: its plugin presents itself
+    /// under it (`service::await_armed`).
+    spawn: String,
 }
 
 impl HeadlessRuntime {
+    /// The code service's name for this runtime's spawn (L248).
+    pub(crate) fn spawn_name(&self) -> &str {
+        &self.spawn
+    }
+
     /// The gateway socket's path and query, for `agent_browser::ws::connect`.
     pub(crate) fn gateway_path(&self) -> String {
         format!("/api/ws?token={}", urlencoding::encode(&self.token))
@@ -760,6 +780,9 @@ pub(crate) async fn start_runtime(
     if options.egress.is_some() {
         close_the_environment(&mut cmd);
     }
+    // A code runtime with no coordinates cannot be followed: its plugin
+    // would run no rule and record no step. It does not start (L248).
+    let spawn_name = followed_spawn(&cmd)?;
     // The code service learns this runtime's process (ADR-0125 addendum);
     // its run is entered before the spawn (ADR-0140, twelfth pass).
     let (mut child, run) = super::jail_reaper::spawn_in_run(jail_mark.as_deref(), || {
@@ -788,6 +811,7 @@ pub(crate) async fn start_runtime(
         token,
         sandboxed,
         mark: jail_mark,
+        spawn: spawn_name,
     };
     // An ACP runtime is ready when it answers `initialize` on its pipes,
     // which its session's process asks.

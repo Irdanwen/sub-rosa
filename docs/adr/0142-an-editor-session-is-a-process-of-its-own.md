@@ -258,3 +258,33 @@ jail with a played model (`_pilot/audit-c87/`). What changes:
   arbiter answers before the person's card), with the run's taint already
   at hand there; the facade's `editor_answer` stays the only way the
   person's answer reaches the runtime.
+
+## Addendum 2026-12-01: the plugin presents itself, or the session does not open (L248)
+
+The C8.7 walk left the plugin failing open: a runtime that was handed no
+coordinates loaded `subrosa_code` all the same and ran every call
+untracked, with no rule and no step, and the session never checked. It is
+closed in two places, both failing closed:
+
+- **No coordinates, no start.** `service::spawn_named` names the spawn
+  `apply_env` prepared; a code runtime whose command carries none is not
+  started, by `headless::start_runtime` (the CLI and the editor sessions,
+  `code_rules_not_armed`) and by the app's Code mode
+  (`code_runtime::start`, through `service::refusal_unarmed`). The person
+  reads one sentence (`service::unarmed_reason`): the code rules could not
+  be set up, nothing would have been checked or recorded, reopen Sub Rosa.
+- **A plugin that does not present itself is not a session.** At the end
+  of `register`, with coordinates and its rules' gate in place, the plugin
+  posts `/plugin/armed` (`{"rules", "timeline"}`) with its spawn's token,
+  the only token that can. The service marks the spawn armed only when both
+  are true. `session::open_and_relay` waits for it (ten seconds, in slack
+  for a loaded machine) before it registers the session and before the
+  editor hears of it; without it, `session/new` is answered with the
+  reason and the process ends failed. A runtime whose plugin did not load,
+  or loaded without hooks, never gets a prompt.
+
+What this does not cover, said plainly: the app's own Code mode chat and
+the CLI's `run` check the coordinates at the start but do not wait for the
+plugin's presentation (their first `/rules/decide` already asks the person
+when the service cannot be reached, and a plugin that never loaded is the
+case the ACP session closes). A later lot may wait for it there too.

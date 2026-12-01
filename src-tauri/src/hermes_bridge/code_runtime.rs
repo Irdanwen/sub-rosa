@@ -1222,6 +1222,12 @@ async fn start(
         super::sandbox_profile::jail_tmp_named_for_env(&jail_tmp_name).as_deref(),
         std::env::vars_os(),
     );
+    // A Code mode chat's runtime with no coordinates cannot be followed:
+    // its plugin would run no rule and record no step. It does not start,
+    // and the person is told why (L248).
+    if let Some(reason) = crate::code::service::refusal_unarmed(&cmd) {
+        return Err(failed(reason));
+    }
     // The run's next step is claimed by this runtime's plugin.
     crate::code::service::forget_run_spawn(run_id);
     let started = std::time::Instant::now();

@@ -306,6 +306,11 @@ struct Spawn {
     /// process is not this runtime.
     pid: Option<u32>,
     started: Option<String>,
+    /// Whether the plugin of this runtime presented itself, with its rules
+    /// and its step timeline in place (`/plugin/armed`). Only that plugin
+    /// holds the spawn's token. A runtime that never says so runs no rule
+    /// (L248).
+    armed: bool,
 }
 
 impl Spawn {
@@ -348,8 +353,11 @@ pub fn spawn(command: &mut std::process::Command) -> std::io::Result<std::proces
     }
 }
 
-/// The spawn `apply_env` named on `command`.
-fn spawn_named(command: &std::process::Command) -> Option<String> {
+/// The spawn `apply_env` named on `command`: none when the runtime was
+/// handed no coordinates (not a runtime that runs tools, the service did
+/// not start, or the hand-over failed). A code run never starts without
+/// one: its plugin could not follow it (L248).
+pub(crate) fn spawn_named(command: &std::process::Command) -> Option<String> {
     command
         .get_envs()
         .find(|(key, _)| *key == SPAWN_ENV)
@@ -369,6 +377,62 @@ pub(crate) fn spawn_process(spawn: &str) -> Option<(Option<u32>, Option<String>)
     lock(&SPAWNS)
         .get(spawn)
         .map(|known| (known.pid, known.started.clone()))
+}
+
+/// Why a code run's runtime is not started: it was handed no coordinates,
+/// so its plugin could run no rule and keep no step. One sentence for the
+/// person, said by every place that starts a code runtime.
+#[must_use]
+pub fn unarmed_reason() -> String {
+    crate::tr!("This Code session was not started: the code rules could not be set up for it, so nothing it did would have been checked or recorded. Quit and reopen Sub Rosa, then try again.")
+}
+
+/// The refusal a code run's start makes when `command`, prepared by
+/// `apply_env`, carries no coordinates (L248): `Some(reason)` is a start
+/// that must not happen. Fails closed: the check is on the command itself,
+/// so a new way for the hand-over to fail is refused too.
+#[must_use]
+pub fn refusal_unarmed(command: &std::process::Command) -> Option<String> {
+    spawn_named(command).is_none().then(unarmed_reason)
+}
+
+/// The plugin of `spawn` presented itself.
+fn note_armed(spawn: &str) {
+    lock(&SPAWNS).entry(spawn.to_string()).or_default().armed = true;
+}
+
+/// Whether the plugin of `spawn` has presented itself.
+#[must_use]
+pub fn is_armed(spawn: &str) -> bool {
+    lock(&SPAWNS).get(spawn).is_some_and(|known| known.armed)
+}
+
+/// Waits until the plugin of `spawn` presents itself, at most `limit`: a
+/// runtime whose plugin never does (not loaded, no rules or no timeline
+/// registered, the service not reached) is not armed, and the session that
+/// asked ends instead of running unruled (L248).
+pub async fn await_armed(spawn: &str, limit: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        if is_armed(spawn) {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// What the plugin says of itself when it presents itself.
+#[derive(serde::Deserialize)]
+struct Armed {
+    /// `pre_tool_call` (the rules' gate) is registered.
+    #[serde(default)]
+    rules: bool,
+    /// The step timeline's middleware is registered.
+    #[serde(default)]
+    timeline: bool,
 }
 
 /// The runtime of the spawn the command was prepared for (by `apply_env`)
@@ -1159,6 +1223,26 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Ok(Err(error)) => (500, json!({"error": error.message, "code": error.code})),
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
             }
+        }
+        // The plugin presents itself (L248): only a runtime's own token,
+        // and only with its rules and its timeline in place.
+        ("POST", "/plugin/armed") => {
+            let Some(Some(spawn)) = spawn_of(request, own_token) else {
+                return (
+                    403,
+                    json!({"error": "only a runtime's plugin presents itself"}),
+                );
+            };
+            let Ok(body) = serde_json::from_slice::<Armed>(&request.body) else {
+                return (
+                    400,
+                    json!({"error": "a plugin presents itself with what it holds"}),
+                );
+            };
+            if body.rules && body.timeline {
+                note_armed(&spawn);
+            }
+            (200, json!({"armed": body.rules && body.timeline}))
         }
         // The code wiki's question (lot C8.3): `wiki_routes`.
         ("POST", "/wiki/open") | ("POST", "/wiki/close") => {
@@ -1957,6 +2041,8 @@ pub(crate) fn coords_for_tests(
     coords
 }
 
+#[cfg(test)]
+mod armed_tests;
 #[cfg(test)]
 mod c86_pass2_tests;
 #[cfg(test)]

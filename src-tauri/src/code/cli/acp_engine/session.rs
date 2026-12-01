@@ -707,6 +707,11 @@ impl Started {
     }
 }
 
+/// How long a session waits for its runtime's plugin to present itself
+/// once the runtime has opened it (L248): the plugin loads with the
+/// runtime, so this is slack for a loaded machine, not a wait.
+const ARMED_WAIT: Duration = Duration::from_secs(10);
+
 /// The process's body. Diagnostics go to stderr (the facade's log).
 pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted<String>>) -> i32 {
     if !headless::acp_id_admissible(&args.id) {
@@ -872,6 +877,7 @@ async fn open_and_relay(
         started.watch = Some(watch);
     }
     let sandboxed = runtime.sandboxed;
+    let spawn_name = runtime.spawn_name().to_string();
     let (to_runtime, from_runtime) = runtime
         .take_pipes()
         .ok_or_else(|| "The runtime's pipes are not there.".to_string())?;
@@ -947,6 +953,21 @@ async fn open_and_relay(
                     continue;
                 }
                 if let Some(session) = relay.opened_by(&bytes) {
+                    // The runtime's plugin must have presented itself, its
+                    // rules and its timeline in place, before the editor
+                    // hears of the session: a runtime without it would run
+                    // every prompt unruled (L248). The editor is told why.
+                    if !crate::code::service::await_armed(&spawn_name, ARMED_WAIT).await {
+                        eprintln!("The runtime's code plugin never presented itself.");
+                        if let Some(asked) = &relay.new_request {
+                            let _ = facade_out.send(wire::respond_error(
+                                asked,
+                                -32603,
+                                &crate::code::service::unarmed_reason(),
+                            ));
+                        }
+                        break EXIT_FAILED;
+                    }
                     // The rules and the guards follow the session before
                     // the facade hears of it: no prompt runs unruled.
                     let mut state = RunState::new(run_id.clone(), dir.to_path_buf(), args.model.clone(), mode, args.budget_usd);

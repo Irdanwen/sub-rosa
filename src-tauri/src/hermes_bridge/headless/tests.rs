@@ -530,3 +530,24 @@ fn a_read_only_run_is_never_started_without_the_jail() {
     let refused = require_jail_for_read_only(false, false).unwrap_err();
     assert_eq!(refused.code, "hermes_bridge_sandbox_required");
 }
+
+/// L248: a code runtime whose command carries no coordinates does not
+/// start, and says why; one prepared by the code service does.
+#[test]
+fn a_code_runtime_without_coordinates_is_not_started() {
+    let home = tempfile::tempdir().unwrap();
+    let mut unknown = Command::new("hermes");
+    unknown.arg("not-a-runtime-command");
+    crate::code::service::apply_env(&mut unknown, home.path());
+    let refused = followed_spawn(&unknown).unwrap_err();
+    assert_eq!(refused.code, "code_rules_not_armed");
+    assert!(
+        refused.message.contains("code rules"),
+        "{}",
+        refused.message
+    );
+    let mut runtime = Command::new("hermes");
+    runtime.arg("acp");
+    crate::code::service::apply_env(&mut runtime, home.path());
+    assert!(followed_spawn(&runtime).is_ok());
+}

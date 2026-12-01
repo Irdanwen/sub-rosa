@@ -31,7 +31,12 @@ fn request(port: u16, head: &str, body: &str) -> (u16, serde_json::Value) {
     (status, serde_json::from_str(body).unwrap_or_default())
 }
 
-fn post(port: u16, path: &str, token: Option<&str>, body: &str) -> (u16, serde_json::Value) {
+pub(super) fn post(
+    port: u16,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> (u16, serde_json::Value) {
     let mut head = format!("POST {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}");
     if let Some(token) = token {
         head.push_str(&format!("\r\nauthorization: Bearer {token}"));
