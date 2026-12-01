@@ -25,7 +25,7 @@ use crate::code::surface::modes::Mode;
 
 /// The faster clock: the second request at 400 ms, everything over by
 /// 2.5 s (the app's: 11 s and 25 s).
-const FAST: Timings = Timings {
+pub(super) const FAST: Timings = Timings {
     after: Duration::from_millis(400),
     budget: Duration::from_millis(2500),
 };
@@ -33,14 +33,16 @@ const FAST: Timings = Timings {
 /// How one request is answered: after `delay`, with `status`, `body`, and
 /// the operator's bill in micro-USDC.
 #[derive(Clone)]
-struct Answer {
-    delay: Duration,
-    status: &'static str,
-    body: String,
-    micro: u64,
+pub(super) struct Answer {
+    pub(super) delay: Duration,
+    pub(super) status: &'static str,
+    pub(super) body: String,
+    pub(super) micro: u64,
+    /// Whether the bill goes out in `X-Carpe-Cost-Usdc-Micro` at all.
+    pub(super) header: bool,
 }
 
-fn says(content: &str, delay_ms: u64, micro: u64) -> Answer {
+pub(super) fn says(content: &str, delay_ms: u64, micro: u64) -> Answer {
     Answer {
         delay: Duration::from_millis(delay_ms),
         status: "200 OK",
@@ -50,13 +52,14 @@ fn says(content: &str, delay_ms: u64, micro: u64) -> Answer {
         })
         .to_string(),
         micro,
+        header: true,
     }
 }
 
 /// A loopback operator: the n-th request it accepts is answered by the
 /// n-th answer (the last one past the list), each on its own thread, and
 /// the body of every request is kept.
-struct Operator {
+pub(super) struct Operator {
     port: u16,
     bodies: Arc<Mutex<Vec<Value>>>,
     stop: Arc<AtomicBool>,
@@ -64,7 +67,7 @@ struct Operator {
 }
 
 impl Operator {
-    fn start(answers: Vec<Answer>) -> Self {
+    pub(super) fn start(answers: Vec<Answer>) -> Self {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -93,7 +96,7 @@ impl Operator {
         }
     }
 
-    fn judge(&self, timings: Timings) -> judge::CarpeJudge {
+    pub(super) fn judge(&self, timings: Timings) -> judge::CarpeJudge {
         let base = format!("http://127.0.0.1:{}/v1", self.port);
         judge::CarpeJudge::new(Box::new(move || {
             Some((
@@ -106,7 +109,7 @@ impl Operator {
 
     /// Every request's body, once the race is over (a request it would
     /// still have sent would be seen by then).
-    fn asked(mut self) -> Vec<Value> {
+    pub(super) fn asked(mut self) -> Vec<Value> {
         std::thread::sleep(Duration::from_millis(200));
         self.stop.store(true, Ordering::SeqCst);
         if let Some(thread) = self.thread.take() {
@@ -151,17 +154,22 @@ fn serve(mut stream: std::net::TcpStream, answer: &Answer, kept: &Mutex<Vec<Valu
         .unwrap_or(Value::Null);
     kept.lock().unwrap().push(body);
     std::thread::sleep(answer.delay);
+    let bill = if answer.header {
+        format!("x-carpe-cost-usdc-micro: {}\r\n", answer.micro)
+    } else {
+        String::new()
+    };
     let _ = write!(
         stream,
-        "HTTP/1.1 {}\r\ncontent-type: application/json\r\nx-carpe-cost-usdc-micro: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+        "HTTP/1.1 {}\r\ncontent-type: application/json\r\n{}content-length: {}\r\nconnection: close\r\n\r\n{}",
         answer.status,
-        answer.micro,
+        bill,
         answer.body.len(),
         answer.body
     );
 }
 
-fn question() -> Question {
+pub(super) fn question() -> Question {
     Question {
         tool: "terminal".into(),
         action: "ls".into(),
@@ -172,7 +180,7 @@ fn question() -> Question {
     }
 }
 
-fn raced(judge: &judge::CarpeJudge) -> Raced {
+pub(super) fn raced(judge: &judge::CarpeJudge) -> Raced {
     let prompt = prompt::render(&question());
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -190,7 +198,7 @@ fn same_request_to_the_judges_model(bodies: &[Value]) {
     assert_eq!(bodies[0], bodies[1], "the second request is the first's");
 }
 
-fn near(a: f64, b: f64) -> bool {
+pub(super) fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
 }
 
