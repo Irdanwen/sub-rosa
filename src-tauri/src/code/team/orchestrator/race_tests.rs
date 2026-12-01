@@ -286,10 +286,13 @@ async fn a_busy_database_never_stops_a_loop() {
                 .await
                 {
                     Ok(drove) => drove,
+                    // A busy database that outlasted the tries: the window would
+                    // report again, and the sweep goes on from the rows.
+                    Err(error) if ledger::transient(&error) => drive::drive(&pool, &fx, &m).await,
                     Err(error) => Drove::Stopped(format!("{}: {}", error.code, error.message)),
                 };
             }
-            let status = ledger::load(&pool, &m).await.unwrap().row.status;
+            let status = ledger::load_retrying(&pool, &m).await.unwrap().row.status;
             if status == Status::Failed || matches!(last, Drove::Stopped(_)) {
                 dead.push(format!("{last:?}"));
             }
@@ -320,4 +323,117 @@ async fn an_unreadable_row_stops_that_loop_with_its_message_and_only_that_loop()
     assert_eq!(row.get::<String, _>("status"), "failed");
     assert!(row.get::<String, _>("waiting").contains("cannot read"));
     assert!(fx.emitted().iter().any(|turn| turn.mandate_id == "m2"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_drive_never_loses_the_line_another_drive_has_just_written() {
+    // A drive has written its line and is not yet known to be making the call:
+    // another drive of the mandate does not read that line as dead and lose
+    // it. It waits its turn, which here never comes (the first is held).
+    let dir = tempfile::tempdir().unwrap();
+    let pool = file_pool(dir.path()).await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let fx = Arc::new(Script::default());
+    let (first, parked) = {
+        let (pool, fx) = (pool.clone(), fx.clone());
+        super::test_support::held("after_intend_commit", async move {
+            drive::drive(&pool, &*fx, "m1").await
+        })
+    };
+    super::test_support::until(|| async { parked.load(Ordering::SeqCst) }).await;
+    let second = {
+        let (pool, fx) = (pool.clone(), fx.clone());
+        tokio::time::timeout(std::time::Duration::from_millis(300), async move {
+            drive::drive(&pool, &*fx, "m1").await
+        })
+        .await
+    };
+    assert!(second.is_err(), "the second drive did not wait: {second:?}");
+    let lines = ledger::load(&pool, "m1").await.unwrap().lines;
+    assert!(
+        lines.iter().all(|line| line.state != super::State::Lost),
+        "a line another drive had just written was lost"
+    );
+    first.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_database_held_by_another_writer_leaves_the_loop_as_it_was() {
+    // The database stays busy for longer than any try: the drive says it will
+    // go on later, changes nothing and fails nothing. Released, it goes on.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("june.db");
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            crate::db::open::options(&path)
+                .create_if_missing(true)
+                .busy_timeout(std::time::Duration::from_millis(30)),
+        )
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    mandate_with_cards(&pool, "m1", &["proof"]).await;
+    started(&pool, "m1", "/t1").await;
+    let other = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(crate::db::open::options(&path))
+        .await
+        .unwrap();
+    let writer = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let fx = Script::default();
+    let drove = drive::drive(&pool, &fx, "m1").await;
+    assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
+    assert_eq!(
+        ledger::load(&pool, "m1").await.unwrap().row.status,
+        Status::Running,
+        "a busy database failed the loop"
+    );
+    writer.rollback().await.unwrap();
+    let drove = drive::drive(&pool, &fx, "m1").await;
+    assert!(matches!(drove, Drove::Parked(_)), "{drove:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_busy_database_that_clears_while_the_loop_gives_up_does_not_fail_it() {
+    // The database is busy for longer than a write's tries, and clears while
+    // the loop would be saying why it stopped: it was busy, not broken, so
+    // nothing is said and the loop stays as it was.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("june.db");
+    let pool = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(4)
+        .connect_with(
+            crate::db::open::options(&path)
+                .create_if_missing(true)
+                .busy_timeout(std::time::Duration::from_millis(30)),
+        )
+        .await
+        .unwrap();
+    crate::db::migrations::run_migrations(&pool).await.unwrap();
+    mandate_with_cards(&pool, "m1", &["proof"]).await;
+    started(&pool, "m1", "/t1").await;
+    let other = sqlx_sqlite::SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(crate::db::open::options(&path))
+        .await
+        .unwrap();
+    let writer = other.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(3300)).await;
+        writer.rollback().await.unwrap();
+    });
+    let fx = Script::default();
+    let drove = drive::drive(&pool, &fx, "m1").await;
+    release.await.unwrap();
+    assert!(
+        matches!(drove, Drove::Later(_) | Drove::Parked(_)),
+        "{drove:?}"
+    );
+    assert_eq!(
+        ledger::load(&pool, "m1").await.unwrap().row.status,
+        Status::Running,
+        "a busy database failed the loop"
+    );
 }

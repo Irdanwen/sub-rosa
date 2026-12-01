@@ -255,10 +255,14 @@ async fn a_verdict_the_role_cannot_hold_whole_is_not_asked_at_all() {
     let pool = pool().await;
     mandate_with_cards(&pool, "m1", &["proof"]).await;
     started(&pool, "m1", "/t1").await;
-    // The call is priced above the verdict role's cap: all the seats or none.
+    let cap = ledger::load(&pool, "m1").await.unwrap().row.caps["verdict"];
+    let models = verdict_models();
+    // Priced so that the whole sum is half as much again as the role's cap,
+    // and half of it would fit: all the seats or none, never a part.
+    let per_token = 1.5 * cap / (2.0 * models.len() as f64 * 0.004);
     let fx = Script::default();
-    for model in verdict_models() {
-        fx.dear.lock().unwrap().push((model, (5_000.0, 20_000.0)));
+    for model in models {
+        fx.dear.lock().unwrap().push((model, (0.0, per_token)));
     }
     drive::drive(&pool, &fx, "m1").await;
     let drove = answer(&pool, &fx, HANDOFF).await;
@@ -267,6 +271,7 @@ async fn a_verdict_the_role_cannot_hold_whole_is_not_asked_at_all() {
         "{drove:?}"
     );
     assert_eq!(*fx.judge_calls.lock().unwrap(), 0);
+    assert!(verdicts(&pool, "m1").await.is_empty());
 }
 
 #[test]

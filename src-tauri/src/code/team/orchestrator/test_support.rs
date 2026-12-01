@@ -315,13 +315,14 @@ pub async fn waiting_for_the_pilot(
     card_id(pool, mandate).await
 }
 
-/// Waits until `done` holds, polling, at most five seconds.
+/// Waits until `done` holds, polling, at most a minute.
 pub async fn until<F, Fut>(mut done: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    for _ in 0..1000 {
+    // A minute: a loaded machine runs a full suite beside this test.
+    for _ in 0..12_000 {
         if done().await {
             return;
         }

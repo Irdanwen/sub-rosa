@@ -847,8 +847,9 @@ pub async fn report_turn<E: Effects>(
     }
     unmark(&line.id);
     kill_point!("after_answer");
-    let snapshot = match ledger::load(pool, &line.mandate_id).await {
+    let snapshot = match ledger::load_retrying(pool, &line.mandate_id).await {
         Ok(snapshot) => snapshot,
+        Err(LoadError::Db(error)) => return Err(error),
         Err(_) => {
             return Err(AppError::new(
                 "code_team_loop_unreadable",
@@ -1095,8 +1096,9 @@ pub async fn resume_after_answer<E: Effects>(
     fx: &E,
     mandate_id: &str,
 ) -> Result<Drove, AppError> {
-    let snapshot = match ledger::load(pool, mandate_id).await {
+    let snapshot = match ledger::load_retrying(pool, mandate_id).await {
         Ok(snapshot) => snapshot,
+        Err(LoadError::Db(error)) if ledger::transient(&error) => return Err(error),
         Err(_) => {
             return Err(AppError::new(
                 "code_team_not_waiting_for_an_answer",

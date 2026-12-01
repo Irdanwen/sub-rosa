@@ -400,6 +400,7 @@ fn the_templates_own_names_carry_a_reserved_prefix() {
         r"(?m)^(?:(?:async\s+)?def|class|function|const|let|var)\s+([A-Za-z_$][\w$]*)|^([A-Za-z_][\w]*)\s*=|^import\s+(?:\{[^}]*\bas\s+([\w$]+)[^}]*\}|(?:[\w.]+\s+as\s+)?([\w$]+))|^from\s+\S+\s+import\s+[\w$]+\s+as\s+([\w$]+)",
     )
     .unwrap();
+    let braced = regex::Regex::new(r"(?m)^import\s*\{([^}]*)\}").unwrap();
     let reserved = |name: &str| {
         ["_sr_", "_SR_", "sr_", "SR_"]
             .iter()
@@ -447,13 +448,24 @@ fn the_templates_own_names_carry_a_reserved_prefix() {
                 &Said::Returns(serde_json::json!("a")),
             )
             .unwrap();
-            for found in binder.captures_iter(&file.content) {
-                let name = found
-                    .iter()
-                    .skip(1)
-                    .flatten()
-                    .next()
-                    .map_or("", |name| name.as_str());
+            let mut bound: Vec<String> = binder
+                .captures_iter(&file.content)
+                .map(|found| {
+                    found
+                        .iter()
+                        .skip(1)
+                        .flatten()
+                        .next()
+                        .map_or(String::new(), |name| name.as_str().to_string())
+                })
+                .collect();
+            // Every name of a braced import, as it is bound (`a as b` binds b).
+            for found in braced.captures_iter(&file.content) {
+                for item in found[1].split(',') {
+                    bound.push(item.rsplit(" as ").next().unwrap_or("").trim().to_string());
+                }
+            }
+            for name in &bound {
                 assert!(
                     reserved(name),
                     "{ecosystem:?} {call}: the template binds `{name}`\n{}",
