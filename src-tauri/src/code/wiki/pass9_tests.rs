@@ -17,6 +17,8 @@
 //! - B38: the auditor's tests that kill the mutants the eighth pass's suite
 //!   let through (any folder starting with `k`, a wiki already gone counted
 //!   as forgotten, no in-process lock).
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
+
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
