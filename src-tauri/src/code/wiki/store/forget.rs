@@ -673,3 +673,41 @@ mod at {
         }
     }
 }
+
+/// The two layers that keep a removal from following a link (ninth pass,
+/// B36), each shown alone: the listing sees a link as a link, and the open
+/// refuses one. Each is also covered by the other (a link listed as a
+/// folder is refused by the open, a link that the listing missed fails the
+/// identity check), so no test of the whole forgetting can tell one layer
+/// from the other: these two can.
+#[cfg(all(test, unix))]
+mod layer_tests {
+    use super::at;
+    use std::ffi::OsStr;
+
+    fn root_with_a_link() -> (tempfile::TempDir, at::Dir) {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("real"), tmp.path().join("link")).unwrap();
+        let root = at::Dir::open_path(tmp.path()).unwrap();
+        (tmp, root)
+    }
+
+    #[test]
+    fn the_listing_sees_a_link_as_a_link_and_a_folder_as_a_folder() {
+        let (_tmp, root) = root_with_a_link();
+        assert_eq!(root.stat(OsStr::new("link")).unwrap().kind, at::Kind::Link);
+        assert_eq!(root.stat(OsStr::new("real")).unwrap().kind, at::Kind::Dir);
+    }
+
+    #[test]
+    fn the_open_refuses_a_link_and_opens_a_folder() {
+        let (_tmp, root) = root_with_a_link();
+        let refused = root
+            .open_dir(OsStr::new("link"))
+            .err()
+            .expect("a link is opened");
+        assert!(at::is_link_refusal(&refused), "{refused:?}");
+        assert!(root.open_dir(OsStr::new("real")).is_ok());
+    }
+}
