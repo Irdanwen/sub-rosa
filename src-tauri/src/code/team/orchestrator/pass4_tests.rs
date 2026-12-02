@@ -330,6 +330,10 @@ async fn a_lease_that_runs_out_between_the_guard_and_the_send_burns_no_attempt()
             .abs()
             < 1e-12
     );
+    // The wait outlasts the turn's own deadline: the turn that goes out then is alive again.
+    drive::mark_live_for(&open[0].id, Duration::from_millis(1));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(!drive::live(&open[0].id));
     // A window says hello: the SAME turn goes out, once, on the same line.
     let hello = fx.surface.listen("second", true, fx.now(), &wakes);
     assert_eq!(hello.answer["listening"], true);
