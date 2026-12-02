@@ -84,6 +84,10 @@ pub struct CodeReviewStatus {
     /// app refused it (`repo_git::Refusal::code`): the review then compares
     /// with a copy of the folder, and says so.
     pub repository_notice: Option<&'static str>,
+    /// The chat asked is a fork of the chat whose Code mode this is: turning
+    /// the mode off from it stops the run of its source (ADR-0153), which
+    /// the window says before it asks.
+    pub from_fork: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -128,6 +132,7 @@ const INACTIVE: CodeReviewStatus = CodeReviewStatus {
     base: None,
     started_at: None,
     repository_notice: None,
+    from_fork: false,
 };
 
 /// A review as recorded: on copies (version 1) or on the timeline.
@@ -163,6 +168,7 @@ fn status_of(record: &Record) -> CodeReviewStatus {
         started_at: Some(started_at.clone()),
         repository_notice: crate::code::repo_git::refusal(folder)
             .map(crate::code::repo_git::Refusal::code),
+        from_fork: false,
     }
 }
 
@@ -494,7 +500,20 @@ pub async fn code_review_status(
     if let (true, Some(Record::Timeline(review))) = (request.follow, &record) {
         follow(&app, review).await;
     }
-    Ok(record.as_ref().map_or(INACTIVE, status_of))
+    let mut status = record.as_ref().map_or(INACTIVE, status_of);
+    status.from_fork = status.active && is_fork(&app, &request.session_id);
+    Ok(status)
+}
+
+/// Whether `session_id` is a fork of the chat that serves it.
+fn is_fork(app: &AppHandle, session_id: &str) -> bool {
+    crate::app_paths::app_data_dir(app).is_ok_and(|base| from_fork_in(&base, session_id))
+}
+
+/// [`is_fork`] on the app's data folder.
+pub(crate) fn from_fork_in(data_dir: &std::path::Path, session_id: &str) -> bool {
+    let asked = session_id.trim();
+    branch::root_of(data_dir, asked) != asked
 }
 
 #[tauri::command]
@@ -520,7 +539,8 @@ pub async fn code_review_changes(
             repositories_unchecked: false,
         });
     };
-    let status = status_of(&record);
+    let mut status = status_of(&record);
+    status.from_fork = is_fork(&app, &request.session_id);
     // The timeline's review compares the folder's own bytes: no attribute
     // decides anything there.
     let (changes, truncated, attributes_changed, left_out, nested_repositories) = match record {
