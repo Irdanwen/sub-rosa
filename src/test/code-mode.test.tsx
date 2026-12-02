@@ -418,6 +418,7 @@ describe("the review panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
     // Said BEFORE anything is sent: a dialog that names the run it stops.
     const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("for the chat this branch came from?");
     expect(dialog.textContent).toContain("Turning Code mode off stops that run");
     expect(dialog.textContent).toContain("the original chat leaves Code mode too");
     expect(calls.some(([command]) => command === "code_review_stop")).toBe(false);
