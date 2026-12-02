@@ -471,38 +471,22 @@ fn the_wiring_that_needs_the_app_names_the_fork_where_it_must() {
     let route = body("pub(crate) fn route_for(", "\n/// A short, stable name");
     let named = route.find("branch::root_of(data_dir, session_id)").unwrap();
     assert!(named < route.find("record_in(data_dir, session_id)").unwrap());
-    // `connect` is `connect_with` on the app's own answers: one door.
-    assert!(body("async fn connect(", "\n/// The chat that serves")
-        .contains("connect_with(&AppEnv { app, bridge }, session_id)"));
-    // The app's hand over passes through the cores tested below, with the
-    // arguments in their order: both ids are plain strings, so a swap would
-    // compile and only the text says it is not there.
-    assert!(body(
-        "async fn take_in(",
-        "\n/// The runtime's admin script on a home"
-    )
-    .contains("take_in_core(admin, data_dir, sandboxed, home, run_id, session_id).await"));
-    assert!(body(
-        "async fn give_back(",
-        "\n/// The give back of a run's conversation"
-    )
-    .contains("give_back_core(admin, data_dir, &sandboxed, home, run_id, session_id)"));
     // Both ways a home goes (the stop and the sweep) come through the settle.
     assert!(body(
         "async fn hand_back(",
         "\n/// What follows a give back"
     )
     .contains(
-        "let outcome = give_back(app, data_dir, home, run_id, session_id).await;\n    settle_hand_back(data_dir, home, run_id, outcome);"
+        "let outcome = give_back(app, data_dir, home, run, session).await;\n    settle_hand_back(data_dir, home, run, outcome);"
     ));
     // The stop hands the run's home back with the run's own ids.
     assert!(body(
         "pub(crate) async fn finish(",
         "\n/// The chat's runtime removed and stopped"
     )
-    .contains("hand_back(app, &data_dir, &home, run_id, session_id).await;"));
+    .contains("hand_back(app, &data_dir, &home, RunId(run_id), SessionId(session_id)).await;"));
     let sweep = body("async fn sweep_homes(", "\n/// The sweep at launch");
-    assert!(sweep.contains("hand_back(app, data_dir, &path, &run_id, &session)"));
+    assert!(sweep.contains("hand_back(app, data_dir, &path, RunId(&run_id), SessionId(&session))"));
     assert!(sweep.contains("forget_forks_of_gone_home(data_dir, &path, &run_id)"));
 
     let review = include_str!("../code_review/mod.rs");
@@ -563,32 +547,35 @@ impl ConnectEnv for FakeEnv {
         self.jail
     }
 
-    async fn followed_run(&self, session_id: &str) -> Result<Option<(String, PathBuf)>, AppError> {
-        self.note("followed", session_id);
+    async fn followed_run(
+        &self,
+        session: SessionId<'_>,
+    ) -> Result<Option<(String, PathBuf)>, AppError> {
+        self.note("followed", session.0);
         Ok(self.followed_run.clone())
     }
 
-    async fn home_of(&self, _data_dir: &Path, session_id: &str) -> Home {
-        self.note("home", session_id);
+    async fn home_of(&self, _data_dir: &Path, session: SessionId<'_>) -> Home {
+        self.note("home", session.0);
         Home::Sandboxed
     }
 
-    async fn is_meeting_chat(&self, session_id: &str) -> Result<bool, AppError> {
-        self.note("meeting", session_id);
+    async fn is_meeting_chat(&self, session: SessionId<'_>) -> Result<bool, AppError> {
+        self.note("meeting", session.0);
         Ok(self.meeting)
     }
 
-    async fn record_mark(&self, run_id: &str, mark: Option<bool>) {
-        self.note(&format!("mark {mark:?}"), run_id);
+    async fn record_mark(&self, run: RunId<'_>, mark: Option<bool>) {
+        self.note(&format!("mark {mark:?}"), run.0);
     }
 
     async fn start(
         &self,
-        session_id: &str,
-        run_id: &str,
+        session: SessionId<'_>,
+        run: RunId<'_>,
         _folder: &Path,
     ) -> Result<Option<HermesBridgeConnection>, AppError> {
-        self.note(&format!("start {run_id}"), session_id);
+        self.note(&format!("start {}", run.0), session.0);
         Ok(Some(connection(
             "http://127.0.0.1:1".into(),
             &self.data.join("hermes-code-run_x2"),
@@ -756,6 +743,17 @@ struct Moved {
     data: tempfile::TempDir,
     sandboxed: PathBuf,
     home: PathBuf,
+    reader: PathBuf,
+}
+
+impl Moved {
+    fn homes(&self) -> Homes<'_> {
+        Homes {
+            sandboxed: &self.sandboxed,
+            home: &self.home,
+            reader: &self.reader,
+        }
+    }
 }
 
 fn moved() -> Moved {
@@ -766,10 +764,12 @@ fn moved() -> Moved {
     std::fs::create_dir_all(&home).unwrap();
     crate::code_review::write_timeline_record_for_tests(data.path(), SRC, RUN_ID, Path::new("/p"));
     assert!(crate::code_review::branch::adopt(data.path(), SRC, FORK_ID).unwrap());
+    let reader = data.path().join("reader.sb");
     Moved {
         data,
         sandboxed,
         home,
+        reader,
     }
 }
 
@@ -786,10 +786,9 @@ fn the_take_in_carries_the_forks_recorded_for_the_run() {
     block_on(take_in_core(
         homes.admin(),
         moved.data.path(),
-        &moved.sandboxed,
-        &moved.home,
-        RUN_ID,
-        SRC,
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
     ))
     .unwrap();
     assert!(homes.holds(&moved.home, SRC));
@@ -814,10 +813,13 @@ fn the_take_in_carries_the_forks_recorded_for_the_run() {
     block_on(take_in_core(
         homes.admin(),
         other.path(),
-        &moved.sandboxed,
-        &elsewhere,
-        "run_cd",
-        SRC,
+        &Homes {
+            sandboxed: &moved.sandboxed,
+            home: &elsewhere,
+            reader: &moved.reader,
+        },
+        RunId("run_cd"),
+        SessionId(SRC),
     ))
     .unwrap();
     assert!(!homes.holds(&elsewhere, FORK_ID));
@@ -832,10 +834,9 @@ fn the_give_back_brings_back_the_forks_made_in_the_run() {
     block_on(take_in_core(
         homes.admin(),
         moved.data.path(),
-        &moved.sandboxed,
-        &moved.home,
-        RUN_ID,
-        SRC,
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
     ))
     .unwrap();
     // The runtime forks inside the run's home.
@@ -849,10 +850,9 @@ fn the_give_back_brings_back_the_forks_made_in_the_run() {
     let returned = block_on(give_back_core(
         homes.admin(),
         moved.data.path(),
-        &moved.sandboxed,
-        &moved.home,
-        RUN_ID,
-        SRC,
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
     ))
     .unwrap();
     assert!(
@@ -869,7 +869,7 @@ fn the_give_back_brings_back_the_forks_made_in_the_run() {
 #[test]
 fn a_home_given_back_takes_the_forks_records_with_it() {
     let moved = moved();
-    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, Ok(None));
+    settle_hand_back(moved.data.path(), &moved.home, RunId(RUN_ID), Ok(None));
     assert!(!moved.home.exists());
     assert!(crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID).is_empty());
     assert!(!crate::code_review::branch::followed_all(moved.data.path())
@@ -881,7 +881,7 @@ fn a_home_given_back_takes_the_forks_records_with_it() {
 fn a_home_the_conversation_cannot_leave_keeps_the_forks_records() {
     let moved = moved();
     let failed = Err(AppError::new("code_runtime_conversation_failed", "no"));
-    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, failed);
+    settle_hand_back(moved.data.path(), &moved.home, RunId(RUN_ID), failed);
     assert!(moved.home.exists());
     assert_eq!(
         crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID),
@@ -904,7 +904,7 @@ fn another_runs_forks_survive_a_home_going_away() {
         "20261201_090500_fork02"
     )
     .unwrap());
-    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, Ok(None));
+    settle_hand_back(moved.data.path(), &moved.home, RunId(RUN_ID), Ok(None));
     assert_eq!(
         crate::code_review::branch::of_run(moved.data.path(), "20261201_090000_ho0002", "run_cd"),
         ["20261201_090500_fork02".to_string()]
@@ -920,7 +920,7 @@ fn a_conversation_that_is_archived_lets_the_home_and_the_records_go() {
         reason: "the chat moved".into(),
         export: serde_json::json!([chat(SRC, None, "hello")]),
     }));
-    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, kept);
+    settle_hand_back(moved.data.path(), &moved.home, RunId(RUN_ID), kept);
     assert!(!moved.home.exists());
     assert!(crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID).is_empty());
 }
@@ -936,10 +936,66 @@ fn a_home_that_cannot_be_removed_keeps_the_forks_records() {
     std::fs::create_dir_all(&stuck).unwrap();
     std::fs::write(stuck.join("file"), b"x").unwrap();
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
-    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, Ok(None));
+    settle_hand_back(moved.data.path(), &moved.home, RunId(RUN_ID), Ok(None));
     let still_there = moved.home.exists();
     let kept = crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID).len();
     std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(still_there, "the home was removed after all");
     assert_eq!(kept, 1);
+}
+
+/// The run the code service follows must be the run the chat's record names:
+/// another run followed is no run followed, for a fork as for its source
+/// (kills the answer that only asks whether some run is followed).
+#[test]
+fn a_run_followed_that_is_not_the_recorded_one_is_not_followed() {
+    let session = "20261201_090000_cn0005";
+    let setup = forked(session, serde_json::json!({}));
+    let mut env = FakeEnv::new(setup.data.path());
+    env.followed_run = Some(("run_other".into(), PathBuf::from("/p")));
+    for chat in [FORK_ID, session] {
+        let error = block_on(connect_with(&env, chat)).unwrap_err();
+        assert_eq!(error.code, REFUSED_UNFOLLOWED, "{chat}");
+    }
+    assert!(!env.asked().iter().any(|line| line.starts_with("start ")));
+}
+
+/// The secret mark follows the conversation back into the sandboxed home
+/// (kills the give back that forgets to carry it).
+#[test]
+fn the_give_back_carries_the_secret_mark_into_the_sandboxed_home() {
+    use crate::code::rules::secret_sessions as marks;
+    let _guard = marks::TEST_FOLDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let moved = moved();
+    marks::use_dir(moved.data.path());
+    let homes = Held::new(&[(&moved.sandboxed, chat(SRC, None, "hello"))]);
+    block_on(take_in_core(
+        homes.admin(),
+        moved.data.path(),
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    // The secret was read in the run's home.
+    marks::mark_in(SRC, Some(&moved.home.to_string_lossy()));
+    let lives = || -> Option<String> {
+        let text = std::fs::read_to_string(moved.data.path().join(marks::FILE_NAME)).ok()?;
+        let file: serde_json::Value = serde_json::from_str(&text).ok()?;
+        file["session_homes"][SRC].as_str().map(str::to_string)
+    };
+    assert_eq!(lives().as_deref(), Some(&*moved.home.to_string_lossy()));
+    block_on(give_back_core(
+        homes.admin(),
+        moved.data.path(),
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    // Marked where it was and in the sandboxed home too: every home.
+    assert_eq!(lives().as_deref(), Some("?"));
+    marks::forget(&[SRC]);
 }

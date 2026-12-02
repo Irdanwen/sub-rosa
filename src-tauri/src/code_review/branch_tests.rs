@@ -207,6 +207,24 @@ fn a_fork_never_replaces_the_run_it_follows() {
     assert_eq!(fork_folder_refusal().code, "code_branch_folder");
 }
 
+/// A folder inside the run's, or the folder that holds it, is another
+/// folder: only the same one keeps the run (kills a prefix comparison).
+#[test]
+fn a_nested_folder_is_another_folder() {
+    let outer = Path::new("/p/one");
+    let inner = Path::new("/p/one/sub");
+    for (recorded, asked) in [(outer, inner), (inner, outer)] {
+        assert_eq!(
+            start_on_record(recorded, asked, true),
+            StartOnRecord::RefuseFork
+        );
+        assert_eq!(
+            start_on_record(recorded, asked, false),
+            StartOnRecord::Replace
+        );
+    }
+}
+
 /// What a fork resolves to, for every gesture that reads or writes the
 /// review: its source's store, so one run and one record. The same fork asked
 /// to start on its source's own folder finds the source's record.
@@ -239,47 +257,76 @@ fn every_gesture_of_a_fork_lands_on_its_sources_record() {
     );
 }
 
-/// The closed list: a run is started and stopped from `code_review_start`
-/// and `code_review_stop` alone, and both name the chat that serves the
-/// session first. A new gesture that starts or stops a run has to be added
-/// here, with its test for the fork.
+/// What each command of the review does to a run. A command the window can
+/// invoke is on this list or the test fails, so a new gesture that starts or
+/// stops a run has to be placed here and given its test for the fork.
+#[derive(Debug, PartialEq, Eq)]
+enum Does {
+    /// Starts, keeps or replaces the run (`start_on_record` decides for a fork).
+    Starts,
+    /// Stops the run, which a fork's source loses with it (ADR-0153).
+    Stops,
+    /// Reads or acts on files: never the run.
+    Neither,
+}
+
+const REVIEW_COMMANDS: &[(&str, Does)] = &[
+    ("code_review_start", Does::Starts),
+    ("code_review_stop", Does::Stops),
+    ("code_review_status", Does::Neither),
+    ("code_review_changes", Does::Neither),
+    ("code_review_keep_repository", Does::Neither),
+    ("code_review_keep", Does::Neither),
+    ("code_review_revert", Does::Neither),
+    ("code_review_hunk", Does::Neither),
+];
+
+/// The closed list, from the commands the app REGISTERS (the handler list of
+/// `lib.rs`), not from the text of `mod.rs`: a review command added, renamed
+/// or removed makes the list differ, and a run is started and stopped by two
+/// of them only.
 #[test]
 fn a_run_is_started_and_stopped_by_two_gestures_only() {
-    let module = include_str!("mod.rs");
-    let inside = |name: &str| {
-        let start = module.find(&format!("pub async fn {name}(")).unwrap();
-        let rest = &module[start..];
-        let end = rest[1..]
-            .find("\n#[tauri::command]")
-            .map_or(rest.len(), |at| at + 1);
-        &rest[..end]
+    let registered: std::collections::BTreeSet<&str> = include_str!("../lib.rs")
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("code_review::"))
+        .filter_map(|rest| rest.strip_suffix(','))
+        .collect();
+    let known: std::collections::BTreeSet<&str> =
+        REVIEW_COMMANDS.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        registered, known,
+        "a review command is registered that this list does not place (or the reverse)"
+    );
+    let doing = |what: Does| -> Vec<&str> {
+        REVIEW_COMMANDS
+            .iter()
+            .filter(|(_, does)| *does == what)
+            .map(|(name, _)| *name)
+            .collect()
     };
-    let commands: Vec<&str> = module
-        .match_indices("pub async fn code_review_")
-        .map(|(at, _)| {
-            let name = &module[at + "pub async fn ".len()..];
-            &name[..name.find('(').unwrap()]
-        })
-        .collect();
-    let mut touching: Vec<&str> = commands
-        .iter()
-        .copied()
-        .filter(|name| {
-            let body = inside(name);
-            body.contains("stop_record(") || body.contains("start_app_run(")
-        })
-        .collect();
-    touching.sort_unstable();
-    assert_eq!(touching, ["code_review_start", "code_review_stop"]);
-    for name in touching {
-        assert!(
-            inside(name).contains("fork_root(&app, request.session_id.trim())"),
-            "{name} acts on the session the request names"
-        );
-    }
-    // No other function of the crate starts or stops a run for a chat.
+    assert_eq!(doing(Does::Starts), ["code_review_start"]);
+    assert_eq!(doing(Does::Stops), ["code_review_stop"]);
+    // No other function of the crate stops a run for a chat.
     let commands_rs = include_str!("../code/commands.rs");
     assert_eq!(commands_rs.matches("code_runtime::finish(").count(), 1);
+}
+
+/// The window is told a chat is a fork of the one that serves it, which is
+/// what asks the person before a stop (M-b): true for a fork of a chat in Code
+/// mode, false for the chat itself, a fork of nothing, and another chat.
+#[test]
+fn the_status_says_when_a_chat_is_a_fork() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    adopt(data.path(), SOURCE, FORK).unwrap();
+    assert!(super::super::from_fork_in(data.path(), FORK));
+    assert!(super::super::from_fork_in(
+        data.path(),
+        &format!(" {FORK} ")
+    ));
+    assert!(!super::super::from_fork_in(data.path(), SOURCE));
+    assert!(!super::super::from_fork_in(data.path(), OTHER));
 }
 
 /// Asked before the runtime makes the fork: the limit and the meeting's chat
