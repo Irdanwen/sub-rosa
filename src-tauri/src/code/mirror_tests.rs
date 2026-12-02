@@ -238,6 +238,41 @@ fn a_title_that_is_prose_is_kept() {
     }
 }
 
+/// L82, read after the fix by a fresh eye: titles a developer really writes
+/// in each of the six languages, the ones that name a credential or hold a
+/// slash among them. None may be emptied, which would cost a person the name
+/// of their own run for nothing.
+#[test]
+fn real_project_titles_in_six_languages_are_kept() {
+    for title in [
+        "Refactor auth/session handling",
+        "Add OAuth authorization flow",
+        "Support HTTP/2 and TLS 1.3",
+        "Migrate to Node 20/22",
+        "Corriger le formulaire de mot de passe oubli\u{e9}",
+        "Autorisation des webhooks Stripe",
+        "Behebe den Fehler im Kennwort-Dialog",
+        "Passwort-Manager Integration",
+        "Aggiungi la validazione della password",
+        "A\u{f1}adir recuperaci\u{f3}n de contrase\u{f1}a",
+        "Cambiar la clave de API del panel",
+        "Nova chave de API para o painel",
+        "Corrigir o login com senha incorreta",
+        "Fix token refresh bug",
+        "Add token bucket rate limiter",
+        "Private key rotation docs",
+        "Parse JSON/YAML config",
+        "Upgrade React 18 -> 19",
+    ] {
+        assert_eq!(safe_title(title), title, "{title}");
+    }
+    // What stays dropped on purpose: a leading or trailing slash is a path
+    // on its face, and a name followed by a colon is a credential given.
+    for title in ["Add GET /users endpoint", "Tela de senha: layout"] {
+        assert_eq!(safe_title(title), "", "{title}");
+    }
+}
+
 /// L82, the title that is a path or a credential given, in the six
 /// languages, with every look-alike of a separator.
 #[test]
