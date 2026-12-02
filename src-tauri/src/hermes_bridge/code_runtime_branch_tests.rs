@@ -3,6 +3,10 @@
 //! home, and the window must find it there, so that it reaches Rust
 //! (`code_meeting_branched`) instead of failing before.
 
+// The helpers of these tests (a fake environment, a fake admin, a runtime
+// block_on) unwrap what a failing test should stop on.
+#![allow(clippy::unwrap_used)]
+
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
@@ -207,7 +211,6 @@ fn forked(session: &str, reply: serde_json::Value) -> Forked {
     forked_with(session, reply, 1)
 }
 
-#[allow(clippy::unwrap_used)]
 fn forked_with(session: &str, reply: serde_json::Value, answers: usize) -> Forked {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
