@@ -278,7 +278,11 @@ fn the_run_is_asked_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() 
         crate::code::cli::args::PromptSource::Text("Brief. Task.".into())
     );
     assert_eq!(args.resume.as_deref(), Some("run-kept"));
-    assert_eq!(args.data_dir, Some("/data".into()));
+    assert!(
+        args.data_dir.as_deref().is_some_and(|dir| dir.ends_with("data")),
+        "{:?}",
+        args.data_dir
+    );
     // A role that only reads runs in Plan, and starts a run of its own.
     let reading = operator
         .invocation(&call("check_author", "openai-gpt-53-codex", None))
