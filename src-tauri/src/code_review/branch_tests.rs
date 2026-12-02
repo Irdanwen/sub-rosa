@@ -131,3 +131,212 @@ fn a_damaged_mark_follows_nothing() {
     std::fs::write(&path, b"{ not json").unwrap();
     assert_eq!(root_of(data.path(), FORK), FORK);
 }
+
+/// Writes a mark by hand, as the file of `branch` (what a copy or a forgery
+/// would leave), bypassing `adopt`'s own checks.
+fn write_mark(data_dir: &Path, file_of: &str, mark: &Mark) {
+    std::fs::create_dir_all(dir(data_dir)).unwrap();
+    std::fs::write(
+        file(data_dir, file_of).unwrap(),
+        serde_json::to_vec(mark).unwrap(),
+    )
+    .unwrap();
+}
+
+/// A mark is the file of the branch it names: the same file copied under
+/// another chat's name follows nothing, so a chat cannot be sent to a run by
+/// a copied record.
+#[test]
+fn a_mark_copied_under_another_chats_name_follows_nothing() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    adopt(data.path(), SOURCE, FORK).unwrap();
+    let copied: Mark = read(&file(data.path(), FORK).unwrap()).unwrap();
+    write_mark(data.path(), TWIG, &copied);
+    assert!(followed(data.path(), TWIG).is_none());
+    assert_eq!(root_of(data.path(), TWIG), TWIG);
+    // The fork it was made for still follows.
+    assert_eq!(root_of(data.path(), FORK), SOURCE);
+}
+
+/// More marks than the limit (written by hand, past `adopt`'s refusal) are
+/// carried at most 16 at a time: a run's export has a ceiling.
+#[test]
+fn a_run_carries_at_most_the_limit_even_if_more_marks_exist() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    for n in 0..(MAX_BRANCHES + 4) {
+        let branch = format!("20261201_1000{n:02}_f");
+        write_mark(
+            data.path(),
+            &branch,
+            &Mark {
+                version: VERSION,
+                branch: branch.clone(),
+                source: SOURCE.to_string(),
+                run_id: "run_aa".to_string(),
+            },
+        );
+    }
+    let carried = of_run(data.path(), SOURCE, "run_aa");
+    assert_eq!(carried.len(), MAX_BRANCHES);
+    // The ones kept are the first by id: the choice is stable.
+    let mut sorted = carried.clone();
+    sorted.sort();
+    assert_eq!(carried, sorted);
+}
+
+// A fork shares its source's run (ADR-0153 addendum), so no gesture made from
+// a fork may stop, replace, restart or move that run. The gestures of the
+// review's surface that can start or stop a run are a closed list, and each
+// is tested for the fork.
+
+use super::super::{fork_folder_refusal, start_on_record, StartOnRecord};
+
+/// Starting Code mode again from a fork: on the run's own folder it goes on
+/// as it is, on any other it is refused. Only the chat itself replaces its
+/// run (kills the mutant that lets a fork change its source's folder).
+#[test]
+fn a_fork_never_replaces_the_run_it_follows() {
+    let run = Path::new("/p/one");
+    let other = Path::new("/p/two");
+    assert_eq!(start_on_record(run, run, true), StartOnRecord::Keep);
+    assert_eq!(start_on_record(run, run, false), StartOnRecord::Keep);
+    assert_eq!(start_on_record(run, other, true), StartOnRecord::RefuseFork);
+    assert_eq!(start_on_record(run, other, false), StartOnRecord::Replace);
+    assert_eq!(fork_folder_refusal().code, "code_branch_folder");
+}
+
+/// What a fork resolves to, for every gesture that reads or writes the
+/// review: its source's store, so one run and one record. The same fork asked
+/// to start on its source's own folder finds the source's record.
+#[test]
+fn every_gesture_of_a_fork_lands_on_its_sources_record() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    adopt(data.path(), SOURCE, FORK).unwrap();
+    let source = super::super::record_in(data.path(), SOURCE);
+    assert_eq!(super::super::record_in(data.path(), FORK), source);
+    assert_eq!(
+        super::super::store_in(data.path(), FORK),
+        super::super::store_in(data.path(), SOURCE)
+    );
+    // Which is the folder `code_review_start` compares a fork's ask with.
+    let super::super::CodeRecord::Timeline { folder, .. } = source else {
+        panic!("the source is in Code mode");
+    };
+    assert_eq!(
+        start_on_record(&folder, &folder, root_of(data.path(), FORK) != FORK),
+        StartOnRecord::Keep
+    );
+    assert_eq!(
+        start_on_record(
+            &folder,
+            Path::new("/elsewhere"),
+            root_of(data.path(), FORK) != FORK
+        ),
+        StartOnRecord::RefuseFork
+    );
+}
+
+/// The closed list: a run is started and stopped from `code_review_start`
+/// and `code_review_stop` alone, and both name the chat that serves the
+/// session first. A new gesture that starts or stops a run has to be added
+/// here, with its test for the fork.
+#[test]
+fn a_run_is_started_and_stopped_by_two_gestures_only() {
+    let module = include_str!("mod.rs");
+    let inside = |name: &str| {
+        let start = module.find(&format!("pub async fn {name}(")).unwrap();
+        let rest = &module[start..];
+        let end = rest[1..]
+            .find("\n#[tauri::command]")
+            .map_or(rest.len(), |at| at + 1);
+        &rest[..end]
+    };
+    let commands: Vec<&str> = module
+        .match_indices("pub async fn code_review_")
+        .map(|(at, _)| {
+            let name = &module[at + "pub async fn ".len()..];
+            &name[..name.find('(').unwrap()]
+        })
+        .collect();
+    let mut touching: Vec<&str> = commands
+        .iter()
+        .copied()
+        .filter(|name| {
+            let body = inside(name);
+            body.contains("stop_record(") || body.contains("start_app_run(")
+        })
+        .collect();
+    touching.sort_unstable();
+    assert_eq!(touching, ["code_review_start", "code_review_stop"]);
+    for name in touching {
+        assert!(
+            inside(name).contains("fork_root(&app, request.session_id.trim())"),
+            "{name} acts on the session the request names"
+        );
+    }
+    // No other function of the crate starts or stops a run for a chat.
+    let commands_rs = include_str!("../code/commands.rs");
+    assert_eq!(commands_rs.matches("code_runtime::finish(").count(), 1);
+}
+
+/// Asked before the runtime makes the fork: the limit and the meeting's chat
+/// are refused with nothing made (kills the mutants that check after, or not).
+#[test]
+fn a_branch_is_refused_before_it_is_made_when_the_run_is_full() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    assert!(may_branch(data.path(), SOURCE, false, true).is_ok());
+    for n in 0..MAX_BRANCHES - 1 {
+        adopt(data.path(), SOURCE, &format!("20261201_1000{n:02}_f")).unwrap();
+    }
+    // 15 kept: one more fits.
+    assert!(may_branch(data.path(), SOURCE, false, true).is_ok());
+    adopt(data.path(), SOURCE, "20261201_109000_f").unwrap();
+    // 16 kept: the 17th is refused, from the chat itself and from a fork of it.
+    let refused = may_branch(data.path(), SOURCE, false, true).unwrap_err();
+    assert_eq!(refused.code, "code_branch_limit");
+    let from_a_fork = may_branch(data.path(), "20261201_100000_f", false, true).unwrap_err();
+    assert_eq!(from_a_fork.code, "code_branch_limit");
+    // The same sentence as the refusal that comes after (one voice).
+    assert_eq!(
+        refused.message,
+        adopt(data.path(), SOURCE, "20261201_109999_f")
+            .unwrap_err()
+            .message
+    );
+    // Another run's chat is not full.
+    code_mode(data.path(), OTHER, "run_zz");
+    assert!(may_branch(data.path(), OTHER, false, true).is_ok());
+}
+
+#[test]
+fn a_chat_that_is_not_in_code_mode_may_always_be_branched() {
+    let data = data();
+    assert!(may_branch(data.path(), SOURCE, false, true).is_ok());
+    assert!(may_branch(data.path(), SOURCE, false, false).is_ok());
+}
+
+/// A chat born of a meeting is branched only where it has a runtime of its
+/// own: in Code mode and under a jail. Anywhere else the branch would be
+/// made and then refused on every message.
+#[test]
+fn a_meetings_chat_is_branched_only_where_it_has_its_own_runtime() {
+    let data = data();
+    // In Code mode, jailed: allowed.
+    code_mode(data.path(), SOURCE, "run_aa");
+    assert!(may_branch(data.path(), SOURCE, true, true).is_ok());
+    // No jail on this computer: refused, in a sentence.
+    let refused = may_branch(data.path(), SOURCE, true, false).unwrap_err();
+    assert_eq!(refused.code, "code_branch_meeting");
+    assert!(refused.message.contains("cannot be branched"));
+    // Code mode stopped: refused.
+    let stopped = self::data();
+    let refused = may_branch(stopped.path(), SOURCE, true, true).unwrap_err();
+    assert_eq!(refused.code, "code_branch_meeting");
+    // A fork of the meeting's chat is judged on its source's run.
+    adopt(data.path(), SOURCE, FORK).unwrap();
+    assert!(may_branch(data.path(), FORK, true, true).is_ok());
+}

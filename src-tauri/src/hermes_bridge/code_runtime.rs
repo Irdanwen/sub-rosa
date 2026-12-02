@@ -376,9 +376,105 @@ fn is_stopping(session_id: &str) -> bool {
     lock(&STOPPING).contains(session_id)
 }
 
+/// What `connect` needs from the running app, and nothing else: the parts
+/// that cannot exist in a test (the window's handle, the database, a runtime
+/// to spawn). The app's own implementation is [`AppEnv`]; a test stands in
+/// with a fake that says what it was asked.
+trait ConnectEnv {
+    fn data_dir(&self) -> Result<PathBuf, AppError>;
+    /// Whether a jail engages here.
+    fn jail(&self) -> bool;
+    /// The run `session_id` follows now, with its folder.
+    async fn followed_run(&self, session_id: &str) -> Result<Option<(String, PathBuf)>, AppError>;
+    async fn home_of(&self, data_dir: &Path, session_id: &str) -> Home;
+    async fn is_meeting_chat(&self, session_id: &str) -> Result<bool, AppError>;
+    async fn record_mark(&self, run_id: &str, mark: Option<bool>);
+    /// Starts the chat's own runtime, where the platform has one (`None`
+    /// where it has not).
+    async fn start(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        folder: &Path,
+    ) -> Result<Option<HermesBridgeConnection>, AppError>;
+}
+
+/// The running app's own answers.
+struct AppEnv<'a> {
+    app: &'a AppHandle,
+    bridge: &'a HermesBridge,
+}
+
+impl ConnectEnv for AppEnv<'_> {
+    fn data_dir(&self) -> Result<PathBuf, AppError> {
+        crate::app_paths::app_data_dir(self.app)
+            .map_err(|error| AppError::new("code_runtime_failed", error.to_string()))
+    }
+
+    fn jail(&self) -> bool {
+        cfg!(target_os = "macos") && super::sandbox_profile::jail_engages()
+    }
+
+    async fn followed_run(&self, session_id: &str) -> Result<Option<(String, PathBuf)>, AppError> {
+        crate::code_review::followed_run(self.app, session_id).await
+    }
+
+    async fn home_of(&self, data_dir: &Path, session_id: &str) -> Home {
+        home_of(data_dir, session_id).await
+    }
+
+    async fn is_meeting_chat(&self, session_id: &str) -> Result<bool, AppError> {
+        let pool = crate::commands::repositories(self.app).await?.pool.clone();
+        crate::code::meeting::store::is_meeting_chat(&pool, session_id).await
+    }
+
+    async fn record_mark(&self, run_id: &str, mark: Option<bool>) {
+        record_mark(self.app, run_id, mark).await;
+    }
+
+    async fn start(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        folder: &Path,
+    ) -> Result<Option<HermesBridgeConnection>, AppError> {
+        #[cfg(target_os = "macos")]
+        {
+            start(self.app, self.bridge, session_id, run_id, folder)
+                .await
+                .map(Some)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (self.bridge, session_id, run_id, folder);
+            Ok(None)
+        }
+    }
+}
+
 async fn connect(
     app: &AppHandle,
     bridge: &HermesBridge,
+    session_id: &str,
+) -> Result<CodeRuntimeConnection, AppError> {
+    connect_with(&AppEnv { app, bridge }, session_id).await
+}
+
+/// The chat that serves `session_id` and the Code mode record read for it: a
+/// fork of a chat in Code mode is served by its source's runtime, which holds
+/// it in its run's home (ADR-0153 addendum), so every later question of a
+/// connection is about the source. Pure: it reads the app's own files.
+pub(crate) fn served_by(
+    data_dir: &Path,
+    session_id: &str,
+) -> (String, crate::code_review::CodeRecord) {
+    let source = crate::code_review::branch::root_of(data_dir, session_id);
+    let record = crate::code_review::record_in(data_dir, &source);
+    (source, record)
+}
+
+async fn connect_with<E: ConnectEnv>(
+    env: &E,
     session_id: &str,
 ) -> Result<CodeRuntimeConnection, AppError> {
     // Not a stored conversation's id (a draft, a temporary chat): nothing
@@ -386,29 +482,25 @@ async fn connect(
     if super::session_owner::valid_session_id(session_id).is_err() {
         return Ok(NONE);
     }
-    let data_dir = crate::app_paths::app_data_dir(app)
-        .map_err(|error| AppError::new("code_runtime_failed", error.to_string()))?;
-    // A fork of a chat in Code mode is served by its source's runtime, which
-    // holds it in its run's home (ADR-0153 addendum).
-    let source = crate::code_review::branch::root_of(&data_dir, session_id);
+    let data_dir = env.data_dir()?;
+    let (source, record) = served_by(&data_dir, session_id);
     let session_id = source.as_str();
-    let record = crate::code_review::record_in(&data_dir, session_id);
-    let jail = cfg!(target_os = "macos") && super::sandbox_profile::jail_engages();
+    let jail = env.jail();
     let stopping = is_stopping(session_id);
     // Followed (and its home told) only when it matters.
     let (followed, home) = match &record {
         crate::code_review::CodeRecord::Timeline { run_id, .. } if jail && !stopping => {
-            let followed = crate::code_review::followed_run(app, session_id)
+            let followed = env
+                .followed_run(session_id)
                 .await?
                 .is_some_and(|(followed, _)| followed == *run_id);
-            (followed, home_of(&data_dir, session_id).await)
+            (followed, env.home_of(&data_dir, session_id).await)
         }
         _ => (false, Home::Unknown),
     };
     let route = decide(&record, followed, home, stopping, jail);
     let route = if matches!(route, Route::ModeRuntime) {
-        let pool = crate::commands::repositories(app).await?.pool.clone();
-        let meeting = crate::code::meeting::store::is_meeting_chat(&pool, session_id).await?;
+        let meeting = env.is_meeting_chat(session_id).await?;
         meeting_route(route, meeting)
     } else {
         route
@@ -418,12 +510,8 @@ async fn connect(
             // A Code mode run in the shared runtime: its mark, when that
             // runtime is known unrestricted (lot C6.4).
             if let crate::code_review::CodeRecord::Timeline { run_id, .. } = &record {
-                record_mark(
-                    app,
-                    run_id,
-                    mode_runtime_mark(&record, jail, followed, home),
-                )
-                .await;
+                env.record_mark(run_id, mode_runtime_mark(&record, jail, followed, home))
+                    .await;
             }
             if matches!(record, crate::code_review::CodeRecord::Off) {
                 // Code mode is off: no runtime of its own is left running.
@@ -461,19 +549,13 @@ async fn connect(
                     "Two chats in Code mode already run. Turn Code mode off in one of them, then send this message again.",
                 ));
             }
-            #[cfg(target_os = "macos")]
-            {
-                let connection = start(app, bridge, session_id, &run_id, &folder).await?;
-                Ok(CodeRuntimeConnection {
+            Ok(match env.start(session_id, &run_id, &folder).await? {
+                Some(connection) => CodeRuntimeConnection {
                     connection: Some(connection),
                     run_id: Some(run_id),
-                })
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = bridge;
-                Ok(NONE)
-            }
+                },
+                None => NONE,
+            })
         }
     }
 }
@@ -584,14 +666,9 @@ pub(crate) async fn finish(app: &AppHandle, session_id: &str, run_id: Option<&st
     #[cfg(target_os = "macos")]
     if let Some(home) = home_path(&data_dir, run_id) {
         hand_back(app, &data_dir, &home, run_id, session_id).await;
-        // Code mode ended and the home went back: the forks are ordinary
-        // chats now. A home kept keeps their records for the sweep.
-        if !home.exists() {
-            crate::code_review::branch::forget_run(&data_dir, run_id);
-        }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (data_dir, session_id);
+    let _ = (data_dir, session_id, run_id);
 }
 
 /// The chat's runtime removed and stopped, once no start runs: the start
@@ -1365,8 +1442,31 @@ async fn take_in(
         (sandboxed.to_path_buf(), sandboxed_reader(app, sandboxed)?),
         (home.to_path_buf(), reader.to_path_buf()),
     ];
-    let (python, sandboxed_home, run_home, session) = (
-        python.to_path_buf(),
+    let python = python.to_path_buf();
+    let admin: Admin = Arc::new(move |home, request| admin_with(&python, &readers, home, request));
+    take_in_core(admin, data_dir, sandboxed, home, run_id, session_id).await
+}
+
+/// The runtime's admin script on a home, as the hand over calls it.
+type Admin = Arc<
+    dyn Fn(&Path, serde_json::Value) -> Result<(u16, serde_json::Value), AppError> + Send + Sync,
+>;
+
+/// The hand over of a conversation into a run's home, with the admin script
+/// given (the app's own reads each home under its reader; a test's answers
+/// from memory): the chat and the forks the app recorded for the run go in
+/// together, what was given is recorded outside every jail, then the app's
+/// mark that it is there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn take_in_core(
+    admin: Admin,
+    data_dir: &Path,
+    sandboxed: &Path,
+    home: &Path,
+    run_id: &str,
+    session_id: &str,
+) -> Result<(), AppError> {
+    let (sandboxed_home, run_home, session) = (
         sandboxed.to_path_buf(),
         home.to_path_buf(),
         session_id.to_string(),
@@ -1375,7 +1475,7 @@ async fn take_in(
     let forks = crate::code_review::branch::of_run(data_dir, session_id, run_id);
     let handoff = tokio::task::spawn_blocking(move || {
         code_handoff::take_in_with_branches(
-            &|home, request| admin_with(&python, &readers, home, request),
+            &|home, request| admin(home, request),
             &sandboxed_home,
             &run_home,
             &session,
@@ -1420,6 +1520,24 @@ async fn give_back(
         (sandboxed.clone(), sandboxed_reader(app, &sandboxed)?),
         (home.to_path_buf(), reader),
     ];
+    let admin: Admin = Arc::new(move |home, request| admin_with(&python, &readers, home, request));
+    give_back_core(admin, data_dir, &sandboxed, home, run_id, session_id)
+        .await
+        .map(Some)
+}
+
+/// The give back of a run's conversation, with the admin script given (see
+/// [`take_in_core`]): the chat and the forks the app recorded for the run
+/// come back together.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+async fn give_back_core(
+    admin: Admin,
+    data_dir: &Path,
+    sandboxed: &Path,
+    home: &Path,
+    run_id: &str,
+    session_id: &str,
+) -> Result<code_handoff::Returned, AppError> {
     // No record of what was given (a home from before this pass, a record
     // lost): nothing is taken back, the run's conversation is archived.
     let handoff = code_handoff::load(data_dir, run_id)
@@ -1430,11 +1548,11 @@ async fn give_back(
             revision: String::new(),
         });
     let (sandboxed_home, run_home, kept_handoff) =
-        (sandboxed.clone(), home.to_path_buf(), handoff.clone());
+        (sandboxed.to_path_buf(), home.to_path_buf(), handoff.clone());
     let forks = crate::code_review::branch::of_run(data_dir, session_id, run_id);
     let returned = tokio::task::spawn_blocking(move || {
         code_handoff::give_back_with_branches(
-            &|home, request| admin_with(&python, &readers, home, request),
+            &|home, request| admin(home, request),
             &sandboxed_home,
             &run_home,
             &kept_handoff,
@@ -1448,9 +1566,9 @@ async fn give_back(
     if let code_handoff::Returned::Imported { ids } = &returned {
         sessions.extend(ids.iter().cloned());
     }
-    code_handoff::carry_marks(sessions.iter().map(String::as_str), &sandboxed);
+    code_handoff::carry_marks(sessions.iter().map(String::as_str), sandboxed);
     let _ = std::fs::remove_file(data_dir.join(reader_file(session_id)));
-    Ok(Some(returned))
+    Ok(returned)
 }
 
 /// Gives a run's conversation back and removes its home; what was not
@@ -1458,7 +1576,22 @@ async fn give_back(
 /// that could not run keeps the home for the next sweep.
 #[cfg(target_os = "macos")]
 async fn hand_back(app: &AppHandle, data_dir: &Path, home: &Path, run_id: &str, session_id: &str) {
-    match give_back(app, data_dir, home, run_id, session_id).await {
+    let outcome = give_back(app, data_dir, home, run_id, session_id).await;
+    settle_hand_back(data_dir, home, run_id, outcome);
+}
+
+/// What follows a give back: a conversation taken back (or archived) lets
+/// the home go, and the forks recorded for the run go with it; one that
+/// could not be given back or archived keeps the home and their records for
+/// the next sweep. Both the stop (`finish`) and the sweep come here.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn settle_hand_back(
+    data_dir: &Path,
+    home: &Path,
+    run_id: &str,
+    outcome: Result<Option<code_handoff::Returned>, AppError>,
+) {
+    match outcome {
         Ok(None) | Ok(Some(code_handoff::Returned::Imported { .. })) => {}
         Ok(Some(code_handoff::Returned::Kept { reason, export })) => {
             match code_handoff::archive(data_dir, run_id, &export) {
@@ -1482,6 +1615,16 @@ async fn hand_back(app: &AppHandle, data_dir: &Path, home: &Path, run_id: &str, 
     }
     code_handoff::forget(data_dir, run_id);
     remove_home(home);
+    forget_forks_of_gone_home(data_dir, home, run_id);
+}
+
+/// Code mode ended and its home is gone: the forks recorded for the run are
+/// ordinary chats now. A home that is still there keeps their records.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn forget_forks_of_gone_home(data_dir: &Path, home: &Path, run_id: &str) {
+    if !home.exists() {
+        crate::code_review::branch::forget_run(data_dir, run_id);
+    }
 }
 
 /// What the sweep does with a home no runtime uses (third pass, B2).
@@ -1543,7 +1686,10 @@ async fn sweep_homes(app: &AppHandle, data_dir: &Path, starting: Option<&Path>) 
             Some(session) => hand_back(app, data_dir, &path, &run_id, &session).await,
             // No run to name its conversation: nothing was taken in, or it
             // cannot be told whose; kept when it holds one.
-            None if !path.join(IMPORTED_MARK).is_file() => remove_home(&path),
+            None if !path.join(IMPORTED_MARK).is_file() => {
+                remove_home(&path);
+                forget_forks_of_gone_home(data_dir, &path, &run_id);
+            }
             None => tracing::warn!("a Code mode run's home is kept: its run is unknown"),
         }
     }

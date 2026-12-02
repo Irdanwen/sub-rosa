@@ -783,6 +783,7 @@
   "This chat has no code run.",
   "This chat is already running.",
   "This chat is still answering. Wait for it, then ask again.",
+  "This chat started from a meeting and has no runtime of its own on this computer, so it cannot be branched. Your conversation is unchanged.",
   "This chat started from a meeting, and on this computer chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so this message was not sent.",
   "This chat's Code mode started before its runs had their own runtime. Turn Code mode off and on again to send this message.",
   "This chat's conversation could not be moved for Code mode.",

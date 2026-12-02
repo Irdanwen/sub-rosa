@@ -452,58 +452,50 @@ fn the_list_is_untouched_when_no_fork_follows_a_run() {
     assert_eq!(listed, page);
 }
 
-/// The parts of the fork's path that need an `AppHandle` (the app's commands)
-/// cannot run in a test; this alarm holds their text, as the list's does
-/// (`home_split`): each names the fork's source before it reads a record, a
-/// run or a conversation, and moves the forks with the conversation.
+/// What stays a reading of the text, because it needs the running app (the
+/// window's handle and its database): the sweep's wiring, the list's, the
+/// service's, the commands'. What `connect`, the hand over and the stop do
+/// with a fork is tested by behaviour above.
 #[test]
-fn the_commands_that_need_the_app_resolve_a_fork_before_they_read_anything() {
+fn the_wiring_that_needs_the_app_names_the_fork_where_it_must() {
     let runtime = include_str!("code_runtime.rs");
     let body = |from: &str, to: &str| {
         let start = runtime.find(from).unwrap();
         let rest = &runtime[start..];
         &rest[..rest.find(to).unwrap()]
     };
-    let connect = body("async fn connect(", "\n/// Whose conversation it is");
-    let named = connect
-        .find("branch::root_of(&data_dir, session_id)")
-        .unwrap();
-    let read = connect.find("record_in(&data_dir, session_id)").unwrap();
-    assert!(
-        named < read,
-        "connect reads a record before naming the fork's source"
-    );
+    // The read of the conversation names the fork's source first.
     let route = body("pub(crate) fn route_for(", "\n/// A short, stable name");
     let named = route.find("branch::root_of(data_dir, session_id)").unwrap();
     assert!(named < route.find("record_in(data_dir, session_id)").unwrap());
-    // The conversation moves with its forks, both ways.
+    // `connect` is `connect_with` on the app's own answers: one door.
+    assert!(body("async fn connect(", "\n/// The chat that serves")
+        .contains("connect_with(&AppEnv { app, bridge }, session_id)"));
+    // The app's hand over passes through the cores tested below.
     assert!(body(
         "async fn take_in(",
-        "\n/// The conversation, out of the run's home"
+        "\n/// The runtime's admin script on a home"
     )
-    .contains("branch::of_run(data_dir, session_id, run_id)"));
+    .contains("take_in_core(admin,"));
     assert!(body(
         "async fn give_back(",
-        "\n/// Gives a run's conversation back"
+        "\n/// The give back of a run's conversation"
     )
-    .contains("branch::of_run(data_dir, session_id, run_id)"));
+    .contains("give_back_core(admin,"));
+    // Both ways a home goes (the stop and the sweep) come through the settle.
     assert!(
-        runtime.contains("take_in_with_branches(") && runtime.contains("give_back_with_branches(")
+        body("async fn hand_back(", "\n/// What follows a give back")
+            .contains("settle_hand_back(data_dir, home, run_id, outcome)")
     );
-    // A stop forgets the forks only once the home is gone.
-    let finish = body(
-        "pub(crate) async fn finish(",
-        "\n/// The chat's runtime removed and stopped",
-    );
-    assert!(finish.contains("if !home.exists()") && finish.contains("branch::forget_run("));
+    let sweep = body("async fn sweep_homes(", "\n/// The sweep at launch");
+    assert!(sweep.contains("hand_back(app, data_dir, &path, &run_id, &session)"));
+    assert!(sweep.contains("forget_forks_of_gone_home(data_dir, &path, &run_id)"));
 
     let review = include_str!("../code_review/mod.rs");
     let start = review.find("pub async fn code_review_start(").unwrap();
     let start = &review[start..review[start..].find("\nasync fn stop_record").unwrap() + start];
     assert!(start.contains("fork_root(&app, request.session_id.trim())"));
-    assert!(start.contains("code_branch_folder"));
-    let stop = review.find("pub async fn code_review_stop(").unwrap();
-    assert!(review[stop..].contains("fork_root(&app, request.session_id.trim())"));
+    assert!(start.contains("StartOnRecord::RefuseFork => return Err(fork_folder_refusal())"));
     // The list adds the forks, the service follows them again after a restart.
     let split = include_str!("home_split.rs");
     assert!(split.contains("Ok(with_followed_branches(connections, path, page).await)"));
@@ -512,4 +504,426 @@ fn the_commands_that_need_the_app_resolve_a_fork_before_they_read_anything() {
     let branched = command.find("pub async fn code_meeting_branched(").unwrap();
     assert!(command[branched..].contains("if crate::code_review::branch::adopt("));
     assert!(command[branched..].contains("alias_branch("));
+}
+
+// ---- the behaviour of `connect` for a fork, with the app's answers faked ----
+
+/// What `connect` asked the app, for a fork and for any chat: the fake env
+/// answers as a followed, sandboxed, jailed run and writes each question down.
+struct FakeEnv {
+    data: PathBuf,
+    jail: bool,
+    asked: Mutex<Vec<String>>,
+    meeting: bool,
+    followed_run: Option<(String, PathBuf)>,
+}
+
+impl FakeEnv {
+    fn new(data: &Path) -> Self {
+        Self {
+            data: data.to_path_buf(),
+            jail: true,
+            asked: Mutex::new(Vec::new()),
+            meeting: false,
+            followed_run: Some(("run_x2".into(), PathBuf::from("/p"))),
+        }
+    }
+
+    fn note(&self, what: &str, session: &str) {
+        self.asked.lock().unwrap().push(format!("{what} {session}"));
+    }
+
+    fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl ConnectEnv for FakeEnv {
+    fn data_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(self.data.clone())
+    }
+
+    fn jail(&self) -> bool {
+        self.jail
+    }
+
+    async fn followed_run(&self, session_id: &str) -> Result<Option<(String, PathBuf)>, AppError> {
+        self.note("followed", session_id);
+        Ok(self.followed_run.clone())
+    }
+
+    async fn home_of(&self, _data_dir: &Path, session_id: &str) -> Home {
+        self.note("home", session_id);
+        Home::Sandboxed
+    }
+
+    async fn is_meeting_chat(&self, session_id: &str) -> Result<bool, AppError> {
+        self.note("meeting", session_id);
+        Ok(self.meeting)
+    }
+
+    async fn record_mark(&self, run_id: &str, mark: Option<bool>) {
+        self.note(&format!("mark {mark:?}"), run_id);
+    }
+
+    async fn start(
+        &self,
+        session_id: &str,
+        run_id: &str,
+        _folder: &Path,
+    ) -> Result<Option<HermesBridgeConnection>, AppError> {
+        self.note(&format!("start {run_id}"), session_id);
+        Ok(Some(connection(
+            "http://127.0.0.1:1".into(),
+            &self.data.join("hermes-code-run_x2"),
+        )))
+    }
+}
+
+fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// A fork connects to the runtime of its source, and everything `connect`
+/// asks the app is about the SOURCE: its run followed, its home, its meeting
+/// (kills the mutant that resolves the source and then reads the fork).
+#[test]
+fn a_fork_connects_to_its_sources_runtime_and_asks_about_the_source() {
+    let session = "20261201_090000_cn0001";
+    let setup = forked(session, serde_json::json!({}));
+    let env = FakeEnv::new(setup.data.path());
+    let connected = block_on(connect_with(&env, FORK_ID)).unwrap();
+    assert_eq!(connected.run_id.as_deref(), Some("run_x2"));
+    assert_eq!(connected.connection.unwrap().base_url, setup.url);
+    let asked = env.asked();
+    assert!(!asked.is_empty());
+    assert!(
+        asked.iter().all(|line| line.ends_with(session)),
+        "asked about something else than the source: {asked:?}"
+    );
+    assert!(
+        asked.iter().any(|line| line.starts_with("followed ")),
+        "{asked:?}"
+    );
+    // The source itself is answered the same way.
+    let own = block_on(connect_with(&env, session)).unwrap();
+    assert_eq!(own.run_id, connected.run_id);
+}
+
+/// A fork whose source's Code mode ended, or moved to another run, is an
+/// ordinary chat: nothing of the source's is asked, and no runtime is meant.
+#[test]
+fn a_fork_of_a_source_that_left_the_run_connects_as_an_ordinary_chat() {
+    let session = "20261201_090000_cn0002";
+    let setup = forked(session, serde_json::json!({}));
+    // Another run on the source: the fork was made in the first.
+    crate::code_review::write_timeline_record_for_tests(
+        setup.data.path(),
+        session,
+        "run_other",
+        Path::new("/p"),
+    );
+    let env = FakeEnv::new(setup.data.path());
+    let connected = block_on(connect_with(&env, FORK_ID)).unwrap();
+    assert!(connected.connection.is_none() && connected.run_id.is_none());
+    assert!(
+        env.asked().iter().all(|line| line.ends_with(FORK_ID)),
+        "{:?}",
+        env.asked()
+    );
+    assert!(!env.asked().iter().any(|line| line.starts_with("followed ")));
+}
+
+/// A fork whose source is not followed is refused like its source would be:
+/// a message to a run nobody follows is never sent.
+#[test]
+fn a_fork_is_refused_as_its_source_would_be() {
+    let session = "20261201_090000_cn0003";
+    let setup = forked(session, serde_json::json!({}));
+    let mut env = FakeEnv::new(setup.data.path());
+    env.followed_run = None;
+    let error = block_on(connect_with(&env, FORK_ID)).unwrap_err();
+    assert_eq!(error.code, REFUSED_UNFOLLOWED);
+    // Nothing started, nothing asked about the fork.
+    assert!(!env.asked().iter().any(|line| line.starts_with("start ")));
+    assert!(env.asked().iter().all(|line| line.ends_with(session)));
+}
+
+/// A stop in progress for the SOURCE refuses the fork's message too.
+#[test]
+fn a_fork_waits_for_its_sources_stop() {
+    let session = "20261201_090000_cn0004";
+    let setup = forked(session, serde_json::json!({}));
+    let _stopping = stopping(session);
+    let env = FakeEnv::new(setup.data.path());
+    let error = block_on(connect_with(&env, FORK_ID)).unwrap_err();
+    assert_eq!(error.code, REFUSED_STOPPING);
+}
+
+// ---- the hand over of a run's home, with the runtime's admin script faked ----
+
+struct Held {
+    held: Mutex<std::collections::BTreeMap<(String, String), serde_json::Value>>,
+    asked: Mutex<Vec<(String, serde_json::Value)>>,
+}
+
+impl Held {
+    fn new(held: &[(&Path, serde_json::Value)]) -> Arc<Self> {
+        Arc::new(Self {
+            held: Mutex::new(
+                held.iter()
+                    .map(|(home, session)| {
+                        (
+                            (
+                                home.to_string_lossy().into_owned(),
+                                session["id"].as_str().unwrap_or("").to_string(),
+                            ),
+                            session.clone(),
+                        )
+                    })
+                    .collect(),
+            ),
+            asked: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn admin(self: &Arc<Self>) -> Admin {
+        let homes = self.clone();
+        Arc::new(move |home, request| {
+            let home = home.to_string_lossy().into_owned();
+            homes
+                .asked
+                .lock()
+                .unwrap()
+                .push((home.clone(), request.clone()));
+            let id = request["session_id"].as_str().unwrap_or("").to_string();
+            if request["op"] == "export_session" {
+                return Ok(match homes.held.lock().unwrap().get(&(home, id)) {
+                    Some(session) => (200, serde_json::json!([session])),
+                    None => (404, serde_json::json!("no such session")),
+                });
+            }
+            for session in request["sessions"].as_array().cloned().unwrap_or_default() {
+                let id = session["id"].as_str().unwrap_or("").to_string();
+                homes
+                    .held
+                    .lock()
+                    .unwrap()
+                    .insert((home.clone(), id), session);
+            }
+            Ok((200, serde_json::json!({"ok": true})))
+        })
+    }
+
+    fn holds(&self, home: &Path, id: &str) -> bool {
+        self.held
+            .lock()
+            .unwrap()
+            .contains_key(&(home.to_string_lossy().into_owned(), id.to_string()))
+    }
+}
+
+fn chat(id: &str, parent: Option<&str>, text: &str) -> serde_json::Value {
+    serde_json::json!({"id": id, "parent_session_id": parent, "messages": [
+        {"role": "user", "content": text, "timestamp": 1.0, "session_id": id}
+    ]})
+}
+
+const SRC: &str = "20261201_090000_ho0001";
+const RUN_ID: &str = "run_ab";
+
+struct Moved {
+    data: tempfile::TempDir,
+    sandboxed: PathBuf,
+    home: PathBuf,
+}
+
+fn moved() -> Moved {
+    let data = tempfile::tempdir().unwrap();
+    let sandboxed = data.path().join("hermes-sandboxed");
+    let home = home_path(data.path(), RUN_ID).unwrap();
+    std::fs::create_dir_all(&sandboxed).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    crate::code_review::write_timeline_record_for_tests(data.path(), SRC, RUN_ID, Path::new("/p"));
+    assert!(crate::code_review::branch::adopt(data.path(), SRC, FORK_ID).unwrap());
+    Moved {
+        data,
+        sandboxed,
+        home,
+    }
+}
+
+/// The app's take in carries the forks recorded for the run, and records them
+/// as given: a fork made before Code mode's run is in the run's home with its
+/// chat (kills the mutants that carry none, or another run's).
+#[test]
+fn the_take_in_carries_the_forks_recorded_for_the_run() {
+    let moved = moved();
+    let homes = Held::new(&[
+        (&moved.sandboxed, chat(SRC, None, "hello")),
+        (&moved.sandboxed, chat(FORK_ID, Some(SRC), "a fork")),
+    ]);
+    block_on(take_in_core(
+        homes.admin(),
+        moved.data.path(),
+        &moved.sandboxed,
+        &moved.home,
+        RUN_ID,
+        SRC,
+    ))
+    .unwrap();
+    assert!(homes.holds(&moved.home, SRC));
+    assert!(homes.holds(&moved.home, FORK_ID), "the fork stayed behind");
+    let recorded = code_handoff::load(moved.data.path(), RUN_ID).unwrap();
+    assert!(recorded.given.contains_key(FORK_ID));
+    assert!(moved.home.join(IMPORTED_MARK).is_file());
+    // A fork recorded for another run is not carried.
+    let other = tempfile::tempdir().unwrap();
+    let elsewhere = home_path(other.path(), "run_cd").unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    crate::code_review::write_timeline_record_for_tests(
+        other.path(),
+        SRC,
+        "run_cd",
+        Path::new("/p"),
+    );
+    let homes = Held::new(&[
+        (&moved.sandboxed, chat(SRC, None, "hello")),
+        (&moved.sandboxed, chat(FORK_ID, Some(SRC), "a fork")),
+    ]);
+    block_on(take_in_core(
+        homes.admin(),
+        other.path(),
+        &moved.sandboxed,
+        &elsewhere,
+        "run_cd",
+        SRC,
+    ))
+    .unwrap();
+    assert!(!homes.holds(&elsewhere, FORK_ID));
+}
+
+/// And the give back brings back the fork made in the run's home, next to its
+/// chat.
+#[test]
+fn the_give_back_brings_back_the_forks_made_in_the_run() {
+    let moved = moved();
+    let homes = Held::new(&[(&moved.sandboxed, chat(SRC, None, "hello"))]);
+    block_on(take_in_core(
+        homes.admin(),
+        moved.data.path(),
+        &moved.sandboxed,
+        &moved.home,
+        RUN_ID,
+        SRC,
+    ))
+    .unwrap();
+    // The runtime forks inside the run's home.
+    homes.held.lock().unwrap().insert(
+        (
+            moved.home.to_string_lossy().into_owned(),
+            FORK_ID.to_string(),
+        ),
+        chat(FORK_ID, Some(SRC), "made in the run"),
+    );
+    let returned = block_on(give_back_core(
+        homes.admin(),
+        moved.data.path(),
+        &moved.sandboxed,
+        &moved.home,
+        RUN_ID,
+        SRC,
+    ))
+    .unwrap();
+    assert!(
+        matches!(returned, code_handoff::Returned::Imported { ref ids } if ids.contains(&FORK_ID.to_string())),
+        "{returned:?}"
+    );
+    assert!(homes.holds(&moved.sandboxed, FORK_ID));
+}
+
+/// A home given back is removed and the forks recorded for its run are
+/// forgotten with it: they are ordinary chats now. The stop and the sweep
+/// both settle a home this way (kills: no forgetting, the wrong run, the
+/// forgetting while the home stays).
+#[test]
+fn a_home_given_back_takes_the_forks_records_with_it() {
+    let moved = moved();
+    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, Ok(None));
+    assert!(!moved.home.exists());
+    assert!(crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID).is_empty());
+    assert!(!crate::code_review::branch::followed_all(moved.data.path())
+        .iter()
+        .any(|(branch, _)| branch == FORK_ID));
+}
+
+#[test]
+fn a_home_the_conversation_cannot_leave_keeps_the_forks_records() {
+    let moved = moved();
+    let failed = Err(AppError::new("code_runtime_conversation_failed", "no"));
+    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, failed);
+    assert!(moved.home.exists());
+    assert_eq!(
+        crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID),
+        [FORK_ID.to_string()]
+    );
+}
+
+#[test]
+fn another_runs_forks_survive_a_home_going_away() {
+    let moved = moved();
+    crate::code_review::write_timeline_record_for_tests(
+        moved.data.path(),
+        "20261201_090000_ho0002",
+        "run_cd",
+        Path::new("/p"),
+    );
+    assert!(crate::code_review::branch::adopt(
+        moved.data.path(),
+        "20261201_090000_ho0002",
+        "20261201_090500_fork02"
+    )
+    .unwrap());
+    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, Ok(None));
+    assert_eq!(
+        crate::code_review::branch::of_run(moved.data.path(), "20261201_090000_ho0002", "run_cd"),
+        ["20261201_090500_fork02".to_string()]
+    );
+}
+
+/// A run's conversation kept by the sandboxed home is archived, and the home
+/// goes: the forks' records go too. One that cannot be archived keeps both.
+#[test]
+fn a_conversation_that_is_archived_lets_the_home_and_the_records_go() {
+    let moved = moved();
+    let kept = Ok(Some(code_handoff::Returned::Kept {
+        reason: "the chat moved".into(),
+        export: serde_json::json!([chat(SRC, None, "hello")]),
+    }));
+    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, kept);
+    assert!(!moved.home.exists());
+    assert!(crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID).is_empty());
+}
+
+#[test]
+fn a_home_that_cannot_be_removed_keeps_the_forks_records() {
+    // The conversation went back, but the home could not be removed (a folder
+    // inside it refuses): the home is still there, so the records stay for
+    // the sweep. They are forgotten with the home, not before.
+    use std::os::unix::fs::PermissionsExt as _;
+    let moved = moved();
+    let stuck = moved.home.join("stuck");
+    std::fs::create_dir_all(&stuck).unwrap();
+    std::fs::write(stuck.join("file"), b"x").unwrap();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o500)).unwrap();
+    settle_hand_back(moved.data.path(), &moved.home, RUN_ID, Ok(None));
+    let still_there = moved.home.exists();
+    let kept = crate::code_review::branch::of_run(moved.data.path(), SRC, RUN_ID).len();
+    std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(still_there, "the home was removed after all");
+    assert_eq!(kept, 1);
 }

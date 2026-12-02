@@ -184,3 +184,52 @@ fn a_home_that_fails_to_read_a_fork_stops_the_take_in() {
     );
     assert!(taken.is_err());
 }
+
+/// A fork's export may carry a session the root's already did (the chat it
+/// forks, or another fork): each id goes in once, or the import is refused
+/// as a duplicate and the run's conversation is lost.
+#[test]
+fn a_session_two_exports_both_carry_goes_in_once() {
+    const TWIG: &str = "20261201_091000_twig01";
+    let homes = Homes::new(&[
+        (SANDBOXED, session(SOURCE, None, "hello")),
+        (SANDBOXED, session(FORK, Some(SOURCE), "a fork")),
+        (SANDBOXED, session(TWIG, Some(FORK), "a twig")),
+    ]);
+    let two_sessions = |home: &Path, request: Value| -> Result<(u16, Value), AppError> {
+        if request["op"] == "export_session" && request["session_id"] == FORK {
+            // The fork's export carries its chat again, and its own twig.
+            return Ok((
+                200,
+                json!([
+                    session(FORK, Some(SOURCE), "a fork"),
+                    session(SOURCE, None, "hello"),
+                    session(TWIG, Some(FORK), "a twig")
+                ]),
+            ));
+        }
+        homes.op(home, request)
+    };
+    let handoff = take_in_with_branches(
+        &two_sessions,
+        Path::new(SANDBOXED),
+        Path::new(RUN),
+        SOURCE,
+        &[FORK.to_string(), TWIG.to_string()],
+    )
+    .unwrap();
+    assert_eq!(handoff.given.len(), 3);
+    let imported: Vec<String> = homes
+        .asked
+        .borrow()
+        .iter()
+        .filter(|(_, request)| request["op"] == "replace_session")
+        .flat_map(|(_, request)| request["sessions"].as_array().cloned().unwrap_or_default())
+        .filter_map(|session| session["id"].as_str().map(str::to_string))
+        .collect();
+    let mut once = imported.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(imported.len(), 3, "{imported:?}");
+    assert_eq!(once.len(), 3, "{imported:?}");
+}

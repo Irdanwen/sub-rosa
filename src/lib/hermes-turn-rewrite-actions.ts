@@ -11,6 +11,7 @@ import {
   carriesMeetingSpec,
   isMeetingChatFirstMessage,
   isMeetingFirstTurn,
+  meetingBranchAllowed,
   meetingBranched,
 } from "./code/meeting-task";
 import { messageFromError } from "./errors";
@@ -141,6 +142,9 @@ async function undoTurns(deps: TurnRewriteDeps, sessionId: string, turns: number
 /** Forks the session and rewinds the fork by `undoTurns` user turns, then
  * opens it. Returns the fork's stored id. */
 async function branchSession(deps: TurnRewriteDeps, sourceSessionId: string, undoCount: number) {
+  // Rust is asked first: the runtime makes the fork in its own home, and one
+  // that Rust then refuses would stay there with no owner.
+  await meetingBranchAllowed(sourceSessionId);
   const known = deps.knownSessionIds();
   const sourceModel = deps.sessionModel(sourceSessionId);
   // A fork starts on the profile default, not on its source's model.

@@ -129,6 +129,41 @@ pub(crate) fn followed_all(data_dir: &Path) -> Vec<(String, String)> {
     found
 }
 
+fn limit_refusal() -> AppError {
+    AppError::new(
+        "code_branch_limit",
+        "This run already has 16 branches. Turn Code mode off and on again to branch more.",
+    )
+}
+
+/// Whether `source` may be branched now, asked BEFORE the runtime makes the
+/// fork: a fork the app would refuse afterwards leaves a session in the run's
+/// home that nothing owns. A chat in Code mode keeps at most 16 branches per
+/// run; a chat born of a meeting is branched only where it has a runtime of
+/// its own to follow (`jail`), because the shared runtime reads the notes and
+/// would refuse every message of the branch. Any other chat may be branched.
+pub(crate) fn may_branch(
+    data_dir: &Path,
+    source: &str,
+    meeting_chat: bool,
+    jail: bool,
+) -> Result<(), AppError> {
+    let root = root_of(data_dir, source);
+    let run = own_run(data_dir, &root);
+    if meeting_chat && !(run.is_some() && jail) {
+        return Err(AppError::new(
+            "code_branch_meeting",
+            "This chat started from a meeting and has no runtime of its own on this computer, so it cannot be branched. Your conversation is unchanged.",
+        ));
+    }
+    match run {
+        Some(run_id) if of_run(data_dir, &root, &run_id).len() >= MAX_BRANCHES => {
+            Err(limit_refusal())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The window made `branch` a fork of `source`, before it opens it. When
 /// `source` (or the chat it forks) is in Code mode, the fork follows that run
 /// from now on. `Ok(false)` for any other chat: nothing is recorded.
@@ -149,10 +184,7 @@ pub(crate) fn adopt(data_dir: &Path, source: &str, branch: &str) -> Result<bool,
     }
     let known = of_run(data_dir, &root, &run_id);
     if !known.iter().any(|known| known == branch) && known.len() >= MAX_BRANCHES {
-        return Err(AppError::new(
-            "code_branch_limit",
-            "This run already has 16 branches. Turn Code mode off and on again to branch more.",
-        ));
+        return Err(limit_refusal());
     }
     let mark = Mark {
         version: VERSION,
@@ -177,7 +209,7 @@ pub(crate) fn adopt(data_dir: &Path, source: &str, branch: &str) -> Result<bool,
 
 /// Forgets the forks of `run_id` (its Code mode ended and the forks' homes
 /// were given back): they are ordinary chats.
-// Only the macOS runtime has a home to give back (`code_runtime::finish`).
+// Only the macOS runtime has a home to give back (`code_runtime::settle_hand_back`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn forget_run(data_dir: &Path, run_id: &str) {
     for entry in std::fs::read_dir(dir(data_dir))

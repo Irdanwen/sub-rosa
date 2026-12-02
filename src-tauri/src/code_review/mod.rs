@@ -385,6 +385,41 @@ pub(crate) fn start_mode(
     }
 }
 
+/// What starting Code mode does on a chat that already has a record (ADR-0153
+/// addendum). A fork shares its source's run, so the only way a fork can
+/// start is on that run's own folder: it never stops, replaces or moves the
+/// run, which the source chat alone changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartOnRecord {
+    /// The same folder: the run goes on as it is.
+    Keep,
+    /// Another folder, asked from a fork: refused.
+    RefuseFork,
+    /// Another folder, asked from the chat itself: its run is replaced.
+    Replace,
+}
+
+pub(crate) fn start_on_record(
+    recorded_folder: &std::path::Path,
+    asked_folder: &std::path::Path,
+    asked_from_a_fork: bool,
+) -> StartOnRecord {
+    if recorded_folder == asked_folder {
+        StartOnRecord::Keep
+    } else if asked_from_a_fork {
+        StartOnRecord::RefuseFork
+    } else {
+        StartOnRecord::Replace
+    }
+}
+
+pub(crate) fn fork_folder_refusal() -> AppError {
+    AppError::new(
+        "code_branch_folder",
+        "This branch works on its source chat's folder. Change the folder from that chat.",
+    )
+}
+
 #[tauri::command]
 pub async fn code_review_start(
     app: AppHandle,
@@ -402,20 +437,21 @@ pub async fn code_review_start(
         blocking(move || load_record(&store)).await?
     };
     if let Some(record) = existing {
-        // Starting again on the same folder keeps the review as it is.
-        if folder_of(&record) == validated.path {
-            if let Record::Timeline(review) = &record {
-                follow(&app, review).await;
+        match start_on_record(
+            folder_of(&record),
+            &validated.path,
+            session_id != request.session_id.trim(),
+        ) {
+            // Starting again on the same folder keeps the review as it is.
+            StartOnRecord::Keep => {
+                if let Record::Timeline(review) = &record {
+                    follow(&app, review).await;
+                }
+                return Ok(status_of(&record));
             }
-            return Ok(status_of(&record));
+            StartOnRecord::RefuseFork => return Err(fork_folder_refusal()),
+            StartOnRecord::Replace => stop_record(&app, &store, &session_id, record).await?,
         }
-        if session_id != request.session_id.trim() {
-            return Err(AppError::new(
-                "code_branch_folder",
-                "This branch works on its source chat's folder. Change the folder from that chat.",
-            ));
-        }
-        stop_record(&app, &store, &session_id, record).await?;
     }
     let (run, base) =
         crate::code::commands::start_app_run(&app, &session_id, &validated.path, mode).await?;

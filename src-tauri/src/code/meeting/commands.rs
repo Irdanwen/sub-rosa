@@ -215,6 +215,35 @@ pub async fn code_meeting_bind(app: AppHandle, request: BindRequest) -> Result<(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BranchCheckRequest {
+    pub source_session_id: String,
+}
+
+/// Asked before the runtime makes a branch of `source_session_id`: whether
+/// Sub Rosa can keep it with its run (the limit of 16 per run) and, for a
+/// chat born of a meeting, whether it has a runtime of its own to follow. A
+/// refusal is a sentence for the person, and nothing was made yet, so no
+/// session is left behind. Every other chat is allowed.
+#[tauri::command]
+pub async fn code_meeting_branch_check(
+    app: AppHandle,
+    request: BranchCheckRequest,
+) -> Result<(), AppError> {
+    crate::hermes_bridge::session_owner::valid_session_id(&request.source_session_id)?;
+    let data_dir = crate::app_paths::app_data_dir(&app)
+        .map_err(|error| AppError::new("code_branch_failed", error.to_string()))?;
+    let pool = crate::commands::repositories(&app).await?.pool.clone();
+    let meeting = super::store::is_meeting_chat(&pool, &request.source_session_id).await?;
+    crate::code_review::branch::may_branch(
+        &data_dir,
+        &request.source_session_id,
+        meeting,
+        crate::hermes_bridge::code_runtime::possible(),
+    )
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BranchedRequest {
     pub source_session_id: String,
     pub branch_session_id: String,

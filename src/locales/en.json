@@ -6593,6 +6593,7 @@
   "This chat is already running.": "This chat is already running.",
   "This chat is getting long. A new chat keeps answers sharp.": "This chat is getting long. A new chat keeps answers sharp.",
   "This chat is still answering. Wait for it, then ask again.": "This chat is still answering. Wait for it, then ask again.",
+  "This chat started from a meeting and has no runtime of its own on this computer, so it cannot be branched. Your conversation is unchanged.": "This chat started from a meeting and has no runtime of its own on this computer, so it cannot be branched. Your conversation is unchanged.",
   "This chat started from a meeting, and on this computer chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so this message was not sent.": "This chat started from a meeting, and on this computer chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so this message was not sent.",
   "This chat started with these facts. Forgetting one removes it from your memory; this chat keeps what it already read.": "This chat started with these facts. Forgetting one removes it from your memory; this chat keeps what it already read.",
   "This chat starts in Code mode: every file the assistant changes is listed for review.": "This chat starts in Code mode: every file the assistant changes is listed for review.",

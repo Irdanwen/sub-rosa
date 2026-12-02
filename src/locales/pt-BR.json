@@ -6593,6 +6593,7 @@
   "This chat is already running.": "Este chat já está em andamento.",
   "This chat is getting long. A new chat keeps answers sharp.": "Este chat está ficando longo. Um novo chat mantém as respostas precisas.",
   "This chat is still answering. Wait for it, then ask again.": "Este chat ainda está respondendo. Espere terminar e pergunte de novo.",
+  "This chat started from a meeting and has no runtime of its own on this computer, so it cannot be branched. Your conversation is unchanged.": "Este chat nasceu de uma reunião e não tem um runtime próprio neste computador, então não pode ser ramificado. Sua conversa não foi alterada.",
   "This chat started from a meeting, and on this computer chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so this message was not sent.": "Este chat nasceu de uma reunião, e neste computador os chats no modo Code compartilham o runtime que pode ler suas notas. Uma execução nascida de uma reunião lê só a especificação dela, então esta mensagem não foi enviada.",
   "This chat started with these facts. Forgetting one removes it from your memory; this chat keeps what it already read.": "Este chat começou com estes fatos. Esquecer um deles o remove da sua memória; este chat mantém o que já leu.",
   "This chat starts in Code mode: every file the assistant changes is listed for review.": "Este chat começa no modo Código: cada arquivo que o assistente altera é listado para revisão.",

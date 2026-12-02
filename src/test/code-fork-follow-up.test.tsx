@@ -63,14 +63,20 @@ vi.mock("../lib/hermes-gateway", async (importOriginal) => {
 });
 
 /** Rust's side of the contract, as far as the window can see it. */
-function bridge(options: { limit?: boolean } = {}) {
+function bridge(
+  options: {
+    /** Refused when asked, before the runtime makes the fork. */
+    refuseCheck?: unknown;
+    /** Refused when told, after it (a record that could not be written). */
+    refuseTold?: unknown;
+  } = {},
+) {
   const forks = new Map<string, string>();
   tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
     const request = (args as { request: Record<string, string> } | undefined)?.request ?? {};
+    if (command === "code_meeting_branch_check" && options.refuseCheck) throw options.refuseCheck;
     if (command === "code_meeting_branched") {
-      if (options.limit) {
-        throw { code: "code_branch_limit", message: "This run already has 16 branches." };
-      }
+      if (options.refuseTold) throw options.refuseTold;
       forks.set(request.branchSessionId ?? "", request.sourceSessionId ?? "");
       return undefined;
     }
@@ -93,11 +99,12 @@ const messages: HermesSessionMessage[] = [
   { id: "m-2", role: "assistant", content: "Done." },
 ];
 
-function deps(opened: string[]): TurnRewriteDeps {
+function deps(opened: string[], asked: string[] = []): TurnRewriteDeps {
   const gateway = {
-    request: vi.fn(async (method: string) =>
-      method === "session.branch" ? { session_id: "rt-fork" } : {},
-    ),
+    request: vi.fn(async (method: string) => {
+      asked.push(method);
+      return method === "session.branch" ? { session_id: "rt-fork" } : {};
+    }),
   } as unknown as HermesGatewayClient;
   return {
     withLiveSession: async (_id, call) => call(gateway, "rt-source"),
@@ -109,11 +116,14 @@ function deps(opened: string[]): TurnRewriteDeps {
     sessionModel: () => undefined,
     runtimeModel: (model) => model,
     knownSessionIds: () => new Set([SOURCE]),
-    listSessions: async () => [
-      { id: FORK, parent_session_id: SOURCE } as unknown as Awaited<
-        ReturnType<TurnRewriteDeps["listSessions"]>
-      >[number],
-    ],
+    listSessions: async () => {
+      asked.push("list sessions");
+      return [
+        { id: FORK, parent_session_id: SOURCE } as unknown as Awaited<
+          ReturnType<TurnRewriteDeps["listSessions"]>
+        >[number],
+      ];
+    },
     restoreDraft: vi.fn(),
     notice: vi.fn(),
     openBranch: vi.fn(async ({ storedSessionId }) => {
@@ -199,12 +209,64 @@ describe("the fork of a chat in Code mode", () => {
     expect(order).toEqual(["told", "open"]);
   });
 
-  it("is not opened, and says why in Rust's own words, when Rust cannot keep it", async () => {
-    bridge({ limit: true });
+  it("asks Rust first, and the runtime makes no fork Rust would refuse (the limit)", async () => {
+    bridge({
+      refuseCheck: { code: "code_branch_limit", message: "This run already has 16 branches." },
+    });
     const opened: string[] = [];
-    await expect(branchFromMessage(deps(opened), SOURCE, "m-1")).rejects.toThrow(
+    const asked: string[] = [];
+    await expect(branchFromMessage(deps(opened, asked), SOURCE, "m-1")).rejects.toThrow(
       "This run already has 16 branches.",
     );
+    // Nothing was made: the runtime was not asked, no session is left behind.
+    expect(asked).toEqual([]);
     expect(opened).toEqual([]);
+    expect(tauri.invoke.mock.calls.some(([command]) => command === "code_meeting_branched")).toBe(
+      false,
+    );
+  });
+
+  it("refuses a meeting's chat that has no runtime of its own, in a sentence, before anything", async () => {
+    const sentence =
+      "This chat started from a meeting and has no runtime of its own on this computer, so it cannot be branched. Your conversation is unchanged.";
+    bridge({ refuseCheck: { code: "code_branch_meeting", message: sentence } });
+    const asked: string[] = [];
+    await expect(branchFromMessage(deps([], asked), SOURCE, "m-1")).rejects.toThrow(sentence);
+    expect(asked).toEqual([]);
+  });
+
+  it("says it could not check, in the person's words, when Rust cannot answer", async () => {
+    bridge({ refuseCheck: { code: "database_failed", message: "disk I/O error" } });
+    const asked: string[] = [];
+    const failure = branchFromMessage(deps([], asked), SOURCE, "m-1");
+    await expect(failure).rejects.toThrow("The branch was not opened: Sub Rosa could not check");
+    await expect(failure).rejects.not.toThrow("disk I/O");
+    expect(asked).toEqual([]);
+  });
+
+  it("is not opened, and says why in Rust's own words, when Rust cannot keep it afterwards", async () => {
+    bridge({
+      refuseTold: {
+        code: "code_branch_failed",
+        message: "The branch was not opened: Sub Rosa could not keep it with its Code mode run.",
+      },
+    });
+    const opened: string[] = [];
+    await expect(branchFromMessage(deps(opened), SOURCE, "m-1")).rejects.toThrow(
+      "Sub Rosa could not keep it with its Code mode run.",
+    );
+    expect(opened).toEqual([]);
+  });
+
+  it("asks Rust before it asks the runtime, in that order", async () => {
+    bridge();
+    const order: string[] = [];
+    const original = tauri.invoke.getMockImplementation();
+    tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "code_meeting_branch_check") order.push("check");
+      return original?.(command, args);
+    });
+    await branchFromMessage(deps([], order), SOURCE, "m-1");
+    expect(order.slice(0, 2)).toEqual(["check", "session.branch"]);
   });
 });

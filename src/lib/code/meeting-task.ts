@@ -112,6 +112,37 @@ export function bindMeetingTask(taskId: string, sessionId: string, print: string
   return invoke<void>("code_meeting_bind", { request: { taskId, sessionId, print } });
 }
 
+/** A refusal Rust wrote for the person (a `code_branch_*` code): its own
+ * sentence is shown as it is. Any other failure is `null`, to be said in the
+ * caller's words. */
+function branchRefusal(error: unknown): Error | null {
+  const code = (error as { code?: unknown } | null)?.code;
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof code === "string" && code.startsWith("code_branch_") && typeof message === "string"
+    ? new Error(message)
+    : null;
+}
+
+/** Asks Rust, BEFORE the runtime makes a fork of `sourceSessionId`, whether
+ * it can be kept (the limit of branches of a run, a meeting's chat with no
+ * runtime of its own to follow): a fork the app would refuse afterwards
+ * leaves a session in the run's home that nothing owns. A rejection means
+ * the runtime is never asked. */
+export async function meetingBranchAllowed(sourceSessionId: string): Promise<void> {
+  try {
+    await invoke<void>("code_meeting_branch_check", { request: { sourceSessionId } });
+  } catch (error) {
+    throw (
+      branchRefusal(error) ??
+      new Error(
+        t(
+          "The branch was not opened: Sub Rosa could not check whether this chat started from a meeting. Your conversation is unchanged. Try again in a moment.",
+        ),
+      )
+    );
+  }
+}
+
 /** Tells Rust that `branchSessionId` is a fork of `sourceSessionId`, before
  * the fork is opened, sent anything, or given its source's mode and folder
  * (third pass, b2): a fork of a meeting's chat inherits its origin, and Rust
@@ -126,22 +157,16 @@ export async function meetingBranched(
   } catch (error) {
     // A branch of a chat in Code mode that Rust cannot keep is said in
     // Rust's own sentence, which is written for the person (ADR-0153
-    // addendum): the limit of branches, a record that did not write.
-    const code = (error as { code?: unknown } | null)?.code;
-    const message = (error as { message?: unknown } | null)?.message;
-    if (
-      typeof code === "string" &&
-      code.startsWith("code_branch_") &&
-      typeof message === "string"
-    ) {
-      throw new Error(message);
-    }
-    // Said in the person's words, never Rust's own error (a database's, an
-    // id's): what happened, and what to do (fourth pass, b10).
-    throw new Error(
-      t(
-        "The branch was not opened: Sub Rosa could not check whether this chat started from a meeting. Your conversation is unchanged. Try again in a moment.",
-      ),
+    // addendum): a record that did not write.
+    // Said otherwise in the person's words, never Rust's own error (a
+    // database's, an id's): what happened, and what to do (fourth pass, b10).
+    throw (
+      branchRefusal(error) ??
+      new Error(
+        t(
+          "The branch was not opened: Sub Rosa could not check whether this chat started from a meeting. Your conversation is unchanged. Try again in a moment.",
+        ),
+      )
     );
   }
 }
