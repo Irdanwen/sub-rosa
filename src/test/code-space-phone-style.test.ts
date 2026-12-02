@@ -15,6 +15,10 @@ describe("the Code space on the phone", () => {
     const header = block(".code-phone .mobile-stack-header {");
     expect(header).toContain("var(--code-accent)");
     expect(header).toContain("border-bottom");
+    // The tint itself, by its token (a header with only a line is not tinted).
+    expect(header).toMatch(
+      /background:\s*color-mix\(in oklch, var\(--background\), var\(--code-accent\) var\(--code-tint\)\)/,
+    );
   });
 
   it("writes its text in the accent's ink and its shapes in the accent", () => {
