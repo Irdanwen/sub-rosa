@@ -288,7 +288,8 @@ describe("the runs and the keys", () => {
     // space's own icon and title (the component the sidebar draws).
     const heading = screen.getByRole("heading", { name: "Code runs" });
     const mark = heading.querySelector(".code-space-mark");
-    expect(mark?.textContent).toBe("Code");
+    // The icon stands beside the title's own words: "Code runs" stays readable.
+    expect(mark?.textContent).toBe("Code runs");
     expect(mark?.querySelector("svg")).not.toBeNull();
     // The phone has no sidebar: no switch of spaces anywhere.
     expect(container.querySelector(".space-switch")).toBeNull();

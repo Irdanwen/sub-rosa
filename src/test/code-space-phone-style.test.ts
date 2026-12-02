@@ -26,6 +26,15 @@ describe("the Code space on the phone", () => {
     }
   });
 
+  it("centres its title row on one line, so the mark sits level with the back link", () => {
+    // A line box put the mark 2 px higher than the back link and the action.
+    const title = block(".code-phone .mobile-stack-header-title {");
+    expect(title).toMatch(/display:\s*flex/);
+    expect(title).toMatch(/align-items:\s*center/);
+    expect(title).toMatch(/justify-content:\s*center/);
+    expect(block(".code-phone .code-space-mark {")).toMatch(/line-height:\s*1/);
+  });
+
   it("keeps the phase of a run that ended quiet: it is read, not answered", () => {
     const ended = block('.code-phone .code-phone-run-row[data-ended="true"] .code-phone-phase {');
     expect(ended).toContain("var(--muted-foreground)");

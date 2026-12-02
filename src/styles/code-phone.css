@@ -361,11 +361,22 @@
   border-bottom: 1px solid color-mix(in oklch, var(--code-accent) 35%, var(--border-subtle));
 }
 
+/* The mark is the title: the row centres it on the same line as the back
+ * link and the action (a line box put it 2 px higher), and it keeps the
+ * title's own words, "Code runs", beside the icon. */
+.code-phone .mobile-stack-header-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .code-phone .code-space-mark {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
+  min-width: 0;
   color: var(--code-accent-ink);
+  line-height: 1;
 }
 
 /* A run that ended is read, not answered: its phase stays quiet. */

@@ -6,6 +6,7 @@
  */
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const bridge = vi.hoisted(() => ({
@@ -43,8 +44,10 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => {
   };
 });
 
-import { SpaceSwitch } from "../components/sidebar/SpaceSwitch";
+import codeSpaceCss from "../styles/code-space.css?raw";
+import { SpaceSwitch, useSpaceShortcut } from "../components/sidebar/SpaceSwitch";
 import { Sidebar } from "../components/sidebar/Sidebar";
+import { openModalCount, useModalFocus } from "../lib/modal-focus";
 import {
   currentSpace,
   resetSpaceForTests,
@@ -53,8 +56,17 @@ import {
   spaceOfKey,
 } from "../lib/code/space";
 
-const WRITING =
-  /^(code_review_(start|stop|keep|revert)|delete_|hermes_bridge_(start|stop)|code_.*_(set|write))/;
+/**
+ * What the sidebar may ask of Rust while a space is chosen: reads, and only
+ * reads. An allowlist, not a list of what is forbidden: a command nobody
+ * thought of (a preference saved, a run touched) fails this test by being new.
+ */
+const READING = new Set([
+  "hermes_bridge_sessions",
+  "code_review_status",
+  "carpe_diem_get_credits",
+  "account_status",
+]);
 
 function sidebar() {
   return render(
@@ -127,6 +139,56 @@ describe("the switch", () => {
     expect(screen.getByRole("button", { name: /Code/ })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("says the space aloud, politely, on a pointer change and on a key", async () => {
+    render(<SpaceSwitch />);
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    // Nothing is said at mount: the person changed nothing.
+    expect(status).toHaveTextContent("");
+    await userEvent.click(screen.getByRole("button", { name: /Code/ }));
+    expect(status).toHaveTextContent("Code space");
+    act(() => setSpace("chat", "keyboard"));
+    expect(status).toHaveTextContent("Chat space");
+    act(() => setSpace("code", "keyboard"));
+    expect(status).toHaveTextContent("Code space");
+  });
+
+  it("says nothing at mount in a development build either, where effects run twice", () => {
+    render(
+      <StrictMode>
+        <SpaceSwitch />
+      </StrictMode>,
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    act(() => setSpace("code", "pointer"));
+    expect(screen.getByRole("status")).toHaveTextContent("Code space");
+  });
+
+  it("is not drawn: the announcement is for a screen reader only", () => {
+    render(<SpaceSwitch />);
+    const status = screen.getByRole("status");
+    expect(status.className).toBe("space-switch-announcement");
+    expect(codeSpaceCss).toMatch(/\.space-switch-announcement\s*{[^}]*clip-path: inset\(50%\)/);
+  });
+
+  it("marks a change by key, so the indicator does not slide", () => {
+    render(<SpaceSwitch />);
+    const group = screen.getByRole("group", { name: "Space" });
+    act(() => setSpace("code", "keyboard"));
+    expect(group).toHaveAttribute("data-via", "keyboard");
+    act(() => setSpace("chat", "pointer"));
+    expect(group).toHaveAttribute("data-via", "pointer");
+    expect(codeSpaceCss).toMatch(
+      /\.space-switch\[data-via="keyboard"\] \.space-switch-indicator\s*{[^}]*transition: none/,
+    );
+  });
+
+  it("says the hovered, unchosen option can be chosen (a pointer that hovers)", () => {
+    expect(codeSpaceCss).toMatch(
+      /@media \(hover: hover\) and \(pointer: fine\)\s*{\s*\.space-switch-option\[aria-pressed="false"\]:hover/,
+    );
+  });
+
   it("restores the space at the next start", () => {
     localStorage.setItem(SPACE_STORAGE_KEY, "code");
     resetSpaceForTests();
@@ -153,7 +215,10 @@ describe("the sidebar's two spaces", () => {
     await screen.findByText("Fix the timeline test");
     await userEvent.click(screen.getByTitle(/^Chat space/));
     await screen.findByText("Launch ideas");
-    expect(bridge.calls.filter((call) => WRITING.test(call.cmd))).toEqual([]);
+    const unknown = [...new Set(bridge.calls.map((call) => call.cmd))].filter(
+      (cmd) => !READING.has(cmd),
+    );
+    expect(unknown).toEqual([]);
     expect(localStorage.getItem("june.agent.sessionWorkingDirs")).toBe(
       JSON.stringify(bridge.codeSessions),
     );
@@ -223,6 +288,99 @@ describe("the keyboard", () => {
     expect(
       spaceOfKey({ ...base, key: "ArrowRight", ctrlKey: true, altKey: true }, true),
     ).toBeNull();
+  });
+
+  it("never takes Ctrl for Cmd: both held is not the chord, on either platform", () => {
+    const base = { key: "ArrowRight", metaKey: true, ctrlKey: true, altKey: true, shiftKey: false };
+    expect(spaceOfKey(base, true)).toBeNull();
+    expect(spaceOfKey(base, false)).toBeNull();
+    expect(spaceOfKey({ ...base, ctrlKey: false }, false)).toBeNull();
+    expect(spaceOfKey({ ...base, metaKey: false }, true)).toBeNull();
+  });
+
+  it("reads the two arrows only, never a neighbouring key", () => {
+    const chord = { metaKey: true, ctrlKey: false, altKey: true, shiftKey: false };
+    for (const key of ["ArrowUp", "ArrowDown", "Enter", "Tab", " ", "a", "Home", "End"]) {
+      expect(spaceOfKey({ ...chord, key }, true)).toBeNull();
+    }
+  });
+
+  it("takes the chord away from the page: the default is prevented", async () => {
+    sidebar();
+    await screen.findByText("Launch ideas");
+    const kept = fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true, altKey: true });
+    expect(kept).toBe(false);
+    // And a key that is not the chord is left alone.
+    expect(fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true })).toBe(true);
+  });
+
+  it("is off in Settings, where the switch is not on screen", async () => {
+    render(
+      <Sidebar
+        notes={[]}
+        activeView="settings"
+        onChangeView={vi.fn()}
+        onSelectNote={vi.fn()}
+        onDeleteNote={vi.fn()}
+        onOpenMoveDialog={vi.fn()}
+        onRemoveNoteFromFolder={vi.fn()}
+        onNewAgentSession={vi.fn()}
+        onSelectAgentSession={vi.fn()}
+      />,
+    );
+    const kept = fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true, altKey: true });
+    expect(kept).toBe(true);
+    expect(currentSpace()).toBe("chat");
+  });
+
+  it("is off under a modal surface", () => {
+    function Shortcut() {
+      useSpaceShortcut();
+      return null;
+    }
+    function Modal() {
+      const ref = { current: null as HTMLDivElement | null };
+      useModalFocus(ref);
+      return (
+        <div
+          ref={(node) => {
+            ref.current = node;
+          }}
+          tabIndex={-1}
+        >
+          A dialog
+        </div>
+      );
+    }
+    const { rerender } = render(<Shortcut />);
+    rerender(
+      <>
+        <Shortcut />
+        <Modal />
+      </>,
+    );
+    expect(openModalCount()).toBe(1);
+    expect(fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true, altKey: true })).toBe(
+      true,
+    );
+    expect(currentSpace()).toBe("chat");
+    rerender(<Shortcut />);
+    expect(openModalCount()).toBe(0);
+    fireEvent.keyDown(window, { key: "ArrowRight", metaKey: true, altKey: true });
+    expect(currentSpace()).toBe("code");
+  });
+
+  it("leaves the arrows to an input method that is composing", async () => {
+    sidebar();
+    await screen.findByText("Launch ideas");
+    const kept = fireEvent.keyDown(window, {
+      key: "ArrowRight",
+      metaKey: true,
+      altKey: true,
+      isComposing: true,
+    });
+    expect(kept).toBe(true);
+    expect(currentSpace()).toBe("chat");
   });
 
   it("works with the focus in the message box", async () => {

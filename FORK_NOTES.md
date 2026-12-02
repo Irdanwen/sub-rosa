@@ -7504,3 +7504,15 @@ l'étape de l'appel, comme des changements à relire.
 - **À la re-fusion** : garder `store_raw` pour tout code qui écrit un enregistrement au nom d'un chat précis, et le test
   `the_list_of_chats_never_reads_a_runs_home` (la fusion des deux homes ne lit toujours pas un run ; seule
   `with_followed_branches` lit les ids que l'app a enregistrés).
+
+## X2, passe 3 : ce que l'audit indépendant a trouvé (2026-12-02, ADR-0153 et ADR-0090, addenda)
+
+- **Tout est côté fork** sauf : `src/components/sidebar/Sidebar.tsx` (une ligne : `useSpaceShortcut(!inSettings)`, le fichier
+  n'a pas grossi), `src-tauri/src/lib.rs` et `tests/shared_commands.rs` (la commande de bureau `code_meeting_branch_check`),
+  `hermes_bridge/code_runtime.rs` (`connect` devient `connect_with` sur un `ConnectEnv`, `take_in_core`, `give_back_core`,
+  `settle_hand_back`), `code_review/mod.rs` (`start_on_record`).
+- **À la re-fusion** : `connect_with` est la seule porte de `code_runtime_connect` (un test lui fait demander au faux
+  environnement ce qu'elle demande, et il ne doit jamais nommer une bifurcation) ; le `forget_run` d'un home ne part que de
+  `settle_hand_back` (l'arrêt et le balayage de lancement y passent tous les deux) ; la liste des gestes qui démarrent ou
+  arrêtent un run est fermée à deux (`code_review_start`, `code_review_stop`) et un test la tient.
+- **Phrases** : une phrase de Rust de plus (`code_branch_meeting`), traduite dans les cinq langues.

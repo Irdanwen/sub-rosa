@@ -318,7 +318,7 @@ export function Sidebar({
   const codeFolders = useCodeChatFolders(
     useMemo(() => agentSessions.map((session) => session.id), [agentSessions]),
   );
-  useSpaceShortcut();
+  useSpaceShortcut(!inSettings);
   const [pinnedAgentSessionIds, setPinnedAgentSessionIds] = useState<Set<string>>(() =>
     readPinnedAgentSessionIds(),
   );

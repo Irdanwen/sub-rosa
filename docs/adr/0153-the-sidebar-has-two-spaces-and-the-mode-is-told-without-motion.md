@@ -129,3 +129,37 @@ is marked).
   run rows (`code_run_guard`, `latest_for_session`): a fork shows no budget of
   its own, but its calls are the run's and spend against the run's guard by
   lineage. The phone supervises runs, never forks. No real hardware check.
+
+## Addendum 2026-12-02 (third pass): what an independent audit found, and what changed
+
+An audit of the second pass (8.6 of 10, four medium defects) is answered here.
+None of it changes the decision: the two spaces are a view, and the mode is
+told by what does not move.
+
+- **The change of space is announced.** A polite status region (`role="status"`,
+  `aria-live="polite"`) inside the switch says "Chat space" or "Code space" at
+  every change, by pointer and by key, and nothing at mount. It is clipped, never
+  drawn, and its sentences go through `t()` in the six languages.
+- **The keyboard gesture is immediate everywhere.** A change by key swaps the
+  content at once, and now the indicator too (`data-via="keyboard"` stops its
+  transition): a gesture repeated by key is never animated, so the mark and the
+  content agree. Reduced motion still stops every motion.
+- **The shortcut has places where it sleeps.** It is off in Settings (the switch
+  is not on screen), under a modal surface (`openModalCount()`, the page behind a
+  dialog is not the person's to change), and while an input method composes
+  (`isComposing`: the arrows move inside the composition). It still works with
+  the focus in the message box. The unchosen option has a hover state, for a
+  pointer that hovers only.
+- **The tint is seen.** The tint (5 % light, 8 % dark) read 1.06:1 and 1.07:1
+  over the plain surface, too faint to tell a mode. It is 10 % light and 13 %
+  dark, 1.12:1 and 1.13:1 at the worst of the seven Appearance accents, on the
+  sidebar and on the phone's header, held by a test at 1.10:1.
+- **The phone's mark is aligned and keeps its title.** The icon and the title
+  "Code runs" sit on the same line as the back link and the action (a line box
+  had put them 2 px higher), and the heading keeps its own words beside the icon.
+- **A switch writes nothing, as an allowlist.** The test that spies the bridge
+  now names the commands a switch may send (reads only), so a command nobody
+  thought of fails by being new, where a list of forbidden ones could not.
+
+What stays open: nothing here was seen on a real screen or a real iPhone, and a
+fork has still never been played with a real Hermes runtime.

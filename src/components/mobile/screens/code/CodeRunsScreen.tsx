@@ -49,7 +49,7 @@ export function CodeRunsScreen({
     <div className="mobile-screen-root code-phone">
       <StackHeader
         title={t("Code runs")}
-        titleContent={<CodeSpaceMark size={16} />}
+        titleContent={<CodeSpaceMark size={16} label={t("Code runs")} />}
         onBack={onBack}
         trailing={
           <button type="button" className="code-phone-header-action" onClick={onOpenKeys}>

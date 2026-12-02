@@ -148,14 +148,23 @@ describe("the Code accent on every Appearance accent", () => {
         100 - tintOf(source),
         display,
       );
-      it(`${theme}, ${preset.id}: the tint is seen, 1.05:1 or more over the plain sidebar`, () => {
-        // The mode is told without motion: a tint nobody can see tells nothing.
+      // The mode is told without motion: a tint nobody can see tells nothing.
+      // 1.10:1 over the plain surface, on the sidebar and on the phone's header.
+      it(`${theme}, ${preset.id}: the tint is seen, 1.10:1 or more over the plain sidebar`, () => {
         expect(
           contrast(
             grounds.sidebar as string,
             grounds["sidebar tinted by the Code space"] as string,
           ),
-        ).toBeGreaterThanOrEqual(1.05);
+        ).toBeGreaterThanOrEqual(1.1);
+      });
+      it(`${theme}, ${preset.id}: the tint is seen, 1.10:1 or more over the plain phone header`, () => {
+        expect(
+          contrast(
+            grounds.background as string,
+            grounds["phone header tinted by the Code space"] as string,
+          ),
+        ).toBeGreaterThanOrEqual(1.1);
       });
       for (const [name, color] of Object.entries(grounds)) {
         it(`${theme}, ${preset.id}: the ink holds 4.5:1 and the accent 3:1 on ${name}`, () => {
