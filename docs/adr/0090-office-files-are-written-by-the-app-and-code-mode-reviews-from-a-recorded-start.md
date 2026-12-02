@@ -216,7 +216,7 @@ review is changes; this says who may touch it from a fork.
   fork to its source first.
 - **Branching is checked first.** The limit of 16 forks per run, and a meeting's
   chat that has no runtime of its own to follow, are refused by
-  `code_meeting_branch_check` before the runtime makes the fork, so a refused
+  `code_meeting_branched` called with no branch named yet (the check) before the runtime makes the fork, so a refused
   branch leaves no session in the run's home.
 - **When the run ends** (`finish`, or the launch sweep of a home nobody uses),
   the home goes back to the sandboxed home with the forks it carries, and the

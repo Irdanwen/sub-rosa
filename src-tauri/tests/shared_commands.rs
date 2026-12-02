@@ -163,7 +163,6 @@ fn platform_specific(name: &str) -> bool {
         "code::meeting::commands::code_meeting_accept",
         "code::meeting::commands::code_meeting_bind",
         "code::meeting::commands::code_meeting_branched",
-        "code::meeting::commands::code_meeting_branch_check",
     ];
     PREFIXES.iter().any(|prefix| name.starts_with(prefix)) || NAMES.contains(&name)
 }

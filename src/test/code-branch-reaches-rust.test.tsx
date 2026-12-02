@@ -70,7 +70,11 @@ describe("branching a chat in Code mode", () => {
     const seams = deps();
     const stored = await branchFromMessage(seams, SOURCE, "m-1");
     expect(stored).toBe(FORK);
-    const told = invokeMock.mock.calls.find(([command]) => command === "code_meeting_branched");
+    // The first call names no branch yet (the check, before the runtime makes
+    // one); the second tells Rust of the branch that was made.
+    const calls = invokeMock.mock.calls.filter(([command]) => command === "code_meeting_branched");
+    expect(calls[0]?.[1]).toEqual({ request: { sourceSessionId: SOURCE } });
+    const told = calls[1];
     expect(told?.[1]).toEqual({
       request: { sourceSessionId: SOURCE, branchSessionId: FORK },
     });
@@ -97,8 +101,12 @@ describe("branching a chat in Code mode", () => {
     await expect(branchFromMessage(deps(), SOURCE, "m-1")).rejects.toThrow(
       "Hermes did not return a branched session.",
     );
-    expect(invokeMock.mock.calls.some(([command]) => command === "code_meeting_branched")).toBe(
-      false,
+    // Asked before the runtime (no branch named), never told of one.
+    const told = invokeMock.mock.calls.filter(
+      ([command, args]) =>
+        command === "code_meeting_branched" &&
+        (args as { request: { branchSessionId?: string } }).request.branchSessionId,
     );
+    expect(told).toEqual([]);
   });
 });

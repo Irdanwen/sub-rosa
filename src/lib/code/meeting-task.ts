@@ -130,7 +130,8 @@ function branchRefusal(error: unknown): Error | null {
  * the runtime is never asked. */
 export async function meetingBranchAllowed(sourceSessionId: string): Promise<void> {
   try {
-    await invoke<void>("code_meeting_branch_check", { request: { sourceSessionId } });
+    // `code_meeting_branched` with no branch yet is the check.
+    await invoke<void>("code_meeting_branched", { request: { sourceSessionId } });
   } catch (error) {
     throw (
       branchRefusal(error) ??

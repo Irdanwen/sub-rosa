@@ -215,38 +215,32 @@ pub async fn code_meeting_bind(app: AppHandle, request: BindRequest) -> Result<(
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BranchCheckRequest {
+pub struct BranchedRequest {
     pub source_session_id: String,
+    /// The branch the runtime made. Without it the call is the check made
+    /// BEFORE the runtime makes one (`may_branch_check`).
+    #[serde(default)]
+    pub branch_session_id: Option<String>,
 }
 
-/// Asked before the runtime makes a branch of `source_session_id`: whether
-/// Sub Rosa can keep it with its run (the limit of 16 per run) and, for a
-/// chat born of a meeting, whether it has a runtime of its own to follow. A
-/// refusal is a sentence for the person, and nothing was made yet, so no
-/// session is left behind. Every other chat is allowed.
-#[tauri::command]
-pub async fn code_meeting_branch_check(
-    app: AppHandle,
-    request: BranchCheckRequest,
-) -> Result<(), AppError> {
-    crate::hermes_bridge::session_owner::valid_session_id(&request.source_session_id)?;
-    let data_dir = crate::app_paths::app_data_dir(&app)
+/// Asked before the runtime makes a branch of `source_session_id` (the call
+/// of `code_meeting_branched` that names no branch yet): whether Sub Rosa can
+/// keep it with its run (the limit of 16 per run) and, for a chat born of a
+/// meeting, whether it has a runtime of its own to follow. A refusal is a
+/// sentence for the person, and nothing was made yet, so no session is left
+/// behind. Every other chat is allowed.
+async fn may_branch_check(app: &AppHandle, source_session_id: &str) -> Result<(), AppError> {
+    crate::hermes_bridge::session_owner::valid_session_id(source_session_id)?;
+    let data_dir = crate::app_paths::app_data_dir(app)
         .map_err(|error| AppError::new("code_branch_failed", error.to_string()))?;
-    let pool = crate::commands::repositories(&app).await?.pool.clone();
-    let meeting = super::store::is_meeting_chat(&pool, &request.source_session_id).await?;
+    let pool = crate::commands::repositories(app).await?.pool.clone();
+    let meeting = super::store::is_meeting_chat(&pool, source_session_id).await?;
     crate::code_review::branch::may_branch(
         &data_dir,
-        &request.source_session_id,
+        source_session_id,
         meeting,
         crate::hermes_bridge::code_runtime::possible(),
     )
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BranchedRequest {
-    pub source_session_id: String,
-    pub branch_session_id: String,
 }
 
 /// The window made `branch_session_id` a branch of `source_session_id`
@@ -257,25 +251,20 @@ pub async fn code_meeting_branched(
     app: AppHandle,
     request: BranchedRequest,
 ) -> Result<(), AppError> {
-    crate::hermes_bridge::session_owner::valid_session_id(&request.branch_session_id)?;
+    let Some(branch_session_id) = request.branch_session_id.as_deref() else {
+        return may_branch_check(&app, &request.source_session_id).await;
+    };
+    crate::hermes_bridge::session_owner::valid_session_id(branch_session_id)?;
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    super::branched_with(
-        &pool,
-        &request.source_session_id,
-        &request.branch_session_id,
-    )
-    .await?;
+    super::branched_with(&pool, &request.source_session_id, branch_session_id).await?;
     // A fork of a chat in Code mode follows that chat's run (ADR-0153
     // addendum): its next messages go to the runtime that holds it.
     let data_dir = crate::app_paths::app_data_dir(&app)
         .map_err(|error| AppError::new("code_branch_failed", error.to_string()))?;
-    if crate::code_review::branch::adopt(
-        &data_dir,
-        &request.source_session_id,
-        &request.branch_session_id,
-    )? {
-        let source = crate::code_review::branch::root_of(&data_dir, &request.branch_session_id);
-        crate::code::service::alias_branch(&request.branch_session_id, &source);
+    if crate::code_review::branch::adopt(&data_dir, &request.source_session_id, branch_session_id)?
+    {
+        let source = crate::code_review::branch::root_of(&data_dir, branch_session_id);
+        crate::code::service::alias_branch(branch_session_id, &source);
     }
     Ok(())
 }

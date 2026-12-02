@@ -74,7 +74,11 @@ function bridge(
   const forks = new Map<string, string>();
   tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
     const request = (args as { request: Record<string, string> } | undefined)?.request ?? {};
-    if (command === "code_meeting_branch_check" && options.refuseCheck) throw options.refuseCheck;
+    // The same command is the check (no branch named yet) and the telling.
+    if (command === "code_meeting_branched" && !request.branchSessionId) {
+      if (options.refuseCheck) throw options.refuseCheck;
+      return undefined;
+    }
     if (command === "code_meeting_branched") {
       if (options.refuseTold) throw options.refuseTold;
       forks.set(request.branchSessionId ?? "", request.sourceSessionId ?? "");
@@ -202,7 +206,8 @@ describe("the fork of a chat in Code mode", () => {
     });
     const original = tauri.invoke.getMockImplementation();
     tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === "code_meeting_branched") order.push("told");
+      const named = (args as { request?: { branchSessionId?: string } } | undefined)?.request;
+      if (command === "code_meeting_branched" && named?.branchSessionId) order.push("told");
       return original?.(command, args);
     });
     await branchFromMessage(seams, SOURCE, "m-1");
@@ -221,9 +226,13 @@ describe("the fork of a chat in Code mode", () => {
     // Nothing was made: the runtime was not asked, no session is left behind.
     expect(asked).toEqual([]);
     expect(opened).toEqual([]);
-    expect(tauri.invoke.mock.calls.some(([command]) => command === "code_meeting_branched")).toBe(
-      false,
+    // Rust was asked, and never told of a branch: none was made.
+    const told = tauri.invoke.mock.calls.filter(
+      ([command, args]) =>
+        command === "code_meeting_branched" &&
+        (args as { request: { branchSessionId?: string } }).request.branchSessionId,
     );
+    expect(told).toEqual([]);
   });
 
   it("refuses a meeting's chat that has no runtime of its own, in a sentence, before anything", async () => {
@@ -263,7 +272,8 @@ describe("the fork of a chat in Code mode", () => {
     const order: string[] = [];
     const original = tauri.invoke.getMockImplementation();
     tauri.invoke.mockImplementation(async (command: string, args?: unknown) => {
-      if (command === "code_meeting_branch_check") order.push("check");
+      const asked = (args as { request?: { branchSessionId?: string } } | undefined)?.request;
+      if (command === "code_meeting_branched" && !asked?.branchSessionId) order.push("check");
       return original?.(command, args);
     });
     await branchFromMessage(deps([], order), SOURCE, "m-1");

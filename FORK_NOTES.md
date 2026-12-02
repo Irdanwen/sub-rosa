@@ -7508,9 +7508,10 @@ l'étape de l'appel, comme des changements à relire.
 ## X2, passe 3 : ce que l'audit indépendant a trouvé (2026-12-02, ADR-0153 et ADR-0090, addenda)
 
 - **Tout est côté fork** sauf : `src/components/sidebar/Sidebar.tsx` (une ligne : `useSpaceShortcut(!inSettings)`, le fichier
-  n'a pas grossi), `src-tauri/src/lib.rs` et `tests/shared_commands.rs` (la commande de bureau `code_meeting_branch_check`),
-  `hermes_bridge/code_runtime.rs` (`connect` devient `connect_with` sur un `ConnectEnv`, `take_in_core`, `give_back_core`,
-  `settle_hand_back`), `code_review/mod.rs` (`start_on_record`).
+  n'a pas grossi), `hermes_bridge/code_runtime.rs` (`connect` devient `connect_with` sur un `ConnectEnv`, `take_in_core`,
+  `give_back_core`, `settle_hand_back`), `code_review/mod.rs` (`start_on_record`), `code/meeting/commands.rs`
+  (`code_meeting_branched` appelée sans bifurcation nommée est le contrôle fait AVANT que le runtime bifurque ; `lib.rs`
+  n'a pas bougé : il est au plafond de 2000 lignes, une commande de plus l'aurait fait grossir).
 - **À la re-fusion** : `connect_with` est la seule porte de `code_runtime_connect` (un test lui fait demander au faux
   environnement ce qu'elle demande, et il ne doit jamais nommer une bifurcation) ; le `forget_run` d'un home ne part que de
   `settle_hand_back` (l'arrêt et le balayage de lancement y passent tous les deux) ; la liste des gestes qui démarrent ou
