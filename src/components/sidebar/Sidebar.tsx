@@ -1,3 +1,17 @@
+import {
+  buildSidebarDevStateSessions,
+  devStatesDesired,
+  SIDEBAR_DEV_SESSION_IDS,
+  SIDEBAR_DEV_STATES_EVENT,
+  type SidebarDevStateSnapshot,
+  type SidebarDevStatesDetail,
+} from "./sidebar-dev-states";
+import {
+  buildPinnedSessionOrderIndex,
+  pinnedSessionOrder,
+  readPinnedAgentSessionIds,
+  writePinnedAgentSessionIds,
+} from "./pinned-sessions";
 import { AgentSessionContextMenu, formatSessionTime, NoteContextMenu } from "./sidebar-context";
 import { useContextualCommands } from "../../lib/contextual-commands";
 import { t } from "../../lib/i18n";
@@ -153,48 +167,7 @@ type CommandPaletteGroup = {
 
 const AGENT_SIDEBAR_SESSION_FETCH_LIMIT = 100;
 const AGENT_SIDEBAR_SESSION_LIMIT = 12;
-const PINNED_AGENT_SESSION_IDS_STORAGE_KEY = "june:pinned-agent-session-ids";
 const AGENT_SIDEBAR_SESSION_RETRY_DELAYS_MS = [250, 500, 1000, 2000, 4000, 8000, 16000, 32000];
-const SIDEBAR_DEV_STATES_EVENT = "june:sidebar:dev-states";
-const SIDEBAR_DEV_SESSION_IDS = {
-  selected: "sidebar-state-selected",
-  working: "sidebar-state-working",
-  waiting: "sidebar-state-waiting",
-  unread: "sidebar-state-unread",
-  recent: "sidebar-state-recent",
-  older: "sidebar-state-older",
-  long: "sidebar-state-long",
-} as const;
-
-type SidebarDevStatesDetail = { show: boolean };
-
-let sidebarDevStatesDesired = false;
-
-if (import.meta.env.DEV && typeof window !== "undefined") {
-  (window as unknown as Record<string, unknown>).__sidebarStates = (show: boolean = true) => {
-    sidebarDevStatesDesired = show;
-    window.dispatchEvent(
-      new CustomEvent<SidebarDevStatesDetail>(SIDEBAR_DEV_STATES_EVENT, {
-        detail: { show },
-      }),
-    );
-    return show
-      ? "Sidebar state preview shown. Run __sidebarStates(false) to restore."
-      : "Sidebar state preview restored.";
-  };
-}
-
-type SidebarDevStateSnapshot = {
-  sessions: HermesSessionInfo[];
-  selectedSessionId?: string;
-  workingSessionIds: Set<string>;
-  waitingSessionIds: Set<string>;
-  unreadSessionIds: Set<string>;
-  deletingSessionIds: Set<string>;
-  pinnedSessionIds: Set<string>;
-  query: string;
-};
-
 /** The settings groups, kept with the settings (settings-index.tsx). */
 export { SETTINGS_GROUPS as SETTINGS_SIDEBAR_GROUPS } from "../settings/settings-index";
 
@@ -785,7 +758,7 @@ export function Sidebar({
       applySidebarDevStates(Boolean(detail?.show));
     };
 
-    applySidebarDevStates(sidebarDevStatesDesired);
+    applySidebarDevStates(devStatesDesired());
     window.addEventListener(SIDEBAR_DEV_STATES_EVENT, onDevStates);
     return () => window.removeEventListener(SIDEBAR_DEV_STATES_EVENT, onDevStates);
   }, [
@@ -1512,72 +1485,6 @@ function NoteRow({
   );
 }
 
-function buildSidebarDevStateSessions(): HermesSessionInfo[] {
-  const now = Date.now();
-  const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
-  const daysAgo = (days: number) => new Date(now - days * 24 * 60 * 60_000).toISOString();
-  const session = (
-    id: string,
-    title: string,
-    preview: string,
-    lastActive: string,
-  ): HermesSessionInfo => ({
-    id,
-    title,
-    preview,
-    source: "sidebar-dev",
-    model: "dev-preview",
-    started_at: lastActive,
-    last_active: lastActive,
-    message_count: 12,
-  });
-
-  return [
-    session(
-      SIDEBAR_DEV_SESSION_IDS.selected,
-      "Selected session",
-      "Open conversation row with selected background.",
-      minutesAgo(2),
-    ),
-    session(
-      SIDEBAR_DEV_SESSION_IDS.working,
-      "Working spinner",
-      "Dot spinner in the trailing timestamp slot.",
-      minutesAgo(4),
-    ),
-    session(
-      SIDEBAR_DEV_SESSION_IDS.waiting,
-      "Needs you",
-      "Terracotta status dot with title emphasis.",
-      minutesAgo(8),
-    ),
-    session(
-      SIDEBAR_DEV_SESSION_IDS.unread,
-      "New reply",
-      "Unread reply dot in the trailing status slot.",
-      minutesAgo(16),
-    ),
-    session(
-      SIDEBAR_DEV_SESSION_IDS.recent,
-      "Recent timestamp",
-      "Compact relative time at the right edge.",
-      minutesAgo(43),
-    ),
-    session(
-      SIDEBAR_DEV_SESSION_IDS.older,
-      "Older timestamp",
-      "Calendar date instead of relative time.",
-      daysAgo(9),
-    ),
-    session(
-      SIDEBAR_DEV_SESSION_IDS.long,
-      "Very long session title that should truncate cleanly before the right edge state slot",
-      "Exercises title ellipsis and trailing slot spacing.",
-      minutesAgo(91),
-    ),
-  ];
-}
-
 function SettingsSidebarNav({
   activeTab,
   onSelectTab,
@@ -1817,44 +1724,6 @@ function normalizeCommandQuery(value: string) {
 
 function isSearchShortcut(event: KeyboardEvent) {
   return event.key.toLowerCase() === "k" && isPrimaryShortcut(event);
-}
-
-function readPinnedAgentSessionIds() {
-  if (typeof window === "undefined") return new Set<string>();
-  try {
-    const raw = window.localStorage.getItem(PINNED_AGENT_SESSION_IDS_STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return new Set<string>();
-    return new Set(parsed.filter((id): id is string => typeof id === "string"));
-  } catch {
-    return new Set<string>();
-  }
-}
-
-function writePinnedAgentSessionIds(ids: ReadonlySet<string>) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(
-      PINNED_AGENT_SESSION_IDS_STORAGE_KEY,
-      JSON.stringify(Array.from(ids)),
-    );
-  } catch {
-    // Private browsing / locked-down WebViews may reject storage writes.
-  }
-}
-
-function buildPinnedSessionOrderIndex(ids: ReadonlySet<string>) {
-  const indexById = new Map<string, number>();
-  let index = 0;
-  for (const id of ids) {
-    indexById.set(id, index);
-    index += 1;
-  }
-  return indexById;
-}
-
-function pinnedSessionOrder(indexById: ReadonlyMap<string, number>, sessionId: string) {
-  return indexById.get(sessionId) ?? Number.MAX_SAFE_INTEGER;
 }
 
 function AgentSessionRow({

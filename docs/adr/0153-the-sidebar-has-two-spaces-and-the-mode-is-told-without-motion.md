@@ -163,3 +163,58 @@ told by what does not move.
 
 What stays open: nothing here was seen on a real screen or a real iPhone, and a
 fork has still never been played with a real Hermes runtime.
+
+## Addendum 2026-12-02 (fourth pass): stopping from a fork is said first, and the wiring is held by types
+
+A second independent audit (9.2) found two medium defects and a handful of low
+ones. None of it changes the decision.
+
+- **Stopping from a fork is asked, in words.** A fork shares its source's run
+  (addendum above), so "Turn Code mode off" from a fork stops the run of the
+  chat it came from, which then leaves Code mode too. The person was not told.
+  `code_review_status` and `code_review_changes` now carry `fromFork` (the chat
+  asked is not the chat that serves it, `from_fork_in`), and from a fork the
+  button opens a confirmation (`ConfirmDialog`, so `useModalFocus` owns the
+  keys and the focus) that says what stops: "Turning Code mode off stops that
+  run, so the original chat leaves Code mode too. Its messages and your files
+  stay as they are." Cancelling sends nothing. The sentence is in the six
+  languages. From the chat itself nothing is asked: the button is unchanged.
+- **The wiring is typed, then tested.** `connect`'s five questions to the app,
+  the hand over and the stop took two ids and three homes as plain text and
+  paths, so a swap compiled and only showed in what a person's chat did. The
+  two ids are `RunId` and `SessionId`, the three homes are one `Homes` value,
+  and each home is read under its own reader through `readers_of` and
+  `reader_for`. `AppEnv` holds the logic over four small `AppParts` (data
+  folder, database, the run the service follows, a runtime to start), so a test
+  runs the real `is_meeting_chat`, `followed_run`, `home_of`, `record_mark`,
+  `start` and the check before a branch on a real database in a folder of its
+  own. `tauri::test::mock_app` was not an option: `AppHandle` is the real
+  runtime's in some forty signatures here, and `followed_run`, `ensure_live` and
+  `repositories` take it. What is left unprotected is `Live`, one line per
+  method, whose swap the types now refuse to compile.
+- **A check is a check by what is said.** `code_meeting_branched` took a missing
+  `branchSessionId` for the check made before the runtime forks, so a serialiser
+  that dropped the field would have turned a recording into a check that
+  records nothing. The request now says `checkOnly: true` for the check, and a
+  request that is neither a check nor a recording of a named branch, or both,
+  is refused (`branched_kind`). No command was added: `lib.rs` is held at its
+  size.
+- **The 17th branch has a race, and it is written here.** The limit is checked
+  before the runtime forks and again by `adopt`. Two forks made at once from two
+  windows can both pass the first check, and `adopt` refuses the second one
+  after the runtime made it, leaving a session in the run's home that nothing
+  owns. A lock cannot span the window's two calls and the runtime's fork between
+  them, and the cost (a stray session in a home that goes back to the sandboxed
+  home when Code mode stops) does not justify a reservation protocol. Rare, and
+  refused in words.
+- **The closed list is of registered commands.** The test that said a run is
+  started and stopped by two gestures read the text of `mod.rs`. It now reads the
+  commands the app registers (`code_review::*` in the handler list) against a
+  table that places each one (starts, stops, neither), so a review command added
+  or renamed fails until it is placed.
+- **Smaller.** The announcement says "Espacio Código", "Spazio Codice" and
+  "Espaço Código", as the button does. `Sidebar.tsx` gave 130 lines to two new
+  files (the pinned-session helpers, the preview states of the sidebar). The
+  web client's suite waits for what it shows, with a ceiling no machine reaches.
+
+What stays open: nothing here was seen on a real screen or a real iPhone.

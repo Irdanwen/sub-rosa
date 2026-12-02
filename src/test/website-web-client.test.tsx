@@ -1,6 +1,6 @@
 // @ts-expect-error node:crypto is available in the Vitest runtime.
 import { webcrypto } from "node:crypto";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { configure, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Operator } from "../../website/src/client/carpe-diem";
@@ -16,7 +16,14 @@ const ACCOUNT = {
 };
 const KEY = () => new Uint8Array(32).fill(5);
 
+// Every wait below ends when what it waits for is on the screen, never on a
+// time: the ceiling is far above any machine's load, and only a real failure
+// reaches it (X2, pass 4: the default one second was the only thing that
+// failed this suite, under load, and it passed alone).
+const CEILING_MS = 30_000;
+
 beforeEach(() => {
+  configure({ asyncUtilTimeout: CEILING_MS });
   vi.stubGlobal("crypto", webcrypto);
 });
 afterEach(() => {
@@ -57,7 +64,7 @@ async function answered(reply: string) {
   await screen.findByRole("button", { name: "Regenerate" });
 }
 
-describe("the web client", () => {
+describe("the web client", { timeout: CEILING_MS + 10_000 }, () => {
   it("chats, streams a reply and writes it to the account", async () => {
     const user = userEvent.setup();
     const { journal, calls } = setup(["Hello from Sub Rosa."]);
