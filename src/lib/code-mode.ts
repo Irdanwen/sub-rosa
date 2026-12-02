@@ -24,6 +24,9 @@ export type CodeReviewStatus = {
   base?: "git" | "snapshot" | null;
   startedAt?: string | null;
   repositoryNotice?: RepositoryNotice | null;
+  /** The chat is a branch of the chat whose Code mode this is: turning the
+   * mode off from it stops that chat's run (ADR-0153). */
+  fromFork?: boolean;
 };
 
 /** The one line the review and the council show when the folder's

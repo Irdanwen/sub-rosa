@@ -130,8 +130,10 @@ function branchRefusal(error: unknown): Error | null {
  * the runtime is never asked. */
 export async function meetingBranchAllowed(sourceSessionId: string): Promise<void> {
   try {
-    // `code_meeting_branched` with no branch yet is the check.
-    await invoke<void>("code_meeting_branched", { request: { sourceSessionId } });
+    // `code_meeting_branched` said to be the check, with no branch named.
+    await invoke<void>("code_meeting_branched", {
+      request: { sourceSessionId, checkOnly: true },
+    });
   } catch (error) {
     throw (
       branchRefusal(error) ??
@@ -154,6 +156,9 @@ export async function meetingBranched(
   branchSessionId: string,
 ): Promise<void> {
   try {
+    // A recording names its branch: an empty one is never sent, because the
+    // app would not take it for a recording (X2, pass 4).
+    if (!branchSessionId) throw new Error("a branch is recorded with its id");
     await invoke<void>("code_meeting_branched", { request: { sourceSessionId, branchSessionId } });
   } catch (error) {
     // A branch of a chat in Code mode that Rust cannot keep is said in

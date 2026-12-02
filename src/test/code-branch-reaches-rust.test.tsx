@@ -73,7 +73,7 @@ describe("branching a chat in Code mode", () => {
     // The first call names no branch yet (the check, before the runtime makes
     // one); the second tells Rust of the branch that was made.
     const calls = invokeMock.mock.calls.filter(([command]) => command === "code_meeting_branched");
-    expect(calls[0]?.[1]).toEqual({ request: { sourceSessionId: SOURCE } });
+    expect(calls[0]?.[1]).toEqual({ request: { sourceSessionId: SOURCE, checkOnly: true } });
     const told = calls[1];
     expect(told?.[1]).toEqual({
       request: { sourceSessionId: SOURCE, branchSessionId: FORK },
