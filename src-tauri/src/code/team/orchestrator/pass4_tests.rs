@@ -334,6 +334,18 @@ async fn a_lease_that_runs_out_between_the_guard_and_the_send_burns_no_attempt()
     drive::mark_live_for(&open[0].id, Duration::from_millis(1));
     tokio::time::sleep(Duration::from_millis(10)).await;
     assert!(!drive::live(&open[0].id));
+    // A window says hello, and its lease runs out again in the send: the turn is kept again, not burned.
+    fx.surface.listen("second", true, fx.now(), &wakes);
+    *fx.lapse_in_send.lock().unwrap() = true;
+    let drove = drive::drive(&pool, &fx, "m1").await;
+    assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
+    let kept = ledger::line(&pool, &open[0].id).await.unwrap().unwrap();
+    assert_eq!(
+        kept.state,
+        State::Intended,
+        "a second lapse burned the line"
+    );
+    assert!(fx.script.emitted().is_empty());
     // A window says hello: the SAME turn goes out, once, on the same line.
     let hello = fx.surface.listen("second", true, fx.now(), &wakes);
     assert_eq!(hello.answer["listening"], true);
@@ -362,7 +374,9 @@ async fn a_turn_kept_for_the_next_holder_is_dropped_when_the_loop_is_stopped() {
     fx.surface.listen("studio", true, fx.now(), &wakes);
     *fx.lapse_in_send.lock().unwrap() = true;
     drive::drive(&pool, &fx, "m1").await;
-    ledger::set_status(&pool, "m1", super::Status::Stopped, "stopped")
+    // Stopped under the line's feet, the line still open (the loop's own stop settles it).
+    sqlx::query::query("UPDATE code_team_loops SET status = 'stopped' WHERE mandate_id = 'm1'")
+        .execute(&pool)
         .await
         .unwrap();
     fx.surface.listen("second", true, fx.now(), &wakes);
