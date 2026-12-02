@@ -33,8 +33,8 @@ use crate::redacted::Redacted;
 
 mod app;
 mod backend;
-use app::{follow_continuation, Capture};
-pub(crate) use app::{run_in_app, AppHost, AppRun, TeamSeat};
+use app::follow_continuation;
+pub(crate) use app::{run_in_app, AppHost, TeamSeat};
 pub(super) use backend::{start_backend, start_backend_for};
 
 pub const EXIT_COMPLETED: i32 = 0;

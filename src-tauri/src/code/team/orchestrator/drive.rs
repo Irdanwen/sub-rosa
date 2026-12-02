@@ -142,7 +142,9 @@ pub trait Effects: Sync {
     /// Whether a runtime is free for a turn (lot C7.6, pass 2): the team
     /// holds fewer places than it may, and the chats' own leave one. Asked
     /// before any reservation, as the handshake is.
-    fn runtime_place(&self) -> bool;
+    fn runtime_place(&self) -> bool {
+        true
+    }
     /// What each seat of the verdict is sent, made from the evidence of the
     /// card, BEFORE anything is reserved.
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String>;

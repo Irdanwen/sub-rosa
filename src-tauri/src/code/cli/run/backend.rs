@@ -4,7 +4,7 @@ use super::*;
 
 /// Starts this build's `june` backend on a free port, hands it its secrets on
 /// stdin, waits for `/livez`, and points this process's client at it.
-pub(super) async fn start_backend(
+pub(in crate::code::cli) async fn start_backend(
     data_dir: &Path,
     base_url: &str,
     key: &str,
@@ -17,7 +17,7 @@ pub(super) async fn start_backend(
 /// [`start_backend`], published as the process's backend (`publish`, the
 /// command line's) or kept for the run's own proxy (a team's turn in the
 /// app, lot C7.6 pass 2), which is then returned.
-pub(super) async fn start_backend_for(
+pub(in crate::code::cli) async fn start_backend_for(
     data_dir: &Path,
     base_url: &str,
     key: &str,

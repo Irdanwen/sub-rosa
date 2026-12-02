@@ -37,7 +37,7 @@ pub(crate) struct AppRun {
 
 /// Stdout's place in the app: every line the run writes, kept.
 #[derive(Clone, Default)]
-pub(super) struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
+struct Capture(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl Write for Capture {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
