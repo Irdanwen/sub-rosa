@@ -279,7 +279,9 @@ fn the_run_is_asked_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() 
     );
     assert_eq!(args.resume.as_deref(), Some("run-kept"));
     assert!(
-        args.data_dir.as_deref().is_some_and(|dir| dir.ends_with("data")),
+        args.data_dir
+            .as_deref()
+            .is_some_and(|dir| dir.ends_with("data")),
         "{:?}",
         args.data_dir
     );
