@@ -132,6 +132,7 @@ pub mod plan;
 pub mod surface;
 pub mod turns;
 pub mod verdict;
+pub mod wire;
 
 #[cfg(test)]
 mod budget_tests;
@@ -147,6 +148,8 @@ mod ledger_tests;
 mod money_tests;
 #[cfg(test)]
 mod pass3_tests;
+#[cfg(test)]
+mod pass4_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
