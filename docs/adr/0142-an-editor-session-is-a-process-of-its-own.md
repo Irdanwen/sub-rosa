@@ -288,3 +288,26 @@ the CLI's `run` check the coordinates at the start but do not wait for the
 plugin's presentation (their first `/rules/decide` already asks the person
 when the service cannot be reached, and a plugin that never loaded is the
 case the ACP session closes). A later lot may wait for it there too.
+
+## Addendum 2026-12-02: a runtime that answers is kept only when its plugin presented itself (L248, read again)
+
+The addendum above left a limit: the app's Code mode and the CLI's `run`
+checked the coordinates but did not wait for the plugin. A fresh reading
+found that this was a medium defect, not a margin. Hermes catches a plugin
+whose import or `register` raises, logs "Failed to load plugin" and goes
+on, so a runtime with coordinates and no plugin answers its probe and runs
+every tool with no rule and no step (the jail alone remains).
+
+The dashboard discovers its plugins before it serves, so a dashboard that
+answers has already heard its plugin present itself, or never will. Both
+starts now end there:
+
+- `headless::start_runtime` (the CLI's `run`), after `wait_for_hermes`;
+- `code_runtime::ready_and_ruled` (the app's Code mode), which holds the
+  readiness probe and the same gate, and ends and forgets the registered
+  runtime when either fails.
+
+Both ask `service::require_armed` (ten seconds, `ARMED_WAIT`, shared with
+the editor session) and tell the person `unarmed_reason`, never a word of
+the runtime's. The three starts of a code runtime are now alike: no
+coordinates, no start; no presentation, no session.

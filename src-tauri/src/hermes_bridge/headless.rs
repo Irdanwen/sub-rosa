@@ -823,6 +823,15 @@ pub(crate) async fn start_runtime(
         runtime.shutdown();
         return Err(error);
     }
+    // The dashboard answers once its plugins are discovered: a runtime whose
+    // code plugin did not load (Hermes logs it and goes on) would run every
+    // tool unruled, so it does not stay (L248).
+    if let Err(reason) =
+        crate::code::service::require_armed(&runtime.spawn, crate::code::service::ARMED_WAIT).await
+    {
+        runtime.shutdown();
+        return Err(AppError::new("code_rules_not_armed", reason));
+    }
     Ok(runtime)
 }
 

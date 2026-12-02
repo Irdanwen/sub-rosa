@@ -1017,6 +1017,127 @@ fn played_runtime(case: &Case, plugin: bool) -> PathBuf {
     runtime
 }
 
+/// L248, the other way a code run starts: `subrosa-code run` on the
+/// runtime's dashboard. Hermes logs a plugin that fails to load and goes on,
+/// so a dashboard that answers its probe is not a ruled runtime. A played
+/// dashboard whose plugin never loaded ends the run before the CLI so much
+/// as asks for its gateway. (The same start with the real plugin loaded is
+/// proved by the editor session's control test above, and by the real
+/// runtime on Windows, `code_windows_cli`.)
+#[test]
+#[ignore = "needs sandbox-exec and node"]
+fn a_run_whose_plugin_never_presented_itself_does_not_start() {
+    let (code, out, err, seen) = run_on_played_dashboard("run-unarmed");
+    assert!(
+        code.is_some_and(|code| code != 0),
+        "the run must fail: {code:?}\n{out}\n{err}"
+    );
+    assert!(
+        seen.contains("/api/status"),
+        "the played runtime answered its probe: {seen:?}\n{out}\n{err}"
+    );
+    assert!(
+        !seen.contains("/api/ws"),
+        "a run whose plugin never presented itself reached for its gateway: {seen:?}\n{out}\n{err}"
+    );
+    // The CLI's own sentence, in the person's language (not read here).
+    let said = format!("{out}\n{err}");
+    assert!(
+        said.contains("Sub Rosa") && !said.contains("gateway could not be reached"),
+        "the person is told why: {said}"
+    );
+}
+
+/// `subrosa-code run` (the runtime's own agent, no engine) on a played
+/// dashboard, with or without the app's real plugin beside it. Returns the
+/// CLI's exit code, its output and the paths the dashboard was asked.
+fn run_on_played_dashboard(name: &str) -> (Option<i32>, String, String, String) {
+    let case = case(name, &json!({}));
+    let port = fake_operator();
+    let home = home_of(&case, port);
+    let node = node();
+    let runtime = case.base.join("runtime/hermes");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    let fixture = case.base.join("runtime/dashboard_played_runtime.pl");
+    std::fs::copy(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/dashboard_played_runtime.pl"),
+        &fixture,
+    )
+    .unwrap();
+    std::fs::write(
+        &runtime,
+        format!(
+            "#!/bin/sh\nexec /usr/bin/perl {:?} \"$@\"\n",
+            fixture.display().to_string()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let backend =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/code_guard_backend.py");
+    let binary = std::env::var_os("SUBROSA_CODE_BIN")
+        .filter(|path| !path.is_empty())
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_BIN_EXE_subrosa-code")),
+            PathBuf::from,
+        );
+    let _ = std::fs::create_dir_all("/tmp/srx");
+    let mut command = Command::new(binary);
+    command
+        .args(["run", "--dir"])
+        .arg(&case.work)
+        .args(["--model", MODEL, "--budget", "0.50", "--trust-folder"])
+        .arg("--data-dir")
+        .arg(&case.data)
+        .args(["--prompt", "Do the task."])
+        .env_clear()
+        .env("HOME", &home)
+        .env(
+            "PATH",
+            format!(
+                "{}:/usr/bin:/bin:/usr/sbin:/sbin",
+                node.parent().unwrap().display()
+            ),
+        )
+        .env("TMPDIR", "/tmp/srx")
+        .env("USER", std::env::var_os("USER").unwrap_or_default())
+        .env("SUBROSA_DEV_API_KEY", format!("cdm_{}", "0e2e".repeat(8)))
+        .env("JUNE_HERMES_COMMAND", &runtime)
+        .env("SUBROSA_JUNE_API_BIN", &backend)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = command.spawn().unwrap();
+    let (code, out, err) = wait(child, Duration::from_secs(120));
+    let mut seen = String::new();
+    let mut err = err;
+    let mut stack = vec![case.data.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "log") {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                // The paths the played dashboard was asked, from its log.
+                for line in text.lines() {
+                    if let Some(asked) = line.strip_prefix("played dashboard: GET ") {
+                        seen.push_str(asked);
+                        seen.push('\n');
+                    }
+                }
+                // For a failure's message: what the played runtime said.
+                err.push_str(&format!("\n--- {}\n{text}", path.display()));
+            }
+        }
+    }
+    (code, out, err, seen)
+}
+
 /// What the case's session processes logged (their log beside the CLI's
 /// records), for a failure's message.
 fn session_logs(case: &Case) -> String {

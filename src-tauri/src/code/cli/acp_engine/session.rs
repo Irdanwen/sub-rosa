@@ -707,11 +707,6 @@ impl Started {
     }
 }
 
-/// How long a session waits for its runtime's plugin to present itself
-/// once the runtime has opened it (L248): the plugin loads with the
-/// runtime, so this is slack for a loaded machine, not a wait.
-const ARMED_WAIT: Duration = Duration::from_secs(10);
-
 /// The process's body. Diagnostics go to stderr (the facade's log).
 pub(crate) async fn run(args: SessionArgs, key: Option<crate::redacted::Redacted<String>>) -> i32 {
     if !headless::acp_id_admissible(&args.id) {
@@ -957,7 +952,7 @@ async fn open_and_relay(
                     // rules and its timeline in place, before the editor
                     // hears of the session: a runtime without it would run
                     // every prompt unruled (L248). The editor is told why.
-                    if !crate::code::service::await_armed(&spawn_name, ARMED_WAIT).await {
+                    if !crate::code::service::await_armed(&spawn_name, crate::code::service::ARMED_WAIT).await {
                         eprintln!("The runtime's code plugin never presented itself.");
                         if let Some(asked) = &relay.new_request {
                             let _ = facade_out.send(wire::respond_error(

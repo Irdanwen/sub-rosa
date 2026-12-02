@@ -55,7 +55,7 @@ mod process;
 pub mod unattended;
 mod wiki_routes;
 
-pub use armed::{await_armed, is_armed, refusal_unarmed, unarmed_reason};
+pub use armed::*;
 use armed::{note_armed, Armed};
 use process::process_started;
 use std::collections::HashMap;

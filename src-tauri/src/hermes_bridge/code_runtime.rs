@@ -954,6 +954,33 @@ async fn supervisable(app: &AppHandle) -> bool {
     }
 }
 
+/// A started runtime is kept only when it answers and its code plugin
+/// presented itself (L248). The dashboard answers once its plugins are
+/// discovered, and Hermes logs a plugin that fails to load and goes on: a
+/// runtime without ours would run every tool unruled and unrecorded, so one
+/// that does not answer, or answers unruled, is ended before the chat can
+/// use it, and the person is told why.
+#[cfg(target_os = "macos")]
+async fn ready_and_ruled(
+    session_id: &str,
+    connection: &HermesBridgeConnection,
+    spawn: &str,
+    limit: std::time::Duration,
+) -> Result<(), AppError> {
+    let refusal = match super::wait_for_hermes(&connection.base_url, &connection.token).await {
+        Err(error) => error,
+        Ok(()) => match crate::code::service::require_armed(spawn, limit).await {
+            Ok(()) => return Ok(()),
+            Err(reason) => AppError::new("code_runtime_failed", reason),
+        },
+    };
+    let removed = lock(&RUNTIMES).remove(session_id);
+    if let Some(runtime) = removed {
+        let _ = tokio::task::spawn_blocking(move || end(runtime)).await;
+    }
+    Err(refusal)
+}
+
 /// Writes what the home needs, takes the conversation in, opens the run's
 /// proxies, writes the profile, spawns and waits for the runtime.
 #[cfg(target_os = "macos")]
@@ -1228,6 +1255,7 @@ async fn start(
     if let Some(reason) = crate::code::service::refusal_unarmed(&cmd) {
         return Err(failed(reason));
     }
+    let spawn_name = crate::code::service::spawn_named(&cmd).unwrap_or_default();
     // The run's next step is claimed by this runtime's plugin.
     crate::code::service::forget_run_spawn(run_id);
     let started = std::time::Instant::now();
@@ -1284,13 +1312,13 @@ async fn start(
         let _ = tokio::task::spawn_blocking(move || end(*runtime)).await;
         return Err(refusal(REFUSED_STOPPING));
     }
-    if let Err(error) = super::wait_for_hermes(&connection.base_url, &token).await {
-        let removed = lock(&RUNTIMES).remove(session_id);
-        if let Some(runtime) = removed {
-            let _ = tokio::task::spawn_blocking(move || end(runtime)).await;
-        }
-        return Err(error);
-    }
+    ready_and_ruled(
+        session_id,
+        &connection,
+        &spawn_name,
+        crate::code::service::ARMED_WAIT,
+    )
+    .await?;
     tracing::info!(
         ms = started.elapsed().as_millis() as u64,
         "a Code mode runtime of its own is ready"

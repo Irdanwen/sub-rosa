@@ -796,6 +796,71 @@ fn a_runtime_started_during_a_stop_is_not_registered() {
     assert!(lock(&RUNTIMES).remove(session).is_some());
 }
 
+/// A dashboard played in the test's own thread: it answers the readiness
+/// probe (`/api/status`) and nothing else.
+fn played_dashboard() -> HermesBridgeConnection {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request);
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+        }
+    });
+    HermesBridgeConnection {
+        base_url: format!("http://127.0.0.1:{port}"),
+        ws_url: String::new(),
+        token: "t".into(),
+        port,
+        command: String::new(),
+        hermes_home: String::new(),
+        cwd: None,
+        working_dir: None,
+        provider_proxy_port: 0,
+        pid: 0,
+        sandboxed: true,
+        full_mode: false,
+    }
+}
+
+/// L248, the app's Code mode: a runtime that answers its probe but whose
+/// code plugin never presented itself (Hermes logs a plugin that fails to
+/// load and goes on) is ended and forgotten before the chat can use it, with
+/// the person's sentence; the same runtime with its plugin presented is
+/// kept.
+#[test]
+fn a_runtime_that_answers_unruled_is_ended_before_the_chat_uses_it() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let connection = played_dashboard();
+    let limit = std::time::Duration::from_millis(300);
+    let session = "20261201_000000_a248a0";
+    let spawn = uuid::Uuid::new_v4().simple().to_string();
+    assert!(register(session, ended_runtime(&rt, "run_a248"), true).is_ok());
+    let refusal = rt
+        .block_on(ready_and_ruled(session, &connection, &spawn, limit))
+        .expect_err("an unruled runtime is not kept");
+    assert_eq!(refusal.message, crate::code::service::unarmed_reason());
+    assert!(
+        !lock(&RUNTIMES).contains_key(session),
+        "an unruled runtime stayed registered"
+    );
+    // Its plugin presented itself: kept.
+    let spawn = uuid::Uuid::new_v4().simple().to_string();
+    crate::code::service::note_armed_for_tests(&spawn);
+    assert!(register(session, ended_runtime(&rt, "run_a248"), true).is_ok());
+    rt.block_on(ready_and_ruled(session, &connection, &spawn, limit))
+        .expect("a ruled runtime is kept");
+    assert!(lock(&RUNTIMES).remove(session).is_some());
+}
+
 /// Audit M4: a stop waits for the start in progress, then finds what it
 /// registered and stops it; it never runs beside it.
 #[test]

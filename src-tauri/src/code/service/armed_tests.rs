@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::c86_pass2_tests::post;
 use super::{
-    await_armed, ensure_started, hand_off_for, is_armed, refusal_unarmed, RUNTIME_COMMANDS,
+    await_armed, ensure_started, hand_off_for, is_armed, refusal_unarmed, require_armed,
+    RUNTIME_COMMANDS,
 };
 
 /// A spawn with a plugin token of its own, as `apply_env` hands one.
@@ -202,4 +203,27 @@ fn the_plugin_presents_itself_with_what_it_holds() {
         "{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// L248, the start that waits for the plugin of a runtime that answers (the
+/// CLI's `run` and the app's Code mode): a plugin that presented itself ends
+/// the wait at once with nothing said, one that never does ends the start
+/// with the person's sentence, never the runtime's.
+#[tokio::test]
+async fn a_start_ends_unless_its_runtimes_plugin_presented_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let (id, token) = spawn(dir.path());
+    let reason = require_armed(&id, Duration::from_millis(200))
+        .await
+        .expect_err("a plugin that never presented itself ends the start");
+    assert_eq!(reason, super::unarmed_reason());
+    let body = serde_json::json!({"rules": true, "timeline": true});
+    tokio::task::spawn_blocking(move || present(&token, &body))
+        .await
+        .unwrap();
+    assert_eq!(require_armed(&id, Duration::from_millis(200)).await, Ok(()));
+    // A start whose spawn the service never heard of is not armed either.
+    assert!(require_armed("no-such-spawn", Duration::from_millis(100))
+        .await
+        .is_err());
 }

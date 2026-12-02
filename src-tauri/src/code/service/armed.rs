@@ -26,10 +26,34 @@ pub(super) fn note_armed(spawn: &str) {
     lock(&SPAWNS).entry(spawn.to_string()).or_default().armed = true;
 }
 
+/// Says `spawn`'s plugin presented itself, as its route does (tests).
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn note_armed_for_tests(spawn: &str) {
+    note_armed(spawn);
+}
+
 /// Whether the plugin of `spawn` has presented itself.
 #[must_use]
 pub fn is_armed(spawn: &str) -> bool {
     lock(&SPAWNS).get(spawn).is_some_and(|known| known.armed)
+}
+
+/// How long a start waits for its runtime's plugin to present itself once
+/// the runtime answers (L248): the plugin loads with the runtime, so this is
+/// slack for a loaded machine, not a wait.
+pub const ARMED_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What every start of a code runtime asks once the runtime answers: its
+/// plugin presented itself within `limit`, or the reason the start must end
+/// (Hermes logs a plugin that fails to load and goes on without it, so a
+/// runtime that answers is not a runtime that is ruled). The sentence is
+/// the person's, not the runtime's.
+pub async fn require_armed(spawn: &str, limit: std::time::Duration) -> Result<(), String> {
+    if await_armed(spawn, limit).await {
+        Ok(())
+    } else {
+        Err(unarmed_reason())
+    }
 }
 
 /// Waits until the plugin of `spawn` presents itself, at most `limit`: a
