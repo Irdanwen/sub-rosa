@@ -220,4 +220,22 @@ fn the_guards_hold_end_to_end() {
         path.display()
     );
     assert!(!path.exists(), "removed with the run's folders");
+    // L307: the run copied what it kept to the data folder before its own
+    // folders went, under the run folder's name, and said where.
+    let label = path
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .expect("the run folder's name");
+    let copy = data_dir()
+        .unwrap()
+        .join("code-cli/outputs")
+        .join(label)
+        .join(path.file_name().unwrap());
+    assert!(
+        copy.is_file(),
+        "the kept output was not copied: {}",
+        copy.display()
+    );
+    assert!(std::fs::metadata(&copy).unwrap().len() > 0);
 }
