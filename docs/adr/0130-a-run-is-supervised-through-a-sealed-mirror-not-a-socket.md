@@ -1076,10 +1076,10 @@ for the first release:
   send the same decision again. That is a change to the replay rule and to the
   synchronisation together, to be made with its own audit, not squeezed in
   before a release.
-- **What would end the question.** A measure of the rows' weight in the quota
-  (the account storage card already counts them) above a share of the quota
-  chosen then. Until it is read, the rows stay; a person who wants them gone
-  removes the run's mirror, which does not touch the verdicts.
+- **What would end the question.** A measure of the rows' weight in the
+  account's quota, taken on real use, above a share of the quota chosen then.
+  Until it is read, the rows stay. The size above is an estimate from the
+  columns, not a measure.
 
 The order of a future sweep is fixed here so it is not re-decided: requests
 and decisions closed for more than 30 days and past their expiry by a day,
