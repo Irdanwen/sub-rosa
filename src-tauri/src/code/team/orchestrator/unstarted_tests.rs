@@ -581,3 +581,23 @@ async fn the_roles_of_a_loop_the_pilot_stops_are_forgotten_too() {
         );
     }
 }
+
+// --- P5: what the app's own effects say of the places --------------------------------
+
+/// The app's effects say a place is free only when the chats and the team's
+/// own turns leave one: the loop reserves nothing while this says no. Built
+/// without the app, so that what they answer by themselves is a test.
+#[tokio::test]
+async fn the_apps_effects_say_a_place_is_free_only_when_the_team_and_the_chats_leave_one() {
+    use super::drive::Effects;
+    quiet(async {
+        let fx = super::effects::AppEffects::without_app();
+        assert!(fx.runtime_place(), "no place is held");
+        let held = hold_the_places().await;
+        assert!(!fx.runtime_place(), "the team holds its one place");
+        drop(held);
+        assert!(fx.runtime_place(), "the place is given back");
+        assert!(fx.price("a-model-with-no-price").is_none());
+    })
+    .await;
+}
