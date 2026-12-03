@@ -892,3 +892,33 @@ fn the_packed_refs_net_excuses_the_apps_ref_and_nothing_else() {
         vec!["packed-refs".to_string()]
     );
 }
+
+/// A tree cleared whole is forgotten by git: its branch and its worktree entry
+/// go with the folder (no cut: the ordinary way).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tree_cleared_whole_leaves_no_branch_nor_worktree_behind() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    assert!(!sh(&b.root, &["branch", "--list", &a.branch]).is_empty());
+    rows::advance(&b.pool, &a.id, Phase::Ready, Phase::Discarded, "test")
+        .await
+        .unwrap();
+    let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    let done = super::clean::clear(&b.pool, &b.data, &row).await.unwrap();
+    assert!(done.whole);
+    assert_eq!(sh(&b.root, &["branch", "--list", &a.branch]), "");
+    assert_eq!(
+        sh(&b.root, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|line| line.starts_with("worktree "))
+            .count(),
+        1
+    );
+}
