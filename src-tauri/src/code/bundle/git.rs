@@ -522,6 +522,9 @@ pub fn blob(repo: &Path, sha: &str) -> Result<Vec<u8>, String> {
 mod tests {
     use super::*;
 
+    // Unix only: it writes a file whose name holds a quote and a newline,
+    // names Windows does not allow (`fast-import` answers "invalid path").
+    #[cfg(unix)]
     #[test]
     fn two_sides_write_the_same_commits_and_a_patch_rebuilds_the_tree() {
         let root = std::env::temp_dir().join(format!("srb-git-{}", uuid::Uuid::now_v7().simple()));

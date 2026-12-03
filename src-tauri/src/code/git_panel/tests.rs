@@ -355,8 +355,10 @@ fn every_git_of_the_panel_carries_the_forced_keys() {
         };
         assert_eq!(last("safe.bareRepository"), Some("explicit"));
         assert_eq!(last("core.fsmonitor"), Some("false"));
-        assert_eq!(last("core.attributesFile"), Some("/dev/null"));
-        assert_eq!(last("core.hooksPath"), Some("/dev/null"));
+        // The null device of the system: `/dev/null`, `NUL` under Windows.
+        let null = crate::code::repo_git::null_device();
+        assert_eq!(last("core.attributesFile"), Some(null));
+        assert_eq!(last("core.hooksPath"), Some(null));
         assert_eq!(
             envs["GIT_CEILING_DIRECTORIES"],
             bench.repo.parent().unwrap().to_string_lossy()
