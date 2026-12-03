@@ -511,7 +511,7 @@ mod tests {
         let said = too_large();
         assert_eq!(said.code, TOO_LARGE_CODE);
         assert!(said.message.contains("too large"));
-        assert!(MAX_ANSWER_BYTES >= 5 * 1024 * 1024 * 8);
+        const { assert!(MAX_ANSWER_BYTES >= 5 * 1024 * 1024 * 8) };
     }
 
     #[test]
