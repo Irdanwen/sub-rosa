@@ -348,13 +348,24 @@ def signed_entitlements(binary: Path) -> dict | None:
 
 
 def profile_entitlements(profile: Path) -> dict:
-    done = subprocess.run(
-        ["security", "cms", "-D", "-i", str(profile)], capture_output=True, timeout=60
+    """The entitlements a provisioning profile grants. `security cms -D` cannot
+    decode it when HOME is not a real login's (a fake HOME, some runners):
+    `openssl smime` reads the same CMS envelope without the keychain, so it
+    takes over, and the check fails only when both cannot."""
+    decoders = (
+        ["security", "cms", "-D", "-i", str(profile)],
+        ["openssl", "smime", "-verify", "-noverify", "-inform", "der", "-in", str(profile)],
     )
-    if done.returncode != 0:
-        fail(f"cannot decode the provisioning profile {profile}")
-        return {}
-    return plistlib.loads(done.stdout).get("Entitlements", {})
+    for command in decoders:
+        try:
+            done = subprocess.run(command, capture_output=True, timeout=60)
+            if done.returncode != 0:
+                continue
+            return plistlib.loads(done.stdout).get("Entitlements", {})
+        except (OSError, subprocess.SubprocessError, ValueError, plistlib.InvalidFileException):
+            continue
+    fail(f"cannot decode the provisioning profile {profile}")
+    return {}
 
 
 def is_macho(path: Path) -> bool:

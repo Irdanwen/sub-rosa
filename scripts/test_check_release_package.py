@@ -314,6 +314,27 @@ class MacApp(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("does not grant", out)
 
+    def test_the_profile_is_read_when_security_cannot_decode_it(self):
+        """`security cms -D` fails under a fake HOME: openssl takes over, and
+        the check fails only when both decoders do."""
+        head = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
+        absent = head + "<key>com.apple.developer.icloud-services</key><array/></dict></plist>"
+        app, tmp = self.build(absent)
+        shim = tmp / "shim"
+        shim.mkdir()
+        (shim / "security").write_text("#!/bin/sh\nexit 1\n")
+        (shim / "security").chmod(0o755)
+        path = f"{shim}{os.pathsep}{os.environ['PATH']}"
+        code, out = run("--platform", "macos", "--app", str(app), env={"PATH": path})
+        self.assertNotIn("cannot decode", out)
+        self.assertIn("does not grant", out)  # the profile was read all the same
+        # neither decoder works: the one failing line
+        (shim / "openssl").write_text("#!/bin/sh\nexit 1\n")
+        (shim / "openssl").chmod(0o755)
+        code, out = run("--platform", "macos", "--app", str(app), env={"PATH": path})
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot decode the provisioning profile", out)
+
     def test_the_application_identifier_is_the_profiles(self):
         head = '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>'
         none = head + "</dict></plist>"
