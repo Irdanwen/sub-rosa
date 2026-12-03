@@ -177,18 +177,33 @@ pub(super) fn resolve(files: &[PathBuf], xdg: &Path, home: &Path, bound: &Path) 
     }
 }
 
-/// `text` with the home folder's path (as given, and resolved) written `~`.
+/// `text` with the home folder's path (as given, and resolved) written `~`,
+/// and the separator after it `/`, as a person writes it in a git
+/// configuration. The longest spelling goes first: a verbatim path
+/// (`\\?\C:\Users\me`, what `canonicalize` answers under Windows) holds
+/// the plain one, which would otherwise leave `\\?\~` behind.
 fn tilde(text: &str, home: &Path) -> String {
     let mut out = text.to_string();
     let mut homes = vec![home.to_path_buf()];
     if let Ok(resolved) = std::fs::canonicalize(home) {
         homes.push(resolved);
     }
-    for home in homes {
-        let home = home.to_string_lossy().trim_end_matches('/').to_string();
-        if !home.is_empty() {
-            out = out.replace(&home, "~");
+    let mut spellings: Vec<String> = homes
+        .iter()
+        .map(|home| {
+            home.to_string_lossy()
+                .trim_end_matches(['/', '\\'])
+                .to_string()
+        })
+        .filter(|home| !home.is_empty())
+        .collect();
+    spellings.sort_by_key(|home| std::cmp::Reverse(home.len()));
+    spellings.dedup();
+    for home in spellings {
+        for separator in ['/', '\\'] {
+            out = out.replace(&format!("{home}{separator}"), "~/");
         }
+        out = out.replace(&home, "~");
     }
     out
 }
@@ -336,6 +351,25 @@ fn read_config(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tilde_tests {
+    use super::*;
+
+    /// The home folder is written `~` and the separator after it `/`,
+    /// whatever its system's (L362: under Windows the folder is verbatim).
+    #[test]
+    fn the_home_folder_is_written_tilde_with_a_slash_after_it() {
+        let verbatim = Path::new(r"\\?\C:\Users\me");
+        assert_eq!(
+            tilde(r"no \\?\C:\Users\me\x.gitconfig", verbatim),
+            "no ~/x.gitconfig"
+        );
+        let plain = Path::new("/Users/me");
+        assert_eq!(tilde("/Users/me/x.gitconfig", plain), "~/x.gitconfig");
+        assert_eq!(tilde("in /Users/me, see", plain), "in ~, see");
     }
 }
 

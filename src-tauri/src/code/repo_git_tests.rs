@@ -712,6 +712,16 @@ fn person_home() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, home, xdg)
 }
 
+/// A path as a git configuration spells one: git reads a backslash in a value
+/// as an escape, so a Windows path is written with forward slashes (and
+/// without the verbatim `\\?\` prefix `canonicalize` gives it).
+fn config_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    text.strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/")
+}
+
 fn read_global(home: &Path, xdg: &Path) -> super::global::PersonGlobal {
     super::global::resolve(
         &[xdg.join("git").join("config"), home.join(".gitconfig")],
@@ -774,7 +784,7 @@ fn a_global_config_include_is_followed_inside_home_and_said_outside() {
         dotfiles.join("core.gitconfig"),
         format!(
             "[core]\n\texcludesFile = {}\n",
-            dotfiles.join("ignore").display()
+            config_path(&dotfiles.join("ignore"))
         ),
     )
     .unwrap();
@@ -795,7 +805,7 @@ fn a_global_config_include_is_followed_inside_home_and_said_outside() {
         home.join(".gitconfig"),
         format!(
             "[include]\n\tpath = dotfiles/core.gitconfig\n[include]\n\tpath = {}\n",
-            outside.display()
+            config_path(&outside)
         ),
     )
     .unwrap();
@@ -882,7 +892,7 @@ fn a_custom_xdg_folder_is_where_the_global_files_are() {
         xdg.join("git/config"),
         format!(
             "[core]\n\texcludesFile = {}\n",
-            xdg.join("git/mine").display()
+            config_path(&xdg.join("git/mine"))
         ),
     )
     .unwrap();
@@ -1098,6 +1108,10 @@ fn a_child_left_holding_the_output_blocks_nothing() {
 /// G7: a grandchild that left git's process group (and so outlives its
 /// kill) and keeps the error stream open blocks nothing either: the
 /// streams are read within the command's deadline only.
+// Unix only: it drives `/bin/sh`, `/usr/bin/perl` and a process group
+// (`setpgrp`), none of which a Windows machine has. Windows leaves the group
+// by a job, which `process_kill`'s Windows tests cover.
+#[cfg(unix)]
 #[test]
 fn a_grandchild_out_of_the_group_holding_stderr_blocks_nothing() {
     // The shell waits until the grandchild has left the group (it marks
