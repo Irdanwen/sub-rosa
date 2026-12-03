@@ -62,6 +62,10 @@ pub(crate) struct AppHost {
     /// The runtime the app resolved for it (its bundled one, or the managed
     /// one at the pin).
     pub runtime: Option<headless::RuntimeChoice>,
+    /// How many completions the run's own proxy forwarded to the model, said
+    /// by `execute` when the run ends (lot C7.6, pass 4, M1): a run that
+    /// forwarded none cannot have been billed, whatever else it says.
+    pub forwarded: Arc<std::sync::atomic::AtomicU64>,
     /// A key given to the run in a test, where no keychain is to be had
     /// (the gate runs under a fake HOME). Never in the app.
     #[cfg(test)]
@@ -73,6 +77,8 @@ pub(crate) struct AppHost {
 #[derive(Debug)]
 pub(crate) struct AppRun {
     pub lines: Vec<String>,
+    /// The completions the run sent to the model (lot C7.6, pass 4, M1).
+    pub forwarded: u64,
 }
 
 /// Stdout's place in the app: every line the run writes, kept.
@@ -125,6 +131,7 @@ pub(crate) async fn run_in_app(
     } = began;
     let capture = Capture::default();
     let stops = host.stops.clone();
+    let forwarded = host.forwarded.clone();
 
     #[cfg(test)]
     let env_key = host.key.clone();
@@ -150,7 +157,10 @@ pub(crate) async fn run_in_app(
         .lines()
         .map(str::to_string)
         .collect();
-    Ok(AppRun { lines })
+    Ok(AppRun {
+        lines,
+        forwarded: forwarded.load(std::sync::atomic::Ordering::SeqCst),
+    })
 }
 
 /// The runtime forked a team's session at a compaction: its continuation is

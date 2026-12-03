@@ -269,3 +269,57 @@ async fn a_chat_answering_while_the_team_works_does_not_make_a_turns_cost_unknow
     noise.abort();
     local_session::clear();
 }
+
+/// M1 (pass 4): a runtime that cannot be launched asks nothing of the model,
+/// so the turn never started: no cost, no reprise, and the real operator says
+/// so (before, it read as a run that ran, a silence billed at the floor).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts the installed agent runtime"]
+async fn a_runtime_that_cannot_launch_is_a_turn_that_never_started() {
+    let Some(mut rig) = rig() else { return };
+    publish_the_apps_session();
+    rig.choice.command = rig.data.path().join("no-such-runtime/hermes");
+    let operator = operator(&rig);
+    let write = r#"[["write_file", {"path": "hello.txt", "content": "hi"}]]"#;
+    let out = operator.run(&call(&rig, "builder", None, write)).await;
+    let asked = std::fs::read_to_string(rig.data.path().join("backend.log"))
+        .map_or(0, |text| text.lines().count());
+    assert_eq!(asked, 0, "a completion was asked of the model");
+    assert!(
+        out.not_started,
+        "a launch that failed before any completion is read as a run that ran: {out:?}"
+    );
+    assert_eq!(out.cost_usd, Some(0.0));
+    assert!(!out.incomplete);
+    assert!(out.error.is_some());
+    assert_eq!(crate::hermes_bridge::code_runtime::places().1, 0);
+    local_session::clear();
+}
+
+/// M1, the closed side (pass 4): a run that sent a request to the model and
+/// then failed with no reply and no usage (the operator's rail streams none,
+/// so the run stops on it) is NOT a turn that never started: it may have been
+/// billed, and the loop counts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts the installed agent runtime"]
+async fn a_run_that_asked_the_model_and_failed_without_a_usage_is_never_a_turn_that_did_not_start()
+{
+    let Some(rig) = rig() else { return };
+    publish_the_apps_session();
+    let operator = operator(&rig);
+    let mut ask = call(&rig, "builder", None, "[]");
+    ask.prompt = "SCENARIO=no-usage please".into();
+    let out = operator.run(&ask).await;
+    let asked = std::fs::read_to_string(rig.data.path().join("backend.log"))
+        .map_or(0, |text| text.lines().count());
+    assert!(asked >= 1, "a completion was asked of the model: {out:?}");
+    assert!(
+        out.error.is_some(),
+        "the run failed on the missing usage: {out:?}"
+    );
+    assert!(
+        !out.not_started,
+        "a run that asked the model was read as one that never started: {out:?}"
+    );
+    local_session::clear();
+}

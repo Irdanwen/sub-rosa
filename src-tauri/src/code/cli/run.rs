@@ -391,6 +391,7 @@ async fn execute<W: Write>(
         guard,
         own_completions,
         ledger,
+        app,
         ..
     } = ctx;
     if let (Some(guard), Some(session_id)) = (&guard, &state.hermes_session_id) {
@@ -459,6 +460,16 @@ async fn execute<W: Write>(
             .as_ref()
             .map(|own| own.load(Ordering::SeqCst)),
     );
+    // What the run sent to the model, said to whoever made it in the app: a
+    // run that sent nothing cannot have been billed (lot C7.6, pass 4, M1).
+    if let Some(host) = &app {
+        host.forwarded.store(
+            own_completions
+                .as_ref()
+                .map_or(0, |own| own.load(Ordering::SeqCst)),
+            Ordering::SeqCst,
+        );
+    }
     if cost_incomplete {
         eprintln!("A completion ended before the operator reported its cost, so the cost shown may be short of what was billed.");
     }

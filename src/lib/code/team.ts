@@ -133,7 +133,8 @@ export type TeamSeat = { role: string; model: string };
  * desktop's loop, never asked on a clock). */
 export type TeamWait =
   | { kind: "place"; chats: number; team: number }
-  | { kind: "start"; why: string };
+  | { kind: "start"; why: string }
+  | { kind: "refused"; why: string };
 
 export type TeamView = {
   mandateId: string;
@@ -265,6 +266,7 @@ function parseWait(raw: unknown): TeamWait | null | undefined {
     return { kind: "place", chats: wait.chats, team: wait.team };
   }
   if (wait.kind === "start" && str(wait.why)) return { kind: "start", why: wait.why };
+  if (wait.kind === "refused" && str(wait.why)) return { kind: "refused", why: wait.why };
   return undefined;
 }
 

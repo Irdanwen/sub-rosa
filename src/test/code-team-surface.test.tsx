@@ -14,6 +14,7 @@ import {
 import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
 import TeamPanel from "../components/code/team/TeamPanel";
 import { TeamSurface } from "../components/code/team/TeamSurface";
+import { applyLocale } from "../lib/i18n";
 import { parseTeamView, TEAM_CHANGED_EVENT, TEAM_EVENT, type TeamView } from "../lib/code/team";
 import { registerTeamTurnExecutor, resetTeamTurns, teamTurnState } from "../lib/code/team-turns";
 
@@ -328,6 +329,49 @@ describe("what the team waits for", () => {
     ).toBeInTheDocument();
   });
 
+  it("says a refusal that will not pass as such, not as a wait", async () => {
+    waiting({ kind: "refused", why: "The data folder is not admissible." });
+    expect(
+      await screen.findByText(
+        "The team's next turn cannot start, and waiting will not change that. Nothing was billed. After a few tries the team stops. Reason: The data folder is not admissible.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/It will be tried again/)).toBeNull();
+  });
+
+  it("says the cause in the person's language when the catalog knows the sentence", async () => {
+    applyLocale("fr");
+    try {
+      waiting({
+        kind: "start",
+        why: "Another run is using the team's data folder. The turn is tried again when it ends.",
+      });
+      expect(
+        await screen.findByText(/Un autre lancement utilise le dossier de données de l'équipe/),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/Another run is using/)).toBeNull();
+    } finally {
+      applyLocale("en");
+    }
+  });
+
+  it("says the reason a stopped team gives in the person's language", async () => {
+    applyLocale("fr");
+    try {
+      state.view = {
+        ...labTeamView("working"),
+        status: "failed",
+        waiting: "The agent runtime did not start. The turn is tried again.",
+        waitsFor: null,
+      };
+      lab = installLabBridge(teamHandlers(state));
+      render(<TeamSurface mandateId={TEAM_MANDATE} />);
+      expect(await screen.findByText(/Le runtime de l'agent n'a pas démarré/)).toBeInTheDocument();
+    } finally {
+      applyLocale("en");
+    }
+  });
+
   it("says nothing when the team waits for nothing of the kind", async () => {
     waiting(null);
     await screen.findByText("Tasks");
@@ -367,6 +411,17 @@ describe("what the team waits for", () => {
     expect(
       parseTeamView({ ...base, waitsFor: { kind: "place", chats: "two", team: 0 } }),
     ).toBeNull();
+    // A reason that is not a sentence is not a reason (the reading is closed).
+    for (const kind of ["start", "refused"]) {
+      expect(parseTeamView({ ...base, waitsFor: { kind, why: 5 } })).toBeNull();
+      expect(parseTeamView({ ...base, waitsFor: { kind } })).toBeNull();
+    }
+    expect(parseTeamView({ ...base, waitsFor: { kind: "refused", why: "No." } })?.waitsFor).toEqual(
+      {
+        kind: "refused",
+        why: "No.",
+      },
+    );
     // A desktop that says nothing of it reads as waiting for nothing.
     const { waitsFor: _none, ...without } = base;
     expect(parseTeamView(without)?.waitsFor).toBeNull();

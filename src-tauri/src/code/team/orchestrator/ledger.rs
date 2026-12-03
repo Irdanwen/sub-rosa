@@ -763,7 +763,7 @@ pub async fn settle(
 /// that is still open.
 pub async fn mark_unstarted(pool: &SqlitePool, id: &str, why: &str) -> Result<bool, AppError> {
     retrying(|| async {
-        let done = query("UPDATE code_team_lines SET detail_json = json_set(detail_json, '$.unstarted', ?), updated_at = ? WHERE id = ? AND state = 'intended'")
+        let done = query("UPDATE code_team_lines SET detail_json = json_set(detail_json, '$.unstarted', ?, '$.unstartedTimes', COALESCE(json_extract(detail_json, '$.unstartedTimes'), 0) + 1), updated_at = ? WHERE id = ? AND state = 'intended'")
             .bind(why)
             .bind(now())
             .bind(id)

@@ -124,6 +124,7 @@ pub async fn cut_here(name: &str) {
 }
 
 pub mod budget;
+pub mod causes;
 pub mod decision;
 pub mod drive;
 pub mod effects;
@@ -168,6 +169,8 @@ mod restart_tests;
 mod surface_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod unstarted4_tests;
 #[cfg(test)]
 mod unstarted_tests;
 

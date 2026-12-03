@@ -517,3 +517,43 @@ the tests (T1 to T4) and six low ones. What changed in the conduct:
    test of the run's proxy, red in the suite and green alone because a test
    before it left a secret mark, which it now clears.
 
+
+## Addendum 2026-12-03: the audit of pass 3, answered (C7.6 pass 4)
+
+The audit gave 8,6 for one medium defect and its test holes. What was decided:
+
+1. **A run that failed before any completion is a turn that never started
+   (M1).** The proxy of a run already counts the completions it forwards;
+   `execute` now says that number to the one who made the run in the app
+   (`AppHost::forwarded`, read as `AppRun::forwarded`). A run that forwarded
+   none, brought no reply and no usage, and says it failed (a runtime that
+   does not launch, a backend that does not listen, a jail that does not arm)
+   is read as `not_started`: no reprise, no cost, the builder's session kept.
+   The rule is closed on the paying side: a run that sent one request is
+   never "not started", whatever happened to it after. A run that passed its
+   deadline keeps the prudent reading (counted), as before.
+2. **The refusals before the departure are tested on the real operator
+   (T2).** The data folder that is not admissible (macOS), the data folder's
+   lock held, and an invocation the command line's parser refuses.
+3. **The roles bound to a loop's runs live through a wait (T1).** A test holds
+   a place wait and a turn that did not start with the role still bound.
+4. **A report of "not started" is believed once per claim (B1).** The turn is
+   made by `run_claimed`, which hands the claim back; `report_turn` takes that
+   mark and a duplicate or a late report finds nothing. A new claim clears it.
+   It is memory, like what is alive.
+5. **The cause is a sentence of the catalog (B4, B6).** `orchestrator::causes`
+   reads what a refusal said and gives the three causes the app knows
+   (a data folder the agent could rewrite, a data folder in use, a runtime
+   that did not start) as literal sentences of the six catalogs; any other
+   reason keeps what it said, in English (the limit of `format!` sentences,
+   ADR-0047). The surface passes `why` through `t()`, and `parseWait` reads
+   `why` as a string only.
+6. **A refusal that does not pass is said, and capped (B2).** A data folder
+   where the agent can write is `refused`, not a wait: the surface says that
+   waiting will not change it, and after three tries the loop settles the
+   line silent at no cost and stops, saying why. Nothing else is capped: a
+   reason the app does not know is never given up on, since a lock held for
+   a long time is a wait.
+7. **The process ledger is tested exactly (B5).** `count_on` takes the ledger
+   it counts on, so a test reads a ledger of its own and no other test adds to
+   it meanwhile (D3d was killed only at one thread).
