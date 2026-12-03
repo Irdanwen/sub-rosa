@@ -77,7 +77,9 @@ pub async fn clear(pool: &SqlitePool, data: &Path, row: &TreeRow) -> Result<Clea
         elsewhere: emptied.elsewhere.clone(),
     };
     if cleared.whole {
+        super::merge::kill_here("clean_after_empty", &row.root);
         forget(data, row);
+        super::merge::kill_here("clean_after_forget", &row.root);
         rows::advance(pool, &row.id, row.phase, Phase::Cleaned, "cleared").await?;
     }
     Ok(cleared)
@@ -89,6 +91,7 @@ fn forget(data: &Path, row: &TreeRow) {
         return;
     };
     let _ = repo.run_raw(&["worktree", "prune"], None, true, &[]);
+    super::watch::note_ref(Path::new(&row.root), &row.branch);
     let _ = repo.run_raw(
         &["update-ref", "-d", &format!("refs/heads/{}", row.branch)],
         None,

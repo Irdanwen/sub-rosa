@@ -75,35 +75,3 @@ pub fn served_by(root: &Path, tree: &Path) -> bool {
     // is never one.
     tree.starts_with(&root) && task_of(&root, &tree).is_some()
 }
-
-/// Where a write `name` (a path a turn wrote, relative to the folder it
-/// ran in or absolute) lands, against the tree it belongs to: inside it, or
-/// elsewhere. Lexical and strict: `..`, an absolute path out of the tree, a
-/// name through `.git`, all land elsewhere. A link is judged by the diff
-/// (the file system's answer), never by this.
-#[must_use]
-pub fn lands_inside(tree: &Path, name: &str) -> bool {
-    let path = Path::new(name);
-    let full = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        tree.join(path)
-    };
-    let mut depth: i64 = 0;
-    let Ok(rest) = full.strip_prefix(tree) else {
-        return false;
-    };
-    for part in rest.components() {
-        match part {
-            Component::Normal(name) => {
-                if name == ".git" {
-                    return false;
-                }
-                depth += 1;
-            }
-            Component::CurDir => {}
-            _ => return false,
-        }
-    }
-    depth > 0
-}

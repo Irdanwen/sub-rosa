@@ -7,7 +7,7 @@
 //! own tree and of EVERY other tree before a turn, and the same after. It is
 //! the diff of the file system's own answer, so a link, a `..`, an absolute
 //! path or another tree's folder are seen alike, whatever name the writer
-//! used; [`super::layout::lands_inside`] only says where a NAME lands.
+//! used.
 //!
 //! Who wrote is not asked of the file system, so a change is attributed to a
 //! turn by what that turn may have done:
@@ -34,10 +34,39 @@
 //! `core.sshCommand`, filters, `diff.external` are all keys of it), a
 //! worktree's configuration and layout files, the hooks, `info/` (attributes,
 //! ignore rules, sparse checkout), `objects/info/` (`alternates`), `shallow`,
-//! `packed-refs`, `HEAD` and every ref outside the app's own namespace. The
+//! `packed-refs`, `HEAD` and every ref, the branches of the OTHER cards
+//! included (the turn's own branch and the refs the app's own git moves
+//! meanwhile are not changes: [`note_ref`]). The
 //! print is taken at the START and kept in the marks: nothing the git
 //! folder says at the end (an `info/exclude` an agent rewrote to hide its
 //! write) decides what was compared.
+//!
+//! What the watch does NOT see, said here and not hidden (audit of C7.7, D3):
+//!
+//! - a write into a path the person's repository ignores (`target/`, an
+//!   `.env`): the snapshot reads what git tracks or lists, so an ignored path
+//!   is outside it. Where there is a jail it is refused; elsewhere it is not
+//!   seen. A merge never overwrites such a file either (a path the task
+//!   changes that exists untracked in the person's folder is refused);
+//! - a write into `.subrosa/` outside `worktrees/<card>` (the trees' parent);
+//! - the `.git` FILE of a tree, its own or a neighbour's (the file that says
+//!   where its git folder is): a tree whose `.git` points elsewhere is refused
+//!   by the repository check (`repo_git::inspect`) the moment git is asked
+//!   about it, and at the merge, but not named by a turn's end;
+//! - a file an `include.path` of the configuration names that lies outside
+//!   the git folder, or inside a place the print does not go (the print holds
+//!   the configuration FILE, whose text names the include, but not the
+//!   included file);
+//! - `worktrees/<other>/info/sparse-checkout` (only a worktree's rule files
+//!   are printed: `HEAD`, `config.worktree`, `commondir`, `gitdir`, `locked`);
+//! - a write into a branch of another card that the app's own git moved during
+//!   the SAME turn (the app's moves are skipped by name, noted before they are
+//!   made): it cannot be told from the app's own.
+//!
+//! A change of the configuration or of `info/attributes` is seen at the turn's
+//! end (the card is paused) and again at the merge, which is refused while
+//! they differ from the first turn's start ([`rules_changed`]); a merge driver
+//! the configuration names is never run (the merge is refused first).
 //!
 //! What a merge of the app's own wrote in the person's folder is not an
 //! escape: [`note_merge`] records the names, and a branch the merge moved is
@@ -81,6 +110,10 @@ pub struct Marks {
     pub merges: usize,
     /// The branch the loop merges into, which a merge of the app moves.
     pub main_ref: String,
+    /// How many refs the app's own git had made or moved when the marks were
+    /// taken (a branch of another card is judged, but not these).
+    #[serde(default)]
+    pub app_refs: usize,
     /// What the snapshot of the person's tree and of each other tree could
     /// not record at the start (a file over the size the store keeps, a
     /// folder with too many files, a file git could not add), by place.
@@ -109,14 +142,27 @@ impl Escape {
             .collect::<Vec<_>>()
             .join(", ");
         match self.place.as_str() {
-            "main" => format!("The turn wrote outside its tree, in your folder ({names})."),
-            "git" => format!("The turn changed your repository's own files ({names})."),
-            "scope" => format!("The turn wrote outside its task's scope ({names})."),
-            "chain" => {
-                format!("This task's tree changed while no turn of its own was open ({names}).")
-            }
-            "limit" => format!("The tree cannot be checked whole: {names}."),
-            _ => format!("The turn wrote in the tree of another task ({names})."),
+            "main" => crate::tr!(
+                "The turn wrote outside its tree, in your folder ({names}).",
+                names = names
+            ),
+            "git" => crate::tr!(
+                "The turn changed your repository's own files ({names}).",
+                names = names
+            ),
+            "scope" => crate::tr!(
+                "The turn wrote outside its task's scope ({names}).",
+                names = names
+            ),
+            "chain" => crate::tr!(
+                "This task's tree changed while no turn of its own was open ({names}).",
+                names = names
+            ),
+            "limit" => crate::tr!("The tree cannot be checked whole: {names}.", names = names),
+            _ => crate::tr!(
+                "The turn wrote in the tree of another task ({names}).",
+                names = names
+            ),
         }
     }
 }
@@ -141,6 +187,42 @@ pub fn note_merge(root: &Path, names: BTreeSet<String>) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push((root.to_string_lossy().into_owned(), names));
+}
+
+/// The refs the app's own git made, moved or deleted, folder by folder: a
+/// tree's branch made, committed on or dropped by the app is no business of a
+/// turn that runs meanwhile. Noted BEFORE the write, so a print taken between
+/// the note and the write skips it too.
+type Refs = Vec<(String, String)>;
+static REFS: LazyLock<Mutex<Refs>> = LazyLock::new(|| Mutex::new(Vec::new()));
+
+/// The app is about to make, move or delete `branch` (`subrosa/team-<card>`)
+/// in the repository at `root`.
+pub fn note_ref(root: &Path, branch: &str) {
+    REFS.lock().unwrap_or_else(PoisonError::into_inner).push((
+        root.to_string_lossy().into_owned(),
+        format!("refs/heads/{branch}"),
+    ));
+}
+
+fn refs_made(root: &Path) -> usize {
+    let root = root.to_string_lossy();
+    REFS.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(folder, _)| *folder == root)
+        .count()
+}
+
+fn refs_since(root: &Path, count: usize) -> BTreeSet<String> {
+    let root = root.to_string_lossy();
+    REFS.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|(folder, _)| *folder == root)
+        .skip(count)
+        .map(|(_, name)| name.clone())
+        .collect()
 }
 
 fn merged_since(root: &Path, count: usize) -> BTreeSet<String> {
@@ -217,13 +299,14 @@ fn snapshot_left(
 pub const MAX_PRINT: usize = 50_000;
 pub const MAX_DEPTH: usize = 12;
 
-/// Whether a file of the git folder is the app's own namespace or moves with
-/// the app's own git (a tree's branch, an index, a log): never printed, never
-/// counted against the cap, never gone into.
+/// Whether a file of the git folder moves with the app's own git (the folder
+/// of the app's branches, an index, a log): never printed, never counted
+/// against the cap, never gone into. The branches inside `refs/heads/subrosa/`
+/// ARE printed: a write into another card's branch is seen, and only the
+/// refs the app moved itself ([`note_ref`]) and the turn's own branch are
+/// left out of the comparison.
 fn app_owned(name: &str) -> bool {
-    name == "refs/heads/subrosa"
-        || name.starts_with("refs/heads/subrosa/")
-        || name.starts_with("logs/")
+    name.starts_with("logs/")
         || (name.starts_with("worktrees/")
             && name.matches('/').count() >= 2
             && !worktree_rule(name))
@@ -332,7 +415,11 @@ fn print_entry(
             .map_err(|error| limit(&format!("a link cannot be read ({error})"), name))?;
         put(out, name, format!("link:{target}"))
     } else if meta.is_dir() {
-        put(out, name, "dir".to_string())?;
+        // The folder of the app's branches is the app's own to make and to
+        // empty, so it is not an entry; what is in it is.
+        if name != "refs/heads/subrosa" {
+            put(out, name, "dir".to_string())?;
+        }
         let Some(children) = listing(path, name)? else {
             return Ok(());
         };
@@ -407,6 +494,38 @@ fn common_dir(root: &Path) -> PathBuf {
     root.join(".git")
 }
 
+/// The files of the git folder that decide what a merge may run: the
+/// configuration (a merge driver, a filter, an include) and the attributes
+/// (which file goes to which driver).
+pub const MERGE_RULES: [&str; 3] = ["config", "config.worktree", "info/attributes"];
+
+/// What the git folder's merge rules say now, printed like the rest.
+pub fn rules_print(common_dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut out = BTreeMap::new();
+    for name in MERGE_RULES {
+        print_entry(&common_dir.join(name), name, &mut out, 0)?;
+    }
+    Ok(out)
+}
+
+/// The merge rules that are not what the first turn of the loop saw
+/// (`start` is a turn's print, taken at its start and kept in its marks).
+/// A print that cannot be made is said as a failure to check, never as
+/// nothing: the names come back either way, and the merge is refused.
+#[must_use]
+pub fn rules_changed(common_dir: &Path, start: &BTreeMap<String, String>) -> Vec<String> {
+    let now = match rules_print(common_dir) {
+        Ok(now) => now,
+        Err(why) => return vec![why],
+    };
+    let before: BTreeMap<String, String> = start
+        .iter()
+        .filter(|(name, _)| MERGE_RULES.contains(&name.as_str()))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    print_changes(&before, &now, &[])
+}
+
 /// Takes the marks of a turn that runs in `own`: the person's tree, the git
 /// folder, the turn's own tree and every tree of `others`.
 pub fn take(
@@ -438,6 +557,7 @@ pub fn take(
         others: marked,
         merges: merges_made(root),
         main_ref: main_ref.to_string(),
+        app_refs: refs_made(root),
         left,
     })
 }
@@ -499,11 +619,25 @@ pub fn escapes(
         });
     }
     // The app's own merges move the branch they merge into and may pack refs.
-    let moved: Vec<&str> = if merges_made(root) == marks.merges {
+    let mut moved: Vec<String> = if merges_made(root) == marks.merges {
         Vec::new()
     } else {
-        vec![marks.main_ref.as_str(), "packed-refs"]
+        vec![marks.main_ref.clone(), "packed-refs".to_string()]
     };
+    // The refs the app's own git made, moved or dropped meanwhile (another
+    // card's tree made, committed on or cleared), and the turn's own branch
+    // (it is the tree's own).
+    let app_moved = refs_since(root, marks.app_refs);
+    if !app_moved.is_empty() {
+        moved.push("packed-refs".to_string());
+        moved.extend(app_moved);
+    }
+    if let Some(branch) =
+        super::layout::task_of(root, own).and_then(|id| super::layout::branch_of(&id))
+    {
+        moved.push(format!("refs/heads/{branch}"));
+    }
+    let moved: Vec<&str> = moved.iter().map(String::as_str).collect();
     let git = match git_print(&common_dir(root)) {
         Ok(after) => print_changes(&marks.git, &after, &moved),
         Err(why) => {

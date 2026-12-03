@@ -47,6 +47,15 @@ pub fn open(folder: &Path, data: &Path) -> Result<Repo, AppError> {
 /// a branch.
 pub fn head_of(repo: &Repo) -> Result<(String, String), AppError> {
     let symbolic = git::symbolic_ref(repo, "HEAD").ok_or_else(|| {
+        // Where Windows spells the folder as a verbatim path (`\\?\C:\...`)
+        // git does not take it as a git folder: the loop says so, and does not
+        // call a folder with a branch branchless (audit of C7.7, D5).
+        if cfg!(windows) && repo.location.git_dir.to_string_lossy().starts_with(r"\\?\") {
+            return AppError::new(
+                "code_team_windows_path",
+                crate::tr!("Builders in parallel cannot work yet where Windows spells this folder as a verbatim path: start the team with one builder at a time."),
+            );
+        }
         AppError::new(
             "code_team_detached",
             "The folder is on no branch, so a team has nothing to merge into.",
@@ -199,6 +208,7 @@ pub async fn ensure(
     ensure_parent(&root_path)?;
     let row =
         rows::insert_creating(pool, mandate, task, &root, &rel, &branch, &head, &main_ref).await?;
+    super::merge::kill_here("tree_after_row", &row.root);
     adopt(pool, data, row).await
 }
 
@@ -211,6 +221,7 @@ async fn adopt(pool: &SqlitePool, data: &Path, row: TreeRow) -> Result<TreeRow, 
             if !exists {
                 add_worktree(data, &row)?;
             }
+            super::merge::kill_here("tree_after_add", &row.root);
             let identity = identity_of(Path::new(&row.root), &row.rel);
             rows::ready(pool, &row.id, identity).await?;
             rows::of_task(pool, &row.task_id)
@@ -248,6 +259,7 @@ pub fn still_there(row: &TreeRow) -> bool {
 fn add_worktree(data: &Path, row: &TreeRow) -> Result<(), AppError> {
     let repo = open(Path::new(&row.root), data)?;
     let _ = repo.run_raw(&["worktree", "prune"], None, false, &[]);
+    super::watch::note_ref(Path::new(&row.root), &row.branch);
     let path = row.path();
     let output = repo.run_raw(
         &[
@@ -297,6 +309,19 @@ pub fn commit_work(data: &Path, row: &TreeRow, message: &str) -> Result<Option<S
     let repo = open(&row.path(), data)?;
     repo.index_is_plain()?;
     let status = git::status(&repo)?;
+    // The status stops at its cap and says so: staging what it listed would
+    // commit part of the work, and the cleanup would then drop the rest. A
+    // tree that changed more than the app can list whole is not merged, and
+    // is kept (audit of C7.7, D1).
+    if status.truncated {
+        return Err(AppError::new(
+            "code_team_tree_too_big",
+            crate::tr!(
+                "This task changed more than {limit} files, more than Sub Rosa can check and merge whole: nothing was merged and its tree is kept.",
+                limit = git::MAX_ENTRIES
+            ),
+        ));
+    }
     if status.entries.iter().any(|entry| entry.conflicted) {
         return Err(AppError::new(
             "code_team_tree_conflicted",
@@ -340,6 +365,7 @@ pub fn commit_work(data: &Path, row: &TreeRow, message: &str) -> Result<Option<S
         ));
     }
     let commit = out_text(&commit);
+    super::watch::note_ref(Path::new(&row.root), &row.branch);
     let moved = repo.run_raw(
         &[
             "update-ref",

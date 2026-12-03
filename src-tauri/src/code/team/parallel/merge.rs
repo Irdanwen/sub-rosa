@@ -20,7 +20,7 @@
 //!   make, before the person's tree is touched, and [`recover`] finishes or
 //!   undoes it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
@@ -28,6 +28,7 @@ use sqlx_sqlite::SqlitePool;
 
 use super::rows::{self, TreeRow};
 use super::trees::{self, is_commit, team_ident};
+use super::watch;
 use super::Phase;
 use crate::code::git_panel::git::{self, Repo};
 use crate::code::team::orchestrator::ledger;
@@ -45,8 +46,18 @@ pub enum Sent {
     BaseMoved,
     /// The person's tree has changes where the merge writes (the files).
     Dirty(Vec<String>),
-    /// This git cannot compute a merge without a working tree.
-    Unsupported,
+    /// Git did not compute the merge, and said why (its own words).
+    Unsupported(String),
+    /// The task changed more files than the app can list whole in the
+    /// person's folder, or the person's folder holds more changes than it
+    /// can check: a merge on a part of the list would write a part.
+    TooManyChanges,
+    /// The repository names a merge driver, a program: the app never runs
+    /// one, so it never merges there (the names).
+    Driver(Vec<String>),
+    /// The repository's configuration or attributes are not what the first
+    /// turn saw (the files).
+    RulesChanged(Vec<String>),
     /// Another merge is under way in this folder.
     Busy,
     /// The tree changed after its own last turn, with no turn of its own
@@ -64,7 +75,10 @@ impl Sent {
             Self::Conflict(_) => "conflict",
             Self::BaseMoved => "base_moved",
             Self::Dirty(_) => "dirty",
-            Self::Unsupported => "git_too_old",
+            Self::Unsupported(_) => "git_failed",
+            Self::TooManyChanges => "too_many_changes",
+            Self::Driver(_) => "merge_driver",
+            Self::RulesChanged(_) => "rules_changed",
             Self::Busy => "busy",
             Self::Changed(_) => "changed",
             Self::NotReady => "not_ready",
@@ -83,23 +97,38 @@ impl Sent {
                 .join(", ")
         };
         match self {
-            Self::NotControlled => "The task's control is not over: nothing was merged.".into(),
-            Self::Conflict(names) => format!(
-                "This task and what was merged before it changed the same lines ({}): nothing was written in your folder.",
-                files(names)
+            Self::NotControlled => crate::tr!("The task's control is not over: nothing was merged."),
+            Self::Conflict(names) => crate::tr!(
+                "This task and what was merged before it changed the same lines ({files}): nothing was written in your folder.",
+                files = files(names)
             ),
-            Self::BaseMoved => "The branch moved since the team started: nothing was merged.".into(),
-            Self::Dirty(names) => format!(
-                "Your folder has changes where this task writes ({}): nothing was written.",
-                files(names)
+            Self::BaseMoved => crate::tr!("The branch moved since the team started: nothing was merged."),
+            Self::Dirty(names) => crate::tr!(
+                "Your folder has changes where this task writes ({files}): nothing was written.",
+                files = files(names)
             ),
-            Self::Unsupported => "This git cannot merge without touching your folder (it needs 2.38 or later): nothing was merged.".into(),
-            Self::Busy => "A merge is already under way in this folder.".into(),
-            Self::Changed(names) => format!(
-                "This task's tree changed after its last turn, with no turn of its own open ({}): nothing was merged.",
-                files(names)
+            Self::Unsupported(why) => crate::tr!(
+                "Git did not compute this merge ({why}): nothing was merged.",
+                why = why
             ),
-            Self::NotReady => "This task's tree is not ready to merge.".into(),
+            Self::TooManyChanges => crate::tr!(
+                "Your folder has more than {limit} changed files, more than Sub Rosa can check: nothing was written.",
+                limit = git::MAX_ENTRIES
+            ),
+            Self::Driver(names) => crate::tr!(
+                "Your repository names a merge driver ({files}). Sub Rosa never runs a program a repository names, so it did not merge this task: merge its branch with your own git. Nothing was written.",
+                files = files(names)
+            ),
+            Self::RulesChanged(names) => crate::tr!(
+                "Your repository's configuration or attributes are not what they were when the team started ({files}): nothing was merged.",
+                files = files(names)
+            ),
+            Self::Busy => crate::tr!("A merge is already under way in this folder."),
+            Self::Changed(names) => crate::tr!(
+                "This task's tree changed after its last turn, with no turn of its own open ({files}): nothing was merged.",
+                files = files(names)
+            ),
+            Self::NotReady => crate::tr!("This task's tree is not ready to merge."),
         }
     }
 }
@@ -121,7 +150,7 @@ static LOCKS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// One merge at a time for a folder, in this process.
-async fn alone(root: &str) -> tokio::sync::OwnedMutexGuard<()> {
+pub(super) async fn alone(root: &str) -> tokio::sync::OwnedMutexGuard<()> {
     let gate = LOCKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -165,6 +194,18 @@ pub fn last_end(snapshot: &ledger::Snapshot, task: &str) -> Option<String> {
         .filter(|end| !end.is_empty())
 }
 
+/// The git folder as the FIRST turn of the loop saw it (the print its marks
+/// keep), the start the merge's rules are held to. `None` when no turn took
+/// marks (a tree merged by hand in a test): there is nothing to compare.
+fn start_print(snapshot: &ledger::Snapshot) -> Option<BTreeMap<String, String>> {
+    snapshot
+        .lines
+        .iter()
+        .filter(|line| line.detail["marks"]["git"].is_object())
+        .min_by_key(|line| line.n)
+        .and_then(|line| serde_json::from_value(line.detail["marks"]["git"].clone()).ok())
+}
+
 #[derive(Clone)]
 struct Prepared {
     head: String,
@@ -192,6 +233,113 @@ fn main_state(repo: &Repo, expect_ref: &str, expect_head: &str) -> Result<Option
     Ok(None)
 }
 
+/// The merge drivers the repository names (`merge.<name>.driver`, or
+/// `.recursive`), as they are written.
+fn merge_drivers(repo: &Repo) -> Result<Vec<String>, AppError> {
+    let found = repo.run_raw(
+        &[
+            "config",
+            "-z",
+            "--name-only",
+            "--get-regexp",
+            r"^merge\..*\.(driver|recursive)$",
+        ],
+        None,
+        false,
+        &[],
+    )?;
+    // Exit 1 is "no key matches".
+    if found.status.code() == Some(1) {
+        return Ok(Vec::new());
+    }
+    if !found.status.success() {
+        return Err(AppError::new(
+            "code_team_merge_failed",
+            "git could not read the repository's configuration.",
+        ));
+    }
+    let mut names: Vec<String> = found
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|key| !key.is_empty())
+        .map(|key| String::from_utf8_lossy(key).trim().to_string())
+        .collect();
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Git's own words for a merge it did not compute, short.
+fn why_not(output: &std::process::Output) -> String {
+    let said = String::from_utf8_lossy(&output.stderr);
+    let first = said.lines().find(|line| !line.trim().is_empty());
+    let word: String = first
+        .map_or_else(
+            || format!("exit {}", output.status.code().unwrap_or(-1)),
+            |line| line.trim().to_string(),
+        )
+        .chars()
+        .take(200)
+        .collect();
+    word
+}
+
+/// The paths the merge writes that exist in the person's folder without
+/// being in its index: untracked, and so ignored too (`git status` lists
+/// the first and not the second). A file where the merge would put a
+/// folder, or a folder where it would put a file, counts as well.
+fn untracked_in_the_way(repo: &Repo, touched: &BTreeSet<String>) -> Result<Vec<String>, AppError> {
+    let tracked: BTreeSet<String> = repo
+        .read(&["ls-files", "-z", "--cached", "--full-name"])?
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    // The folders the index holds files in: a folder of the person's that
+    // the repository tracks is theirs and the merge may write into it.
+    let mut folders: BTreeSet<&str> = BTreeSet::new();
+    for name in &tracked {
+        let mut end = name.len();
+        while let Some(at) = name[..end].rfind('/') {
+            if !folders.insert(&name[..at]) {
+                break;
+            }
+            end = at;
+        }
+    }
+    let mut in_the_way = Vec::new();
+    for name in touched {
+        if tracked.contains(name) {
+            continue;
+        }
+        // Every folder on the way is looked at as well: a file of the
+        // person's where the merge wants a folder is as much in the way.
+        let mut here = repo.location.toplevel.clone();
+        let mut walked = String::new();
+        for part in name.split('/') {
+            here.push(part);
+            if !walked.is_empty() {
+                walked.push('/');
+            }
+            walked.push_str(part);
+            match std::fs::symlink_metadata(&here) {
+                Ok(_) if tracked.contains(&walked) || folders.contains(walked.as_str()) => {}
+                Ok(_) => {
+                    in_the_way.push(name.clone());
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                // What cannot be looked at is not clear of the person's.
+                Err(_) => {
+                    in_the_way.push(name.clone());
+                    break;
+                }
+            }
+        }
+    }
+    Ok(in_the_way)
+}
+
 /// Everything up to the person's tree: the tree's work committed, the
 /// branch checked, the merge computed in the object store, the paths
 /// checked clean, the commit made. Nothing here moves a ref of the person's
@@ -201,6 +349,7 @@ fn prepare(
     row: &TreeRow,
     expect_ref: &str,
     expect_head: &str,
+    start_rules: Option<&BTreeMap<String, String>>,
 ) -> Result<Prep, AppError> {
     if !trees::still_there(row) {
         return Err(AppError::new(
@@ -217,6 +366,22 @@ fn prepare(
         return Ok(Prep::Sent(sent));
     }
     let head = expect_head.to_string();
+    // The rules the first turn saw. A change made since (by anything, the
+    // person included) is refused until it is the start's again.
+    if let Some(start) = start_rules {
+        let changed = watch::rules_changed(&repo.location.common_dir, start);
+        if !changed.is_empty() {
+            return Ok(Prep::Sent(Sent::RulesChanged(changed)));
+        }
+    }
+    // A merge driver is a program the repository names: git would start it
+    // for a file whose attributes say so. The app starts none, so it says
+    // why it does not merge, rather than let git try (the profile of macOS
+    // would stop it and the answer would be taken for an old git).
+    let drivers = merge_drivers(&repo)?;
+    if !drivers.is_empty() {
+        return Ok(Prep::Sent(Sent::Driver(drivers)));
+    }
     let probe = repo.run_raw(
         &[
             "merge-tree",
@@ -243,10 +408,10 @@ fn prepare(
                 .collect();
             return Ok(Prep::Sent(Sent::Conflict(names)));
         }
-        _ => return Ok(Prep::Sent(Sent::Unsupported)),
+        _ => return Ok(Prep::Sent(Sent::Unsupported(why_not(&probe)))),
     }
     if !is_commit(&tree) {
-        return Ok(Prep::Sent(Sent::Unsupported));
+        return Ok(Prep::Sent(Sent::Unsupported(why_not(&probe))));
     }
     let head_tree = repo.run_raw(
         &["rev-parse", "--verify", &format!("{head}^{{tree}}")],
@@ -286,7 +451,12 @@ fn prepare(
         .collect();
     repo.index_is_plain()?;
     let status = git::status(&repo)?;
-    let dirty: Vec<String> = status
+    // The status stops at its cap: a path the person changed past it would
+    // not be seen, and the merge would write over it (audit of C7.7, D1).
+    if status.truncated {
+        return Ok(Prep::Sent(Sent::TooManyChanges));
+    }
+    let mut dirty: Vec<String> = status
         .entries
         .iter()
         .filter(|entry| {
@@ -298,7 +468,12 @@ fn prepare(
         })
         .map(|entry| entry.path.clone())
         .collect();
+    // What the status does not list: a file the repository ignores, which
+    // `read-tree -u` would write over without a word (audit of C7.7, D2).
+    dirty.extend(untracked_in_the_way(&repo, &touched)?);
     if !dirty.is_empty() {
+        dirty.sort();
+        dirty.dedup();
         return Ok(Prep::Sent(Sent::Dirty(dirty)));
     }
     let message = format!("Merge the work of a team task ({})\n", row.task_id);
@@ -415,8 +590,15 @@ pub async fn merge(
     }
     let (data_owned, row_owned) = (data.to_path_buf(), row.clone());
     let (expect_ref, expect_head) = (settings.main_ref.clone(), settings.expected_head.clone());
+    let start_rules = start_print(&snapshot);
     let prep = tokio::task::spawn_blocking(move || {
-        prepare(&data_owned, &row_owned, &expect_ref, &expect_head)
+        prepare(
+            &data_owned,
+            &row_owned,
+            &expect_ref,
+            &expect_head,
+            start_rules.as_ref(),
+        )
     })
     .await
     .map_err(blocking_error)??;
@@ -514,7 +696,7 @@ async fn finish(
 /// A point where a test may cut the process, for the folder it names: the
 /// merge then returns where a death would have left it.
 #[cfg(test)]
-fn kill_here(name: &str, root: &str) {
+pub(super) fn kill_here(name: &str, root: &str) {
     let hooks: Vec<_> = HOOKS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -536,7 +718,7 @@ fn kill_here(name: &str, root: &str) {
 }
 
 #[cfg(not(test))]
-fn kill_here(_name: &str, _root: &str) {}
+pub(super) fn kill_here(_name: &str, _root: &str) {}
 
 /// What a test unwinds with to stand for a death.
 #[cfg(test)]
