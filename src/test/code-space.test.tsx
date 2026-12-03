@@ -44,6 +44,7 @@ vi.mock("@tauri-apps/api/core", async (importOriginal) => {
   };
 });
 
+import { ShortcutsSheetHost } from "../components/shortcuts/ShortcutsSheet";
 import codeSpaceCss from "../styles/code-space.css?raw";
 import { SpaceSwitch, useSpaceShortcut } from "../components/sidebar/SpaceSwitch";
 import { Sidebar } from "../components/sidebar/Sidebar";
@@ -417,6 +418,85 @@ describe("the keyboard", () => {
     expect(currentSpace()).toBe("code");
     fireEvent.keyDown(field, { key: "ArrowLeft", metaKey: true, altKey: true });
     expect(currentSpace()).toBe("chat");
+  });
+});
+
+/**
+ * The keyboard off the Mac, end to end (X2, final, B-h). jsdom is taken for a
+ * Mac, so every test above reads the chord on the Mac; here the window says
+ * it is Windows or Linux and the REAL sidebar and sheet read their own
+ * platform, with no `mac` argument given by hand: the chord is Alt Shift with
+ * an arrow, and Super in the chord, the Mac's own chord, a Ctrl held (AltGr
+ * is Ctrl Alt) and a lone Alt or Shift are not it.
+ */
+describe.each([
+  ["Windows", "Win32", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"],
+  ["Linux", "Linux x86_64", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"],
+])("the keyboard on %s", (_name, platform, agent) => {
+  let spies: { mockRestore: () => void }[] = [];
+  beforeEach(() => {
+    spies = [
+      vi.spyOn(navigator, "platform", "get").mockReturnValue(platform),
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent),
+    ];
+  });
+  afterEach(() => {
+    for (const spy of spies) spy.mockRestore();
+  });
+
+  it("goes to a space on Alt Shift with an arrow, with the focus anywhere", async () => {
+    sidebar();
+    await screen.findByText("Launch ideas");
+    const field = screen.getByRole("textbox", { name: "Message" });
+    field.focus();
+    expect(fireEvent.keyDown(field, { key: "ArrowRight", altKey: true, shiftKey: true })).toBe(
+      false,
+    );
+    expect(currentSpace()).toBe("code");
+    expect(fireEvent.keyDown(window, { key: "ArrowLeft", altKey: true, shiftKey: true })).toBe(
+      false,
+    );
+    expect(currentSpace()).toBe("chat");
+  });
+
+  it("leaves every other chord alone, and the page keeps its default", async () => {
+    sidebar();
+    await screen.findByText("Launch ideas");
+    for (const other of [
+      // The Mac's chord, Super in the chord, a Ctrl held (AltGr, the drivers'
+      // rotation, the words a field selects), and a lone modifier.
+      { metaKey: true, altKey: true },
+      { metaKey: true, altKey: true, shiftKey: true },
+      { ctrlKey: true, altKey: true },
+      { ctrlKey: true, altKey: true, shiftKey: true },
+      { ctrlKey: true, shiftKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      expect(fireEvent.keyDown(window, { key: "ArrowRight", ...other })).toBe(true);
+      expect(currentSpace()).toBe("chat");
+    }
+  });
+
+  it("names the chord it reads, in each tooltip and in the sheet", async () => {
+    render(
+      <>
+        <SpaceSwitch />
+        <ShortcutsSheetHost />
+      </>,
+    );
+    expect(screen.getByRole("button", { name: /Code/ }).title).toContain("Alt Shift →");
+    expect(screen.getByRole("button", { name: /Chat/ }).title).toContain("Alt Shift ←");
+    fireEvent.keyDown(window, { key: "?" });
+    const sheet = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    const caps = (label: string) => {
+      const row = within(sheet).getByText(label).closest("div");
+      return within(row as HTMLElement)
+        .getAllByText(/./, { selector: "kbd" })
+        .map((cap) => cap.textContent);
+    };
+    expect(caps("Chat space")).toEqual(["Alt", "Shift", "←"]);
+    expect(caps("Code space")).toEqual(["Alt", "Shift", "→"]);
   });
 });
 
