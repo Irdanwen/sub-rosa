@@ -213,9 +213,15 @@ pub async fn code_team_loop_report(
 ) -> Result<(), AppError> {
     let repos = crate::commands::repositories(&app).await?;
     let fx = orchestrator::effects::AppEffects::priced(app.clone()).await;
-    orchestrator::drive::report_turn(&repos.pool, &fx, &report).await?;
+    let drove = orchestrator::drive::report_turn(&repos.pool, &fx, &report).await?;
     if let Some(line) = orchestrator::ledger::line(&repos.pool, &report.line_id).await? {
         let _ = crate::code::mirror::refresh_team(&repos.pool, &line.mandate_id).await;
+        // A turn that never started, or a wait for a place that began or
+        // ended: said to the window by the loop's own event, never asked.
+        let changed = orchestrator::drive::take_place_wait_change(&line.mandate_id);
+        if changed || matches!(drove, orchestrator::drive::Drove::Later(_)) {
+            orchestrator::reader::announce(&app, &line.mandate_id);
+        }
     }
     Ok(())
 }
@@ -261,6 +267,9 @@ pub async fn code_team_loop_decide(
         _ => return Err(loop_error("Unknown decision.")),
     };
     let _ = crate::code::mirror::refresh_team(&repos.pool, &mandate_id).await;
+    if orchestrator::drive::take_place_wait_change(&mandate_id) {
+        orchestrator::reader::announce(&app, &mandate_id);
+    }
     Ok(format!("{drove:?}"))
 }
 

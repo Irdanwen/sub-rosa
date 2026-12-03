@@ -4,7 +4,7 @@
 //! ledger) and the notes refused to its terminal.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 
 use super::*;
@@ -739,16 +739,40 @@ fn a_dead_runtime_frees_its_place() {
 /// mark).
 fn ended_runtime(rt: &tokio::runtime::Runtime, run_id: &str) -> CodeRuntime {
     use std::os::unix::process::CommandExt as _;
-    let completion = rt
-        .block_on(
-            crate::hermes_bridge::headless::start_provider_proxy_with_window("m".into(), None),
-        )
-        .unwrap();
     let mut child = Command::new("/usr/bin/true")
         .process_group(0)
         .spawn()
         .unwrap();
     let _ = child.wait();
+    runtime_with(rt, run_id, child)
+}
+
+/// A runtime of the tests' own whose process still runs (a `sleep`, in a
+/// group of its own): it counts against the bound until the test stops it
+/// with [`stop_running`].
+fn running_runtime(rt: &tokio::runtime::Runtime, run_id: &str) -> CodeRuntime {
+    use std::os::unix::process::CommandExt as _;
+    let child = Command::new("/bin/sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    runtime_with(rt, run_id, child)
+}
+
+/// Removes the runtime registered as `session` and stops its `sleep`.
+fn stop_running(session: &str) {
+    let mut runtime = lock(&RUNTIMES).remove(session).unwrap();
+    let _ = runtime.child.kill();
+    let _ = runtime.child.wait();
+}
+
+fn runtime_with(rt: &tokio::runtime::Runtime, run_id: &str, child: Child) -> CodeRuntime {
+    let completion = rt
+        .block_on(
+            crate::hermes_bridge::headless::start_provider_proxy_with_window("m".into(), None),
+        )
+        .unwrap();
     CodeRuntime {
         run_id: run_id.into(),
         folder: PathBuf::from("/p"),
@@ -1255,4 +1279,79 @@ fn the_teams_runtimes_and_the_chats_are_counted_together() {
         MAX_TEAM_RUNTIMES < MAX_CODE_RUNTIMES,
         "a place is left to a chat"
     );
+}
+
+// --- The places, through the code that gives them (lot C7.6, pass 3) -------------------
+
+/// The team's cap is ONE, in value: a team that took both places would leave
+/// a chat in Code mode none. The constants are compared with numbers, and the
+/// real taking is counted, never compared with the constant it came from.
+#[tokio::test]
+async fn a_team_takes_one_place_of_two_and_never_the_chats_last() {
+    let _places = TEST_PLACES.lock().await;
+    assert_eq!(MAX_CODE_RUNTIMES, 2);
+    assert_eq!(MAX_TEAM_RUNTIMES, 1);
+    let first = take_team_place().await;
+    assert!(first.is_some(), "the first place is the team's");
+    assert_eq!(team_runtimes(), 1);
+    assert!(!team_has_place(), "the team holds its one place");
+    assert!(
+        take_team_place().await.is_none(),
+        "a second turn waits: the other place is the chats'"
+    );
+    drop(first);
+    assert_eq!(team_runtimes(), 0);
+    assert!(team_has_place());
+}
+
+/// A team's turn takes its place under the lock a chat's start holds: while a
+/// start is in progress it waits for it, so the two never both take the last.
+#[tokio::test]
+async fn a_teams_place_is_taken_under_the_start_lock_of_the_chats() {
+    let _places = TEST_PLACES.lock().await;
+    let starting = start_lock().await;
+    let waiting =
+        tokio::time::timeout(std::time::Duration::from_millis(200), take_team_place()).await;
+    assert!(
+        waiting.is_err(),
+        "the place was taken during a chat's start"
+    );
+    drop(starting);
+    assert!(take_team_place().await.is_some());
+}
+
+/// The chats count against a team's turn, and the team's turn against a
+/// chat, through the real registry of runtimes.
+#[test]
+fn the_chats_and_the_teams_turns_hold_the_places_together() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _places = TEST_PLACES.blocking_lock();
+    let (one, two) = ("20261203_000000_aaaa01", "20261203_000000_aaaa02");
+    lock(&RUNTIMES).insert(one.into(), running_runtime(&rt, "run_p1"));
+    // One chat and no turn: a team's turn has the other place.
+    assert!(chat_start_admitted().is_ok());
+    let taken = rt.block_on(take_team_place());
+    assert!(taken.is_some(), "one chat leaves the team its place");
+    // One chat and one turn: no chat may start, and the refusal names the
+    // team, which is who holds the place.
+    let refused = chat_start_admitted().unwrap_err();
+    assert_eq!(refused.code, "code_runtime_limit");
+    assert!(refused.message.contains("team"), "{}", refused.message);
+    drop(taken);
+    // Two chats: no turn has a place, and the refusal is the chats' own.
+    lock(&RUNTIMES).insert(two.into(), running_runtime(&rt, "run_p2"));
+    assert!(!team_has_place());
+    assert!(rt.block_on(take_team_place()).is_none());
+    let refused = chat_start_admitted().unwrap_err();
+    assert!(
+        refused.message.starts_with("Two chats in Code mode"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(places(), (2, 0));
+    stop_running(one);
+    stop_running(two);
 }

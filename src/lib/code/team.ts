@@ -82,6 +82,10 @@ export type TeamTurnReport = {
   inputTokens: number | null;
   outputTokens: number | null;
   error: string | null;
+  /** The turn never started (a place taken, a refusal before the call): nothing
+   * ran and nothing was billed, and the desktop keeps the turn and hands it
+   * again. Absent for a turn that was made. */
+  notStarted?: boolean;
 };
 
 export type TeamLine = {
@@ -125,6 +129,12 @@ export type TeamCard = {
 
 export type TeamSeat = { role: string; model: string };
 
+/** What a running team waits for before its next turn can go (said by the
+ * desktop's loop, never asked on a clock). */
+export type TeamWait =
+  | { kind: "place"; chats: number; team: number }
+  | { kind: "start"; why: string };
+
 export type TeamView = {
   mandateId: string;
   status: TeamStatus;
@@ -137,6 +147,8 @@ export type TeamView = {
   seats: TeamSeat[];
   lines: TeamLine[];
   cards: TeamCard[];
+  /** `null` when the team waits for nothing of the kind. */
+  waitsFor: TeamWait | null;
 };
 
 export type TeamQuote = {
@@ -243,6 +255,19 @@ function parseCard(raw: unknown): TeamCard | null {
   return card as unknown as TeamCard;
 }
 
+/** What the team waits for: `null` for nothing (absent counts as nothing),
+ * `undefined` for a shape this build cannot read. */
+function parseWait(raw: unknown): TeamWait | null | undefined {
+  if (raw === undefined || raw === null) return null;
+  const wait = rec(raw);
+  if (!wait) return undefined;
+  if (wait.kind === "place" && num(wait.chats) && num(wait.team)) {
+    return { kind: "place", chats: wait.chats, team: wait.team };
+  }
+  if (wait.kind === "start" && str(wait.why)) return { kind: "start", why: wait.why };
+  return undefined;
+}
+
 /** The loop as the desktop sent it, or `null` when any part of it cannot be
  * read: the surface never shows half a team. */
 export function parseTeamView(raw: unknown): TeamView | null {
@@ -271,10 +296,13 @@ export function parseTeamView(raw: unknown): TeamView | null {
   const lines = view.lines.map(parseLine);
   const cards = view.cards.map(parseCard);
   if (lines.includes(null) || cards.includes(null)) return null;
+  const waitsFor = parseWait(view.waitsFor);
+  if (waitsFor === undefined) return null;
   return {
     ...(view as unknown as TeamView),
     lines: lines as TeamLine[],
     cards: cards as TeamCard[],
+    waitsFor,
   };
 }
 

@@ -7,6 +7,7 @@ import {
   TEAM_CHANGED_EVENT,
   TEAM_EVENT,
   type TeamView,
+  type TeamWait,
   teamDecide,
   teamModelCatalog,
   teamStatus,
@@ -38,6 +39,28 @@ function statusText(view: TeamView): string {
     default:
       return t("The team stopped and said why.");
   }
+}
+
+/** What the team waits for, in the person's words and with its cause. The
+ * desktop's loop says it (its event, then one read), never a clock here. */
+function waitText(wait: TeamWait): string {
+  if (wait.kind === "start") {
+    return t(
+      "The team's next turn could not start yet, and nothing was billed. It will be tried again. Reason: {why}",
+      { why: wait.why },
+    );
+  }
+  if (wait.team > 0) {
+    return t(
+      "Another turn of a team is running, and a team holds only one place. The next turn starts as soon as it ends.",
+    );
+  }
+  if (wait.chats >= 2) {
+    return t(
+      "Two chats in Code mode hold the places. The team's next turn starts as soon as one of them ends. You can turn Code mode off in one of them.",
+    );
+  }
+  return t("No place is free for the team's next turn yet. It starts as soon as one is.");
 }
 
 /**
@@ -113,6 +136,18 @@ export function TeamSurface({ mandateId }: { mandateId: string }) {
         {statusText(view)}
         {view.status === "failed" && view.waiting ? ` ${view.waiting}` : ""}
       </p>
+      {view.status === "running" && view.waitsFor ? (
+        <p className="team-note" data-tone="warning" role="status">
+          {waitText(view.waitsFor)}
+        </p>
+      ) : null}
+      {active ? (
+        <p className="team-note">
+          {t(
+            "The team treats this folder as not approved: language servers stay off and git runs without the folder's own settings, whatever you decided for a chat in Code mode.",
+          )}
+        </p>
+      ) : null}
       {elsewhere ? (
         <p className="team-note" data-tone="warning" role="status">
           {t(

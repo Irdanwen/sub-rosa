@@ -754,6 +754,43 @@ pub async fn settle(
     .await
 }
 
+/// The turn of an open line could not start (C7.6, pass 3, D1): its place was
+/// taken between the check and the call, or it was refused before it went
+/// (the data folder's lock, a folder that is not admissible). Nothing ran and
+/// nothing was billed. The line stays `intended`, with its reservation, and
+/// says why (`unstarted`): the loop hands the same turn again, spends no
+/// attempt and counts nothing. One conditional write: `true` only for a line
+/// that is still open.
+pub async fn mark_unstarted(pool: &SqlitePool, id: &str, why: &str) -> Result<bool, AppError> {
+    retrying(|| async {
+        let done = query("UPDATE code_team_lines SET detail_json = json_set(detail_json, '$.unstarted', ?), updated_at = ? WHERE id = ? AND state = 'intended'")
+            .bind(why)
+            .bind(now())
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(storage)?;
+        Ok(done.rows_affected() == 1)
+    })
+    .await
+}
+
+/// The turn of a line marked [`mark_unstarted`] is about to be handed again:
+/// the mark and the claim of the first try are taken off, so that the window
+/// that is handed it may claim it. `true` only for a line that was marked.
+pub async fn hand_again_unstarted(pool: &SqlitePool, id: &str) -> Result<bool, AppError> {
+    retrying(|| async {
+        let done = query("UPDATE code_team_lines SET detail_json = json_remove(detail_json, '$.unstarted', '$.taken'), updated_at = ? WHERE id = ? AND state = 'intended' AND json_extract(detail_json, '$.unstarted') IS NOT NULL")
+            .bind(now())
+            .bind(id)
+            .execute(pool)
+            .await
+            .map_err(storage)?;
+        Ok(done.rows_affected() == 1)
+    })
+    .await
+}
+
 /// A line left `intended` by a process that did not make its call: lost,
 /// its reservation counted as spent on its card.
 pub async fn lose(pool: &SqlitePool, id: &str) -> Result<bool, AppError> {
@@ -806,7 +843,18 @@ pub(super) async fn close_lines_in(tx: &mut Tx, mandate_id: &str) -> Result<(), 
     for line in open {
         let id: String = line.get("id");
         if line.get::<String, _>("state") == State::Intended.as_str() {
-            lose_in(tx, &id).await?;
+            // A turn that never started ran nothing: it ends silent and
+            // counts nothing (D1), never as a call that may be billed.
+            let unstarted = query("UPDATE code_team_lines SET state = 'settled', outcome = 'silent', updated_at = ? WHERE id = ? AND state = 'intended' AND json_extract(detail_json, '$.unstarted') IS NOT NULL")
+                .bind(now())
+                .bind(&id)
+                .execute(&mut **tx)
+                .await
+                .map_err(storage)?
+                .rows_affected();
+            if unstarted == 0 {
+                lose_in(tx, &id).await?;
+            }
         } else {
             query("UPDATE code_team_lines SET state = 'settled', outcome = 'silent', updated_at = ? WHERE id = ? AND state = 'answered'")
                 .bind(now())

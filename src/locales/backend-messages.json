@@ -78,6 +78,7 @@
   "A team session needs its spawn, its id and its run.",
   "A team splits a mandate the council issued, not one still being deliberated or already settled.",
   "A team's cards need their run's budget: give the run a budget first.",
+  "A team's turn holds a place that this chat needs. Wait for the turn to end, or turn Code mode off in the other chat, then send this message again.",
   "A temporary chat keeps nothing, so nothing in it can be saved.",
   "A temporary chat keeps nothing, so this is not available in it. Start a regular chat to use it.",
   "A tool call is running. Stop the turn, or wait for the call to end, before going back to a step.",

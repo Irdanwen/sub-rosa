@@ -369,6 +369,11 @@ pub(crate) fn chat_admits(chats: usize, team: usize) -> bool {
 /// [`MAX_CODE_RUNTIMES`].
 pub(crate) const MAX_TEAM_RUNTIMES: usize = MAX_CODE_RUNTIMES - 1;
 
+/// A test that holds or counts the runtime places holds this first: the
+/// places are the process's, and two such tests would see one another's.
+#[cfg(test)]
+pub(crate) static TEST_PLACES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The runtimes of the team's turns running now: counted with the chats'.
 static TEAM_PLACES: Mutex<usize> = Mutex::new(0);
 
@@ -392,6 +397,37 @@ fn chats_running() -> usize {
     map.values_mut()
         .filter_map(|runtime| matches!(runtime.child.try_wait(), Ok(None)).then_some(()))
         .count()
+}
+
+/// The runtimes that hold the places now: `(chats, team)`. What the surface
+/// says when a team's turn waits for a place (lot C7.6, pass 3).
+#[must_use]
+pub(crate) fn places() -> (usize, usize) {
+    (chats_running(), team_runtimes())
+}
+
+/// Whether a chat's runtime may start now: the chats' own and the team's
+/// turns are counted together. The refusal is what the person is told.
+///
+/// # Errors
+///
+/// No place is free: the chats hold them, or a team's turn holds one.
+pub(crate) fn chat_start_admitted() -> Result<(), AppError> {
+    let team = team_runtimes();
+    if chat_admits(lock(&RUNTIMES).len(), team) {
+        return Ok(());
+    }
+    Err(if team > 0 {
+        AppError::new(
+            "code_runtime_limit",
+            "A team's turn holds a place that this chat needs. Wait for the turn to end, or turn Code mode off in the other chat, then send this message again.",
+        )
+    } else {
+        AppError::new(
+            "code_runtime_limit",
+            "Two chats in Code mode already run. Turn Code mode off in one of them, then send this message again.",
+        )
+    })
 }
 
 /// Whether a team's turn would have a place right now (read, not taken).
@@ -518,12 +554,7 @@ async fn connect(
             }
             // A dead runtime frees its place (D12).
             purge_dead();
-            if !chat_admits(lock(&RUNTIMES).len(), team_runtimes()) {
-                return Err(AppError::new(
-                    "code_runtime_limit",
-                    "Two chats in Code mode already run. Turn Code mode off in one of them, then send this message again.",
-                ));
-            }
+            chat_start_admitted()?;
             #[cfg(target_os = "macos")]
             {
                 let connection = start(app, bridge, session_id, &run_id, &folder).await?;

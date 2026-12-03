@@ -85,6 +85,8 @@ pub struct Outcome {
     /// A completion may have been billed that the cost leaves out.
     pub incomplete: bool,
     pub error: Option<String>,
+    /// The run never began: a place taken, a refusal before the call.
+    pub not_started: bool,
 }
 
 /// Whoever makes a run: the command line, or a script in a test.
@@ -181,6 +183,16 @@ pub async fn make_turn<O: Operator>(
             .filter(|run| !run.is_empty()),
     };
     let outcome = operator.run(&call).await;
+    // A turn that never started ran nothing, whatever else it says.
+    if outcome.not_started {
+        return TurnReport {
+            line_id: turn.line_id.clone(),
+            cost_usd: Some(0.0),
+            error: outcome.error,
+            not_started: true,
+            ..Default::default()
+        };
+    }
     // A run on another model than the one asked is not a reply: it may have
     // been billed, and the loop is told it came back with nothing.
     if let Some(used) = &outcome.model {
@@ -205,6 +217,7 @@ pub async fn make_turn<O: Operator>(
         input_tokens: known_cost.and(outcome.input_tokens),
         output_tokens: known_cost.and(outcome.output_tokens),
         error: outcome.error,
+        not_started: false,
     }
 }
 
@@ -212,6 +225,8 @@ pub async fn make_turn<O: Operator>(
 pub struct AppOperator {
     data_dir: PathBuf,
     runtime: Option<crate::hermes_bridge::headless::RuntimeChoice>,
+    /// How long a turn may run before it is stopped.
+    deadline: Duration,
 }
 
 impl AppOperator {
@@ -222,7 +237,17 @@ impl AppOperator {
         data_dir: PathBuf,
         runtime: Option<crate::hermes_bridge::headless::RuntimeChoice>,
     ) -> Self {
-        Self { data_dir, runtime }
+        Self {
+            data_dir,
+            runtime,
+            deadline: TURN_DEADLINE,
+        }
+    }
+
+    /// How long this operator lets a turn run.
+    #[must_use]
+    pub fn deadline(&self) -> Duration {
+        self.deadline
     }
 
     /// The operator of `app`, or `None` when the app has no runtime to run
@@ -343,8 +368,22 @@ fn not_started(why: impl Into<String>) -> Outcome {
     Outcome {
         cost_usd: Some(0.0),
         error: Some(why.into()),
+        not_started: true,
         ..Default::default()
     }
+}
+
+/// Stops a run, as a second Ctrl-C would (twice), once `after` has passed.
+/// Aborting the handle disarms it.
+pub(super) fn arm_deadline(
+    after: Duration,
+    stop: tokio::sync::watch::Sender<u32>,
+) -> tokio::task::JoinHandle<tokio::sync::watch::Sender<u32>> {
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        stop.send_modify(|count| *count += 2);
+        stop
+    })
 }
 
 impl Operator for AppOperator {
@@ -373,11 +412,7 @@ impl Operator for AppOperator {
         // The deadline stops the run at once (twice), as a second Ctrl-C
         // would: its turn closes, what was metered is counted, and the run
         // says how it ended.
-        let deadline = tokio::spawn(async move {
-            tokio::time::sleep(TURN_DEADLINE).await;
-            stop.send_modify(|count| *count += 2);
-            stop
-        });
+        let deadline = arm_deadline(self.deadline, stop);
         let ran =
             crate::code::cli::run_in_app(args, call.prompt.clone(), self.data_dir.clone(), host)
                 .await;
@@ -547,6 +582,7 @@ pub struct TurnOutput {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub error: Option<String>,
+    pub not_started: bool,
 }
 
 impl From<TurnReport> for TurnOutput {
@@ -558,6 +594,7 @@ impl From<TurnReport> for TurnOutput {
             input_tokens: report.input_tokens,
             output_tokens: report.output_tokens,
             error: report.error,
+            not_started: report.not_started,
         }
     }
 }
