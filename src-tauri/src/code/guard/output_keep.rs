@@ -85,10 +85,12 @@ pub fn is_output_name(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".txt") else {
         return false;
     };
+    if cfg!(windows) && is_device_name(stem) {
+        return false;
+    }
     !stem.is_empty()
         && name.len() <= MAX_NAME
         && !stem.chars().all(|c| c == '.')
-        && !(cfg!(windows) && is_device_name(stem))
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
