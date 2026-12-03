@@ -101,6 +101,42 @@ describe("what a hunk does to the code", () => {
     expect(isShapeOnly(single(['say("a b");'], ['say("a  b");']), "src/lib.rs")).toBe(false);
   });
 
+  it("never calls an indentation inside a multi-line string literal shape (L31 to L33)", () => {
+    const shape = (path: string, before: string, after: string) =>
+      isShapeOnly(single([before], [after]), path);
+    // The string opens inside the hunk: the quotes do not balance.
+    const opened = single(['const PY: &str = "def f():', "    return 1"], [
+      'const PY: &str = "def f():',
+      "return 1",
+    ]);
+    expect(isShapeOnly(opened, "src/embed.rs")).toBe(false);
+    // It opened above the hunk: the lines read as prose, not as code.
+    expect(shape("src/embed.rs", "    hello there", "hello there")).toBe(false);
+    expect(shape("src/Main.java", "    text in a block", "text in a block")).toBe(false);
+    expect(shape("src/a.cpp", "    plain words here", "plain words here")).toBe(false);
+    // A trailing space is content too.
+    expect(shape("src/lib.rs", "words", "words  ")).toBe(false);
+    // A raw string, a text block and a verbatim string in the hunk.
+    const openers: [string, string][] = [
+      ["src/lib.rs", 'let a = r#"x"#;'],
+      ["src/lib.rs", 'let a = r"x";'],
+      ["src/A.java", 'String a = """;'],
+      ["src/a.cs", 'var a = @"x";'],
+      ["src/a.cpp", 'auto a = R"(x)";'],
+    ];
+    for (const [path, line] of openers) {
+      expect(shape(path, `  ${line}`, `    ${line}`), `${path} ${line}`).toBe(false);
+    }
+    // A line that ends on a backslash continues a string.
+    expect(shape("src/lib.rs", "  call(\\", "    call(\\")).toBe(false);
+    // Code stays shape: the quotes balance and every line ends like code.
+    expect(shape("src/lib.rs", '  say("a;b");', '    say("a;b");')).toBe(true);
+    expect(shape("src/lib.rs", "  let c = '\"';", "    let c = '\"';")).toBe(true);
+    expect(shape("src/lib.rs", "  // a note", "    // a note")).toBe(true);
+    // A language with no multi-line string keeps its rule.
+    expect(shape("a.css", "  color: red", "    color: red")).toBe(true);
+  });
+
   it("knows a closed list of languages, each in one of two lists", () => {
     for (const path of [
       "a.rs",

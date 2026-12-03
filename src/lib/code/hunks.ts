@@ -183,7 +183,20 @@ export const MEDIUM_AT_MOST = 60;
  *   meaning (statements end with `;` or `}`, values with a delimiter):
  *   Rust, C and C++, Java, C#, CSS and JSON;
  * - in any other language (Python, YAML, Makefiles, JavaScript,
- *   TypeScript, Go, Kotlin, Swift, an unknown one), nothing is shape.
+ *   TypeScript, Go, Kotlin, Swift, an unknown one), nothing is shape;
+ * - a string literal that spans lines (Rust, C++ raw strings, Java text
+ *   blocks, C# verbatim strings) holds its indentation, its trailing spaces
+ *   and its blank lines as CONTENT: moving them changes what the program
+ *   says, not only how it looks (L31 to L33). A hunk carries no more than a
+ *   few lines of the file, so it cannot tell whether its first line sits in
+ *   a string opened above it. In those languages a hunk is shape only if
+ *   it also looks like code from its first line to its last
+ *   ({@link looksLikeCode}): each side's quotes balance, no raw string or
+ *   text block opens, and every line that is
+ *   not blank ends like code (a terminator, a bracket, an operator) or
+ *   is a comment or an attribute. What stays undecidable from a hunk (a
+ *   multi-line string whose every line ends like code, with no quote in
+ *   the hunk) is said in the README of the review, never hidden.
  */
 const LINE_LAYOUT_FREE: Record<string, string> = {
   rs: "Rust: statements end with ; and blocks with }",
@@ -237,10 +250,52 @@ export function layoutOf(path: string | undefined): LayoutRule {
   return "unknown";
 }
 
+/** Languages where a string literal may span lines. */
+const MULTILINE_STRINGS = new Set(["rs", "cc", "cpp", "cxx", "hpp", "hh", "java", "cs"]);
+
+/** The opening of a raw string, a text block or a verbatim string. */
+const STRING_OPENERS = /(?:\br#*"|\bR#*"|"""|@"|\$@")/;
+
+/** A line that ends like code, or is a comment or an attribute. */
+const CODE_END = /[;{}()[\],>=+\-*/|&]$/;
+const CODE_START = /^(?:\/\/|\/\*|\*|#|@)/;
+
+/** The quotes of a line that open or close a string: char literals such as
+ * `'"'` and escaped quotes are not counted. */
+function quotesIn(line: string): number {
+  const bare = line.replace(/'(?:\\.|[^'\\])'/g, "").replace(/\\./g, "");
+  return (bare.match(/"/g) ?? []).length;
+}
+
+function extensionOf(path: string | undefined): string {
+  const base = (path ?? "").split("/").pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  return dot <= 0 ? "" : base.slice(dot + 1).toLowerCase();
+}
+
+/** Whether every line of the hunk, both sides, reads as code and not as
+ * the inside of a string literal that began above the hunk (see the rule
+ * about multi-line strings above). */
+export function looksLikeCode(hunk: DiffHunk): boolean {
+  const lines = hunk.lines.filter((line) => line.kind !== "note");
+  for (const side of ["remove", "add"] as const) {
+    const own = lines.filter((line) => line.kind === "context" || line.kind === side);
+    if (own.reduce((sum, line) => sum + quotesIn(line.text), 0) % 2 !== 0) return false;
+  }
+  for (const { text } of lines) {
+    if (STRING_OPENERS.test(text)) return false;
+    const line = text.trim();
+    if (line === "") continue;
+    if (!CODE_END.test(line) && !CODE_START.test(line)) return false;
+  }
+  return true;
+}
+
 /** Whether the change only moved whitespace, by the closed rule above. */
 function onlyShape(hunk: DiffHunk, path: string | undefined, sameTokens: boolean): boolean {
   if (!sameTokens) return false;
   if (layoutOf(path) !== "free") return false;
+  if (MULTILINE_STRINGS.has(extensionOf(path)) && !looksLikeCode(hunk)) return false;
   const written = (kind: "remove" | "add") =>
     hunk.lines
       .filter((line) => line.kind === kind)
