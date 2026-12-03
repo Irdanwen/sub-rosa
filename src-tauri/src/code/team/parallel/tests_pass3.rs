@@ -133,7 +133,11 @@ async fn flagged(flag: &str) {
     let ids = card_ids(&b.pool, &b.mandate).await;
     sh(&b.root, &["update-index", flag, "src/a.rs"]);
     write(&b.root, "src/a.rs", "PERSON LOCAL EDIT\n");
-    assert_eq!(sh(&b.root, &["status", "--porcelain"]), "", "{flag} hides it");
+    assert_eq!(
+        sh(&b.root, &["status", "--porcelain"]),
+        "",
+        "{flag} hides it"
+    );
     let t = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
         .await
         .unwrap();
@@ -237,7 +241,9 @@ async fn the_limit_of_the_watch_is_the_whole_turn_and_the_person_branch_is_excus
         &b.root,
         &["update-ref", &format!("refs/heads/{}", d.branch), &other],
     );
-    assert!(git_names(&marks).iter().any(|name| name.contains(&d.branch)));
+    assert!(git_names(&marks)
+        .iter()
+        .any(|name| name.contains(&d.branch)));
     sh(
         &b.root,
         &["update-ref", &format!("refs/heads/{}", d.branch), &base],
@@ -265,7 +271,9 @@ async fn the_limit_of_the_watch_is_the_whole_turn_and_the_person_branch_is_excus
     // (e) no merge of the app in the turn: the person's branch moved is seen.
     let quiet = take();
     sh(&b.root, &["update-ref", "refs/heads/main", &other]);
-    assert!(git_names(&quiet).iter().any(|name| name == "refs/heads/main"));
+    assert!(git_names(&quiet)
+        .iter()
+        .any(|name| name == "refs/heads/main"));
     sh(&b.root, &["update-ref", "refs/heads/main", &base]);
 }
 
@@ -464,14 +472,9 @@ async fn a_launch_with_builders_in_parallel_on_a_verbatim_path_is_refused_at_onc
     use crate::code::team::orchestrator::test_support::{mandate, pool, price_of, seats};
     let pool = pool().await;
     mandate(&pool, "m77").await;
-    crate::code::team::cards::create(
-        &pool,
-        "m77",
-        &[card("only", &["src/a.rs"], 5.0)],
-        1_000.0,
-    )
-    .await
-    .unwrap();
+    crate::code::team::cards::create(&pool, "m77", &[card("only", &["src/a.rs"], 5.0)], 1_000.0)
+        .await
+        .unwrap();
     let launch = |parallel| drive::Launch {
         mandate_id: "m77",
         composition: "power",

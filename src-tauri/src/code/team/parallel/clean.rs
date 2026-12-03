@@ -127,14 +127,19 @@ pub fn ignored_files(data: &Path, row: &TreeRow) -> Vec<String> {
 /// The sentence the card's log keeps about ignored files the cleanup erases.
 #[must_use]
 pub fn ignored_sentence(names: &[String]) -> String {
-    let files = names.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    let files = names
+        .iter()
+        .take(10)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
     crate::tr!(
         "This task made files your repository ignores ({files}). They are not merged, and clearing its tree erased them: make them again in your folder if you need them.",
         files = files
     )
 }
 
-/// Says it in the card's log, once (best effort: a failure here never stops
+/// Says it in the card's log (best effort: a failure here never stops
 /// the cleanup).
 async fn tell_ignored(pool: &SqlitePool, data: &Path, row: &TreeRow) {
     let (data_owned, row_owned) = (data.to_path_buf(), row.clone());
@@ -147,17 +152,15 @@ async fn tell_ignored(pool: &SqlitePool, data: &Path, row: &TreeRow) {
         return;
     }
     let text = ignored_sentence(&names);
-    if let Ok(listed) = cards::list(pool, &row.mandate_id).await {
-        let said = listed
-            .iter()
-            .filter(|card| card.id == row.task_id)
-            .flat_map(|card| card.log.iter())
-            .any(|entry| entry.author == "app" && entry.text == text);
-        if said {
-            return;
-        }
-    }
-    let _ = cards::append(pool, &row.task_id, LogKind::Question, Author::App, &text, None).await;
+    let _ = cards::append(
+        pool,
+        &row.task_id,
+        LogKind::Question,
+        Author::App,
+        &text,
+        None,
+    )
+    .await;
 }
 
 /// Git forgets the tree and its branch (best effort: the folder is gone).
