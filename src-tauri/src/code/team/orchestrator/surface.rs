@@ -50,6 +50,10 @@ pub const LEASE: Duration = Duration::from_secs(45);
 /// which ones run.
 pub const ALL: &str = "*";
 
+/// What a send says when no window holds the lease at that moment. The loop
+/// reads it: a turn nobody could be handed is not a turn that failed.
+pub const NO_WINDOW: &str = "No window listens to the team's turns.";
+
 /// The window that listens, and since when.
 #[derive(Clone, Debug)]
 struct Lease {
@@ -143,7 +147,7 @@ impl Surface {
         send: impl FnOnce(&str) -> Result<T, String>,
     ) -> Result<T, String> {
         let Some(window) = self.holder_at(now) else {
-            return Err("No window listens to the team's turns.".into());
+            return Err(NO_WINDOW.into());
         };
         send(&window)
     }

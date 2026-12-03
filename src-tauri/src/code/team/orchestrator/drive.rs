@@ -73,6 +73,21 @@ fn unmark(line_id: &str) {
     live_set().remove(line_id);
 }
 
+/// The turns whose line is written and whose window could not be reached
+/// because no window held the lease any more when they were sent (N-I): a
+/// lease that ran out between the guard and the send. Nothing left this
+/// process, so no call can have been made. The line stays `intended` and
+/// alive, and the next drive hands the same turn to the next holder: no
+/// attempt is spent and nothing is counted. Memory, like what is alive: a
+/// restart loses it, and the sweep then loses the line, counted, as for any
+/// line a process left.
+static UNSENT: LazyLock<Mutex<HashMap<String, TurnRequest>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn unsent_set() -> MutexGuard<'static, HashMap<String, TurnRequest>> {
+    UNSENT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Forgets the lines of this database that are live: what a restart is, for a
 /// test. Scoped to a database so that the tests that run together never
 /// forget one another's lines.
@@ -280,6 +295,9 @@ async fn drive_steps<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) ->
             }
             Err(LoadError::Db(error)) => return Drove::Stopped(storage(&error)),
         };
+        if let Some(later) = hand_again(pool, fx, &snapshot).await {
+            return later;
+        }
         // What a restart finds of merges and trees is settled FIRST, so that
         // the plan reads the rows as they stand after it.
         if snapshot.row.parallel > 0 && !recovered {
@@ -799,14 +817,63 @@ async fn turn<E: Effects>(
         reserved_usd: line.reserved_usd,
     };
     if let Err(why) = fx.emit(&request) {
-        // The window never got it: no call was made, nothing was billed.
-        unmark(&line.id);
-        let _ = ledger::answer(pool, &line.id, "", 0.0, &json!({"error": why})).await;
-        let _ = ledger::settle(pool, &line.id, Outcome::Silent, &json!({"error": why})).await;
+        if why == super::surface::NO_WINDOW {
+            // The lease ran out between the guard and the send: the turn is
+            // kept, not spent, and goes to the next holder.
+            unsent_set().insert(line.id.clone(), request);
+            return Flow::Later(why);
+        }
+        give_up(pool, &line.id, &why).await;
         return Flow::Continue;
     }
     kill_point!("after_emit");
     Flow::Parked(line.id)
+}
+
+/// The window never got the turn, for a reason that is not the lease: no call
+/// was made, nothing was billed, and the line ends `Silent`.
+async fn give_up(pool: &SqlitePool, line_id: &str, why: &str) {
+    unmark(line_id);
+    unsent_set().remove(line_id);
+    let _ = ledger::answer(pool, line_id, "", 0.0, &json!({"error": why})).await;
+    let _ = ledger::settle(pool, line_id, Outcome::Silent, &json!({"error": why})).await;
+}
+
+/// Hands again the turns of `snapshot`'s loop that no window could take
+/// (N-I). `Some` when the drive must stop there: no window holds the lease
+/// yet.
+async fn hand_again<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) -> Option<Drove> {
+    // Only the turns whose line is in this loop's rows: another database's
+    // turns (a test's, a second mandate's store) are none of its business.
+    let waiting: Vec<(TurnRequest, State)> = {
+        let unsent = unsent_set();
+        snapshot
+            .lines
+            .iter()
+            .filter_map(|line| unsent.get(&line.id).map(|turn| (turn.clone(), line.state)))
+            .collect()
+    };
+    for (turn, state) in waiting {
+        if snapshot.row.status != Status::Running || state != State::Intended {
+            unsent_set().remove(&turn.line_id);
+            continue;
+        }
+        if !fx.surface_listening() {
+            return Some(Drove::Later(
+                "No surface listens to the team's turns yet.".into(),
+            ));
+        }
+        match fx.emit(&turn) {
+            Ok(()) => {
+                unsent_set().remove(&turn.line_id);
+                mark_live(&turn.line_id);
+                kill_point!("after_emit");
+            }
+            Err(why) if why == super::surface::NO_WINDOW => return Some(Drove::Later(why)),
+            Err(why) => give_up(pool, &turn.line_id, &why).await,
+        }
+    }
+    None
 }
 
 /// What the seats of the verdict are asked, reserved and made, in this
