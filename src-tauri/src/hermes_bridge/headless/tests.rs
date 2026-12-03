@@ -486,9 +486,12 @@ fn a_path_is_resolved_as_far_as_it_exists() {
                 .join("relative-data")
         )
     );
+    // A `..` over a folder that is not there means nothing to check on
+    // Unix. Windows reads `gone/..` lexically before it looks (measured on
+    // the PC), so the name is `x` beside it.
     assert_eq!(
         resolve_as_far_as_it_exists(&dir.path().join("gone/../x")),
-        None
+        cfg!(windows).then(|| base.join("x"))
     );
 }
 
