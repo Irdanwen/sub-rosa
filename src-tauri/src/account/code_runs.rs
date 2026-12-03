@@ -127,10 +127,10 @@ pub(super) async fn set_gate(pool: &SqlitePool, open: bool) -> Result<(), AppErr
     Ok(())
 }
 
-/// The version this lot branched from: the last release that does not read
-/// run mirrors.
+/// The last release that does not read run mirrors: 1.97.2, the hotfix
+/// published from main after this lot branched from 1.97.1.
 #[cfg(test)]
-const LAST_RELEASE_WITHOUT_MIRRORS: (u64, u64, u64) = (1, 97, 1);
+const LAST_RELEASE_WITHOUT_MIRRORS: (u64, u64, u64) = (1, 97, 2);
 
 #[cfg(test)]
 mod tests {
