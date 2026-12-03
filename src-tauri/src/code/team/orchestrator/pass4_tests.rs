@@ -12,7 +12,7 @@ use sqlx_sqlite::SqlitePool;
 use super::drive::{self, Drove, Effects, Work};
 use super::ledger;
 use super::surface::{Relaunch, Surface, Wakes, LEASE, NO_WINDOW};
-use super::test_support::{mandate_with_cards, pool, seats, started, Script, CHECKS};
+use super::test_support::{mandate_with_cards, pool, started, Script, CHECKS};
 use super::turns::{TurnReport, TurnRequest};
 use super::verdict::{Case, Judged};
 use super::wire::{self, Wire};
