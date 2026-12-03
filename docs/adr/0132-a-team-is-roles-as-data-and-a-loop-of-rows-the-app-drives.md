@@ -514,3 +514,17 @@ git with a fake operator, and a mutant that the test kills.
   worker killed by SIGKILL, the launch's own restart, the invariants of
   ADR-0018 for trees. A worker that was not killed is a failure. The gate of P7
   runs it.
+
+- **The packed refs are read as git reads them, and rebuilt (review of pass 2).**
+  The watch prints `packed-refs` entry by entry (the header, every ref with its
+  peeled line, and the order of the refs), refuses what git would read
+  otherwise (a ref named twice, a `#` line that is not the header, an orphan
+  `^` line, an oid that is not 40 or 64 hexadecimal digits, a carriage return,
+  a blank line, no final newline, refs out of order under a `sorted` header,
+  bytes that are not UTF-8, a link, a file that is not a plain one or one over
+  16 MiB, opened with `O_NOFOLLOW` and `O_NONBLOCK`) and rebuilds the file from
+  the print. The refs the app moved itself (noted before the move) and the
+  merged branch are left out of BOTH rebuilt files, which must then be the same
+  bytes: any other ref added, changed, taken away or moved, and any byte no
+  entry shows, is a write. A write into a branch the app moved during the same
+  turn cannot be told from the app's own, and is said in `watch.rs`.
