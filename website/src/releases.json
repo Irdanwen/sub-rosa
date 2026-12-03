@@ -1,25 +1,25 @@
 {
-  "version": "v1.97.1",
-  "published_at": "2026-11-05T08:22:37Z",
-  "release_url": "https://github.com/Irdanwen/sub-rosa-releases/releases/tag/v1.97.1",
+  "version": "v1.97.2",
+  "published_at": "2026-11-07T09:42:10Z",
+  "release_url": "https://github.com/Irdanwen/sub-rosa-releases/releases/tag/v1.97.2",
   "assets": [
     {
       "platform": "mac-arm",
-      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.1/darwin-aarch64-Sub.Rosa_1.97.1_aarch64.dmg",
-      "bytes": 164942450,
-      "sha256": "fcb88353534e0234f79432d4e798a0028e2848c9a00e712c27a008e344831a88"
+      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.2/darwin-aarch64-Sub.Rosa_1.97.2_aarch64.dmg",
+      "bytes": 164534765,
+      "sha256": "be494d3fe607ed7c954c040789ae2991cf80c5fedff8278c80176e1351c8f695"
     },
     {
       "platform": "mac-intel",
-      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.1/darwin-x86_64-Sub.Rosa_1.97.1_x64.dmg",
-      "bytes": 168164268,
-      "sha256": "41189d1424abbefb1fbc1b5703eb2d5925b067ba992a2f8181e462885b08fee5"
+      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.2/darwin-x86_64-Sub.Rosa_1.97.2_x64.dmg",
+      "bytes": 168208226,
+      "sha256": "ef46ee9e187c4cd74e5a459cc1beeb1b779b271e3f23a4722314676417fb113b"
     },
     {
       "platform": "windows",
-      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.1/windows-x86_64-Sub.Rosa_1.97.1_x64-setup.exe",
-      "bytes": 116659038,
-      "sha256": "c06669463204be2d72d44e99f4e69ab71775a67297d0db4956e423ef506ccc08"
+      "url": "https://github.com/Irdanwen/sub-rosa-releases/releases/download/v1.97.2/windows-x86_64-Sub.Rosa_1.97.2_x64-setup.exe",
+      "bytes": 116758669,
+      "sha256": "5d2eab6565da1168eca11f61ec1c7e1f7bf8d5b06743c547371263e2aced3a32"
     }
   ],
   "android": {

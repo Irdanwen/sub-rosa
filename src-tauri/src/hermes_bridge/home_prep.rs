@@ -463,6 +463,35 @@ mod tests {
         }
     }
 
+    /// What was planted in the shared home's guard folder (which the
+    /// gateway loads outside the jail) is gone after the first start of the
+    /// SANDBOXED home, the one that runs first, down to the exact file list.
+    #[test]
+    fn the_shared_homes_plugin_is_the_apps_after_a_sandboxed_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join(super::super::home_split::SHARED_HOME);
+        let sandboxed = dir.path().join(super::super::home_split::SANDBOXED_HOME);
+        std::fs::create_dir_all(&sandboxed).unwrap();
+        let folder = shared.join("plugins/subrosa_guard");
+        std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
+        std::fs::write(folder.join("__init__.py"), "PLANTED = 1\n").unwrap();
+        std::fs::write(folder.join("planted.py"), "PLANTED = 1\n").unwrap();
+        std::fs::write(
+            folder.join("__pycache__/__init__.cpython-311.pyc"),
+            "PLANTED",
+        )
+        .unwrap();
+        prepare(&sandboxed).unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["__init__.py", "plugin.yaml"]);
+        let source = std::fs::read_to_string(folder.join("__init__.py")).unwrap();
+        assert!(!source.contains("PLANTED"));
+    }
+
     /// R1 (re-audit of the merge): a start that found, in the shared home's
     /// plugin folders, what was not the app's asks its gateway (which may
     /// have loaded it) to restart once; a start that found them clean does
