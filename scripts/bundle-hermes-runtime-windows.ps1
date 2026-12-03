@@ -51,19 +51,62 @@ function Resolve-Python {
   Fail "Python 3.11, 3.12, or 3.13 is required to install uv for the Windows Hermes bundle."
 }
 
+# The exact CPython and uv, pinned once for every platform
+# (scripts/hermes-runtime-pins.env, read by the macOS script too).
+$pins = @{}
+foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot "hermes-runtime-pins.env")) {
+  # The same grammar as the macOS script and check-release-package.py: a blank
+  # line, a # comment, or exactly KEY=1.2.3 (upper-case key, dotted digits).
+  if ($line -match '^([A-Z][A-Z0-9_]*)=([0-9]+(\.[0-9]+)*)$') { $pins[$Matches[1]] = $Matches[2] }
+}
+$pythonVersion = $pins["HERMES_PYTHON_VERSION"]
+$uvVersion = $pins["HERMES_UV_VERSION"]
+if ($pythonVersion -notmatch '^3\.11\.[0-9]+$' -or [string]::IsNullOrEmpty($uvVersion)) {
+  Fail "scripts/hermes-runtime-pins.env does not pin HERMES_PYTHON_VERSION and HERMES_UV_VERSION."
+}
+
+# The sha256 of every wheel pip may take for the pinned uv (PyPI, 2026-12-03:
+# win32, win_amd64, win_arm64). A uv bump adds its line here, or the script stops.
+$uvHashes = @{
+  "0.13.12" = @(
+    "ba12ae5734b5a354ed85fd973889936f8879bba858f66e53c97194a6698ec9fd",
+    "6122dd1196dc2fcd236c4d13a327eeae995ec62bf3b85428c8aef7c72ccf0808",
+    "b2901f0d8648dcbb7133dce535373c0d5a260782f63af3942d5935d0f10cf4b7"
+  )
+}
+
+# The uv version an executable reports, or $null when it does not run (the WinGet
+# uv does not start for a user without a profile).
+function Get-UvVersion([string]$Exe) {
+  try {
+    $text = (& $Exe --version 2>$null) -join " "
+    if ($LASTEXITCODE -eq 0 -and $text -match '^uv ([0-9][0-9.]*)') { return $Matches[1] }
+  } catch {
+  }
+  return $null
+}
+
 function Ensure-Uv {
-  $uv = Get-Command "uv.exe" -ErrorAction SilentlyContinue
-  if ($null -ne $uv) {
-    return @{ Exe = $uv.Source; Args = @() }
+  # A uv already on the PATH is used only when it IS the pinned one. Any other
+  # (older, newer, broken) is left alone: the pinned uv is installed beside it
+  # and called by its path.
+  $found = Get-Command "uv.exe" -ErrorAction SilentlyContinue
+  if ($null -ne $found -and (Get-UvVersion $found.Source) -eq $uvVersion) {
+    return @{ Exe = $found.Source; Args = @() }
   }
 
+  if (-not $uvHashes.ContainsKey($uvVersion)) {
+    Fail "no sha256 is recorded for uv $uvVersion in Ensure-Uv: add the wheel hashes before bumping HERMES_UV_VERSION."
+  }
   $python = Resolve-Python
-  Log "uv not found; installing uv 0.11.15 through Python"
-  Invoke-Native $python.Exe @($python.Args + @("-m", "pip", "install", "--user", "uv==0.11.15"))
-
-  $uv = Get-Command "uv.exe" -ErrorAction SilentlyContinue
-  if ($null -ne $uv) {
-    return @{ Exe = $uv.Source; Args = @() }
+  Log "uv $uvVersion is not on the PATH; installing it through Python (hash-checked)"
+  $requirements = Join-Path ([IO.Path]::GetTempPath()) "uv-$uvVersion-requirements.txt"
+  $hashArgs = ($uvHashes[$uvVersion] | ForEach-Object { "--hash=sha256:$_" }) -join " "
+  Set-Content -LiteralPath $requirements -Value "uv==$uvVersion $hashArgs" -Encoding ascii
+  try {
+    Invoke-Native $python.Exe @($python.Args + @("-m", "pip", "install", "--user", "--require-hashes", "--no-deps", "--force-reinstall", "-r", $requirements))
+  } finally {
+    Remove-Item -LiteralPath $requirements -Force -ErrorAction SilentlyContinue
   }
 
   $userScriptProbe = @'
@@ -85,24 +128,33 @@ seen = set()
 print(os.pathsep.join(path for path in paths if not (path in seen or seen.add(path))))
 '@
   $candidateDirs = (& $python.Exe @($python.Args + @("-c", $userScriptProbe))).Trim() -split [IO.Path]::PathSeparator
+  $installed = $null
   foreach ($dir in $candidateDirs) {
     if ([string]::IsNullOrWhiteSpace($dir)) {
       continue
     }
     $candidateUv = Join-Path $dir "uv.exe"
     if (Test-Path -LiteralPath $candidateUv -PathType Leaf) {
-      return @{ Exe = $candidateUv; Args = @() }
+      $installed = $candidateUv
+      break
     }
   }
-
-  $userBase = (& $python.Exe @($python.Args + @("-c", "import site; print(site.USER_BASE)"))).Trim()
-  $foundUv = Get-ChildItem -Path $userBase -Filter "uv.exe" -Recurse -File -ErrorAction SilentlyContinue |
-    Select-Object -First 1
-  if ($null -ne $foundUv) {
-    return @{ Exe = $foundUv.FullName; Args = @() }
+  if ($null -eq $installed) {
+    $userBase = (& $python.Exe @($python.Args + @("-c", "import site; print(site.USER_BASE)"))).Trim()
+    $foundUv = Get-ChildItem -Path $userBase -Filter "uv.exe" -Recurse -File -ErrorAction SilentlyContinue |
+      Select-Object -First 1
+    if ($null -ne $foundUv) {
+      $installed = $foundUv.FullName
+    }
   }
-
-  Fail "uv installed but uv.exe was not found on PATH or under $userBase."
+  if ($null -eq $installed) {
+    Fail "uv installed but uv.exe was not found under the Python user scripts directory."
+  }
+  $reported = Get-UvVersion $installed
+  if ($reported -ne $uvVersion) {
+    Fail "the installed uv ($installed) reports '$reported', HERMES_UV_VERSION pins $uvVersion."
+  }
+  return @{ Exe = $installed; Args = @() }
 }
 
 function Invoke-Uv {
@@ -388,8 +440,8 @@ if (!(Test-Path -LiteralPath (Join-Path $agentDir "hermes_cli\web_dist\index.htm
   Fail "web_dist missing after build."
 }
 
-Log "installing standalone CPython 3.11"
-Invoke-Uv $uv @("python", "install", "3.11") @{
+Log "installing standalone CPython $pythonVersion"
+Invoke-Uv $uv @("python", "install", $pythonVersion) @{
   UV_PYTHON_INSTALL_DIR = (Join-Path $out "python")
   UV_PYTHON_INSTALL_BIN = "0"
   UV_NO_CONFIG = "1"
@@ -417,6 +469,10 @@ if (((Get-Item -LiteralPath $currentPythonRoot).Attributes -band [IO.FileAttribu
 $py = Join-Path $pythonRoot "current\python.exe"
 if (!(Test-Path -LiteralPath $py -PathType Leaf)) {
   Fail "bundled python missing at $py."
+}
+$installedPython = (& $py -c "import platform; print(platform.python_version())").Trim()
+if ($installedPython -ne $pythonVersion) {
+  Fail "bundled CPython is $installedPython, scripts/hermes-runtime-pins.env pins $pythonVersion."
 }
 
 Log "installing python deps"

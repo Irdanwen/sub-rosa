@@ -124,3 +124,60 @@ fn a_type_checker_runs_only_as_the_base_configures_it() {
     std::fs::write(tree.join("node_modules/typescript/bin/tsc"), "").unwrap();
     assert!(tsc());
 }
+
+/// The clean tree lends the run's dependency folders by symbolic link. Where
+/// the platform gives none without a privilege (`cfg(not(unix))`), `build`
+/// refuses, with the system's words, instead of judging a tree that lacks its
+/// dependencies as if it had them. On Unix the same call lays the link, so the
+/// harness itself is proved on both.
+#[test]
+fn lent_dependencies_are_laid_by_link_or_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir_all(project.join("node_modules")).unwrap();
+    std::fs::write(project.join("app.py"), "x = 1\n").unwrap();
+    std::fs::write(project.join("node_modules/dep.js"), "1\n").unwrap();
+    let store = crate::code::timeline::Store::open(&dir.path().join("store"), &project).unwrap();
+    let start = store.snapshot().unwrap();
+    let opening = crate::code::auto::lock::Opening {
+        root: project,
+        listed: Default::default(),
+        truncated: false,
+        linked: Vec::new(),
+        deps: vec![("node_modules".to_string(), "print".to_string())],
+        tracked: None,
+        ignored: Default::default(),
+    };
+    let inputs = Inputs {
+        store: &store,
+        start: &start,
+        now: &start,
+        opening: &opening,
+        profile: &dir.path().join("profile.sb"),
+        work: dir.path(),
+        with_run_files: false,
+        deadline: Duration::from_secs(60),
+        left_out: &[],
+    };
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(&tree).unwrap();
+    let built = build(&inputs, &tree, false, true, &Guard::default());
+    #[cfg(unix)]
+    {
+        assert!(built.is_ok(), "the link is laid on Unix");
+        assert!(tree.join("node_modules").exists());
+    }
+    #[cfg(not(unix))]
+    match built {
+        Err(BuildError::System(why, detail)) => {
+            assert!(why.contains("lent dependencies"), "{why}");
+            assert!(detail.contains("symlink"), "{detail}");
+            assert!(
+                !tree.join("node_modules").exists(),
+                "no tree without its dependencies"
+            );
+        }
+        Err(BuildError::Shape(shapes)) => panic!("a shape, not a system refusal: {shapes:?}"),
+        Ok(_) => panic!("a tree without its dependencies was judged as if it had them"),
+    }
+}

@@ -80,6 +80,30 @@ jobs:
       - name: HUD windows load only their own chunks
         run: node scripts/check-window-chunks.mjs
 
+  # The release's package check (scripts/check-release-package.py) has its own
+  # test; nothing ran it, so a change to the script or to the paths it mirrors
+  # (runtime_layout.rs) could break it unseen. One job per host: the check
+  # executes a Python only where the package can run, and reads it elsewhere.
+  release-package-check:
+    name: Release package check (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Test the release package check
+        run: python -I scripts/test_check_release_package.py
+
   # Biome enforces JS/TS/JSON/CSS formatting + linting for src/ and scripts/.
   # `pnpm check` fails on formatting drift, lint errors, and banned imports
   # (the icons-central-only spec bans lucide via noRestrictedImports).

@@ -36,6 +36,13 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out_parent="$root/.tauri-hermes"
 out="$out_parent/hermes"
+# The exact CPython, pinned once for every platform (scripts/hermes-runtime-pins.env).
+# The same grammar as the Windows script and check-release-package.py: a line is
+# exactly `KEY=1.2.3` (a CR from a CRLF checkout is dropped, nothing else).
+python_version="$(tr -d '\r' <"$root/scripts/hermes-runtime-pins.env" | sed -n 's/^HERMES_PYTHON_VERSION=\([0-9][0-9.]*\)$/\1/p')"
+if ! [[ "$python_version" =~ ^3\.11\.[0-9]+$ ]]; then
+  printf '[bundle-hermes] no HERMES_PYTHON_VERSION=3.11.N in scripts/hermes-runtime-pins.env\n' >&2; exit 1
+fi
 bridge_rs="$root/src-tauri/src/hermes_bridge.rs"
 
 log() { printf '\033[1;34m[bundle-hermes]\033[0m %s\n' "$*"; }
@@ -96,6 +103,7 @@ bundle_is_reusable() {
   [ "$(cat "$out/PIN")" = "$commit" ] || return 1
   [ -x "$out/bin/hermes" ] || return 1
   [ -x "$out/python/current/bin/python3.11" ] || return 1
+  [ "$("$out/python/current/bin/python3.11" -c 'import platform; print(platform.python_version())' 2>/dev/null)" = "$python_version" ] || return 1
   [ -d "$out/hermes-agent" ] || return 1
   [ -f "$out/hermes-agent/hermes_cli/web_dist/index.html" ] || return 1
 }
@@ -369,10 +377,14 @@ rm -rf "$out/hermes-agent/node_modules" \
 [ -f "$out/hermes-agent/hermes_cli/web_dist/index.html" ] || die "web_dist missing after build"
 
 # ---- relocatable CPython + hash-verified deps --------------------------------
-log "installing standalone CPython 3.11"
+log "installing standalone CPython $python_version"
 UV_PYTHON_INSTALL_DIR="$out/python" UV_PYTHON_INSTALL_BIN=0 UV_NO_CONFIG=1 \
-  "$uv_cmd" python install 3.11 >/dev/null
+  "$uv_cmd" python install "$python_version" >/dev/null \
+  || die "uv $("$uv_cmd" --version) cannot install CPython $python_version: upgrade uv (brew upgrade uv)"
 place_python
+installed_python="$("$py" -c 'import platform; print(platform.python_version())')"
+[ "$installed_python" = "$python_version" ] \
+  || die "bundled CPython is $installed_python, scripts/hermes-runtime-pins.env pins $python_version"
 
 log "installing python deps (uv sync --extra all --locked)"
 # Same tiers as install.sh "python-deps": the hash-verified lockfile sync

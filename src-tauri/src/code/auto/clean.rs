@@ -1059,6 +1059,18 @@ fn build(
                     error.to_string(),
                 )
             })?;
+            // Dependencies are lent by a symlink, which Windows does not give
+            // without a privilege. Auto is never offered there, but a tree
+            // without its dependencies must not be judged as if it had them.
+            #[cfg(not(unix))]
+            {
+                let _ = &lent;
+                return Err(system(
+                    crate::tr!("the lent dependencies could not be laid in the clean tree"),
+                    "dependencies are lent by symlink, which this platform does not offer"
+                        .to_string(),
+                ));
+            }
         }
     }
     if !shapes.is_empty() {
