@@ -470,3 +470,70 @@ fn each_home_is_read_under_its_own_reader() {
     );
     assert_eq!(reader_for(&table, Path::new("/data/other")), None);
 }
+
+// ---- the glue that only a running app can run ----
+
+/// The lines that take the app's handle (`Live`, the stop of a hand over, the
+/// check before a branch) cannot run in a test: no `AppHandle` exists outside
+/// a running app, and the mutants on them survived the three passes before.
+/// What a test CAN hold is what each line says, so each is read in the source
+/// of the file, with its whitespace removed, once (X2, pass 5, B-a and the
+/// survivors R1, R2, R10, R11, MN1, MN2, MC2). A rename or a reorder trips it
+/// on purpose: the person who changes the line reads why it is held.
+#[test]
+fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
+    fn squeezed(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+    let runtime = squeezed(include_str!("code_runtime.rs"));
+    let commands = squeezed(include_str!("../code/meeting/commands.rs"));
+    let held = |source: &str, line: &str, what: &str| {
+        assert_eq!(source.matches(&squeezed(line)).count(), 1, "{what}");
+    };
+    // `Live` asks the code service about the chat it was given, and answers
+    // for the chat's runtime as `Plain` does.
+    held(
+        &runtime,
+        "crate::code_review::followed_run(self.app, session.0).await",
+        "Live::followed_run asks about the chat's own id",
+    );
+    held(
+        &runtime,
+        "fn own_runtime_possible(&self) -> bool {\n Plain(self.app).own_runtime_possible()\n }",
+        "Live::own_runtime_possible is Plain's answer",
+    );
+    held(
+        &runtime,
+        "fn own_runtime_possible(&self) -> bool {\n possible()\n }",
+        "Plain::own_runtime_possible is the platform's answer",
+    );
+    // The two homes of a hand over, each named once and in its place; the
+    // sandboxed home's reader is made for the sandboxed home.
+    held(
+        &runtime,
+        "sandboxed: &sandboxed,\n home: &home,\n reader: &reader,\n };\n take_in(",
+        "start hands over from the sandboxed home into the run's home",
+    );
+    held(
+        &runtime,
+        "let homes = Homes {\n sandboxed: &sandboxed,\n home,\n reader: &reader,\n };",
+        "give_back returns from the run's home into the sandboxed home",
+    );
+    held(
+        &runtime,
+        "homes.readers(|sandboxed| sandboxed_reader(app, sandboxed))",
+        "the table of readers is built by the one function",
+    );
+    assert_eq!(runtime.matches("readers_on(app,").count(), 2);
+    // The check before a branch is answered, for the chat asked about.
+    held(
+        &commands,
+        "Branched::Check => return may_branch_check(&app, &request.source_session_id).await,",
+        "the check is returned, not allowed",
+    );
+    held(
+        &commands,
+        "may_branch_with(\n &crate::hermes_bridge::code_runtime::Plain(app),\n source_session_id,\n )",
+        "the check asks about the chat's own id",
+    );
+}
