@@ -84,6 +84,11 @@ pub fn is_output_name(name: &str) -> bool {
 /// the file where it is (it goes with the run) and is said in `left_out`.
 #[must_use]
 pub fn keep(run_tmp: &Path, data_dir: &Path) -> Kept {
+    keep_within(run_tmp, data_dir, MAX_KEPT_FILES, MAX_KEPT_TOTAL)
+}
+
+/// [`keep`] with the bounds of count and total weight named (the tests').
+fn keep_within(run_tmp: &Path, data_dir: &Path, max_files: usize, max_total: u64) -> Kept {
     let mut kept = Kept::default();
     let Some(label) = run_tmp.file_name().and_then(|name| name.to_str()) else {
         return kept;
@@ -127,9 +132,9 @@ pub fn keep(run_tmp: &Path, data_dir: &Path) -> Kept {
             ));
             continue;
         }
-        if kept.copied.len() >= MAX_KEPT_FILES {
+        if kept.copied.len() >= max_files {
             kept.left_out.push(format!(
-                "More than {MAX_KEPT_FILES} kept outputs: the rest were not copied."
+                "More than {max_files} kept outputs: the rest were not copied."
             ));
             break;
         }
@@ -146,10 +151,10 @@ pub fn keep(run_tmp: &Path, data_dir: &Path) -> Kept {
             ));
             continue;
         }
-        if total.saturating_add(size) > MAX_KEPT_TOTAL {
+        if total.saturating_add(size) > max_total {
             kept.left_out.push(format!(
                 "The run's kept outputs pass {} MiB: {name} and the rest were not copied.",
-                MAX_KEPT_TOTAL / (1024 * 1024)
+                max_total / (1024 * 1024)
             ));
             break;
         }
@@ -379,6 +384,29 @@ mod tests {
             keep(&tmp, data.path()).copied,
             vec!["exact.txt".to_string()]
         );
+    }
+
+    #[test]
+    fn the_count_and_the_total_weight_of_a_runs_copies_are_bounded() {
+        let (_dir, tmp, data) =
+            run_with(&[("a.txt", b"1234"), ("b.txt", b"1234"), ("c.txt", b"1234")]);
+        // Two files at most: the third is left out, said.
+        let kept = keep_within(&tmp, data.path(), 2, 1024);
+        assert_eq!(kept.copied, vec!["a.txt".to_string(), "b.txt".to_string()]);
+        assert!(kept
+            .left_out
+            .iter()
+            .any(|said| said.contains("More than 2")));
+        // Exactly the bound is kept, one byte over is not.
+        let (_dir, tmp, data) = run_with(&[("a.txt", b"1234"), ("b.txt", b"1234")]);
+        let kept = keep_within(&tmp, data.path(), 10, 8);
+        assert_eq!(kept.copied.len(), 2, "{:?}", kept.left_out);
+        let (_dir, tmp, data) = run_with(&[("a.txt", b"1234"), ("b.txt", b"12345")]);
+        let kept = keep_within(&tmp, data.path(), 10, 8);
+        assert_eq!(kept.copied, vec!["a.txt".to_string()]);
+        assert!(kept.left_out.iter().any(|said| said.contains("b.txt")));
+        // The public bounds are the documented ones.
+        assert_eq!((MAX_KEPT_FILES, MAX_KEPT_TOTAL), (200, 128 * 1024 * 1024));
     }
 
     #[test]
