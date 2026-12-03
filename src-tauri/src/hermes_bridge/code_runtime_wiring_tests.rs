@@ -485,7 +485,10 @@ fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
     fn squeezed(text: &str) -> String {
         text.chars().filter(|c| !c.is_whitespace()).collect()
     }
-    let runtime = squeezed(include_str!("code_runtime.rs"));
+    // The runtime's own file, and the one holding what a hand over takes
+    // from the app (`Seam::of`, the give back's guard): one text.
+    let runtime =
+        squeezed(include_str!("code_runtime.rs")) + &squeezed(include_str!("code_runtime_seam.rs"));
     let commands = squeezed(include_str!("../code/meeting/commands.rs"));
     let held = |source: &str, line: &str, what: &str| {
         assert_eq!(source.matches(&squeezed(line)).count(), 1, "{what}");
@@ -536,7 +539,7 @@ fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
     );
     held(
         &runtime,
-        "let sandboxed = super::home_split::home_for_mode(app, false)?;\n let command",
+        "let sandboxed = super::home_split::home_for_mode(app, false)?;\n let command = super::resolve_hermes_command(app, &sandboxed)\n .await?\n .command;\n let python = PathBuf::from(super::hermes_python_command(&command));\n let reader =\n super::sandbox_profile::prepare_code_reader(app, home, &reader_file(session_id))",
         "a give back returns into the sandboxed home",
     );
     held(

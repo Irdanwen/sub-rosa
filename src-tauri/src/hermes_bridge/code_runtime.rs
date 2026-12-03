@@ -85,6 +85,9 @@ const IMPORTED_MARK: &str = ".subrosa-imported";
 /// What a run's conversation may bring back (third pass, H1, M4).
 #[path = "code_handoff.rs"]
 pub(crate) mod code_handoff;
+#[path = "code_runtime_seam.rs"]
+mod seam;
+use self::seam::{give_back_via, take_in_via, GiveBackParts, ReaderTable, Seam};
 
 /// One live Code mode runtime.
 struct CodeRuntime {
@@ -1596,34 +1599,6 @@ fn readers_on(app: &AppHandle, homes: &Homes<'_>) -> Result<Vec<(PathBuf, PathBu
     homes.readers(|sandboxed| sandboxed_reader(app, sandboxed))
 }
 
-/// The table of both homes' readers, as a hand over or a give back reads it.
-type ReaderTable = Vec<(PathBuf, PathBuf)>;
-
-/// What a hand over or a give back takes from a running app, and nothing
-/// else: the table of both homes' readers, and the admin script over a
-/// Python and that table. Given to [`take_in_via`] and [`give_back_via`], so
-/// a test runs everything around them with its own (X2, final, B-f); the
-/// only lines no test can run are the two in [`Seam::of`].
-struct Seam<'a> {
-    readers: Box<dyn Fn(&Homes<'_>) -> Result<ReaderTable, AppError> + Send + Sync + 'a>,
-    admin: Box<dyn Fn(&Path, ReaderTable) -> Admin + Send + Sync + 'a>,
-}
-
-#[cfg(target_os = "macos")]
-impl<'a> Seam<'a> {
-    /// The app's own: each home read under its reader, by the runtime's
-    /// admin script on the Python given.
-    fn of(app: &'a AppHandle) -> Self {
-        Self {
-            readers: Box::new(move |homes| readers_on(app, homes)),
-            admin: Box::new(|python, readers| {
-                let python = python.to_path_buf();
-                Arc::new(move |home, request| admin_with(&python, &readers, home, request))
-            }),
-        }
-    }
-}
-
 /// The conversation, out of the sandboxed home and into the run's home,
 /// by the runtime's own export and import, each under its home's reader;
 /// what was given recorded outside every jail (third pass, H1), then the
@@ -1638,23 +1613,6 @@ async fn take_in(
     session: SessionId<'_>,
 ) -> Result<(), AppError> {
     take_in_via(&Seam::of(app), data_dir, homes, python, run, session).await
-}
-
-/// The hand over of [`take_in`], the app's two steps given by a [`Seam`]:
-/// the readers are asked for these homes and a failure to make them ends the
-/// hand over before anything moves, and the admin script is made over the
-/// Python and the table asked for, never an emptier one.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-async fn take_in_via(
-    seam: &Seam<'_>,
-    data_dir: &Path,
-    homes: &Homes<'_>,
-    python: &Path,
-    run: RunId<'_>,
-    session: SessionId<'_>,
-) -> Result<(), AppError> {
-    let admin = (seam.admin)(python, (seam.readers)(homes)?);
-    take_in_core(admin, data_dir, homes, run, session).await
 }
 
 /// The runtime's admin script on a home, as the hand over calls it.
@@ -1733,53 +1691,6 @@ async fn give_back(
         })
     };
     give_back_via(&Seam::of(app), prepare, data_dir, home, run, session).await
-}
-
-/// What a give back prepares once it knows the home holds a conversation
-/// that was taken in: the sandboxed home, the Python that runs the admin
-/// script, and the reader of the run's home.
-struct GiveBackParts {
-    sandboxed: PathBuf,
-    python: PathBuf,
-    reader: PathBuf,
-}
-
-/// The give back of [`give_back`], the app's steps given: nothing is
-/// prepared, asked or moved for a home the app never took a conversation
-/// into (the mark of its take in is the one thing that says so), and
-/// `Ok(None)` is what it says. Else the parts are prepared, then the readers
-/// are asked for the homes they name, then the admin script is made over
-/// the Python and the table asked for.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-async fn give_back_via<Prepare, Prepared>(
-    seam: &Seam<'_>,
-    prepare: Prepare,
-    data_dir: &Path,
-    home: &Path,
-    run: RunId<'_>,
-    session: SessionId<'_>,
-) -> Result<Option<code_handoff::Returned>, AppError>
-where
-    Prepare: FnOnce() -> Prepared,
-    Prepared: std::future::Future<Output = Result<GiveBackParts, AppError>>,
-{
-    if !home.join(IMPORTED_MARK).is_file() {
-        return Ok(None);
-    }
-    let GiveBackParts {
-        sandboxed,
-        python,
-        reader,
-    } = prepare().await?;
-    let homes = Homes {
-        sandboxed: &sandboxed,
-        home,
-        reader: &reader,
-    };
-    let admin = (seam.admin)(&python, (seam.readers)(&homes)?);
-    give_back_core(admin, data_dir, &homes, run, session)
-        .await
-        .map(Some)
 }
 
 /// The give back of a run's conversation, with the admin script given (see
