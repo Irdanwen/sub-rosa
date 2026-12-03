@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { relativeTo, treeOf } from "../lib/code/files";
 import { nextMode, useRunMode } from "../lib/code/modes";
 import {
+  actionOf,
   codeCommands,
   codeShortcutMap,
   shortcutMayAct,
@@ -66,7 +67,7 @@ describe("the folder's tree (lot C2.6)", () => {
 describe("the keyboard map (lot C2.7)", () => {
   it("has a shortcut for each line of section 6, each with a palette command", () => {
     const shortcuts = codeShortcutMap().map((item) => item.shortcut);
-    for (const shortcut of ["J K · A R · C", "⇧Tab", "⌘↵", "Esc", "⌃`", "⌘Z", "⌘O"]) {
+    for (const shortcut of ["J K · A R · C", "⇧Tab · ⌥⇧P", "⌘↵", "Esc", "⌃`", "⌘Z", "⌘O"]) {
       expect(shortcuts).toContain(shortcut);
     }
     const ran: string[] = [];
@@ -84,6 +85,37 @@ describe("the keyboard map (lot C2.7)", () => {
     expect(shortcutOf(key({ key: "z", metaKey: true, shiftKey: true }))).toBeNull();
     expect(shortcutOf(key({ key: "o", ctrlKey: true }))).toBe("editor");
     expect(shortcutOf(key({ key: "Tab" }))).toBeNull();
+  });
+
+  it("switches the mode from anywhere with an alternative that takes no Tab (L21)", () => {
+    // ⌥⇧P, read by its physical key (Option changes the character).
+    const chord = key({ key: "∏", code: "KeyP", altKey: true, shiftKey: true });
+    expect(shortcutOf(chord)).toBe("mode-anywhere");
+    expect(shortcutOf(key({ key: "P", code: "KeyP", altKey: true, shiftKey: true }))).toBe(
+      "mode-anywhere",
+    );
+    // Without Option, without Shift, or with a command key, it is not.
+    expect(shortcutOf(key({ key: "P", code: "KeyP", shiftKey: true }))).toBeNull();
+    expect(shortcutOf(key({ key: "p", code: "KeyP", altKey: true }))).toBeNull();
+    expect(
+      shortcutOf(key({ key: "P", code: "KeyP", altKey: true, shiftKey: true, metaKey: true })),
+    ).toBeNull();
+    expect(
+      shortcutOf(key({ key: "P", code: "KeyP", altKey: true, shiftKey: true, ctrlKey: true })),
+    ).toBeNull();
+    // It acts in the composer, on a button and on the page, while ⇧Tab
+    // still leaves the focus's way back alone.
+    const field = document.createElement("textarea");
+    const button = document.createElement("button");
+    expect(shortcutMayAct("mode-anywhere", field)).toBe(true);
+    expect(shortcutMayAct("mode-anywhere", button)).toBe(true);
+    expect(shortcutMayAct("mode-anywhere", document.body)).toBe(true);
+    expect(shortcutMayAct("mode", field)).toBe(false);
+    expect(actionOf("mode-anywhere")).toBe("mode");
+    expect(actionOf("mode")).toBe("mode");
+    expect(actionOf("approve")).toBe("approve");
+    // The map names it beside ⇧Tab, for the palette.
+    expect(codeShortcutMap().find((item) => item.id === "mode")?.shortcut).toBe("⇧Tab · ⌥⇧P");
   });
 
   it("leaves a field its own keys, and ⇧Tab to the focus", () => {

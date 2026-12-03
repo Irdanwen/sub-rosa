@@ -8,7 +8,7 @@
  * |---|---|---|
  * | ⌘K | the palette | the sidebar's search |
  * | J K, A R, C | move, keep, revert, comment a part | the review's buttons |
- * | ⇧Tab | Plan or Build | the run bar's mode |
+ * | ⇧Tab, ⌥⇧P | Plan or Build | the run bar's mode |
  * | ⌘↵ | approve once | the card's "Approve once" |
  * | Esc | stop the assistant | the composer's Stop |
  * | ⌃` | your terminal | the session bar's Terminal |
@@ -16,7 +16,10 @@
  * | ⌘O | open in your editor | the viewer's "Open in…" |
  *
  * A key that a field needs is left to it: ⌘Z undoes typing, and ⇧Tab moves
- * the focus back, whenever a field or a control has the focus.
+ * the focus back, whenever a field or a control has the focus. The mode has
+ * a second key that takes nothing from the focus, ⌥⇧P, which acts from the
+ * composer too (L21): ⇧Tab alone could never reach it from where a person
+ * types.
  */
 
 import { t } from "../i18n";
@@ -42,7 +45,7 @@ export function codeShortcutMap(): CodeShortcut[] {
     {
       id: "mode",
       label: t("Switch between Plan and Build"),
-      shortcut: "⇧Tab",
+      shortcut: "⇧Tab · ⌥⇧P",
       keywords: "mode plan build auto",
     },
     { id: "approve", label: t("Approve once"), shortcut: "⌘↵", keywords: "approval allow" },
@@ -97,21 +100,28 @@ export function shortcutOf(event: KeyboardEvent): string | null {
     return "terminal";
   }
   if (event.key === "Tab" && event.shiftKey && !command && !event.altKey) return "mode";
+  // By the physical key: Option turns P into another character on a Mac.
+  if (event.code === "KeyP" && event.altKey && event.shiftKey && !command) return "mode-anywhere";
   if (command && event.key === "Enter") return "approve";
   if (command && !event.shiftKey && event.key.toLowerCase() === "z") return "rewind";
   if (command && !event.shiftKey && event.key.toLowerCase() === "o") return "editor";
   return null;
 }
 
-/** Whether `shortcut` may act with the focus where it is. ⌃` and ⌘O act
+/** Whether `shortcut` may act with the focus where it is. ⌃`, ⌘O and ⌥⇧P act
  * everywhere; ⌘Z and ⌘↵ leave a field its own; ⇧Tab acts only when nothing
  * has the focus, so it never takes the focus's way back. */
 export function shortcutMayAct(shortcut: string, target: EventTarget | null): boolean {
-  if (shortcut === "terminal" || shortcut === "editor") return true;
+  if (shortcut === "terminal" || shortcut === "editor" || shortcut === "mode-anywhere") return true;
   if (shortcut === "mode") {
     return !(target instanceof HTMLElement) || target === document.body;
   }
   return !focusTakesKeys(target);
+}
+
+/** The action (and palette command) a shortcut runs: ⌥⇧P is the mode's. */
+export function actionOf(shortcut: string): string {
+  return shortcut === "mode-anywhere" ? "mode" : shortcut;
 }
 
 /** The step ⌘Z goes back to: the one before the last that stands. */

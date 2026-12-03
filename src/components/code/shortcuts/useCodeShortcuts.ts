@@ -3,6 +3,7 @@ import { clearContextualCommands, setContextualCommands } from "../../../lib/con
 import { openDock, toggleDock } from "../../../lib/code/dock";
 import { nextMode, useRunMode } from "../../../lib/code/modes";
 import {
+  actionOf,
   codeCommands,
   pendingApproveOnce,
   type ShortcutActions,
@@ -73,7 +74,7 @@ export function useCodeShortcuts({
       if (shortcut === "approve" && !pendingApproveOnce()) return;
       event.preventDefault();
       event.stopPropagation();
-      actions.current[shortcut]?.();
+      actions.current[actionOf(shortcut)]?.();
     };
     // Capture: the person's terminal would take ⌃` for itself otherwise.
     window.addEventListener("keydown", onKey, true);
