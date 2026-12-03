@@ -637,7 +637,15 @@ async fn a_runs_proxy_counts_its_own_completions_apart_from_the_rest_of_the_app(
     .unwrap();
     let meter = BudgetMeter::new(1.0, 0.0, cache_stats::CacheStats::default());
     let (port, token) = (proxy.port, proxy.token.clone());
-    let body = r#"{"model":"m","messages":[{"role":"user","content":"x"}]}"#;
+    // The proxy fails closed when it cannot read the marks of the secret
+    // sessions: their folder is the test's own, as the app's data folder is
+    // in the app (without it the NUC refused with a 403).
+    let marks = tempfile::tempdir().unwrap();
+    crate::code::rules::secret_sessions::use_dir(marks.path());
+    let body = format!(
+        r#"{{"model":"c76-run-model","messages":[{{"role":"user","content":"proof {}"}}]}}"#,
+        uuid::Uuid::new_v4()
+    );
     // The app meters a chat's completion of its own, outside the run.
     cache_stats::record(TurnUsage {
         prompt_tokens: 100,
@@ -648,7 +656,7 @@ async fn a_runs_proxy_counts_its_own_completions_apart_from_the_rest_of_the_app(
     });
     let status = tokio::task::spawn_blocking({
         let token = token.clone();
-        move || post(port, &token, body)
+        move || post(port, &token, &body)
     })
     .await
     .unwrap();
