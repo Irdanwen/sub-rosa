@@ -129,8 +129,14 @@ fn waits_for(snapshot: &ledger::Snapshot, place_wait: bool) -> Value {
         let (chats, team) = crate::hermes_bridge::code_runtime::places();
         return json!({"kind": "place", "chats": chats, "team": team});
     }
+    // A refusal that does not pass is said as such, not as a wait (B2), and
+    // the cause is a sentence the catalog knows when the app knows it (B4).
     match unstarted.first() {
-        Some(why) => json!({"kind": "start", "why": cut(why, 300)}),
+        Some(said) => {
+            let cause = super::causes::of(said);
+            let kind = if cause.permanent { "refused" } else { "start" };
+            json!({"kind": kind, "why": cut(&cause.why, 300)})
+        }
         None => Value::Null,
     }
 }

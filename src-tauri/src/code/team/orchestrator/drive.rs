@@ -8,7 +8,7 @@
 //! promise and no bare task holds the work (ADR-0018): what is in flight is
 //! a row, and whether this process is the one making the call is [`live`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -71,6 +71,32 @@ pub fn mark_live_for(line_id: &str, deadline: Duration) {
 
 fn unmark(line_id: &str) {
     live_set().remove(line_id);
+}
+
+/// The claims whose turn was made and handed back to the window (lot C7.6,
+/// pass 4, B1): the only reports of "not started" the loop believes. A claim
+/// is handed back once; a duplicate or late report of the same claim finds
+/// nothing and changes nothing, so it cannot re-arm a line that was handed
+/// again and is running. Memory, like what is alive.
+static HANDED_BACK: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+fn handed_back_set() -> MutexGuard<'static, HashSet<String>> {
+    HANDED_BACK.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A window claimed the turn of `line_id`: nothing of an earlier claim is
+/// left to be reported.
+pub(super) fn claim_taken(line_id: &str) {
+    handed_back_set().remove(line_id);
+}
+
+/// The turn of `line_id` was made and its output is handed to the window.
+pub(super) fn claim_handed_back(line_id: &str) {
+    handed_back_set().insert(line_id.to_string());
+}
+
+fn take_handed_back(line_id: &str) -> bool {
+    handed_back_set().remove(line_id)
 }
 
 /// The turns whose line is written and whose window could not be reached
@@ -951,6 +977,25 @@ async fn kept_unstarted(
         why
     };
     ledger::mark_unstarted(pool, &line.id, &why).await?;
+    let cause = super::causes::of(&why);
+    if cause.permanent {
+        // The same refusal comes back every time: tried a few times, then
+        // said and stopped, not retried every minute for ever (B2). Nothing
+        // was billed.
+        let tries = ledger::line(pool, &line.id)
+            .await?
+            .and_then(|line| line.detail["unstartedTimes"].as_u64())
+            .unwrap_or(0);
+        if tries >= super::causes::MAX_REFUSED_TRIES {
+            give_up(pool, &line.id, &why).await;
+            let drove = stop(pool, &line.mandate_id, cause.why).await;
+            wake_after(&line.mandate_id, &drove);
+            if matches!(drove, Drove::Stopped(_)) {
+                forget_roles_of(pool, &line.mandate_id).await;
+            }
+            return Ok(drove);
+        }
+    }
     let place = why == NO_RUNTIME_PLACE;
     let wakes = &*super::surface::WAKES;
     wakes.at(
@@ -1194,6 +1239,11 @@ pub async fn report_turn<E: Effects>(
         return Ok(Drove::Parked(line.id));
     }
     if report.not_started {
+        // Only a claim that was handed back says its turn did not start: a
+        // duplicate or a late report of it is not believed (B1).
+        if !take_handed_back(&line.id) {
+            return Ok(Drove::Parked(line.id));
+        }
         let why = report.error.as_deref().unwrap_or_default();
         return kept_unstarted(pool, &line, why).await;
     }

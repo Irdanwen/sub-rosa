@@ -44,10 +44,18 @@ function statusText(view: TeamView): string {
 /** What the team waits for, in the person's words and with its cause. The
  * desktop's loop says it (its event, then one read), never a clock here. */
 function waitText(wait: TeamWait): string {
+  // The reason is a sentence the backend catalog knows when the app knows
+  // the cause (said in the person's language), or what the refusal said.
   if (wait.kind === "start") {
     return t(
       "The team's next turn could not start yet, and nothing was billed. It will be tried again. Reason: {why}",
-      { why: wait.why },
+      { why: t(wait.why) },
+    );
+  }
+  if (wait.kind === "refused") {
+    return t(
+      "The team's next turn cannot start, and waiting will not change that. Nothing was billed. After a few tries the team stops. Reason: {why}",
+      { why: t(wait.why) },
     );
   }
   if (wait.team > 0) {
@@ -134,7 +142,7 @@ export function TeamSurface({ mandateId }: { mandateId: string }) {
       <TeamRoleBar view={view} catalog={catalog} />
       <p className="team-status" role="status">
         {statusText(view)}
-        {view.status === "failed" && view.waiting ? ` ${view.waiting}` : ""}
+        {view.status === "failed" && view.waiting ? ` ${t(view.waiting)}` : ""}
       </p>
       {view.status === "running" && view.waitsFor ? (
         <p className="team-note" data-tone="warning" role="status">

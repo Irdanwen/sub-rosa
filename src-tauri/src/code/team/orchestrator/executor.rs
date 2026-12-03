@@ -42,6 +42,7 @@
 //! is never made outside the jail.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::ledger::SeatRow;
@@ -363,6 +364,33 @@ pub(super) fn read(lines: &[String]) -> Outcome {
     out
 }
 
+/// Whether a run that failed never reached the model (lot C7.6, pass 4,
+/// M1): its proxy forwarded no completion, it brought no reply and no usage,
+/// and it says it failed. A runtime that could not be launched, a backend
+/// that did not listen, a jail that did not arm: nothing was asked of the
+/// model, so nothing was billed. The rule is closed on the other side: a run
+/// that sent ONE request is never "not started", whatever happened to it
+/// after, or the loop would stop counting what it paid for.
+#[must_use]
+pub(super) fn never_reached_the_model(out: &Outcome, forwarded: u64) -> bool {
+    forwarded == 0
+        && out.error.is_some()
+        && out.reply.is_none()
+        && out.input_tokens.is_none()
+        && out.output_tokens.is_none()
+}
+
+/// The outcome of a run that failed before any completion: the same as a
+/// turn refused before the call, with the reason the run gave.
+pub(super) fn not_started_run(out: Outcome) -> Outcome {
+    Outcome {
+        cost_usd: Some(0.0),
+        error: out.error,
+        not_started: true,
+        ..Default::default()
+    }
+}
+
 /// A turn that was refused before its run began: nothing was billed.
 fn not_started(why: impl Into<String>) -> Outcome {
     Outcome {
@@ -404,6 +432,7 @@ impl Operator for AppOperator {
                 roster: crate::code::team::roles::Roster::frozen(&call.composition, &call.seats),
             }),
             runtime: self.runtime.clone(),
+            forwarded: Arc::default(),
             #[cfg(test)]
             key: std::env::var("SUBROSA_DEV_API_KEY")
                 .ok()
@@ -423,6 +452,9 @@ impl Operator for AppOperator {
             Err(why) => return not_started(why),
         };
         let mut out = read(&run.lines);
+        if !past_deadline && never_reached_the_model(&out, run.forwarded) {
+            return not_started_run(out);
+        }
         if past_deadline {
             out.incomplete = true;
             out.cost_usd = None;
@@ -532,6 +564,7 @@ pub async fn claim(pool: &SqlitePool, line_id: &str) -> Result<TurnRequest, AppE
             "This turn is already being made.",
         ));
     }
+    super::drive::claim_taken(&line.id);
     Ok(TurnRequest {
         line_id: line.id.clone(),
         mandate_id: line.mandate_id.clone(),
@@ -581,6 +614,7 @@ pub async fn run_claimed<O: Operator>(
         &request,
     )
     .await;
+    super::drive::claim_handed_back(&request.line_id);
     Ok(report.into())
 }
 

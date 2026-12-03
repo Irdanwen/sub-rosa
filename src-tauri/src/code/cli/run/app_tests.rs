@@ -34,6 +34,7 @@ fn host() -> AppHost {
         stops,
         team: None,
         runtime: None,
+        forwarded: Default::default(),
         key: None,
     }
 }

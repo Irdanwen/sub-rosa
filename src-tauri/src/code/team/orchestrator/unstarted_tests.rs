@@ -21,13 +21,13 @@ use super::turns::{TurnReport, TurnRequest};
 use super::{Outcome as Ended, State, Status};
 use crate::hermes_bridge::code_runtime::{take_team_place, MAX_TEAM_RUNTIMES};
 
-fn declared(_model: &str) -> Option<String> {
+pub(super) fn declared(_model: &str) -> Option<String> {
     None
 }
 
 /// What the window sends back to `code_team_loop_report`, from what the
 /// command `code_team_turn` answered.
-fn report_of(line_id: &str, out: super::executor::TurnOutput) -> TurnReport {
+pub(super) fn report_of(line_id: &str, out: super::executor::TurnOutput) -> TurnReport {
     TurnReport {
         line_id: line_id.into(),
         reply: out.reply,
@@ -41,7 +41,7 @@ fn report_of(line_id: &str, out: super::executor::TurnOutput) -> TurnReport {
 }
 
 /// Every place the team may hold, held.
-async fn hold_the_places() -> Vec<crate::hermes_bridge::code_runtime::TeamPlace> {
+pub(super) async fn hold_the_places() -> Vec<crate::hermes_bridge::code_runtime::TeamPlace> {
     let mut held = Vec::new();
     while let Some(place) = take_team_place().await {
         held.push(place);
@@ -50,7 +50,7 @@ async fn hold_the_places() -> Vec<crate::hermes_bridge::code_runtime::TeamPlace>
     held
 }
 
-async fn the_line(pool: &SqlitePool, id: &str) -> ledger::Line {
+pub(super) async fn the_line(pool: &SqlitePool, id: &str) -> ledger::Line {
     ledger::line(pool, id).await.unwrap().unwrap()
 }
 
@@ -59,7 +59,7 @@ async fn spent(pool: &SqlitePool, mandate: &str) -> f64 {
 }
 
 /// An operator that says the run never began, for a reason of its own.
-struct Refuses(&'static str);
+pub(super) struct Refuses(pub(super) &'static str);
 
 impl Operator for Refuses {
     async fn run(&self, _call: &Call) -> Outcome {
@@ -82,7 +82,7 @@ async fn made_by<O: Operator>(
         .unwrap()
 }
 
-async fn quiet<F: Future>(work: F) -> F::Output {
+pub(super) async fn quiet<F: Future>(work: F) -> F::Output {
     let _alone = places().lock().await;
     work.await
 }

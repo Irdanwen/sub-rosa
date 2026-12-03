@@ -196,7 +196,19 @@ pub fn run_snapshot(ledger: &RunLedger) -> CacheStats {
 
 /// Applies `change` to the process's ledger and to `run`'s.
 fn count(run: Option<&RunLedger>, change: impl Fn(&mut CacheStats)) {
-    if let Ok(mut stats) = LEDGER.lock() {
+    count_on(&LEDGER, run, change);
+}
+
+/// [`count`], on the ledger `process` stands for: the process's own in the
+/// app, a ledger of its own in a test, so that what the process's counts is
+/// read exactly and not against what the other tests add meanwhile (lot
+/// C7.6, pass 4, B5).
+fn count_on(
+    process: &Mutex<CacheStats>,
+    run: Option<&RunLedger>,
+    change: impl Fn(&mut CacheStats),
+) {
+    if let Ok(mut stats) = process.lock() {
         change(&mut stats);
     }
     if let Some(Ok(mut stats)) = run.map(|run| run.lock()) {
@@ -495,5 +507,23 @@ mod tests {
         assert!(all.turns >= before.turns + 3);
         assert!(all.prompt_tokens >= before.prompt_tokens + 60);
         assert!(super::current_run().is_none(), "the scope ended");
+    }
+
+    /// What a completion counts, exactly: in the process's ledger and in its
+    /// run's, once each; and, with no run, in the process's alone. Read on a
+    /// ledger of the test's own, so no other test adds to it meanwhile.
+    #[test]
+    fn a_completion_is_counted_once_in_the_process_and_once_in_its_run() {
+        use std::sync::Mutex;
+        let process = Mutex::new(super::CacheStats::default());
+        let run = super::new_run_ledger();
+        let add = |stats: &mut super::CacheStats| stats.add(turn(20, 5));
+        super::count_on(&process, Some(&run), add);
+        super::count_on(&process, Some(&run), add);
+        super::count_on(&process, None, add);
+        let all = *process.lock().unwrap();
+        assert_eq!((all.turns, all.prompt_tokens), (3, 60));
+        let own = super::run_snapshot(&run);
+        assert_eq!((own.turns, own.prompt_tokens), (2, 40));
     }
 }
