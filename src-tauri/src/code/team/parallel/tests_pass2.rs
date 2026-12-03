@@ -680,7 +680,7 @@ fn packed_refs_are_kept_entry_by_entry_with_their_header_and_their_digest() {
     assert_eq!(got["packed-refs#header"], HEADER);
     assert_eq!(got["packed-refs:refs/heads/a"], format!("{OID}^{OID2}"));
     assert_eq!(got["packed-refs:refs/tags/t"], OID2);
-    assert_eq!(got["packed-refs"].len(), 64);
+    assert_eq!(got["packed-refs#order"], "refs/heads/a\nrefs/tags/t");
 }
 
 #[test]
@@ -719,14 +719,19 @@ fn a_changed_header_a_reordered_file_and_a_foreign_entry_are_all_seen() {
     .unwrap();
     assert_eq!(
         watch::print_changes(&base, &header, &[]),
-        vec!["packed-refs#header".to_string()]
+        vec!["packed-refs".to_string(), "packed-refs#header".to_string()]
     );
-    // Same entries in another order: no entry differs, the whole file does.
+    // Same entries in another order (a header without `sorted`): no entry
+    // differs, the whole file does.
+    let loose = "# pack-refs with: peeled";
+    let base_loose =
+        packed_print(format!("{loose}\n{OID} refs/heads/a\n{OID2} refs/heads/b\n").as_bytes())
+            .unwrap();
     let reordered =
-        packed_print(format!("{HEADER}\n{OID2} refs/heads/b\n{OID} refs/heads/a\n").as_bytes())
+        packed_print(format!("{loose}\n{OID2} refs/heads/b\n{OID} refs/heads/a\n").as_bytes())
             .unwrap();
     assert_eq!(
-        watch::print_changes(&base, &reordered, &[]),
+        watch::print_changes(&base_loose, &reordered, &[]),
         vec!["packed-refs".to_string()]
     );
     // An excused entry explains the digest, and nothing else.
@@ -739,7 +744,10 @@ fn a_changed_header_a_reordered_file_and_a_foreign_entry_are_all_seen() {
     );
     assert_eq!(
         watch::print_changes(&base, &moved, &[]),
-        vec!["packed-refs:refs/heads/b".to_string()]
+        vec![
+            "packed-refs".to_string(),
+            "packed-refs:refs/heads/b".to_string()
+        ]
     );
 }
 
@@ -783,4 +791,104 @@ fn a_giant_packed_refs_is_refused_not_read() {
     std::fs::write(dir.path().join("packed-refs"), text).unwrap();
     let why = watch::git_print(dir.path()).unwrap_err();
     assert!(why.contains("too large"), "{why}");
+}
+
+// --- The net of the packed refs: the file rebuilt, without the refs the app moved ----------------
+
+const OID3: &str = "3333333333333333333333333333333333333333";
+
+#[test]
+fn packed_refs_that_cannot_be_read_back_as_written_are_refused() {
+    let sorted = format!("{HEADER}\n{OID} refs/heads/b\n{OID} refs/heads/a\n");
+    let unsorted_without_the_word =
+        format!("# pack-refs with: peeled\n{OID} refs/heads/b\n{OID} refs/heads/a\n");
+    assert!(
+        packed_print(sorted.as_bytes()).is_err(),
+        "out of order under `sorted`"
+    );
+    assert!(packed_print(unsorted_without_the_word.as_bytes()).is_ok());
+    for (what, content) in [
+        ("a carriage return", format!("{OID} refs/heads/a\r\n")),
+        (
+            "a carriage return inside",
+            format!("{OID} refs/heads/a\rx\n"),
+        ),
+        (
+            "a non hexadecimal oid",
+            format!("{} refs/heads/a\n", "z".repeat(40)),
+        ),
+        ("a short oid", "1234 refs/heads/a\n".to_string()),
+        (
+            "a non hexadecimal peeled oid",
+            format!("{OID} refs/heads/a\n^{}\n", "g".repeat(40)),
+        ),
+        ("no final newline", format!("{OID} refs/heads/a")),
+        ("a blank line", format!("{OID} refs/heads/a\n\n")),
+    ] {
+        assert!(packed_print(content.as_bytes()).is_err(), "{what}");
+    }
+}
+
+/// The app moves a ref of its own; the task reorders the other lines, or
+/// changes bytes no entry shows. Every one is seen, the app's move alone is not.
+#[test]
+fn the_packed_refs_net_excuses_the_apps_ref_and_nothing_else() {
+    let skip = ["packed-refs:refs/heads/app"];
+    let base = packed_print(
+        format!("{HEADER}\n{OID} refs/heads/a\n{OID} refs/heads/app\n{OID2} refs/heads/b\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    let app_moved = packed_print(
+        format!("{HEADER}\n{OID} refs/heads/a\n{OID3} refs/heads/app\n{OID2} refs/heads/b\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        watch::print_changes(&base, &app_moved, &skip),
+        Vec::<String>::new()
+    );
+    // The app's ref added and another at the same time: the other is seen.
+    let with_other = packed_print(
+        format!("{HEADER}\n{OID} refs/heads/a\n{OID3} refs/heads/app\n{OID2} refs/heads/b\n{OID} refs/heads/c\n").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        watch::print_changes(&base, &with_other, &skip),
+        vec![
+            "packed-refs".to_string(),
+            "packed-refs:refs/heads/c".to_string()
+        ]
+    );
+    // The app's ref dropped, and the others reordered (no `sorted` word).
+    let loose = "# pack-refs with: peeled";
+    let before = packed_print(
+        format!("{loose}\n{OID} refs/heads/z\n{OID} refs/heads/app\n{OID2} refs/heads/y\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    let after =
+        packed_print(format!("{loose}\n{OID2} refs/heads/y\n{OID} refs/heads/z\n").as_bytes())
+            .unwrap();
+    assert_eq!(
+        watch::print_changes(&before, &after, &skip),
+        vec!["packed-refs".to_string()]
+    );
+    // Only the app's ref differs, and by its position alone: excused.
+    let moved_up = packed_print(
+        format!("{loose}\n{OID} refs/heads/app\n{OID} refs/heads/z\n{OID2} refs/heads/y\n")
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        watch::print_changes(&before, &moved_up, &skip),
+        Vec::<String>::new()
+    );
+    // A print that cannot be rebuilt is never "the same".
+    let mut broken = base.clone();
+    broken.insert("packed-refs#order".into(), "refs/heads/missing".into());
+    assert_eq!(
+        watch::print_changes(&broken, &broken, &[]),
+        vec!["packed-refs".to_string()]
+    );
 }

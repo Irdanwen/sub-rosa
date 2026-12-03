@@ -355,15 +355,22 @@ pub fn git_print(common_dir: &Path) -> Result<BTreeMap<String, String>, String> 
 /// The most a `packed-refs` file may hold before the print is refused.
 pub const MAX_PACKED_BYTES: u64 = 16 * 1024 * 1024;
 
+fn is_object_id(word: &str) -> bool {
+    matches!(word.len(), 40 | 64) && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// The packed refs, read as git reads them and kept entry by entry
-/// (`packed-refs:<ref>` is the commit, `packed-refs#header` the header line),
-/// plus the whole file's digest as the last net: the app's own moves are
-/// excused by the ref they moved, and every other entry added, changed or
-/// taken away is seen. Anything git would read differently is a failure to
-/// check, never a shorter list: a name twice, a `#` line that is not the first,
-/// a `^` line with no ref before it (or a second one), a line with no commit,
-/// bytes that are not UTF-8, a link or a file that is not a plain one, a file
-/// over [`MAX_PACKED_BYTES`].
+/// (`packed-refs:<ref>` is the commit, `packed-refs#header` the header line,
+/// `packed-refs#order` the refs in the file's order), so that the file can be
+/// rebuilt from the print ([`packed_text`]) and compared byte by byte, the
+/// refs the app moved left out. Anything git would read differently, or that
+/// the print could not rebuild to the very bytes it read, is a failure to
+/// check, never a shorter list: a name twice, a `#` line that is not the
+/// first, a `^` line with no ref before it (or a second one), a line with no
+/// commit, a commit that is not 40 or 64 hexadecimal digits, a carriage
+/// return, a blank line, a missing final newline, refs out of order under a
+/// header that says `sorted`, bytes that are not UTF-8, a link or a file
+/// that is not a plain one, a file over [`MAX_PACKED_BYTES`].
 fn print_packed_refs(path: &Path, out: &mut BTreeMap<String, String>) -> Result<(), String> {
     let name = "packed-refs";
     let meta = match std::fs::symlink_metadata(path) {
@@ -393,6 +400,13 @@ fn print_packed_refs(path: &Path, out: &mut BTreeMap<String, String>) -> Result<
     let file = options
         .open(path)
         .map_err(|error| limit(&format!("a file cannot be read ({error})"), name))?;
+    // What was opened is the plain file that was looked at, not a swap.
+    let opened = file
+        .metadata()
+        .map_err(|error| limit(&format!("a file cannot be read ({error})"), name))?;
+    if !opened.is_file() || opened.len() > MAX_PACKED_BYTES {
+        return Err(limit("packed refs that are not a plain file", name));
+    }
     let mut bytes = Vec::new();
     std::io::Read::read_to_end(
         &mut std::io::Read::take(file, MAX_PACKED_BYTES + 1),
@@ -404,13 +418,19 @@ fn print_packed_refs(path: &Path, out: &mut BTreeMap<String, String>) -> Result<
     }
     let text =
         String::from_utf8(bytes).map_err(|_| limit("packed refs that are not UTF-8", name))?;
+    if text.contains('\r') {
+        return Err(limit("a carriage return in packed refs", name));
+    }
     let mut last: Option<String> = None;
     let mut peeled_last = false;
+    let mut order: Vec<&str> = Vec::new();
+    let mut sorted = false;
     for (index, line) in text.lines().enumerate() {
         if line.starts_with('#') {
             if index != 0 {
                 return Err(limit("a comment line in the middle of packed refs", name));
             }
+            sorted = line.split_whitespace().any(|word| word == "sorted");
             put(out, "packed-refs#header", line.to_string())?;
             continue;
         }
@@ -418,6 +438,9 @@ fn print_packed_refs(path: &Path, out: &mut BTreeMap<String, String>) -> Result<
             let (Some(key), false) = (&last, peeled_last) else {
                 return Err(limit("a peeled line with no ref before it", name));
             };
+            if !is_object_id(peeled) {
+                return Err(limit("a packed ref cannot be read", name));
+            }
             if let Some(value) = out.get_mut(key) {
                 value.push('^');
                 value.push_str(peeled);
@@ -428,22 +451,66 @@ fn print_packed_refs(path: &Path, out: &mut BTreeMap<String, String>) -> Result<
         let Some((oid, ref_name)) = line.split_once(' ') else {
             return Err(limit("a packed ref cannot be read", name));
         };
-        if oid.is_empty() || ref_name.is_empty() {
+        if !is_object_id(oid) || ref_name.is_empty() {
             return Err(limit("a packed ref cannot be read", name));
         }
         let key = format!("packed-refs:{ref_name}");
         if out.contains_key(&key) {
             return Err(limit("a ref named twice in packed refs", ref_name));
         }
+        if sorted && order.last().is_some_and(|before| *before >= ref_name) {
+            return Err(limit(
+                "packed refs out of the order their header says",
+                ref_name,
+            ));
+        }
         put(out, &key, oid.to_string())?;
+        order.push(ref_name);
         last = Some(key);
         peeled_last = false;
     }
-    let digest: String = sha2::Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    put(out, name, digest)
+    put(out, "packed-refs#order", order.join("\n"))?;
+    // What the print holds must give the very bytes it read.
+    let mut again = BTreeMap::new();
+    again.extend(
+        out.iter()
+            .filter(|(key, _)| key.starts_with("packed-refs:") || key.starts_with("packed-refs#"))
+            .map(|(key, value)| (key.clone(), value.clone())),
+    );
+    if packed_text(&again, &|_| false).as_deref() != Some(text.as_str()) {
+        return Err(limit(
+            "packed refs that cannot be read back as written",
+            name,
+        ));
+    }
+    Ok(())
+}
+
+/// The file the print stands for, without the refs `skip` names (by their
+/// key, `packed-refs:<ref>`): the header, then every ref in the file's
+/// order with its peeled line. `None` when the print is not of a file.
+fn packed_text(print: &BTreeMap<String, String>, skip: &dyn Fn(&str) -> bool) -> Option<String> {
+    let mut text = String::new();
+    if let Some(header) = print.get("packed-refs#header") {
+        text.push_str(header);
+        text.push('\n');
+    }
+    let order = print.get("packed-refs#order").map_or("", String::as_str);
+    for ref_name in order.split('\n').filter(|name| !name.is_empty()) {
+        let key = format!("packed-refs:{ref_name}");
+        let value = print.get(&key)?;
+        if skip(&key) {
+            continue;
+        }
+        let (oid, peeled) = value
+            .split_once('^')
+            .map_or((value.as_str(), None), |(o, p)| (o, Some(p)));
+        text.push_str(&format!("{oid} {ref_name}\n"));
+        if let Some(peeled) = peeled {
+            text.push_str(&format!("^{peeled}\n"));
+        }
+    }
+    Some(text)
 }
 
 fn limit(what: &str, name: &str) -> String {
@@ -556,26 +623,27 @@ pub fn print_changes(
         let folder = format!("worktrees/{}", rest.split('/').next().unwrap_or_default());
         !(before.contains_key(&folder) && after.contains_key(&folder))
     };
-    // The whole file of packed refs is the last net: its digest moves when an
-    // excused entry moves, so it counts only when no entry (excused or not)
-    // explains it, or when a link stands on either side.
-    let packed_entries_differ = before
-        .keys()
-        .chain(after.keys())
-        .filter(|name| name.starts_with("packed-refs:") || *name == "packed-refs#header")
-        .any(|name| before.get(name) != after.get(name));
+    // The file of packed refs is the last net: rebuilt from each side without
+    // the refs the app moved, the two must be the same bytes. Any difference
+    // left (an order, a header, an entry no excuse covers) is a write. A link
+    // on either side is one whenever it differs.
     let linked = |map: &BTreeMap<String, String>| {
         map.get("packed-refs")
             .is_some_and(|value| value.starts_with("link:"))
     };
     let mut changed = BTreeSet::new();
-    if before.get("packed-refs") != after.get("packed-refs")
-        && (!packed_entries_differ || linked(before) || linked(after))
+    let without = |key: &str| skipped(key);
+    let (was_text, now_text) = (packed_text(before, &without), packed_text(after, &without));
+    // A print that cannot be rebuilt is never taken for one that did not move.
+    let same = matches!((&was_text, &now_text), (Some(was), Some(now)) if was == now);
+    if !same
+        || (before.get("packed-refs") != after.get("packed-refs")
+            && (linked(before) || linked(after)))
     {
         changed.insert("packed-refs".to_string());
     }
     for (name, was) in before {
-        if skipped(name) || name == "packed-refs" {
+        if skipped(name) || name == "packed-refs" || name == "packed-refs#order" {
             continue;
         }
         match after.get(name) {
@@ -587,7 +655,12 @@ pub fn print_changes(
         }
     }
     for name in after.keys() {
-        if skipped(name) || name == "packed-refs" || before.contains_key(name) || apart(name) {
+        if skipped(name)
+            || name == "packed-refs"
+            || name == "packed-refs#order"
+            || before.contains_key(name)
+            || apart(name)
+        {
             continue;
         }
         changed.insert(name.clone());
