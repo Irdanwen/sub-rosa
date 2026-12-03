@@ -658,3 +658,129 @@ async fn a_foreign_packed_ref_is_seen_while_the_app_moves_its_own() {
         seen.escapes
     );
 }
+
+// --- The packed refs are read as git reads them -------------------------------------------------
+
+const OID: &str = "1111111111111111111111111111111111111111";
+const OID2: &str = "2222222222222222222222222222222222222222";
+const HEADER: &str = "# pack-refs with: peeled fully-peeled sorted";
+
+fn packed_print(content: &[u8]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("packed-refs"), content).unwrap();
+    watch::git_print(dir.path())
+}
+
+#[test]
+fn packed_refs_are_kept_entry_by_entry_with_their_header_and_their_digest() {
+    let got = packed_print(
+        format!("{HEADER}\n{OID} refs/heads/a\n^{OID2}\n{OID2} refs/tags/t\n").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(got["packed-refs#header"], HEADER);
+    assert_eq!(got["packed-refs:refs/heads/a"], format!("{OID}^{OID2}"));
+    assert_eq!(got["packed-refs:refs/tags/t"], OID2);
+    assert_eq!(got["packed-refs"].len(), 64);
+}
+
+#[test]
+fn what_git_would_read_otherwise_is_a_failure_to_check_never_a_shorter_list() {
+    let twice = format!("{OID} refs/heads/a\n{OID2} refs/heads/a\n");
+    let middle = format!("{OID} refs/heads/a\n# changed\n{OID2} refs/heads/b\n");
+    let orphan = format!("^{OID}\n{OID} refs/heads/a\n");
+    let second_peel = format!("{OID} refs/heads/a\n^{OID}\n^{OID2}\n");
+    for (what, content) in [
+        ("twice", twice.as_bytes().to_vec()),
+        ("comment in the middle", middle.as_bytes().to_vec()),
+        ("orphan peel", orphan.as_bytes().to_vec()),
+        ("second peel", second_peel.as_bytes().to_vec()),
+        ("no commit", b"refs/heads/a\n".to_vec()),
+        (
+            "not UTF-8",
+            [
+                format!("{OID} refs/heads/").as_bytes(),
+                &[0xff, 0xfe, b'\n'],
+            ]
+            .concat(),
+        ),
+    ] {
+        assert!(packed_print(&content).is_err(), "{what}");
+    }
+}
+
+#[test]
+fn a_changed_header_a_reordered_file_and_a_foreign_entry_are_all_seen() {
+    let base =
+        packed_print(format!("{HEADER}\n{OID} refs/heads/a\n{OID2} refs/heads/b\n").as_bytes())
+            .unwrap();
+    let header = packed_print(
+        format!("# pack-refs with: other\n{OID} refs/heads/a\n{OID2} refs/heads/b\n").as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(
+        watch::print_changes(&base, &header, &[]),
+        vec!["packed-refs#header".to_string()]
+    );
+    // Same entries in another order: no entry differs, the whole file does.
+    let reordered =
+        packed_print(format!("{HEADER}\n{OID2} refs/heads/b\n{OID} refs/heads/a\n").as_bytes())
+            .unwrap();
+    assert_eq!(
+        watch::print_changes(&base, &reordered, &[]),
+        vec!["packed-refs".to_string()]
+    );
+    // An excused entry explains the digest, and nothing else.
+    let moved =
+        packed_print(format!("{HEADER}\n{OID} refs/heads/a\n{OID} refs/heads/b\n").as_bytes())
+            .unwrap();
+    assert_eq!(
+        watch::print_changes(&base, &moved, &["packed-refs:refs/heads/b"]),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        watch::print_changes(&base, &moved, &[]),
+        vec!["packed-refs:refs/heads/b".to_string()]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn packed_refs_replaced_by_a_link_is_seen_and_never_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("packed-refs"),
+        format!("{OID} refs/heads/a\n"),
+    )
+    .unwrap();
+    let before = watch::git_print(dir.path()).unwrap();
+    std::fs::remove_file(dir.path().join("packed-refs")).unwrap();
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::write(&elsewhere, format!("{OID} refs/heads/a\n")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.path().join("packed-refs")).unwrap();
+    let after = watch::git_print(dir.path()).unwrap();
+    assert!(after["packed-refs"].starts_with("link:"), "{after:?}");
+    assert!(!after.keys().any(|k| k.starts_with("packed-refs:")));
+    assert!(
+        watch::print_changes(&before, &after, &["packed-refs:refs/heads/a"])
+            .contains(&"packed-refs".to_string())
+    );
+    // A fifo or a folder is no packed refs file.
+    std::fs::remove_file(dir.path().join("packed-refs")).unwrap();
+    std::fs::create_dir(dir.path().join("packed-refs")).unwrap();
+    assert!(watch::git_print(dir.path()).is_err());
+}
+
+#[test]
+fn a_giant_packed_refs_is_refused_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    // Distinct names so the refusal is the size's, not a duplicate's.
+    let mut text = String::new();
+    let mut n = 0;
+    while (text.len() as u64) <= watch::MAX_PACKED_BYTES {
+        text.push_str(&format!("{OID} refs/heads/b{n:09}\n"));
+        n += 1;
+    }
+    std::fs::write(dir.path().join("packed-refs"), text).unwrap();
+    let why = watch::git_print(dir.path()).unwrap_err();
+    assert!(why.contains("too large"), "{why}");
+}

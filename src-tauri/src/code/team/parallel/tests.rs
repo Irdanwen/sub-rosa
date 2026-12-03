@@ -1099,9 +1099,9 @@ async fn the_git_folders_rules_are_printed_whole_and_compared_with_the_start() {
         // Named by the file itself, not by the repository's layout alone.
         if !what.starts_with("worktrees") {
             assert!(
-                seen.escapes
-                    .iter()
-                    .any(|e| e.place == "git" && e.names.iter().any(|name| name == what)),
+                seen.escapes.iter().any(|e| e.place == "git"
+                    && e.names.iter().any(|name| name == what
+                        || (*what == "packed-refs" && name.starts_with("packed-refs:")))),
                 "{what}: {seen:?}"
             );
         }
