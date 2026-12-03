@@ -5,6 +5,7 @@ runs scripts/check-release-package.py on it: once in the way that must pass,
 then once per defect that must fail.
 """
 
+import platform as host_platform
 import shutil
 import subprocess
 import sys
@@ -31,9 +32,16 @@ class Check(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="check-release-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.pins = self.tmp / "pins.env"
-        self.pins.write_text(f"HERMES_PYTHON_VERSION={PINNED}\nHERMES_UV_VERSION=0.0.0\n")
+        self.pins.write_text(f"HERMES_PYTHON_VERSION={self.pinned()}\nHERMES_UV_VERSION=0.0.0\n")
 
-    def layout(self, platform, version=PINNED):
+    @staticmethod
+    def pinned():
+        """The repository's pin; on Windows, where a shell stub cannot run, the
+        version of the interpreter this test copies in as the runtime's."""
+        return host_platform.python_version() if sys.platform == "win32" else PINNED
+
+    def layout(self, platform, version=None):
+        version = version or self.pinned()
         """A runtime whose interpreter is a stub that answers with `version`
         (on the platform of the host) or whose headers say it (elsewhere)."""
         windows = platform == "windows"
@@ -47,8 +55,11 @@ class Check(unittest.TestCase):
         current = root / "python" / "current"
         python = current / ("python.exe" if windows else "bin/python3.11")
         python.parent.mkdir(parents=True)
-        python.write_text(f"#!/bin/sh\necho {version}\n")
-        python.chmod(0o755)
+        if sys.platform == "win32" and windows and version == self.pinned():
+            shutil.copy(sys.executable, python)
+        else:
+            python.write_text(f"#!/bin/sh\necho {version}\n")
+            python.chmod(0o755)
         include = current / "include"
         include.mkdir()
         (include / "patchlevel.h").write_text(f'#define PY_VERSION "{version}"\n')
@@ -81,6 +92,13 @@ class Check(unittest.TestCase):
             self.assertIn("launcher is missing", out)
 
     def test_wrong_python_version(self):
+        if sys.platform == "win32":
+            # The interpreter is the real one: pin another version.
+            self.pins.write_text("HERMES_PYTHON_VERSION=3.11.0\nHERMES_UV_VERSION=0.0.0\n")
+            code, out = self.check("windows", self.layout("windows"))
+            self.assertEqual(code, 1, out)
+            self.assertIn("pins 3.11.0", out)
+            return
         for platform in ("macos", "windows"):
             code, out = self.check(platform, self.layout(platform, "3.11.16"))
             self.assertEqual(code, 1, out)
