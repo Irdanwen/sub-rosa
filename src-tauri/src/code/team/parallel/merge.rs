@@ -270,7 +270,7 @@ fn merge_drivers(repo: &Repo) -> Result<Vec<String>, AppError> {
 }
 
 /// Git's own words for a merge it did not compute, short.
-fn why_not(output: &std::process::Output) -> String {
+pub(super) fn why_not(output: &std::process::Output) -> String {
     let said = String::from_utf8_lossy(&output.stderr);
     let first = said.lines().find(|line| !line.trim().is_empty());
     let word: String = first
@@ -513,8 +513,24 @@ fn apply(data: &Path, root: &str, main_ref: &str, p: &Prepared) -> Result<Option
         &[],
     )?;
     if !read.status.success() {
-        let why = String::from_utf8_lossy(&read.stderr).trim().to_string();
-        return Ok(Some(Sent::Dirty(vec![why])));
+        // Git said which entry it will not write over, in its own words (a
+        // file the person's index flags hide from the status, such as
+        // `assume-unchanged` or `skip-worktree`). The sentence names the
+        // paths, never git's text (audit of C7.7, pass 2, B2): the ones git
+        // quotes that the merge touches, else every path the merge touches.
+        let said = String::from_utf8_lossy(&read.stderr).into_owned();
+        let named: Vec<String> = p
+            .names
+            .iter()
+            .filter(|name| said.contains(&format!("'{name}'")))
+            .cloned()
+            .collect();
+        let names = if named.is_empty() {
+            p.names.iter().cloned().collect()
+        } else {
+            named
+        };
+        return Ok(Some(Sent::Dirty(names)));
     }
     kill_here("merge_between_tree_and_ref", root);
     let moved = repo.run_raw(

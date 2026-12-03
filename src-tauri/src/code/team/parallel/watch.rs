@@ -59,9 +59,27 @@
 //!   included file);
 //! - `worktrees/<other>/info/sparse-checkout` (only a worktree's rule files
 //!   are printed: `HEAD`, `config.worktree`, `commondir`, `gitdir`, `locked`);
+//! - `objects/` (loose objects and packs): the print does not go into it, only
+//!   into `objects/info/`;
+//! - `worktrees/<other>/hooks/` and every file of a linked worktree's folder
+//!   that is not one of its five rule files (audit of C7.7, pass 2, B4);
+//! - a file the repository ignores that a task made and that the tree's
+//!   cleanup then erases: it is not merged, and not an escape either. The
+//!   cleanup says it in the card's log ([`super::clean::ignored_sentence`]),
+//!   for ignored FILES (a build folder is not listed);
 //! - a write into a branch of another card that the app's own git moved during
 //!   the SAME turn (the app's moves are skipped by name, noted before they are
-//!   made): it cannot be told from the app's own.
+//!   made): it cannot be told from the app's own. The true reach of that limit
+//!   (audit of C7.7, pass 2, B3): the window is the writer's WHOLE turn, not an
+//!   instant, and with N builders the app commits on the other cards' branches
+//!   all along it, so every branch of another card the app moved in that turn
+//!   is covered by it; one the app moved in an EARLIER turn is not;
+//! - the person's own branch, on any turn in which the app merged: it is
+//!   excused for the whole turn (the merge moves it). The next merge catches
+//!   it, since it refuses a branch that is not where the loop left it
+//!   ([`super::merge::Sent::BaseMoved`]). Where there is no jail (Linux,
+//!   Windows) nothing else stands in the way of that write; where the person's
+//!   branch moved in a turn without a merge of the app, it IS seen.
 //!
 //! A change of the configuration or of `info/attributes` is seen at the turn's
 //! end (the card is paused) and again at the merge, which is refused while

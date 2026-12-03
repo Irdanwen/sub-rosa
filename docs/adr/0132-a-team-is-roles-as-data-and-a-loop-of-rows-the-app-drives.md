@@ -671,3 +671,44 @@ the tests (T1 to T4) and six low ones. What changed in the conduct:
    test of the run's proxy, red in the suite and green alone because a test
    before it left a secret mark, which it now clears.
 
+
+## Addendum 2026-12-03: the low defects of the second audit of lot C7.7 (pass 3)
+
+The audit of pass 2 scored 9.2, with no medium or high defect. Each point has a
+test that fails on the old code and a mutant that it kills.
+
+- **B1.** The merge-driver pattern and the fingerprint of a link of the git
+  folder now have tests of their own: a driver named `my-evil_2`, `x.y`,
+  `UPPER-9` or set as `recursive` is refused with the reason `Driver`, and a
+  link of `hooks/` pointed elsewhere is a write.
+- **B2.** `Sent::Dirty` names paths: the ones git quotes when `read-tree`
+  refuses (a file hidden from the status by `assume-unchanged` or
+  `skip-worktree`), else every path the merge touches. Never git's text.
+- **B3, B4.** `watch.rs` states the true reach of its one limit: the window is
+  the writer's whole turn, so a branch of another card that the app moved in
+  that turn is covered; the person's branch is excused on any turn in which the
+  app merged, and the next merge refuses a branch that moved. The blind spots
+  now named: `objects/`, `worktrees/<other>/hooks/` and the files of a linked
+  worktree that are not its five rule files. The cleanup of a merged tree says
+  in the card's log which ignored FILES the task made and the cleanup erased
+  (ignored folders, such as build output, are not listed), in six languages.
+- **B5.** The macOS profile of the app's git denies reads outside the
+  repository, so a file the configuration includes from outside makes every git
+  command fail, and `symbolic-ref --quiet` was read as "no branch". `head_of`
+  now tells a detached head (exit 1, nothing said) from git failing, and gives
+  git's own words in `code_team_git_unreadable`.
+- **B6.** `drive::start` refuses `parallel > 0` at once where the path is
+  verbatim on Windows (`trees::verbatim_refusal`). `repo_git::canonical`, which
+  strips that prefix, is in `code-int`: after the merge of the stack the
+  refusal stays for a path that still is verbatim, and the Windows run must be
+  replayed, with the tests of the lot that today skip on Windows (see the pass
+  report).
+- **B7, limits said.**
+  - The merge stays refused while `config`, `config.worktree` or
+    `info/attributes` differ from the first turn's print, even when the person
+    changed them. What the person reads: "Your repository's configuration or
+    attributes are not what they were when the team started (<files>): nothing
+    was merged." They restore the files or start the team again.
+  - Past 50,000 entries in the git folder the print is refused and the team
+    does not run (it fails closed). What the person reads: "Too many files, or
+    too deep a folder, to check the tree: the task is paused."

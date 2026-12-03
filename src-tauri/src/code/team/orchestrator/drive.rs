@@ -1515,6 +1515,15 @@ pub async fn start(
             "The number of builders at once is between 1 and 8.",
         ));
     }
+    // Where git cannot take the folder's path, builders in parallel are
+    // refused now, not at the first tree (audit of C7.7, pass 2, B6).
+    if let Some(refused) = crate::code::team::parallel::trees::verbatim_refusal(
+        launch.parallel,
+        launch.tree,
+        cfg!(windows),
+    ) {
+        return Err(refused);
+    }
     let quote = budget::quote(launch.seats, cards.len(), prices)?;
     let total: f64 = cards.iter().map(|card| card.budget_usd).sum();
     if quote.total_usd > total && !launch.confirmed {

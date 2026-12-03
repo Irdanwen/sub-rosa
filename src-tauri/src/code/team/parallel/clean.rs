@@ -21,6 +21,7 @@ use super::rows::{self, TreeRow};
 use super::trees::open;
 use super::Phase;
 use crate::code::confined::Root;
+use crate::code::team::cards::{self, Author, LogKind};
 use crate::domain::types::AppError;
 
 /// What clearing a tree did.
@@ -48,6 +49,11 @@ pub async fn clear(pool: &SqlitePool, data: &Path, row: &TreeRow) -> Result<Clea
             "This system cannot clear the tree safely: remove its folder yourself.",
         ));
     };
+    // What the repository ignores that the task made is not merged, and the
+    // cleanup erases it: the person is told first (audit of C7.7, pass 2, B4).
+    if row.phase == Phase::Merged {
+        tell_ignored(pool, data, row).await;
+    }
     let root = Root::open(Path::new(&row.root))
         .map_err(|error| AppError::new("code_team_clean_failed", error.to_string()))?;
     let emptied = match root.empty_held(&row.rel, identity, &mut |_, _| true) {
@@ -83,6 +89,75 @@ pub async fn clear(pool: &SqlitePool, data: &Path, row: &TreeRow) -> Result<Clea
         rows::advance(pool, &row.id, row.phase, Phase::Cleaned, "cleared").await?;
     }
     Ok(cleared)
+}
+
+/// The files the repository ignores that a tree holds (a local settings file,
+/// a secret): ignored folders (build output) are not listed, only files that
+/// stand outside them. Sorted; empty when git cannot say.
+#[must_use]
+pub fn ignored_files(data: &Path, row: &TreeRow) -> Vec<String> {
+    let Ok(repo) = open(&row.path(), data) else {
+        return Vec::new();
+    };
+    let Ok(out) = repo.run_raw(
+        &[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+        None,
+        false,
+        &[],
+    ) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty() && !name.ends_with(b"/"))
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The sentence the card's log keeps about ignored files the cleanup erases.
+#[must_use]
+pub fn ignored_sentence(names: &[String]) -> String {
+    let files = names.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    crate::tr!(
+        "This task made files your repository ignores ({files}). They are not merged, and clearing its tree erased them: make them again in your folder if you need them.",
+        files = files
+    )
+}
+
+/// Says it in the card's log, once (best effort: a failure here never stops
+/// the cleanup).
+async fn tell_ignored(pool: &SqlitePool, data: &Path, row: &TreeRow) {
+    let (data_owned, row_owned) = (data.to_path_buf(), row.clone());
+    let Ok(names) =
+        tokio::task::spawn_blocking(move || ignored_files(&data_owned, &row_owned)).await
+    else {
+        return;
+    };
+    if names.is_empty() {
+        return;
+    }
+    let text = ignored_sentence(&names);
+    if let Ok(listed) = cards::list(pool, &row.mandate_id).await {
+        let said = listed
+            .iter()
+            .filter(|card| card.id == row.task_id)
+            .flat_map(|card| card.log.iter())
+            .any(|entry| entry.author == "app" && entry.text == text);
+        if said {
+            return;
+        }
+    }
+    let _ = cards::append(pool, &row.task_id, LogKind::Question, Author::App, &text, None).await;
 }
 
 /// Git forgets the tree and its branch (best effort: the folder is gone).

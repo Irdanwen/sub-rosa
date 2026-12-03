@@ -42,25 +42,58 @@ pub fn open(folder: &Path, data: &Path) -> Result<Repo, AppError> {
     Repo::open(folder, Some(data))
 }
 
+/// The refusal where Windows spells the folder as a verbatim path.
+fn windows_path() -> AppError {
+    AppError::new(
+        "code_team_windows_path",
+        crate::tr!("Builders in parallel cannot work yet where Windows spells this folder as a verbatim path: start the team with one builder at a time."),
+    )
+}
+
+/// Builders in parallel are refused at the launch, not at the first tree,
+/// where `tree` is a verbatim path (`\\?\C:\...`) on Windows: git does not
+/// take such a folder, so a loop of one builder is the only one that works
+/// (audit of C7.7, pass 3, B6). `windows` is the system the app runs on,
+/// given so that a test can ask for the other one.
+#[must_use]
+pub fn verbatim_refusal(parallel: i64, tree: &str, windows: bool) -> Option<AppError> {
+    (parallel > 0 && windows && tree.starts_with(r"\\?\")).then(windows_path)
+}
+
 /// The branch the folder has checked out (`refs/heads/<name>`) and its
 /// commit. A detached head, or no commit yet, is refused: a team merges into
 /// a branch.
 pub fn head_of(repo: &Repo) -> Result<(String, String), AppError> {
-    let symbolic = git::symbolic_ref(repo, "HEAD").ok_or_else(|| {
+    // `--quiet` makes a detached head an exit 1 with nothing said: any other
+    // failure is git telling why it could not read the repository, and that
+    // is the reason given, never "on no branch" (audit of C7.7, pass 2, B5:
+    // under macOS the profile of the app's git refuses a file the
+    // configuration includes from outside the repository).
+    let said = repo.run_raw(&["symbolic-ref", "--quiet", "HEAD"], None, false, &[])?;
+    let value = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    let symbolic = if said.status.success() && !value.is_empty() {
+        value
+    } else if repo.location.git_dir.to_string_lossy().starts_with(r"\\?\") && cfg!(windows) {
         // Where Windows spells the folder as a verbatim path (`\\?\C:\...`)
         // git does not take it as a git folder: the loop says so, and does not
         // call a folder with a branch branchless (audit of C7.7, D5).
-        if cfg!(windows) && repo.location.git_dir.to_string_lossy().starts_with(r"\\?\") {
-            return AppError::new(
-                "code_team_windows_path",
-                crate::tr!("Builders in parallel cannot work yet where Windows spells this folder as a verbatim path: start the team with one builder at a time."),
-            );
-        }
-        AppError::new(
+        return Err(windows_path());
+    } else if said.status.code() == Some(1)
+        && String::from_utf8_lossy(&said.stderr).trim().is_empty()
+    {
+        return Err(AppError::new(
             "code_team_detached",
             "The folder is on no branch, so a team has nothing to merge into.",
-        )
-    })?;
+        ));
+    } else {
+        return Err(AppError::new(
+            "code_team_git_unreadable",
+            crate::tr!(
+                "Git could not read this repository ({why}). A file that the repository's configuration includes from outside the repository is not one Sub Rosa's git may read: start the team with one builder at a time, or put the file inside the repository.",
+                why = super::merge::why_not(&said)
+            ),
+        ));
+    };
     let commit = repo
         .read(&["rev-parse", "--verify", "HEAD^{commit}"])
         .map(|out| String::from_utf8_lossy(&out).trim().to_string())
