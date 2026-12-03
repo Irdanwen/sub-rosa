@@ -171,25 +171,40 @@ pub async fn code_team_loop_start(
 /// says it listens to `june://code-team` (`listening: true`, once its
 /// listener is in place, then again before the lease the answer names runs
 /// out), or that it stops (`false`). The first hello after a launch drives
-/// the running loops again, which waited for it. Nothing starts or goes on
-/// without it.
+/// the running loops again, which waited for it, and every later hello drives
+/// those whose wake came due (a busy database, a turn past its deadline).
+/// Nothing starts or goes on without it.
+///
+/// One window holds the lease: the one whose label this command ran in. The
+/// answer of the holder is `{listening: true, leaseSeconds, window}`; a second
+/// window, while the first one's lease runs, gets `{listening: false,
+/// heldBy}` and is not sent any turn. The turns go to the holder alone.
 #[tauri::command]
 pub async fn code_team_loop_listen(
     app: AppHandle,
+    window: tauri::Window,
     listening: bool,
 ) -> Result<serde_json::Value, AppError> {
-    if !listening {
-        orchestrator::surface::bye();
-        return Ok(serde_json::json!({"listening": false}));
+    let heard = orchestrator::surface::SURFACE.listen(
+        window.label(),
+        listening,
+        std::time::Instant::now(),
+        &orchestrator::surface::WAKES,
+    );
+    match heard.relaunch {
+        orchestrator::surface::Relaunch::Nothing => {}
+        orchestrator::surface::Relaunch::All => {
+            tauri::async_runtime::spawn(async move {
+                orchestrator::drive::resume_wanted(&app, None).await;
+            });
+        }
+        orchestrator::surface::Relaunch::Some(mandates) => {
+            tauri::async_runtime::spawn(async move {
+                orchestrator::drive::resume_wanted(&app, Some(&mandates)).await;
+            });
+        }
     }
-    let was = orchestrator::surface::listening();
-    let lease = orchestrator::surface::hello();
-    if !was {
-        tauri::async_runtime::spawn(async move {
-            orchestrator::resume_unfinished(&app).await;
-        });
-    }
-    Ok(serde_json::json!({"listening": true, "leaseSeconds": lease.as_secs()}))
+    Ok(heard.answer)
 }
 
 /// The window reports a turn it made: the loop keeps it and goes on.
@@ -309,12 +324,12 @@ pub async fn code_team_loop_lane(
     orchestrator::reader::lane(&repos.pool, &line_id).await
 }
 
-/// Whether this window can have a team's turns made: the code command line is
-/// beside the app, and the jail engages here. Without both, no team starts.
+/// Whether this window can have a team's turns made: the app has the runtime
+/// a chat in Code mode runs on, and the jail engages here (the same test as
+/// that chat). Without both, no team starts.
 #[tauri::command]
-pub fn code_team_turn_ready() -> bool {
-    orchestrator::executor::CliOperator::find(None).is_some()
-        && crate::hermes_bridge::code_runtime::possible()
+pub fn code_team_turn_ready(app: AppHandle) -> bool {
+    orchestrator::executor::AppOperator::of(&app).is_some()
 }
 
 /// Makes the turn the loop asked of the window (`june://code-team`), on the
@@ -327,12 +342,11 @@ pub async fn code_team_turn(
     app: AppHandle,
     line_id: String,
 ) -> Result<orchestrator::executor::TurnOutput, AppError> {
-    use orchestrator::executor::{run_claimed, CliOperator};
+    use orchestrator::executor::{run_claimed, AppOperator};
     let repos = crate::commands::repositories(&app).await?;
-    let data_dir = crate::app_paths::app_data_dir(&app).ok();
-    let Some(operator) = CliOperator::find(data_dir) else {
+    let Some(operator) = AppOperator::of(&app) else {
         return Err(loop_error(
-            "The code command line is not beside the app: no turn can be made.",
+            "The app has no agent runtime to make a turn on here: no turn can be made.",
         ));
     };
     let catalog: std::collections::HashMap<String, Option<String>> =

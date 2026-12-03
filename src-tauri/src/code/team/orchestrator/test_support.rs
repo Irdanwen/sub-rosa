@@ -111,6 +111,8 @@ pub struct Script {
     pub control_calls: Mutex<usize>,
     /// No surface listens (the handshake is not made).
     pub no_surface: Mutex<bool>,
+    /// No runtime is free for a turn (a chat in Code mode holds the place).
+    pub no_runtime_place: Mutex<bool>,
     /// The length of the evidence the seats are sent.
     pub evidence_chars: Mutex<usize>,
     /// How many calls the seats take, one entry a seat asked (default 1).
@@ -195,6 +197,10 @@ impl Effects for Script {
 
     fn surface_listening(&self) -> bool {
         !*self.no_surface.lock().unwrap()
+    }
+
+    fn runtime_place(&self) -> bool {
+        !*self.no_runtime_place.lock().unwrap()
     }
 
     async fn case(&self, _work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {
@@ -358,10 +364,44 @@ where
         super::Held {
             at,
             parked: parked.clone(),
+            resume: None,
         },
         work,
     ));
     (handle, parked)
+}
+
+/// Runs `work` as a task paused at the point `at`: it parks there, and goes
+/// on when the returned [`tokio::sync::Notify`] is notified.
+pub fn paused<F>(
+    at: &'static str,
+    work: F,
+) -> (
+    tokio::task::JoinHandle<F::Output>,
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    std::sync::Arc<tokio::sync::Notify>,
+)
+where
+    F: std::future::Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let parked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let resume = std::sync::Arc::new(tokio::sync::Notify::new());
+    let handle = tokio::spawn(super::HOLD.scope(
+        super::Held {
+            at,
+            parked: parked.clone(),
+            resume: Some(resume.clone()),
+        },
+        work,
+    ));
+    (handle, parked, resume)
+}
+
+tokio::task_local! {
+    /// The line the seats of the verdict are being asked for, in a test: the
+    /// bench's operator writes it with each verdict it is asked.
+    pub static JUDGING: String;
 }
 
 /// Waits for a held task to park, then kills it and the process's memory of

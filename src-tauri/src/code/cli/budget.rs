@@ -120,6 +120,23 @@ impl BudgetMeter {
     pub fn cost_incomplete(&self, stats: CacheStats) -> bool {
         stats.unmetered_streams > self.baseline.unmetered_streams || stats.open_streams > 0
     }
+
+    /// The ledger counted a completion that is not the run's own (lot C7.6,
+    /// pass 2): in the app the ledger is the process's, and `own` is how
+    /// many completions the run's own proxy forwarded. More counted than
+    /// forwarded, or fewer, and what the ledger says is not this run's cost.
+    #[must_use]
+    pub fn shared(&self, stats: CacheStats, own: u64) -> bool {
+        stats.turns.saturating_sub(self.baseline.turns) != own
+    }
+
+    /// Whether the run's cost is short of what was billed or not its own:
+    /// an incomplete ledger, or, in the app (`own` the completions the run's
+    /// proxy forwarded), a ledger shared with the rest of the app.
+    #[must_use]
+    pub fn cost_unknown(&self, stats: CacheStats, own: Option<u64>) -> bool {
+        self.cost_incomplete(stats) || own.is_some_and(|own| self.shared(stats, own))
+    }
 }
 
 /// Dollars to the micro-dollar, so a JSON line does not carry float noise.
@@ -130,6 +147,32 @@ pub fn round_usd(value: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    /// In the app the ledger is the process's: a completion that is not the
+    /// run's own, or one of its own the ledger missed, makes its cost not its
+    /// own to say (lot C7.6, pass 2).
+    #[test]
+    fn a_ledger_that_counted_more_or_fewer_than_the_runs_own_is_shared() {
+        let base = CacheStats {
+            turns: 5,
+            ..Default::default()
+        };
+        let meter = BudgetMeter::new(1.0, 0.0, base);
+        let now = |turns| CacheStats { turns, ..base };
+        assert!(!meter.shared(now(7), 2), "two counted, two forwarded");
+        assert!(meter.shared(now(8), 2), "another completion of the app");
+        assert!(meter.shared(now(6), 2), "one of its own the ledger missed");
+        assert!(!meter.shared(now(5), 0));
+        // The command line has no count of its own to compare with.
+        assert!(!meter.cost_unknown(now(9), None));
+        assert!(meter.cost_unknown(now(9), Some(2)));
+        assert!(!meter.cost_unknown(now(7), Some(2)));
+        let open = CacheStats {
+            open_streams: 1,
+            ..now(7)
+        };
+        assert!(meter.cost_unknown(open, Some(2)), "a stream still open");
+    }
+
     use super::*;
 
     fn stats(turns: u64, cost_usdc_micro: u64) -> CacheStats {

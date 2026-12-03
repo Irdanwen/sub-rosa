@@ -221,7 +221,7 @@ queue on the phone (`components/mobile/screens/code/TeamPhone.tsx`).
   kind in C6.3 (a signed answer to a task's open question, claimed by the
   desktop like a phone turn), and is left to its own lot.
 
-Limit, said: the roles' own tool guard (`code::team::guard`, bound by session
+Limit, said (lifted by the addendum of 2026-12-01): the roles' own tool guard (`code::team::guard`, bound by session
 in the app's process) is not bound inside the command line's process, which
 has its own code service. The roles are held there by the mode (Plan is read
 only for the lead and the check author), the jail, the rules and the diff
@@ -329,3 +329,150 @@ through the loop, the executor and real git, and a mutant:
    rewrites `info/exclude` to hide a write is flagged for the rewrite. A tree
    the app's own git made or cleared meanwhile, and the branch a merge of
    the app moved, are not changes.
+
+## Addendum 2026-12-01: a team's turn is made in the app's process (lot C7.6, pass 2)
+
+The first pass made each turn by starting the `subrosa-code` program beside
+the app. The app bundle does not carry it, so a shipped app could not start a
+team. The decision of the pilot, kept: **the program is never added to the
+bundle, and a turn is made in the app's own process.**
+
+- **One core, two callers.** `code/cli/run.rs` is split: `run` (the program:
+  signals, the data folder's lock, orphans, stdout) and `run_in_app` (the app)
+  both end in the same `execute`, the same backend, proxy, runtime, jail,
+  guard, budget and events. There is no second engine. The app's call reads
+  the lines it would have written (`Capture`) and the executor reads them as
+  before (`executor::read`).
+- **What a run made in the app does not do.** It does not publish its
+  backend as the app's (`local_session::scoped`: a task-local, so only its own
+  proxy sends to it; the app's session is neither read nor changed), does not
+  tell the code rules which endpoint the process is on, does not reread the
+  settings from the disk, does not forget the app's session at its end, and
+  does not install signal handlers. Its backend is its own because the
+  app's default `/router` rail streams no usage and a budget could meter
+  nothing.
+- **The cost is the run's, or it is not known.** The ledger
+  (`cache_stats`) is the process's. The run's own proxy counts the
+  completions it forwarded; if the ledger counted a different number
+  (`BudgetMeter::shared`), something else of the app was metered meanwhile
+  and the run says its cost is incomplete: the loop counts the whole
+  reservation ("maybe billed"). This is conservative, not exact, and is the
+  price of a shared ledger. A per-run ledger would remove it and was left out.
+- **The runtime is the chat's.** The turn runs on the runtime
+  `installed_hermes_runtime` finds (the bundle's, or the managed one at the
+  pin); `code_team_turn_ready` is that and the jail (`possible()`), the test a
+  chat in Code mode passes. Linux and Windows have no jail, so no team there.
+- **The guard is bound.** `HeadlessOptions::team` makes `start_runtime` call
+  `guard::mark_team_command` after `apply_env`, and refuse to start a runtime
+  it cannot mark. The session is created with `guard::session_create_params`
+  (the role's model, fixed there) and bound by `guard::bind` before the first
+  prompt; a continuation the runtime forks at a compaction is bound from its
+  `session.info` frame (`continuation_of`); a resumed builder session is
+  rebound to its new spawn when role, run and model are the same, never to
+  another role. Nothing is read from `state.db`. A reading role that tries a
+  write is refused by the guard's own journal, not only by the mode.
+- **Places.** A runtime of a team's turn counts with the chats' (limit
+  `MAX_CODE_RUNTIMES`, 2) and a team holds at most `MAX_TEAM_RUNTIMES` (1):
+  one place always stays for a chat. The loop asks before it reserves
+  (`Effects::runtime_place`, `Drove::Later`, nothing spent) and the turn takes
+  the place under the chats' start lock for its whole length.
+- **The turn is still a row (ADR-0018).** The window still hands a line id
+  back; the process only carries the run while it lives and a restart reads
+  the row as lost and counted. A desktop turn takes no
+  `ios_background::BackgroundTask`.
+- **Said, not done.** The folder's trust is read from the command line's own
+  store, so a team's runtime starts as for a folder not trusted; the project's
+  own checks (lint, types) are not run by the loop (`Control::project` is
+  `None`); the premise that `council/checks` already started a runtime
+  through `headless` was wrong, and `start_runtime` needed the app's runtime
+  and a team mark, added here.
+
+## Addendum 2026-12-01: the phone answers the pilot (lot C7.6, pass 2)
+
+This lifts the limit of the 2026-11-30 addendum ("the phone answers nothing").
+The team's mirror summary names the open question (`ask.q`, its number in the
+card's log), and the phone answers it by a signed gesture of C6.3, with no
+second channel: a `phone_answer` tool beside `phone_say` and `phone_stop`, the
+same row, the same ECDSA P-256 signature by the approval key, a nonce, an
+expiry, and a `call_id` `answer:<card>:<question>` that the hash covers with
+the exact text.
+
+- **The desk judges from its own rows.** It reads from the gesture only the
+  text and the two numbers. The run is the mandate's, the loop waits for
+  `answer:<this card>`, the question is the card's last and has no answer; two
+  possible loops for one run is a refusal, never a pick. Then signature,
+  nonce (once), expiry and an accepted key, as for every phone turn.
+- **It does what the desk's own answer does and nothing more:**
+  `cards::append(Answer, Person)`, then `drive::resume_after_answer` with its
+  own guards. A replayed, expired, already answered (from the desk or another
+  phone), foreign or forged gesture moves nothing, and the phone is told by a
+  result line (`answered`, `not_answered:closed|refused|failed`); a replay
+  never overwrites the first result.
+- **Approving or stopping a team from the phone** is only what C6.3 already
+  allows for a run (`phone_say`, `phone_stop`); no new gesture.
+- No migration and no new Tauri command.
+## Addendum 2026-12-01: the low defects of the confirmation audit (pass 3)
+
+The audit of the second pass found no high or medium defect and five low ones
+(N-A to N-E), plus two items of the first audit left open (E3, E6). What
+changed, each with a test and a mutant:
+
+1. **The verdict waits for the surface too (N-A).** `seats()` checks that a
+   surface listens before it prices, reserves or pays: a window that lost its
+   lease while the builder worked leaves a loop that waits (`Drove::Later`),
+   nothing reserved, nothing judged.
+2. **A report whose step failed is taken again (N-B).** A line left `answered`
+   (its answer kept and counted, its free step not made) is taken up by the
+   window's next report, under the mandate's hold: the step is made, the loop
+   goes on, and nothing is counted twice. A loop that is no longer running
+   makes no step.
+3. **The bench kills what it says (N-C).** Every scenario of
+   `scripts/code-team-cuts.py` fixes one seed, found by trying seeds until the
+   first run really dies of SIGKILL at its point, and the run ends with
+   `killed == scenarios`. A point with no second pass (a line is lost by one
+   restart at a time, a finish happens once) is cut at its first pass, and the
+   result says `nth_fallback`. The random scenarios kill at a fraction of the
+   measured length of the run. The verifier counts the verdict's calls against
+   the verdict lines (I13): the operator writes `JUDGE <line>` before each
+   call, and a line asked twice, a call for a line that is not a verdict, or a
+   kept judgement nobody asked for is a violation.
+4. **The mutants that survived have their tests (N-D).** N12 (a second hello
+   renews the lease), N15 (`load_retrying`), N16 (`retrying`), N18 (the fix
+   `e79607cb7`: the read after the claim waits a busy database out, tested by
+   pausing the report between the claim and the read) and N27 (a loop that ends
+   settles its `answered` line).
+5. **One window holds the lease, and something goes on after a wait (N-E).**
+   - The lease names the window that said hello: the label of the
+     `tauri::Window` the command `code_team_loop_listen` ran in; the front sends
+     nothing new. A second window, while the first one's lease runs, is refused
+     and gets no turn. The paid event leaves by `emit_to` to the holder alone.
+     The lease is the app's: every mandate's turns go to the same window.
+   - What goes on after `Later` (a busy database) and at the 3 h deadline is
+     **the next hello of the surface**, which renews every 15 s. Every drive
+     leaves a wake in memory (`surface::Wakes`): now after a `Later`, at the
+     deadline of the line after a turn handed out, nothing for a loop that is
+     over or waits for a person. A hello takes what is due and drives those
+     loops again; the first hello of a launch still drives all of them. The
+     wake is a hint and never the truth (ADR-0018): lost with the process, it
+     is rebuilt by the sweep of the first hello, and a drive with nothing to do
+     changes nothing. A sweep that cannot read the running loops asks for all of
+     them. `background::sweep` is unchanged. Rejected: a timer task per loop
+     (a bare task holding the work, against ADR-0018) and driving every loop on
+     every renewal (a drive per mandate every 15 s for nothing).
+6. **The quote (E3)** counts the roles the loop calls: the lead (its work is
+   done before the cards) and the objection seat (a proof run, not a call) are
+   out of it, 13 % of the volume that was quoted for calls never made. Their
+   shares still sit in the caps, which this pass does not touch.
+7. **`finish` replayed (E6)** is now tested: cut after its event and made
+   again, it says it again, pays nothing and counts nothing twice. It stays
+   harmless only while it emits an event: the day the global verdict lives
+   there (C7.6), it needs a row of its own.
+
+**For C7.6, the lease as the window reads it.** The call is unchanged,
+`code_team_loop_listen(listening: bool)`, and the label is the window's own.
+Answer of the holder: `{"listening": true, "leaseSeconds": 45, "window":
+"<label>"}`. Answer of another window while the lease runs: `{"listening":
+false, "heldBy": "<label>"}`: it renews again at its next beat and takes the
+lease the moment the holder's one runs out. `listening: false` answers
+`{"listening": false}` and frees the lease only when it comes from the holder.
+The event `june://code-team` is sent to the holder only.

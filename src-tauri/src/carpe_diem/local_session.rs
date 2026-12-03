@@ -60,9 +60,28 @@ pub fn clear() {
     }
 }
 
-/// The current session, if the sidecar has published one.
+tokio::task_local! {
+    /// A backend of one task's own (lot C7.6, pass 2): a team's turn made in
+    /// the app is metered on a backend it started itself, on the rail that
+    /// reports each completion's cost, without changing the one the rest of
+    /// the app talks to.
+    static SCOPED: LocalSession;
+}
+
+/// Runs `work` with `session` as the backend of every request it makes
+/// itself (no task it spawns inherits it). Nothing is published: the app's
+/// own session is neither read nor changed meanwhile.
+pub async fn scoped<F: std::future::Future>(session: LocalSession, work: F) -> F::Output {
+    SCOPED.scope(session, work).await
+}
+
+/// The current session: the one this task is scoped to, else the one the
+/// sidecar has published.
 pub fn current() -> Option<LocalSession> {
-    SESSION.read().ok().and_then(|guard| guard.clone())
+    SCOPED
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| SESSION.read().ok().and_then(|guard| guard.clone()))
 }
 
 /// Base URL of the running backend.
@@ -129,6 +148,31 @@ mod tests {
             crate::june_api::backend_url_published(),
             "the guard must see the session the request will use"
         );
+        clear();
+    }
+
+    /// A turn made in the app is metered on a backend of its own: inside its
+    /// scope that backend answers, outside it (and in a task it spawns) the
+    /// published one does, and the published one is never changed.
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn a_scoped_session_answers_inside_its_scope_and_publishes_nothing() {
+        let _serial = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        clear();
+        publish(sample("published"));
+        let own = LocalSession {
+            api_url: "http://127.0.0.1:9999".to_string(),
+            ..sample("own")
+        };
+        scoped(own, async {
+            assert_eq!(api_url().as_deref(), Some("http://127.0.0.1:9999"));
+            assert_eq!(bearer_token().as_deref(), Some("own"));
+            let spawned = tokio::spawn(async { bearer_token() }).await.unwrap();
+            assert_eq!(spawned.as_deref(), Some("published"));
+        })
+        .await;
+        assert_eq!(api_url().as_deref(), Some("http://127.0.0.1:4321"));
+        assert_eq!(bearer_token().as_deref(), Some("published"));
         clear();
     }
 

@@ -5,7 +5,7 @@ import { installLabBridge } from "../dev/code-lab-bridge";
 import { labTeamView, LAB_QUOTE, TEAM_MANDATE, teamHandlers } from "../dev/code-lab-team";
 import { TeamSurface } from "../components/code/team/TeamSurface";
 import events from "../lib/code/team-events.json";
-import { resetTeamLease } from "../lib/code/team-lease";
+import { ensureTeamLease, resetTeamLease } from "../lib/code/team-lease";
 import { registerTeamTurnExecutor, resetTeamTurns } from "../lib/code/team-turns";
 
 // The lease the window holds on the team's turns (C7.5 pass 2): the desktop
@@ -143,3 +143,38 @@ describe("the start", () => {
 });
 
 void LAB_QUOTE;
+
+describe("the lease held by another window (C7.5 pass 3)", () => {
+  it("is said to the person, and never asked again on a clock", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    mount({ [events.commands.listen]: () => ({ listening: false, heldBy: "other" }) });
+    await vi.waitFor(() =>
+      expect(screen.getByText(/followed in another window/i, { selector: "p" })).toBeTruthy(),
+    );
+    const asked = () => order().filter((c) => c === "lease:true").length;
+    const first = asked();
+    expect(first).toBeGreaterThanOrEqual(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(events.leaseSeconds * 1000 * 3);
+    });
+    expect(asked(), "no renewal on a clock while another window holds it").toBe(first);
+  });
+
+  it("says nothing when this window holds it", async () => {
+    mount({
+      [events.commands.listen]: () => ({ listening: true, leaseSeconds: 45, window: "main" }),
+    });
+    await waitFor(() => expect(order()).toContain("lease:true"));
+    expect(screen.queryByText(/followed in another window/i)).toBeNull();
+  });
+});
+
+describe("a start made while another window holds the lease", () => {
+  it("is told the lease is not this window's", async () => {
+    lab = installLabBridge({
+      ...teamHandlers(view),
+      [events.commands.listen]: () => ({ listening: false, heldBy: "other" }),
+    });
+    expect(await ensureTeamLease()).toBe(false);
+  });
+});

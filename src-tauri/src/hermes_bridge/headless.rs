@@ -40,6 +40,9 @@ pub(crate) mod engine;
 
 /// An editor's session as the runtime's own ACP server (lot C8.7).
 pub(crate) mod acp;
+/// What an external engine's proxy lets through (lot C4.4).
+mod gate;
+pub(crate) use gate::EngineGate;
 // A code run's recording or replay of its completions (lot C8.8).
 mod tap;
 #[cfg(target_os = "macos")]
@@ -227,6 +230,40 @@ pub(crate) struct HeadlessOptions<'a> {
     /// an ACP server on its pipes, in a home and a jail temp folder of its
     /// own, rather than as the dashboard in the CLI's home.
     pub acp: Option<AcpLaunch<'a>>,
+    /// The runtime is a team's (lot C7.6, pass 2): its command is marked
+    /// before it starts, so every session it has without a role gets the
+    /// strictest, and the session the app opens for a role is bound to that
+    /// role (`code::team::guard`). A runtime that cannot be marked does not
+    /// start.
+    pub team: bool,
+    /// The runtime the app resolved (its bundled one, or the managed one at
+    /// the pin), when it is not the one the command line reads under the
+    /// data folder (lot C7.6, pass 2: the app as shipped carries Hermes in
+    /// its bundle, and a team's turn runs on what a chat in Code mode runs
+    /// on).
+    pub runtime: Option<RuntimeChoice>,
+}
+
+/// A runtime the app resolved: the command it launches and the folder that
+/// holds `hermes-agent` (the jail reads it, the update check is read from
+/// it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RuntimeChoice {
+    pub command: PathBuf,
+    pub root: PathBuf,
+}
+
+/// The runtime the app would run now, as a [`RuntimeChoice`]: what
+/// `resolve_hermes_command` launches before it installs anything. `None`
+/// when the app has none (nothing is ever installed here).
+pub(crate) fn runtime_choice(app: &tauri::AppHandle) -> Option<RuntimeChoice> {
+    let installed = installed_hermes_runtime(app)?;
+    let layout = installed.layout?;
+    let root = layout.source.parent()?.to_path_buf();
+    Some(RuntimeChoice {
+        command: installed.command,
+        root,
+    })
 }
 
 /// Takes the checks server's working folder away from a runtime that is not
@@ -247,6 +284,9 @@ pub(crate) struct HeadlessRuntime {
     pub sandboxed: bool,
     /// The jail mark its processes carry, when it is jailed.
     mark: Option<String>,
+    /// The spawn the team's guard knows this runtime by, when it is a team's
+    /// (`HeadlessOptions::team`).
+    pub team_spawn: Option<String>,
 }
 
 impl HeadlessRuntime {
@@ -468,11 +508,13 @@ pub(crate) fn close_the_environment_from(
 
 /// The pinned runtime's version, read from its source (`__version__` in
 /// `hermes_cli/__init__.py`).
-fn runtime_version(data_dir: &Path) -> Option<String> {
-    // The app's install, else the bundle the developer override names
-    // (`<bundle>/bin/hermes`, the runtime of a server, lot C6.4).
+fn runtime_version(data_dir: &Path, root: Option<&Path>) -> Option<String> {
+    // The app's install (or the runtime the app resolved), else the bundle
+    // the developer override names (`<bundle>/bin/hermes`, the runtime of a
+    // server, lot C6.4).
     let source = std::fs::read_to_string(
-        data_dir.join("hermes-runtime/hermes-agent/hermes_cli/__init__.py"),
+        root.map_or_else(|| data_dir.join("hermes-runtime"), Path::to_path_buf)
+            .join("hermes-agent/hermes_cli/__init__.py"),
     )
     .ok()
     .or_else(|| {
@@ -492,7 +534,13 @@ fn runtime_version(data_dir: &Path) -> Option<String> {
 /// of asking PyPI. Without the version, nothing is written (the runtime then
 /// asks, the proxy refuses, and the ledger shows it).
 pub(super) fn write_update_check(data_dir: &Path, hermes_home: &Path) {
-    let Some(version) = runtime_version(data_dir) else {
+    write_update_check_of(data_dir, None, hermes_home);
+}
+
+/// [`write_update_check`] for the runtime at `root` when it is not the one
+/// under the data folder.
+fn write_update_check_of(data_dir: &Path, root: Option<&Path>, hermes_home: &Path) {
+    let Some(version) = runtime_version(data_dir, root) else {
         return;
     };
     let now = std::time::SystemTime::now()
@@ -517,7 +565,10 @@ pub(crate) async fn start_runtime(
     );
     std::fs::create_dir_all(hermes_home.join("workspace"))
         .map_err(|error| AppError::new("hermes_bridge_home_failed", error.to_string()))?;
-    let command = runtime_command(options.data_dir)?;
+    let command = match &options.runtime {
+        Some(runtime) => runtime.command.clone(),
+        None => runtime_command(options.data_dir)?,
+    };
     // The code tools' server and the checks server (lot C1.5), beside the
     // CLI's profile and outside the home, in a folder the jail cannot
     // write, so a run cannot rewrite what its runtime spawns next time.
@@ -588,7 +639,14 @@ pub(crate) async fn start_runtime(
     // A fresh update check, so the runtime never asks PyPI (ADR-0127
     // addendum): it reads this file instead for six hours, and a run's
     // runtime lives less.
-    write_update_check(options.data_dir, &hermes_home);
+    write_update_check_of(
+        options.data_dir,
+        options
+            .runtime
+            .as_ref()
+            .map(|runtime| runtime.root.as_path()),
+        &hermes_home,
+    );
 
     // Picked before the profile: the jail may listen on it and nothing else.
     let port = super::pick_port()?;
@@ -596,7 +654,10 @@ pub(crate) async fn start_runtime(
     // a data folder) is never opened to the jail: no start.
     #[cfg(target_os = "macos")]
     if sandbox_available() {
-        let runtime = options.data_dir.join("hermes-runtime");
+        let runtime = options.runtime.as_ref().map_or_else(
+            || options.data_dir.join("hermes-runtime"),
+            |runtime| runtime.root.clone(),
+        );
         let runtime = std::fs::canonicalize(&runtime).unwrap_or(runtime);
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -717,6 +778,22 @@ pub(crate) async fn start_runtime(
         hint
     };
     super::apply_isolated_hermes_env(&mut cmd, &hermes_home, &token, hint.as_deref());
+    // A team's runtime is marked AFTER the service named its spawn
+    // (`apply_env`, just above), and before anything is judged by it: a
+    // runtime the guard cannot know does not start (lot C7.6, pass 2).
+    let team_spawn = if options.team {
+        match crate::code::team::guard::mark_team_command(&mut cmd) {
+            Some(spawn) => Some(spawn),
+            None => {
+                return Err(AppError::new(
+                    "code_team_guard_unbound",
+                    "The team's guard could not be set on its runtime, so the run did not start.",
+                ));
+            }
+        }
+    } else {
+        None
+    };
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));
     // The run's proxy for every protocol, and each masked credential's
@@ -788,6 +865,7 @@ pub(crate) async fn start_runtime(
         token,
         sandboxed,
         mark: jail_mark,
+        team_spawn,
     };
     // An ACP runtime is ready when it answers `initialize` on its pipes,
     // which its session's process asks.
@@ -839,6 +917,10 @@ fn write_sandbox_profile_for_cli(
             working_dir: options.working_dir,
             write_grant: options.write_grant,
             jail_tmp: &jail_tmp,
+            runtime_root: options
+                .runtime
+                .as_ref()
+                .map(|runtime| runtime.root.as_path()),
         },
         &loopback,
         &[port],
@@ -916,6 +998,8 @@ pub(crate) fn cli_profile_for_tests(
         context_length: None,
         supervised: false,
         acp: None,
+        team: false,
+        runtime: None,
     };
     let path = write_sandbox_profile_for_cli(&options, &code_hermes_home(data_dir), 4242)?;
     let mut ports = vec![1, 4242, egress.port()];
@@ -947,6 +1031,7 @@ pub(crate) fn cli_jail_profile_for_tests(
             working_dir,
             write_grant: true,
             jail_tmp: &jail_tmp,
+            runtime_root: None,
         },
         loopback,
         &[],
@@ -1008,6 +1093,7 @@ pub(crate) fn checks_jail_profile_for(
             working_dir: run_dir,
             write_grant: true,
             jail_tmp,
+            runtime_root: None,
         },
         &[],
         &[],
@@ -1226,6 +1312,9 @@ struct CliJail<'a> {
     working_dir: &'a Path,
     write_grant: bool,
     jail_tmp: &'a Path,
+    /// The folder of the runtime the run starts when it is not the managed
+    /// one under the data folder (the app's bundled runtime, lot C7.6).
+    runtime_root: Option<&'a Path>,
 }
 
 /// The app's sandboxed profile (ADR-0140) over the CLI's home, with what
@@ -1252,7 +1341,9 @@ fn cli_sandbox_profile(jail: &CliJail<'_>, loopback_ports: &[u16], listen_ports:
     // by a link (the real-runtime tests link the installed one) would
     // otherwise fall under the rule that closes every build's data. The
     // link itself stays readable: the command is started by its path.
-    let runtime_link = data.join("hermes-runtime");
+    let runtime_link = jail
+        .runtime_root
+        .map_or_else(|| data.join("hermes-runtime"), Path::to_path_buf);
     let runtime = canonical(&runtime_link);
     let working_dir = canonical(jail.working_dir);
     let jail_tmp = canonical(jail.jail_tmp);
@@ -1559,6 +1650,11 @@ pub(crate) mod completion_fields;
 pub(crate) struct HeadlessProxy {
     pub port: u16,
     pub token: String,
+    /// The chat completions this proxy forwarded: a run that meters its
+    /// cost on the process's ledger (`cache_stats`) compares it to what the
+    /// ledger counted, to know whether anything else of the process was
+    /// metered meanwhile (lot C7.6, pass 2).
+    pub completions: Arc<std::sync::atomic::AtomicU64>,
     _shutdown: oneshot::Sender<()>,
 }
 
@@ -1603,95 +1699,6 @@ pub(crate) async fn start_provider_proxy_for_app(
     .await
 }
 
-/// What a run's completion proxy lets an external engine ask (lot C4.4,
-/// ADR-0128 addendum): a closed list of tools the model may be offered and
-/// of models, each compared exactly. The first request off either is
-/// refused before anything is sent, closes the proxy for good (every later
-/// request refused, nothing sent), and wakes the run's driver, which stops
-/// the run.
-#[derive(Debug)]
-pub(crate) struct EngineGate {
-    tools: Vec<String>,
-    models: Vec<String>,
-    refused: std::sync::atomic::AtomicU64,
-    closed: std::sync::atomic::AtomicBool,
-    halt: tokio::sync::Notify,
-}
-
-impl EngineGate {
-    pub(crate) fn new(tools: Vec<String>, models: Vec<String>) -> Arc<Self> {
-        Arc::new(Self {
-            tools,
-            models,
-            refused: std::sync::atomic::AtomicU64::new(0),
-            closed: std::sync::atomic::AtomicBool::new(false),
-            halt: tokio::sync::Notify::new(),
-        })
-    }
-
-    /// How many requests were refused (the first closed the proxy).
-    pub(crate) fn refused(&self) -> u64 {
-        self.refused.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Resolves once a request was refused (a permit is kept, so a refusal
-    /// before the driver waits is not lost).
-    pub(crate) async fn halted(&self) {
-        self.halt.notified().await;
-    }
-
-    /// Why a request (its body after the closed list of fields) is refused:
-    /// a model off the list, or a tool offered that is not a function of
-    /// the list. Names compare exactly, case included.
-    pub(crate) fn judge(&self, body: &[u8]) -> Result<(), String> {
-        let body: serde_json::Value =
-            serde_json::from_slice(body).map_err(|_| "The request is not JSON.".to_string())?;
-        let model = body.get("model").and_then(serde_json::Value::as_str);
-        if !model.is_some_and(|model| self.models.iter().any(|known| known == model)) {
-            return Err(format!(
-                "The engine asked for a model this run did not name ({}).",
-                model.unwrap_or("none").chars().take(80).collect::<String>()
-            ));
-        }
-        let none = Vec::new();
-        let tools = match body.get("tools") {
-            None => Some(&none),
-            Some(tools) => tools.as_array(),
-        };
-        let Some(tools) = tools else {
-            return Err("The request's tools are not a list.".into());
-        };
-        for tool in tools {
-            let name = tool
-                .pointer("/function/name")
-                .and_then(serde_json::Value::as_str);
-            let function = tool.get("type").and_then(serde_json::Value::as_str) == Some("function");
-            if !function || !name.is_some_and(|name| self.tools.iter().any(|known| known == name)) {
-                return Err(format!(
-                    "The engine offered the model a tool this run does not allow ({}).",
-                    name.unwrap_or("unnamed")
-                        .chars()
-                        .take(80)
-                        .collect::<String>()
-                ));
-            }
-        }
-        Ok(())
-    }
-
-    fn refuse(&self) {
-        self.refused
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if !self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            self.halt.notify_one();
-        }
-    }
-
-    fn closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
 /// A completion proxy; `run` the one home and conversation it serves, when
 /// it serves one (its secret marks are then read for them alone, whatever a
 /// request says: fourth pass, M-1).
@@ -1726,6 +1733,20 @@ pub(crate) async fn start_tapped_completion_proxy(
     start_proxy(app, model, context_length, run, None, tap).await
 }
 
+/// A run's completion proxy that sends its requests to a backend of the
+/// run's own (not the process's published one): a team's turn made in the
+/// app, metered on the rail that reports each completion's cost (lot C7.6,
+/// pass 2).
+pub(crate) async fn start_backed_completion_proxy(
+    model: String,
+    context_length: Option<i64>,
+    run: Option<super::provider_proxy::RunScope>,
+    tap: Option<Tap>,
+    backend: Option<crate::carpe_diem::local_session::LocalSession>,
+) -> Result<HeadlessProxy, AppError> {
+    start_proxy_on(None, model, context_length, run, None, tap, backend).await
+}
+
 async fn start_proxy(
     app: Option<tauri::AppHandle>,
     model: String,
@@ -1733,6 +1754,24 @@ async fn start_proxy(
     run: Option<super::provider_proxy::RunScope>,
     gate: Option<Arc<EngineGate>>,
     tap: Option<Tap>,
+) -> Result<HeadlessProxy, AppError> {
+    start_proxy_on(app, model, context_length, run, gate, tap, None).await
+}
+
+/// What a proxy counts and where it sends.
+struct Own {
+    backend: Option<crate::carpe_diem::local_session::LocalSession>,
+    completions: Arc<std::sync::atomic::AtomicU64>,
+}
+
+async fn start_proxy_on(
+    app: Option<tauri::AppHandle>,
+    model: String,
+    context_length: Option<i64>,
+    run: Option<super::provider_proxy::RunScope>,
+    gate: Option<Arc<EngineGate>>,
+    tap: Option<Tap>,
+    backend: Option<crate::carpe_diem::local_session::LocalSession>,
 ) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -1743,7 +1782,20 @@ async fn start_proxy(
         .port();
     let token = super::random_token();
     let (shutdown, mut shutdown_rx) = oneshot::channel::<()>();
-    let shared = Arc::new((token.clone(), model, context_length, app, run, gate, tap));
+    let completions = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let shared = Arc::new((
+        token.clone(),
+        model,
+        context_length,
+        app,
+        run,
+        gate,
+        tap,
+        Own {
+            backend,
+            completions: completions.clone(),
+        },
+    ));
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1761,6 +1813,7 @@ async fn start_proxy(
                                 shared.4.as_ref(),
                                 shared.5.as_deref(),
                                 shared.6.as_ref(),
+                                &shared.7,
                             )
                             .await;
                         });
@@ -1773,10 +1826,12 @@ async fn start_proxy(
     Ok(HeadlessProxy {
         port,
         token,
+        completions,
         _shutdown: shutdown,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_connection(
     mut stream: tokio::net::TcpStream,
     token: &str,
@@ -1786,6 +1841,7 @@ async fn handle_connection(
     run: Option<&super::provider_proxy::RunScope>,
     gate: Option<&EngineGate>,
     tap: Option<&Tap>,
+    own: &Own,
 ) -> io::Result<()> {
     let mut request = match super::read_http_request(&mut stream).await {
         Ok(request) => request,
@@ -1848,19 +1904,36 @@ async fn handle_connection(
                     .await;
                 }
             }
-            match tap {
-                // A replay answers from the bundle: nothing leaves.
-                Some(Tap::Play(player)) => {
-                    let (status, content_type, body) = player.answer(&request.body);
-                    super::write_raw_response(&mut stream, status, &content_type, &body).await
-                }
-                Some(Tap::Record(recorder)) => {
-                    forward_recorded(&mut stream, &request, app, run, recorder).await
-                }
-                None => {
-                    super::provider_proxy::forward_chat_completions(&mut stream, &request, app, run)
+            own.completions
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let forward = async {
+                match tap {
+                    // A replay answers from the bundle: nothing leaves.
+                    Some(Tap::Play(player)) => {
+                        let (status, content_type, body) = player.answer(&request.body);
+                        super::write_raw_response(&mut stream, status, &content_type, &body).await
+                    }
+                    Some(Tap::Record(recorder)) => {
+                        forward_recorded(&mut stream, &request, app, run, recorder).await
+                    }
+                    None => {
+                        super::provider_proxy::forward_chat_completions(
+                            &mut stream,
+                            &request,
+                            app,
+                            run,
+                        )
                         .await
+                    }
                 }
+            };
+            // A run with a backend of its own sends to it, and to nothing
+            // else: the process's published one is neither read nor changed.
+            match &own.backend {
+                Some(backend) => {
+                    crate::carpe_diem::local_session::scoped(backend.clone(), forward).await
+                }
+                None => forward.await,
             }
         }
         _ => {

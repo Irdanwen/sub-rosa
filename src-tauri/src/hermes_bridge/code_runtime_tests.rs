@@ -1232,3 +1232,27 @@ async fn a_runs_mark_reaches_its_mirror_or_stays_unknown() {
         }
     }
 }
+
+/// A team's turns count with the chats' runtimes, in both directions
+/// (lot C7.6, pass 2): a chat never starts on the place a team's turn holds,
+/// and a team's turn never takes the last place of the chats.
+#[test]
+fn the_teams_runtimes_and_the_chats_are_counted_together() {
+    assert!(chat_admits(0, 0));
+    assert!(chat_admits(0, MAX_TEAM_RUNTIMES));
+    assert!(!chat_admits(
+        MAX_CODE_RUNTIMES - MAX_TEAM_RUNTIMES,
+        MAX_TEAM_RUNTIMES
+    ));
+    assert!(!chat_admits(MAX_CODE_RUNTIMES, 0));
+    assert!(team_admits(0, 0));
+    assert!(!team_admits(0, MAX_TEAM_RUNTIMES), "the team's own limit");
+    assert!(
+        !team_admits(MAX_CODE_RUNTIMES, 0),
+        "the chats already hold every place"
+    );
+    assert!(
+        MAX_TEAM_RUNTIMES < MAX_CODE_RUNTIMES,
+        "a place is left to a chat"
+    );
+}

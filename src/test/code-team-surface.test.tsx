@@ -327,7 +327,7 @@ describe("on the phone", () => {
   it("shows nothing of a digest from a later build, and says so", () => {
     render(
       <TeamPhone
-        team={{ ...labTeamDigest("answer"), v: 2, ask: { n: 3, text: "SECRET QUESTION" } }}
+        team={{ ...labTeamDigest("answer"), v: 2, ask: { n: 3, q: 1, text: "SECRET QUESTION" } }}
       />,
     );
     expect(screen.getByText(/cannot be read on the phone/)).toBeInTheDocument();

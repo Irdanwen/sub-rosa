@@ -317,6 +317,8 @@ fn the_cli_profile_grants_the_folder_only_to_a_build_run_and_never_the_apps_runt
             context_length: None,
             supervised: false,
             acp: None,
+            team: false,
+            runtime: None,
         };
         let path = write_sandbox_profile_for_cli(&options, &home, 4242).unwrap();
         assert!(
@@ -393,6 +395,7 @@ fn a_plan_run_really_cannot_write_its_folder_even_under_the_temp_dir() {
                 working_dir: &work_dir,
                 write_grant,
                 jail_tmp: &jail_tmp,
+                runtime_root: None,
             },
             &[],
             &[],

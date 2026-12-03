@@ -1,6 +1,6 @@
 import "../../../styles/code-team.css";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { messageFromError } from "../../../lib/errors";
 import { t } from "../../../lib/i18n";
 import {
@@ -13,7 +13,7 @@ import {
   waitingFor,
 } from "../../../lib/code/team";
 import { installCommandExecutor } from "../../../lib/code/team-executor";
-import { holdTeamLease } from "../../../lib/code/team-lease";
+import { holdTeamLease, leaseHeldElsewhere, watchLease } from "../../../lib/code/team-lease";
 import { useTeamTurnState } from "../../../lib/code/team-turns";
 import type { VeniceModelDto } from "../../../lib/tauri";
 import { TeamLanes } from "./TeamLanes";
@@ -85,6 +85,7 @@ export function TeamSurface({ mandateId }: { mandateId: string }) {
     };
   }, [read]);
 
+  const elsewhere = useSyncExternalStore(watchLease, leaseHeldElsewhere, () => false);
   if (!loaded) return <p className="team-note">{t("Reading the team.")}</p>;
   if (error) {
     return (
@@ -112,6 +113,13 @@ export function TeamSurface({ mandateId }: { mandateId: string }) {
         {statusText(view)}
         {view.status === "failed" && view.waiting ? ` ${view.waiting}` : ""}
       </p>
+      {elsewhere ? (
+        <p className="team-note" data-tone="warning" role="status">
+          {t(
+            "This team's turns are followed in another window. Close it, then come back to this one to take over.",
+          )}
+        </p>
+      ) : null}
       {turns.unmade.length > 0 ? (
         <p className="team-note" data-tone="warning" role="status">
           {t(

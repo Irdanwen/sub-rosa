@@ -1,8 +1,9 @@
 //! The window's turn, made (lot C7.6): what the orchestrator asked
-//! ([`TurnRequest`]) becomes one run of the code command line
-//! (`subrosa-code run`, ADR-0123), which is the app's own runtime under its
-//! own jail, guard, egress filter and rules, minus a window; and what the
-//! run did becomes the report ([`TurnReport`]) the loop keeps.
+//! ([`TurnRequest`]) becomes one run of the app's own code runtime, made in
+//! the app's process (`code::cli::run_in_app`, the very code of
+//! `subrosa-code run`: the same backend, proxy, runtime, jail, guard, egress
+//! filter and rules, minus a window), and what the run did becomes the
+//! report ([`TurnReport`]) the loop keeps.
 //!
 //! The executor decides nothing. It runs the turn it is given, on the model
 //! the roster gave the role, and reports the reply and the cost it read,
@@ -12,7 +13,7 @@
 //! - **The model is the role's.** A turn whose model is not a seat of its
 //!   role in the roster the loop froze is refused, and a run that says it
 //!   used another model than the one asked is an error, never a reply
-//!   (the code command line does not fall back, and this checks it).
+//!   (the run does not fall back, and this checks it).
 //! - **The confidentiality is the composition's.** In the confidential
 //!   composition a model the operator does not declare `e2ee` or `private`
 //!   is refused: the surface shows the same word, and the turn cannot
@@ -22,19 +23,26 @@
 //!   the next. The other roles start a run of their own each time, in Plan
 //!   (read only): the check author writes its block in its reply, the lead
 //!   its cards.
+//! - **The role is the session's.** The runtime of a turn is marked as a
+//!   team's before it starts and its session is created on the role's model
+//!   and bound to the role before its first prompt, so `code::team::guard`
+//!   judges every call of it by its role, and a continuation the runtime
+//!   forks at a compaction is bound to the same role.
+//! - **A turn has its place.** A turn holds one of the team's runtime places
+//!   for its whole length (`code_runtime::take_team_place`): the team never
+//!   holds more than the chats leave it, and the loop does not reserve a
+//!   turn that has none.
 //!
-//! The command line is a program beside the app (or named by
-//! `SUBROSA_CODE_BIN`): the app bundle does not carry it yet, and without it
-//! no turn is made and the surface offers no start ([`CliOperator::ready`]).
-//! There is no other path: a turn is never made in-process, outside the
-//! jail.
+//! The turn is a row, not a task (ADR-0018): this process only carries it
+//! while it runs, and a restart reads the row back as lost and counted. A
+//! desktop turn needs no background grace window
+//! (`ios_background::BackgroundTask` is the phone's).
+//!
+//! There is no other path: nothing is added to the app's bundle, and a turn
+//! is never made outside the jail.
 
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::path::PathBuf;
 use std::time::Duration;
-
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::process::Command;
 
 use super::ledger::SeatRow;
 use super::turns::{TurnReport, TurnRequest};
@@ -43,12 +51,15 @@ use crate::code::event::{CodeEvent, CodeEventLine, RunStatus};
 /// The deadline of one turn.
 pub const TURN_DEADLINE: Duration = Duration::from_secs(45 * 60);
 
-/// The program's name, beside the app.
-pub const PROGRAM: &str = "subrosa-code";
-
 /// What the loop asks of an operator: one run.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Call {
+    /// The role the session is bound to.
+    pub role: String,
+    /// The roster the loop froze: its composition and its seats, one
+    /// `(role, model)` each.
+    pub composition: String,
+    pub seats: Vec<(String, String)>,
     pub model: String,
     /// `build` or `plan`.
     pub mode: &'static str,
@@ -151,6 +162,13 @@ pub async fn make_turn<O: Operator>(
         return refused(&turn.line_id, &why);
     }
     let call = Call {
+        role: turn.role.clone(),
+        composition: policy.composition.to_string(),
+        seats: policy
+            .seats
+            .iter()
+            .map(|seat| (seat.role.clone(), seat.model.clone()))
+            .collect(),
         model: turn.model.clone(),
         mode: mode_of(&turn.role),
         tree: turn.tree.clone(),
@@ -190,40 +208,45 @@ pub async fn make_turn<O: Operator>(
     }
 }
 
-/// The command line as an operator.
-pub struct CliOperator {
-    program: PathBuf,
-    data_dir: Option<PathBuf>,
+/// The app's own code runtime as an operator: one run of `run_in_app`.
+pub struct AppOperator {
+    data_dir: PathBuf,
+    runtime: Option<crate::hermes_bridge::headless::RuntimeChoice>,
 }
 
-impl CliOperator {
-    /// The program beside the app, or `SUBROSA_CODE_BIN`; `None` when there
-    /// is none.
+impl AppOperator {
+    /// The operator of an app whose runtime was resolved (its bundled one,
+    /// or the managed one at the pin).
     #[must_use]
-    pub fn find(data_dir: Option<PathBuf>) -> Option<Self> {
-        let program = std::env::var_os("SUBROSA_CODE_BIN")
-            .map(PathBuf::from)
-            .or_else(|| {
-                std::env::current_exe()
-                    .ok()?
-                    .parent()
-                    .map(|dir| dir.join(PROGRAM))
-            })
-            .filter(|path| path.is_file())?;
-        Some(Self { program, data_dir })
+    pub(crate) fn new(
+        data_dir: PathBuf,
+        runtime: Option<crate::hermes_bridge::headless::RuntimeChoice>,
+    ) -> Self {
+        Self { data_dir, runtime }
     }
 
+    /// The operator of `app`, or `None` when the app has no runtime to run
+    /// a turn on, or the jail does not engage here: no turn is made, and
+    /// the surface offers no start. The same test as a chat in Code mode.
     #[must_use]
-    pub fn at(program: &Path, data_dir: Option<PathBuf>) -> Self {
-        Self {
-            program: program.to_path_buf(),
-            data_dir,
+    pub fn of(app: &tauri::AppHandle) -> Option<Self> {
+        if !crate::hermes_bridge::code_runtime::possible() {
+            return None;
         }
+        let runtime = crate::hermes_bridge::headless::runtime_choice(app)?;
+        let data_dir = crate::app_paths::app_data_dir(app).ok()?;
+        Some(Self::new(data_dir, Some(runtime)))
     }
 
-    fn arguments(&self, call: &Call) -> Vec<String> {
+    /// What the command line would have been given for `call`: the same
+    /// words, read by the same parser (`code::cli::args`).
+    ///
+    /// # Errors
+    ///
+    /// What the parser refuses.
+    pub fn invocation(&self, call: &Call) -> Result<crate::code::cli::args::RunArgs, String> {
         let mut args = vec![
-            "run".into(),
+            "run".to_string(),
             "--dir".into(),
             call.tree.clone(),
             "--model".into(),
@@ -232,23 +255,24 @@ impl CliOperator {
             call.mode.into(),
             "--budget".into(),
             format!("{:.4}", call.budget_usd.max(0.0001)),
-            "--prompt-file".into(),
-            "-".into(),
+            "--prompt".into(),
+            call.prompt.clone(),
+            "--data-dir".into(),
+            self.data_dir.to_string_lossy().into_owned(),
         ];
         if let Some(run) = &call.resume {
             args.push("--resume".into());
             args.push(run.clone());
         }
-        if let Some(dir) = &self.data_dir {
-            args.push("--data-dir".into());
-            args.push(dir.to_string_lossy().into_owned());
+        match crate::code::cli::args::parse(args)? {
+            crate::code::cli::args::Invocation::Run(run) => Ok(run),
+            _ => Err("The turn is not a run.".into()),
         }
-        args
     }
 }
 
 /// Reads the run's lines into an outcome.
-fn read(lines: &[String]) -> Outcome {
+pub(super) fn read(lines: &[String]) -> Outcome {
     let mut out = Outcome::default();
     let (mut before, mut usage_cost, mut finished) = (0.0_f64, None::<f64>, false);
     for text in lines {
@@ -314,47 +338,59 @@ fn read(lines: &[String]) -> Outcome {
     out
 }
 
-impl Operator for CliOperator {
+/// A turn that was refused before its run began: nothing was billed.
+fn not_started(why: impl Into<String>) -> Outcome {
+    Outcome {
+        cost_usd: Some(0.0),
+        error: Some(why.into()),
+        ..Default::default()
+    }
+}
+
+impl Operator for AppOperator {
     async fn run(&self, call: &Call) -> Outcome {
-        let mut child = match Command::new(&self.program)
-            .args(self.arguments(call))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(error) => {
-                // Nothing started: nothing was billed.
-                return Outcome {
-                    cost_usd: Some(0.0),
-                    error: Some(format!("The code command line did not start: {error}")),
-                    ..Default::default()
-                };
-            }
+        // Its place first: without one nothing starts, and nothing is billed.
+        let Some(_place) = crate::hermes_bridge::code_runtime::take_team_place().await else {
+            return not_started(super::drive::NO_RUNTIME_PLACE);
         };
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(call.prompt.as_bytes()).await;
-        }
-        let Some(stdout) = child.stdout.take() else {
-            return Outcome::default();
+        let args = match self.invocation(call) {
+            Ok(args) => args,
+            Err(why) => return not_started(why),
         };
-        let mut lines = Vec::new();
-        let collect = async {
-            let mut reader = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
-                lines.push(line);
-            }
+        let (stop, stops) = tokio::sync::watch::channel(0_u32);
+        let host = crate::code::cli::AppHost {
+            stops,
+            team: Some(crate::code::cli::TeamSeat {
+                role: call.role.clone(),
+                roster: crate::code::team::roles::Roster::frozen(&call.composition, &call.seats),
+            }),
+            runtime: self.runtime.clone(),
+            #[cfg(test)]
+            key: std::env::var("SUBROSA_DEV_API_KEY")
+                .ok()
+                .map(crate::redacted::Redacted::new),
         };
-        let finished = tokio::time::timeout(TURN_DEADLINE, collect).await.is_ok();
-        if !finished {
-            let _ = child.kill().await;
-        }
-        let _ = child.wait().await;
-        let mut out = read(&lines);
-        if !finished {
+        // The deadline stops the run at once (twice), as a second Ctrl-C
+        // would: its turn closes, what was metered is counted, and the run
+        // says how it ended.
+        let deadline = tokio::spawn(async move {
+            tokio::time::sleep(TURN_DEADLINE).await;
+            stop.send_modify(|count| *count += 2);
+            stop
+        });
+        let ran =
+            crate::code::cli::run_in_app(args, call.prompt.clone(), self.data_dir.clone(), host)
+                .await;
+        let past_deadline = deadline.is_finished();
+        deadline.abort();
+        let run = match ran {
+            Ok(run) => run,
+            Err(why) => return not_started(why),
+        };
+        let mut out = read(&run.lines);
+        if past_deadline {
             out.incomplete = true;
+            out.cost_usd = None;
             out.error
                 .get_or_insert_with(|| "The turn ran past its deadline.".into());
         }

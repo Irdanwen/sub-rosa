@@ -858,6 +858,8 @@ async fn open_and_relay(
             home: &home,
             id: &args.id,
         }),
+        team: false,
+        runtime: None,
     })
     .await
     .map_err(|error| error.message)?;

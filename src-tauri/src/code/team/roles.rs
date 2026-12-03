@@ -344,6 +344,27 @@ impl Roster {
         }
     }
 
+    /// The roster a loop froze: one seat per `(role, model)` (lot C7.6,
+    /// pass 2: a run made in the app binds its session by it). The families
+    /// are read from the table, never guessed.
+    #[must_use]
+    pub fn frozen(composition: &str, seats: &[(String, String)]) -> Self {
+        let seats: Vec<Seat> = seats
+            .iter()
+            .map(|(role, model)| Seat {
+                slot: role.clone(),
+                role: role.clone(),
+                model: model.clone(),
+                family: family_of(model).unwrap_or(UNKNOWN_FAMILY).to_string(),
+            })
+            .collect();
+        Self {
+            composition: composition.to_string(),
+            seats,
+            reused_families: Vec::new(),
+        }
+    }
+
     /// The model of a session role's one seat.
     #[must_use]
     pub fn model_of(&self, role: &str) -> Option<&str> {

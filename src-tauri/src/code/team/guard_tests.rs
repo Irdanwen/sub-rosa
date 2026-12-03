@@ -269,7 +269,9 @@ fn a_session_keeps_the_role_it_was_given() {
             .code,
         "code_team_session_bound"
     );
-    assert!(bind(&unique("spawn"), &session, "lead", &run, &roster).is_err());
+    // Another runtime may serve the session (a resumed run), with its role.
+    assert!(bind(&unique("spawn"), &session, "lead", &run, &roster).is_ok());
+    assert!(bind(&unique("spawn"), &session, "lead", &unique("run"), &roster).is_err());
     // Council seats have no session, and empty ids are refused.
     assert!(bind(&spawn, &unique("s"), "verdict", &run, &roster).is_err());
     assert!(bind(&spawn, "", "lead", &run, &roster).is_err());
@@ -322,4 +324,123 @@ fn off_the_route_a_team_session_is_refused_and_on_it_is_not_judged_again() {
     // The mark holds for its call only.
     assert!(off_route(&call).is_some());
     assert!(off_route(&ask(&unique("solo"), "terminal", json!({"command": "ls"}))).is_none());
+}
+
+/// A compaction forks the session: the runtime says so in a `session.info`
+/// frame of the run's own session, and only then is the continuation the
+/// same role's (lot C7.6, pass 2).
+#[test]
+fn a_continuation_is_read_only_from_its_own_sessions_info_frame() {
+    let frame = |kind: &str, session: &str, stored: serde_json::Value| json!({"type": kind, "session_id": session, "payload": {"stored_session_id": stored}});
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!("stored-2")), "live"),
+        Some("stored-2".to_string())
+    );
+    // Another event, another session's frame, a name that is no id, none.
+    assert_eq!(
+        continuation_of(&frame("message.delta", "live", json!("x")), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "other", json!("x")), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!("")), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!(7)), "live"),
+        None
+    );
+    assert_eq!(
+        continuation_of(&frame("session.info", "live", json!("a\nb")), "live"),
+        None
+    );
+}
+
+/// A continuation bound to the role keeps its tools; one left unbound has
+/// none.
+#[test]
+fn a_continuation_bound_to_its_role_keeps_it_and_an_unbound_one_is_the_strictest() {
+    let (spawn, first, next) = (unique("spawn"), unique("s1"), unique("s2"));
+    let run = unique("run");
+    let roster = roster("power");
+    bind(&spawn, &first, "builder", &run, &roster).unwrap();
+    assert!(matches!(
+        standing(Some(&spawn), &next, std::slice::from_ref(&run)),
+        Standing::Strictest
+    ));
+    bind(&spawn, &next, "builder", &run, &roster).unwrap();
+    assert!(matches!(
+        standing(Some(&spawn), &next, std::slice::from_ref(&run)),
+        Standing::Bound(binding) if binding.role == "builder"
+    ));
+    forget_run(&run);
+}
+
+#[test]
+fn a_frozen_roster_names_each_seats_model_and_family() {
+    let frozen = Roster::frozen(
+        "power",
+        &[("builder".to_string(), "kimi-k2-7-code".to_string())],
+    );
+    assert_eq!(frozen.model_of("builder"), Some("kimi-k2-7-code"));
+    assert_eq!(frozen.model_of("lead"), None);
+}
+
+/// A resumed session is served by a new runtime: its role is the same, and
+/// only the spawn changes. Its role never does.
+#[test]
+fn a_resumed_session_is_rebound_to_its_new_runtime_but_never_to_another_role() {
+    let (first, second, session) = (unique("spawn"), unique("spawn"), unique("s"));
+    let run = unique("run");
+    let roster = roster("power");
+    bind(&first, &session, "builder", &run, &roster).unwrap();
+    let again = bind(&second, &session, "builder", &run, &roster).unwrap();
+    assert_eq!(again.spawn, second);
+    assert!(matches!(
+        standing(Some(&second), &session, std::slice::from_ref(&run)),
+        Standing::Bound(binding) if binding.spawn == second
+    ));
+    // The old runtime's token no longer speaks for it.
+    assert!(matches!(
+        standing(Some(&first), &session, std::slice::from_ref(&run)),
+        Standing::Strictest
+    ));
+    assert_eq!(
+        bind(&second, &session, "lead", &run, &roster)
+            .unwrap_err()
+            .code,
+        "code_team_session_bound"
+    );
+    assert_eq!(
+        bind(&second, &session, "builder", &unique("run"), &roster)
+            .unwrap_err()
+            .code,
+        "code_team_session_bound"
+    );
+    forget_run(&run);
+}
+
+/// Two roles may sit on one model: a session of one role is never rebound to
+/// the other because the models match (lot C7.6, pass 2).
+#[test]
+fn a_session_is_never_rebound_to_a_role_that_shares_its_model() {
+    let (spawn, session, run) = (unique("spawn"), unique("s"), unique("run"));
+    let one_model = Roster::frozen(
+        "power",
+        &[
+            ("lead".to_string(), "kimi-k2-7-code".to_string()),
+            ("builder".to_string(), "kimi-k2-7-code".to_string()),
+        ],
+    );
+    bind(&spawn, &session, "lead", &run, &one_model).unwrap();
+    assert_eq!(
+        bind(&unique("spawn"), &session, "builder", &run, &one_model)
+            .unwrap_err()
+            .code,
+        "code_team_session_bound"
+    );
+    forget_run(&run);
 }

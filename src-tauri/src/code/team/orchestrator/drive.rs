@@ -52,6 +52,14 @@ pub fn live(line_id: &str) -> bool {
         .is_some_and(|(since, deadline)| since.elapsed() < *deadline)
 }
 
+/// When `line_id` stops being alive, if it is: the moment a wake must bring
+/// the loop back to it ([`super::surface::Wakes`]).
+fn live_until(line_id: &str) -> Option<Instant> {
+    live_set()
+        .get(line_id)
+        .map(|(since, deadline)| *since + *deadline)
+}
+
 fn mark_live(line_id: &str) {
     mark_live_for(line_id, TURN_DEADLINE);
 }
@@ -133,6 +141,12 @@ pub trait Effects: Sync {
     /// Whether a surface listens to the turns (the handshake,
     /// [`super::surface`]): without one no turn is reserved.
     fn surface_listening(&self) -> bool;
+    /// Whether a runtime is free for a turn (lot C7.6, pass 2): the team
+    /// holds fewer places than it may, and the chats' own leave one. Asked
+    /// before any reservation, as the handshake is.
+    fn runtime_place(&self) -> bool {
+        true
+    }
     /// What each seat of the verdict is sent, made from the evidence of the
     /// card, BEFORE anything is reserved.
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String>;
@@ -149,6 +163,10 @@ pub trait Effects: Sync {
 }
 
 // --- The loop -----------------------------------------------------------------
+
+/// Said when a turn waits for a runtime: nothing was reserved.
+pub const NO_RUNTIME_PLACE: &str =
+    "No runtime is free for the team's turn: a chat in Code mode holds the place, or another turn of the team does. The turn waits.";
 
 /// How a drive ended.
 #[derive(Debug, PartialEq, Eq)]
@@ -224,8 +242,31 @@ pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> D
     drive_held(pool, fx, mandate_id).await
 }
 
-/// [`drive`], the caller holding [`exclusive`].
+/// [`drive`], the caller holding [`exclusive`]. However it ends, it leaves
+/// the wake the next hello of the surface reads (N-E): a loop that waited on
+/// a busy database is driven again at the next hello, a turn out is looked
+/// at again when its deadline passes, and a loop that has nothing more to
+/// do for the app forgets its wake.
 pub(super) async fn drive_held<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
+    let drove = drive_steps(pool, fx, mandate_id).await;
+    wake_after(mandate_id, &drove);
+    drove
+}
+
+fn wake_after(mandate_id: &str, drove: &Drove) {
+    let wakes = &*super::surface::WAKES;
+    match drove {
+        Drove::Later(_) => wakes.at(mandate_id, Instant::now()),
+        Drove::Parked(line) => {
+            wakes.at(mandate_id, live_until(line).unwrap_or_else(Instant::now));
+        }
+        Drove::Waiting(_) | Drove::Finished | Drove::Stopped(_) | Drove::NotRunning => {
+            wakes.forget(mandate_id);
+        }
+    }
+}
+
+async fn drive_steps<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
     // A loop is a bounded thing: a plan that never settles would be a bug,
     // and stops here rather than spins.
     let mut recovered = false;
@@ -693,6 +734,12 @@ async fn turn<E: Effects>(
     if !fx.surface_listening() {
         return Flow::Later("No surface listens to the team's turns yet.".into());
     }
+    // And a place for its runtime: a turn that would wait for one after
+    // being reserved would hold its price for nothing, and a team must never
+    // take the place a chat in Code mode needs.
+    if !fx.runtime_place() {
+        return Flow::Later(NO_RUNTIME_PLACE.into());
+    }
     let wanted = if step.role == "builder" {
         (card.budget_usd - card.spent_usd).max(0.0) * budget::BUILDER_TURN_FRACTION
     } else {
@@ -778,6 +825,12 @@ async fn seats<E: Effects>(
     card: &Card,
     work: &Work<'_>,
 ) -> Flow {
+    // The handshake comes before the verdict as before a turn (N-A): a
+    // surface that lost its lease while the builder worked is a loop that
+    // waits, and nothing is reserved or paid until it listens again.
+    if !fx.surface_listening() {
+        return Flow::Later("No surface listens to the team's turns yet.".into());
+    }
     let row = &snapshot.row;
     let models: Vec<String> = row
         .models_of("verdict")
@@ -843,6 +896,11 @@ async fn seats<E: Effects>(
     };
     mark_live(&line.id);
     kill_point!("seats_after_intend");
+    #[cfg(test)]
+    let judged = super::test_support::JUDGING
+        .scope(line.id.clone(), fx.judge(&models, &case))
+        .await;
+    #[cfg(not(test))]
     let judged = fx.judge(&models, &case).await;
     kill_point!("seats_after_judge");
     let cost = verdict::counted(&estimates, &judged.seats, line.reserved_usd);
@@ -895,6 +953,13 @@ pub async fn report_turn<E: Effects>(
             "There is no such turn.",
         ));
     };
+    if line.state == State::Answered {
+        // The answer of this turn is kept, and the step on it failed before
+        // (a busy database, a cut): the window's new try takes the step
+        // again, it never waits for the next launch (N-B). Free, and made
+        // under the mandate's hold like any other.
+        return carry_on(pool, fx, &line.mandate_id, &line.id).await;
+    }
     if line.state != State::Intended || !live(&line.id) {
         return Ok(Drove::Parked(line.id));
     }
@@ -933,18 +998,39 @@ pub async fn report_turn<E: Effects>(
     }
     unmark(&line.id);
     kill_point!("after_answer");
-    let snapshot = match ledger::load_retrying(pool, &line.mandate_id).await {
+    carry_on(pool, fx, &line.mandate_id, &line.id).await
+}
+
+/// The step on an answered line, then the loop: the mandate is held. A
+/// failure leaves a wake for the next hello (the line stays `answered`, and
+/// the sweep it brings makes the step), and says so to the caller.
+async fn carry_on<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    mandate_id: &str,
+    line_id: &str,
+) -> Result<Drove, AppError> {
+    let failed = |error: AppError| {
+        super::surface::WAKES.at(mandate_id, Instant::now());
+        error
+    };
+    let snapshot = match ledger::load_retrying(pool, mandate_id).await {
         Ok(snapshot) => snapshot,
-        Err(LoadError::Db(error)) => return Err(error),
+        Err(LoadError::Db(error)) => return Err(failed(error)),
         Err(_) => {
-            return Err(AppError::new(
+            return Err(failed(AppError::new(
                 "code_team_loop_unreadable",
                 "The loop cannot be read.",
-            ))
+            )))
         }
     };
-    resume_line(pool, fx, &snapshot, &line.id).await?;
-    Ok(drive_held(pool, fx, &snapshot.row.mandate_id).await)
+    if snapshot.row.status != Status::Running {
+        return Ok(Drove::Parked(line_id.to_string()));
+    }
+    resume_line(pool, fx, &snapshot, line_id)
+        .await
+        .map_err(failed)?;
+    Ok(drive_held(pool, fx, mandate_id).await)
 }
 
 /// The app's step on the reply of an answered line: made again, free, when
@@ -1079,8 +1165,29 @@ async fn resume_line<E: Effects>(
 /// as a counted reprise. [`resume_unfinished`] is this with the app's
 /// pool and effects.
 pub async fn resume_pool<E: Effects>(pool: &SqlitePool, fx: &E) -> Vec<(String, Drove)> {
+    resume_some(pool, fx, None).await
+}
+
+/// [`resume_pool`] for the loops a wake named (`only`), or every running one.
+/// A list of running loops that cannot be read leaves a wake for all of them:
+/// the next hello sweeps again.
+pub async fn resume_some<E: Effects>(
+    pool: &SqlitePool,
+    fx: &E,
+    only: Option<&[String]>,
+) -> Vec<(String, Drove)> {
+    let running = match ledger::running(pool).await {
+        Ok(running) => running,
+        Err(_) => {
+            super::surface::WAKES.at(super::surface::ALL, Instant::now());
+            return Vec::new();
+        }
+    };
     let mut done = Vec::new();
-    for mandate in ledger::running(pool).await.unwrap_or_default() {
+    for mandate in running {
+        if only.is_some_and(|only| !only.contains(&mandate)) {
+            continue;
+        }
         let drove = drive(pool, fx, &mandate).await;
         done.push((mandate, drove));
     }
@@ -1089,11 +1196,17 @@ pub async fn resume_pool<E: Effects>(pool: &SqlitePool, fx: &E) -> Vec<(String, 
 
 /// Called by `crate::background::sweep`, on a cold launch and on resume.
 pub async fn resume_unfinished(app: &tauri::AppHandle) {
+    resume_wanted(app, None).await;
+}
+
+/// Drives the loops again: all of the running ones, or only `only`.
+pub async fn resume_wanted(app: &tauri::AppHandle, only: Option<&[String]>) {
     let Ok(repos) = crate::commands::repositories(app).await else {
+        super::surface::WAKES.at(super::surface::ALL, Instant::now());
         return;
     };
     let fx = super::effects::AppEffects::priced(app.clone()).await;
-    for (mandate, drove) in resume_pool(&repos.pool, &fx).await {
+    for (mandate, drove) in resume_some(&repos.pool, &fx, only).await {
         tracing::info!(mandate = %mandate, ?drove, "the team's loop was resumed");
     }
 }

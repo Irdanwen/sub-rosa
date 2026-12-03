@@ -159,7 +159,11 @@ function TeamLab() {
 function TeamPhoneLab() {
   return (
     <main className="code-lab" data-surface="teamphone">
-      <TeamPhone team={labTeamDigest(scenario as TeamScenario)} />
+      <TeamPhone
+        team={labTeamDigest(scenario as TeamScenario)}
+        onAnswer={async () => {}}
+        answerState={params.get("state")}
+      />
     </main>
   );
 }

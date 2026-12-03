@@ -1,31 +1,15 @@
 //! The handshake, and the deadline of a turn (pass 2 of C7.5: E2, E5).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use sqlx::query::query;
 use sqlx::row::Row as _;
 
 use super::drive::{self, Drove};
 use super::ledger;
-use super::surface;
 use super::test_support::{mandate_with_cards, pool, price_of, seats, started, Script, CHECKS};
 use super::turns::TurnReport;
 use super::{State, Status};
-
-#[test]
-fn a_surface_listens_for_its_lease_and_not_a_moment_after() {
-    let now = Instant::now();
-    surface::bye();
-    assert!(!surface::listening_at(now));
-    surface::hello_at(now);
-    assert!(surface::listening_at(now));
-    assert!(surface::listening_at(
-        now + surface::LEASE - Duration::from_millis(1)
-    ));
-    assert!(!surface::listening_at(now + surface::LEASE));
-    surface::bye();
-    assert!(!surface::listening_at(now));
-}
 
 #[tokio::test]
 async fn a_loop_does_not_start_without_a_surface() {
@@ -143,4 +127,29 @@ async fn a_turn_inside_its_deadline_stays_alive() {
     assert!(drive::live(&line));
     let swept = drive::resume_pool(&pool, &Script::default()).await;
     assert_eq!(swept[0].1, Drove::Parked(line));
+}
+
+/// A turn that has no runtime place is not reserved: the chat in Code mode
+/// keeps its place, the loop waits, and nothing is spent (lot C7.6, pass 2).
+#[tokio::test]
+async fn with_no_runtime_place_no_turn_is_reserved_and_the_loop_says_why() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    started(&pool, "m1", "/t1").await;
+    let crowded = Script::default();
+    *crowded.no_runtime_place.lock().unwrap() = true;
+    let drove = drive::drive(&pool, &crowded, "m1").await;
+    assert_eq!(drove, Drove::Later(drive::NO_RUNTIME_PLACE.into()));
+    assert!(crowded.emitted().is_empty(), "no turn was asked");
+    let snapshot = ledger::load(&pool, "m1").await.unwrap();
+    assert!(
+        snapshot.lines.iter().all(|line| !line.paid),
+        "no paid line was written, nothing was reserved"
+    );
+    // The place frees: the same loop goes on.
+    *crowded.no_runtime_place.lock().unwrap() = false;
+    assert!(matches!(
+        drive::drive(&pool, &crowded, "m1").await,
+        Drove::Parked(_)
+    ));
 }

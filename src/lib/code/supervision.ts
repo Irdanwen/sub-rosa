@@ -138,6 +138,13 @@ export function sayToRun(runId: string, text: string) {
   return invoke<string>("code_phone_send", { runId, kind: "say", text });
 }
 
+/** Answers the pilot's open question of a team's card, signed (lot C7.6,
+ * pass 2). `card` and `question` are the numbers the run's digest shows
+ * (`team.ask`); the desk judges the gesture against its own loop. */
+export function answerPilot(runId: string, card: number, question: number, text: string) {
+  return invoke<string>("code_phone_send", { runId, kind: "answer", text, card, question });
+}
+
 /** Stops a run's turn, signed. */
 export function stopRun(runId: string) {
   return invoke<string>("code_phone_send", { runId, kind: "stop", text: "" });
@@ -205,6 +212,14 @@ export function turnState(turn: PhoneTurn): string {
       return t("Stopped.");
     case "not_stopped":
       return t("Not stopped: your Mac could not reach the run. It stays held.");
+    case "answered":
+      return t("Answered. Your Mac keeps it and the team goes on.");
+    case "not_answered:closed":
+      return t("Not kept: the question was already answered or is not open any more.");
+    case "not_answered:refused":
+      return t("Not kept: your Mac refused this answer.");
+    case "not_answered:failed":
+      return t("Not kept: your Mac could not record it. Answer on your computer.");
     case "not_stopped:session_lost":
       return t(
         "Not stopped: the run's session is gone on your Mac. Its tools stay refused until the run ends.",

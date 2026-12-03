@@ -75,6 +75,7 @@ fn the_clis_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
                 "not-a-tee-model".into(),
                 None,
                 None,
+                None,
             ))
             .unwrap();
         assert_eq!(
@@ -601,6 +602,8 @@ fn a_real_runtime_starts_under_the_cli_profile_and_its_gateway_answers() {
             context_length: None,
             supervised: false,
             acp: None,
+            team: false,
+            runtime: None,
         })
         .await
         .unwrap();
@@ -811,4 +814,49 @@ fn a_judges_reply_without_its_bill_makes_the_stop_sentence_say_about() {
     let (finish, _) = settle_finish(stopped, &budget, stats);
     let reason = finish.reason.unwrap();
     assert!(reason.contains("(spent about $"), "{reason}");
+}
+
+/// A compaction forks the team's session: its continuation, announced by the
+/// runtime's own frame, is bound to the same role (lot C7.6, pass 2).
+#[test]
+fn a_continuation_the_runtime_forks_is_bound_to_the_same_role() {
+    use crate::code::team::guard::{bind, forget_run, standing, Standing};
+    let roster = crate::code::team::roles::Roster::frozen(
+        "power",
+        &[("builder".to_string(), "kimi-k2-7-code".to_string())],
+    );
+    let (spawn, run) = ("spawn-fc1".to_string(), "run-fc1".to_string());
+    bind(&spawn, "stored-1", "builder", &run, &roster).unwrap();
+    let frame = |stored: &str| json!({"type": "session.info", "session_id": "live-1", "payload": {"stored_session_id": stored}});
+    let runs = [run.clone()];
+    assert!(matches!(
+        standing(Some(&spawn), "stored-2", &runs),
+        Standing::Strictest
+    ));
+    follow_continuation(
+        &frame("stored-2"),
+        "live-1",
+        &spawn,
+        "builder",
+        &run,
+        &roster,
+    );
+    assert!(matches!(
+        standing(Some(&spawn), "stored-2", &runs),
+        Standing::Bound(binding) if binding.role == "builder"
+    ));
+    // Another session's frame binds nothing.
+    follow_continuation(
+        &frame("stored-3"),
+        "live-9",
+        &spawn,
+        "builder",
+        &run,
+        &roster,
+    );
+    assert!(matches!(
+        standing(Some(&spawn), "stored-3", &runs),
+        Standing::Strictest
+    ));
+    forget_run(&run);
 }

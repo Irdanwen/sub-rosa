@@ -23,12 +23,42 @@ const RENEW_MS = Math.floor((events.leaseSeconds * 1000) / 3);
 let holders = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let held = false;
+/** The label of the window that holds the lease when it is not this one. */
+let heldBy: string | null = null;
+const watchers = new Set<() => void>();
 
-const say = (listening: boolean) =>
-  invoke<unknown>(events.commands.listen, { listening }).then(
-    () => true,
-    () => false,
-  );
+function setHeldBy(next: string | null) {
+  if (heldBy === next) return;
+  heldBy = next;
+  for (const watcher of watchers) watcher();
+}
+
+/** What the desktop answered: whether this window holds the lease, and, when
+ * another does, its label. `null` when the call failed. */
+async function say(listening: boolean): Promise<{ held: boolean; elsewhere: boolean } | null> {
+  try {
+    const reply = await invoke<{ listening?: boolean; heldBy?: unknown } | null>(
+      events.commands.listen,
+      { listening },
+    );
+    const by = typeof reply?.heldBy === "string" && reply.heldBy ? reply.heldBy : null;
+    if (listening) setHeldBy(by);
+    return { held: listening && reply?.listening !== false && by === null, elsewhere: by !== null };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether another window holds the lease now. */
+export function leaseHeldElsewhere(): boolean {
+  return heldBy !== null;
+}
+
+/** Calls `watcher` when the answer to [`leaseHeldElsewhere`] may have changed. */
+export function watchLease(watcher: () => void): () => void {
+  watchers.add(watcher);
+  return () => watchers.delete(watcher);
+}
 
 function visible() {
   return typeof document === "undefined" || document.visibilityState !== "hidden";
@@ -43,7 +73,11 @@ async function renew() {
   disarm();
   if (holders === 0 || !visible()) return;
   await startTeamTurns();
-  held = await say(true);
+  const answer = await say(true);
+  held = answer?.held === true;
+  // Another window holds it: this one never asks again on a clock. It asks
+  // when it is shown again, or when a surface mounts, which is the person's.
+  if (answer?.elsewhere) return;
   if (holders > 0 && visible()) timer = setTimeout(() => void renew(), RENEW_MS);
 }
 
@@ -53,6 +87,7 @@ async function release() {
     held = false;
     await say(false);
   }
+  setHeldBy(null);
 }
 
 function onVisibility() {
@@ -81,7 +116,7 @@ export function holdTeamLease(): () => void {
  * waits for this, so it never asks for a team no window listens to. */
 export async function ensureTeamLease(): Promise<boolean> {
   await startTeamTurns();
-  held = await say(true);
+  held = (await say(true))?.held === true;
   return held;
 }
 
@@ -90,5 +125,6 @@ export function resetTeamLease() {
   disarm();
   holders = 0;
   held = false;
+  heldBy = null;
   document.removeEventListener("visibilitychange", onVisibility);
 }

@@ -24,7 +24,7 @@ pub(super) fn digest() -> Value {
         "spent": 1.04, "cap": 3.0, "maybe": 0.24,
         "tasks": [{"n": 3, "title": "Caps and low balance", "kind": "red_green", "status": "paused",
                    "phase": "code", "outcome": "pilot", "retry": 2, "spent": 0.4, "budget": 0.6}],
-        "ask": {"n": 3, "text": "Should a low balance cut a stream that already started?"}
+        "ask": {"n": 3, "q": 1, "text": "Should a low balance cut a stream that already started?"}
     })
 }
 
@@ -85,19 +85,27 @@ fn the_digest_is_closed_typed_and_bounded() {
         "ask secret",
         with(
             "ask",
-            json!({"n": 1, "text": "use sk-abcdefghijklmnopqrstuvwxyz0123456789"}),
+            json!({"n": 1, "q": 1, "text": "use sk-abcdefghijklmnopqrstuvwxyz0123456789"}),
         ),
     ));
     refused.push((
         "ask long",
         with(
             "ask",
-            json!({"n": 1, "text": "x".repeat(MAX_ASK_CHARS + 1)}),
+            json!({"n": 1, "q": 1, "text": "x".repeat(MAX_ASK_CHARS + 1)}),
         ),
     ));
     refused.push((
         "ask extra",
-        with("ask", json!({"n": 1, "text": "a", "model": "kimi"})),
+        with("ask", json!({"n": 1, "q": 1, "text": "a", "model": "kimi"})),
+    ));
+    refused.push((
+        "ask question out of range",
+        with("ask", json!({"n": 1, "q": 10_001, "text": "a"})),
+    ));
+    refused.push((
+        "ask without its question",
+        with("ask", json!({"n": 1, "text": "a"})),
     ));
     let mut path = digest();
     path["tasks"][0]["title"] = json!("/Users/me/secret");
