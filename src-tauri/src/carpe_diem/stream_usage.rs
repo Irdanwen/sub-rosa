@@ -20,15 +20,20 @@ pub(crate) struct StreamUsageTap {
     usage: Option<TurnUsage>,
     /// Whether the ledger has been told how this stream ended.
     settled: bool,
+    /// The run whose proxy forwards this stream, taken when it opened: its
+    /// end may be read by another task, and still counts for that run.
+    run: Option<super::cache_stats::RunLedger>,
 }
 
 impl StreamUsageTap {
     fn new() -> Self {
-        super::cache_stats::stream_opened();
+        let run = super::cache_stats::current_run();
+        super::cache_stats::stream_opened_in(run.as_ref());
         Self {
             lines: SseLines::bounded(MAX_LINE_BYTES),
             usage: None,
             settled: false,
+            run,
         }
     }
 
@@ -45,7 +50,7 @@ impl StreamUsageTap {
     pub(crate) fn record(mut self) {
         let usage = self.finish();
         if let Some(usage) = usage {
-            super::cache_stats::record(usage);
+            super::cache_stats::record_in(self.run.as_ref(), usage);
         }
         self.settle(usage.is_some(), true);
     }
@@ -61,7 +66,7 @@ impl StreamUsageTap {
     fn settle(&mut self, metered: bool, complete: bool) {
         if !self.settled {
             self.settled = true;
-            super::cache_stats::stream_ended(metered, complete);
+            super::cache_stats::stream_ended_in(self.run.as_ref(), metered, complete);
         }
     }
 
@@ -218,5 +223,37 @@ mod tests {
         }))
         .expect("usage");
         assert!(!unpriced.cost_reported);
+    }
+    /// A stream opened in a run's scope is that run's whatever task reads its
+    /// end, and the stream of the rest of the app, open at the same time, is
+    /// not (lot C7.6, pass 3, D3).
+    #[tokio::test]
+    async fn a_stream_belongs_to_the_run_that_opened_it_and_to_no_other() {
+        use super::super::cache_stats::{new_run_ledger, run_snapshot, scoped};
+        let run = new_run_ledger();
+        let mut inside = scoped(run.clone(), async {
+            usage_tap_for(200, TurnUsage::default(), "text/event-stream").expect("tap")
+        })
+        .await;
+        let outside = usage_tap_for(200, TurnUsage::default(), "text/event-stream").expect("tap");
+        assert_eq!(run_snapshot(&run).open_streams, 1, "only its own is open");
+        let body = format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            serde_json::json!({"usage": {"prompt_tokens": 12, "completion_tokens": 3, "carpe_cost_usdc_micro": 4_000}})
+        );
+        // The end is read here, outside any scope.
+        inside.feed(body.as_bytes());
+        inside.record();
+        let own = run_snapshot(&run);
+        assert_eq!(
+            (own.turns, own.open_streams, own.cost_usdc_micro),
+            (1, 0, 4_000)
+        );
+        assert_eq!(own.unmetered_streams, 0);
+        // The other stream, cut, is the app's unmetered stream and not the run's.
+        drop(outside);
+        let after = run_snapshot(&run);
+        assert_eq!(after.unmetered_streams, 0, "{after:?}");
+        assert_eq!(after.turns, 1);
     }
 }

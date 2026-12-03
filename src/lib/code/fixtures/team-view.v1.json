@@ -146,5 +146,6 @@
     "verdict": 0.0
   },
   "status": "running",
-  "waiting": ""
+  "waiting": "",
+  "waitsFor": null
 }

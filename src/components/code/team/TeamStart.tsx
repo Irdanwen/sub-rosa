@@ -194,6 +194,11 @@ export function TeamStart({ mandateId, onStarted }: { mandateId: string; onStart
           <p className="team-note">
             {t("A retry adds about {amount}.", { amount: formatUsd(preview.quote.repriseUsd) })}
           </p>
+          <p className="team-note">
+            {t(
+              "The team treats this folder as not approved: language servers stay off and git runs without the folder's own settings, whatever you decided for a chat in Code mode.",
+            )}
+          </p>
           {preview.overBudget ? (
             <label className="team-check">
               <input

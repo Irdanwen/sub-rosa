@@ -40,6 +40,7 @@ impl Operator for Fake {
                 .or_else(|| Some(call.model.clone())),
             incomplete: self.incomplete,
             error: None,
+            not_started: false,
         }
     }
 }
@@ -349,6 +350,7 @@ async fn a_run_whose_ledger_was_shared_with_the_app_says_its_cost_is_not_known()
 #[tokio::test]
 async fn a_turn_without_a_runtime_place_makes_no_run_and_bills_nothing() {
     use crate::hermes_bridge::code_runtime::{take_team_place, team_runtimes, MAX_TEAM_RUNTIMES};
+    let _places = super::test_support::places().lock().await;
     let mut held = Vec::new();
     while let Some(place) = take_team_place().await {
         held.push(place);
@@ -372,6 +374,7 @@ fn reported(line_id: &str, out: super::executor::TurnOutput) -> super::turns::Tu
         input_tokens: out.input_tokens,
         output_tokens: out.output_tokens,
         error: out.error,
+        not_started: out.not_started,
     }
 }
 
@@ -556,4 +559,26 @@ fn a_chat_never_starts_on_the_place_a_teams_turn_holds() {
         !team_admits(MAX_CODE_RUNTIMES, 0),
         "the chats hold every place"
     );
+}
+
+/// A turn's deadline is forty-five minutes, and what it does at the deadline
+/// is stop the run as a second Ctrl-C would: twice (pass 3).
+#[tokio::test]
+async fn a_turns_deadline_is_forty_five_minutes_and_stops_the_run_twice() {
+    use std::time::Duration;
+    assert_eq!(
+        AppOperator::new("/data".into(), None).deadline(),
+        Duration::from_secs(45 * 60)
+    );
+    let (stop, mut stops) = tokio::sync::watch::channel(0_u32);
+    let armed = super::executor::arm_deadline(Duration::from_millis(20), stop);
+    stops.changed().await.unwrap();
+    assert_eq!(*stops.borrow(), 2, "one stop is a polite one");
+    drop(armed);
+    // Disarmed in time, it stops nothing.
+    let (stop, stops) = tokio::sync::watch::channel(0_u32);
+    let armed = super::executor::arm_deadline(Duration::from_millis(200), stop);
+    armed.abort();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(*stops.borrow(), 0);
 }

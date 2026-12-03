@@ -158,10 +158,9 @@ pub trait Effects: Sync {
     fn surface_listening(&self) -> bool;
     /// Whether a runtime is free for a turn (lot C7.6, pass 2): the team
     /// holds fewer places than it may, and the chats' own leave one. Asked
-    /// before any reservation, as the handshake is.
-    fn runtime_place(&self) -> bool {
-        true
-    }
+    /// before any reservation, as the handshake is. No default: every
+    /// implementor says it (pass 3), so that none can forget to.
+    fn runtime_place(&self) -> bool;
     /// What each seat of the verdict is sent, made from the evidence of the
     /// card, BEFORE anything is reserved.
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String>;
@@ -265,11 +264,79 @@ pub async fn drive<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> D
 pub(super) async fn drive_held<E: Effects>(pool: &SqlitePool, fx: &E, mandate_id: &str) -> Drove {
     let drove = drive_steps(pool, fx, mandate_id).await;
     wake_after(mandate_id, &drove);
+    if matches!(drove, Drove::Finished | Drove::Stopped(_)) {
+        forget_roles_of(pool, mandate_id).await;
+    }
     drove
+}
+
+/// The loop of `mandate_id` ended: the roles the guard bound to the runs of
+/// its turns are forgotten, and those runs are no team's any more (C7.6,
+/// pass 3, B5). Only now: while the loop lives, a run that is resumed finds
+/// its role bound and a session of another role is refused.
+pub(super) async fn forget_roles_of(pool: &SqlitePool, mandate_id: &str) {
+    let Ok(snapshot) = ledger::load(pool, mandate_id).await else {
+        return;
+    };
+    for line in &snapshot.lines {
+        if let Some(run) = line.detail["session"].as_str() {
+            crate::code::team::guard::forget_run(run);
+        }
+    }
+}
+
+/// The loops that wait for a runtime place now, and the ones whose wait
+/// changed since a caller last said so (D2). Memory, like what is alive: a
+/// hint to the surface, never the truth.
+#[derive(Default)]
+struct PlaceWaits {
+    waiting: std::collections::HashSet<String>,
+    changed: std::collections::HashSet<String>,
+}
+
+static PLACE_WAITS: LazyLock<Mutex<PlaceWaits>> =
+    LazyLock::new(|| Mutex::new(PlaceWaits::default()));
+
+fn place_waits() -> MutexGuard<'static, PlaceWaits> {
+    PLACE_WAITS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Notes whether `mandate_id` waits for a place now, and that the surface
+/// is to be told when this is a change.
+fn note_place_wait(mandate_id: &str, waits: bool) {
+    let mut waits_for = place_waits();
+    let was = waits_for.waiting.contains(mandate_id);
+    if waits == was {
+        return;
+    }
+    if waits {
+        waits_for.waiting.insert(mandate_id.to_string());
+    } else {
+        waits_for.waiting.remove(mandate_id);
+    }
+    waits_for.changed.insert(mandate_id.to_string());
+}
+
+/// Whether the loop of `mandate_id` waits for a runtime place now.
+#[must_use]
+pub fn waits_for_place(mandate_id: &str) -> bool {
+    place_waits().waiting.contains(mandate_id)
+}
+
+/// Whether the wait of `mandate_id` for a place began or ended since the
+/// last time this was asked: the event of the loop that tells the surface,
+/// once, so that nothing polls for it.
+#[must_use]
+pub fn take_place_wait_change(mandate_id: &str) -> bool {
+    place_waits().changed.remove(mandate_id)
 }
 
 fn wake_after(mandate_id: &str, drove: &Drove) {
     let wakes = &*super::surface::WAKES;
+    note_place_wait(
+        mandate_id,
+        matches!(drove, Drove::Later(why) if why == NO_RUNTIME_PLACE),
+    );
     match drove {
         Drove::Later(_) => wakes.at(mandate_id, Instant::now()),
         Drove::Parked(line) => {
@@ -830,6 +897,74 @@ async fn turn<E: Effects>(
     Flow::Parked(line.id)
 }
 
+/// The turn a line asks for, as the loop sent it: rebuilt from the rows (the
+/// line's own detail and the loop's builder session), the same words
+/// `turn` wrote.
+fn request_of(snapshot: &Snapshot, line: &ledger::Line) -> TurnRequest {
+    let session = (line.role == "builder")
+        .then(|| snapshot.row.builder_session.clone())
+        .filter(|session| !session.is_empty());
+    TurnRequest {
+        line_id: line.id.clone(),
+        mandate_id: line.mandate_id.clone(),
+        task_id: line.task_id.clone(),
+        phase: line.phase,
+        role: line.role.clone(),
+        model: line.detail["model"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        attempt: line.attempt,
+        turn: line.turn,
+        session,
+        tree: snapshot.row.tree.clone(),
+        prompt: line.detail["prompt"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+        reserved_usd: line.reserved_usd,
+    }
+}
+
+/// How long a turn that could not start for a reason of its own (not a
+/// place) waits before it is handed again: no sooner than the next hello of
+/// the surface after this, never a clock of its own.
+pub const UNSTARTED_RETRY: Duration = Duration::from_secs(60);
+
+/// The longest reason a line keeps.
+const MAX_WHY_CHARS: usize = 300;
+
+/// The window says the turn never started (D1). The line is kept as it is,
+/// `intended` and alive, marked with the reason: nothing ran, so no
+/// attempt is spent, no cost is counted and the builder's session is kept.
+/// The loop does not go on here: it hands the same turn again at its next
+/// wake, when a window listens and a place is free.
+async fn kept_unstarted(
+    pool: &SqlitePool,
+    line: &ledger::Line,
+    said: &str,
+) -> Result<Drove, AppError> {
+    let why: String = said.chars().take(MAX_WHY_CHARS).collect();
+    let why = if why.trim().is_empty() {
+        "The turn did not start.".to_string()
+    } else {
+        why
+    };
+    ledger::mark_unstarted(pool, &line.id, &why).await?;
+    let place = why == NO_RUNTIME_PLACE;
+    let wakes = &*super::surface::WAKES;
+    wakes.at(
+        &line.mandate_id,
+        if place {
+            Instant::now()
+        } else {
+            Instant::now() + UNSTARTED_RETRY
+        },
+    );
+    note_place_wait(&line.mandate_id, place);
+    Ok(Drove::Later(why))
+}
+
 /// The window never got the turn, for a reason that is not the lease: no call
 /// was made, nothing was billed, and the line ends `Silent`.
 async fn give_up(pool: &SqlitePool, line_id: &str, why: &str) {
@@ -843,6 +978,31 @@ async fn give_up(pool: &SqlitePool, line_id: &str, why: &str) {
 /// (N-I). `Some` when the drive must stop there: no window holds the lease
 /// yet.
 async fn hand_again<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) -> Option<Drove> {
+    // The turns that never started (D1): their lines are marked in the rows,
+    // so a restart reads them too. Each is handed again once a window listens
+    // and a place is free, and not before: nothing is spent while it waits.
+    if snapshot.row.status == Status::Running {
+        for line in &snapshot.lines {
+            if line.state != State::Intended || !line.detail["unstarted"].is_string() {
+                continue;
+            }
+            if !fx.surface_listening() {
+                return Some(Drove::Later(
+                    "No surface listens to the team's turns yet.".into(),
+                ));
+            }
+            if !fx.runtime_place() {
+                return Some(Drove::Later(NO_RUNTIME_PLACE.into()));
+            }
+            match ledger::hand_again_unstarted(pool, &line.id).await {
+                Ok(true) => {
+                    unsent_set().insert(line.id.clone(), request_of(snapshot, line));
+                }
+                Ok(false) => {}
+                Err(error) => return Some(Drove::Later(storage(&error))),
+            }
+        }
+    }
     // Only the turns whose line is in this loop's rows: another database's
     // turns (a test's, a second mandate's store) are none of its business.
     let waiting: Vec<(TurnRequest, State)> = {
@@ -862,6 +1022,9 @@ async fn hand_again<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot) 
             return Some(Drove::Later(
                 "No surface listens to the team's turns yet.".into(),
             ));
+        }
+        if !fx.runtime_place() {
+            return Some(Drove::Later(NO_RUNTIME_PLACE.into()));
         }
         match fx.emit(&turn) {
             Ok(()) => {
@@ -1029,6 +1192,10 @@ pub async fn report_turn<E: Effects>(
     }
     if line.state != State::Intended || !live(&line.id) {
         return Ok(Drove::Parked(line.id));
+    }
+    if report.not_started {
+        let why = report.error.as_deref().unwrap_or_default();
+        return kept_unstarted(pool, &line, why).await;
     }
     let price = (
         line.detail["priceIn"].as_f64().unwrap_or(0.0),
@@ -1275,6 +1442,10 @@ pub async fn resume_wanted(app: &tauri::AppHandle, only: Option<&[String]>) {
     let fx = super::effects::AppEffects::priced(app.clone()).await;
     for (mandate, drove) in resume_some(&repos.pool, &fx, only).await {
         tracing::info!(mandate = %mandate, ?drove, "the team's loop was resumed");
+        // A wait for a place that began or ended is told to the window once.
+        if take_place_wait_change(&mandate) {
+            super::reader::announce(app, &mandate);
+        }
     }
 }
 

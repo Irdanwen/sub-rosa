@@ -15,6 +15,12 @@ use super::verdict::{Case, Judged, SeatJudgement};
 use super::Outcome;
 use crate::code::team::cards::{self, NewCard};
 
+/// The runtime places are the process's, and a test that holds or counts
+/// them holds this first, so that two of them never see one another's.
+pub fn places() -> &'static tokio::sync::Mutex<()> {
+    &crate::hermes_bridge::code_runtime::TEST_PLACES
+}
+
 pub async fn pool() -> SqlitePool {
     let pool = sqlx_sqlite::SqlitePoolOptions::new()
         .max_connections(1)

@@ -35,7 +35,10 @@ const RUN_DEADLINE: Duration = Duration::from_secs(10 * 60);
 
 /// The app's effects.
 pub struct AppEffects {
-    app: AppHandle,
+    /// The app. Only a test of what the effects say without the app (the
+    /// places, the surface) holds none: every use that needs the app says
+    /// so instead of guessing.
+    app: Option<AppHandle>,
     prices: Arc<HashMap<String, Price>>,
 }
 
@@ -44,9 +47,25 @@ impl AppEffects {
     #[must_use]
     pub fn new(app: AppHandle) -> Self {
         Self {
-            app,
+            app: Some(app),
             prices: Arc::new(HashMap::new()),
         }
+    }
+
+    /// Effects with no app, for the tests of what they answer by themselves.
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn without_app() -> Self {
+        Self {
+            app: None,
+            prices: Arc::new(HashMap::new()),
+        }
+    }
+
+    fn app(&self) -> Result<&AppHandle, String> {
+        self.app
+            .as_ref()
+            .ok_or_else(|| "The app is not there.".to_string())
     }
 
     /// The operator's table read now. A table that cannot be read leaves the
@@ -60,17 +79,17 @@ impl AppEffects {
             .map(|row| (row.model, (row.input_usd_per_mtok, row.output_usd_per_mtok)))
             .collect();
         Self {
-            app,
+            app: Some(app),
             prices: Arc::new(prices),
         }
     }
 
     fn data_dir(&self) -> Result<PathBuf, String> {
-        crate::app_paths::app_data_dir(&self.app).map_err(|error| error.to_string())
+        crate::app_paths::app_data_dir(self.app()?).map_err(|error| error.to_string())
     }
 
     fn runs_root(&self) -> Result<PathBuf, String> {
-        self.app
+        self.app()?
             .path()
             .app_cache_dir()
             .map(|dir| dir.join("code-team-runs"))
@@ -109,7 +128,7 @@ impl Effects for AppEffects {
         // To the window that holds the lease, alone: a paid turn made by two
         // windows would be one reservation and two calls.
         super::wire::send_turn(
-            &TauriWire(self.app.clone()),
+            &TauriWire(self.app()?.clone()),
             &super::surface::SURFACE,
             Instant::now(),
             turn,
@@ -369,7 +388,7 @@ impl Effects for AppEffects {
 
     async fn finish(&self, mandate_id: &str) -> Result<(), String> {
         super::wire::send_finish(
-            &TauriWire(self.app.clone()),
+            &TauriWire(self.app()?.clone()),
             &super::surface::SURFACE,
             Instant::now(),
             mandate_id,

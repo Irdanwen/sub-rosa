@@ -87,7 +87,10 @@ pub async fn decide<E: Effects>(
     let _alone = exclusive(mandate_id).await;
     let applied = ledger::retrying(|| apply(pool, mandate_id, &decision)).await?;
     Ok(match applied {
-        Applied::Stopped => Drove::Stopped("stopped".into()),
+        Applied::Stopped => {
+            super::drive::forget_roles_of(pool, mandate_id).await;
+            Drove::Stopped("stopped".into())
+        }
         Applied::Asked(task) => Drove::Waiting(format!("answer:{task}")),
         Applied::Replanned => drive_held(pool, fx, mandate_id).await,
     })

@@ -64,6 +64,15 @@ pub struct TurnReport {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub error: Option<String>,
+    /// The turn never started (C7.6, pass 3, D1): its place was taken
+    /// between the check and the call, or it was refused before it went.
+    /// Nothing ran and nothing was billed, and `error` says why. The loop
+    /// keeps the line and hands the same turn again, which is not a silence
+    /// of the role: no attempt is spent, nothing is counted, and the
+    /// builder's session is kept. A report that does not say it (a window
+    /// of an older build) reads as before.
+    #[serde(default)]
+    pub not_started: bool,
 }
 
 fn cut(text: &str, max: usize) -> &str {

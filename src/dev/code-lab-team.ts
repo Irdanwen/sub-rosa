@@ -179,6 +179,7 @@ export function labTeamView(scenario: TeamScenario = "working"): TeamView {
     seats: SEATS,
     lines,
     cards,
+    waitsFor: null,
   };
 }
 

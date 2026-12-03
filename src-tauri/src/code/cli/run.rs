@@ -33,7 +33,7 @@ use crate::redacted::Redacted;
 
 mod app;
 mod backend;
-use app::follow_continuation;
+use app::{cli_completion_proxy, follow_continuation};
 pub(crate) use app::{run_in_app, AppHost, TeamSeat};
 pub(super) use backend::{start_backend, start_backend_for};
 
@@ -245,6 +245,9 @@ struct Ctx<'a, W: Write> {
     /// in the app: the process's ledger counts every completion of the app,
     /// and a run that cannot tell its own apart says its cost is not known.
     own_completions: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// The run's own ledger, when it is made in the app (C7.6, pass 3, D3):
+    /// the process's counts the whole app, this counts the run.
+    ledger: Option<cache_stats::RunLedger>,
 }
 
 impl<W: Write> Ctx<'_, W> {
@@ -347,12 +350,13 @@ async fn execute<W: Write>(
     // one that took it from elsewhere never touches the keychain (ADR-0123).
     let keychain = env_key.is_none();
     let in_app = app.is_some();
+    let ledger = in_app.then(cache_stats::new_run_ledger);
     let mut ctx = Ctx {
         out: Emitter {
             lines: LineWriter::new(state.run_id.clone(), state.last_seq),
             out,
         },
-        budget: BudgetMeter::new(state.budget_usd, state.spent_usd, cache_stats::snapshot()),
+        budget: BudgetMeter::new(state.budget_usd, state.spent_usd, app::stats_of(&ledger)),
         state,
         session: Session::new(data_dir),
         adapter: HermesAdapter::new(),
@@ -364,6 +368,7 @@ async fn execute<W: Write>(
         guard: None,
         app,
         own_completions: None,
+        ledger,
     };
 
     let finish = tokio::select! {
@@ -385,6 +390,7 @@ async fn execute<W: Write>(
         timeline,
         guard,
         own_completions,
+        ledger,
         ..
     } = ctx;
     if let (Some(guard), Some(session_id)) = (&guard, &state.hermes_session_id) {
@@ -400,7 +406,7 @@ async fn execute<W: Write>(
     if started_a_turn {
         let deadline = Instant::now() + SETTLE_WAIT;
         tokio::time::sleep(Duration::from_millis(400)).await;
-        while cache_stats::snapshot().open_streams > 0 && Instant::now() < deadline {
+        while app::stats_of(&ledger).open_streams > 0 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -412,7 +418,7 @@ async fn execute<W: Write>(
         local_session::clear();
     }
     let egress_lost = session.egress_lost;
-    let stats = cache_stats::snapshot();
+    let stats = app::stats_of(&ledger);
     if let Some(usage) = budget.report(stats) {
         out.emit(usage);
     }
@@ -650,7 +656,7 @@ async fn drive<W: Write>(
     mut stops: watch::Receiver<u32>,
 ) -> Finish {
     let data_dir = ctx.data_dir;
-    if ctx.budget.exhausted(cache_stats::snapshot()) {
+    if ctx.budget.exhausted(app::stats_of(&ctx.ledger)) {
         return Finish::new(
             RunStatus::BudgetExceeded,
             Some(format!(
@@ -767,6 +773,7 @@ async fn drive<W: Write>(
         context_length,
         Some(tap),
         ctx.session.own_backend.clone(),
+        ctx.ledger.clone(),
     )
     .await
     {
@@ -971,7 +978,7 @@ async fn drive<W: Write>(
     }
     let mut timeline_error = None;
     if ctx.state.mode != RunMode::Plan {
-        let spent = ctx.budget.spent_usd(cache_stats::snapshot());
+        let spent = ctx.budget.spent_usd(app::stats_of(&ctx.ledger));
         match super::timeline::attach(data_dir, &ctx.state, &dir, spent).await {
             Ok(timeline) => ctx.timeline = Some(timeline),
             Err(error) => timeline_error = Some(error),
@@ -1232,7 +1239,7 @@ async fn drive<W: Write>(
                     }
                 }
                 if let Some(timeline) = ctx.timeline.as_mut() {
-                    let spent = ctx.budget.spent_usd(cache_stats::snapshot());
+                    let spent = ctx.budget.spent_usd(app::stats_of(&ctx.ledger));
                     for event in timeline.flush(spent).await {
                         ctx.out.emit(event);
                     }
@@ -1254,7 +1261,7 @@ async fn drive<W: Write>(
                 }
             }
             _ = meter.tick() => {
-                let stats = cache_stats::snapshot();
+                let stats = app::stats_of(&ctx.ledger);
                 ctx.state.spent_usd = ctx.budget.spent_usd(stats);
                 if let Some(usage) = ctx.budget.report(stats) {
                     ctx.out.emit(usage);
@@ -1952,28 +1959,6 @@ fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .filter(|home| !home.is_empty())
         .map(PathBuf::from)
-}
-
-/// The run's completion proxy (lot C4.1b, fourth pass follow-up, M-1): it
-/// serves the CLI's home and its conversation, both the CLI's to say,
-/// never a request's; the run's secret marks are filed in that home,
-/// whatever home its plugin names (`code_runtime::file_run_home`).
-pub(crate) async fn cli_completion_proxy(
-    data_dir: &Path,
-    run_id: &str,
-    session: Option<String>,
-    model: String,
-    context_length: Option<i64>,
-    tap: Option<headless::Tap>,
-    backend: Option<local_session::LocalSession>,
-) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
-    let home = headless::code_hermes_home(data_dir);
-    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
-    let scope = headless::RunScope {
-        home: home.to_string_lossy().into_owned(),
-        sessions: session.into_iter().collect(),
-    };
-    headless::start_backed_completion_proxy(model, context_length, Some(scope), tap, backend).await
 }
 
 /// Resolves once `player`'s replay stopped on a missing answer; never

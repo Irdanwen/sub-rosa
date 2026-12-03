@@ -94,6 +94,7 @@ pub async fn view(pool: &SqlitePool, mandate_id: &str) -> Result<Value, AppError
             })
         })
         .collect();
+    let waits_for = waits_for(&snapshot, drive::waits_for_place(mandate_id));
     let seats: Vec<Value> = snapshot
         .row
         .seats
@@ -106,7 +107,32 @@ pub async fn view(pool: &SqlitePool, mandate_id: &str) -> Result<Value, AppError
         "composition": snapshot.row.composition, "caps": snapshot.row.caps,
         "spent": spent, "reserved": held, "maybeBilledUsd": maybe_billed,
         "seats": seats, "lines": lines, "cards": cards,
+        "waitsFor": waits_for,
     }))
+}
+
+/// What a running loop waits for before a turn can go (lot C7.6, pass 3,
+/// D2), or `null`: a runtime place that the chats or another turn of a team
+/// hold, with who holds them, or a turn that could not start and says why.
+/// The surface says it in its own words; nothing here is a sentence.
+fn waits_for(snapshot: &ledger::Snapshot, place_wait: bool) -> Value {
+    if snapshot.row.status != super::Status::Running {
+        return Value::Null;
+    }
+    let unstarted: Vec<&str> = snapshot
+        .lines
+        .iter()
+        .filter(|line| line.state == State::Intended)
+        .filter_map(|line| line.detail["unstarted"].as_str())
+        .collect();
+    if place_wait || unstarted.contains(&drive::NO_RUNTIME_PLACE) {
+        let (chats, team) = crate::hermes_bridge::code_runtime::places();
+        return json!({"kind": "place", "chats": chats, "team": team});
+    }
+    match unstarted.first() {
+        Some(why) => json!({"kind": "start", "why": cut(why, 300)}),
+        None => Value::Null,
+    }
 }
 
 /// What the team would cost, and what the cards allow. Nothing is started,
@@ -174,6 +200,7 @@ pub async fn drive_then_announce(
     mandate_id: String,
 ) {
     drive::drive(&pool, &fx, &mandate_id).await;
+    let _ = drive::take_place_wait_change(&mandate_id);
     // The phone's mirror of the run says what the loop now says.
     let _ = crate::code::mirror::refresh_team(&pool, &mandate_id).await;
     announce(&app, &mandate_id);

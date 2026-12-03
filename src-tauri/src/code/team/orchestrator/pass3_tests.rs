@@ -402,6 +402,10 @@ impl Effects for Windows {
         self.surface.listening_at(Instant::now())
     }
 
+    fn runtime_place(&self) -> bool {
+        self.script.runtime_place()
+    }
+
     async fn case(&self, work: &Work<'_>, control: &drive::Controlled) -> Result<Case, String> {
         self.script.case(work, control).await
     }

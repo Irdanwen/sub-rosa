@@ -533,3 +533,157 @@ fn a_read_only_run_is_never_started_without_the_jail() {
     let refused = require_jail_for_read_only(false, false).unwrap_err();
     assert_eq!(refused.code, "hermes_bridge_sandbox_required");
 }
+
+/// A team's runtime the guard cannot know does not start (lot C7.6, pass 3):
+/// the refusal is the function's own, so it is a test and not a reading.
+#[test]
+fn a_teams_command_is_marked_and_one_the_service_did_not_prepare_is_refused() {
+    let mut plain = std::process::Command::new("/bin/true");
+    assert_eq!(team_mark(false, &mut plain).unwrap(), None);
+    assert!(plain
+        .get_envs()
+        .all(|(name, _)| name != crate::code::team::guard::TEAM_ENV));
+    let refused = team_mark(true, &mut plain).unwrap_err();
+    assert_eq!(refused.code, "code_team_guard_unbound");
+    let mut prepared = std::process::Command::new("/bin/true");
+    prepared.env(crate::code::service::SPAWN_ENV, "spawn-tm1");
+    assert_eq!(
+        team_mark(true, &mut prepared).unwrap().as_deref(),
+        Some("spawn-tm1")
+    );
+}
+
+/// A backend that answers every completion with the same metered reply, and
+/// counts what it was sent.
+async fn metered_backend(sent: Arc<std::sync::atomic::AtomicU64>) -> u16 {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let sent = sent.clone();
+            tokio::spawn(async move {
+                let mut seen = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    let Ok(read) = stream.read(&mut chunk).await else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    seen.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&seen).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let wanted: usize = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if body.len() < wanted {
+                        continue;
+                    }
+                    break;
+                }
+                sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let reply = r#"{"choices":[{"message":{"role":"assistant","content":"hi"}}]}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nx-june-prompt-tokens: 10\r\nx-june-completion-tokens: 5\r\nx-june-cost-usdc-micro: 2500\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+    port
+}
+
+/// A run in the app counts what ITS proxy forwarded, and nothing else (lot
+/// C7.6, pass 3, D3): another completion of the app, metered while the run
+/// works, is in the process's ledger and not in the run's, so the run's cost
+/// is still known.
+#[tokio::test]
+async fn a_runs_proxy_counts_its_own_completions_apart_from_the_rest_of_the_app() {
+    use crate::carpe_diem::cache_stats::{self, TurnUsage};
+    use crate::code::cli::budget::BudgetMeter;
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let backend = metered_backend(sent.clone()).await;
+    let session = crate::carpe_diem::local_session::LocalSession {
+        api_url: format!("http://127.0.0.1:{backend}"),
+        bearer_token: crate::redacted::Redacted::new("run-token".into()),
+        user_id: "local".into(),
+    };
+    let ledger = cache_stats::new_run_ledger();
+    let proxy = start_backed_completion_proxy(
+        "m".into(),
+        None,
+        None,
+        None,
+        Some(session),
+        Some(ledger.clone()),
+    )
+    .await
+    .unwrap();
+    let meter = BudgetMeter::new(1.0, 0.0, cache_stats::CacheStats::default());
+    let (port, token) = (proxy.port, proxy.token.clone());
+    // The proxy fails closed when it cannot read the marks of the secret
+    // sessions: their folder is the test's own, as the app's data folder is
+    // in the app (without it the NUC refused with a 403).
+    let marks = tempfile::tempdir().unwrap();
+    crate::code::rules::secret_sessions::use_dir(marks.path());
+    let body = format!(
+        r#"{{"model":"c76-run-model","messages":[{{"role":"user","content":"proof {}"}}]}}"#,
+        uuid::Uuid::new_v4()
+    );
+    // The app meters a chat's completion of its own, outside the run.
+    cache_stats::record(TurnUsage {
+        prompt_tokens: 100,
+        completion_tokens: 50,
+        cost_usdc_micro: 90_000,
+        cost_reported: true,
+        ..Default::default()
+    });
+    let status = tokio::task::spawn_blocking({
+        let token = token.clone();
+        move || post(port, &token, &body)
+    })
+    .await
+    .unwrap();
+    assert_eq!(status, 200);
+    cache_stats::record(TurnUsage {
+        prompt_tokens: 7,
+        completion_tokens: 7,
+        cost_usdc_micro: 70_000,
+        cost_reported: true,
+        ..Default::default()
+    });
+    assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(
+        proxy.completions.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+    let own = cache_stats::run_snapshot(&ledger);
+    assert_eq!(own.turns, 1, "only the run's own completion: {own:?}");
+    assert_eq!(own.cost_usdc_micro, 2_500);
+    assert!((meter.spent_usd(own) - 0.0025).abs() < 1e-9);
+    assert!(
+        !meter.cost_unknown(own, Some(1)),
+        "the run's cost is known although the app metered others"
+    );
+    // The process's ledger saw all three, which is what made the cost
+    // unknown before the run had a ledger of its own.
+    let all = cache_stats::snapshot();
+    assert!(all.turns >= 3 && all.cost_usdc_micro >= 162_500, "{all:?}");
+    drop(proxy);
+}

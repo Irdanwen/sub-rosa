@@ -14,7 +14,7 @@ import {
 import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
 import TeamPanel from "../components/code/team/TeamPanel";
 import { TeamSurface } from "../components/code/team/TeamSurface";
-import { TEAM_CHANGED_EVENT, TEAM_EVENT, type TeamView } from "../lib/code/team";
+import { parseTeamView, TEAM_CHANGED_EVENT, TEAM_EVENT, type TeamView } from "../lib/code/team";
 import { registerTeamTurnExecutor, resetTeamTurns, teamTurnState } from "../lib/code/team-turns";
 
 // The team's surface on the real components and the real fake bridge (lot
@@ -296,6 +296,83 @@ describe("what makes it read again", () => {
   });
 });
 
+describe("what the team waits for", () => {
+  const waiting = (waitsFor: TeamView["waitsFor"]) => {
+    state.view = { ...labTeamView("working"), waitsFor };
+    lab = installLabBridge(teamHandlers(state));
+    return render(<TeamSurface mandateId={TEAM_MANDATE} />);
+  };
+
+  it("says a place held by another turn of a team, and the chats' own when they hold them", async () => {
+    waiting({ kind: "place", chats: 0, team: 1 });
+    expect(
+      await screen.findByText(/Another turn of a team is running, and a team holds only one place/),
+    ).toBeInTheDocument();
+    cleanup();
+    waiting({ kind: "place", chats: 2, team: 0 });
+    expect(await screen.findByText(/Two chats in Code mode hold the places/)).toBeInTheDocument();
+    expect(screen.queryByText(/Another turn of a team/)).toBeNull();
+    cleanup();
+    waiting({ kind: "place", chats: 1, team: 0 });
+    expect(
+      await screen.findByText(/No place is free for the team's next turn yet/),
+    ).toBeInTheDocument();
+  });
+
+  it("says a turn that could not start, with its reason and a word on the bill", async () => {
+    waiting({ kind: "start", why: "The data folder is held by another run." });
+    expect(
+      await screen.findByText(
+        "The team's next turn could not start yet, and nothing was billed. It will be tried again. Reason: The data folder is held by another run.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing when the team waits for nothing of the kind", async () => {
+    waiting(null);
+    await screen.findByText("Tasks");
+    expect(
+      screen.queryByText(/hold the places|holds only one place|could not start yet/),
+    ).toBeNull();
+  });
+
+  it("is told by the loop's event, and reads the rows again only then, never on a clock", async () => {
+    waiting(null);
+    await screen.findByText("Tasks");
+    const base = calls("code_team_loop_status").length;
+    state.view = { ...labTeamView("working"), waitsFor: { kind: "place", chats: 2, team: 0 } };
+    await act(async () => lab.emit(TEAM_CHANGED_EVENT, { mandateId: TEAM_MANDATE }));
+    expect(await screen.findByText(/Two chats in Code mode hold the places/)).toBeInTheDocument();
+    expect(calls("code_team_loop_status").length).toBe(base + 1);
+    // Nothing reads it again by itself.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(calls("code_team_loop_status").length).toBe(base + 1);
+  });
+
+  it("says the folder is treated as not approved, before and after the start", async () => {
+    mount("working");
+    expect(
+      await screen.findByText(/The team treats this folder as not approved/),
+    ).toBeInTheDocument();
+    cleanup();
+    mount(null, LAB_QUOTE);
+    expect(
+      await screen.findByText(/The team treats this folder as not approved/),
+    ).toBeInTheDocument();
+  });
+
+  it("refuses a wait this build cannot read, and the view with it", () => {
+    const base = labTeamView("working");
+    expect(parseTeamView({ ...base, waitsFor: { kind: "dreaming" } })).toBeNull();
+    expect(
+      parseTeamView({ ...base, waitsFor: { kind: "place", chats: "two", team: 0 } }),
+    ).toBeNull();
+    // A desktop that says nothing of it reads as waiting for nothing.
+    const { waitsFor: _none, ...without } = base;
+    expect(parseTeamView(without)?.waitsFor).toBeNull();
+  });
+});
+
 describe("the dock's tab", () => {
   it("finds the mandate of the chat's session", async () => {
     state.view = labTeamView("working");
@@ -385,6 +462,35 @@ describe("the window's turns", () => {
         inputTokens: null,
         outputTokens: null,
         error: "the runtime went away",
+      },
+    });
+  });
+
+  it("say a turn never started, so that the desktop keeps it and does not settle it as a silence", async () => {
+    lab = installLabBridge(teamHandlers(state));
+    registerTeamTurnExecutor(async () => ({
+      reply: null,
+      session: null,
+      costUsd: 0,
+      inputTokens: null,
+      outputTokens: null,
+      error: "No runtime is free for the team's turn.",
+      notStarted: true,
+    }));
+    const { startTeamTurns } = await import("../lib/code/team-turns");
+    await startTeamTurns();
+    await act(async () => lab.emit(TEAM_EVENT, labTurn()));
+    await waitFor(() => expect(calls("code_team_loop_report")).toHaveLength(1));
+    expect(calls("code_team_loop_report")[0].args).toEqual({
+      report: {
+        lineId: "line-turn-1",
+        reply: null,
+        session: null,
+        costUsd: 0,
+        inputTokens: null,
+        outputTokens: null,
+        error: "No runtime is free for the team's turn.",
+        notStarted: true,
       },
     });
   });

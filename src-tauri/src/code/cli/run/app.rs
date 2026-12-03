@@ -3,6 +3,46 @@
 
 use super::*;
 
+/// The run's completion proxy (lot C4.1b, fourth pass follow-up, M-1): it
+/// serves the CLI's home and its conversation, both the CLI's to say,
+/// never a request's; the run's secret marks are filed in that home,
+/// whatever home its plugin names (`code_runtime::file_run_home`).
+pub(crate) async fn cli_completion_proxy(
+    data_dir: &Path,
+    run_id: &str,
+    session: Option<String>,
+    model: String,
+    context_length: Option<i64>,
+    tap: Option<headless::Tap>,
+    backend: Option<local_session::LocalSession>,
+    ledger: Option<cache_stats::RunLedger>,
+) -> Result<headless::HeadlessProxy, crate::domain::types::AppError> {
+    let home = headless::code_hermes_home(data_dir);
+    crate::hermes_bridge::code_runtime::file_run_home(run_id, &home);
+    let scope = headless::RunScope {
+        home: home.to_string_lossy().into_owned(),
+        sessions: session.into_iter().collect(),
+    };
+    headless::start_backed_completion_proxy(
+        model,
+        context_length,
+        Some(scope),
+        tap,
+        backend,
+        ledger,
+    )
+    .await
+}
+
+/// What the run's completions cost so far (lot C7.6, pass 3, D3): in the
+/// app the run's own ledger, so that a chat answering meanwhile is not in
+/// its cost; on the command line the process's, which is the run's.
+pub(super) fn stats_of(ledger: &Option<cache_stats::RunLedger>) -> cache_stats::CacheStats {
+    ledger
+        .as_ref()
+        .map_or_else(cache_stats::snapshot, cache_stats::run_snapshot)
+}
+
 /// A team's seat in a run made in the app (lot C7.6, pass 2): the role the
 /// session is bound to, on the roster the loop froze.
 pub(crate) struct TeamSeat {
@@ -73,10 +113,10 @@ pub(crate) async fn run_in_app(
     if args.engine != Engine::Hermes {
         return Err("A team's turn runs on the agent runtime of the app.".into());
     }
-    let data_dir = headless::checked_data_dir(&data_dir, args.dir.as_deref())?;
     if prompt.trim().is_empty() {
         return Err("The prompt is empty.".into());
     }
+    let data_dir = headless::checked_data_dir(&data_dir, args.dir.as_deref())?;
     let began = begin(&args, &data_dir).map_err(|(message, _)| message)?;
     let Began {
         _lock,
@@ -85,6 +125,7 @@ pub(crate) async fn run_in_app(
     } = began;
     let capture = Capture::default();
     let stops = host.stops.clone();
+
     #[cfg(test)]
     let env_key = host.key.clone();
     #[cfg(not(test))]
@@ -125,10 +166,15 @@ pub(super) fn follow_continuation(
     let Some(next) = crate::code::team::guard::continuation_of(frame, runtime_session) else {
         return;
     };
-    if let Err(error) = crate::code::team::guard::bind(spawn, &next, role, run_id, roster) {
-        eprintln!(
+    match crate::code::team::guard::bind(spawn, &next, role, run_id, roster) {
+        Ok(_) => crate::code::team::guard::followed(run_id),
+        Err(error) => eprintln!(
             "The team's role could not follow its session: {}",
             error.message
-        );
+        ),
     }
 }
+
+#[cfg(test)]
+#[path = "app_tests.rs"]
+mod tests;

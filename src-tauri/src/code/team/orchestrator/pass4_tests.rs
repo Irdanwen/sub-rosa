@@ -206,6 +206,10 @@ impl Effects for Clocked {
         self.surface.listening_at(self.now())
     }
 
+    fn runtime_place(&self) -> bool {
+        self.script.runtime_place()
+    }
+
     async fn case(&self, work: &Work<'_>, control: &drive::Controlled) -> Result<Case, String> {
         self.script.case(work, control).await
     }

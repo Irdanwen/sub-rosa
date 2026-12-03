@@ -65,11 +65,17 @@ fn rig() -> Option<Rig> {
 }
 
 fn call(rig: &Rig, role: &str, resume: Option<&str>, cmds: &str) -> Call {
+    call_on(rig, role, resume, cmds, false)
+}
+
+/// [`call`], the builder and the check author on ONE model when `shared`.
+fn call_on(rig: &Rig, role: &str, resume: Option<&str>, cmds: &str, shared: bool) -> Call {
     let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(cmds);
     // Models of the roster's own families: the guard confirms a session's
     // model by its family, and a played model must pass for a real one.
     let model_of = |role: &str| match role {
         "builder" => "kimi-k2-7-code",
+        "check_author" if shared => "kimi-k2-7-code",
         "check_author" => "openai-gpt-53-codex",
         _ => "claude-opus-5-5",
     };
@@ -129,6 +135,13 @@ async fn a_builders_turn_is_made_in_the_app_and_its_run_is_kept() {
     let cost = first.cost_usd.expect("its cost is read");
     assert!(cost > 0.0 && cost < 0.01, "{cost}");
     let run = first.session.clone().expect("the run's id is kept");
+    // The run's frame loop followed the runtime's own `session.info`: the
+    // call from the loop is seen here, which is how a continuation forked at
+    // a compaction keeps its role (pass 3, MM5).
+    assert!(
+        crate::code::team::guard::followed_count(&run) >= 1,
+        "the frame loop never called follow_continuation"
+    );
     let written = std::fs::read_to_string(rig.work.path().join("hello.txt"));
     assert_eq!(
         written.as_deref().ok(),
@@ -180,5 +193,79 @@ async fn a_role_that_only_reads_is_refused_a_write_by_the_guard_not_only_by_the_
             .any(|r| r.role == "check_author" && r.tool == "write_file"),
         "the role's own refusal is in the guard's journal: {refusals:?}"
     );
+    local_session::clear();
+}
+
+/// The audit's N16 (pass 3): a builder that resumes the run of another role
+/// on a model they share is refused by the guard, before its first prompt is
+/// sent and paid. Without the bind at the start, the first `session.info`
+/// would bind the session as the builder's and its prompt would go out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts the installed agent runtime"]
+async fn a_builder_cannot_resume_the_run_of_another_role_even_on_a_shared_model() {
+    let Some(rig) = rig() else { return };
+    publish_the_apps_session();
+    let operator = operator(&rig);
+    let read = r#"[["read_file", {"path": "nothing.txt"}]]"#;
+    let author = operator
+        .run(&call_on(&rig, "check_author", None, read, true))
+        .await;
+    assert_eq!(author.error, None, "{author:?}");
+    let run = author.session.clone().expect("the author's run");
+    let log = rig.data.path().join("backend.log");
+    let asked = |log: &Path| std::fs::read_to_string(log).map_or(0, |text| text.lines().count());
+    let before = asked(&log);
+    let write = r#"[["write_file", {"path": "stolen.txt", "content": "x"}]]"#;
+    let builder = operator
+        .run(&call_on(&rig, "builder", Some(&run), write, true))
+        .await;
+    assert!(
+        builder.error.is_some(),
+        "a builder took the session of the check author: {builder:?}"
+    );
+    assert_eq!(
+        asked(&log),
+        before,
+        "a prompt was sent in a session its role does not own"
+    );
+    assert!(!rig.work.path().join("stolen.txt").exists());
+    local_session::clear();
+}
+
+/// D3 (pass 3): what the app meters meanwhile (a chat, a summary, a memory)
+/// is in the process's ledger and not in the run's, so the cost of a turn is
+/// still read whole: "unknown" is the exception again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "starts the installed agent runtime"]
+async fn a_chat_answering_while_the_team_works_does_not_make_a_turns_cost_unknown() {
+    use crate::carpe_diem::cache_stats::{self, TurnUsage};
+    let Some(rig) = rig() else { return };
+    publish_the_apps_session();
+    let operator = operator(&rig);
+    let before = cache_stats::snapshot();
+    let noise = tokio::spawn(async {
+        for _ in 0..400 {
+            cache_stats::record(TurnUsage {
+                prompt_tokens: 30,
+                completion_tokens: 5,
+                cost_usdc_micro: 1_000,
+                cost_reported: true,
+                ..Default::default()
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let write = r#"[["write_file", {"path": "hello.txt", "content": "hi"}]]"#;
+    let turn = operator.run(&call(&rig, "builder", None, write)).await;
+    assert_eq!(turn.error, None, "{turn:?}");
+    assert!(
+        !turn.incomplete,
+        "the cost was said unknown because the app metered something else"
+    );
+    let cost = turn.cost_usd.expect("its cost is read");
+    assert!(cost > 0.0 && cost < 0.01, "only the run's own: {cost}");
+    let seen = cache_stats::snapshot().turns - before.turns;
+    assert!(seen > 3, "the noise did run beside the turn: {seen}");
+    noise.abort();
     local_session::clear();
 }
