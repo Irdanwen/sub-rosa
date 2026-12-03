@@ -52,3 +52,40 @@ describe("words with two senses", () => {
     expect(mobileApp).toContain('createFolder("Archive")');
   });
 });
+
+// X2, pass 5, B-d: Code mode keeps one word in each Romance language. The
+// word is "Code" (kept, as the majority of the sentences already had it);
+// "Código" and "Codice" stay for the noun ("Checked code", "Exit code").
+describe("the name of Code mode", () => {
+  const modeKeys = (catalog: Record<string, string>) =>
+    Object.keys(catalog).filter((key) => /Code (mode|space)/.test(key));
+
+  const nouns: [string, Record<string, string>, string][] = [
+    ["es", es, "Código"],
+    ["it", it_, "Codice"],
+    ["pt-BR", ptBR, "Código"],
+  ];
+  it.each(nouns)("never writes the mode as the noun in %s", (_name, catalog, noun) => {
+    const keys = modeKeys(catalog);
+    expect(keys.length).toBeGreaterThan(20);
+    for (const key of keys) {
+      expect(catalog[key], key).not.toContain(noun);
+    }
+  });
+
+  it("writes the confirmation of a stop from a branch with the word of the rest", () => {
+    const withWord: [Record<string, string>, string][] = [
+      [es, "modo Code"],
+      [it_, "modalità Code"],
+      [ptBR, "modo Code"],
+    ];
+    for (const [catalog, mode] of withWord) {
+      for (const key of [
+        "Turn Code mode off for the chat this branch came from?",
+        "Turn Code mode off",
+      ]) {
+        expect(catalog[key], key).toContain(mode);
+      }
+    }
+  });
+});
