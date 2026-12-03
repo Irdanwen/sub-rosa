@@ -121,7 +121,7 @@ pub fn keep(run_tmp: &Path, data_dir: &Path) -> Kept {
             ));
             continue;
         }
-        if results.kind(&name) != Ok(Kind::File) {
+        if results.kind(&name).ok() != Some(Kind::File) {
             kept.left_out.push(format!(
                 "{name} is not a regular file (a link or a folder): it was not copied."
             ));
