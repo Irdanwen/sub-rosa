@@ -202,6 +202,9 @@ impl Effects for Effs {
     fn surface_listening(&self) -> bool {
         self.script.surface_listening()
     }
+    fn runtime_place(&self) -> bool {
+        self.script.runtime_place()
+    }
     async fn case(&self, work: &Work<'_>, control: &Controlled) -> Result<Case, String> {
         self.script.case(work, control).await
     }
@@ -318,6 +321,7 @@ impl Operator for Operator_ {
             model: Some(call.model.clone()),
             incomplete: false,
             error: None,
+            not_started: false,
         }
     }
 }
@@ -371,6 +375,7 @@ pub async fn window(bench: &Bench, fx: &Effs, operator: &Operator_) -> (Drove, u
                         input_tokens: out.input_tokens,
                         output_tokens: out.output_tokens,
                         error: out.error,
+                        not_started: out.not_started,
                     }
                 }) as std::pin::Pin<Box<dyn std::future::Future<Output = _> + '_>>
             })
