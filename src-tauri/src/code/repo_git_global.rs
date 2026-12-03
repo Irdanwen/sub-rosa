@@ -371,6 +371,21 @@ mod tilde_tests {
         assert_eq!(tilde("/Users/me/x.gitconfig", plain), "~/x.gitconfig");
         assert_eq!(tilde("in /Users/me, see", plain), "in ~, see");
     }
+
+    /// Under Windows the home folder is given plain (`C:\Users\me`) and the
+    /// text names it verbatim (`\\?\C:\Users\me`, what `canonicalize`
+    /// answers): the plain spelling is inside the verbatim one, so it must go
+    /// second or it leaves `\\?\~` behind.
+    #[cfg(windows)]
+    #[test]
+    fn a_plain_home_inside_a_verbatim_path_leaves_no_prefix_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let verbatim = dir.path().canonicalize().unwrap();
+        let text = verbatim.display().to_string();
+        let plain = PathBuf::from(text.strip_prefix(r"\\?\").expect("a verbatim path"));
+        let said = tilde(&format!("{}\\x.gitconfig", verbatim.display()), &plain);
+        assert_eq!(said, "~/x.gitconfig");
+    }
 }
 
 #[cfg(all(test, unix))]
