@@ -3180,3 +3180,45 @@ names the same place, the verbatim one when only it can, and
 git in a real repository and worktree: before the change three of its four
 tests fail (the paths are verbatim; `on_repository` is refused with exit
 128); after it all pass.
+
+## Addendum 2026-12-03: the review hides a change as shape only in a closed list of languages
+
+**Context.** The review by hunk can hide a hunk as "shape only" (a
+reindentation, trailing spaces, blank lines). That is false inside a string
+literal that spans lines: there the blanks are content. A hunk cannot know
+whether it begins inside a string opened above it, so the file's whole text
+is read (Rust, `code_review/strings.rs`, sent with each change as
+`multilineStrings`), and a hunk whose changed lines touch such a string is
+shown as a real change.
+
+**What failed.** The first version lexed C, C++, Java, C#, CSS and JSON. Three
+security reviews in a row found a construct that opens or closes a string
+without that lexer seeing it: the preprocessor and its digraphs and
+trigraphs, a backslash then blanks then a line break, `#include <...>`,
+`#if` branches that C# never lexes, `$$"""` holes, Java's `\u0022` decoded
+before lexing, string templates, CSS unquoted `url()` and escapes, unusual
+line separators. Each fix invited the next find. A home-made lexer will not
+see all of a language.
+
+**Decision.** "Shape only" is possible only for a CLOSED list of languages
+whose every way to open or close a string the lexer models. The list is one
+entry, Rust (`LEXED_EXTENSIONS` in `strings.rs`, `LINE_LAYOUT_FREE` in
+`hunks.ts`), held equal by a test on each side and frozen by a test that
+names it. Every other language is never shape only: C, C++, Objective-C, C#,
+Java, CSS, JSON, Kotlin, Swift, shell, YAML, Python, Go, JavaScript and
+TypeScript show a change of indentation as a real change. Within Rust,
+anything not modeled returns "unknown" (`None`) and so never shape: a
+control character, a space that is not ASCII, a lone carriage return, a
+string prefix Rust does not define, a backslash outside a string, an
+unterminated string or comment, a side that is too large or not UTF-8.
+Python, Go, JavaScript and TypeScript, proposed for the list, stay out:
+indentation is syntax in Python, and the other three have no lexer here
+(template literals with `${`, regular expression literals). A language
+joins the list with its lexer, its tests and its mutants, never before.
+
+**Cost.** Reformatting C, Java, CSS and JSON files is shown, where it used to
+be foldable. That is the safe side of a review whose job is not to hide a
+change.
+
+**Proof.** Mutants of the lexer and of the webview's list (adding a language
+to either list, or swapping one) are killed by the frozen-list tests.
