@@ -1,0 +1,180 @@
+{
+  "why": "Frozen list of the model ids the app chooses by itself (lot served-models, 2026-12-03). scripts/served_models_check.py compares it to the public catalog (network). A Rust test keeps router-rules.json inside it.",
+  "entries": [
+    {
+      "file": "src-tauri/src/code/auto/prompt.rs",
+      "role": "code auto judge (C8.1)",
+      "id": "e2ee-deepseek-v4-1-flash-1017"
+    },
+    {
+      "file": "src-tauri/src/code/learned/distill.rs",
+      "role": "learned rules distiller (C8.5)",
+      "id": "e2ee-deepseek-v4-1-flash-1017"
+    },
+    {
+      "file": "src-tauri/src/code/meeting/propose.rs",
+      "role": "code meeting spec (C8.4)",
+      "id": "e2ee-deepseek-v4-1-flash-1017"
+    },
+    {
+      "file": "src-tauri/src/code/wiki/model.rs",
+      "role": "code wiki writer (C8.3)",
+      "id": "e2ee-glm-5-3-flash"
+    },
+    {
+      "file": "src-tauri/src/code/wiki/model.rs",
+      "role": "code wiki embeddings (C8.3)",
+      "id": "text-embedding-bge-m3"
+    },
+    {
+      "file": "src-tauri/src/memory/recall.rs",
+      "role": "memory embeddings",
+      "id": "text-embedding-bge-m3"
+    },
+    {
+      "file": "src-tauri/src/providers/mod.rs",
+      "role": "default chat model",
+      "id": "zai-org-glm-5-2"
+    },
+    {
+      "file": "src-tauri/src/providers/mod.rs",
+      "role": "default transcription model",
+      "id": "nvidia/parakeet-tdt-0.6b-v3"
+    },
+    {
+      "file": "src-tauri/src/providers/mod.rs",
+      "role": "default image model",
+      "id": "venice-sd35"
+    },
+    {
+      "file": "src-tauri/src/voice/selftest.rs",
+      "role": "voice self-test speech",
+      "id": "tts-kokoro"
+    },
+    {
+      "file": "src-tauri/src/code/anthropic_passthrough.rs",
+      "role": "small fast model of the passthrough",
+      "id": "claude-haiku-5-5"
+    },
+    {
+      "file": "src-tauri/src/dictation_cleanup_model.rs",
+      "role": "dictation cleanup (ordered)",
+      "id": "nvidia-nemotron-3-5-lightning-30b-a3b"
+    },
+    {
+      "file": "src-tauri/src/dictation_cleanup_model.rs",
+      "role": "dictation cleanup (ordered)",
+      "id": "google-gemma-4-26b-a4b-it"
+    },
+    {
+      "file": "src-tauri/src/dictation_cleanup_model.rs",
+      "role": "dictation cleanup (ordered)",
+      "id": "qwen3-5-35b-a3b"
+    },
+    {
+      "file": "src-tauri/src/image_refine.rs",
+      "role": "image refine edit preference",
+      "id": "qwen-image-2-edit"
+    },
+    {
+      "file": "src-tauri/src/image_refine.rs",
+      "role": "image refine edit preference",
+      "id": "seedream-v5-lite-edit"
+    },
+    {
+      "file": "src-tauri/src/image_refine.rs",
+      "role": "image refine edit preference",
+      "id": "seedream-v4-edit"
+    },
+    {
+      "file": "src-tauri/src/image_refine.rs",
+      "role": "image refine edit preference",
+      "id": "nano-banana-2-edit"
+    },
+    {
+      "file": "src-tauri/src/image_refine.rs",
+      "role": "image refine edit preference",
+      "id": "ideogram-v4-5-edit"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router explore",
+      "id": "deepseek-v4-flash"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router explore",
+      "id": "e2ee-deepseek-v4-1-flash-1017"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router explore",
+      "id": "e2ee-glm-5-3-flash"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router plan",
+      "id": "claude-opus-5-5"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router plan",
+      "id": "kimi-k3"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router plan",
+      "id": "e2ee-kimi-k3-1-pro-p"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router debug",
+      "id": "claude-opus-5-5"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router debug",
+      "id": "kimi-k3"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router debug",
+      "id": "e2ee-kimi-k3-1-pro-p"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router edit",
+      "id": "kimi-k2-6"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router edit",
+      "id": "e2ee-glm-5-3-p"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router edit",
+      "id": "zai-org-glm-5-2"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router verdict",
+      "id": "e2ee-deepseek-v4-1-flash-1017"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router verdict",
+      "id": "e2ee-qwen3-6-35b-a3b"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router verdict",
+      "id": "kimi-k2-6"
+    },
+    {
+      "file": "src/lib/code/router-rules.json",
+      "role": "router verdict",
+      "id": "kimi-k3"
+    }
+  ]
+}

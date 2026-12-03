@@ -207,7 +207,7 @@ pub(super) fn catalog() -> Vec<Candidate> {
         cand("claude-haiku-5-5", Privacy::Anonymized, true, (0.2, 1.0)),
         cand("kimi-k3", Privacy::Private, true, (2.0625, 10.3125)),
         cand("e2ee-kimi-k3-1-pro-p", Privacy::Tee, true, (1.375, 6.875)),
-        cand("kimi-k2-7-code", Privacy::Private, true, (0.4125, 1.925)),
+        cand("kimi-k2-6", Privacy::Private, true, (0.4125, 1.925)),
         cand("e2ee-glm-5-3-p", Privacy::Tee, true, (0.9625, 3.025)),
     ]
 }

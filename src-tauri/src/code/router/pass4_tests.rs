@@ -44,7 +44,7 @@ fn live_catalog() -> Vec<Candidate> {
         published("claude-opus-5-5", "anonymized", 2_200, 11_000),
         published("kimi-k3", "private", 2_063, 10_313),
         published("e2ee-kimi-k3-1-pro-p", "private", 1_375, 6_875),
-        published("kimi-k2-7-code", "private", 413, 1_925),
+        published("kimi-k2-6", "private", 413, 1_925),
     ]
     .iter()
     .map(Candidate::from_dto)
@@ -85,13 +85,13 @@ fn a_run_of_the_bench_that_asks_the_oracle_is_answered_by_a_model_that_fits_its_
         )
     });
     let op = Hybrid::new(server.port, live_catalog());
-    // The bench's own layout: a run on `kimi-k2-7-code` (private), $0.50.
+    // The bench's own layout: a run on `kimi-k2-6` (private), $0.50.
     let guard = guard(0.5);
     let asked = run(oracle::ask(
         &op,
         "run-c86-oracle",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &req("Why does the prefetch lose its deferred fields?", ""),
     ));

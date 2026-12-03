@@ -1082,7 +1082,7 @@ mod tests {
         assert!(
             config
                 .pricing
-                .contains_key("nvidia-nemotron-3-nano-30b-a3b"),
+                .contains_key("nvidia-nemotron-3-5-lightning-30b-a3b"),
             "packaged config.toml did not merge"
         );
         let kimi_declares_vision = config

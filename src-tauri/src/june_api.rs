@@ -17,7 +17,6 @@ use std::{
     time::Duration,
 };
 
-const DEFAULT_DICTATION_CLEANUP_MODEL: &str = "nvidia-nemotron-3-nano-30b-a3b";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 const AGENT_HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 // The conversation window the proxy sends upstream. Two marks, not one, so the
@@ -396,7 +395,7 @@ fn normalized_language(language: Option<&str>) -> Option<&str> {
 }
 
 pub async fn cleanup_text(params: DictateCleanupRequestParams) -> Result<String, AppError> {
-    let model = DEFAULT_DICTATION_CLEANUP_MODEL.to_string();
+    let model = crate::dictation_cleanup_model::resolve().await;
     let send_venice_api_key = model_accepts_venice_api_key(&model);
     let body = DictateCleanupBody {
         session_id: params.session_id,

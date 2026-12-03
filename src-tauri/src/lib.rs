@@ -48,6 +48,7 @@ pub mod destinations;
 pub mod diagnostics;
 #[cfg(desktop)]
 pub mod dictation;
+pub mod dictation_cleanup_model;
 #[cfg(mobile)]
 pub mod dictation_mobile;
 pub mod documents;
