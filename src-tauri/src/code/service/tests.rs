@@ -1558,3 +1558,25 @@ fn a_spawn_is_jailed_only_under_sandbox_exec() {
     bare.arg("dashboard");
     assert!(!super::runs_jailed(&bare));
 }
+
+/// Auto is never offered on Windows, and its clean verdict is refused at the
+/// door, before a tree is built: the clean tree lends dependencies by a Unix
+/// symlink only (the 1.98.0 dry run found that branch missing).
+#[cfg(windows)]
+#[test]
+fn a_clean_verdict_is_never_taken_on_windows() {
+    let work = tempfile::tempdir().unwrap();
+    let verdict = super::clean_verdict("windows-no-auto", work.path(), false);
+    assert!(
+        verdict
+            .unverifiable
+            .as_deref()
+            .is_some_and(|why| why.contains("Windows")),
+        "{verdict:?}"
+    );
+    assert_eq!(verdict.passed, None);
+    assert!(
+        std::fs::read_dir(work.path()).unwrap().next().is_none(),
+        "no tree was built"
+    );
+}

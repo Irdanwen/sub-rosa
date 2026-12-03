@@ -447,6 +447,15 @@ pub fn clean_verdict(
     with_run_files: bool,
 ) -> crate::code::auto::clean::Verdict {
     use crate::code::auto::clean;
+    // Auto is never offered on Windows (`auto::availability`: no sandbox), and
+    // the clean tree lends dependencies by a Unix symlink only. A window that
+    // asks anyway gets a verdict that says it could not be taken, before any
+    // tree is built.
+    if cfg!(windows) {
+        return clean::Verdict::unverifiable_now(
+            "Auto is off on Windows: runs there have no sandbox.",
+        );
+    }
     let verdict = match (run_by_id(run_id), profile_of_run(run_id)) {
         (Some(timeline), Some(profile)) => clean::of_run(
             &timeline,
