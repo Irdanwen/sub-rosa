@@ -107,9 +107,9 @@ def check_runtime(runtime: Path, platform: str, pins: dict[str, str]) -> None:
             f"the runtime's Python is not where runtime_layout::python_of expects it: {python}"
         )
         return
-    if not windows and not (python.stat().st_mode & 0o111):
+    if not windows and sys.platform != "win32" and not (python.stat().st_mode & 0o111):
         fail(f"the runtime's Python is not executable: {python}")
-    if not windows and command.is_file() and not (command.stat().st_mode & 0o111):
+    if not windows and sys.platform != "win32" and command.is_file() and not (command.stat().st_mode & 0o111):
         fail(f"the Hermes launcher is not executable: {command}")
 
     # `launcher` is only chosen when no venv script exists, and python_of then
