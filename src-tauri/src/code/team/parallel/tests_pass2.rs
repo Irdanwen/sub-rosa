@@ -922,3 +922,79 @@ async fn a_tree_cleared_whole_leaves_no_branch_nor_worktree_behind() {
         1
     );
 }
+
+/// A tree the pilot has paused is still a neighbour whose writes are looked
+/// at: a turn elsewhere that writes into it is seen (A10).
+#[tokio::test]
+async fn a_paused_neighbour_is_still_watched() {
+    if skip() {
+        return;
+    }
+    let b = bench(
+        &[
+            card("alpha", &["src/a.rs"], 5.0),
+            card("bravo", &["src/b.rs"], 5.0),
+        ],
+        2,
+    )
+    .await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    let c = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[1])
+        .await
+        .unwrap();
+    let snapshot = ledger::load(&b.pool, &b.mandate).await.unwrap();
+    let ready =
+        crate::code::team::orchestrator::parallel_glue::watched(&b.pool, &snapshot, &ids[0])
+            .await
+            .unwrap();
+    assert_eq!(ready.len(), 1);
+    rows::advance(
+        &b.pool,
+        &c.id,
+        Phase::Ready,
+        Phase::Paused,
+        "the pilot decides",
+    )
+    .await
+    .unwrap();
+    let paused =
+        crate::code::team::orchestrator::parallel_glue::watched(&b.pool, &snapshot, &ids[0])
+            .await
+            .unwrap();
+    assert_eq!(paused.len(), 1, "a paused tree is still watched");
+    assert_eq!(paused[0].task, ids[1]);
+    let _ = a;
+}
+
+/// A tree recorded with the identity (0, 0) is not one that can be cleared
+/// safely: it is refused, whatever is on the disk (A13).
+#[cfg(unix)]
+#[tokio::test]
+async fn a_tree_whose_identity_was_never_recorded_is_not_cleared() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    rows::advance(&b.pool, &a.id, Phase::Ready, Phase::Discarded, "test")
+        .await
+        .unwrap();
+    sqlx::query::query("UPDATE code_team_trees SET dev = '0', ino = '0' WHERE id = ?")
+        .bind(&a.id)
+        .execute(&b.pool)
+        .await
+        .unwrap();
+    let row = rows::of_task(&b.pool, &ids[0]).await.unwrap().unwrap();
+    assert_eq!(row.identity(), Some((0, 0)));
+    let error = super::clean::clear(&b.pool, &b.data, &row)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "code_team_clean_unsupported", "{error:?}");
+    assert!(row.path().is_dir());
+}

@@ -118,7 +118,7 @@ pub(super) async fn card_tree<E: Effects>(
 /// Every other tree of the loop that can be looked at, with what the watch
 /// needs of it: its scope, whether a turn of its card is open now, and what
 /// its own last turn left.
-async fn watched(
+pub(crate) async fn watched(
     pool: &SqlitePool,
     snapshot: &Snapshot,
     own: &str,
