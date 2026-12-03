@@ -208,21 +208,30 @@ export const MEDIUM_AT_MOST = 60;
  * - joining or cutting a line is never shape: the hunk keeps the same
  *   number of lines that are not blank, each with its counterpart;
  * - the indentation at the start of a line, spaces at its end and blank
- *   lines may be shape, in a closed list of languages where they carry no
- *   meaning (statements end with `;` or `}`, values with a delimiter):
- *   Rust, C and C++, Java, C#, CSS and JSON;
- * - in any other language (Python, YAML, Makefiles, JavaScript,
- *   TypeScript, Go, Kotlin, Swift, an unknown one), nothing is shape;
- * - a string literal that spans lines (Rust, C++ raw strings, Java text
- *   blocks, C# verbatim strings) holds its indentation, its trailing spaces
+ *   lines may be shape, in ONE language: Rust (statements end with `;` or
+ *   `}`). The list is closed on purpose (2026-12-03): it holds only the
+ *   languages whose every way to open or close a string the app's lexer
+ *   models (`code_review/strings.rs`, `LEXED_EXTENSIONS`, held equal to
+ *   this list by a test on each side). Three reviews found a construct the
+ *   lexers for C, C++, C#, Java and CSS did not see (the preprocessor,
+ *   trigraphs, `$$"""`, `\u0022`, a backslash then blanks then a line
+ *   break), and no home-made lexer sees all of a language. Python, Go,
+ *   JavaScript and TypeScript stay out as well: indentation is syntax in the
+ *   first, and none of the others has a lexer here (template literals with
+ *   `${`, regular expression literals). A language joins the list when its
+ *   lexer, its tests and its mutants do, never before;
+ * - in any other language (C, C++, Objective-C, C#, Java, CSS, JSON,
+ *   Python, YAML, Makefiles, JavaScript, TypeScript, Go, Kotlin, Swift,
+ *   shell, an unknown one), nothing is shape;
+ * - a string literal that spans lines (Rust) holds its indentation, its trailing spaces
  *   and its blank lines as CONTENT: moving them changes what the program
  *   says, not only how it looks (L31 to L33). A hunk carries no more than a
  *   few lines of the file, so it cannot tell whether its first line sits in
  *   a string opened above it. Rust reads both sides of the whole file
  *   (`code_review/strings.rs`) and says which lines sit in a string that
  *   spans lines: a hunk whose changed lines touch one, or of a file Rust
- *   could not read (no lexer for its language, too large, not UTF-8), is
- *   never shape. In those languages a hunk is shape only if
+ *   could not read (a language off the list, too large, not UTF-8, a
+ *   construct it does not model), is never shape. A hunk is shape only if
  *   it also looks like code from its first line to its last
  *   ({@link looksLikeCode}): each side's quotes balance, no raw string or
  *   text block opens, and every line that is
@@ -232,17 +241,6 @@ export const MEDIUM_AT_MOST = 60;
  */
 const LINE_LAYOUT_FREE: Record<string, string> = {
   rs: "Rust: statements end with ; and blocks with }",
-  c: "C",
-  h: "C",
-  cc: "C++",
-  cpp: "C++",
-  cxx: "C++",
-  hpp: "C++",
-  hh: "C++",
-  java: "Java",
-  cs: "C#",
-  css: "CSS: declarations end with ; and blocks with }",
-  json: "JSON: values end with a delimiter",
 };
 /** Languages named for the record: where lines or spaces carry meaning. */
 const LINES_CARRY_MEANING: Record<string, string> = {
@@ -266,6 +264,9 @@ const LINES_CARRY_MEANING: Record<string, string> = {
   less: "Less",
   mk: "Makefile: a recipe starts with a tab",
 };
+
+/** The closed list of languages that can be shape only (by extension). */
+export const SHAPE_LANGUAGES: readonly string[] = Object.keys(LINE_LAYOUT_FREE);
 
 export type LayoutRule = "free" | "lines" | "unknown";
 
