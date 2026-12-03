@@ -329,6 +329,65 @@ fn the_status_says_when_a_chat_is_a_fork() {
     assert!(!super::super::from_fork_in(data.path(), OTHER));
 }
 
+/// The status the window reads says `from_fork` for an active fork, and only
+/// then (X2, pass 5, M-c): a fork of a chat in Code mode is told, the same
+/// fork with Code mode inactive is not, a chat that is no fork is not, and a
+/// data folder that cannot be found tells nothing. Kills the status that
+/// never says it, that always says it, and that forgets `active`.
+#[test]
+fn the_status_is_told_from_fork_for_an_active_fork_only() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    adopt(data.path(), SOURCE, FORK).unwrap();
+    use super::super::{CodeReviewStatus, INACTIVE};
+    let active = CodeReviewStatus {
+        active: true,
+        ..INACTIVE
+    };
+    let told = |session: &str, status: CodeReviewStatus| {
+        super::super::told_fork_in(Some(data.path()), session, status).from_fork
+    };
+    // An active fork.
+    assert!(told(FORK, active.clone()));
+    // The same fork, its Code mode inactive.
+    assert!(!told(FORK, INACTIVE));
+    // The chat that is no fork, active.
+    assert!(!told(SOURCE, active.clone()));
+    assert!(!told(OTHER, active.clone()));
+    // No data folder: nothing is told, and the rest of the status is kept.
+    let kept = super::super::told_fork_in(None, FORK, active.clone());
+    assert!(!kept.from_fork);
+    assert_eq!(kept, active);
+}
+
+/// Both commands that report a status tell it through `with_fork`, and
+/// nothing else sets the field: a command cannot lose the confirmation of a
+/// stop by forgetting the call, which no test could otherwise see (a command
+/// takes the app's handle, which only a running app has). Kills R3 and R4.
+#[test]
+fn the_two_commands_that_report_a_status_tell_it_through_one_function() {
+    let source = include_str!("mod.rs");
+    let body = |name: &str| {
+        let from = source
+            .find(&format!("pub async fn {name}("))
+            .unwrap_or_else(|| panic!("{name} is gone"));
+        let rest = &source[from..];
+        let end = rest.find("\n}\n").map_or(rest.len(), |at| at + 3);
+        rest[..end].to_string()
+    };
+    for command in ["code_review_status", "code_review_changes"] {
+        let body = body(command);
+        assert_eq!(
+            body.matches("with_fork(&app, &request.session_id,").count(),
+            1,
+            "{command} tells from_fork through with_fork, once"
+        );
+        assert!(!body.contains("from_fork ="), "{command} sets it by hand");
+    }
+    // The field is assigned in `told_fork_in` and nowhere else.
+    assert_eq!(source.matches(".from_fork =").count(), 1);
+}
+
 /// Asked before the runtime makes the fork: the limit and the meeting's chat
 /// are refused with nothing made (kills the mutants that check after, or not).
 #[test]

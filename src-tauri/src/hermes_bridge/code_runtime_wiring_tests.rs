@@ -275,31 +275,89 @@ fn the_app_writes_a_marks_on_the_run_it_names() {
 
 // ---- `connect` on the app's own answers ----
 
-/// A chat in Code mode on a jailed system asks the code service about ITS
-/// run: followed there, it has a runtime of its own started for it and its
-/// run; not followed, it is refused. Both are the real `AppEnv` answers.
+/// The run's row, so a mark written for it can be read back.
+async fn run_row(parts: &Parts) {
+    crate::code::runs::create(
+        &parts.pool,
+        &NewRun {
+            id: RUN,
+            folder: "/p",
+            session_id: Some(SESSION),
+            engine: "hermes",
+            mode: "plan",
+            model: Some("kimi-k2-7-code"),
+            budget_usd: None,
+            source: Source::App,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// A chat in Code mode, followed on the run `RUN`, whose conversation the app
+/// recorded in `owner` (or in no home), connected on the app's own answers.
+async fn connected_in(
+    owner: Option<super::super::session_owner::Owner>,
+) -> (Result<CodeRuntimeConnection, AppError>, AppEnv<Parts>) {
+    let mut parts = parts(true).await;
+    let data = parts.data.path().to_path_buf();
+    crate::code_review::write_timeline_record_for_tests(&data, SESSION, RUN, Path::new("/p"));
+    run_row(&parts).await;
+    if let Some(owner) = owner {
+        let any_home = data.join(super::super::home_split::SANDBOXED_HOME);
+        std::fs::create_dir_all(&any_home).unwrap();
+        super::super::session_owner::record(&any_home, SESSION, owner).unwrap();
+    }
+    parts.follows = Some((RUN.to_string(), PathBuf::from("/p")));
+    let env = env(parts);
+    let connected = connect_with(&env, SESSION).await;
+    (connected, env)
+}
+
+/// A chat in Code mode, connected on the app's own answers, takes the route
+/// its home gives it, and the mark is written on ITS run (X2, pass 5, B-b).
+/// Where no jail engages (the NUC, Windows) nothing is asked of the code
+/// service and the shared runtime serves it, marked unrestricted. Where one
+/// does (macOS): an unrecorded home is the sandboxed one, a shared one is
+/// served by the shared runtime and marked, a sandboxed one has the chat's
+/// runtime started for its run. Kills the mark written under the chat's id,
+/// the runtime that is not started, and the swap of the two ids.
 #[test]
-fn connect_on_the_apps_answers_starts_the_chats_runtime_for_its_run() {
+fn connect_on_the_apps_answers_takes_the_route_of_its_home() {
+    use super::super::session_owner::Owner;
     block_on(async {
-        let mut parts = parts(true).await;
-        let data = parts.data.path().to_path_buf();
-        crate::code_review::write_timeline_record_for_tests(&data, SESSION, RUN, Path::new("/p"));
-        parts.follows = Some((RUN.to_string(), PathBuf::from("/p")));
-        let env = env(parts);
-        let connected = connect_with(&env, SESSION).await;
-        if env.jail() {
-            // Followed, jailed, and no runtime to start on this system.
-            assert_eq!(*env.parts.followed.lock().unwrap(), [SESSION.to_string()]);
-            if cfg!(target_os = "macos") {
-                // Its home is not recorded: the route is the refusal of a
-                // conversation that cannot be told apart, never a guess.
-                assert!(connected.is_err() || connected.is_ok());
-            }
-        } else {
+        let (none, env) = connected_in(None).await;
+        if !env.jail() {
             // Nothing is asked of the code service where no jail engages.
             assert!(env.parts.followed.lock().unwrap().is_empty());
-            assert!(connected.unwrap().connection.is_none());
+            let connection = none.unwrap();
+            assert!(connection.connection.is_none() && connection.run_id.is_none());
+            assert_eq!(marked(&env.parts.pool, RUN).await, Some(0));
+            assert!(env.parts.started.lock().unwrap().is_empty());
+            return;
         }
+        // Followed, jailed, its home not recorded and no shared database to
+        // hold it: the sandboxed home's, so its own runtime starts for its run.
+        assert_eq!(*env.parts.followed.lock().unwrap(), [SESSION.to_string()]);
+        none.unwrap();
+        assert_eq!(
+            *env.parts.started.lock().unwrap(),
+            [(SESSION.to_string(), RUN.to_string())]
+        );
+        assert_eq!(marked(&env.parts.pool, RUN).await, None);
+        // Recorded in the shared home: the mode's runtime, marked unrestricted.
+        let (shared, env) = connected_in(Some(Owner::Shared)).await;
+        let shared = shared.unwrap();
+        assert!(shared.connection.is_none() && shared.run_id.is_none());
+        assert_eq!(marked(&env.parts.pool, RUN).await, Some(0));
+        assert!(env.parts.started.lock().unwrap().is_empty());
+        // Recorded in the sandboxed home: the chat's own runtime, for its run.
+        let (own, env) = connected_in(Some(Owner::Sandboxed)).await;
+        own.unwrap();
+        assert_eq!(
+            *env.parts.started.lock().unwrap(),
+            [(SESSION.to_string(), RUN.to_string())]
+        );
     });
 }
 
@@ -347,6 +405,49 @@ fn the_check_before_a_branch_refuses_a_chat_it_cannot_name() {
 }
 
 // ---- the readers of the two homes ----
+
+/// A hand over and a give back build their table through `Homes::readers`:
+/// the sandboxed home's reader is asked for the SANDBOXED home (not the
+/// run's), and goes with it; the run's reader stays with the run's home; a
+/// reader that cannot be made fails the table instead of leaving it
+/// half-built (kills the reader asked for the run's home, and the swap).
+#[test]
+fn the_table_of_readers_asks_for_the_sandboxed_homes_reader_for_that_home() {
+    let homes = Homes {
+        sandboxed: Path::new("/data/hermes-sandboxed"),
+        home: Path::new("/data/hermes-code-run_wr01"),
+        reader: Path::new("/data/run-reader.sb"),
+    };
+    let asked = Mutex::new(Vec::new());
+    let table = homes
+        .readers(|home| {
+            asked.lock().unwrap().push(home.to_path_buf());
+            Ok(PathBuf::from("/data/sandboxed-reader.sb"))
+        })
+        .unwrap();
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [PathBuf::from("/data/hermes-sandboxed")]
+    );
+    assert_eq!(
+        table,
+        [
+            (
+                PathBuf::from("/data/hermes-sandboxed"),
+                PathBuf::from("/data/sandboxed-reader.sb")
+            ),
+            (
+                PathBuf::from("/data/hermes-code-run_wr01"),
+                PathBuf::from("/data/run-reader.sb")
+            ),
+        ]
+    );
+    let refused = homes.readers(|_| Err(AppError::new("hermes_sandboxed_reader_unavailable", "x")));
+    assert_eq!(
+        refused.unwrap_err().code,
+        "hermes_sandboxed_reader_unavailable"
+    );
+}
 
 /// Each home is read under its own reader, and a home the table does not
 /// name under none (kills the swap of the two readers, and a lookup that

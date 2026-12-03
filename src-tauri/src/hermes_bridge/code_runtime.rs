@@ -360,6 +360,20 @@ pub(crate) struct Homes<'a> {
     pub(crate) reader: &'a Path,
 }
 
+impl Homes<'_> {
+    /// The table of both homes' readers, the one way a hand over or a give
+    /// back builds it (X2, pass 5, B-a): the sandboxed home's reader is made
+    /// FOR the sandboxed home (`read_sandboxed` is given that path and no
+    /// other), the run's reader is the one the homes carry.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    fn readers(
+        &self,
+        read_sandboxed: impl FnOnce(&Path) -> Result<PathBuf, AppError>,
+    ) -> Result<Vec<(PathBuf, PathBuf)>, AppError> {
+        Ok(readers_of(self, read_sandboxed(self.sandboxed)?))
+    }
+}
+
 /// Each home with the reader it is read under: the sandboxed home under
 /// its own reader, the run's under the run's, never the other way.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1575,6 +1589,13 @@ fn sandboxed_reader(app: &AppHandle, sandboxed: &Path) -> Result<PathBuf, AppErr
     })
 }
 
+/// Both homes' readers for a hand over or a give back: the only place the
+/// app asks for the sandboxed home's reader.
+#[cfg(target_os = "macos")]
+fn readers_on(app: &AppHandle, homes: &Homes<'_>) -> Result<Vec<(PathBuf, PathBuf)>, AppError> {
+    homes.readers(|sandboxed| sandboxed_reader(app, sandboxed))
+}
+
 /// The conversation, out of the sandboxed home and into the run's home,
 /// by the runtime's own export and import, each under its home's reader;
 /// what was given recorded outside every jail (third pass, H1), then the
@@ -1588,7 +1609,7 @@ async fn take_in(
     run: RunId<'_>,
     session: SessionId<'_>,
 ) -> Result<(), AppError> {
-    let readers = readers_of(homes, sandboxed_reader(app, homes.sandboxed)?);
+    let readers = readers_on(app, homes)?;
     let python = python.to_path_buf();
     let admin: Admin = Arc::new(move |home, request| admin_with(&python, &readers, home, request));
     take_in_core(admin, data_dir, homes, run, session).await
@@ -1669,7 +1690,7 @@ async fn give_back(
         home,
         reader: &reader,
     };
-    let readers = readers_of(&homes, sandboxed_reader(app, &sandboxed)?);
+    let readers = readers_on(app, &homes)?;
     let admin: Admin = Arc::new(move |home, request| admin_with(&python, &readers, home, request));
     give_back_core(admin, data_dir, &homes, run, session)
         .await

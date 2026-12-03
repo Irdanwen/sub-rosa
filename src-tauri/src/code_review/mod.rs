@@ -500,14 +500,27 @@ pub async fn code_review_status(
     if let (true, Some(Record::Timeline(review))) = (request.follow, &record) {
         follow(&app, review).await;
     }
-    let mut status = record.as_ref().map_or(INACTIVE, status_of);
-    status.from_fork = status.active && is_fork(&app, &request.session_id);
-    Ok(status)
+    let status = record.as_ref().map_or(INACTIVE, status_of);
+    Ok(with_fork(&app, &request.session_id, status))
 }
 
-/// Whether `session_id` is a fork of the chat that serves it.
-fn is_fork(app: &AppHandle, session_id: &str) -> bool {
-    crate::app_paths::app_data_dir(app).is_ok_and(|base| from_fork_in(&base, session_id))
+/// `status`, told whether the chat asked is a fork of the one whose Code
+/// mode is on (the one place the two commands that report a status do it).
+fn with_fork(app: &AppHandle, session_id: &str, status: CodeReviewStatus) -> CodeReviewStatus {
+    let base = crate::app_paths::app_data_dir(app).ok();
+    told_fork_in(base.as_deref(), session_id, status)
+}
+
+/// [`with_fork`] on the app's data folder (`None` when it cannot be found):
+/// a fork only when Code mode is on for it, and the folder says the chat is
+/// one. Pure, so the status's `from_fork` is held by tests (X2, pass 5, M-c).
+pub(crate) fn told_fork_in(
+    data_dir: Option<&std::path::Path>,
+    session_id: &str,
+    mut status: CodeReviewStatus,
+) -> CodeReviewStatus {
+    status.from_fork = status.active && data_dir.is_some_and(|base| from_fork_in(base, session_id));
+    status
 }
 
 /// [`is_fork`] on the app's data folder.
@@ -539,8 +552,7 @@ pub async fn code_review_changes(
             repositories_unchecked: false,
         });
     };
-    let mut status = status_of(&record);
-    status.from_fork = is_fork(&app, &request.session_id);
+    let status = with_fork(&app, &request.session_id, status_of(&record));
     // The timeline's review compares the folder's own bytes: no attribute
     // decides anything there.
     let (changes, truncated, attributes_changed, left_out, nested_repositories) = match record {
