@@ -1047,3 +1047,18 @@ async fn the_merge_commit_has_the_persons_branch_first_and_the_tasks_work_second
         sh(&b.root, &["rev-parse", &format!("refs/heads/{}", a.branch)])
     );
 }
+
+/// A fifo where `packed-refs` stood reads as an empty file if it is opened and
+/// read: it is refused before (no byte of it is ever taken for the file).
+#[cfg(unix)]
+#[test]
+fn a_fifo_in_place_of_packed_refs_is_refused_not_read_as_empty() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("packed-refs");
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a fifo made at a path of the test's own folder.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    let why = watch::git_print(dir.path()).unwrap_err();
+    assert!(why.contains("not a plain file"), "{why}");
+}
