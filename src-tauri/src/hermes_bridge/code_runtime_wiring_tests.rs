@@ -526,6 +526,24 @@ fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
     );
     // The app's own seam is built once for a hand over and once for a give
     // back, and its readers come from the one function.
+    // The admin script is made over the table it is given, never an emptier
+    // one, and a give back reads the sandboxed home (not the run's) and the
+    // reader of the run's home.
+    held(
+        &runtime,
+        "Arc::new(move |home, request| admin_with(&python, &readers, home, request))",
+        "the seam's admin script runs over the readers it was made with",
+    );
+    held(
+        &runtime,
+        "let sandboxed = super::home_split::home_for_mode(app, false)?;\n let command",
+        "a give back returns into the sandboxed home",
+    );
+    held(
+        &runtime,
+        "super::sandbox_profile::prepare_code_reader(app, home, &reader_file(session_id))",
+        "a give back reads the run's home under the reader made for the run's home",
+    );
     assert_eq!(runtime.matches("&Seam::of(app)").count(), 2);
     assert_eq!(runtime.matches("readers_on(app,").count(), 1);
     // The check before a branch is answered, for the chat asked about.
