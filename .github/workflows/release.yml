@@ -179,6 +179,22 @@ jobs:
           print(f"Verified {checked} native runtime binaries for {expected}")
           PY
           echo "bundled Hermes runtime: $(du -sh .tauri-hermes/hermes | cut -f1)"
+      # Package checks, before anything is signed. One script for both
+      # platforms (scripts/check-release-package.py): the runtime's Python at
+      # the exact path runtime_layout::python_of reads and at the version pinned
+      # in scripts/hermes-runtime-pins.env, the launcher and the june-api
+      # sidecar present, no subrosa-code binary. Its test:
+      # scripts/test_check_release_package.py.
+      - name: Check the prepared package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python3 scripts/check-release-package.py --platform macos \
+            --runtime .tauri-hermes/hermes \
+            --sidecar src-tauri/binaries/june-api-macos \
+            --scan .tauri-hermes --scan src-tauri/binaries
+          # The entitlements the app will claim must be granted by the profile
+          # it embeds, and kept off the sidecar and the helpers (1.74.0).
+          pnpm vitest run src/test/macos-entitlements.test.ts
       - name: Build bundled Hermes runtime (Windows)
         if: runner.os == 'Windows'
         # The script downloads the pinned Hermes source from github.com, whose
@@ -203,6 +219,15 @@ jobs:
               throw "Bundled Hermes runtime is incomplete: missing $expected."
             }
           }
+      - name: Check the prepared package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/check-release-package.py --platform windows `
+            --runtime .tauri-hermes/hermes `
+            --sidecar "src-tauri/binaries/june-api-${{ matrix.target }}.exe" `
+            --scan .tauri-hermes --scan src-tauri/binaries
+          if ($LASTEXITCODE -ne 0) { throw "the prepared package failed its checks." }
 
       # Notarization requires EVERY nested Mach-O to be signed (Developer ID +
       # hardened runtime + secure timestamp). Two pieces Tauri/tauri-action don't
@@ -366,6 +391,32 @@ jobs:
           pkill -f "$APP/Contents/MacOS/" 2>/dev/null || true
           if killed "$code"; then echo "::error::macOS killed Sub Rosa at launch (exit 137): check the entitlements against embedded.provisionprofile."; exit 1; fi
           echo "launch check passed (app: $code)"
+
+      # The built bundle, after Tauri and before anything is collected for
+      # publication: the runtime and sidecar inside it, no subrosa-code, and on
+      # macOS no restricted entitlement without a profile that grants it, read
+      # from the signed binaries themselves.
+      - name: Check the built package (macOS)
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          unsigned=""
+          [ -n "${APPLE_SIGNING_IDENTITY:-}" ] || unsigned="--allow-unsigned"
+          python3 scripts/check-release-package.py --platform macos $unsigned \
+            --app "src-tauri/target/$TARGET/release/bundle/macos/Sub Rosa.app"
+      - name: Check the built package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python scripts/check-release-package.py --platform windows `
+            --runtime .tauri-hermes/hermes `
+            --scan "src-tauri/target/${{ matrix.target }}/release/bundle"
+          if ($LASTEXITCODE -ne 0) { throw "the built package failed its checks." }
+          if (Get-ChildItem "src-tauri/target/${{ matrix.target }}/release" -File -Filter "subrosa-code*") {
+            throw "the subrosa-code binary was built into the release directory."
+          }
 
       - name: Collect + prefix bundle and updater artifacts
         shell: bash

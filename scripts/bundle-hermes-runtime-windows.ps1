@@ -51,6 +51,18 @@ function Resolve-Python {
   Fail "Python 3.11, 3.12, or 3.13 is required to install uv for the Windows Hermes bundle."
 }
 
+# The exact CPython and uv, pinned once for every platform
+# (scripts/hermes-runtime-pins.env, read by the macOS script too).
+$pins = @{}
+foreach ($line in Get-Content -LiteralPath (Join-Path $PSScriptRoot "hermes-runtime-pins.env")) {
+  if ($line -match '^([A-Z_]+)=(\S+)$') { $pins[$Matches[1]] = $Matches[2] }
+}
+$pythonVersion = $pins["HERMES_PYTHON_VERSION"]
+$uvVersion = $pins["HERMES_UV_VERSION"]
+if ($pythonVersion -notmatch '^3\.11\.\d+$' -or [string]::IsNullOrEmpty($uvVersion)) {
+  Fail "scripts/hermes-runtime-pins.env does not pin HERMES_PYTHON_VERSION and HERMES_UV_VERSION."
+}
+
 function Ensure-Uv {
   $uv = Get-Command "uv.exe" -ErrorAction SilentlyContinue
   if ($null -ne $uv) {
@@ -58,8 +70,8 @@ function Ensure-Uv {
   }
 
   $python = Resolve-Python
-  Log "uv not found; installing uv 0.11.15 through Python"
-  Invoke-Native $python.Exe @($python.Args + @("-m", "pip", "install", "--user", "uv==0.11.15"))
+  Log "uv not found; installing uv $uvVersion through Python"
+  Invoke-Native $python.Exe @($python.Args + @("-m", "pip", "install", "--user", "uv==$uvVersion"))
 
   $uv = Get-Command "uv.exe" -ErrorAction SilentlyContinue
   if ($null -ne $uv) {
@@ -388,8 +400,8 @@ if (!(Test-Path -LiteralPath (Join-Path $agentDir "hermes_cli\web_dist\index.htm
   Fail "web_dist missing after build."
 }
 
-Log "installing standalone CPython 3.11"
-Invoke-Uv $uv @("python", "install", "3.11") @{
+Log "installing standalone CPython $pythonVersion"
+Invoke-Uv $uv @("python", "install", $pythonVersion) @{
   UV_PYTHON_INSTALL_DIR = (Join-Path $out "python")
   UV_PYTHON_INSTALL_BIN = "0"
   UV_NO_CONFIG = "1"
@@ -417,6 +429,10 @@ if (((Get-Item -LiteralPath $currentPythonRoot).Attributes -band [IO.FileAttribu
 $py = Join-Path $pythonRoot "current\python.exe"
 if (!(Test-Path -LiteralPath $py -PathType Leaf)) {
   Fail "bundled python missing at $py."
+}
+$installedPython = (& $py -c "import platform; print(platform.python_version())").Trim()
+if ($installedPython -ne $pythonVersion) {
+  Fail "bundled CPython is $installedPython, scripts/hermes-runtime-pins.env pins $pythonVersion."
 }
 
 Log "installing python deps"
