@@ -32,6 +32,14 @@ const ADMIN_SCRIPT: &str = include_str!("../hermes/subrosa_admin.py");
 const ADMIN_SCRIPT_NAME: &str = "subrosa_admin.py";
 /// A catalog install runs a package manager; give it room.
 const ADMIN_TIMEOUT: Duration = Duration::from_secs(300);
+/// The most bytes of an answer the app reads back (L73). A run's whole
+/// conversation travels in one (`export_session`): the runtime's own import
+/// takes 5 MiB a session, and an export holds at most 64 of them, so past
+/// this it is no conversation the app can take back, whatever the jailed
+/// reader was made to write. Read whole into memory before, unbounded.
+pub(super) const MAX_ANSWER_BYTES: u64 = 64 * 1024 * 1024;
+/// The code of the error an answer past [`MAX_ANSWER_BYTES`] is.
+pub(super) const TOO_LARGE_CODE: &str = "code_runtime_conversation_too_large";
 
 /// One change at a time: each reads the files the last one wrote (the
 /// runtime's own routes read, modify and save the whole `config.yaml`), and
@@ -328,12 +336,16 @@ pub(super) fn run_blocking_in(
         let _ = super::jail_reaper::reap_jailed_orphans(mark);
     }
     let finished = finished?;
-    let text = std::fs::read_to_string(&out);
+    let text = read_bounded(&out, MAX_ANSWER_BYTES);
     let _ = std::fs::remove_file(&out);
     if finished.timed_out {
         return Err(failed("the change did not finish in time".to_string()));
     }
-    let text = text.map_err(|_| failed("the change did not report back".to_string()))?;
+    let text = match text {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::FileTooLarge => return Err(too_large()),
+        Err(_) => return Err(failed("the change did not report back".to_string())),
+    };
     let result: AdminResult =
         serde_json::from_str(&text).map_err(|error| failed(error.to_string()))?;
     Ok(AdminResultFile(result))
@@ -436,6 +448,26 @@ fn open_admin_log(hermes_home: &Path) -> Option<(std::fs::File, std::fs::File)> 
 /// A change that never got an answer from the runtime's route reads, to the
 /// webview's transport, as the server error it is (a 500): the screen then
 /// says the change was not made, not that the assistant is unreachable.
+/// The answer file's text, at most `max` bytes: a larger file is an error of
+/// kind `FileTooLarge`, never read whole.
+fn read_bounded(path: &Path, max: u64) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(std::io::ErrorKind::FileTooLarge.into());
+    }
+    String::from_utf8(bytes).map_err(|_| std::io::ErrorKind::InvalidData.into())
+}
+
+fn too_large() -> AppError {
+    AppError::new(
+        "code_runtime_conversation_too_large",
+        "This chat's conversation is too large to move for Code mode, so it was left where it is.",
+    )
+}
+
 fn failed(detail: String) -> AppError {
     AppError::new(
         "hermes_bridge_api_failed",
@@ -455,6 +487,31 @@ mod tests {
         let answers = answer_dir(home, true);
         assert_eq!(answers, Path::new("/data/app/hermes-reader-results"));
         assert!(!answers.starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn an_answer_past_the_bound_is_refused_and_one_at_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("answer.json");
+        std::fs::write(&path, vec![b'a'; 100]).unwrap();
+        assert_eq!(read_bounded(&path, 100).unwrap().len(), 100);
+        let error = read_bounded(&path, 99).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge);
+        assert_eq!(
+            read_bounded(&path, 0).unwrap_err().kind(),
+            std::io::ErrorKind::FileTooLarge
+        );
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert_eq!(
+            read_bounded(&path, 10).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(read_bounded(&dir.path().join("none"), 10).is_err());
+        // The sentence the person reads says what happened and nothing is lost.
+        let said = too_large();
+        assert_eq!(said.code, TOO_LARGE_CODE);
+        assert!(said.message.contains("too large"));
+        assert!(MAX_ANSWER_BYTES >= 5 * 1024 * 1024 * 8);
     }
 
     #[test]

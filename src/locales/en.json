@@ -6593,6 +6593,7 @@
   "This chat starts in Code mode: every file the assistant changes is listed for review.": "This chat starts in Code mode: every file the assistant changes is listed for review.",
   "This chat's Code mode started before its runs had their own runtime. Turn Code mode off and on again to send this message.": "This chat's Code mode started before its runs had their own runtime. Turn Code mode off and on again to send this message.",
   "This chat's conversation could not be moved for Code mode.": "This chat's conversation could not be moved for Code mode.",
+  "This chat's conversation is too large to move for Code mode, so it was left where it is.": "This chat's conversation is too large to move for Code mode, so it was left where it is.",
   "This chat's runtime started before its spec was bound to it, so the spec was not sent. Start the task again from the note.": "This chat's runtime started before its spec was bound to it, so the spec was not sent. Start the task again from the note.",
   "This Code session was not started: the code rules could not be set up for it, so nothing it did would have been checked or recorded. Quit and reopen Sub Rosa, then try again.": "This Code session was not started: the code rules could not be set up for it, so nothing it did would have been checked or recorded. Quit and reopen Sub Rosa, then try again.",
   "This command can run files the app does not watch.": "This command can run files the app does not watch.",

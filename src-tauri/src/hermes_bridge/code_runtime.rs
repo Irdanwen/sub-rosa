@@ -1489,6 +1489,15 @@ async fn hand_back(app: &AppHandle, data_dir: &Path, home: &Path, run_id: &str, 
                 }
             }
         }
+        Err(error) if error.code == super::admin_once::TOO_LARGE_CODE => {
+            // Past the bound it is never taken back, however often it is
+            // tried: the home (and what the run wrote) is kept, not lost.
+            tracing::warn!(
+                limit_bytes = super::admin_once::MAX_ANSWER_BYTES,
+                "a Code mode conversation is too large to give back; its home is kept"
+            );
+            return;
+        }
         Err(error) => {
             tracing::warn!(
                 code = %error.code,

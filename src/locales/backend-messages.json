@@ -785,6 +785,7 @@
   "This chat started from a meeting, and on this computer chats in Code mode share the runtime that can read your notes. A run from a meeting reads only its spec, so this message was not sent.",
   "This chat's Code mode started before its runs had their own runtime. Turn Code mode off and on again to send this message.",
   "This chat's conversation could not be moved for Code mode.",
+  "This chat's conversation is too large to move for Code mode, so it was left where it is.",
   "This chat's runtime started before its spec was bound to it, so the spec was not sent. Start the task again from the note.",
   "This Code session was not started: the code rules could not be set up for it, so nothing it did would have been checked or recorded. Quit and reopen Sub Rosa, then try again.",
   "This command includes a secret file, which Sub Rosa never puts in a message.",
