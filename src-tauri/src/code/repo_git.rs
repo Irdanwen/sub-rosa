@@ -910,6 +910,8 @@ impl Timed for Command {
 /// (`repo_git_jail`).
 #[must_use]
 pub fn bare_in(git_dir: &Path, overrides: &[(&str, &str)], jail: Jail) -> Command {
+    let git_dir = plain_path(git_dir);
+    let git_dir = git_dir.as_path();
     let jail = jail.writing(git_dir);
     let mut listing = base(None, &[], &jail);
     listing.env("GIT_DIR", git_dir);
@@ -1243,6 +1245,10 @@ impl View {
     /// when it cannot be made safely (see [`View`]).
     #[must_use]
     pub fn open(folder: &Path, global: bool, data_dir: &Path) -> Option<Self> {
+        // A verbatim data folder (`\\?\C:\...`) would give git a `GIT_DIR`
+        // it does not take: written plainly where it names the same place.
+        let data_dir = plain_path(data_dir);
+        let data_dir = data_dir.as_path();
         #[cfg(test)]
         VIEWS_OPENED.with(|count| count.set(count.get() + 1));
         let location = locate(folder)?;
