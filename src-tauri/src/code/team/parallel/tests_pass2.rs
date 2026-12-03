@@ -998,3 +998,52 @@ async fn a_tree_whose_identity_was_never_recorded_is_not_cleared() {
     assert_eq!(error.code, "code_team_clean_unsupported", "{error:?}");
     assert!(row.path().is_dir());
 }
+
+/// A task that brought nothing the branch lacks is merged as nothing: the
+/// branch does not move (A17).
+#[tokio::test]
+async fn a_task_that_brought_nothing_leaves_the_branch_where_it_was() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    controlled(&b, &ids[0]).await;
+    let before = head(&b.root);
+    let got = merge::merge(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    assert_eq!(got, Ok(merge::Merged::Nothing));
+    assert_eq!(head(&b.root), before);
+    let row = rows::of_task(&b.pool, &a.task_id).await.unwrap().unwrap();
+    assert_eq!(row.phase, Phase::Merged);
+}
+
+/// The merge commit has the person's branch first and the task's work second
+/// (A18).
+#[tokio::test]
+async fn the_merge_commit_has_the_persons_branch_first_and_the_tasks_work_second() {
+    if skip() {
+        return;
+    }
+    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    write(&a.path(), "src/a.rs", "pub fn a() -> u32 { 10 }\n");
+    controlled(&b, &ids[0]).await;
+    let before = head(&b.root);
+    let got = merge::merge(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    assert!(matches!(got, Ok(merge::Merged::Commit { .. })), "{got:?}");
+    assert_eq!(sh(&b.root, &["rev-parse", "HEAD^1"]), before);
+    assert_eq!(
+        sh(&b.root, &["rev-parse", "HEAD^2"]),
+        sh(&b.root, &["rev-parse", &format!("refs/heads/{}", a.branch)])
+    );
+}
