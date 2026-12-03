@@ -642,6 +642,8 @@ async fn a_runs_proxy_counts_its_own_completions_apart_from_the_rest_of_the_app(
     // in the app (without it the NUC refused with a 403).
     let marks = tempfile::tempdir().unwrap();
     crate::code::rules::secret_sessions::use_dir(marks.path());
+    // And no mark left by a test that ran before: a marked conversation is held back (403).
+    crate::code::rules::secret_sessions::forget_all();
     let body = format!(
         r#"{{"model":"c76-run-model","messages":[{{"role":"user","content":"proof {}"}}]}}"#,
         uuid::Uuid::new_v4()
