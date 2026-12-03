@@ -44,8 +44,8 @@ fn command(repo: Option<&Path>, writes: &Path, reads: Option<&Path>) -> Command 
         jail = jail.reading(reads);
     }
     let cloning = repo.is_none() && reads.is_some();
-    let exact = writes
-        .canonicalize()
+    // Plain, not verbatim: it is a `safe.directory` git compares as text.
+    let exact = crate::code::repo_git::canonical(writes)
         .unwrap_or_else(|_| writes.to_path_buf())
         .to_string_lossy()
         .into_owned();

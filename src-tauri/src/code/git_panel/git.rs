@@ -51,9 +51,9 @@ impl Repo {
     /// app will not read (`repo_git::inspect`). `data` is where the identity
     /// file is written (the app's data folder, outside the jail).
     pub fn open(folder: &Path, data: Option<&Path>) -> Result<Self, AppError> {
-        let folder = folder
-            .canonicalize()
-            .map_err(|error| failed(error.to_string()))?;
+        // Never `canonicalize()`: under Windows it answers a verbatim path
+        // (`\\?\C:\...`) that git does not take and the folder check refuses.
+        let folder = repo_git::canonical(folder).map_err(|error| failed(error.to_string()))?;
         let location = match repo_git::inspect(&folder) {
             Ok(location) => location,
             Err(None) => {
