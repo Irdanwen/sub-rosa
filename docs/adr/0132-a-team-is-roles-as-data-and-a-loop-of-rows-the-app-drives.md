@@ -219,3 +219,35 @@ false, "heldBy": "<label>"}`: it renews again at its next beat and takes the
 lease the moment the holder's one runs out. `listening: false` answers
 `{"listening": false}` and frees the lease only when it comes from the holder.
 The event `june://code-team` is sent to the holder only.
+
+## Addendum 2026-12-02: the low defects of the third audit (pass 4)
+
+The third audit closed the lot at 9.6 with four low defects (N-F to N-I) and
+one mutant it could not conclude (N41). What changed in the conduct:
+
+1. **A turn that no window could take is kept, not burned (N-I).** When the
+   lease runs out between the guard and the send, `Effects::emit` fails with
+   `surface::NO_WINDOW`. The line stays `intended` and alive, the request is
+   kept in memory (`UNSENT`), and the drive ends `Later`: no `Silent`, no
+   attempt spent, nothing counted. The next hello wakes the loop, and the drive
+   hands the same request to the new holder before it plans anything else.
+   Memory only (ADR-0018): after a restart the sweep loses the line, counted,
+   as for any line a process left. Any other failure of the send keeps its old
+   outcome, `Silent` at zero cost. A loop that is no longer running, or a line
+   no longer `intended`, drops the kept request and sends nothing.
+2. **The sending is a trait (N-H).** `wire::Wire` (`send_to`, `broadcast`) has
+   the app's implementation (`TauriWire`) and a recording double. `send_turn`
+   goes to the holder alone, `send_finish` to the holder or, with none, to all.
+   The API of `code_team_loop_listen` and the `Effects` trait are unchanged.
+3. **The delivery is tested with a holder that is not "main" and with a change
+   of holder (N-G).**
+4. **The bench requires every planned death of a chain (N-F).** A scenario
+   whose planned deaths did not all happen is a failure. A line is lost by one
+   sweep per restart, so `mid_lose_*` is cut once per restart, after a death
+   that leaves a line unanswered (after one that keeps the answer, a turn is
+   emitted and cut first), and a second pass of those points is the next
+   restart. Result: 78 scenarios of 78 cut, 24 chains of 24 with all their
+   deaths, 0 violation. Under the strict reading, 8 chains of 24 (not 2) had
+   fewer deaths than planned.
+5. **N41 (the bench ignores its seed)** is killed by `--find`: the seeds move
+   and two replan scenarios are no longer reached.
