@@ -100,22 +100,33 @@ export function resetSpaceForTests(): void {
 }
 
 /** The keys that go to a space: ⌥⌘← is Chat and ⌥⌘→ is Code, on the side of
- * the sidebar where each one sits. Where the Command key is absent the same
- * chord is Ctrl Alt. */
+ * the sidebar where each one sits. Where the Command key is absent the chord
+ * is Alt Shift ← and Alt Shift → (X2, pass 5). Not Ctrl Alt, which the
+ * graphics drivers of Intel machines take to turn the screen and some Linux
+ * desktops take to change workspace; not Ctrl Shift, which every text field
+ * of Windows and Linux uses to select by word. Alt Shift with an arrow is
+ * none of the two's, and the browser's back and forward (Alt with an arrow)
+ * need no Shift. */
 export function spaceOfKey(
   event: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
   mac: boolean = isMacLikePlatform(),
 ): Space | null {
-  if (!event.altKey || event.shiftKey) return null;
-  const primary = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-  if (!primary) return null;
+  if (!event.altKey || event.ctrlKey) return null;
+  const chord = mac ? event.metaKey && !event.shiftKey : event.shiftKey && !event.metaKey;
+  if (!chord) return null;
   if (event.key === "ArrowLeft") return "chat";
   if (event.key === "ArrowRight") return "code";
   return null;
 }
 
+/** The modifier keys of the chord, as the shortcuts sheet names them. */
+export function spaceShortcutKeys(space: Space, mac: boolean = isMacLikePlatform()): string[] {
+  const arrow = space === "chat" ? "←" : "→";
+  return mac ? ["alt", "mod", arrow] : ["alt", "shift", arrow];
+}
+
 /** The chord as a person reads it. */
 export function spaceShortcutLabel(space: Space, mac: boolean = isMacLikePlatform()): string {
   const arrow = space === "chat" ? "←" : "→";
-  return mac ? `⌥⌘${arrow}` : `Ctrl Alt ${arrow}`;
+  return mac ? `⌥⌘${arrow}` : `Alt Shift ${arrow}`;
 }

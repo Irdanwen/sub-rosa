@@ -1648,7 +1648,7 @@ _Avoid:_ "coding agent", "IDE mode".
 
 **Chat space, Code space** (lot X2, ADR-0153) — the two ways the desktop
 sidebar lists what a person did, chosen by a Chat | Code switch at its top
-(⌥⌘← and ⌥⌘→, Ctrl Alt elsewhere). The **Code space** lists the working
+(⌥⌘← and ⌥⌘→, Alt Shift ← and → elsewhere). The **Code space** lists the working
 folders and, under each, the chats whose Code mode is on (its runs); the
 **Chat space** lists the others. A space is a view kept on the device: it
 moves no data and converts no chat, a chat in Code mode stays an ordinary

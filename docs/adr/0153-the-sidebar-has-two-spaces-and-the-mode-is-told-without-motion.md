@@ -39,10 +39,13 @@ recognised at a glance.
    side of the space chosen, `--sr-ease-out`, no bounce. A change by keyboard is
    immediate (a gesture repeated by key is never animated), and so is every
    change under `prefers-reduced-motion`; the fixed marks stay.
-5. **The shortcut** is ⌥⌘← (Chat) and ⌥⌘→ (Code); Ctrl Alt elsewhere. It acts
+5. **The shortcut** is ⌥⌘← (Chat) and ⌥⌘→ (Code); Alt Shift ← and → elsewhere
+   (changed 2026-12-03, X2 pass 5: Ctrl Alt arrows turn the screen under the
+   graphics drivers of Intel machines, and Ctrl Shift arrows select by word in
+   every Windows and Linux text field, so each was refused). It acts
    with the focus in the message box (no field uses the chord), is in each
-   button's tooltip and in the shortcuts sheet. On Linux a desktop may take
-   Ctrl Alt arrows first; the switch is the way then.
+   button's tooltip and in the shortcuts sheet. On Linux a desktop may
+   still take a chord first; the switch is the way then.
 6. **The fork of a chat in Code mode** (the defect of C4.1b, ADR-0146 fourth
    pass). The runtime makes the branch in its run's own home; the list of chats
    reads the two homes only, so the window failed before Rust was told. The

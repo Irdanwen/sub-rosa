@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { t } from "../../lib/i18n";
+import { spaceShortcutKeys } from "../../lib/code/space";
 import { isMacLikePlatform } from "../../lib/platform";
 import { Dialog } from "../ui/Dialog";
 
@@ -30,8 +31,8 @@ export function shortcutGroups(): Group[] {
         { keys: ["mod", "N"], label: t("New chat") },
         { keys: ["mod", "shift", "N"], label: t("New note") },
         { keys: ["mod", ","], label: t("Settings") },
-        { keys: ["alt", "mod", "←"], label: t("Chat space") },
-        { keys: ["alt", "mod", "→"], label: t("Code space") },
+        { keys: spaceShortcutKeys("chat", isMacLikePlatform()), label: t("Chat space") },
+        { keys: spaceShortcutKeys("code", isMacLikePlatform()), label: t("Code space") },
         { keys: ["?"], label: t("Keyboard shortcuts") },
       ],
     },

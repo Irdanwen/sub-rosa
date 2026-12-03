@@ -54,6 +54,8 @@ import {
   SPACE_STORAGE_KEY,
   setSpace,
   spaceOfKey,
+  spaceShortcutKeys,
+  spaceShortcutLabel,
 } from "../lib/code/space";
 
 /**
@@ -278,15 +280,29 @@ describe("the keyboard", () => {
     expect(spaceOfKey({ ...base, key: "ArrowLeft", metaKey: true, altKey: true }, true)).toBe(
       "chat",
     );
-    expect(spaceOfKey({ ...base, key: "ArrowRight", ctrlKey: true, altKey: true }, false)).toBe(
+    expect(spaceOfKey({ ...base, key: "ArrowRight", shiftKey: true, altKey: true }, false)).toBe(
       "code",
     );
+    expect(spaceOfKey({ ...base, key: "ArrowLeft", shiftKey: true, altKey: true }, false)).toBe(
+      "chat",
+    );
+    // Not the chords that other things own off the Mac: Ctrl Alt turns the
+    // screen under Intel's drivers, Ctrl Shift selects by word in a field.
+    for (const taken of [
+      { ctrlKey: true, altKey: true },
+      { ctrlKey: true, shiftKey: true },
+      { ctrlKey: true, altKey: true, shiftKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      expect(spaceOfKey({ ...base, key: "ArrowRight", ...taken }, false)).toBeNull();
+    }
     expect(spaceOfKey({ ...base, key: "ArrowRight", metaKey: true }, true)).toBeNull();
     expect(
       spaceOfKey({ ...base, key: "ArrowRight", metaKey: true, altKey: true, shiftKey: true }, true),
     ).toBeNull();
     expect(
-      spaceOfKey({ ...base, key: "ArrowRight", ctrlKey: true, altKey: true }, true),
+      spaceOfKey({ ...base, key: "ArrowRight", shiftKey: true, altKey: true }, true),
     ).toBeNull();
   });
 
@@ -303,6 +319,15 @@ describe("the keyboard", () => {
     for (const key of ["ArrowUp", "ArrowDown", "Enter", "Tab", " ", "a", "Home", "End"]) {
       expect(spaceOfKey({ ...chord, key }, true)).toBeNull();
     }
+  });
+
+  it("names the chord as it is read, on each platform, in the label and in the sheet", () => {
+    expect(spaceShortcutLabel("chat", true)).toBe("⌥⌘←");
+    expect(spaceShortcutLabel("code", true)).toBe("⌥⌘→");
+    expect(spaceShortcutLabel("chat", false)).toBe("Alt Shift ←");
+    expect(spaceShortcutLabel("code", false)).toBe("Alt Shift →");
+    expect(spaceShortcutKeys("code", true)).toEqual(["alt", "mod", "→"]);
+    expect(spaceShortcutKeys("chat", false)).toEqual(["alt", "shift", "←"]);
   });
 
   it("takes the chord away from the page: the default is prevented", async () => {
