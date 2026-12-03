@@ -10,7 +10,7 @@ use serde_json::json;
 use super::merge::{self, Sent};
 use super::rows;
 use super::tests_support::{
-    bench, card, card_ids, git_ok, sh, skip, window, Bench, Effs, Operator_,
+    bench, card, card_ids, git_ok, sh, skip, try_bench, window, Bench, Effs, Operator_,
 };
 use super::watch;
 use super::{trees, Phase};
@@ -328,7 +328,15 @@ async fn parallel_on_this_system_works_or_is_refused_in_a_clear_sentence() {
         eprintln!("skipped: the trusted git here is older than the app requires");
         return;
     }
-    let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
+    // Where the folder is a verbatim path the launch itself refuses, at once.
+    let b = match try_bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await {
+        Ok(b) => b,
+        Err(error) => {
+            assert_eq!(error.code, "code_team_windows_path", "{error:?}");
+            assert!(error.message.contains("Windows"), "{}", error.message);
+            return;
+        }
+    };
     let ids = card_ids(&b.pool, &b.mandate).await;
     match trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0]).await {
         Ok(row) => {

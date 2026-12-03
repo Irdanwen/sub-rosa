@@ -105,6 +105,15 @@ pub fn card(title: &str, scope: &[&str], budget: f64) -> NewCard {
 /// A bench: the repository, a database with a mandate holding `cards`, and
 /// a loop started with `parallel` builders at most (0: one tree).
 pub async fn bench(cards: &[NewCard], parallel: i64) -> Bench {
+    try_bench(cards, parallel).await.unwrap()
+}
+
+/// `bench`, with the launch's refusal given back (builders in parallel are
+/// refused at once where Windows spells the folder as a verbatim path).
+pub async fn try_bench(
+    cards: &[NewCard],
+    parallel: i64,
+) -> Result<Bench, crate::domain::types::AppError> {
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
     let root = repository(&base);
@@ -130,15 +139,14 @@ pub async fn bench(cards: &[NewCard], parallel: i64) -> Bench {
             surface_listening: true,
         },
     )
-    .await
-    .unwrap();
-    Bench {
+    .await?;
+    Ok(Bench {
         dir,
         root,
         data,
         pool,
         mandate,
-    }
+    })
 }
 
 pub async fn card_ids(pool: &SqlitePool, mandate: &str) -> Vec<String> {

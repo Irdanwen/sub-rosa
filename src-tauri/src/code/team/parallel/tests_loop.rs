@@ -315,6 +315,9 @@ async fn a_serialization_never_makes_a_circle_nor_waits_for_a_stranger() {
 
 #[tokio::test]
 async fn n_builders_reserve_atomically_and_two_never_share_a_card_or_a_tree() {
+    if skip() {
+        return;
+    }
     let cards: Vec<_> = (0..8)
         .map(|n| card(&format!("c{n}"), &[&format!("src/f{n}.rs")], 2.0))
         .collect();
@@ -368,6 +371,9 @@ async fn n_builders_reserve_atomically_and_two_never_share_a_card_or_a_tree() {
 
 #[tokio::test]
 async fn a_parallel_loop_refuses_a_verdict_on_the_builders_family() {
+    if skip() {
+        return;
+    }
     let b = bench(&disjoint(), 2).await;
     let mut seats = crate::code::team::orchestrator::test_support::seats();
     let builder = seats
@@ -782,6 +788,9 @@ async fn a_tree_that_cannot_be_checked_whole_pauses_its_card_at_the_start_and_at
 /// No data folder to check with is no leave to skip the check.
 #[tokio::test]
 async fn a_check_with_nothing_to_check_with_fails_closed() {
+    if skip() {
+        return;
+    }
     let b = bench(&[card("alpha", &["src/a.rs"], 5.0)], 2).await;
     let snapshot = ledger::load(&b.pool, &b.mandate).await.unwrap();
     let line = snapshot.lines.first().unwrap();
@@ -802,6 +811,9 @@ async fn a_check_with_nothing_to_check_with_fails_closed() {
 /// are each refused as a busy card or folder, and by nothing else.
 #[tokio::test]
 async fn one_turn_a_card_and_one_builder_a_folder_by_the_database_alone() {
+    if skip() {
+        return;
+    }
     use crate::code::team::orchestrator::ledger::Refusal;
     let b = bench(&disjoint(), 2).await;
     let ids = card_ids(&b.pool, &b.mandate).await;
