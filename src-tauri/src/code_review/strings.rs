@@ -88,20 +88,134 @@ fn lex(family: Family, bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
     if bytes.len() > MAX_LEX_BYTES || std::str::from_utf8(bytes).is_err() {
         return None;
     }
-    // A construct the lexer does not model, in a place that decides where a
-    // string ends, makes the whole file unknown (fail closed):
-    // - Java decodes `\u0022` into a quote BEFORE it lexes, so a file can
-    //   open or close a string with no visible quote;
-    // - C reads the trigraph `??/` as a backslash, which continues a line.
-    let hidden = match family {
-        Family::Java => bytes.windows(2).any(|pair| pair == b"\\u"),
-        Family::C => bytes.windows(3).any(|trio| trio == b"??/"),
-        _ => false,
-    };
-    if hidden {
+    if unmodeled(family, bytes) {
         return None;
     }
     Lexer::new(family, bytes).run()
+}
+
+/// A construct the lexer does not model, in a place that decides where a
+/// string or a comment ends, makes the whole file unknown (fail closed).
+/// Each family, by what its real lexer does that this one does not:
+/// - all: a lone carriage return is a line break for some languages and
+///   not for this lexer;
+/// - Java: `\u0022` is decoded into a quote BEFORE lexing, so a file can
+///   open or close a string with no visible quote; `\{` opens an embedded
+///   expression of a string template, which may hold quotes;
+/// - C and C++: the trigraph `??/` is a backslash; a backslash-newline
+///   inside a token (not next to a blank) splices it (`/\<nl>/`, `R\<nl>"`);
+///   an `#include <...>` header name is not lexed as code and may hold
+///   `//`, `/*` or a quote;
+/// - C#: the directives `#if`, `#elif` and `#else` skip code without
+///   lexing it, so this lexer would read what the compiler never does;
+///   NEL, LS and PS (U+0085, U+2028, U+2029) end a line comment;
+/// - CSS: an unquoted `url(...)` is one token that may hold `/*`, and a
+///   backslash outside a string escapes the next character, a quote too;
+/// - Rust, JSON: nothing beyond the lexer's model.
+fn unmodeled(family: Family, bytes: &[u8]) -> bool {
+    let lone_cr = bytes
+        .iter()
+        .enumerate()
+        .any(|(at, byte)| *byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'));
+    if lone_cr {
+        return true;
+    }
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|window| window == needle);
+    match family {
+        Family::Java => has(b"\\u") || has(b"\\{"),
+        Family::C => has(b"??/") || splices_a_token(bytes) || odd_header_name(bytes),
+        Family::CSharp => {
+            has("\u{85}".as_bytes())
+                || has("\u{2028}".as_bytes())
+                || has("\u{2029}".as_bytes())
+                || skips_code(bytes)
+        }
+        Family::Css => odd_url(bytes),
+        Family::Rust | Family::Json => false,
+    }
+}
+
+/// A backslash and a line break with a character that is not blank on both
+/// sides of the break: the splice joins the two halves of one token.
+fn splices_a_token(bytes: &[u8]) -> bool {
+    bytes.iter().enumerate().any(|(at, byte)| {
+        if *byte != b'\\' {
+            return false;
+        }
+        let after = match (bytes.get(at + 1), bytes.get(at + 2)) {
+            (Some(b'\n'), _) => at + 2,
+            (Some(b'\r'), Some(b'\n')) => at + 3,
+            _ => return false,
+        };
+        let before_blank = at == 0 || bytes[at - 1].is_ascii_whitespace();
+        let after_blank = bytes
+            .get(after)
+            .is_none_or(|next| next.is_ascii_whitespace());
+        !before_blank && !after_blank
+    })
+}
+
+/// The lines of the text, with their first non-blank character on.
+fn directives<'a>(bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+    bytes.split(|byte| *byte == b'\n').filter_map(|line| {
+        let start = line.iter().position(|b| !matches!(b, b' ' | b'\t'))?;
+        (line[start] == b'#').then(|| &line[start + 1..])
+    })
+}
+
+fn directive_is(rest: &[u8], word: &[u8]) -> bool {
+    let rest = rest.trim_ascii_start();
+    rest.starts_with(word) && !rest.get(word.len()).is_some_and(|b| is_ident(*b))
+}
+
+/// An `#include <...>` (or `#import`) whose header name holds `//`, `/*` or
+/// a quote.
+fn odd_header_name(bytes: &[u8]) -> bool {
+    directives(bytes).any(|rest| {
+        let include = directive_is(rest, b"include")
+            || directive_is(rest, b"include_next")
+            || directive_is(rest, b"import");
+        include
+            && rest.iter().position(|b| *b == b'<').is_some_and(|open| {
+                let name = &rest[open..];
+                [&b"//"[..], b"/*", b"\"", b"'"]
+                    .iter()
+                    .any(|odd| name.windows(odd.len()).any(|w| w == *odd))
+            })
+    })
+}
+
+/// A C# conditional directive: code in a branch not taken is never lexed.
+fn skips_code(bytes: &[u8]) -> bool {
+    directives(bytes).any(|rest| {
+        directive_is(rest, b"if") || directive_is(rest, b"elif") || directive_is(rest, b"else")
+    })
+}
+
+/// A CSS `url(` whose content is not a quoted string and holds `/*`, or a
+/// quote (an unquoted url is one token, whatever is inside).
+fn odd_url(bytes: &[u8]) -> bool {
+    let lower = bytes.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(found) = lower[from..].windows(4).position(|w| w == b"url(") {
+        let open = from + found + 4;
+        let body = &bytes[open..];
+        let start = body
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(body.len());
+        if !matches!(body.get(start), Some(b'"' | b'\'')) {
+            let end = body.iter().position(|b| *b == b')').unwrap_or(body.len());
+            let inside = &body[..end];
+            if inside.windows(2).any(|w| w == b"/*")
+                || inside.iter().any(|b| matches!(b, b'"' | b'\''))
+            {
+                return true;
+            }
+        }
+        from = open;
+    }
+    false
 }
 
 /// Whether an interpolated string's text has a `{` that is not half of `{{`.
@@ -185,6 +299,9 @@ impl<'a> Lexer<'a> {
                 self.double_quote()?;
             } else if c == b'\'' {
                 self.single_quote()?;
+            } else if c == b'\\' && self.family == Family::Css {
+                // An escape outside a string: the next character is no quote.
+                return None;
             } else {
                 self.i += 1;
             }
@@ -458,8 +575,17 @@ impl<'a> Lexer<'a> {
             .rev()
             .take_while(|byte| matches!(byte, b'$' | b'@'))
             .any(|byte| *byte == b'$');
+        let raw = self.starts_with(quote, b"\"\"\"");
         self.csharp_literal()?;
-        if interpolated && has_hole(&self.b[quote..self.i]) {
+        let text = &self.b[quote..self.i];
+        // A raw interpolated string opens a hole with as many braces as it
+        // has `$` signs, so `{{` is no escape there: any brace is unknown.
+        let hole = if raw {
+            text.contains(&b'{')
+        } else {
+            has_hole(text)
+        };
+        if interpolated && hole {
             return None;
         }
         Some(())
@@ -671,6 +797,78 @@ mod tests {
             lines("a.rs", "let s = \"a\\u{22}\"; // ??/\n"),
             Some(vec![])
         );
+    }
+
+    #[test]
+    fn every_family_answers_unknown_for_what_it_does_not_model() {
+        // C#: a raw interpolated string with `$$` opens a hole with `{{`.
+        assert_eq!(
+            lines(
+                "a.cs",
+                "var a = $$\"\"\"\n {{f(\"\"\"q\"\"\")}}\n \"\"\";\n"
+            ),
+            None
+        );
+        assert_eq!(lines("a.cs", "var a = $\"\"\"\n {{x}}\n \"\"\";\n"), None);
+        assert_eq!(
+            lines("a.cs", "var a = \"\"\"\n {x}\n \"\"\";\n"),
+            Some(vec![(1, 3)])
+        );
+        // C#: code in a branch not taken is not lexed by the compiler.
+        assert_eq!(
+            lines(
+                "a.cs",
+                "#if DEBUG\nvar a = \"\"\"x\n#else\nvar a = 1;\n#endif\n"
+            ),
+            None
+        );
+        assert_eq!(lines("a.cs", "  # elif X\n"), None);
+        assert_eq!(
+            lines("a.cs", "#region iffy\nvar a = 1;\n#endregion\n"),
+            Some(vec![])
+        );
+        assert_eq!(lines("a.cs", "// a\u{2028}\"x\"\n"), None);
+        // A lone carriage return is a line break for some languages.
+        for path in ["a.rs", "a.c", "A.java", "a.cs", "a.css", "a.json"] {
+            assert_eq!(lines(path, "// a\r\"b\nint x;\n"), None, "{path}");
+            assert!(lines(path, "int x;\r\nint y;\r\n").is_some(), "{path}");
+        }
+        // Java: a string template holds an embedded expression.
+        assert_eq!(
+            lines("A.java", "String s = STR.\"a \\{f(\"q\")}\";\n"),
+            None
+        );
+        // C and C++: a splice inside a token, a header name with `/*`.
+        assert_eq!(lines("a.c", "int a; /\\\n/ \"x\ny\"\n"), None);
+        assert_eq!(lines("a.c", "int a = 1; \\\n  int b;\n"), Some(vec![]));
+        assert_eq!(lines("a.c", "#define A(x) x + \\\n x\n"), Some(vec![]));
+        assert_eq!(lines("a.c", "#include <a/*b>\n\"x\ny\"\n"), None);
+        assert_eq!(
+            lines("a.c", "#  include <sys/types.h>\n#include \"a.h\"\n"),
+            Some(vec![])
+        );
+        assert_eq!(lines("a.c", "#include_next <a'b>\n"), None);
+        assert_eq!(lines("a.c", "int x = a +\\\n  b;\n"), Some(vec![]));
+        assert_eq!(lines("a.c", "int x = a \\\nb;\n"), Some(vec![]));
+        assert_eq!(lines("a.c", "#import <a\"b>\n"), None);
+        assert_eq!(lines("a.cs", "// a\u{85}\"x\"\n"), None);
+        assert_eq!(lines("a.cs", "// a\u{2029}\"x\"\n"), None);
+        assert_eq!(lines("a.cs", "#if X\n"), None);
+        assert_eq!(lines("a.cs", "#else\n"), None);
+        assert_eq!(lines("a.cs", "#iffy\n#elsewhere\n"), Some(vec![]));
+        assert_eq!(lines("a.css", "a { b: URL(x/*y) }\n"), None);
+        assert_eq!(lines("a.c", "int a; /\\\n/ \"x\\\n y\";\n"), None);
+        assert_eq!(lines("a.c", "#import <a/*b>\nint x; /* c */\n"), None);
+        assert_eq!(lines("a.css", "a { b: URL(x/*y) } /* c */\n"), None);
+        assert_eq!(lines("a.css", ".a\\\" { x: 1 } /* \" */\n"), None);
+        // CSS: an unquoted url is one token, and a backslash escapes.
+        assert_eq!(lines("a.css", "a { b: url(x/*y) } /* c */\n"), None);
+        assert_eq!(
+            lines("a.css", "a { b: url( \"x\" ) ; c: URL(x/y.png) }\n"),
+            Some(vec![])
+        );
+        assert_eq!(lines("a.css", ".a\\\"b { c: d }\n\"x\"\n"), None);
+        assert_eq!(lines("a.css", "a { b: url(it's) }\n"), None);
     }
 
     #[test]
