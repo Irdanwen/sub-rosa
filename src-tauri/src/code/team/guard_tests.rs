@@ -444,3 +444,68 @@ fn a_session_is_never_rebound_to_a_role_that_shares_its_model() {
     );
     forget_run(&run);
 }
+
+// --- Pass 3 of C7.6: the wiring of the mark, and the end of a team's run ---------------
+
+/// The command of a team's runtime carries the mark the plugin reads: a
+/// plugin that cannot read its coordinates refuses every call there. The
+/// registry's mark of the spawn is not enough: the mark in the environment is
+/// the plugin's own fail-closed signal.
+#[test]
+fn a_team_runtimes_command_carries_the_mark_the_plugin_reads_and_its_spawn_is_marked() {
+    let mut unprepared = std::process::Command::new("/bin/true");
+    assert_eq!(
+        mark_team_command(&mut unprepared),
+        None,
+        "a command the service did not prepare is no team's runtime"
+    );
+    assert!(unprepared.get_envs().all(|(name, _)| name != TEAM_ENV));
+    let spawn = unique("spawn");
+    let mut command = std::process::Command::new("/bin/true");
+    command.env(crate::code::service::SPAWN_ENV, &spawn);
+    assert_eq!(mark_team_command(&mut command), Some(spawn.clone()));
+    let marked = command
+        .get_envs()
+        .find(|(name, _)| *name == TEAM_ENV)
+        .and_then(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()));
+    assert_eq!(marked.as_deref(), Some("1"), "the plugin's mark is not set");
+    // And the spawn is a team's: a session it did not bind is the strictest.
+    assert_eq!(
+        standing(Some(&spawn), &unique("s"), &[]),
+        Standing::Strictest
+    );
+}
+
+/// A team's run that ends is forgotten: its sessions lose their roles and
+/// the run is no team's, and another run's are left alone.
+#[test]
+fn the_end_of_a_teams_run_forgets_its_roles_and_only_its_own() {
+    let (spawn, mine, theirs) = (unique("spawn"), unique("s"), unique("s"));
+    let (run, other) = (unique("run"), unique("run"));
+    let roster = roster("confidential");
+    bind(&spawn, &mine, "lead", &run, &roster).unwrap();
+    bind(&spawn, &theirs, "lead", &other, &roster).unwrap();
+    assert!(matches!(
+        standing(Some(&spawn), &mine, &[]),
+        Standing::Bound(_)
+    ));
+    forget_run(&run);
+    assert_eq!(
+        standing(Some(&spawn), &mine, &[]),
+        Standing::Strictest,
+        "a forgotten session of a team's spawn is the strictest, never the widest"
+    );
+    assert_eq!(
+        standing(
+            Some(&unique("spawn")),
+            &unique("s"),
+            std::slice::from_ref(&run)
+        ),
+        Standing::Solo,
+        "the run is no team's any more"
+    );
+    assert!(matches!(
+        standing(Some(&spawn), &theirs, &[]),
+        Standing::Bound(_)
+    ));
+}

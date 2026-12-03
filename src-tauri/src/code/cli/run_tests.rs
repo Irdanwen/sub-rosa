@@ -76,6 +76,7 @@ fn the_clis_proxy_holds_its_marked_conversation_whatever_the_headers_say() {
                 None,
                 None,
                 None,
+                None,
             ))
             .unwrap();
         assert_eq!(

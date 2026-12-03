@@ -781,19 +781,7 @@ pub(crate) async fn start_runtime(
     // A team's runtime is marked AFTER the service named its spawn
     // (`apply_env`, just above), and before anything is judged by it: a
     // runtime the guard cannot know does not start (lot C7.6, pass 2).
-    let team_spawn = if options.team {
-        match crate::code::team::guard::mark_team_command(&mut cmd) {
-            Some(spawn) => Some(spawn),
-            None => {
-                return Err(AppError::new(
-                    "code_team_guard_unbound",
-                    "The team's guard could not be set on its runtime, so the run did not start.",
-                ));
-            }
-        }
-    } else {
-        None
-    };
+    let team_spawn = team_mark(options.team, &mut cmd)?;
     // The app's toolchain environment (ADR-0125): same PATH, caches, target.
     crate::code::toolchain::apply_runtime_env(&mut cmd, &hermes_home, Some(options.working_dir));
     // The run's proxy for every protocol, and each masked credential's
@@ -1646,6 +1634,30 @@ pub(crate) use super::provider_proxy::RunScope;
 #[path = "completion_fields.rs"]
 pub(crate) mod completion_fields;
 
+/// Marks the command of a team's runtime as a team's (lot C7.6, pass 2), and
+/// returns its spawn; a command that is not a team's is left as it is. A
+/// runtime the guard cannot know does not start (pass 3: a function of its
+/// own, so that the refusal is a test).
+///
+/// # Errors
+///
+/// A team's command the service did not prepare: it has no spawn to mark.
+pub(crate) fn team_mark(
+    team: bool,
+    cmd: &mut std::process::Command,
+) -> Result<Option<String>, AppError> {
+    if !team {
+        return Ok(None);
+    }
+    match crate::code::team::guard::mark_team_command(cmd) {
+        Some(spawn) => Ok(Some(spawn)),
+        None => Err(AppError::new(
+            "code_team_guard_unbound",
+            "The team's guard could not be set on its runtime, so the run did not start.",
+        )),
+    }
+}
+
 /// The provider proxy of a headless run. Dropping it stops the listener.
 pub(crate) struct HeadlessProxy {
     pub port: u16,
@@ -1743,8 +1755,9 @@ pub(crate) async fn start_backed_completion_proxy(
     run: Option<super::provider_proxy::RunScope>,
     tap: Option<Tap>,
     backend: Option<crate::carpe_diem::local_session::LocalSession>,
+    ledger: Option<crate::carpe_diem::cache_stats::RunLedger>,
 ) -> Result<HeadlessProxy, AppError> {
-    start_proxy_on(None, model, context_length, run, None, tap, backend).await
+    start_proxy_on(None, model, context_length, run, None, tap, backend, ledger).await
 }
 
 async fn start_proxy(
@@ -1755,15 +1768,19 @@ async fn start_proxy(
     gate: Option<Arc<EngineGate>>,
     tap: Option<Tap>,
 ) -> Result<HeadlessProxy, AppError> {
-    start_proxy_on(app, model, context_length, run, gate, tap, None).await
+    start_proxy_on(app, model, context_length, run, gate, tap, None, None).await
 }
 
 /// What a proxy counts and where it sends.
 struct Own {
     backend: Option<crate::carpe_diem::local_session::LocalSession>,
     completions: Arc<std::sync::atomic::AtomicU64>,
+    /// The run's own ledger: what its completions cost, counted apart from
+    /// what the rest of the app spends meanwhile (lot C7.6, pass 3, D3).
+    ledger: Option<crate::carpe_diem::cache_stats::RunLedger>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_proxy_on(
     app: Option<tauri::AppHandle>,
     model: String,
@@ -1772,6 +1789,7 @@ async fn start_proxy_on(
     gate: Option<Arc<EngineGate>>,
     tap: Option<Tap>,
     backend: Option<crate::carpe_diem::local_session::LocalSession>,
+    ledger: Option<crate::carpe_diem::cache_stats::RunLedger>,
 ) -> Result<HeadlessProxy, AppError> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -1794,6 +1812,7 @@ async fn start_proxy_on(
         Own {
             backend,
             completions: completions.clone(),
+            ledger,
         },
     ));
     tokio::spawn(async move {
@@ -1929,6 +1948,14 @@ async fn handle_connection(
             };
             // A run with a backend of its own sends to it, and to nothing
             // else: the process's published one is neither read nor changed.
+            let forward = async {
+                match &own.ledger {
+                    Some(ledger) => {
+                        crate::carpe_diem::cache_stats::scoped(ledger.clone(), forward).await
+                    }
+                    None => forward.await,
+                }
+            };
             match &own.backend {
                 Some(backend) => {
                     crate::carpe_diem::local_session::scoped(backend.clone(), forward).await

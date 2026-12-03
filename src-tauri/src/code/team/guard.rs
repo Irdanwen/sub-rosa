@@ -72,6 +72,10 @@ struct Team {
     spawns: HashSet<String>,
     runs: HashSet<String>,
     refusals: VecDeque<Refusal>,
+    /// How many times a continuation was followed, by run (tests only: the
+    /// proof that the run's frame loop calls [`follow`]).
+    #[cfg(test)]
+    followed: HashMap<String, u64>,
 }
 
 static TEAM: LazyLock<Mutex<Team>> = LazyLock::new(|| Mutex::new(Team::default()));
@@ -228,6 +232,25 @@ pub fn continuation_of(frame: &Value, runtime_session: &str) -> Option<String> {
         .map(str::trim)
         .filter(|id| id_ok(id))
         .map(str::to_string)
+}
+
+/// A continuation the runtime announced was bound to its role (lot C7.6,
+/// pass 3). Counted in tests, which is how the call from the run's frame loop
+/// is seen: binding the same session again changes nothing else.
+pub fn followed(run_id: &str) {
+    #[cfg(test)]
+    {
+        *team().followed.entry(run_id.to_string()).or_insert(0) += 1;
+    }
+    #[cfg(not(test))]
+    let _ = run_id;
+}
+
+/// How many continuations of `run_id` were followed (tests).
+#[cfg(test)]
+#[must_use]
+pub fn followed_count(run_id: &str) -> u64 {
+    team().followed.get(run_id).copied().unwrap_or(0)
 }
 
 /// The team of `run_id` ends: its sessions' roles are forgotten, and the
