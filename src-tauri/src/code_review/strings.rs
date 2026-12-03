@@ -88,7 +88,36 @@ fn lex(family: Family, bytes: &[u8]) -> Option<Vec<(usize, usize)>> {
     if bytes.len() > MAX_LEX_BYTES || std::str::from_utf8(bytes).is_err() {
         return None;
     }
+    // A construct the lexer does not model, in a place that decides where a
+    // string ends, makes the whole file unknown (fail closed):
+    // - Java decodes `\u0022` into a quote BEFORE it lexes, so a file can
+    //   open or close a string with no visible quote;
+    // - C reads the trigraph `??/` as a backslash, which continues a line.
+    let hidden = match family {
+        Family::Java => bytes.windows(2).any(|pair| pair == b"\\u"),
+        Family::C => bytes.windows(3).any(|trio| trio == b"??/"),
+        _ => false,
+    };
+    if hidden {
+        return None;
+    }
     Lexer::new(family, bytes).run()
+}
+
+/// Whether an interpolated string's text has a `{` that is not half of `{{`.
+fn has_hole(text: &[u8]) -> bool {
+    let mut at = 0;
+    while at < text.len() {
+        if text[at] == b'{' {
+            if text.get(at + 1) == Some(&b'{') {
+                at += 2;
+                continue;
+            }
+            return true;
+        }
+        at += 1;
+    }
+    false
 }
 
 fn is_ident(byte: u8) -> bool {
@@ -419,7 +448,24 @@ impl<'a> Lexer<'a> {
 
     // ---- C#
 
+    /// A C# string, and unknown when it is interpolated and has a hole: an
+    /// expression in `{ }` may hold quotes of its own, strings included, and
+    /// this lexer does not follow them (`{{` is a brace, not a hole).
     fn csharp_string(&mut self) -> Option<()> {
+        let quote = self.i;
+        let interpolated = self.b[..quote]
+            .iter()
+            .rev()
+            .take_while(|byte| matches!(byte, b'$' | b'@'))
+            .any(|byte| *byte == b'$');
+        self.csharp_literal()?;
+        if interpolated && has_hole(&self.b[quote..self.i]) {
+            return None;
+        }
+        Some(())
+    }
+
+    fn csharp_literal(&mut self) -> Option<()> {
         let quote = self.i;
         // The prefix: `$`, `@`, `@$`, `$@`, or `$$`..: one word with the quote.
         let mut start = quote;
@@ -581,11 +627,50 @@ mod tests {
         );
         // An escaped `"""` does not close a Java text block.
         assert_eq!(
-            lines("A.java", "String s = \"\"\"\n  a \\\"\"\" b\n  \"\"\";\nint x;\n"),
+            lines(
+                "A.java",
+                "String s = \"\"\"\n  a \\\"\"\" b\n  \"\"\";\nint x;\n"
+            ),
             Some(vec![(1, 3)])
         );
         // An apostrophe outside a string is not one in JSON.
         assert_eq!(lines("a.json", "{ it's: 1 }\n"), Some(vec![]));
+    }
+
+    #[test]
+    fn what_decides_where_a_string_ends_and_is_not_modeled_is_unknown() {
+        // C#: an interpolated string with a hole may hold quotes of its own.
+        assert_eq!(lines("a.cs", "var a = $\"x {f(\"q\")} y\";\n"), None);
+        assert_eq!(lines("a.cs", "var a = $@\"x\n {g(\"\"q\"\")}\";\n"), None);
+        assert_eq!(
+            lines("a.cs", "var a = $\"\"\"\n x {f(\"q\")}\n \"\"\";\n"),
+            None
+        );
+        // Doubled braces are text, and a plain string may hold a brace.
+        assert_eq!(
+            lines("a.cs", "var a = $@\"x\n {{y}}\";\n"),
+            Some(vec![(1, 2)])
+        );
+        assert_eq!(
+            lines("a.cs", "var a = @\"x\n {y}\";\nvar b = \"{z}\";\n"),
+            Some(vec![(1, 2)])
+        );
+        assert_eq!(lines("a.cs", "var a = $\"{{{x}}}\";\n"), None);
+        // Java: `\u0022` is a quote before the lexer runs.
+        assert_eq!(
+            lines("A.java", "String s = \"a\\u0022 + \\u0022b\";\n"),
+            None
+        );
+        assert_eq!(lines("A.java", "String s = \"caf\\u00e9\";\n"), None);
+        assert_eq!(lines("A.java", "String s = \"a\\\\b\";\n"), Some(vec![]));
+        // C: the trigraph `??/` is a backslash.
+        assert_eq!(lines("a.c", "// note ??/\n\"x\" is code\nint y;\n"), None);
+        assert_eq!(lines("a.c", "int y = 1; // what??\n"), Some(vec![]));
+        // The same bytes are fine in other languages.
+        assert_eq!(
+            lines("a.rs", "let s = \"a\\u{22}\"; // ??/\n"),
+            Some(vec![])
+        );
     }
 
     #[test]
