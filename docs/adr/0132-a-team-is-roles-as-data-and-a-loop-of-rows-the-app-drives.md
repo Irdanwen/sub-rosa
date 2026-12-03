@@ -476,3 +476,41 @@ false, "heldBy": "<label>"}`: it renews again at its next beat and takes the
 lease the moment the holder's one runs out. `listening: false` answers
 `{"listening": false}` and frees the lease only when it comes from the holder.
 The event `june://code-team` is sent to the holder only.
+
+## Addendum 2026-12-02: the second pass of lot C7.7 (what the independent audit found)
+
+The audit scored the first pass 6.0 out of 10, with one high defect and one
+medium. Each fix below has a test that goes through the loop, the executor and
+git with a fake operator, and a mutant that the test kills.
+
+- **A task of more than 2,000 files is refused, never half merged (D1, high).**
+  `git status` stops at 2,000 entries and says `truncated`; `commit_work` and
+  the dirty-path check of `prepare` took the first 2,000 as the whole, merged
+  them, then cleared the tree. Both now refuse: the card is paused, nothing is
+  written, the tree is kept, the person reads why. The other callers of the
+  panel's status (the panel's own view and the GitHub action) show or use the
+  list for a gesture on named paths; `stage` refuses a path the list does not
+  hold, so a cut list fails closed there. None merges.
+- **A file the person's repository ignores is never written over (D2).** A path
+  the merge touches that exists in the person's folder without being in its
+  index (an ignored `secrets.local`, a folder where the merge wants a file) is
+  a dirty path.
+- **A merge driver is never run, and the refusal says so (D7).** A repository
+  that names `merge.<x>.driver` is refused before git is asked to merge, with
+  the names. A merge git did not compute says git's own words, never "git too
+  old" (the trusted git is already 2.40 or later). The merge is also refused
+  while `config`, `config.worktree` or `info/attributes` differ from the first
+  turn's print (D3).
+- **The watch prints the branches of the other cards (D4)**, and says what it
+  does not see (see the ADR-0014 addendum of the same date).
+- **The sentences of the merge and of the watch go through `tr!`, with named
+  arguments, in six languages (D6).**
+- **Windows (D5):** a launch with builders in parallel makes its trees or
+  is refused in a sentence that names Windows; a test says which.
+- **`layout::lands_inside` is deleted (D8):** nothing in production called it.
+- **The bench of cuts reaches the creation and the cleanup.** `parallel/cuts.rs`
+  and `scripts/code-team-cuts.py trees`: seven named points (a tree's row, its
+  git worktree, a merge's three, a cleanup's two) and random instants, a real
+  worker killed by SIGKILL, the launch's own restart, the invariants of
+  ADR-0018 for trees. A worker that was not killed is a failure. The gate of P7
+  runs it.

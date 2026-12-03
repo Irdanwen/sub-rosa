@@ -66,3 +66,19 @@ At the gate of P7, with real models, on the P0 bench's repository:
 - the quote of a team before its start (`code_team_loop_quote`) says the
   figure for the cards that are really made; nothing is spent until a person
   confirms it.
+
+## The bench of cuts of the trees (pass 2, part of the gate of P7)
+
+Free (0 USD), run on a machine of its own after `cargo test --features code-cli --lib --no-run`:
+
+`python3 -I scripts/code-team-cuts.py <test binary> trees:2`
+
+A real worker (`parallel/cuts.rs`, `cuts_worker`) makes trees, merges them or
+clears one, and is killed with SIGKILL (exact pid) at each of seven points
+(a tree's row, its worktree, a merge's three points, a cleanup's two) and at
+random instants. The launch's own restart then runs and the invariants of
+ADR-0018 for trees are read: no tree made twice or lost, one merge a card and
+none half written, nothing cleared outside the cleared folder. A worker that
+was not killed is a failure, so every planned death happens. In the ordinary
+gate, `every_point_is_cut_and_the_restart_settles` cuts the same seven points
+in memory.

@@ -147,3 +147,30 @@ schedule, never a grant.
 Rejected: one granted folder per tree (a restart per tree, the cost this ADR
 rejected for sessions); worktrees outside the granted folder (a second
 grant, a second validation, a path the jail would have to add).
+
+## Addendum 2026-12-02: the second pass of lot C7.7 (what the independent audit found)
+
+The audit of the parallel builders (6.0 out of 10) left this ADR's decision
+standing (one process serves the granted folder, a tree lives under it, nothing
+restarts) and fixed what stood around it.
+
+- **A write the watch cannot see is said, and the merge closes what it can.**
+  The watch is the second line where there is no jail. It does not see an
+  ignored path of the person's folder, `.subrosa/` outside `worktrees/<card>`,
+  the `.git` file of a tree, an included configuration file outside the git
+  folder, or a worktree's `info/sparse-checkout` (said in `parallel/watch.rs`).
+  What it can close it closes: the branch of ANOTHER card is printed with the
+  rest of the git folder (the turn's own branch and the refs the app's own git
+  moves are left out of the comparison, by name, noted BEFORE the write), and
+  the merge refuses while the configuration or `info/attributes` differ from
+  what the first turn saw.
+- **The validation gate is the real one.** The test of this ADR's restart rule
+  goes through `validate_working_dir_at` (system gates, a home with credential
+  stores), not through the test-only variant; the audit's own run found the
+  same answers.
+- **Where git cannot take the folder's path (Windows, verbatim prefix) the loop
+  says so.** Builders in parallel either make their trees or are refused with a
+  sentence that names Windows; they are never told that a folder with a branch
+  is on no branch. The verbatim prefix itself is the git layer's, corrected
+  in `repo_git` (lot of `fix/code-prerelease`) and not repeated here; a test
+  of the launch says which of the two a system does.
