@@ -118,6 +118,17 @@ pub(super) fn restart_command(hermes_command: &str, hermes_home: &Path) -> Comma
     cmd
 }
 
+/// The restart a start owes the SHARED home's gateway, whichever home
+/// starts (1.97.2): asked once (`quarantine::ask_gateway_restart`), and only
+/// of a runtime that names its service per home, since another one's gateway
+/// is not this app's to restart. Taking it clears the request.
+pub(super) fn pending_restart(hermes_command: &str, hermes_home: &Path) -> Option<Command> {
+    let shared = super::home_split::shared_home(hermes_home);
+    (gateway_label::names_service_per_home(Path::new(hermes_command))
+        && super::quarantine::take_gateway_restart(&shared))
+    .then(|| restart_command(hermes_command, &shared))
+}
+
 /// Why starting the gateway would take over someone else's, if it would.
 /// `plist` is the shared LaunchAgent's contents, `None` when there is none.
 #[cfg_attr(
@@ -150,6 +161,37 @@ fn blocked(plist: Option<&str>, hermes_home: &Path, takeover: bool) -> Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The restart a start owes is the shared home's, asked from either
+    /// home, once, and only for a runtime that names its service per home.
+    #[test]
+    fn a_pending_restart_is_the_shared_homes_and_comes_once() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = data.path().join(super::super::home_split::SHARED_HOME);
+        let sandboxed = data.path().join(super::super::home_split::SANDBOXED_HOME);
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&sandboxed).unwrap();
+        let runtime = data.path().join("runtime");
+        std::fs::create_dir_all(runtime.join("hermes_cli")).unwrap();
+        std::fs::create_dir_all(runtime.join("bin")).unwrap();
+        std::fs::write(
+            runtime.join("hermes_cli/gateway.py"),
+            "# patch-hermes-service-label\n",
+        )
+        .unwrap();
+        let command = runtime.join("bin/hermes").to_string_lossy().into_owned();
+        // Nothing asked: nothing owed.
+        assert!(pending_restart(&command, &sandboxed).is_none());
+        // Asked of the shared home, the sandboxed home starting: owed, once.
+        super::super::quarantine::ask_gateway_restart(&shared);
+        let owed = pending_restart(&command, &sandboxed).expect("owed");
+        assert_eq!(owed.get_current_dir(), Some(shared.as_path()));
+        assert!(pending_restart(&command, &sandboxed).is_none());
+        // A runtime that does not name its service per home: never restarted.
+        super::super::quarantine::ask_gateway_restart(&shared);
+        assert!(pending_restart("/usr/bin/false", &sandboxed).is_none());
+        assert!(pending_restart(&command, &shared).is_some());
+    }
 
     const DEV: &str = "/Users/a/Library/Application Support/xyz.carpediem.subrosa-dev/hermes";
     const RELEASE: &str = "/Users/a/Library/Application Support/xyz.carpediem.subrosa/hermes";
