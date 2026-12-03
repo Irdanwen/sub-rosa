@@ -137,3 +137,40 @@ fn git_runs_on_the_repository_the_layer_found() {
         );
     }
 }
+
+/// The configuration file git is given through `GIT_CONFIG_GLOBAL` is named
+/// plainly: git answers "unknown error occurred while reading the
+/// configuration files" to a verbatim path (the panel's identity file, made
+/// under a data folder `canonicalize` had spelled so).
+#[test]
+fn a_configuration_file_is_given_to_git_by_its_plain_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let verbatim = dir.path().canonicalize().unwrap();
+    assert!(verbatim.to_string_lossy().starts_with(r"\\?\"));
+    let file = verbatim.join("identity-config");
+    std::fs::write(&file, "[user]\n\tname = Someone\n").unwrap();
+    // The spelling itself.
+    assert!(!plain(&file).to_string_lossy().starts_with(r"\\?\"));
+    assert_eq!(plain(&file).canonicalize().unwrap(), file);
+    // What git is given, and what git makes of it.
+    let command = base(Some(&file), &[], &Jail::none());
+    let given = command
+        .get_envs()
+        .find(|(name, _)| *name == "GIT_CONFIG_GLOBAL")
+        .and_then(|(_, value)| value.map(std::path::PathBuf::from))
+        .unwrap();
+    assert!(!given.to_string_lossy().starts_with(r"\\?\"), "{given:?}");
+    let read = output(
+        base(Some(&file), &[], &Jail::none())
+            .env_remove("GIT_DIR")
+            .current_dir(dir.path())
+            .args(["config", "--global", "--get", "user.name"]),
+    )
+    .unwrap();
+    assert!(
+        read.status.success(),
+        "{}",
+        String::from_utf8_lossy(&read.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "Someone");
+}
