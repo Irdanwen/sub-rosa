@@ -406,3 +406,114 @@ one mutant it could not conclude (N41). What changed in the conduct:
    fewer deaths than planned.
 5. **N41 (the bench ignores its seed)** is killed by `--find`: the seeds move
    and two replan scenarios are no longer reached.
+
+## Addendum 2026-12-03: the audit of pass 2, answered (lot C7.6, pass 3)
+
+The audit of pass 2 gave 8.0 with three medium defects (D1 to D3), four gaps in
+the tests (T1 to T4) and six low ones. What changed in the conduct:
+
+1. **A turn that never started is not a silence (D1).** The window's report
+   carries `notStarted` (absent reads `false`, so a window of an older build
+   reports as before). The executor says it when the team's place was taken
+   between the loop's look and the call, or when the run was refused before it
+   went (the data folder's lock, a folder that is not admissible, an
+   unreadable invocation); a refusal of the roster's policy (a model that is
+   not the role's) is not this and keeps its old reading. The loop then keeps
+   the line `intended` and alive and writes the reason on it (`unstarted`, in
+   the row): no attempt is spent, nothing is counted, the builder's kept
+   session is not touched. The next drive hands the same turn again, rebuilt
+   from the rows, once a window listens and a place is free (the `UNSENT`
+   path of pass 4, through the same `hand_again`), and takes off the claim of
+   the first try so that the window can claim it again. The mark is in the
+   rows, so a restart hands the turn again instead of losing it as spent; a
+   loop that ends meanwhile settles such a line `silent` at no cost
+   (`close_lines_in`), where a turn that really went out and never came back
+   is still lost and counted. A place is retried at the next wake; a refusal
+   of another kind is retried no sooner than a minute after (`UNSTARTED_RETRY`),
+   never on a clock of the window.
+2. **The wait for a place is said, with its cause (D2).** The loop notes, in
+   memory (ADR-0018), the mandates that wait for a place, and the change of
+   that wait (it began, it ended) is told once, by the loop's own event
+   (`june://code-team-changed`), from the three places that drive a loop: the
+   start, the report and the sweep of a hello. The view carries `waitsFor`
+   (`place` with the count of the chats and of the team's turns that hold the
+   places, or `start` with the reason of a turn that could not start), and the
+   surface says it by `t()` in the six languages, one sentence for another
+   turn of a team (a team holds one place of two), one for the chats, one when
+   none is free for another reason, one for a refusal before the call. The
+   window reads it only on the event, never on a clock.
+3. **The cost is the run's (D3).** A run made in the app has a ledger of its
+   own (`cache_stats::RunLedger`, a task-local the run's completion proxy
+   scopes around what it forwards, and that a streamed completion's tap takes
+   when it opens, so its end may be read by another task). What passes through
+   the proxy of the run is counted in the process's ledger as before and in the
+   run's; nothing else is. The run's budget, usage line, stop sentence and
+   "cost incomplete" read the run's ledger (`stats_of`); the command line keeps
+   the process's, which is its own. A chat, a summary or a memory extraction
+   answered while the team works no longer makes the cost of a turn unknown.
+   "Unknown" is again a completion that ended without its usage, or one more
+   forwarded than counted. The change touches `carpe_diem/cache_stats.rs` and
+   `stream_usage.rs` (small, tested: the ledger's scope, a stream opened in a
+   scope and read outside it, a proxy that forwards a metered reply while the
+   app meters others) and will pass the merge with `code-int`.
+4. **The wiring is tested, not read (T1 to T4).** The cap of the team is fixed
+   at one in value and counted by the real taking of places
+   (`take_team_place`, under the lock of a chat's start, against live
+   runtimes in the real registry); the chats' start is a function of its own
+   (`chat_start_admitted`) and `AppEffects` can be built without the app
+   (`without_app`) so that what it answers for the places is a test;
+   `Effects::runtime_place` has no default, so that no implementation can
+   forget it; the mark of a team's command, its refusal when the service did
+   not prepare it (`team_mark`), the engine and prompt refusals of
+   `run_in_app`, the deadline of a turn (`arm_deadline`, the value 45 minutes)
+   are tested by the code that does them. The call of `follow_continuation`
+   from the run's frame loop is seen by a counter (tests only) that the real
+   runtime's own `session.info` moves, and the bind at the start of a resumed
+   run (the audit's N16) is a test on the real runtime: a builder that resumes
+   the run of another role on a shared model is refused before its first
+   prompt is sent.
+5. **The low ones (B1 to B6).** The stray `*.md-e` file is removed (no other
+   `*-e` file is tracked). The refusal of a second chat names the team when a
+   team's turn holds the place. The guard's registry is forgotten when the loop
+   ends (`guard::forget_run` for each run of its lines, at a finish, a stop
+   or a failure), not at the end of each turn, because a resumed run must find
+   its role bound; a loop that lives keeps its entries. The surface says that
+   the team treats the folder as not approved (language servers off, git
+   without the folder's own settings), before the start and while it works.
+   Reading the app's own answer instead was not done: it changes what a
+   team's runtime may run in a folder, which is a decision of its own.
+6. **The old client (B2), said as it is.** The digest of a team is read whole or
+   not at all: both sides require the exact keys, so a phone that does not know
+   `ask.q` finds the digest unreadable when a question is open, and a phone
+   that knows it finds a desk's digest without it unreadable too. Neither is
+   an "ignored" key. It has no consequence while no published version carries
+   the `team` column of a mirror; the first release that does carries both.
+7. **Not done, said.** The project's own checks are still not run by the loop
+   (decision of the pilot); a team is macOS only; a turn in progress cannot be
+   stopped by the person before its deadline; a never-started line that is
+   handed again once and refused again waits for the person to stop the team.
+   The audit's L248 (the plugin that fails closed) is not on this branch and
+   is to be read at the merge with `code-int`.
+8. **What was measured (pass 3).** One campaign of mutants on copies made with
+   their own targets and no debug information, `june-api` included, each
+   lot started by a control without mutation (green). The survivors of the
+   audit are replayed and all killed: the cap of one place (P1 is refused by
+   the compiler since the test holds a constant assertion, P1b kills it at
+   run time), the start lock (P4), the effects' place (P5), the chats' start
+   (P6), the team's taking (P7), the mark of the command (G4), the engine and
+   the prompt of `run_in_app` (R1, R2), the deadline (R6 and R6b), the follow
+   of a continuation from the frame loop (MM5), the bind of a resumed run
+   (N16) and the refusal of an unmarkable command (MM6). New mutants: D1a to
+   D1j, D2a to D2d, D3a to D3d, D3m, B3, B5, B5b: all killed except D1c (the
+   place check of the first loop of `hand_again` is repeated by the second)
+   and D1d (`lose_in` does nothing to a line already settled), which are
+   equivalent (D3d is killed on the Mac, one test at a time, and survives a run
+   of two threads, where another test adds to the process's ledger beside it).
+   The tests of the macOS-only module `code_runtime` and the real
+   runtime ran on the Mac; the NUC refused its key for a while on
+   2026-12-03 (its tooling was being repaired), so the portable mutants went
+   to the Mac and the PC. The suite of the NUC ended with a verdict of 0 and two
+   unstable tests: one of `timeline`, which this lot does not touch, and the
+   test of the run's proxy, red in the suite and green alone because a test
+   before it left a secret mark, which it now clears.
+
