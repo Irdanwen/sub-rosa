@@ -64,7 +64,7 @@ fn turn(role: &str, model: &str, session: Option<&str>) -> TurnRequest {
 
 fn declared(model: &str) -> Option<String> {
     match model {
-        "kimi-k2-7-code" | "openai-gpt-53-codex" | "claude-opus-5-5" => Some("private".into()),
+        "kimi-k3" | "openai-gpt-53-codex" | "claude-opus-5-5" => Some("private".into()),
         "claude-sonnet-5-5" => Some("e2ee".into()),
         _ => None,
     }
@@ -87,7 +87,7 @@ async fn a_turn_runs_on_the_roles_own_model_in_the_roles_own_mode() {
     let seats = seats();
     let fake = Fake::default();
     let p = policy("power", &seats, &declared);
-    make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", None)).await;
+    make_turn(&fake, &p, &turn("builder", "kimi-k3", None)).await;
     make_turn(
         &fake,
         &p,
@@ -100,7 +100,7 @@ async fn a_turn_runs_on_the_roles_own_model_in_the_roles_own_mode() {
     assert_eq!(
         seen,
         [
-            ("kimi-k2-7-code", "build"),
+            ("kimi-k3", "build"),
             ("openai-gpt-53-codex", "plan"),
             ("claude-opus-5-5", "plan")
         ]
@@ -154,14 +154,9 @@ async fn the_builders_run_is_resumed_from_one_task_to_the_next_and_no_other() {
     let seats = seats();
     let fake = Fake::default();
     let p = policy("power", &seats, &declared);
-    make_turn(
-        &fake,
-        &p,
-        &turn("builder", "kimi-k2-7-code", Some("run-kept")),
-    )
-    .await;
-    make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", None)).await;
-    make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", Some(""))).await;
+    make_turn(&fake, &p, &turn("builder", "kimi-k3", Some("run-kept"))).await;
+    make_turn(&fake, &p, &turn("builder", "kimi-k3", None)).await;
+    make_turn(&fake, &p, &turn("builder", "kimi-k3", Some(""))).await;
     make_turn(
         &fake,
         &p,
@@ -184,7 +179,7 @@ async fn a_run_that_used_another_model_is_an_error_and_never_a_reply() {
     let fake = Fake::default();
     *fake.model_used.lock().unwrap() = Some("some-cheaper-model".into());
     let p = policy("power", &seats, &declared);
-    let report = make_turn(&fake, &p, &turn("builder", "kimi-k2-7-code", None)).await;
+    let report = make_turn(&fake, &p, &turn("builder", "kimi-k3", None)).await;
     assert!(report.reply.is_none());
     assert!(report.error.unwrap().contains("used some-cheaper-model"));
     // Nothing said of its cost: the loop counts the whole reservation.
@@ -195,12 +190,7 @@ async fn a_run_that_used_another_model_is_an_error_and_never_a_reply() {
 async fn a_cost_the_run_leaves_incomplete_is_reported_as_unknown() {
     let seats = seats();
     let p = policy("power", &seats, &declared);
-    let whole = make_turn(
-        &Fake::default(),
-        &p,
-        &turn("builder", "kimi-k2-7-code", None),
-    )
-    .await;
+    let whole = make_turn(&Fake::default(), &p, &turn("builder", "kimi-k3", None)).await;
     assert_eq!(whole.cost_usd, Some(0.2));
     assert_eq!(whole.session.as_deref(), Some("run-b"));
     assert_eq!(whole.input_tokens, Some(1_000));
@@ -208,7 +198,7 @@ async fn a_cost_the_run_leaves_incomplete_is_reported_as_unknown() {
         incomplete: true,
         ..Default::default()
     };
-    let report = make_turn(&cut, &p, &turn("builder", "kimi-k2-7-code", None)).await;
+    let report = make_turn(&cut, &p, &turn("builder", "kimi-k3", None)).await;
     assert_eq!(report.cost_usd, None, "maybe billed");
     assert_eq!(report.input_tokens, None);
     assert!(report.reply.is_some(), "what came back is kept");
@@ -268,10 +258,10 @@ fn call(role: &str, model: &str, resume: Option<&str>) -> Call {
 fn the_run_is_asked_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() {
     let operator = AppOperator::new("/data".into(), None);
     let args = operator
-        .invocation(&call("builder", "kimi-k2-7-code", Some("run-kept")))
+        .invocation(&call("builder", "kimi-k3", Some("run-kept")))
         .unwrap();
     assert_eq!(args.dir, Some("/work/app".into()));
-    assert_eq!(args.model.as_deref(), Some("kimi-k2-7-code"));
+    assert_eq!(args.model.as_deref(), Some("kimi-k3"));
     assert_eq!(args.mode, Some(crate::code::event::RunMode::Build));
     assert_eq!(args.budget_usd, Some(0.8));
     assert_eq!(
@@ -301,7 +291,7 @@ fn the_run_is_asked_the_model_the_mode_the_budget_the_prompt_and_the_kept_run() 
 #[test]
 fn a_runs_cost_is_what_it_added_to_the_run_and_its_tokens_are_kept() {
     // The run's cost is cumulative: this turn cost what it added.
-    let out = super::executor::read(&run_lines("kimi-k2-7-code", true, true));
+    let out = super::executor::read(&run_lines("kimi-k3", true, true));
     assert!(
         (out.cost_usd.unwrap() - 0.20).abs() < 1e-9,
         "{:?}",
@@ -310,9 +300,9 @@ fn a_runs_cost_is_what_it_added_to_the_run_and_its_tokens_are_kept() {
     assert_eq!(out.reply.as_deref(), Some("Done, see the note."));
     assert_eq!(out.session.as_deref(), Some("run-9"));
     assert_eq!(out.input_tokens, Some(900));
-    assert_eq!(out.model.as_deref(), Some("kimi-k2-7-code"));
+    assert_eq!(out.model.as_deref(), Some("kimi-k3"));
     assert!(!out.incomplete);
-    let first = super::executor::read(&run_lines("kimi-k2-7-code", false, true));
+    let first = super::executor::read(&run_lines("kimi-k3", false, true));
     assert!((first.cost_usd.unwrap() - 0.55).abs() < 1e-9);
 }
 

@@ -151,7 +151,24 @@ impl Role {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Composition {
     pub id: String,
+    /// The first candidate of each seat, in order.
     pub models: BTreeMap<String, Vec<String>>,
+    /// The candidates after the first, seat by seat, in the order they are
+    /// tried: `roster` takes the first one the catalog serves that breaks no
+    /// family constraint (audit of 2026-12-03: the operator withdrew two
+    /// models the shipped teams were seated on). A seat the person pinned
+    /// never falls back.
+    #[serde(default)]
+    pub fallbacks: BTreeMap<String, Vec<Vec<String>>>,
+}
+
+impl Composition {
+    /// Every candidate of a role's seats, first ones and fallbacks.
+    fn candidates_of(&self, role: &str) -> Vec<&String> {
+        let mut out: Vec<&String> = self.models.get(role).into_iter().flatten().collect();
+        out.extend(self.fallbacks.get(role).into_iter().flatten().flatten());
+        out
+    }
 }
 
 /// The file.
@@ -221,6 +238,36 @@ impl Roles {
         }
     }
 
+    /// Whether `model` on a seat of `role` would share a family with a seat
+    /// its role is held apart from (as the seats stand now), or with a seat
+    /// of a role held apart from it that the person pinned.
+    fn clashes(
+        &self,
+        role: &str,
+        model: &str,
+        seats: &BTreeMap<String, Vec<String>>,
+        pinned: &BTreeSet<(String, usize)>,
+    ) -> bool {
+        let Some(family) = family_of(model) else {
+            return true;
+        };
+        let same = |other: &str, only_pinned: bool| -> bool {
+            seats.get(other).is_some_and(|models| {
+                models.iter().enumerate().any(|(index, seated)| {
+                    (!only_pinned || pinned.contains(&(other.to_string(), index)))
+                        && family_of(seated) == Some(family)
+                })
+            })
+        };
+        let mine = self
+            .role(role)
+            .is_some_and(|found| found.distinct_from.iter().any(|other| same(other, false)));
+        let theirs = self.roles.iter().any(|other| {
+            other.distinct_from.iter().any(|named| named == role) && same(&other.id, true)
+        });
+        mine || theirs
+    }
+
     /// `composition`'s seats with `pins` applied, checked against every
     /// family constraint. `catalog` empty means it could not be read (a pin
     /// is then no more suspect than the shipped model).
@@ -237,6 +284,7 @@ impl Roles {
             ));
         };
         let mut models = found.models.clone();
+        let mut pinned: BTreeSet<(String, usize)> = BTreeSet::new();
         for (slot, model) in pins {
             let (role, index) = parse_slot(slot).ok_or_else(|| {
                 AppError::new(
@@ -264,10 +312,51 @@ impl Roles {
                 )
             })?;
             seat.clone_from(model);
+            pinned.insert((role.to_string(), index));
+        }
+        // An unpinned seat takes the first candidate the catalog serves that
+        // breaks no family constraint; where none does it keeps its first
+        // candidate, and the check below refuses it by name. A pin is never
+        // replaced: a pinned model the catalog no longer serves is refused.
+        if !catalog.is_empty() {
+            for role in ROLE_IDS {
+                let Some(count) = found.models.get(*role).map(Vec::len) else {
+                    continue;
+                };
+                for index in 0..count {
+                    if pinned.contains(&((*role).to_string(), index)) {
+                        continue;
+                    }
+                    let first = &found.models[*role][index];
+                    let later = found
+                        .fallbacks
+                        .get(*role)
+                        .and_then(|seats| seats.get(index))
+                        .into_iter()
+                        .flatten();
+                    // The first candidate is the shipped choice: where it is
+                    // served it stays, and a pin that shares its family is
+                    // refused below, as it always was. A fallback that would
+                    // share a forbidden family is skipped.
+                    let chosen = std::iter::once(first)
+                        .chain(later)
+                        .enumerate()
+                        .find(|(position, model)| {
+                            catalog.iter().any(|id| id == *model)
+                                && (*position == 0 || !self.clashes(role, model, &models, &pinned))
+                        })
+                        .map(|(_, model)| model.clone());
+                    if let Some(model) = chosen {
+                        models.get_mut(*role).expect("a seated role")[index] = model;
+                    }
+                }
+            }
         }
         let candidate = Composition {
             id: found.id.clone(),
             models,
+            // The seats as chosen: the check below judges what will run.
+            fallbacks: BTreeMap::new(),
         };
         check_composition(self, &candidate)?;
         if !catalog.is_empty() {
@@ -582,7 +671,12 @@ fn check_role(role: &Role) -> Result<(), AppError> {
 
 fn check_composition(roles: &Roles, composition: &Composition) -> Result<(), AppError> {
     let id = composition.id.as_str();
-    if composition.models.len() != ROLE_IDS.len() {
+    if composition.models.len() != ROLE_IDS.len()
+        || composition
+            .fallbacks
+            .keys()
+            .any(|role| !ROLE_IDS.contains(&role.as_str()))
+    {
         return Err(refused(format!(
             "The {id} composition must seat every role, and only them."
         )));
@@ -602,7 +696,14 @@ fn check_composition(roles: &Roles, composition: &Composition) -> Result<(), App
                 role.seats
             )));
         }
-        for model in models {
+        let fallbacks = composition.fallbacks.get(&role.id);
+        if fallbacks.is_some_and(|seats| seats.len() != role.seats) {
+            return Err(refused(format!(
+                "The {id} composition's fallbacks of the {} role must name each of its seats.",
+                role.id
+            )));
+        }
+        for model in composition.candidates_of(&role.id) {
             check_model(model)?;
             if family_of(model).is_none() {
                 let mut error = AppError::new(
@@ -615,13 +716,14 @@ fn check_composition(roles: &Roles, composition: &Composition) -> Result<(), App
         }
     }
     for role in &roles.roles {
-        let mine = &composition.models[&role.id];
+        let mine = composition.candidates_of(&role.id);
         for other in &role.distinct_from {
-            let forbidden: BTreeSet<&str> = composition.models[other]
-                .iter()
+            let forbidden: BTreeSet<&str> = composition
+                .candidates_of(other)
+                .into_iter()
                 .filter_map(|model| family_of(model))
                 .collect();
-            for model in mine {
+            for model in &mine {
                 let family = family_of(model).unwrap_or(UNKNOWN_FAMILY);
                 if forbidden.contains(family) {
                     let mut error = AppError::new(

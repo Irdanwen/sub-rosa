@@ -115,12 +115,15 @@ mod tests {
         let snapshot: serde_json::Value =
             serde_json::from_str(include_str!("../../../../website/src/models/snapshot.json"))
                 .unwrap();
-        snapshot["models"]
+        let mut ids: Vec<String> = snapshot["models"]
             .as_array()
             .unwrap()
             .iter()
             .filter_map(|model| model["id"].as_str().map(str::to_string))
-            .collect()
+            .collect();
+        // The frozen snapshot predates the shipped defaults of 2026-12-03.
+        ids.extend(["kimi-k3-1-pro".to_string(), "qwen-4-max".to_string()]);
+        ids
     }
 
     #[test]

@@ -380,3 +380,195 @@ fn the_file_must_carry_the_plans_three_constraints() {
         );
     }
 }
+
+// --- Fallbacks: a seat's candidates, in order (2026-12-03) ----------------------------------
+
+/// Every id the shipped composition names, first candidates and fallbacks.
+fn served_by(roles: &Roles, composition: &str) -> Vec<String> {
+    let found = roles.composition(composition).unwrap();
+    ROLE_IDS
+        .iter()
+        .flat_map(|role| found.candidates_of(role))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_first_candidate_the_catalog_no_longer_serves_gives_way_to_the_next() {
+    let roles = Roles::shipped().unwrap();
+    let mut catalog = served_by(&roles, "confidential");
+    let whole = roles
+        .roster("confidential", &BTreeMap::new(), &catalog)
+        .unwrap();
+    assert_eq!(whole.model_of("builder"), Some("kimi-k3-1-pro"));
+    // The operator withdraws the first, then the second.
+    catalog.retain(|id| id != "kimi-k3-1-pro");
+    let roster = roles
+        .roster("confidential", &BTreeMap::new(), &catalog)
+        .unwrap();
+    assert_eq!(roster.model_of("builder"), Some("kimi-k3"));
+    catalog.retain(|id| id != "kimi-k3");
+    let roster = roles
+        .roster("confidential", &BTreeMap::new(), &catalog)
+        .unwrap();
+    assert_eq!(roster.model_of("builder"), Some("kimi-k2-6"));
+    // A seat of the verdict falls back on its own, the others stay.
+    catalog.retain(|id| id != "grok-4-7");
+    let roster = roles
+        .roster("confidential", &BTreeMap::new(), &catalog)
+        .unwrap();
+    let verdict: Vec<&str> = roster
+        .seats
+        .iter()
+        .filter(|seat| seat.role == "verdict")
+        .map(|seat| seat.model.as_str())
+        .collect();
+    assert_eq!(
+        verdict,
+        vec!["deepseek-v4-pro", "grok-4-6", "zai-org-glm-5-2"]
+    );
+    assert_eq!(roster.model_of("check_author"), Some("grok-4-6"));
+}
+
+#[test]
+fn no_candidate_served_gives_the_error() {
+    let roles = Roles::shipped().unwrap();
+    let mut catalog = served_by(&roles, "power");
+    let builders: Vec<String> = roles
+        .composition("power")
+        .unwrap()
+        .candidates_of("builder")
+        .into_iter()
+        .cloned()
+        .collect();
+    catalog.retain(|id| !builders.contains(id));
+    let error = roles
+        .roster("power", &BTreeMap::new(), &catalog)
+        .unwrap_err();
+    assert_eq!(error.code, "code_team_model_unavailable");
+    assert_eq!(error.details.unwrap()["role"], "builder");
+}
+
+#[test]
+fn a_fallback_that_would_share_a_forbidden_family_is_skipped() {
+    let roles = Roles::shipped().unwrap();
+    let mut catalog = served_by(&roles, "confidential");
+    // The check author's first candidate is withdrawn, and the person pinned
+    // the builder on grok: the grok fallbacks would share its family.
+    catalog.retain(|id| id != "grok-4-7");
+    let mut pins = BTreeMap::new();
+    pins.insert("builder".to_string(), "grok-4-5".to_string());
+    pins.insert("verdict_2".to_string(), "deepseek-v4-pro".to_string());
+    let roster = roles.roster("confidential", &pins, &catalog).unwrap();
+    assert_eq!(roster.model_of("builder"), Some("grok-4-5"));
+    assert_eq!(roster.model_of("check_author"), Some("z-ai-glm-5-3"));
+}
+
+#[test]
+fn a_pin_on_the_family_of_a_served_default_is_refused_not_worked_around() {
+    let roles = Roles::shipped().unwrap();
+    let mut catalog = served_by(&roles, "confidential");
+    catalog.push("kimi-k3".to_string());
+    // The check author pinned on kimi while the builder's first candidate is
+    // served: the person is told, no seat is moved behind their back.
+    let mut pins = BTreeMap::new();
+    pins.insert("check_author".to_string(), "kimi-k3".to_string());
+    assert_eq!(
+        roles
+            .roster("confidential", &pins, &catalog)
+            .unwrap_err()
+            .code,
+        "code_team_family_forbidden"
+    );
+}
+
+#[test]
+fn a_pin_the_catalog_does_not_serve_is_an_error_never_a_fallback() {
+    let roles = Roles::shipped().unwrap();
+    let catalog = served_by(&roles, "confidential");
+    let mut pins = BTreeMap::new();
+    pins.insert("lead".to_string(), "zai-org-glm-5-1".to_string());
+    let error = roles.roster("confidential", &pins, &catalog).unwrap_err();
+    assert_eq!(error.code, "code_team_model_unavailable");
+    assert_eq!(error.details.unwrap()["model"], "zai-org-glm-5-1");
+    // Served, the same pin is what the seat runs.
+    let mut served = catalog;
+    served.push("zai-org-glm-5-1".into());
+    let roster = roles.roster("confidential", &pins, &served).unwrap();
+    assert_eq!(roster.model_of("lead"), Some("zai-org-glm-5-1"));
+}
+
+#[test]
+fn a_fallback_on_a_forbidden_family_or_an_unknown_one_is_refused_in_the_file() {
+    // A check author's fallback on a builder's family.
+    let mut value = shipped_json();
+    value["compositions"][0]["fallbacks"]["check_author"][0]
+        .as_array_mut()
+        .unwrap()
+        .push("kimi-k3".into());
+    assert_eq!(
+        parse_value(&value).unwrap_err().code,
+        "code_team_family_forbidden"
+    );
+    // A builder's fallback on the check author's, seen from the other side.
+    let mut value = shipped_json();
+    value["compositions"][1]["fallbacks"]["builder"][0]
+        .as_array_mut()
+        .unwrap()
+        .push("openai-gpt-54".into());
+    assert_eq!(
+        parse_value(&value).unwrap_err().code,
+        "code_team_family_forbidden"
+    );
+    // No family placed: refused, never guessed.
+    let mut value = shipped_json();
+    value["compositions"][0]["fallbacks"]["lead"][0]
+        .as_array_mut()
+        .unwrap()
+        .push("nouveau-modele-xyz".into());
+    assert_eq!(
+        parse_value(&value).unwrap_err().code,
+        "code_team_model_unknown"
+    );
+    // A fallback list that does not name each seat, a role that is none.
+    let mut value = shipped_json();
+    value["compositions"][0]["fallbacks"]["verdict"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert!(parse_value(&value).is_err());
+    let mut value = shipped_json();
+    value["compositions"][0]["fallbacks"]["nobody"] = serde_json::json!([[]]);
+    assert!(parse_value(&value).is_err());
+}
+
+#[test]
+fn the_shipped_defaults_are_not_the_two_models_the_operator_withdrew() {
+    let roles = Roles::shipped().unwrap();
+    for composition in &roles.compositions {
+        for model in served_by(&roles, &composition.id) {
+            assert!(
+                model != "kimi-k2-7-code" && model != "grok-build-0-1",
+                "{}: {model}",
+                composition.id
+            );
+        }
+    }
+}
+
+#[test]
+fn a_fallback_is_also_skipped_for_a_seat_the_person_pinned_on_its_family() {
+    let roles = Roles::shipped().unwrap();
+    let mut catalog = served_by(&roles, "confidential");
+    // The builder's first candidate is withdrawn and the check author pinned
+    // on kimi: the builder's kimi fallbacks would share its family.
+    catalog.retain(|id| id != "kimi-k3-1-pro");
+    let mut pins = BTreeMap::new();
+    pins.insert("check_author".to_string(), "kimi-k3".to_string());
+    let roster = roles.roster("confidential", &pins, &catalog).unwrap();
+    assert_eq!(roster.model_of("check_author"), Some("kimi-k3"));
+    assert_eq!(
+        roster.model_of("builder"),
+        Some("qwen3-coder-480b-a35b-instruct-turbo")
+    );
+}
