@@ -870,7 +870,11 @@ One turn or step of a phase, written before a paid call is made (its
 reservation with it) and settled after. `intended`: the call may be in
 flight. `answered`: the reply is kept and only the app's free step is left.
 `settled`: done. `lost`: left open by a process that is gone, possibly billed,
-counted as spent, never replayed but as a reprise.
+counted as spent, never replayed but as a reprise. A line whose turn **never
+started** (its place was taken between the check and the call, or the run was
+refused before it went) stays `intended`, marked `unstarted` with its reason:
+nothing ran, so no attempt is spent and nothing is counted, and the same turn
+is handed again.
 _Avoid_: job, task row, step row.
 
 **Reprise** (reprise):
