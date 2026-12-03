@@ -134,6 +134,7 @@ pub mod reader;
 pub mod surface;
 pub mod turns;
 pub mod verdict;
+pub mod wire;
 
 #[cfg(all(test, target_os = "macos"))]
 mod app_run_tests;
@@ -153,6 +154,8 @@ mod ledger_tests;
 mod money_tests;
 #[cfg(test)]
 mod pass3_tests;
+#[cfg(test)]
+mod pass4_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]

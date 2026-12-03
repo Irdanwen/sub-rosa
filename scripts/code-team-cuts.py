@@ -145,8 +145,13 @@ def scenario(name, kills=None, randoms=0, fallback=None):
             ended = [l for l in out.splitlines() if l.startswith("WORKER_END")][-1:] or [out[-400:]]
             if any("WORKER_END" in l for l in out.splitlines()): break
     verify_line = [l for l in vout.splitlines() if l.startswith("VERIFY")][-1:]
+    # Every death a scenario plans must happen (N-F): a chain that ends before its last planned death proves less
+    # than its name says, and is a failure, never a pass.
+    planned = len(kills) if kills else 0
+    all_planned = deaths[:planned] == ["KILL"] * planned
     res = {"scenario": name, "kill_at": first_cut(kills), "seed": seed, "nth_fallback": used_fallback, "runs": runs,
-           "killed": bool(deaths) and deaths[0] == "KILL", "deaths": deaths, "ended": ended,
+           "killed": bool(deaths) and deaths[0] == "KILL" and all_planned, "planned": planned, "deaths": deaths,
+           "ended": ended,
            "violations": violations, "final": verify_line, "worker": tails[-2:]}
     print(json.dumps(res), flush=True)
     RESULTS.append(res)
@@ -154,9 +159,24 @@ def scenario(name, kills=None, randoms=0, fallback=None):
 
 POINT_BEFORE = {"mid_lose_tx": "after_emit", "mid_lose_tx_after_spend": "after_emit"}
 
+# A first death that leaves no unanswered line (the answer is kept) gives the sweep of the restart nothing to lose.
+ANSWER_KEPT = {"after_answer"}
+
+def chain_plan(first, second):
+    """The deaths of the chain `first+second`, every one of which must happen (N-F). A line is lost by one sweep
+    a restart, so `mid_lose_*` is cut once, never twice, and only after a death that leaves a line unanswered:
+    after one that keeps the answer, a turn is first emitted again and cut there."""
+    if second in POINT_BEFORE:
+        return [(first, 1)] + ([("after_emit", 1)] if first in ANSWER_KEPT else []) + [(second, 1)]
+    return [(first, 1), (second, 1), (second, 2)]
+
 def cut_plan(point, nth):
     """A line is lost only by the sweep of a restart: those points are cut in the run that follows a first death."""
     before = POINT_BEFORE.get(point)
+    if before and nth > 1:
+        # One line is lost a restart, so a second pass of these points is the next restart: the cut transaction
+        # rolled back, the sweep loses the same line again and dies at the same point (N-F, planned deaths happen).
+        return [(before, 1)] + [(point, 1)] * nth
     return ([(before, 1)] if before else []) + [(point, nth)]
 
 if WHICH == "newpoints":
@@ -171,7 +191,7 @@ elif WHICH == "chain":
     seconds = ["mid_lose_tx", "mid_lose_tx_after_spend", "after_intend_commit", "mid_answer_tx", "after_emit", "before_settle"]
     for a in firsts:
         for b in seconds:
-            scenario(f"{a}+{b}", kills=[(a, 1), (b, 1), (b, 2)])
+            scenario(f"{a}+{b}", kills=chain_plan(a, b))
 elif WHICH.startswith("random"):
     n = int(WHICH.split(":")[1]) if ":" in WHICH else 20
     for i in range(n):

@@ -13,15 +13,16 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 use super::budget::Price;
 use super::drive::{Adopted, Controlled, Effects, Work};
 use super::turns::TurnRequest;
 use super::verdict::{Case, Judged, SeatJudgement};
+use super::wire::TauriWire;
 use super::Outcome;
 use crate::council::checks::{self, exec, store::Store, Adoption, CheckKind};
 use crate::hermes_bridge::jailed_run;
@@ -107,11 +108,12 @@ impl Effects for AppEffects {
     fn emit(&self, turn: &TurnRequest) -> Result<(), String> {
         // To the window that holds the lease, alone: a paid turn made by two
         // windows would be one reservation and two calls.
-        super::surface::deliver(|window| {
-            self.app
-                .emit_to(window, TEAM_EVENT, turn)
-                .map_err(|error| error.to_string())
-        })
+        super::wire::send_turn(
+            &TauriWire(self.app.clone()),
+            &super::surface::SURFACE,
+            Instant::now(),
+            turn,
+        )
     }
 
     async fn base_tree(&self, work: &Work<'_>) -> Result<String, String> {
@@ -362,14 +364,12 @@ impl Effects for AppEffects {
     }
 
     async fn finish(&self, mandate_id: &str) -> Result<(), String> {
-        let event = json!({"finished": true, "mandateId": mandate_id});
-        // Said to the window that listens; when none does, to all (it is only
-        // an event, and nothing is paid for it).
-        match super::surface::holder() {
-            Some(window) => self.app.emit_to(window, TEAM_EVENT, event),
-            None => self.app.emit(TEAM_EVENT, event),
-        }
-        .map_err(|error| error.to_string())
+        super::wire::send_finish(
+            &TauriWire(self.app.clone()),
+            &super::surface::SURFACE,
+            Instant::now(),
+            mandate_id,
+        )
     }
 }
 
