@@ -1257,11 +1257,11 @@ fn a_forks_runtime_is_started_under_the_armed_guard() {
     );
     assert!(
         connect.find("served_by(&data_dir, session_id)").unwrap()
-            < connect.find("env.start(").unwrap()
+            < connect.find(".start(SessionId(session_id)").unwrap()
     );
     // The only way `connect_with` makes a runtime is the env's `start`, and
     // the app's `start` is the function that waits for the plugin.
-    assert_eq!(connect.matches("env.start(").count(), 1);
+    assert_eq!(connect.matches(".start(SessionId(session_id)").count(), 1);
     assert_eq!(runtime.matches("\n    ready_and_ruled(\n").count(), 1);
     let start = body("async fn start(\n    app: &AppHandle,", "\n}\n");
     let ruled = start.find("ready_and_ruled(").unwrap();
