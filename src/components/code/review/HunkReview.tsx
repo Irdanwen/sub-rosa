@@ -118,7 +118,13 @@ export function useHunkReview({
       map.set(
         change.path,
         reviewableByHunk(change)
-          ? reviewHunks(change.path, change.diff, change.truncated, change.runs === true)
+          ? reviewHunks(
+              change.path,
+              change.diff,
+              change.truncated,
+              change.runs === true,
+              change.multilineStrings,
+            )
           : [],
       );
     }

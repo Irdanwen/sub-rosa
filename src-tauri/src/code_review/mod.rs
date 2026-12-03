@@ -43,6 +43,7 @@ mod hunks;
 mod review;
 #[cfg(test)]
 mod stage_tests;
+mod strings;
 #[cfg(test)]
 mod tests;
 mod timeline_review;

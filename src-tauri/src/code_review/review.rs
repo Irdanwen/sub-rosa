@@ -89,6 +89,12 @@ pub struct FileChange {
     /// a git hook, git's own folder): shown at the highest risk. Set by
     /// the review's command, which knows the project.
     pub runs: bool,
+    /// The lines of each side inside a string literal that spans lines
+    /// (`strings.rs`). Absent when the app cannot tell (no lexer for the
+    /// language, a file too large or not UTF-8): the review then never
+    /// shows a hunk of the file as shape only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub multiline_strings: Option<super::strings::StringLines>,
 }
 
 /// What a file held at the start.
@@ -354,8 +360,10 @@ pub(super) fn describe(
         not_revertible: None,
         sensitive,
         runs: false,
+        multiline_strings: None,
     };
     if !binary && !sensitive {
+        change.multiline_strings = super::strings::string_lines(name, old, new);
         let (old, new) = (String::from_utf8_lossy(old), String::from_utf8_lossy(new));
         let mut options = diffy::DiffOptions::new();
         options
