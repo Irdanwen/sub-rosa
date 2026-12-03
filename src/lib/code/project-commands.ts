@@ -128,6 +128,9 @@ type Snapshot = {
 const EMPTY: Snapshot = { folder: "", sessionId: "", commands: [], references: [] };
 let snapshot: Snapshot = EMPTY;
 let loading = 0;
+// The load a chat not started yet made (no session): only that one is its
+// own to release.
+let draftLoad = -1;
 const listeners = new Set<() => void>();
 
 function publish(next: Snapshot) {
@@ -152,7 +155,10 @@ export function useProjectFiles(): Snapshot {
 
 /**
  * Loads what `folder` brings for chat `sessionId`: only when the folder is
- * trusted (`trusted`), else nothing. Never fails: a list Rust cannot give
+ * trusted (`trusted`), else nothing. A chat not started yet has no session:
+ * `sessionId` is then empty and the folder's commands are offered all the
+ * same (L18); the first message creates the chat, whose own load replaces
+ * this one. Never fails: a list Rust cannot give
  * (another platform, an error) is an empty one.
  */
 export async function loadProjectFiles(
@@ -161,7 +167,8 @@ export async function loadProjectFiles(
   trusted: boolean,
 ): Promise<void> {
   const ticket = ++loading;
-  if (!folder || !sessionId || !trusted) {
+  draftLoad = sessionId ? -1 : ticket;
+  if (!folder || !trusted) {
     publish(EMPTY);
     return;
   }
@@ -185,6 +192,13 @@ export async function loadProjectFiles(
     references:
       references?.trusted && Array.isArray(references.references) ? references.references : [],
   });
+}
+
+/** Forgets what a chat not started yet loaded, and only that: once a chat's
+ * own load took its place, it is left alone. */
+export function releaseDraftProjectFiles(): void {
+  if (draftLoad !== loading) return;
+  clearProjectFiles();
 }
 
 /** Forgets what was loaded (Code mode off, another chat). */
@@ -349,7 +363,8 @@ export async function projectCommandSubmission(
   decorate: (text: string) => string = (text) => text,
 ): Promise<PreparedComposerSubmission | null> {
   const { folder, sessionId } = snapshot;
-  const parsed = folder && sessionId ? parseProjectCommand(message) : null;
+  // A chat not started yet has a folder and no session (L18).
+  const parsed = folder ? parseProjectCommand(message) : null;
   if (!parsed) return null;
   const { command, argument } = parsed;
   if (command.broken) throw new Error(t("Sub Rosa cannot read this command's file."));

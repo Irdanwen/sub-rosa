@@ -12,6 +12,7 @@ import { ComposerModes, withModeContext } from "../components/agent/ComposerMode
 import { CodeReviewPanel } from "../components/agent/CodeReviewPanel";
 import { forgetSessionWorkingDir } from "../lib/agent-session-working-dir";
 import { PLAN_MODE_NOTE } from "../lib/code/modes";
+import { matchProjectCommands } from "../lib/code/project-commands";
 import {
   adoptCodeModeDraft,
   type CodeReviewChanges,
@@ -35,6 +36,7 @@ const ON: CodeReviewStatus = {
 };
 
 let status: CodeReviewStatus = { active: false };
+let trustState = "trusted";
 let changes: FileChange[] = [];
 const calls: [string, unknown][] = [];
 let extra: Partial<CodeReviewChanges> = {};
@@ -54,6 +56,7 @@ function change(path: string, extra: Partial<FileChange> = {}): FileChange {
 }
 
 beforeEach(() => {
+  trustState = "trusted";
   extra = {};
   setCodeModeDraft(null);
   status = { active: false };
@@ -81,6 +84,24 @@ beforeEach(() => {
           return status;
         case "code_auto_person_said":
           return undefined;
+        case "code_project_trust_status":
+          return { state: trustState, inventory: { fingerprint: "f1", items: [] } };
+        case "code_project_commands":
+          return {
+            trusted: true,
+            commands: [
+              {
+                name: "review",
+                description: "Review",
+                source: ".claude/commands/review.md",
+                params: [],
+                subtask: false,
+                runs: [],
+              },
+            ],
+          };
+        case "code_references_list":
+          return { trusted: true, references: [] };
         case "code_review_start":
           status = ON;
           return status;
@@ -205,6 +226,37 @@ describe("the session bar", () => {
 });
 
 describe("a new chat", () => {
+  it("offers a trusted folder's commands once Code mode is chosen, and lets them go (L18)", async () => {
+    const { unmount } = render(<NewChatCodeModeToggle workingDir={FOLDER} />);
+    // Code mode not chosen: the folder is not read.
+    await new Promise((done) => setTimeout(done, 20));
+    expect(calls.some(([command]) => command === "code_project_trust_status")).toBe(false);
+    expect(calls.some(([command]) => command === "code_project_commands")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    await waitFor(() => expect(matchProjectCommands("re").map((c) => c.name)).toEqual(["review"]));
+    expect(calls).toContainEqual([
+      "code_project_commands",
+      { request: { folder: FOLDER, sessionId: "" } },
+    ]);
+    // Leaving the new chat forgets them.
+    unmount();
+    expect(matchProjectCommands("")).toEqual([]);
+    setCodeModeDraft(null);
+  });
+
+  it("offers nothing for a folder not trusted yet (L18)", async () => {
+    trustState = "unknown";
+    render(<NewChatCodeModeToggle workingDir={FOLDER} />);
+    fireEvent.click(screen.getByRole("button", { name: "Code" }));
+    await waitFor(() =>
+      expect(calls.some(([command]) => command === "code_project_trust_status")).toBe(true),
+    );
+    await new Promise((done) => setTimeout(done, 20));
+    expect(calls.some(([command]) => command === "code_project_commands")).toBe(false);
+    expect(matchProjectCommands("")).toEqual([]);
+    setCodeModeDraft(null);
+  });
+
   it("offers Code mode on the folder chosen before the first message", () => {
     render(<NewChatCodeModeToggle workingDir={FOLDER} />);
     const code = screen.getByRole("button", { name: "Code" });

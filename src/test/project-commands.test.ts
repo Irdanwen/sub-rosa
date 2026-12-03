@@ -27,6 +27,7 @@ import {
   projectCommandSubmission,
   projectFilesSnapshot,
   referenceMentionItems,
+  releaseDraftProjectFiles,
   subscribeProjectFiles,
 } from "../lib/code/project-commands";
 import { classifyHermesEvent } from "../lib/hermes-control-plane";
@@ -114,6 +115,36 @@ describe("project commands", () => {
       request: { folder: FOLDER, sessionId: SESSION },
     });
     expect(await projectCommandSubmission("/review")).toBeNull();
+  });
+
+  it("offers a trusted folder's commands in a chat not started yet (L18)", async () => {
+    clearProjectFiles();
+    mocks.invoke.mockClear();
+    await loadProjectFiles(FOLDER, "", true);
+    expect(matchProjectCommands("re").map((item) => item.name)).toEqual(["review"]);
+    expect(projectFilesSnapshot()).toMatchObject({ folder: FOLDER, sessionId: "" });
+    // The first message prepares the command with no session yet.
+    const prepared = await projectCommandSubmission("/review src");
+    expect(prepared?.runtimeContent).toBe("PREPARED");
+    expect(expansions[0]).toMatchObject({ folder: FOLDER, sessionId: "", name: "review" });
+    // A folder not trusted offers nothing, with or without a session.
+    await loadProjectFiles(FOLDER, "", false);
+    expect(matchProjectCommands("")).toEqual([]);
+    expect(await projectCommandSubmission("/review")).toBeNull();
+    // No folder, nothing.
+    await loadProjectFiles("", "", true);
+    expect(matchProjectCommands("")).toEqual([]);
+  });
+
+  it("lets a chat's own load stand when the draft is released (L18)", async () => {
+    await loadProjectFiles(FOLDER, "", true);
+    releaseDraftProjectFiles();
+    expect(projectFilesSnapshot().commands).toEqual([]);
+    await loadProjectFiles(FOLDER, "", true);
+    await loadProjectFiles(FOLDER, SESSION, true);
+    releaseDraftProjectFiles();
+    expect(projectFilesSnapshot()).toMatchObject({ sessionId: SESSION });
+    expect(matchProjectCommands("re").length).toBe(1);
   });
 
   it("matches only an exact name of the folder, never a built-in command", () => {

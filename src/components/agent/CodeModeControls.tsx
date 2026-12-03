@@ -17,6 +17,8 @@ import {
   useCodeModeDraftPlan,
 } from "../../lib/code-mode";
 import { toggleDock } from "../../lib/code/dock";
+import { loadProjectFiles, releaseDraftProjectFiles } from "../../lib/code/project-commands";
+import { useProjectTrust } from "../../lib/code/project-trust";
 import { setActiveCodeFolder } from "../../lib/code/tool-rows";
 import { messageFromError } from "../../lib/errors";
 import { t } from "../../lib/i18n";
@@ -203,6 +205,7 @@ export function NewChatCodeModeToggle({ workingDir }: { workingDir: string }) {
   const on = draft === workingDir;
   return (
     <>
+      {on ? <NewChatProjectFiles folder={workingDir} /> : null}
       <button
         type="button"
         className="agent-sandbox-trigger code-mode-draft-toggle"
@@ -234,4 +237,20 @@ export function NewChatCodeModeToggle({ workingDir }: { workingDir: string }) {
       ) : null}
     </>
   );
+}
+
+/**
+ * What a trusted folder brings to the composer of a chat not started yet
+ * (L18): its commands in the slash menu, as the started chat's trust chip
+ * offers them. A folder not trusted yet offers nothing; the answer is asked
+ * in the chat once it exists.
+ */
+function NewChatProjectFiles({ folder }: { folder: string }) {
+  const { status } = useProjectTrust(folder, true);
+  const trustedAt = status?.state === "trusted" ? status.inventory.fingerprint : null;
+  useEffect(() => {
+    void loadProjectFiles(folder, "", trustedAt !== null);
+  }, [folder, trustedAt]);
+  useEffect(() => releaseDraftProjectFiles, []);
+  return null;
 }
