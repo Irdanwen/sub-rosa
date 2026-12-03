@@ -347,7 +347,11 @@ impl Roles {
                         })
                         .map(|(_, model)| model.clone());
                     if let Some(model) = chosen {
-                        models.get_mut(*role).expect("a seated role")[index] = model;
+                        if let Some(seat) =
+                            models.get_mut(*role).and_then(|seats| seats.get_mut(index))
+                        {
+                            *seat = model;
+                        }
                     }
                 }
             }
