@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "about": "The router's written rules (lot C8.6, ADR-0149): for each step of a run, the models it may use, strongest or preferred first. A rule only lists candidates. Which one is chosen is decided by code::router against the live catalog, the privacy floor, the step's needs, the budget left and, for a verdict, the author's family. A model passed over is said, with its cause, never skipped quietly. Read by Rust (code::router::rules, include_str!). 'measured' is false until the bench (scripts/code-eval/router_bench.py, gate in router-gate.json) has run: until then these are starting values, and the router is not applied to a run by itself. Every model listed here answered a one-token probe on 2026-11-29 (_pilot/p8-c86/probe-tee.json); e2ee-kimi-k3-p, e2ee-glm-5-2-p and e2ee-gpt-oss-120b-p answered 400 'no longer available upstream' that day and are not listed.",
+  "about": "The router's written rules (lot C8.6, ADR-0149): for each step of a run, the models it may use, strongest or preferred first. A rule only lists candidates. Which one is chosen is decided by code::router against the live catalog, the privacy floor, the step's needs, the budget left and, for a verdict, the author's family. A model passed over is said, with its cause, never skipped quietly. Read by Rust (code::router::rules, include_str!). 'measured' is false until the bench (scripts/code-eval/router_bench.py, gate in router-gate.json) has run: until then these are starting values, and the router is not applied to a run by itself. Every model listed here answered a one-token probe on 2026-11-29 (_pilot/p8-c86/probe-tee.json); e2ee-kimi-k3-p, e2ee-glm-5-2-p and e2ee-gpt-oss-120b-p answered 400 'no longer available upstream' that day and are not listed. On 2026-12-03 kimi-k2-7-code left the catalog: kimi-k2-6 (private, served) takes its place in edit and verdict (scripts/served_models_check.py compares this file to the public catalog).",
   "measured": false,
   "steps": {
     "explore": {
@@ -22,7 +22,7 @@
       "out_tokens": 4000
     },
     "edit": {
-      "models": ["kimi-k2-7-code", "e2ee-glm-5-3-p", "zai-org-glm-5-2"],
+      "models": ["kimi-k2-6", "e2ee-glm-5-3-p", "zai-org-glm-5-2"],
       "tools": true,
       "in_tokens": 40000,
       "out_tokens": 4000
@@ -31,7 +31,7 @@
       "models": [
         "e2ee-deepseek-v4-1-flash-1017",
         "e2ee-qwen3-6-35b-a3b",
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         "kimi-k3"
       ],
       "tools": false,

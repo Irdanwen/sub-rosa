@@ -1,5 +1,5 @@
 {
- "checkedAt": "2026-10-16",
+ "checkedAt": "2026-12-03",
  "image": [
   "chroma",
   "flux-2-max",
@@ -11,11 +11,9 @@
   "gpt-image-2-5-sunburst",
   "grok-imagine-image",
   "grok-imagine-image-2-0",
-  "grok-imagine-image-quality",
   "hunyuan-image-v3",
   "ideogram-v4",
   "ideogram-v4-5",
-  "imagineart-1.5-pro",
   "krea-2-turbo",
   "krea-v2-large",
   "krea-v2-medium",
@@ -57,7 +55,6 @@
   "gpt-image-2-edit",
   "grok-imagine-edit",
   "grok-imagine-image-2-0-edit",
-  "grok-imagine-quality-edit",
   "ideogram-v4-5-edit",
   "luma-uni-1-edit",
   "luma-uni-1-max-edit",

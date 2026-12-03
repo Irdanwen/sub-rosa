@@ -26,7 +26,7 @@ fn catalog() -> Vec<Candidate> {
         cand("claude-opus-5-5", Privacy::Anonymized, true, (1.8, 9.0)),
         cand("kimi-k3", Privacy::Private, true, (1.7, 8.4)),
         cand("e2ee-kimi-k3-1-pro-p", Privacy::Tee, true, (1.7, 8.4)),
-        cand("kimi-k2-7-code", Privacy::Private, true, (0.34, 1.6)),
+        cand("kimi-k2-6", Privacy::Private, true, (0.41, 1.93)),
         cand("e2ee-glm-5-3-p", Privacy::Tee, true, (0.79, 2.6)),
         cand("zai-org-glm-5-2", Privacy::Private, true, (0.63, 2.0)),
         cand("deepseek-v4-flash", Privacy::Private, true, (0.06, 0.12)),
@@ -78,7 +78,7 @@ fn the_written_rules_parse_and_name_models_the_catalog_has() {
 #[test]
 fn a_run_on_a_private_model_never_reaches_a_less_private_oracle() {
     let catalog = catalog();
-    let decision = route(Step::Plan, &facts(&catalog, "kimi-k2-7-code", false)).unwrap();
+    let decision = route(Step::Plan, &facts(&catalog, "kimi-k2-6", false)).unwrap();
     assert_eq!(decision.model, "kimi-k3");
     assert_eq!(decision.floor, Privacy::Private);
     // The cheaper, stronger-looking Opus is named, with why it was passed over.
@@ -195,14 +195,14 @@ fn the_router_never_goes_below_the_floor_over_generated_catalogs() {
 #[test]
 fn a_verdict_is_never_on_the_authors_family_and_says_so_when_nothing_else_is_left() {
     let catalog = catalog();
-    let decision = route(Step::Verdict, &facts(&catalog, "kimi-k2-7-code", false)).unwrap();
+    let decision = route(Step::Verdict, &facts(&catalog, "kimi-k2-6", false)).unwrap();
     assert_eq!(decision.model, "e2ee-deepseek-v4-1-flash-1017");
     // Only the author's family served: a refusal, never the author.
     let only = vec![
-        cand("kimi-k2-7-code", Privacy::Private, true, (0.34, 1.6)),
+        cand("kimi-k2-6", Privacy::Private, true, (0.41, 1.93)),
         cand("kimi-k3", Privacy::Private, true, (1.7, 8.4)),
     ];
-    let refused = route(Step::Verdict, &facts(&only, "kimi-k2-7-code", false)).unwrap_err();
+    let refused = route(Step::Verdict, &facts(&only, "kimi-k2-6", false)).unwrap_err();
     assert!(refused
         .skipped
         .iter()
@@ -212,10 +212,10 @@ fn a_verdict_is_never_on_the_authors_family_and_says_so_when_nothing_else_is_lef
 #[test]
 fn nothing_is_chosen_quietly_each_pass_over_has_its_cause() {
     let mut catalog = catalog();
-    catalog.retain(|c| c.id != "kimi-k2-7-code");
+    catalog.retain(|c| c.id != "kimi-k2-6");
     let decision = route(Step::Edit, &facts(&catalog, "kimi-k3", false)).unwrap();
     assert_eq!(decision.model, "e2ee-glm-5-3-p");
-    assert_eq!(decision.skipped[0].model, "kimi-k2-7-code");
+    assert_eq!(decision.skipped[0].model, "kimi-k2-6");
     assert_eq!(decision.skipped[0].cause, Cause::NotServed);
     // Over budget: the step is refused with every cause named.
     let tight = Facts {
@@ -229,19 +229,19 @@ fn nothing_is_chosen_quietly_each_pass_over_has_its_cause() {
         .iter()
         .skip(1)
         .all(|s| matches!(s.cause, Cause::TooDear { .. })));
-    assert!(refused.sentence().contains("kimi-k2-7-code"));
+    assert!(refused.sentence().contains("kimi-k2-6"));
 }
 
 #[test]
 fn a_model_without_tools_does_not_take_a_step_that_needs_them() {
     let mut catalog = catalog();
     for c in &mut catalog {
-        if c.id == "kimi-k2-7-code" {
+        if c.id == "kimi-k2-6" {
             c.tools = false;
         }
     }
     let decision = route(Step::Edit, &facts(&catalog, "kimi-k3", false)).unwrap();
-    assert_ne!(decision.model, "kimi-k2-7-code");
+    assert_ne!(decision.model, "kimi-k2-6");
     assert_eq!(decision.skipped[0].cause, Cause::NoTools);
 }
 
@@ -348,7 +348,7 @@ fn the_ceiling_is_held_before_the_call_and_the_cost_counted_after() {
         &operator,
         "run-c86-a",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("How do I split the parser?"),
     ))
@@ -383,7 +383,7 @@ fn without_a_budget_or_enough_left_nothing_leaves() {
         &operator,
         "run-c86-b",
         &none,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -393,7 +393,7 @@ fn without_a_budget_or_enough_left_nothing_leaves() {
         &operator,
         "run-c86-c",
         &small,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -423,7 +423,7 @@ fn a_hold_the_run_cannot_cover_is_refused_by_the_guard_itself() {
         &operator,
         "run-c86-d",
         &busy,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -447,7 +447,7 @@ fn a_refused_model_ends_the_call_with_its_cause_and_no_other_is_tried() {
         &operator,
         "run-c86-e",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -471,7 +471,7 @@ fn a_call_that_timed_out_is_counted_at_its_ceiling() {
         &operator,
         "run-c86-f",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -492,7 +492,7 @@ fn a_question_that_carries_a_secret_goes_to_a_tee_only() {
         &operator,
         "run-c86-g",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req(&question),
     ))
@@ -511,7 +511,7 @@ fn a_catalog_that_cannot_be_read_asks_nothing() {
         &operator,
         "run-c86-h",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -530,7 +530,7 @@ fn a_run_has_a_bounded_number_of_questions() {
             &operator,
             "run-c86-i",
             &guard,
-            "kimi-k2-7-code",
+            "kimi-k2-6",
             &[],
             &ask_req("Why?"),
         ))
@@ -540,7 +540,7 @@ fn a_run_has_a_bounded_number_of_questions() {
         &operator,
         "run-c86-i",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req("Why?"),
     ));
@@ -557,7 +557,7 @@ fn an_oversized_question_is_refused_before_anything() {
         &operator,
         "run-c86-j",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &ask_req(&huge),
     ));
@@ -568,7 +568,7 @@ fn an_oversized_question_is_refused_before_anything() {
         &operator,
         "run-c86-j",
         &guard,
-        "kimi-k2-7-code",
+        "kimi-k2-6",
         &[],
         &verdict,
     ));
@@ -705,7 +705,7 @@ fn caller(run_id: &str, session: &str) -> Caller {
 fn live_guard(run_id: &str, session: &str) -> Arc<RunGuard> {
     let guard = Arc::new(RunGuard::new(run_id, Driver::App, Some(2.0), 0.0));
     crate::code::guard::register(session, guard.clone());
-    super::author::note(run_id, "kimi-k2-7-code");
+    super::author::note(run_id, "kimi-k2-6");
     guard
 }
 
@@ -904,4 +904,29 @@ fn only_the_oracles_own_call_opens_a_window() {
         Some("spawn-W"),
     );
     assert_eq!(window::take("spawn-W", &q_print()).unwrap().run_id, "run-W");
+}
+
+/// The models the app chooses by itself are frozen in `scripts/served-models.json`,
+/// which `scripts/served_models_check.py` compares to the public catalog. A rule
+/// that names a model outside the list was never checked against what is served.
+#[test]
+fn every_model_the_rules_name_is_in_the_frozen_served_list() {
+    const FROZEN: &str = include_str!("../../../../scripts/served-models.json");
+    let frozen: serde_json::Value = serde_json::from_str(FROZEN).unwrap();
+    let listed: std::collections::HashSet<&str> = frozen["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["file"] == "src/lib/code/router-rules.json")
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    let rules: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../src/lib/code/router-rules.json")).unwrap();
+    for (step, rule) in rules["steps"].as_object().unwrap() {
+        for model in rule["models"].as_array().unwrap() {
+            let model = model.as_str().unwrap();
+            assert!(listed.contains(model), "{step} names {model}, not frozen");
+        }
+    }
+    assert!(!listed.contains("kimi-k2-7-code"));
 }
