@@ -44,10 +44,14 @@ pub mod watch;
 
 #[cfg(test)]
 mod bench;
+#[cfg(all(test, unix))]
+mod cuts;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_loop;
+#[cfg(test)]
+mod tests_pass2;
 #[cfg(test)]
 mod tests_support;
 

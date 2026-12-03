@@ -154,29 +154,6 @@ fn a_tree_is_named_from_an_id_the_app_made_and_nothing_else() {
     }
 }
 
-#[test]
-fn a_name_lands_inside_its_tree_or_elsewhere() {
-    let tree = Path::new("/p/.subrosa/worktrees/task_1");
-    assert!(layout::lands_inside(tree, "src/a.rs"));
-    assert!(layout::lands_inside(
-        tree,
-        "/p/.subrosa/worktrees/task_1/src/a.rs"
-    ));
-    for out in [
-        "../task_2/src/a.rs",
-        "../../../src/a.rs",
-        "/p/src/a.rs",
-        "/etc/passwd",
-        ".git/hooks/pre-commit",
-        "src/../.git/config",
-        "..",
-        "",
-        ".",
-    ] {
-        assert!(!layout::lands_inside(tree, out), "{out}");
-    }
-}
-
 // --- A tree is a durable row ------------------------------------------------------
 
 #[tokio::test]
@@ -1294,13 +1271,13 @@ fn a_git_print_that_cannot_be_made_whole_is_refused() {
 }
 
 /// What is the app's own is not counted against the cap and is not gone
-/// into: a pile of the app's own branches next to a pile of the agent's files
+/// into: a pile of the app's own logs next to a pile of the agent's files
 /// is judged by the agent's alone.
 #[test]
 fn the_apps_own_entries_do_not_count_against_the_cap() {
     let dir = tempfile::tempdir().unwrap();
     let git = small_git(dir.path());
-    files(&git.join("refs/heads/subrosa"), 60_000);
+    files(&git.join("logs/refs"), 60_000);
     files(&git.join("refs/tags"), watch::MAX_PRINT - 100);
     assert!(
         watch::git_print(&git).is_ok(),
@@ -1312,7 +1289,7 @@ fn the_apps_own_entries_do_not_count_against_the_cap() {
     // The app's own folder is not gone into: nothing deeper than the limit
     // inside it is an error.
     std::fs::remove_dir_all(git.join("refs/more")).unwrap();
-    let mut deep = git.join("refs/heads/subrosa");
+    let mut deep = git.join("logs/refs");
     for level in 0..=watch::MAX_DEPTH + 2 {
         deep = deep.join(format!("l{level}"));
     }
