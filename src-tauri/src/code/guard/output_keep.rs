@@ -35,6 +35,10 @@ pub const MAX_KEPT_TOTAL: u64 = 128 * 1024 * 1024;
 pub const KEPT_RUNS: usize = 20;
 /// The longest name accepted (the runtime's stem is cut at 120).
 const MAX_NAME: usize = 140;
+/// The most entries said one by one to the person: a folder the agent filled
+/// with names the runtime never gives must not fill the app's memory with
+/// sentences, so the rest are counted in one.
+const MAX_SAID: usize = 20;
 
 /// What a run kept.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -65,6 +69,16 @@ impl Kept {
     }
 }
 
+/// Whether `stem` is, up to its first dot, a name Windows keeps for a device
+/// (`CON.txt` opens the console, `NUL.txt` swallows what it is given).
+fn is_device_name(stem: &str) -> bool {
+    let first = stem.split('.').next().unwrap_or(stem).to_ascii_uppercase();
+    matches!(first.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (first.len() == 4
+            && (first.starts_with("COM") || first.starts_with("LPT"))
+            && first.as_bytes()[3].is_ascii_digit())
+}
+
 /// Whether `name` is a file name the runtime gives a kept output.
 #[must_use]
 pub fn is_output_name(name: &str) -> bool {
@@ -74,6 +88,7 @@ pub fn is_output_name(name: &str) -> bool {
     !stem.is_empty()
         && name.len() <= MAX_NAME
         && !stem.chars().all(|c| c == '.')
+        && !(cfg!(windows) && is_device_name(stem))
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
@@ -87,75 +102,148 @@ pub fn keep(run_tmp: &Path, data_dir: &Path) -> Kept {
     keep_within(run_tmp, data_dir, MAX_KEPT_FILES, MAX_KEPT_TOTAL)
 }
 
+/// Adds `text` to what is said, up to [`MAX_SAID`] sentences: past them only
+/// the number of the others is kept.
+fn say(kept: &mut Kept, unsaid: &mut usize, text: String) {
+    if kept.left_out.len() < MAX_SAID {
+        kept.left_out.push(text);
+    } else {
+        *unsaid += 1;
+    }
+}
+
 /// [`keep`] with the bounds of count and total weight named (the tests').
 fn keep_within(run_tmp: &Path, data_dir: &Path, max_files: usize, max_total: u64) -> Kept {
     let mut kept = Kept::default();
+    let mut unsaid = 0usize;
+    keep_into(
+        run_tmp,
+        data_dir,
+        max_files,
+        max_total,
+        &mut kept,
+        &mut unsaid,
+    );
+    if unsaid > 0 {
+        kept.left_out
+            .push(format!("{unsaid} more entries were left out."));
+    }
+    kept
+}
+
+fn keep_into(
+    run_tmp: &Path,
+    data_dir: &Path,
+    max_files: usize,
+    max_total: u64,
+    kept: &mut Kept,
+    unsaid: &mut usize,
+) {
     let Some(label) = run_tmp.file_name().and_then(|name| name.to_str()) else {
-        return kept;
+        return;
     };
     // Nothing there is the common case: no message, no folder.
     let Ok(run) = Root::open(run_tmp) else {
-        return kept;
+        return;
     };
     match run.kind(RESULTS_DIR) {
         Ok(Kind::Folder) => {}
-        Ok(Kind::Missing) => return kept,
+        Ok(Kind::Missing) => return,
         Ok(_) | Err(_) => {
-            kept.left_out.push(format!(
+            say(
+                kept,
+                unsaid,
+                format!(
                 "The run's {RESULTS_DIR} entry is not a folder: its kept outputs were not copied."
-            ));
-            return kept;
+            ),
+            );
+            return;
         }
     }
     let Ok(results) = Root::open(&run_tmp.join(RESULTS_DIR)) else {
-        kept.left_out.push(format!(
+        say(
+            kept,
+            unsaid,
+            format!(
             "The run's {RESULTS_DIR} folder could not be opened: its kept outputs were not copied."
-        ));
-        return kept;
+        ),
+        );
+        return;
     };
     let Ok(mut names) = results.names() else {
-        return kept;
+        return;
     };
     names.sort();
     let mut dest: Option<Root> = None;
     let mut total = 0u64;
     for name in names {
         if !is_output_name(&name) {
-            kept.left_out.push(format!(
+            say(kept, unsaid, format!(
                 "An entry of the run's {RESULTS_DIR} folder has a name the runtime never gives: it was not copied."
             ));
             continue;
         }
         if results.kind(&name).ok() != Some(Kind::File) {
-            kept.left_out.push(format!(
-                "{name} is not a regular file (a link or a folder): it was not copied."
-            ));
+            say(
+                kept,
+                unsaid,
+                format!("{name} is not a regular file (a link or a folder): it was not copied."),
+            );
             continue;
         }
         if kept.copied.len() >= max_files {
-            kept.left_out.push(format!(
-                "More than {max_files} kept outputs: the rest were not copied."
-            ));
+            say(
+                kept,
+                unsaid,
+                format!("More than {max_files} kept outputs: the rest were not copied."),
+            );
             break;
         }
+        // The size is asked of the entry first (not followed): a sparse file
+        // of any size the agent made is never read to find it too large.
+        if results
+            .stat(&name)
+            .is_some_and(|found| found.size > MAX_KEPT_BYTES)
+        {
+            say(
+                kept,
+                unsaid,
+                format!(
+                    "{name} is over {} MiB: it was not copied.",
+                    MAX_KEPT_BYTES / (1024 * 1024)
+                ),
+            );
+            continue;
+        }
         let Some(bytes) = results.read(&name, MAX_KEPT_BYTES.saturating_add(1)) else {
-            kept.left_out
-                .push(format!("{name} could not be read: it was not copied."));
+            say(
+                kept,
+                unsaid,
+                format!("{name} could not be read: it was not copied."),
+            );
             continue;
         };
         let size = bytes.len() as u64;
         if size > MAX_KEPT_BYTES {
-            kept.left_out.push(format!(
-                "{name} is over {} MiB: it was not copied.",
-                MAX_KEPT_BYTES / (1024 * 1024)
-            ));
+            say(
+                kept,
+                unsaid,
+                format!(
+                    "{name} is over {} MiB: it was not copied.",
+                    MAX_KEPT_BYTES / (1024 * 1024)
+                ),
+            );
             continue;
         }
         if total.saturating_add(size) > max_total {
-            kept.left_out.push(format!(
-                "The run's kept outputs pass {} MiB: {name} and the rest were not copied.",
-                max_total / (1024 * 1024)
-            ));
+            say(
+                kept,
+                unsaid,
+                format!(
+                    "The run's kept outputs pass {} MiB: {name} and the rest were not copied.",
+                    max_total / (1024 * 1024)
+                ),
+            );
             break;
         }
         if dest.is_none() {
@@ -165,30 +253,31 @@ fn keep_within(run_tmp: &Path, data_dir: &Path, max_files: usize, max_total: u64
                     dest = Some(root);
                 }
                 Err(error) => {
-                    kept.left_out.push(format!(
+                    say(kept, unsaid, format!(
                         "The folder for the kept outputs could not be made ({error}): they were not copied."
                     ));
-                    return kept;
+                    return;
                 }
             }
         }
         let Some(root) = dest.as_ref() else {
-            return kept;
+            return;
         };
         match root.write_new_file(&name, &bytes, Mode::Keep) {
             Ok(()) => {
                 total += size;
                 kept.copied.push(name);
             }
-            Err(error) => kept
-                .left_out
-                .push(format!("{name} could not be copied ({error}).")),
+            Err(error) => say(
+                kept,
+                unsaid,
+                format!("{name} could not be copied ({error})."),
+            ),
         }
     }
     if kept.copied.is_empty() {
         kept.folder = None;
     }
-    kept
 }
 
 /// `<data>/code-cli/outputs/<label>`, made private, after the older runs'
@@ -451,5 +540,68 @@ mod tests {
         assert!(!left.contains(&"sr-jc0000".to_string()));
         assert!(left.contains(&format!("sr-jc{:04}", KEPT_RUNS + 4)));
         assert!(outputs.join("mine").exists());
+    }
+
+    #[test]
+    fn a_folder_full_of_names_the_runtime_never_gives_says_a_few_and_counts_the_rest() {
+        let names: Vec<String> = (0..60).map(|index| format!("f{index:02}.sh")).collect();
+        let files: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), &b"x"[..]))
+            .collect();
+        let (_dir, tmp, data) = run_with(&files);
+        let kept = keep(&tmp, data.path());
+        assert!(kept.copied.is_empty());
+        // MAX_SAID sentences, then one that counts the other forty.
+        assert_eq!(kept.left_out.len(), MAX_SAID + 1, "{:?}", kept.left_out);
+        assert_eq!(
+            kept.left_out.last().map(String::as_str),
+            Some("40 more entries were left out.")
+        );
+        // Exactly the bound says everything, nothing is counted.
+        let few: Vec<(&str, &[u8])> = names
+            .iter()
+            .take(MAX_SAID)
+            .map(|name| (name.as_str(), &b"x"[..]))
+            .collect();
+        let (_dir, tmp, data) = run_with(&few);
+        let kept = keep(&tmp, data.path());
+        assert_eq!(kept.left_out.len(), MAX_SAID, "{:?}", kept.left_out);
+        assert!(!kept
+            .left_out
+            .iter()
+            .any(|said| said.contains("more entries")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_sparse_file_of_any_size_is_left_out_said_and_never_copied() {
+        let (_dir, tmp, data) = run_with(&[("small.txt", b"s\n")]);
+        let huge = std::fs::File::create(tmp.join(RESULTS_DIR).join("huge.txt")).unwrap();
+        // A terabyte that costs no disk: reading it to find it too large is
+        // what the size asked first avoids.
+        huge.set_len(1 << 40).unwrap();
+        let kept = keep(&tmp, data.path());
+        assert_eq!(kept.copied, vec!["small.txt".to_string()]);
+        assert!(kept.left_out.iter().any(|said| said.contains("huge.txt")));
+    }
+
+    #[test]
+    fn the_names_windows_keeps_for_devices_are_never_a_kept_output_there() {
+        for device in [
+            "CON", "con", "Prn", "AUX", "nul", "COM1", "lpt9", "NUL.x", "con.log",
+        ] {
+            assert!(is_device_name(device), "{device}");
+        }
+        for plain in [
+            "", "console", "COM", "COM10", "COM0x", "a", "call_1", "xcon", "con_1",
+        ] {
+            assert!(!is_device_name(plain), "{plain}");
+        }
+        // Where the names are real files it changes nothing; under Windows
+        // the device's is refused whatever its extension.
+        assert_eq!(is_output_name("CON.txt"), !cfg!(windows));
+        assert_eq!(is_output_name("nul.log.txt"), !cfg!(windows));
+        assert!(is_output_name("console.txt"));
     }
 }

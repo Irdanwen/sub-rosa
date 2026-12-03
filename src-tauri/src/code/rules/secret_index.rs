@@ -219,6 +219,14 @@ pub fn name_count(path: &Path) -> Option<u64> {
 /// is asked of the metadata already held.
 #[must_use]
 pub fn names_unknown(path: &Path) -> bool {
+    // Tests: a file this thread's test names is one no handle can be opened
+    // on, which no system but Windows lets a test make.
+    #[cfg(test)]
+    {
+        if UNASKABLE.with(|files| files.borrow().iter().any(|file| file == path)) {
+            return true;
+        }
+    }
     #[cfg(windows)]
     {
         let stat = match std::fs::metadata(path) {
@@ -234,6 +242,12 @@ pub fn names_unknown(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The files this test thread's [`names_unknown`] answers `true` for.
+    static UNASKABLE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// What the system said of a path's attributes.
@@ -982,6 +996,23 @@ mod names_tests {
             Path::new("open.txt"),
             &root.join("home")
         ));
+    }
+
+    /// `file_is_secret` asks `names_unknown` of a file with one name (L365):
+    /// a file whose names cannot be asked is a secret there, the same file
+    /// readable is not.
+    #[test]
+    fn a_file_whose_names_are_unknown_is_a_secret_to_the_decision_itself() {
+        let (_tmp, root) = folder();
+        std::fs::write(root.join("a.txt"), b"1").unwrap();
+        std::fs::write(root.join("b.txt"), b"1").unwrap();
+        let home = root.join("home");
+        let real = |name: &str| root.join(name).canonicalize().unwrap();
+        UNASKABLE.with(|files| files.borrow_mut().push(real("a.txt")));
+        assert!(file_is_secret(&root, Path::new("a.txt"), &home));
+        assert!(!file_is_secret(&root, Path::new("b.txt"), &home));
+        UNASKABLE.with(|files| files.borrow_mut().clear());
+        assert!(!file_is_secret(&root, Path::new("a.txt"), &home));
     }
 
     #[test]

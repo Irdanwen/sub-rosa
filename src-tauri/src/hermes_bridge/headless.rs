@@ -375,10 +375,13 @@ impl HeadlessRuntime {
                 // it: copied out of the folder that is about to go (L307).
                 let name = super::sandbox_profile::cli_jail_tmp_name();
                 let tmp = super::sandbox_profile::runs_root_real().join(&name);
+                // Said with `writeln!`, never `eprintln!`: a closed error
+                // stream must not panic in a drop.
                 for sentence in
                     crate::code::guard::output_keep::keep(&tmp, &self.data_dir).sentences()
                 {
-                    eprintln!("{sentence}");
+                    use std::io::Write as _;
+                    let _ = writeln!(std::io::stderr(), "{sentence}");
                 }
                 super::sandbox_profile::remove_run_folders(
                     &super::sandbox_profile::cli_jail_tmp_name(),
@@ -1196,7 +1199,13 @@ pub(crate) fn checked_data_dir(
             ));
         }
     }
-    Ok(data)
+    // Plain, never verbatim (`\\?\C:\...`, what `canonicalize` answers under
+    // Windows): every store and view under it is named to git as its
+    // `GIT_DIR`, and Git for Windows answers "not a git repository" to a
+    // verbatim one (measured on the PC, `merge/mpr2/wprobe.log`). Unchanged
+    // elsewhere, and where a path is too long or holds a name only the
+    // verbatim form can spell, `dunce` keeps it.
+    Ok(crate::code::repo_git::plain_path(&data))
 }
 
 /// The write root of the jail a data folder lies under, if any (a

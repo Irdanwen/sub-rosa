@@ -515,10 +515,16 @@ fn a_data_folder_in_the_working_folder_is_refused() {
         );
     }
     let beside = outside.path().join("data");
+    // The data folder is named plainly (no `\\?\` under Windows): git is
+    // given paths under it as `GIT_DIR`, and refuses a verbatim one.
+    let checked = checked_data_dir(&beside, Some(&working)).unwrap();
     assert_eq!(
-        checked_data_dir(&beside, Some(&working)).unwrap(),
-        outside.path().canonicalize().unwrap().join("data")
+        checked,
+        crate::code::repo_git::canonical(outside.path())
+            .unwrap()
+            .join("data")
     );
+    assert!(!checked.to_string_lossy().starts_with(r"\\?\"));
     assert!(checked_data_dir(&outside.path().join("gone/../x"), Some(&working)).is_err());
 }
 
@@ -550,4 +556,49 @@ fn a_code_runtime_without_coordinates_is_not_started() {
     runtime.arg("acp");
     crate::code::service::apply_env(&mut runtime, home.path());
     assert!(followed_spawn(&runtime).is_ok());
+}
+
+/// L307: a jailed runtime that ends copies what its run kept in files out of
+/// the run's folder BEFORE the folder is removed with the run; one that was
+/// not jailed copies nothing. A stand-in child (`sleep`) is the runtime.
+#[cfg(unix)]
+#[test]
+fn a_jailed_runtime_that_ends_copies_its_kept_outputs_before_its_folder_goes() {
+    let runtime_over = |sandboxed: bool, data_dir: &Path| {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        HeadlessRuntime {
+            child: Some(child),
+            pipes: None,
+            port: 0,
+            token: String::new(),
+            sandboxed,
+            mark: None,
+            spawn: String::new(),
+            data_dir: data_dir.to_path_buf(),
+        }
+    };
+    let name = crate::hermes_bridge::sandbox_profile::cli_jail_tmp_name();
+    let tmp = crate::hermes_bridge::sandbox_profile::runs_root_real().join(&name);
+    let results = tmp.join(crate::code::guard::output::RESULTS_DIR);
+    for sandboxed in [false, true] {
+        std::fs::create_dir_all(&results).unwrap();
+        std::fs::write(results.join("call_1.txt"), b"the whole output\n").unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let mut runtime = runtime_over(sandboxed, data.path());
+        runtime.shutdown();
+        let copy = data
+            .path()
+            .join(CODE_CLI_DIR)
+            .join(crate::code::guard::output_keep::KEPT_DIR)
+            .join(&name)
+            .join("call_1.txt");
+        if sandboxed {
+            assert_eq!(std::fs::read(&copy).unwrap(), b"the whole output\n");
+            assert!(!tmp.exists(), "the run's folder goes with the run");
+        } else {
+            // Not jailed: no folder of the run to copy from or to remove.
+            assert!(!copy.exists());
+            crate::hermes_bridge::sandbox_profile::remove_run_folders(&name);
+        }
+    }
 }

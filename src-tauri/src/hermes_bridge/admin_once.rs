@@ -445,9 +445,6 @@ fn open_admin_log(hermes_home: &Path) -> Option<(std::fs::File, std::fs::File)> 
     Some((file, clone))
 }
 
-/// A change that never got an answer from the runtime's route reads, to the
-/// webview's transport, as the server error it is (a 500): the screen then
-/// says the change was not made, not that the assistant is unreachable.
 /// The answer file's text, at most `max` bytes: a larger file is an error of
 /// kind `FileTooLarge`, never read whole.
 fn read_bounded(path: &Path, max: u64) -> std::io::Result<String> {
@@ -468,6 +465,9 @@ fn too_large() -> AppError {
     )
 }
 
+/// A change that never got an answer from the runtime's route reads, to the
+/// webview's transport, as the server error it is (a 500): the screen then
+/// says the change was not made, not that the assistant is unreachable.
 fn failed(detail: String) -> AppError {
     AppError::new(
         "hermes_bridge_api_failed",
@@ -512,6 +512,52 @@ mod tests {
         assert_eq!(said.code, TOO_LARGE_CODE);
         assert!(said.message.contains("too large"));
         const { assert!(MAX_ANSWER_BYTES >= 5 * 1024 * 1024 * 8) };
+    }
+
+    /// The bound is the one `run_blocking_in` reads with (L73): a fake
+    /// interpreter writes an answer one byte past it (a sparse file, no disk),
+    /// and the call ends in the too-large error, never in a parse error of
+    /// what it read. Perl is what the other tests of the file's kind use.
+    #[cfg(unix)]
+    #[test]
+    fn a_one_off_run_whose_answer_passes_the_bound_ends_in_the_too_large_error() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("hermes");
+        std::fs::create_dir_all(&home).unwrap();
+        // Called as `<interpreter> <script> --out <file>`: its third argument.
+        let fake = dir.path().join("fake-python.sh");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nexec perl -e 'open(F, \">\", $ARGV[0]) or die; truncate(F, {}) or die' \"$3\"\n",
+                MAX_ANSWER_BYTES + 1
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let outcome = run_blocking_in(
+            fake.to_str().unwrap(),
+            &home,
+            &serde_json::json!({ "op": "export_session" }),
+            None,
+        );
+        let Err(error) = outcome else {
+            panic!("an answer past the bound was taken");
+        };
+        assert_eq!(error.code, TOO_LARGE_CODE, "{}", error.message);
+        // The answer file is not left behind.
+        let left: Vec<_> = std::fs::read_dir(answer_dir(&home, false))
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("admin-result-")
+            })
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[test]

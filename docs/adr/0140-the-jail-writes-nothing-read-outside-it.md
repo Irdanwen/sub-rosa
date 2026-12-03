@@ -2185,3 +2185,30 @@ a give back that meets it keeps the run's home as every other failure does.
 A conversation that large is never taken back by retrying, so the home stays
 and its retry at each start stays too: left for later, with the cost of a
 conversation never returning being a person's to read, not lost.
+
+## Addendum 2026-12-03 (read again): what the second look of the merge closed
+
+- **A folder full of entries must not fill the app.** `output_keep` said every
+  entry it left out, one sentence each, so a `hermes-results` folder the agent
+  had filled with a million names would have been a million sentences in memory.
+  Twenty are said, the others counted in one (`N more entries were left out.`).
+  The size of a file is asked of its entry (not followed) before it is read: a
+  sparse file of a terabyte is said too large without a byte read. Under
+  Windows the names it keeps for devices (`CON`, `NUL`, `COM1`...) are never an
+  output name, with any extension. The copy runs only for a jailed run, so
+  none of this is reachable off macOS and Linux today; it is closed so the day
+  it is, it holds.
+- **The data folder git is given is plain.** `checked_data_dir` returned the
+  `canonicalize` form, which under Windows is verbatim (`\\?\C:\...`), and the
+  timeline's stores and the views of `repo_git::View` are named to git as its
+  `GIT_DIR` under it. Git for Windows answers "not a git repository" to a
+  verbatim `GIT_DIR` (and "unknown error" to a verbatim `GIT_CONFIG_GLOBAL`):
+  measured on the PC, `_pilot/merge/mpr2/wprobe.log`. It is now written plainly
+  (`repo_git::plain_path`, which keeps the verbatim form where the path is too
+  long or holds a name only it can spell). Unchanged off Windows.
+- **Three mutants the first pass left alive are tested.** The call of `keep` in
+  a runtime's `shutdown`, the bound `run_blocking_in` reads an answer with, and
+  the call of `names_unknown` in `file_is_secret` each have a test now: a
+  runtime over a stand-in child, a fake interpreter that writes a sparse answer
+  one byte past the bound, and a test seam naming a file no handle can be opened
+  on (the only system that makes one is Windows).
