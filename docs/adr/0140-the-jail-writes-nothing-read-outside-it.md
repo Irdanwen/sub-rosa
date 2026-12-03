@@ -2202,8 +2202,10 @@ conversation never returning being a person's to read, not lost.
   `canonicalize` form, which under Windows is verbatim (`\\?\C:\...`), and the
   timeline's stores and the views of `repo_git::View` are named to git as its
   `GIT_DIR` under it. Git for Windows answers "not a git repository" to a
-  verbatim `GIT_DIR` (and "unknown error" to a verbatim `GIT_CONFIG_GLOBAL`):
-  measured on the PC, `_pilot/merge/mpr2/wprobe.log`. It is now written plainly
+  verbatim `GIT_DIR` (it does not read a verbatim `GIT_CONFIG_GLOBAL` either,
+  L362; a verbatim `GIT_WORK_TREE` or `GIT_CEILING_DIRECTORIES` is taken):
+  measured on the PC, `_pilot/merge/mpr2/wprobe.log` and `wprobe2.log`. It is
+  now written plainly
   (`repo_git::plain_path`, which keeps the verbatim form where the path is too
   long or holds a name only it can spell). Unchanged off Windows.
 - **Three mutants the first pass left alive are tested.** The call of `keep` in
