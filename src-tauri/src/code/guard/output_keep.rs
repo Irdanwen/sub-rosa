@@ -288,7 +288,11 @@ mod tests {
     fn a_kept_output_is_copied_before_the_run_folder_goes() {
         let (_dir, tmp, data) = run_with(&[("call_1.txt", b"the whole output\n")]);
         let kept = keep(&tmp, data.path());
-        let folder = data.path().join("code-cli/outputs/sr-jcab12");
+        let folder = data
+            .path()
+            .join("code-cli")
+            .join("outputs")
+            .join("sr-jcab12");
         assert_eq!(kept.folder.as_deref(), Some(folder.as_path()));
         assert_eq!(kept.copied, vec!["call_1.txt".to_string()]);
         assert!(kept.left_out.is_empty(), "{:?}", kept.left_out);
@@ -322,7 +326,11 @@ mod tests {
         let kept = keep(&tmp, data.path());
         assert_eq!(kept.copied, vec!["real.txt".to_string()]);
         assert!(kept.left_out.iter().any(|said| said.contains("link.txt")));
-        let folder = data.path().join("code-cli/outputs/sr-jcab12");
+        let folder = data
+            .path()
+            .join("code-cli")
+            .join("outputs")
+            .join("sr-jcab12");
         assert!(!folder.join("link.txt").exists());
         // The results folder itself a link: nothing at all is read.
         let (dir, tmp, data) = run_with(&[]);
@@ -376,7 +384,11 @@ mod tests {
     #[test]
     fn a_copy_never_replaces_a_file_already_there() {
         let (_dir, tmp, data) = run_with(&[("call_1.txt", b"new\n")]);
-        let folder = data.path().join("code-cli/outputs/sr-jcab12");
+        let folder = data
+            .path()
+            .join("code-cli")
+            .join("outputs")
+            .join("sr-jcab12");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("call_1.txt"), b"old\n").unwrap();
         let kept = keep(&tmp, data.path());
@@ -392,12 +404,8 @@ mod tests {
         let outputs = data.path().join("code-cli").join(KEPT_DIR);
         for index in 0..KEPT_RUNS + 5 {
             std::fs::create_dir_all(outputs.join(format!("sr-jc{index:04}"))).unwrap();
-            // An older modification time for the lower numbers.
-            let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + index as u64);
-            std::fs::File::open(outputs.join(format!("sr-jc{index:04}")))
-                .unwrap()
-                .set_modified(when)
-                .unwrap();
+            // Made one after the other, each older than the next.
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         // A folder the app did not make is never touched.
         std::fs::create_dir_all(outputs.join("mine")).unwrap();

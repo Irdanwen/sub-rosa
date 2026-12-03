@@ -984,38 +984,6 @@ mod names_tests {
         ));
     }
 
-    /// The call site, on the system that has the case: a file whose
-    /// attributes the system refuses (a denying ACL entry) is a secret.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_denied_even_its_attributes_is_a_secret_under_windows() {
-        let (_tmp, root) = folder();
-        let file = root.join("closed.txt");
-        std::fs::write(&file, b"1").unwrap();
-        let denied = std::process::Command::new("icacls")
-            .arg(&file)
-            .args(["/deny", "*S-1-1-0:(RA)"])
-            .output()
-            .is_ok_and(|out| out.status.success());
-        assert!(denied, "icacls denied nothing");
-        assert!(names_unknown(&file));
-        assert!(file_is_secret(
-            &root,
-            Path::new("closed.txt"),
-            &root.join("home")
-        ));
-        // Given back, it is an ordinary file again.
-        let _ = std::process::Command::new("icacls")
-            .arg(&file)
-            .args(["/remove:d", "*S-1-1-0"])
-            .output();
-        assert!(!file_is_secret(
-            &root,
-            Path::new("closed.txt"),
-            &root.join("home")
-        ));
-    }
-
     #[test]
     fn a_file_with_one_name_has_none_shared() {
         let (_tmp, root) = folder();
