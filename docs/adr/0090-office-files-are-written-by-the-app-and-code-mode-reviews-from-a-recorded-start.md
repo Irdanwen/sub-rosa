@@ -187,3 +187,41 @@ unchanged:
 - While the chat is open the app follows its run (the code service of
   ADR-0124), so the steps of every tool call are recorded under the same run;
   turning the mode off marks the run stopped and keeps its steps.
+
+## Addendum 2026-12-02: a fork of a chat in Code mode reads the review of its source
+
+The review above is recorded per chat (`code_review_*`, `review.json` and its
+timeline record). A fork of a chat in Code mode used to be a chat with no
+record of its own, so it showed no mode and no folder. It now follows its
+source's run ([ADR-0153](0153-the-sidebar-has-two-spaces-and-the-mode-is-told-without-motion.md),
+addendum 2026-12-02), and the review follows with it. Nothing about what the
+review is changes; this says who may touch it from a fork.
+
+- **One review, two chats.** A fork's status, changes, keep, revert and hunk
+  commands read and write the record of the chat it forks, while that chat is in
+  Code mode on the run the fork was made in (`store_in` resolves the fork). The
+  changes a fork shows are the run's changes, not a copy: keeping or reverting a
+  file from either chat is the same act on the same start.
+- **Starting is the source's.** `code_review_start` from a fork on the run's own
+  folder keeps the review as it is and follows the run. On any other folder it is
+  refused in a sentence (`code_branch_folder`), because replacing the review
+  would stop and restart the run of the source from a chat that does not own it.
+  The decision is a pure function of the recorded folder, the asked folder and
+  whether the asker is a fork (`start_on_record`), tested for each of its three
+  outcomes.
+- **Stopping is the run's.** `code_review_stop` from a fork stops the run: Code
+  mode is the run's, not the chat's, and a fork shows it on. This is the one
+  gesture of a fork that ends a run, and a test holds the list of gestures that
+  can start or stop one to exactly two (`start` and `stop`), each resolving the
+  fork to its source first.
+- **Branching is checked first.** The limit of 16 forks per run, and a meeting's
+  chat that has no runtime of its own to follow, are refused by
+  `code_meeting_branched` called with no branch named yet (the check) before the runtime makes the fork, so a refused
+  branch leaves no session in the run's home.
+- **When the run ends** (`finish`, or the launch sweep of a home nobody uses),
+  the home goes back to the sandboxed home with the forks it carries, and the
+  forks' records are forgotten only once the home is gone: they are ordinary
+  chats again, and a home that stays keeps their records for the next sweep.
+
+Nothing in the review's format, the start tree or the keep and revert rules
+moved. The old record of a run with no fork is read exactly as before.

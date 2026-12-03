@@ -39,6 +39,7 @@ use tauri::AppHandle;
 
 use crate::domain::types::AppError;
 
+pub(crate) mod branch;
 mod hunks;
 mod review;
 #[cfg(test)]
@@ -83,6 +84,10 @@ pub struct CodeReviewStatus {
     /// app refused it (`repo_git::Refusal::code`): the review then compares
     /// with a copy of the folder, and says so.
     pub repository_notice: Option<&'static str>,
+    /// The chat asked is a fork of the chat whose Code mode this is: turning
+    /// the mode off from it stops the run of its source (ADR-0153), which
+    /// the window says before it asks.
+    pub from_fork: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -127,6 +132,7 @@ const INACTIVE: CodeReviewStatus = CodeReviewStatus {
     base: None,
     started_at: None,
     repository_notice: None,
+    from_fork: false,
 };
 
 /// A review as recorded: on copies (version 1) or on the timeline.
@@ -162,6 +168,7 @@ fn status_of(record: &Record) -> CodeReviewStatus {
         started_at: Some(started_at.clone()),
         repository_notice: crate::code::repo_git::refusal(folder)
             .map(crate::code::repo_git::Refusal::code),
+        from_fork: false,
     }
 }
 
@@ -258,7 +265,7 @@ pub(crate) async fn followed_run(
         return Ok(None);
     };
     follow(app, &review).await;
-    let followed = crate::code::service::run_for(session_id.trim())
+    let followed = crate::code::service::run_for(&review.session_id)
         .is_some_and(|run| run.run_id == review.run_id);
     Ok(followed.then(|| (review.run_id.clone(), review.folder.clone())))
 }
@@ -277,11 +284,38 @@ async fn follow(app: &AppHandle, review: &timeline_review::Review) {
     .await
     {
         tracing::warn!(code = %error.code, "Code mode's run is not followed");
+        return;
     }
+    // The forks of the chat follow the same run (ADR-0153 addendum).
+    if let Ok(data_dir) = crate::app_paths::app_data_dir(app) {
+        for fork in branch::of_run(&data_dir, &review.session_id, &review.run_id) {
+            crate::code::service::alias_branch(&fork, &review.session_id);
+        }
+    }
+}
+
+/// The chat whose Code mode serves `session_id` (itself, unless it is a fork).
+fn fork_root(app: &AppHandle, session_id: &str) -> String {
+    crate::app_paths::app_data_dir(app).map_or_else(
+        |_| session_id.to_string(),
+        |base| branch::root_of(&base, session_id),
+    )
 }
 
 /// The session's store, named by a hash of its id so no id can name a path.
 fn store(app: &AppHandle, session_id: &str) -> Result<PathBuf, AppError> {
+    store_at(&data_dir(app)?, session_id)
+}
+
+/// The app's data folder, as the review's commands name it.
+fn data_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
+    crate::app_paths::app_data_dir(app)
+        .map_err(|error| AppError::new("code_review_failed", error.to_string()))
+}
+
+/// [`store`] on a data folder given: the folder is the one thing the app's
+/// handle brings, so a test can run what follows it (X2, final, B-f).
+fn store_at(base: &std::path::Path, session_id: &str) -> Result<PathBuf, AppError> {
     let session_id = session_id.trim();
     if session_id.is_empty() {
         return Err(AppError::new(
@@ -289,9 +323,7 @@ fn store(app: &AppHandle, session_id: &str) -> Result<PathBuf, AppError> {
             "Code mode needs a chat.",
         ));
     }
-    let base = crate::app_paths::app_data_dir(app)
-        .map_err(|error| AppError::new("code_review_failed", error.to_string()))?;
-    Ok(store_in(&base, session_id))
+    Ok(store_in(base, session_id))
 }
 
 /// A chat's Code mode record on a run, written as the app writes it
@@ -312,12 +344,20 @@ pub(crate) fn write_timeline_record_for_tests(
         base_tree: String::new(),
         in_repository: false,
     };
-    if let Err(error) = timeline_review::save(&store_in(data_dir, session_id), &review) {
+    if let Err(error) = timeline_review::save(&store_raw(data_dir, session_id), &review) {
         panic!("the record was not written: {error:?}");
     }
 }
 
+/// A chat's store. A fork of a chat in Code mode has none of its own: it is
+/// the store of the chat it forks, while that chat is in Code mode on the run
+/// the fork was made in (`branch`, ADR-0153 addendum).
 fn store_in(base: &std::path::Path, session_id: &str) -> PathBuf {
+    store_raw(base, &branch::root_of(base, session_id))
+}
+
+/// The store named by this very chat, whatever it forks.
+fn store_raw(base: &std::path::Path, session_id: &str) -> PathBuf {
     let hash = tree::sha(session_id.as_bytes());
     base.join("code-review").join(&hash[..32])
 }
@@ -361,6 +401,41 @@ pub(crate) fn start_mode(
     }
 }
 
+/// What starting Code mode does on a chat that already has a record (ADR-0153
+/// addendum). A fork shares its source's run, so the only way a fork can
+/// start is on that run's own folder: it never stops, replaces or moves the
+/// run, which the source chat alone changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartOnRecord {
+    /// The same folder: the run goes on as it is.
+    Keep,
+    /// Another folder, asked from a fork: refused.
+    RefuseFork,
+    /// Another folder, asked from the chat itself: its run is replaced.
+    Replace,
+}
+
+pub(crate) fn start_on_record(
+    recorded_folder: &std::path::Path,
+    asked_folder: &std::path::Path,
+    asked_from_a_fork: bool,
+) -> StartOnRecord {
+    if recorded_folder == asked_folder {
+        StartOnRecord::Keep
+    } else if asked_from_a_fork {
+        StartOnRecord::RefuseFork
+    } else {
+        StartOnRecord::Replace
+    }
+}
+
+pub(crate) fn fork_folder_refusal() -> AppError {
+    AppError::new(
+        "code_branch_folder",
+        "This branch works on its source chat's folder. Change the folder from that chat.",
+    )
+}
+
 #[tauri::command]
 pub async fn code_review_start(
     app: AppHandle,
@@ -370,20 +445,29 @@ pub async fn code_review_start(
     let mode = start_mode(request.mode.as_deref())?;
     let folder = request.folder.unwrap_or_default();
     let validated = crate::hermes_working_dir::validate_working_dir(&app, &folder)?;
-    let session_id = request.session_id.trim().to_string();
+    // A fork of a chat in Code mode is on its source's run: the same folder
+    // keeps it, another is the source's to change (ADR-0153 addendum).
+    let session_id = fork_root(&app, request.session_id.trim());
     let existing = {
         let store = store.clone();
         blocking(move || load_record(&store)).await?
     };
     if let Some(record) = existing {
-        // Starting again on the same folder keeps the review as it is.
-        if folder_of(&record) == validated.path {
-            if let Record::Timeline(review) = &record {
-                follow(&app, review).await;
+        match start_on_record(
+            folder_of(&record),
+            &validated.path,
+            session_id != request.session_id.trim(),
+        ) {
+            // Starting again on the same folder keeps the review as it is.
+            StartOnRecord::Keep => {
+                if let Record::Timeline(review) = &record {
+                    follow(&app, review).await;
+                }
+                return Ok(status_of(&record));
             }
-            return Ok(status_of(&record));
+            StartOnRecord::RefuseFork => return Err(fork_folder_refusal()),
+            StartOnRecord::Replace => stop_record(&app, &store, &session_id, record).await?,
         }
-        stop_record(&app, &store, &session_id, record).await?;
     }
     let (run, base) =
         crate::code::commands::start_app_run(&app, &session_id, &validated.path, mode).await?;
@@ -421,12 +505,61 @@ pub async fn code_review_status(
     app: AppHandle,
     request: CodeReviewRequest,
 ) -> Result<CodeReviewStatus, AppError> {
-    let store = store(&app, &request.session_id)?;
-    let record = blocking(move || load_record(&store)).await?;
-    if let (true, Some(Record::Timeline(review))) = (request.follow, &record) {
+    let base = data_dir(&app)?;
+    let loaded = load_status(&base, &request.session_id).await?;
+    if let (true, Some(Record::Timeline(review))) = (request.follow, &loaded.record) {
         follow(&app, review).await;
     }
-    Ok(record.as_ref().map_or(INACTIVE, status_of))
+    Ok(loaded.status)
+}
+
+/// What both commands that report a status read before anything else: the
+/// chat's store, its record, and the status told from them.
+struct Loaded {
+    store: PathBuf,
+    record: Option<Record>,
+    status: CodeReviewStatus,
+}
+
+/// The store, the record and the status of a chat, on the app's data folder
+/// GIVEN. It is the one place the two commands that report a status do it,
+/// and a test runs it on a folder of its own (X2, final, B-f): the status is
+/// told from the record that was read, for the chat that was asked.
+async fn load_status(base: &std::path::Path, session_id: &str) -> Result<Loaded, AppError> {
+    let store = store_at(base, session_id)?;
+    let record = {
+        let store = store.clone();
+        blocking(move || load_record(&store)).await?
+    };
+    let status = told_fork_in(
+        base,
+        session_id,
+        record.as_ref().map_or(INACTIVE, status_of),
+    );
+    Ok(Loaded {
+        store,
+        record,
+        status,
+    })
+}
+
+/// `status`, told whether the chat asked is a fork of the one whose Code
+/// mode is on: a fork only when Code mode is on for it, and the folder says
+/// the chat is one. Pure, so the status's `from_fork` is held by tests
+/// (X2, pass 5, M-c).
+pub(crate) fn told_fork_in(
+    data_dir: &std::path::Path,
+    session_id: &str,
+    mut status: CodeReviewStatus,
+) -> CodeReviewStatus {
+    status.from_fork = status.active && from_fork_in(data_dir, session_id);
+    status
+}
+
+/// [`is_fork`] on the app's data folder.
+pub(crate) fn from_fork_in(data_dir: &std::path::Path, session_id: &str) -> bool {
+    let asked = session_id.trim();
+    branch::root_of(data_dir, asked) != asked
 }
 
 #[tauri::command]
@@ -434,11 +567,12 @@ pub async fn code_review_changes(
     app: AppHandle,
     request: CodeReviewRequest,
 ) -> Result<CodeReviewChanges, AppError> {
-    let store = store(&app, &request.session_id)?;
-    let loaded = {
-        let store = store.clone();
-        blocking(move || load_record(&store)).await?
-    };
+    let base = data_dir(&app)?;
+    let Loaded {
+        store,
+        record: loaded,
+        status,
+    } = load_status(&base, &request.session_id).await?;
     let Some(record) = loaded else {
         return Ok(CodeReviewChanges {
             status: INACTIVE,
@@ -452,7 +586,6 @@ pub async fn code_review_changes(
             repositories_unchecked: false,
         });
     };
-    let status = status_of(&record);
     // The timeline's review compares the folder's own bytes: no attribute
     // decides anything there.
     let (changes, truncated, attributes_changed, left_out, nested_repositories) = match record {
@@ -691,7 +824,10 @@ pub async fn code_review_stop(app: AppHandle, request: CodeReviewRequest) -> Res
         blocking(move || load_record(&store)).await?
     };
     match loaded {
-        Some(record) => stop_record(&app, &store, request.session_id.trim(), record).await,
+        Some(record) => {
+            let session_id = fork_root(&app, request.session_id.trim());
+            stop_record(&app, &store, &session_id, record).await
+        }
         None => blocking(move || review::stop(&store)).await,
     }
 }

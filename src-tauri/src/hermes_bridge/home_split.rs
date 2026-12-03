@@ -176,7 +176,13 @@ pub(super) async fn api_json(
     let segments: Vec<&str> = bare.trim_matches('/').split('/').collect();
     match segments.as_slice() {
         ["api", "sessions"] if method == reqwest::Method::GET => {
-            merged_sessions(connections, path).await
+            // The branches of one chat in Code mode (lot X2): read in the home
+            // of that chat's own runtime, and nowhere else.
+            if let Some((source, rest)) = take_param(path, BRANCHES_OF) {
+                return branches_of(connections, &source, &rest).await;
+            }
+            let page = merged_sessions(connections, path).await?;
+            Ok(with_followed_branches(connections, path, page).await)
         }
         ["api", "sessions", ..] if method == reqwest::Method::DELETE => {
             let sandboxed = on_home(
@@ -306,6 +312,186 @@ pub(super) fn reader_jail(
 /// is told of it (ADR-0146, fourth pass); the day the list reads a run's
 /// home, a branch Rust refused would show as an ordinary chat.
 const LISTED_HOMES: [Owner; 2] = [Owner::Sandboxed, Owner::Shared];
+
+/// The query word that asks for the branches of one chat (lot X2).
+pub(crate) const BRANCHES_OF: &str = "branches_of";
+
+/// The value of `key` in the path's query, and the path without it.
+fn take_param(path: &str, key: &str) -> Option<(String, String)> {
+    let (bare, query) = path.split_once('?')?;
+    let mut found = None;
+    let mut kept = Vec::new();
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        match pair.split_once('=') {
+            Some((name, value)) if name == key && found.is_none() => {
+                found = Some(
+                    urlencoding::decode(value)
+                        .map(|value| value.into_owned())
+                        .unwrap_or_else(|_| value.to_string()),
+                );
+            }
+            _ => kept.push(pair),
+        }
+    }
+    let rest = if kept.is_empty() {
+        bare.to_string()
+    } else {
+        format!("{bare}?{}", kept.join("&"))
+    };
+    found.map(|value| (value, rest))
+}
+
+/// The sessions of `page` that are branches of `source` (their parent is it).
+fn only_branches_of(page: Value, source: &str) -> Value {
+    let sessions: Vec<Value> = page
+        .get("sessions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|session| {
+            session
+                .get("parent_session_id")
+                .and_then(Value::as_str)
+                .is_some_and(|parent| parent == source)
+        })
+        .cloned()
+        .collect();
+    serde_json::json!({ "sessions": sessions, "total": sessions.len() })
+}
+
+/// The branches of the chat `source`. A chat in Code mode lives in its run's
+/// own home while its runtime runs, so the branch its runtime just made is
+/// not in the two homes the list of chats reads (ADR-0146, fourth pass): it is
+/// asked of that runtime, for that chat alone. Any other chat has its branches
+/// in the two homes, as before. Everything read from a run's home is a branch
+/// of `source`, never another chat of it.
+async fn branches_of(
+    connections: &[HermesBridgeConnection],
+    source: &str,
+    rest: &str,
+) -> Result<Value, AppError> {
+    let Some(first) = connections.first() else {
+        return Err(AppError::new(
+            "hermes_bridge_not_running",
+            "Hermes bridge is not running.",
+        ));
+    };
+    let data_dir = data_dir(Path::new(&first.hermes_home)).to_path_buf();
+    let page = match super::code_runtime::route_for(&data_dir, source) {
+        Some(super::code_runtime::CodeRoute::Live(connection)) => {
+            hermes_connection_json(&connection, reqwest::Method::GET, rest, None).await?
+        }
+        Some(super::code_runtime::CodeRoute::Home { home, reader }) => {
+            admin_once::read_on(
+                &first.command,
+                &home,
+                Some(reader),
+                reqwest::Method::GET,
+                rest,
+                None,
+            )
+            .await?
+        }
+        None => return merged_sessions(connections, rest).await,
+    };
+    Ok(only_branches_of(page, source))
+}
+
+/// The first page of the list with the forks of chats in Code mode added
+/// (lot X2, second pass, ADR-0153 addendum). A fork lives in its run's home,
+/// which the list of the two homes never reads; its row is asked of that
+/// runtime, and only for the ids the app itself recorded as forks of a run
+/// that is followed now (`code_review::branch`), never any other session of
+/// that home. Best effort: a runtime that does not answer adds nothing.
+pub(super) async fn with_followed_branches(
+    connections: &[HermesBridgeConnection],
+    path: &str,
+    mut page: Value,
+) -> Value {
+    let Some(first) = connections.first() else {
+        return page;
+    };
+    let data_dir = data_dir(Path::new(&first.hermes_home)).to_path_buf();
+    let forks = crate::code_review::branch::followed_all(&data_dir);
+    let query = path.split_once('?').map(|(_, query)| query).unwrap_or("");
+    let number = |name: &str, default: usize| {
+        query
+            .split('&')
+            .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    if forks.is_empty() || number("offset", 0) != 0 {
+        return page;
+    }
+    let limit = number("limit", 20);
+    let mut rows: Vec<Value> = page
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut added = 0usize;
+    let sources: std::collections::BTreeSet<&String> =
+        forks.iter().map(|(_, source)| source).collect();
+    for source in sources {
+        let asked = "/api/sessions?limit=100&offset=0&order=recent";
+        let read = match super::code_runtime::route_for(&data_dir, source) {
+            Some(super::code_runtime::CodeRoute::Live(connection)) => {
+                hermes_connection_json(&connection, reqwest::Method::GET, asked, None).await
+            }
+            Some(super::code_runtime::CodeRoute::Home { home, reader }) => {
+                admin_once::read_on(
+                    &first.command,
+                    &home,
+                    Some(reader),
+                    reqwest::Method::GET,
+                    asked,
+                    None,
+                )
+                .await
+            }
+            None => continue,
+        };
+        let Ok(read) = read else { continue };
+        let named: HashSet<&str> = forks
+            .iter()
+            .filter(|(_, of)| of == source)
+            .map(|(fork, _)| fork.as_str())
+            .collect();
+        for row in only_branches_of(read, source)
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            let known = rows
+                .iter()
+                .any(|kept| kept.get("id").and_then(Value::as_str) == Some(id));
+            if named.contains(id) && !known {
+                rows.push(row.clone());
+                added += 1;
+            }
+        }
+    }
+    if added > 0 {
+        let recent = query.contains("order=recent");
+        let key = |row: &Value| {
+            let stamp = |name: &str| row.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+            if recent {
+                stamp("last_active").max(stamp("started_at"))
+            } else {
+                stamp("started_at")
+            }
+        };
+        rows.sort_by(|a, b| key(b).total_cmp(&key(a)));
+        rows.truncate(limit.max(1));
+        let total = page.get("total").and_then(Value::as_u64).unwrap_or(0) + added as u64;
+        page["sessions"] = Value::Array(rows);
+        page["total"] = Value::from(total);
+    }
+    page
+}
 
 /// The session list of both homes, merged: each is asked for the first
 /// `offset + limit` sessions, each session is kept from the home that owns
@@ -440,6 +626,50 @@ mod tests {
     /// branch of a meeting's chat that Rust refused (no row) could be
     /// listed and opened as an ordinary chat that reads the notes: close
     /// `meeting::store::is_meeting_chat` by lineage first (ADR-0146).
+    #[test]
+    fn the_branches_of_a_chat_are_the_only_read_of_a_runs_home() {
+        let source = include_str!("home_split.rs");
+        let from = source.find("async fn branches_of(").unwrap();
+        let body = &source[from..];
+        let body = &body[..body.find("\n/// The session list of both homes").unwrap()];
+        assert!(body.contains("route_for(&data_dir, source)"), "{body}");
+        // What a run's home gives back is cut to the source's branches.
+        assert!(body.contains("only_branches_of(page, source)"), "{body}");
+    }
+
+    #[test]
+    fn a_branch_request_is_cut_from_the_path() {
+        assert_eq!(
+            take_param(
+                "/api/sessions?limit=100&branches_of=20261201_a%20b&order=recent",
+                BRANCHES_OF
+            ),
+            Some((
+                "20261201_a b".to_string(),
+                "/api/sessions?limit=100&order=recent".to_string()
+            ))
+        );
+        assert_eq!(
+            take_param("/api/sessions?branches_of=x", BRANCHES_OF),
+            Some(("x".to_string(), "/api/sessions".to_string()))
+        );
+        assert_eq!(take_param("/api/sessions?limit=3", BRANCHES_OF), None);
+        assert_eq!(take_param("/api/sessions", BRANCHES_OF), None);
+    }
+
+    #[test]
+    fn only_the_sources_branches_come_back_from_a_runs_home() {
+        let page = json!({"sessions": [
+            {"id": "src", "parent_session_id": null},
+            {"id": "fork", "parent_session_id": "src"},
+            {"id": "other", "parent_session_id": "elsewhere"},
+        ], "total": 3});
+        let kept = only_branches_of(page, "src");
+        assert_eq!(kept["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(kept["sessions"][0]["id"], "fork");
+        assert_eq!(kept["total"], 1);
+    }
+
     #[test]
     fn the_list_of_chats_never_reads_a_runs_home() {
         assert_eq!(LISTED_HOMES, [Owner::Sandboxed, Owner::Shared]);

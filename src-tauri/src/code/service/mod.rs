@@ -50,13 +50,15 @@
 
 mod armed;
 mod auto_routes;
+mod forks;
 mod http;
 mod process;
 pub mod unattended;
 mod wiki_routes;
 
 pub use armed::*;
-use armed::{note_armed, Armed};
+pub use forks::alias_branch;
+use forks::forks;
 use process::process_started;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -151,6 +153,7 @@ pub fn register(session_id: &str, run: Arc<RunTimeline>) {
 
 /// Stops following `session_id`; returns the run that followed it.
 pub fn unregister(session_id: &str) -> Option<Arc<RunTimeline>> {
+    forks().retain(|_, source| source != session_id);
     runs().remove(session_id)
 }
 
@@ -163,6 +166,7 @@ pub fn unregister_if(session_id: &str, run: &Arc<RunTimeline>) -> bool {
         .is_some_and(|live| Arc::ptr_eq(live, run))
     {
         runs.remove(session_id);
+        forks().retain(|_, source| source != session_id);
         true
     } else {
         false
@@ -176,7 +180,11 @@ pub fn live_run_ids() -> std::collections::BTreeSet<String> {
 
 /// The run following `session_id`, if any.
 pub fn run_for(session_id: &str) -> Option<Arc<RunTimeline>> {
-    runs().get(session_id).cloned()
+    let source = forks().get(session_id).cloned();
+    let runs = runs();
+    runs.get(session_id)
+        .or_else(|| source.and_then(|source| runs.get(&source)))
+        .cloned()
 }
 
 /// The run with this id, whichever session it follows.
@@ -1171,26 +1179,8 @@ async fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Va
                 Err(_) => (500, json!({"error": "the step was not recorded"})),
             }
         }
-        // The plugin presents itself (L248): only a runtime's own token,
-        // and only with its rules and its timeline in place.
-        ("POST", "/plugin/armed") => {
-            let Some(Some(spawn)) = spawn_of(request, own_token) else {
-                return (
-                    403,
-                    json!({"error": "only a runtime's plugin presents itself"}),
-                );
-            };
-            let Ok(body) = serde_json::from_slice::<Armed>(&request.body) else {
-                return (
-                    400,
-                    json!({"error": "a plugin presents itself with what it holds"}),
-                );
-            };
-            if body.rules && body.timeline {
-                note_armed(&spawn);
-            }
-            (200, json!({"armed": body.rules && body.timeline}))
-        }
+        // The plugin presents itself (L248): `armed::route`.
+        ("POST", "/plugin/armed") => armed::route(request, own_token),
         // The code wiki's question (lot C8.3): `wiki_routes`.
         ("POST", "/wiki/open") | ("POST", "/wiki/close") => {
             wiki_routes::route(request, own_token).await

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { t } from "../../lib/i18n";
+import { spaceShortcutKeys } from "../../lib/code/space";
 import { isMacLikePlatform } from "../../lib/platform";
 import { Dialog } from "../ui/Dialog";
 
@@ -21,7 +22,7 @@ type Group = { title: string; shortcuts: Shortcut[] };
  * StudioDesk.tsx, the composer); the global dictation shortcuts are the
  * person's own and live in Settings, which the footer opens.
  */
-export function shortcutGroups(): Group[] {
+export function shortcutGroups(mac: boolean = isMacLikePlatform()): Group[] {
   return [
     {
       title: t("General"),
@@ -30,6 +31,8 @@ export function shortcutGroups(): Group[] {
         { keys: ["mod", "N"], label: t("New chat") },
         { keys: ["mod", "shift", "N"], label: t("New note") },
         { keys: ["mod", ","], label: t("Settings") },
+        { keys: spaceShortcutKeys("chat", mac), label: t("Chat space") },
+        { keys: spaceShortcutKeys("code", mac), label: t("Code space") },
         { keys: ["?"], label: t("Keyboard shortcuts") },
       ],
     },

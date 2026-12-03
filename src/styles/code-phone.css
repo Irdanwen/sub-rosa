@@ -351,3 +351,44 @@
   color: var(--muted-foreground);
   font-size: var(--fs-sm);
 }
+
+/* The Code space on the phone (lot X2, second pass): the desktop's marks,
+ * without a switch. The same teal accent, held at 3:1 for shapes and 4.5:1
+ * for text in both themes (`code-space-accent.test.ts`), the same icon and
+ * title (`CodeSpaceMark`), a tinted header and no motion of its own. */
+.code-phone .mobile-stack-header {
+  background: color-mix(in oklch, var(--background), var(--code-accent) var(--code-tint));
+  border-bottom: 1px solid color-mix(in oklch, var(--code-accent) 35%, var(--border-subtle));
+}
+
+/* The mark is the title: the row centres it on the same line as the back
+ * link and the action (a line box put it 2 px higher), and it keeps the
+ * title's own words, "Code runs", beside the icon. */
+.code-phone .mobile-stack-header-title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.code-phone .code-space-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  color: var(--code-accent-ink);
+  line-height: 1;
+}
+
+/* A run that ended is read, not answered: its phase stays quiet. */
+.code-phone .code-phone-run-row[data-ended="true"] .code-phone-phase {
+  color: var(--muted-foreground);
+}
+
+.code-phone .code-phone-phase,
+.code-phone .code-phone-phase-large {
+  color: var(--code-accent-ink);
+}
+
+.code-phone .mobile-back-button {
+  color: var(--code-accent-ink);
+}

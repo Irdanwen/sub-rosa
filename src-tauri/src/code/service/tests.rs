@@ -776,6 +776,46 @@ fn a_childs_turn_end_does_not_end_the_runs_turn() {
     unregister("session-parent");
 }
 
+/// A fork of a chat in Code mode (ADR-0153 addendum): its calls reach the run
+/// of its source by lineage, as a child's do, and the window's questions of
+/// the fork (`run_for`) are answered by that run until the source's end.
+#[test]
+fn a_fork_follows_the_run_of_its_source_and_only_while_it_does() {
+    let service = ensure_started().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("p");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "a\n").unwrap();
+    let run = run_in(&folder, &base.join("store"), "run_fork_follow");
+    register("session-fork-source", run.clone());
+    assert!(super::run_for("session-fork-branch").is_none());
+    super::alias_branch("session-fork-branch", "session-fork-source");
+    assert!(super::run_for("session-fork-branch").is_some_and(|got| Arc::ptr_eq(&got, &run)));
+    // The fork's own call is the run's: its lineage names its source.
+    let begin = r#"{"session_id":"session-fork-branch","lineage":["session-fork-source"],"tool_call_id":"k9","tool_name":"terminal"}"#;
+    assert_eq!(
+        post(service.port, "/step/begin", Some(&service.token), "", begin).0,
+        200
+    );
+    assert!(!run.is_idle(std::time::Duration::ZERO));
+    // The run's own chats are the source's alone.
+    assert_eq!(
+        super::sessions_of("run_fork_follow"),
+        ["session-fork-source"]
+    );
+    unregister("session-fork-source");
+    assert!(super::run_for("session-fork-branch").is_none());
+    // The chat follows a new run: the fork of the first one is not on it.
+    let next = run_in(&folder, &base.join("store-next"), "run_fork_follow_next");
+    register("session-fork-source", next.clone());
+    assert!(
+        super::run_for("session-fork-branch").is_none(),
+        "a fork of the ended run follows the chat's next run"
+    );
+    unregister("session-fork-source");
+}
+
 /// The token is checked on the headers, before any body is read: a request
 /// without one that announces a large body is answered at once, and the
 /// one route open without a token reads no more than a ticket.

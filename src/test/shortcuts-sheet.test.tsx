@@ -15,6 +15,18 @@ describe("the shortcuts sheet (D7)", () => {
     expect(keyCaps(["shift", "Enter"], false)).toEqual(["Shift", "Enter"]);
   });
 
+  it("lists the two spaces with the chord the keyboard reads, on each platform", () => {
+    const spaces = (mac: boolean) => {
+      const entries = shortcutGroups(mac).flatMap((group) => group.shortcuts);
+      return ["Chat space", "Code space"].map((label) => {
+        const entry = entries.find((one) => one.label === label);
+        return keyCaps(entry?.keys ?? [], mac).join(" ");
+      });
+    };
+    expect(spaces(true)).toEqual(["⌥ ⌘ ←", "⌥ ⌘ →"]);
+    expect(spaces(false)).toEqual(["Alt Shift ←", "Alt Shift →"]);
+  });
+
   it("lists the shortcuts the window binds, grouped", () => {
     const groups = shortcutGroups();
     expect(groups.map((group) => group.title)).toEqual(["General", "Tabs", "Chat", "Studio"]);

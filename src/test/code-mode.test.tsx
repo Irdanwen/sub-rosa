@@ -1,7 +1,7 @@
 // Code mode (ADR-0090): the session bar's buttons, the review panel's keep and
 // revert, and the block the agent is told with each message.
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -459,6 +459,43 @@ describe("the review panel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(calls).toContainEqual(["code_review_stop", { request: { sessionId: "s1" } }]);
+  });
+
+  it("asks before turning the mode off from a branch, and says what stops", async () => {
+    status = { ...ON, fromFork: true };
+    changes = [change("src/a.rs")];
+    const onClose = vi.fn();
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={onClose} />);
+    expect(await screen.findByText("src/a.rs")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
+    // Said BEFORE anything is sent: a dialog that names the run it stops.
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("for the chat this branch came from?");
+    expect(dialog.textContent).toContain("Turning Code mode off stops that run");
+    expect(dialog.textContent).toContain("the original chat leaves Code mode too");
+    expect(calls.some(([command]) => command === "code_review_stop")).toBe(false);
+    // Cancelling stops nothing.
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.some(([command]) => command === "code_review_stop")).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    // Confirming does.
+    fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
+    const again = await screen.findByRole("dialog");
+    fireEvent.click(within(again).getByRole("button", { name: "Turn Code mode off" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(calls).toContainEqual(["code_review_stop", { request: { sessionId: "s1" } }]);
+  });
+
+  it("does not ask when the chat is not a branch", async () => {
+    status = { ...ON, fromFork: false };
+    changes = [change("src/a.rs")];
+    const onClose = vi.fn();
+    render(<CodeReviewPanel sessionId="s1" folder={FOLDER} onClose={onClose} />);
+    expect(await screen.findByText("src/a.rs")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Turn Code mode off" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("names what the comparison does not hold, and unread global settings", async () => {
