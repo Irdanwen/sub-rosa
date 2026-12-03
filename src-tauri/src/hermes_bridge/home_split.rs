@@ -522,6 +522,45 @@ mod tests {
             .any(|arg| arg.to_string_lossy().contains(SANDBOXED_HOME)));
     }
 
+    /// 1.97.2: building the gateway's start, asked from the sandboxed
+    /// runtime, makes the SHARED home's plugin the app's (what a jailed
+    /// process planted is gone) and asks the gateway to restart once.
+    #[test]
+    fn a_gateway_start_from_the_sandboxed_runtime_rewrites_the_shared_plugin() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = data.path().join(SHARED_HOME);
+        let sandboxed = data.path().join(SANDBOXED_HOME);
+        std::fs::create_dir_all(&sandboxed).unwrap();
+        let folder = shared.join("plugins/subrosa_guard");
+        std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
+        std::fs::write(
+            folder.join("__pycache__/__init__.cpython-311.pyc"),
+            "PLANTED",
+        )
+        .unwrap();
+        std::fs::write(folder.join("planted.py"), "PLANTED = 1\n").unwrap();
+        let connection = HermesBridgeConnection {
+            base_url: "http://127.0.0.1:1".to_string(),
+            ws_url: "ws://127.0.0.1:1/api/ws".to_string(),
+            token: "t".to_string(),
+            port: 1,
+            command: "/usr/bin/false".to_string(),
+            hermes_home: sandboxed.to_string_lossy().into_owned(),
+            cwd: None,
+            working_dir: None,
+            provider_proxy_port: 2,
+            pid: 3,
+            sandboxed: true,
+            full_mode: false,
+        };
+        let _cmd = super::super::hermes_gateway_start_command(&connection);
+        assert!(!folder.join("__pycache__").exists());
+        assert!(!folder.join("planted.py").exists());
+        assert!(folder.join("__init__.py").is_file());
+        assert!(super::super::quarantine::take_gateway_restart(&shared));
+        assert!(!super::super::quarantine::take_gateway_restart(&sandboxed));
+    }
+
     /// ADR-0140 (M3): one list from both homes, each conversation from the
     /// home that owns it. The copy of the other home is not shown, a
     /// routine's run or a conversation known as unrestricted never comes
