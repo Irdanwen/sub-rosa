@@ -209,6 +209,53 @@ pub fn name_count(path: &Path) -> Option<u64> {
     Some(links_at(path, &meta))
 }
 
+/// Whether the file at `path` is one whose names cannot be counted: under
+/// Windows a regular file that no handle can be opened on to ask (the
+/// attributes alone, every sharing allowed), which is only so when the
+/// system denies even that. Its names are then unknown, so it is taken as a
+/// secret, as an index that could not list the project is (L365): nothing
+/// that cannot be opened for its attributes could be read by the app
+/// either, so closing it costs nothing. Never so elsewhere, where `nlink`
+/// is asked of the metadata already held.
+#[must_use]
+pub fn names_unknown(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let stat = match std::fs::metadata(path) {
+            Ok(meta) => Stat::File(meta.is_file()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Stat::File(false),
+            // Denied even its attributes: its names are unknown.
+            Err(_) => Stat::Denied,
+        };
+        names_unknown_for(stat, || handle::of(path).is_some())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// What the system said of a path's attributes.
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy)]
+enum Stat {
+    /// Its metadata, whether it is a regular file.
+    File(bool),
+    /// Its attributes were refused.
+    Denied,
+}
+
+/// The decision of [`names_unknown`]: attributes refused, or a regular file
+/// whose handle was not opened. `opened` is asked only of a regular file.
+#[cfg(any(windows, test))]
+fn names_unknown_for(stat: Stat, opened: impl FnOnce() -> bool) -> bool {
+    match stat {
+        Stat::Denied => true,
+        Stat::File(is_file) => is_file && !opened(),
+    }
+}
+
 /// The identity of the file `path` names, when it has more than one name.
 #[must_use]
 pub fn shared_id(path: &Path) -> Option<(u64, u64)> {
@@ -466,7 +513,7 @@ pub fn file_is_secret(root: &Path, relative: &Path, home: &Path) -> bool {
         return true;
     }
     let Some(id) = shared_id(&real) else {
-        return false;
+        return names_unknown(&real);
     };
     let index = for_root(&root);
     !index.complete || secret_named_by(id, Some(&index), home).is_some()
@@ -912,6 +959,61 @@ mod names_tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().canonicalize().unwrap();
         (tmp, root)
+    }
+
+    #[test]
+    fn a_regular_file_that_cannot_be_asked_for_its_names_is_taken_as_a_secret() {
+        // The decision, on every system: a file, no handle opened.
+        assert!(names_unknown_for(Stat::File(true), || false));
+        assert!(!names_unknown_for(Stat::File(true), || true));
+        assert!(names_unknown_for(Stat::Denied, || true));
+        // Not a regular file (a folder, a missing one): nothing to count,
+        // and the handle is never asked.
+        assert!(!names_unknown_for(Stat::File(false), || panic!("asked")));
+        // A readable file is never taken so, and nothing is asked off
+        // Windows.
+        let (_tmp, root) = folder();
+        std::fs::write(root.join("open.txt"), b"1").unwrap();
+        assert!(!names_unknown(&root.join("open.txt")));
+        assert!(!names_unknown(&root.join("missing.txt")));
+        assert!(!names_unknown(&root));
+        assert!(!file_is_secret(
+            &root,
+            Path::new("open.txt"),
+            &root.join("home")
+        ));
+    }
+
+    /// The call site, on the system that has the case: a file whose
+    /// attributes the system refuses (a denying ACL entry) is a secret.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_denied_even_its_attributes_is_a_secret_under_windows() {
+        let (_tmp, root) = folder();
+        let file = root.join("closed.txt");
+        std::fs::write(&file, b"1").unwrap();
+        let denied = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(["/deny", "*S-1-1-0:(RA)"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        assert!(denied, "icacls denied nothing");
+        assert!(names_unknown(&file));
+        assert!(file_is_secret(
+            &root,
+            Path::new("closed.txt"),
+            &root.join("home")
+        ));
+        // Given back, it is an ordinary file again.
+        let _ = std::process::Command::new("icacls")
+            .arg(&file)
+            .args(["/remove:d", "*S-1-1-0"])
+            .output();
+        assert!(!file_is_secret(
+            &root,
+            Path::new("closed.txt"),
+            &root.join("home")
+        ));
     }
 
     #[test]
