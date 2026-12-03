@@ -44,8 +44,9 @@ recognised at a glance.
    graphics drivers of Intel machines, and Ctrl Shift arrows select by word in
    every Windows and Linux text field, so each was refused). It acts
    with the focus in the message box (no field uses the chord), is in each
-   button's tooltip and in the shortcuts sheet. On Linux a desktop may
-   still take a chord first; the switch is the way then.
+   button's tooltip and in the shortcuts sheet. Alt Shift can still be taken
+   first by the keyboard layout switch (see the final addendum, where the risk
+   and the chord to fall back on are written); the switch is the way then.
 6. **The fork of a chat in Code mode** (the defect of C4.1b, ADR-0146 fourth
    pass). The runtime makes the branch in its run's own home; the list of chats
    reads the two homes only, so the window failed before Rust was told. The
@@ -221,3 +222,97 @@ ones. None of it changes the decision.
   web client's suite waits for what it shows, with a ceiling no machine reaches.
 
 What stays open: nothing here was seen on a real screen or a real iPhone.
+
+## Addendum 2026-12-03 (final pass): the Alt Shift risk is written, the glue is run, and the tests say how they kill
+
+The last independent audit closed the lot at 9.5 with four low defects. None of
+it changes the decision.
+
+### The risk of Alt Shift off the Mac, and the chord to fall back on
+
+The chord Alt Shift with an arrow was chosen because the two others are worse
+(Ctrl Alt turns the screen under Intel graphics drivers, Ctrl Shift selects by
+word in every text field of Windows and Linux). It is a compromise, and its
+risk is this:
+
+- **Windows.** When two keyboard layouts are installed, Alt Shift is the
+  system's own shortcut to change layout (Settings, Time and language, Typing,
+  Advanced keyboard settings, Language bar hot keys). Microsoft does not
+  document when it fires. Reports describe it as firing on release, which
+  would leave an arrow pressed between the two keys unharmed, but that was
+  neither proved from a source of Microsoft's nor measured here. Alt Shift with
+  an arrow is documented only as moving a Start tile or a taskbar icon that has
+  the focus, which does nothing in the window.
+- **Linux.** GNOME and KDE bind no Alt Shift arrow by default. The XKB option
+  `grp:alt_shift_toggle` (usual for Russian, Greek and other layouts) changes
+  the layout on Alt Shift, and may do so before the arrow arrives.
+- **If the risk is real**, the chord to fall back on is Ctrl PageUp and
+  Ctrl PageDown: no text selection, no layout switch. It has to be checked
+  against the tab shortcuts of the webview first, or the chord made
+  configurable. It is not adopted now, because nothing shows the risk is real
+  and each alternative costs a chord that a field already uses.
+- **Who checks.** Nobody has pressed it on a PC with two layouts. The test is
+  in the person's list of trials (the Windows trial, step 9, and the space
+  trial, step 4, for Linux with `grp:alt_shift_toggle`), with what to note and
+  the fallback.
+- The keyboard off the Mac is now run end to end: the window says it is
+  Windows or Linux, and the real sidebar and the real sheet read their own
+  platform with no argument given by hand (`code-space.test.tsx`, "the keyboard
+  on Windows" and "on Linux"). It holds that the chord is Alt Shift and
+  nothing else (Super in it, the Mac's chord, a Ctrl held, a lone modifier),
+  that the page's default is taken, and that the tooltips and the sheet name
+  the chord that is read.
+
+### The glue of the running app is run, for what can be
+
+A command takes the app's handle, which only a running app has. Rather than
+read the text of its lines (a test that kills a mutant by saying what a line
+says), the data folder is now the one thing the handle brings, and everything
+after it is given to a function a test calls:
+
+- `code_review_status` and `code_review_changes` each read the app's data
+  folder once and call `load_status(&base, session_id)`: the store of that chat
+  (refused when blank), its record, and the status told from that record with
+  `told_fork_in`. The test runs it on a folder of its own (`from_fork` for an
+  active fork only, the source and another chat not told, the record read for
+  the chat asked, a blank chat refused).
+- `take_in` and `give_back` take what they need from the app through a `Seam`
+  (the table of both homes' readers, the admin script over a Python and that
+  table). `take_in_via` and `give_back_via` hold everything else, including
+  the guard of the give back (nothing prepared, asked or moved for a home that
+  took no conversation in, by the mark of the take in). The tests give a seam
+  of their own and check the homes the readers were asked for, the Python and
+  the table the admin script was made over, a table never emptier than asked,
+  and that readers or preparations that fail end the hand over before any home
+  is asked.
+- What stays unrun is one line per command (`data_dir(&app)?`, the call of
+  `load_status`) and the two lines of `Seam::of`. They are held by reading, and
+  counted as such below.
+
+### What a test kills, said apart
+
+A mutant can be killed two ways, and the two are no longer added together:
+
+- **by execution**: a test runs the changed code and fails on its behaviour;
+- **by reading**: a test reads the text of the source (`include_str!`) and
+  fails because a line is no longer there. It holds what a line says and
+  nothing else: a rewrite that means the same fails it, and a fault on a line
+  not listed passes it.
+
+The tests that kill by reading are named, so the number is not inflated:
+`the_two_commands_that_report_a_status_read_it_through_one_function`
+(`code_review/branch_tests.rs`) and
+`the_glue_of_the_running_app_says_what_it_is_held_to_say`
+(`hermes_bridge/code_runtime_wiring_tests.rs`). The pass-5 report said that no
+mutant survived; that was true of the two kinds added together and false of
+execution alone (M1 to M4, M7 and M9 survived execution). The final campaign
+counts them apart: 17 Rust and 13 TypeScript mutants killed by execution
+(M1 to M4, M7, M9 and K2, K5, K6, K7 among them, none of which a test ran
+before), and 7 Rust mutants killed by reading only (the unrunnable line of
+each command, and the lines of `Seam::of` and of the give back's preparation).
+Ten more killed by reading come from pass 5 and were not rerun. The full
+report is `_pilot/x2/rapport-fin.md`.
+
+What stays open: the chord on a real PC with two layouts, and on Linux with
+`grp:alt_shift_toggle`; nothing here was seen on a real screen or a real
+iPhone.
