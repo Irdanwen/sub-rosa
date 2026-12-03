@@ -525,7 +525,20 @@ fn a_data_folder_in_the_working_folder_is_refused() {
             .join("data")
     );
     assert!(!checked.to_string_lossy().starts_with(r"\\?\"));
-    assert!(checked_data_dir(&outside.path().join("gone/../x"), Some(&working)).is_err());
+    let dotted = checked_data_dir(&outside.path().join("gone/../x"), Some(&working));
+    if cfg!(windows) {
+        // Windows reads `gone/..` lexically before it looks (measured on the
+        // PC: the folder that is not there is not a hole in the path), so the
+        // name is `x` beside `work`, and it is taken as written.
+        assert_eq!(
+            dotted.unwrap(),
+            crate::code::repo_git::canonical(outside.path())
+                .unwrap()
+                .join("x")
+        );
+    } else {
+        assert!(dotted.is_err());
+    }
 }
 
 #[test]
