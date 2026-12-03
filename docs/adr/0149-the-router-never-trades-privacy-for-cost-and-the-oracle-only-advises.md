@@ -321,3 +321,23 @@ and serves the operator's real public catalog and price table.
   Only `kimi-k2-7-code` did either. Whether the model or something before the
   guard drops those fields was not settled (a patch streamed in small fragments
   reaches the runtime whole).
+
+## Addendum 2026-12-03: every model the app chooses alone is still served
+
+The operator stopped serving `kimi-k2-7-code` (the router's edit and verdict
+rules) and `nvidia-nemotron-3-nano-30b-a3b` (the dictation cleanup). A
+recount of every id the app picks without the person (catalog read free, no
+key) found these two, three Studio ids in the known list, and six test cases.
+
+- **The router's replacement keeps the privacy tier.** `kimi-k2-7-code` becomes
+  `kimi-k2-6`: private like the model it replaces, $0.41 and $1.93 per million
+  tokens. A replacement never trades privacy for cost, which is this ADR's rule.
+  A test (`every_model_the_rules_name_is_in_the_frozen_served_list`) keeps every
+  rule's model inside `scripts/served-models.json`.
+- **A choice made by the app alone is an ordered list, never one id.** The
+  dictation cleanup reads a private, standard-tier list against the catalog the
+  sidecar serves and passes over a copy served with a lesser privacy. When
+  nothing on the list is served the operator refuses by naming the model: a
+  clear error, never a silent switch to another model.
+- **The guard is `scripts/served_models_check.py`** (network, no key;
+  `--offline` checks the frozen list against the code). It is not a CI test.

@@ -1,6 +1,10 @@
 //! June API client. The Tauri side calls the backend for every metered
 //! action; provider keys live there, never here.
 
+// Declared here, not in lib.rs, which is held under 2000 lines.
+#[path = "dictation_cleanup_model.rs"]
+pub(crate) mod dictation_cleanup_model;
+
 use crate::{
     carpe_diem::{
         cache_stats::TurnUsage as CacheTurnUsage,
@@ -395,7 +399,7 @@ fn normalized_language(language: Option<&str>) -> Option<&str> {
 }
 
 pub async fn cleanup_text(params: DictateCleanupRequestParams) -> Result<String, AppError> {
-    let model = crate::dictation_cleanup_model::resolve().await;
+    let model = dictation_cleanup_model::resolve().await;
     let send_venice_api_key = model_accepts_venice_api_key(&model);
     let body = DictateCleanupBody {
         session_id: params.session_id,
