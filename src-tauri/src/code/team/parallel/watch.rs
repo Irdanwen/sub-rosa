@@ -328,19 +328,13 @@ fn worktree_rule(name: &str) -> bool {
 /// read): the caller treats that as a failure to check, never as nothing.
 pub fn git_print(common_dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
-    for name in [
-        "config",
-        "config.worktree",
-        "HEAD",
-        "packed-refs",
-        "shallow",
-        "commondir",
-    ] {
+    for name in ["config", "config.worktree", "HEAD", "shallow", "commondir"] {
         print_entry(&common_dir.join(name), name, &mut out, 0)?;
     }
     for folder in ["info", "hooks", "objects/info", "refs", "modules"] {
         print_entry(&common_dir.join(folder), folder, &mut out, 0)?;
     }
+    print_packed_refs(&common_dir.join("packed-refs"), &mut out)?;
     // A linked worktree's folder is read for its rule files alone: its index
     // and its logs are the app's own git's.
     let worktrees = common_dir.join("worktrees");
@@ -356,6 +350,45 @@ pub fn git_print(common_dir: &Path) -> Result<BTreeMap<String, String>, String> 
         }
     }
     Ok(out)
+}
+
+/// The packed refs entry by entry (`packed-refs:<ref>` is the commit), never
+/// as one file: the app's own moves are excused by the ref they moved, and
+/// every other packed ref that is added, changed or taken away is seen.
+fn print_packed_refs(path: &Path, out: &mut BTreeMap<String, String>) -> Result<(), String> {
+    let text = match std::fs::read(path) {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(limit(
+                &format!("a file cannot be read ({error})"),
+                "packed-refs",
+            ))
+        }
+    };
+    let mut last: Option<String> = None;
+    for line in text.lines() {
+        if line.starts_with('#') {
+            continue;
+        }
+        if let Some(peeled) = line.strip_prefix('^') {
+            // The commit an annotated tag points to belongs to its entry.
+            if let Some(key) = &last {
+                if let Some(value) = out.get_mut(key) {
+                    value.push('^');
+                    value.push_str(peeled);
+                }
+            }
+            continue;
+        }
+        let Some((oid, name)) = line.split_once(' ') else {
+            return Err(limit("a packed ref cannot be read", "packed-refs"));
+        };
+        let key = format!("packed-refs:{name}");
+        put(out, &key, oid.to_string())?;
+        last = Some(key);
+    }
+    Ok(())
 }
 
 fn limit(what: &str, name: &str) -> String {
@@ -622,20 +655,24 @@ pub fn escapes(
     let mut moved: Vec<String> = if merges_made(root) == marks.merges {
         Vec::new()
     } else {
-        vec![marks.main_ref.clone(), "packed-refs".to_string()]
+        vec![
+            marks.main_ref.clone(),
+            format!("packed-refs:{}", marks.main_ref),
+        ]
     };
     // The refs the app's own git made, moved or dropped meanwhile (another
     // card's tree made, committed on or cleared), and the turn's own branch
     // (it is the tree's own).
     let app_moved = refs_since(root, marks.app_refs);
-    if !app_moved.is_empty() {
-        moved.push("packed-refs".to_string());
-        moved.extend(app_moved);
+    for name in app_moved {
+        moved.push(format!("packed-refs:{name}"));
+        moved.push(name);
     }
     if let Some(branch) =
         super::layout::task_of(root, own).and_then(|id| super::layout::branch_of(&id))
     {
         moved.push(format!("refs/heads/{branch}"));
+        moved.push(format!("packed-refs:refs/heads/{branch}"));
     }
     let moved: Vec<&str> = moved.iter().map(String::as_str).collect();
     let git = match git_print(&common_dir(root)) {

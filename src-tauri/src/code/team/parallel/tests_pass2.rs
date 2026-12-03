@@ -606,3 +606,55 @@ async fn a_serialization_of_a_card_with_nothing_left_is_refused_and_said() {
     let error = decided.unwrap_err();
     assert_eq!(error.code, "code_team_serialize_no_budget", "{error:?}");
 }
+
+/// The app moving its own refs excuses those refs alone: a foreign ref slipped
+/// into `packed-refs` at the same time is still seen, entry by entry.
+#[tokio::test]
+async fn a_foreign_packed_ref_is_seen_while_the_app_moves_its_own() {
+    if skip() {
+        return;
+    }
+    let b = bench(
+        &[
+            card("alpha", &["src/a.rs"], 5.0),
+            card("bravo", &["src/b.rs"], 5.0),
+        ],
+        2,
+    )
+    .await;
+    let ids = card_ids(&b.pool, &b.mandate).await;
+    let a = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[0])
+        .await
+        .unwrap();
+    let c = trees::ensure(&b.pool, &b.data, &b.mandate, &ids[1])
+        .await
+        .unwrap();
+    let scope = vec!["src/a.rs".to_string()];
+    let marks = watch::take(&b.data, &b.root, &a.path(), &[], "refs/heads/main").unwrap();
+    // The app commits on the other card's branch, and packs that ref.
+    write(&c.path(), "src/b.rs", "pub fn b() -> u32 { 20 }\n");
+    trees::commit_work(&b.data, &c, "work").unwrap();
+    let tip = sh(&b.root, &["rev-parse", &format!("refs/heads/{}", c.branch)]);
+    let packed = b.root.join(".git/packed-refs");
+    std::fs::write(&packed, format!("{tip} refs/heads/{}\n", c.branch)).unwrap();
+    let look = || watch::escapes(&b.data, &b.root, &a.path(), &scope, &[], &marks).unwrap();
+    assert_eq!(
+        look().escapes,
+        vec![],
+        "the app's own packed ref is its own"
+    );
+    // The task slips a foreign ref in beside it.
+    std::fs::write(
+        &packed,
+        format!("{tip} refs/heads/{}\n{tip} refs/heads/foreign\n", c.branch),
+    )
+    .unwrap();
+    let seen = look();
+    assert!(
+        seen.escapes.iter().any(|e| e.place == "git"
+            && e.names
+                .contains(&"packed-refs:refs/heads/foreign".to_string())),
+        "{:?}",
+        seen.escapes
+    );
+}
