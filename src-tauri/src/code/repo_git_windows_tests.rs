@@ -150,8 +150,8 @@ fn a_configuration_file_is_given_to_git_by_its_plain_path() {
     let file = verbatim.join("identity-config");
     std::fs::write(&file, "[user]\n\tname = Someone\n").unwrap();
     // The spelling itself.
-    assert!(!plain(&file).to_string_lossy().starts_with(r"\\?\"));
-    assert_eq!(plain(&file).canonicalize().unwrap(), file);
+    assert!(!plain_path(&file).to_string_lossy().starts_with(r"\\?\"));
+    assert_eq!(plain_path(&file).canonicalize().unwrap(), file);
     // What git is given, and what git makes of it.
     let command = base(Some(&file), &[], &Jail::none());
     let given = command

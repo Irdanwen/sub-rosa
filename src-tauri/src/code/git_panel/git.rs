@@ -210,7 +210,7 @@ fn write_identity(
 ) -> Result<PathBuf, AppError> {
     // Plain: git opens these by the path written in the variable and the
     // file below, and does not open a verbatim one (L362).
-    let dir = repo_git::plain(data).join("code-git-panel");
+    let dir = repo_git::plain_path(data).join("code-git-panel");
     std::fs::create_dir_all(&dir).map_err(|error| failed(error.to_string()))?;
     #[cfg(unix)]
     {

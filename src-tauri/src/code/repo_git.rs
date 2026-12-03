@@ -127,7 +127,7 @@ fn base(global_config: Option<&Path>, overrides: &[(String, String)], jail: &Jai
         .stdin(Stdio::null());
     command.env(
         "GIT_CONFIG_GLOBAL",
-        global_config.map_or_else(|| PathBuf::from(null_device()), plain),
+        global_config.map_or_else(|| PathBuf::from(null_device()), plain_path),
     );
     let mut all: Vec<(String, String)> = NEUTRAL
         .iter()
@@ -251,7 +251,7 @@ pub(crate) fn canonical(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
 /// does not open a file by a verbatim path, and answers "unknown error
 /// occurred while reading the configuration files" (L362). Unchanged on
 /// other systems.
-pub(crate) fn plain(path: &Path) -> PathBuf {
+pub(crate) fn plain_path(path: &Path) -> PathBuf {
     dunce::simplified(path).to_path_buf()
 }
 
