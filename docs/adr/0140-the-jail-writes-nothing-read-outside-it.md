@@ -2158,3 +2158,30 @@ its M3 essay still prints a made-up session not held, because it asks the
 general rule directly, which a run's proxy no longer uses (the run's proxy
 itself, tested, refuses it); its B1 essay shows the `/reload-mcp` limit,
 left for later with the oversized export (`_pilot/suivis.md`).
+
+## Addendum 2026-12-03: kept tool outputs are copied out; the admin answer is bounded (L307, L73)
+
+**A run's kept tool outputs (L307).** A jailed run of the CLI keeps a long tool
+result in `<run's temp folder>/hermes-results/<call id>.txt`, and the folder is
+removed at the end of the run. Before it goes, `code::guard::output_keep` copies
+the files to `<data>/code-cli/outputs/<run folder's name>/` (private) and the CLI
+says where on its error stream. Of the two options (copy, or tell the person the
+file goes), copying was chosen because the person loses nothing, and it is as
+safe as the alternative because of how it reads: only the run's own folder, by
+listing it, never a path the runtime reported (the agent writes there, and an
+event's path is text it could shape); every folder on the way and every file
+opened without following a link (`confined::Root`); regular files only, with a
+name the runtime gives (`[A-Za-z0-9_.-]`, `.txt`); each file at most 16 MiB, 200
+files and 128 MiB a run; a copy never replaces a file; the last 20 runs' copies
+kept. What is left out is said, never cut. The event's `path` still names the
+run's folder, which is gone: it is the agent's path during the run, and the
+copy's folder is what the person is told.
+
+**The admin answer is bounded (L73).** The answer of an admin call (a run's
+whole conversation for `export_session`) was read whole into memory. It is now
+read within 64 MiB (the runtime's import takes 5 MiB a session and an export
+holds 64 at most): past it the call fails with a clear, translated sentence, and
+a give back that meets it keeps the run's home as every other failure does.
+A conversation that large is never taken back by retrying, so the home stays
+and its retry at each start stays too: left for later, with the cost of a
+conversation never returning being a person's to read, not lost.

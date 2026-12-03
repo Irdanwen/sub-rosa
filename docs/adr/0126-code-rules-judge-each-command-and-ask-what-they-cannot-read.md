@@ -5968,3 +5968,14 @@ returns one only when it answers more strictly than the stack. The secret
 files' rules never read them, they cannot name `secret_file` or `*`, and
 an ask they cause is not offered "always". Decisions 1 to 12 are otherwise
 unchanged.
+
+## Addendum 2026-12-03: a file whose names cannot be asked is a secret under Windows (L365)
+
+Under Windows the other names of a file are asked of an open handle
+(attributes only, every sharing allowed). A regular file on which no handle
+could be opened counted for one name, which let a second name of a secret
+slip by. `secret_index::names_unknown` now says so, and `file_is_secret` takes
+such a file, and a path whose attributes the system refuses, as a secret.
+Failing closed is without risk here: a file that cannot be opened even for its
+attributes cannot be read by the app either, so the person loses nothing. It
+asks nothing off Windows, where `nlink` comes with the metadata already held.

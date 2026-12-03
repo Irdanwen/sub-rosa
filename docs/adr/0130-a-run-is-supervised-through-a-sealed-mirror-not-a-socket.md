@@ -1056,3 +1056,32 @@ nothing (unknown) for anything else, a failed write included.
 - **The revoke confirmation takes the keyboard (L132)** from
   `useModalFocus`: focus on "Keep it", Tab stays, Escape keeps the key,
   focus returns to the button that asked.
+
+## Addendum 2026-12-03: approval rows keep no retention yet (L104)
+
+`code_approval_requests`, `code_approval_decisions` and `code_approval_verdicts`
+have no age limit. This is a decision, not an oversight, and no sweep is added
+for the first release:
+
+- **They are small and bounded by the person's own use.** A row is about half
+  a kilobyte, a request leaves three of them (request, decision, verdict), and
+  an approval is a person's click: a hundred a day is about 55 MB a year of
+  the account's 5 GiB, far below what the runs' mirrors and the files weigh.
+- **A sweep touches what protects the person.** The verdict of a decision and
+  its nonce are what keeps a decision from being applied twice ("a nonce that
+  served once never serves again"). Deleting them is safe only once the
+  decision's own `expires_at` has passed by a margin every device's clock
+  respects, and the request and decision rows are synchronised, so a deletion
+  is a tombstone that must reach the phone before the phone is allowed to
+  send the same decision again. That is a change to the replay rule and to the
+  synchronisation together, to be made with its own audit, not squeezed in
+  before a release.
+- **What would end the question.** A measure of the rows' weight in the quota
+  (the account storage card already counts them) above a share of the quota
+  chosen then. Until it is read, the rows stay; a person who wants them gone
+  removes the run's mirror, which does not touch the verdicts.
+
+The order of a future sweep is fixed here so it is not re-decided: requests
+and decisions closed for more than 30 days and past their expiry by a day,
+deleted with their tombstones; verdicts and nonces last, after both are gone
+from every device that holds them.
