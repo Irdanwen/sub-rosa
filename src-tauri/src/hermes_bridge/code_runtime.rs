@@ -87,7 +87,7 @@ const IMPORTED_MARK: &str = ".subrosa-imported";
 pub(crate) mod code_handoff;
 #[path = "code_runtime_seam.rs"]
 mod seam;
-use self::seam::{give_back_via, take_in_via, GiveBackParts, ReaderTable, Seam};
+use self::seam::{give_back_via, take_in_via, GiveBackParts, Seam};
 
 /// One live Code mode runtime.
 struct CodeRuntime {

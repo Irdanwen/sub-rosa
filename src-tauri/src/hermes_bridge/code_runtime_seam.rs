@@ -14,9 +14,15 @@ pub(super) type ReaderTable = Vec<(PathBuf, PathBuf)>;
 /// a test runs everything around them with its own (X2, final, B-f); the
 /// only lines no test can run are the two in [`Seam::of`].
 pub(super) struct Seam<'a> {
-    pub(super) readers: Box<dyn Fn(&Homes<'_>) -> Result<ReaderTable, AppError> + Send + Sync + 'a>,
-    pub(super) admin: Box<dyn Fn(&Path, ReaderTable) -> Admin + Send + Sync + 'a>,
+    pub(super) readers: ReadersOf<'a>,
+    pub(super) admin: AdminOver<'a>,
 }
+
+/// Asks for the table of readers of the two homes a move is between.
+type ReadersOf<'a> = Box<dyn Fn(&Homes<'_>) -> Result<ReaderTable, AppError> + Send + Sync + 'a>;
+
+/// Makes the admin script over a Python and a table of readers.
+type AdminOver<'a> = Box<dyn Fn(&Path, ReaderTable) -> Admin + Send + Sync + 'a>;
 
 #[cfg(target_os = "macos")]
 impl<'a> Seam<'a> {

@@ -11,6 +11,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
+use super::seam::ReaderTable;
 use super::*;
 use crate::hermes_bridge::home_split;
 
