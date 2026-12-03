@@ -361,7 +361,9 @@ fn every_git_of_the_panel_carries_the_forced_keys() {
         assert_eq!(last("core.hooksPath"), Some(null));
         assert_eq!(
             envs["GIT_CEILING_DIRECTORIES"],
-            bench.repo.parent().unwrap().to_string_lossy()
+            // The plain spelling git takes (the bench's own is verbatim
+            // under Windows, where `canonicalize` made it).
+            crate::code::repo_git::plain_path(bench.repo.parent().unwrap()).to_string_lossy()
         );
         assert_eq!(envs["GIT_DIR"], location.git_dir.to_string_lossy());
         assert_eq!(envs["GIT_WORK_TREE"], location.toplevel.to_string_lossy());
