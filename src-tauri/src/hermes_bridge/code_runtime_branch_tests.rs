@@ -999,3 +999,240 @@ fn the_give_back_carries_the_secret_mark_into_the_sandboxed_home() {
     assert_eq!(lives().as_deref(), Some("?"));
     marks::forget(&[SRC]);
 }
+
+// ---- what a hand over takes from the running app, given to it (X2, final, B-f) ----
+
+/// What the fake [`Seam`] was asked: the homes the readers were asked for,
+/// and the Python and table the admin script was made over.
+#[derive(Default)]
+struct SeamAsked {
+    readers_for: Mutex<Vec<(PathBuf, PathBuf, PathBuf)>>,
+    admin_over: Mutex<Vec<(PathBuf, ReaderTable)>>,
+}
+
+const PYTHON: &str = "/py/python";
+const SANDBOXED_READER: &str = "/sb-reader";
+
+fn seam_of<'a>(held: &'a Arc<Held>, asked: &'a Arc<SeamAsked>, readers_fail: bool) -> Seam<'a> {
+    let for_readers = asked.clone();
+    let for_admin = asked.clone();
+    Seam {
+        readers: Box::new(move |homes| {
+            for_readers.readers_for.lock().unwrap().push((
+                homes.sandboxed.to_path_buf(),
+                homes.home.to_path_buf(),
+                homes.reader.to_path_buf(),
+            ));
+            if readers_fail {
+                return Err(AppError::new("hermes_sandboxed_reader_unavailable", "no"));
+            }
+            Ok(readers_of(homes, PathBuf::from(SANDBOXED_READER)))
+        }),
+        admin: Box::new(move |python, table| {
+            for_admin
+                .admin_over
+                .lock()
+                .unwrap()
+                .push((python.to_path_buf(), table));
+            held.admin()
+        }),
+    }
+}
+
+/// A hand over asks for the readers of the homes it moves between, makes its
+/// admin script over the Python it was given and over THAT table (the two
+/// homes, each under its reader), and then moves the conversation. Kills the
+/// hand over that makes its admin script over no readers (M9), over another
+/// home's, or never asks.
+#[test]
+fn a_hand_over_makes_its_admin_script_over_the_readers_of_its_homes() {
+    let moved = moved();
+    let held = Held::new(&[(&moved.sandboxed, chat(SRC, None, "hello"))]);
+    let asked = Arc::new(SeamAsked::default());
+    block_on(take_in_via(
+        &seam_of(&held, &asked, false),
+        moved.data.path(),
+        &moved.homes(),
+        Path::new(PYTHON),
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    assert_eq!(
+        *asked.readers_for.lock().unwrap(),
+        [(
+            moved.sandboxed.clone(),
+            moved.home.clone(),
+            moved.reader.clone()
+        )]
+    );
+    assert_eq!(
+        *asked.admin_over.lock().unwrap(),
+        [(
+            PathBuf::from(PYTHON),
+            readers_of(&moved.homes(), PathBuf::from(SANDBOXED_READER))
+        )]
+    );
+    assert!(held.holds(&moved.home, SRC));
+    assert!(moved.home.join(IMPORTED_MARK).is_file());
+}
+
+/// Readers that cannot be made end the hand over before anything moves: no
+/// admin script is made, nothing is asked of a home, no mark is written.
+#[test]
+fn a_hand_over_whose_readers_cannot_be_made_moves_nothing() {
+    let moved = moved();
+    let held = Held::new(&[(&moved.sandboxed, chat(SRC, None, "hello"))]);
+    let asked = Arc::new(SeamAsked::default());
+    let error = block_on(take_in_via(
+        &seam_of(&held, &asked, true),
+        moved.data.path(),
+        &moved.homes(),
+        Path::new(PYTHON),
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap_err();
+    assert_eq!(error.code, "hermes_sandboxed_reader_unavailable");
+    assert!(asked.admin_over.lock().unwrap().is_empty());
+    assert!(held.asked.lock().unwrap().is_empty());
+    assert!(!moved.home.join(IMPORTED_MARK).exists());
+    assert!(code_handoff::load(moved.data.path(), RUN_ID).is_none());
+}
+
+fn parts_of(moved: &Moved) -> GiveBackParts {
+    GiveBackParts {
+        sandboxed: moved.sandboxed.clone(),
+        python: PathBuf::from(PYTHON),
+        reader: moved.reader.clone(),
+    }
+}
+
+/// A give back for a home the app took no conversation into does nothing:
+/// nothing is prepared, no reader is asked for, no admin script is made, and
+/// the answer is `None`. With the mark of the take in it prepares, asks for
+/// the readers of the homes, makes the admin script over that table, and
+/// brings the conversation back. Kills the guard inverted (M7), dropped, or
+/// the one that looks at another file.
+#[test]
+fn a_give_back_prepares_nothing_for_a_home_that_took_nothing_in() {
+    let moved = moved();
+    let held = Held::new(&[(&moved.sandboxed, chat(SRC, None, "hello"))]);
+    let asked = Arc::new(SeamAsked::default());
+    let prepared = std::sync::atomic::AtomicBool::new(false);
+    let prepare = || async {
+        prepared.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(parts_of(&moved))
+    };
+    // No mark: nothing is done.
+    let nothing = block_on(give_back_via(
+        &seam_of(&held, &asked, false),
+        prepare,
+        moved.data.path(),
+        &moved.home,
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    assert!(nothing.is_none());
+    assert!(!prepared.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(asked.readers_for.lock().unwrap().is_empty());
+    assert!(asked.admin_over.lock().unwrap().is_empty());
+    assert!(held.asked.lock().unwrap().is_empty());
+    // A file of the same name that is no file is no mark either.
+    std::fs::create_dir(moved.home.join(IMPORTED_MARK)).unwrap();
+    let still = block_on(give_back_via(
+        &seam_of(&held, &asked, false),
+        || async { Ok(parts_of(&moved)) },
+        moved.data.path(),
+        &moved.home,
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    assert!(still.is_none());
+    std::fs::remove_dir(moved.home.join(IMPORTED_MARK)).unwrap();
+    // Taken in, then given back.
+    block_on(take_in_core(
+        held.admin(),
+        moved.data.path(),
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    let before = held.asked.lock().unwrap().len();
+    let returned = block_on(give_back_via(
+        &seam_of(&held, &asked, false),
+        || async {
+            prepared.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(parts_of(&moved))
+        },
+        moved.data.path(),
+        &moved.home,
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    assert!(returned.is_some());
+    assert!(prepared.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        *asked.readers_for.lock().unwrap(),
+        [(
+            moved.sandboxed.clone(),
+            moved.home.clone(),
+            moved.reader.clone()
+        )]
+    );
+    assert_eq!(
+        *asked.admin_over.lock().unwrap(),
+        [(
+            PathBuf::from(PYTHON),
+            readers_of(&moved.homes(), PathBuf::from(SANDBOXED_READER))
+        )]
+    );
+    assert!(held.asked.lock().unwrap().len() > before);
+}
+
+/// A give back that cannot prepare, or whose readers cannot be made, says so
+/// and moves nothing.
+#[test]
+fn a_give_back_that_cannot_be_prepared_moves_nothing() {
+    let moved = moved();
+    let held = Held::new(&[(&moved.sandboxed, chat(SRC, None, "hello"))]);
+    block_on(take_in_core(
+        held.admin(),
+        moved.data.path(),
+        &moved.homes(),
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap();
+    let before = held.asked.lock().unwrap().len();
+    let asked = Arc::new(SeamAsked::default());
+    let unprepared = block_on(give_back_via(
+        &seam_of(&held, &asked, false),
+        || async {
+            Err::<GiveBackParts, _>(AppError::new("hermes_bridge_sandbox_required", "no jail"))
+        },
+        moved.data.path(),
+        &moved.home,
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap_err();
+    assert_eq!(unprepared.code, "hermes_bridge_sandbox_required");
+    let unread = block_on(give_back_via(
+        &seam_of(&held, &asked, true),
+        || async { Ok(parts_of(&moved)) },
+        moved.data.path(),
+        &moved.home,
+        RunId(RUN_ID),
+        SessionId(SRC),
+    ))
+    .unwrap_err();
+    assert_eq!(unread.code, "hermes_sandboxed_reader_unavailable");
+    assert!(asked.admin_over.lock().unwrap().is_empty());
+    assert_eq!(held.asked.lock().unwrap().len(), before);
+    assert!(moved.home.join(IMPORTED_MARK).is_file());
+}

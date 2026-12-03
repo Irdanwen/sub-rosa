@@ -329,11 +329,19 @@ fn the_status_says_when_a_chat_is_a_fork() {
     assert!(!super::super::from_fork_in(data.path(), OTHER));
 }
 
+fn block_on<T>(work: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(work)
+}
+
 /// The status the window reads says `from_fork` for an active fork, and only
 /// then (X2, pass 5, M-c): a fork of a chat in Code mode is told, the same
-/// fork with Code mode inactive is not, a chat that is no fork is not, and a
-/// data folder that cannot be found tells nothing. Kills the status that
-/// never says it, that always says it, and that forgets `active`.
+/// fork with Code mode inactive is not, a chat that is no fork is not. Kills
+/// the status that never says it, that always says it, and that forgets
+/// `active`.
 #[test]
 fn the_status_is_told_from_fork_for_an_active_fork_only() {
     let data = data();
@@ -345,7 +353,7 @@ fn the_status_is_told_from_fork_for_an_active_fork_only() {
         ..INACTIVE
     };
     let told = |session: &str, status: CodeReviewStatus| {
-        super::super::told_fork_in(Some(data.path()), session, status).from_fork
+        super::super::told_fork_in(data.path(), session, status).from_fork
     };
     // An active fork.
     assert!(told(FORK, active.clone()));
@@ -354,18 +362,64 @@ fn the_status_is_told_from_fork_for_an_active_fork_only() {
     // The chat that is no fork, active.
     assert!(!told(SOURCE, active.clone()));
     assert!(!told(OTHER, active.clone()));
-    // No data folder: nothing is told, and the rest of the status is kept.
-    let kept = super::super::told_fork_in(None, FORK, active.clone());
-    assert!(!kept.from_fork);
-    assert_eq!(kept, active);
+    // The rest of the status is kept.
+    assert_eq!(
+        super::super::told_fork_in(data.path(), OTHER, active.clone()),
+        active
+    );
 }
 
-/// Both commands that report a status tell it through `with_fork`, and
-/// nothing else sets the field: a command cannot lose the confirmation of a
-/// stop by forgetting the call, which no test could otherwise see (a command
-/// takes the app's handle, which only a running app has). Kills R3 and R4.
+/// What both commands that report a status read, RUN on a data folder of the
+/// test's own (X2, final, B-f; the commands only add the app's handle to it).
+/// The chat asked is the one read and the one told: a fork of a chat in Code
+/// mode is told, on its source's record; the source is not; a chat with no
+/// record is inactive; a chat that cannot be named is refused. Kills the
+/// status read for another chat (the empty id, the wrong store), the one
+/// that never finds the folder, and the one told as inactive.
 #[test]
-fn the_two_commands_that_report_a_status_tell_it_through_one_function() {
+fn the_status_of_a_chat_is_read_and_told_on_the_folder_given() {
+    let data = data();
+    code_mode(data.path(), SOURCE, "run_aa");
+    adopt(data.path(), SOURCE, FORK).unwrap();
+    let read = |session: &str| block_on(super::super::load_status(data.path(), session));
+    // The fork reads its source's record and is told it is a fork.
+    let fork = read(FORK).unwrap();
+    assert!(fork.status.active);
+    assert!(fork.status.from_fork);
+    assert_eq!(fork.status.folder.as_deref(), Some("/p"));
+    assert_eq!(fork.store, super::super::store_in(data.path(), SOURCE));
+    assert!(fork.record.is_some());
+    // The source itself is active and no fork; spaces around the id change nothing.
+    for session in [SOURCE, " 20261201_090000_c0de01 "] {
+        let source = read(session).unwrap();
+        assert!(source.status.active, "{session:?}");
+        assert!(!source.status.from_fork, "{session:?}");
+        assert!(source.record.is_some());
+    }
+    // A chat with no Code mode: inactive, no record, no fork.
+    let other = read(OTHER).unwrap();
+    assert!(!other.status.active);
+    assert!(!other.status.from_fork);
+    assert!(other.record.is_none());
+    // A chat that is nobody's: refused, and nothing is read.
+    for blank in ["", "   "] {
+        let refused = read(blank).err().expect("a blank chat is refused");
+        assert_eq!(refused.code, "code_review_invalid");
+    }
+    // The fork of a chat whose Code mode ended is no longer told as one.
+    std::fs::remove_dir_all(data.path().join("code-review")).unwrap();
+    let gone = read(FORK).unwrap();
+    assert!(!gone.status.from_fork);
+    assert!(gone.record.is_none());
+}
+
+/// The two commands each read their status through `load_status`, on the
+/// folder the app gives, and nothing else sets the field. A test that READS
+/// the source (a command takes the app's handle, which only a running app
+/// has), so it holds the text and no more: what it kills is counted apart
+/// as killed by reading (X2, final, B-e). Kills R3 and R4.
+#[test]
+fn the_two_commands_that_report_a_status_read_it_through_one_function() {
     let source = include_str!("mod.rs");
     let body = |name: &str| {
         let from = source
@@ -378,9 +432,15 @@ fn the_two_commands_that_report_a_status_tell_it_through_one_function() {
     for command in ["code_review_status", "code_review_changes"] {
         let body = body(command);
         assert_eq!(
-            body.matches("with_fork(&app, &request.session_id,").count(),
+            body.matches("load_status(&base, &request.session_id)")
+                .count(),
             1,
-            "{command} tells from_fork through with_fork, once"
+            "{command} reads its status through load_status, once"
+        );
+        assert_eq!(
+            body.matches("data_dir(&app)?").count(),
+            1,
+            "{command} gives the app's data folder, once"
         );
         assert!(!body.contains("from_fork ="), "{command} sets it by hand");
     }

@@ -516,7 +516,7 @@ fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
     );
     held(
         &runtime,
-        "let homes = Homes {\n sandboxed: &sandboxed,\n home,\n reader: &reader,\n };",
+        "let homes = Homes {\n sandboxed: &sandboxed,\n home,\n reader: &reader,\n };\n let admin = (seam.admin)(&python, (seam.readers)(&homes)?);",
         "give_back returns from the run's home into the sandboxed home",
     );
     held(
@@ -524,7 +524,10 @@ fn the_glue_of_the_running_app_says_what_it_is_held_to_say() {
         "homes.readers(|sandboxed| sandboxed_reader(app, sandboxed))",
         "the table of readers is built by the one function",
     );
-    assert_eq!(runtime.matches("readers_on(app,").count(), 2);
+    // The app's own seam is built once for a hand over and once for a give
+    // back, and its readers come from the one function.
+    assert_eq!(runtime.matches("&Seam::of(app)").count(), 2);
+    assert_eq!(runtime.matches("readers_on(app,").count(), 1);
     // The check before a branch is answered, for the chat asked about.
     held(
         &commands,
