@@ -105,10 +105,10 @@ describe("what a hunk does to the code", () => {
     const shape = (path: string, before: string, after: string) =>
       isShapeOnly(single([before], [after]), path);
     // The string opens inside the hunk: the quotes do not balance.
-    const opened = single(['const PY: &str = "def f():', "    return 1"], [
-      'const PY: &str = "def f():',
-      "return 1",
-    ]);
+    const opened = single(
+      ['const PY: &str = "def f():', "    return 1"],
+      ['const PY: &str = "def f():', "return 1"],
+    );
     expect(isShapeOnly(opened, "src/embed.rs")).toBe(false);
     // It opened above the hunk: the lines read as prose, not as code.
     expect(shape("src/embed.rs", "    hello there", "hello there")).toBe(false);
@@ -123,6 +123,16 @@ describe("what a hunk does to the code", () => {
       ["src/A.java", 'String a = """;'],
       ["src/a.cs", 'var a = @"x";'],
       ["src/a.cpp", 'auto a = R"(x)";'],
+      ["src/lib.rs", 'let a = br#"x"#;'],
+      ["src/a.cpp", 'auto a = u8R"(x)";'],
+      ["src/a.cpp", 'auto a = LR"(x)";'],
+      ["src/a.cpp", 'auto a = uR"(x)";'],
+      ["src/a.cpp", 'auto a = UR"(x)";'],
+      ["src/a.cs", 'var a = @$"x";'],
+      ["src/a.cs", 'var a = $@"x";'],
+      ["src/a.h", 'static const char *a = R"(x)";'],
+      ["src/a.c", 'const char *a = "x\\'],
+      ["src/a.h", "  hello there"],
     ];
     for (const [path, line] of openers) {
       expect(shape(path, `  ${line}`, `    ${line}`), `${path} ${line}`).toBe(false);
@@ -133,8 +143,8 @@ describe("what a hunk does to the code", () => {
     expect(shape("src/lib.rs", '  say("a;b");', '    say("a;b");')).toBe(true);
     expect(shape("src/lib.rs", "  let c = '\"';", "    let c = '\"';")).toBe(true);
     expect(shape("src/lib.rs", "  // a note", "    // a note")).toBe(true);
-    // A language with no multi-line string keeps its rule.
-    expect(shape("a.css", "  color: red", "    color: red")).toBe(true);
+    // A language with no multi-line string keeps its rule, with the same check.
+    expect(shape("a.css", "  color: red;", "    color: red;")).toBe(true);
   });
 
   it("knows a closed list of languages, each in one of two lists", () => {

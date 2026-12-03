@@ -250,11 +250,10 @@ export function layoutOf(path: string | undefined): LayoutRule {
   return "unknown";
 }
 
-/** Languages where a string literal may span lines. */
-const MULTILINE_STRINGS = new Set(["rs", "cc", "cpp", "cxx", "hpp", "hh", "java", "cs"]);
-
-/** The opening of a raw string, a text block or a verbatim string. */
-const STRING_OPENERS = /(?:\br#*"|\bR#*"|"""|@"|\$@")/;
+/** The opening of a raw string, a text block or a verbatim string, by any
+ * prefix (`r#"`, `br#"`, `R"`, `u8R"`, `LR"`, `@"`, `@$"`, `$@"`, `"""`):
+ * not tied to a word boundary, so no prefix can slip past it. */
+const STRING_OPENERS = /(?:^|[^A-Za-z0-9_])(?:b?r#*"|(?:u8|u|U|L)?R#*"|@\$?"|\$@")|"""/;
 
 /** A line that ends like code, or is a comment or an attribute. */
 const CODE_END = /[;{}()[\],>=+\-*/|&]$/;
@@ -265,12 +264,6 @@ const CODE_START = /^(?:\/\/|\/\*|\*|#|@)/;
 function quotesIn(line: string): number {
   const bare = line.replace(/'(?:\\.|[^'\\])'/g, "").replace(/\\./g, "");
   return (bare.match(/"/g) ?? []).length;
-}
-
-function extensionOf(path: string | undefined): string {
-  const base = (path ?? "").split("/").pop() ?? "";
-  const dot = base.lastIndexOf(".");
-  return dot <= 0 ? "" : base.slice(dot + 1).toLowerCase();
 }
 
 /** Whether every line of the hunk, both sides, reads as code and not as
@@ -295,7 +288,10 @@ export function looksLikeCode(hunk: DiffHunk): boolean {
 function onlyShape(hunk: DiffHunk, path: string | undefined, sameTokens: boolean): boolean {
   if (!sameTokens) return false;
   if (layoutOf(path) !== "free") return false;
-  if (MULTILINE_STRINGS.has(extensionOf(path)) && !looksLikeCode(hunk)) return false;
+  // Whatever the language of the list: not hiding a change from the review
+  // outweighs the list's being complete (a raw string in a `.h`, a prefix
+  // the pattern does not know).
+  if (!looksLikeCode(hunk)) return false;
   const written = (kind: "remove" | "add") =>
     hunk.lines
       .filter((line) => line.kind === kind)
