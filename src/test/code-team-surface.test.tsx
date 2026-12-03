@@ -355,6 +355,22 @@ describe("what the team waits for", () => {
     }
   });
 
+  it("says the cause of a refusal that will not pass in the person's language", async () => {
+    applyLocale("fr");
+    try {
+      waiting({
+        kind: "refused",
+        why: "The team cannot keep its data in this folder, because the agent could rewrite what is kept there. Waiting will not change that.",
+      });
+      expect(
+        await screen.findByText(/L'équipe ne peut pas garder ses données dans ce dossier/),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/The team cannot keep its data/)).toBeNull();
+    } finally {
+      applyLocale("en");
+    }
+  });
+
   it("says the reason a stopped team gives in the person's language", async () => {
     applyLocale("fr");
     try {
