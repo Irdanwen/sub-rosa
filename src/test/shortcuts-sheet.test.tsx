@@ -1,6 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { spaceShortcutKeys } from "../lib/code/space";
 import {
   keyCaps,
   requestShortcutsSheet,
@@ -16,14 +15,16 @@ describe("the shortcuts sheet (D7)", () => {
     expect(keyCaps(["shift", "Enter"], false)).toEqual(["Shift", "Enter"]);
   });
 
-  it("lists the two spaces with the chord the keyboard reads, and not Ctrl Alt", () => {
-    const entries = shortcutGroups().flatMap((group) => group.shortcuts);
-    const chat = entries.find((entry) => entry.label === "Chat space");
-    const code = entries.find((entry) => entry.label === "Code space");
-    expect(chat?.keys).toEqual(spaceShortcutKeys("chat"));
-    expect(code?.keys).toEqual(spaceShortcutKeys("code"));
-    expect(keyCaps(spaceShortcutKeys("code", false), false)).toEqual(["Alt", "Shift", "→"]);
-    expect(keyCaps(spaceShortcutKeys("chat", true), true)).toEqual(["⌥", "⌘", "←"]);
+  it("lists the two spaces with the chord the keyboard reads, on each platform", () => {
+    const spaces = (mac: boolean) => {
+      const entries = shortcutGroups(mac).flatMap((group) => group.shortcuts);
+      return ["Chat space", "Code space"].map((label) => {
+        const entry = entries.find((one) => one.label === label);
+        return keyCaps(entry?.keys ?? [], mac).join(" ");
+      });
+    };
+    expect(spaces(true)).toEqual(["⌥ ⌘ ←", "⌥ ⌘ →"]);
+    expect(spaces(false)).toEqual(["Alt Shift ←", "Alt Shift →"]);
   });
 
   it("lists the shortcuts the window binds, grouped", () => {
