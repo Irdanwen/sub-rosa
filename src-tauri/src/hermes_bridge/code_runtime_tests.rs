@@ -1275,10 +1275,12 @@ fn the_teams_runtimes_and_the_chats_are_counted_together() {
         !team_admits(MAX_CODE_RUNTIMES, 0),
         "the chats already hold every place"
     );
-    assert!(
-        MAX_TEAM_RUNTIMES < MAX_CODE_RUNTIMES,
-        "a place is left to a chat"
-    );
+    const {
+        assert!(
+            MAX_TEAM_RUNTIMES < MAX_CODE_RUNTIMES,
+            "a place is left to a chat"
+        )
+    };
 }
 
 // --- The places, through the code that gives them (lot C7.6, pass 3) -------------------
