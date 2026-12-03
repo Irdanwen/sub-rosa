@@ -475,10 +475,11 @@ async fn a_launch_with_builders_in_parallel_on_a_verbatim_path_is_refused_at_onc
     crate::code::team::cards::create(&pool, "m77", &[card("only", &["src/a.rs"], 5.0)], 1_000.0)
         .await
         .unwrap();
+    let seated = seats();
     let launch = |parallel| drive::Launch {
         mandate_id: "m77",
         composition: "power",
-        seats: &seats(),
+        seats: &seated,
         tree: r"\\?\C:\project",
         brief: "A small Rust project.",
         parallel,
