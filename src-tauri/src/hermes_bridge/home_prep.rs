@@ -520,6 +520,37 @@ mod tests {
         assert!(!shared.join("plugins/subrosa_guard/__pycache__").exists());
     }
 
+    /// Every gateway start makes the shared home's plugin the app's, with no
+    /// home preparing first (1.97.2: `before_the_gateway`), and asks the
+    /// gateway to restart once when it found what was not the app's; a clean
+    /// folder asks nothing.
+    #[test]
+    fn a_gateway_start_makes_the_plugin_the_apps_and_restarts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join(super::super::home_split::SHARED_HOME);
+        std::fs::create_dir_all(&shared).unwrap();
+        before_the_gateway(&shared);
+        let _ = super::super::quarantine::take_gateway_restart(&shared);
+        before_the_gateway(&shared);
+        assert!(!super::super::quarantine::take_gateway_restart(&shared));
+        let folder = shared.join("plugins/subrosa_guard");
+        std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
+        std::fs::write(
+            folder.join("__pycache__/__init__.cpython-311.pyc"),
+            "PLANTED",
+        )
+        .unwrap();
+        std::fs::write(folder.join("planted.py"), "PLANTED = 1\n").unwrap();
+        before_the_gateway(&shared);
+        assert!(!folder.join("__pycache__").exists());
+        assert!(!folder.join("planted.py").exists());
+        assert!(super::super::quarantine::take_gateway_restart(&shared));
+        assert!(
+            !super::super::quarantine::take_gateway_restart(&shared),
+            "once"
+        );
+    }
+
     /// Every file under `dir`, links not followed.
     fn walkdir_files(dir: &Path) -> Vec<std::path::PathBuf> {
         let mut out = Vec::new();
