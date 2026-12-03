@@ -37,11 +37,12 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out_parent="$root/.tauri-hermes"
 out="$out_parent/hermes"
 # The exact CPython, pinned once for every platform (scripts/hermes-runtime-pins.env).
-python_version="$(sed -n 's/^HERMES_PYTHON_VERSION=//p' "$root/scripts/hermes-runtime-pins.env")"
-case "$python_version" in
-  3.11.[0-9]*) ;;
-  *) printf '[bundle-hermes] no HERMES_PYTHON_VERSION in scripts/hermes-runtime-pins.env\n' >&2; exit 1 ;;
-esac
+# The same grammar as the Windows script and check-release-package.py: a line is
+# exactly `KEY=1.2.3` (a CR from a CRLF checkout is dropped, nothing else).
+python_version="$(tr -d '\r' <"$root/scripts/hermes-runtime-pins.env" | sed -n 's/^HERMES_PYTHON_VERSION=\([0-9][0-9.]*\)$/\1/p')"
+if ! [[ "$python_version" =~ ^3\.11\.[0-9]+$ ]]; then
+  printf '[bundle-hermes] no HERMES_PYTHON_VERSION=3.11.N in scripts/hermes-runtime-pins.env\n' >&2; exit 1
+fi
 bridge_rs="$root/src-tauri/src/hermes_bridge.rs"
 
 log() { printf '\033[1;34m[bundle-hermes]\033[0m %s\n' "$*"; }

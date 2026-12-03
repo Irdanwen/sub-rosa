@@ -406,12 +406,20 @@ jobs:
           [ -n "${APPLE_SIGNING_IDENTITY:-}" ] || unsigned="--allow-unsigned"
           python3 scripts/check-release-package.py --platform macos $unsigned \
             --app "src-tauri/target/$TARGET/release/bundle/macos/Sub Rosa.app"
+      # Windows: the NSIS installer is opened with 7-Zip (preinstalled on the
+      # GitHub Windows runners) and its payload read: the runtime, its Python,
+      # hermes.exe and june-api.exe must be INSIDE it, and no subrosa-code.
+      # The bundle folder is scanned too, for a binary built beside it.
       - name: Check the built package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $nsis = Get-ChildItem "src-tauri/target/${{ matrix.target }}/release/bundle/nsis" -Filter "*-setup.exe" -ErrorAction Stop
+          if (($nsis | Measure-Object).Count -ne 1) {
+            throw "expected one NSIS installer, found $(($nsis | Measure-Object).Count)."
+          }
           python scripts/check-release-package.py --platform windows `
-            --runtime .tauri-hermes/hermes `
+            --installer $nsis[0].FullName `
             --scan "src-tauri/target/${{ matrix.target }}/release/bundle"
           if ($LASTEXITCODE -ne 0) { throw "the built package failed its checks." }
           if (Get-ChildItem "src-tauri/target/${{ matrix.target }}/release" -File -Filter "subrosa-code*") {
