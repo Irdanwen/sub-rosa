@@ -18,6 +18,10 @@
 //! is a failure, never a pass: every death it plans must happen. Neither pays
 //! for anything.
 
+// A bench of the test build: a fixture that cannot be set up panics, and the
+// driver reads the worker's standard output.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::print_stdout)]
+
 use std::path::{Path, PathBuf};
 
 use sqlx_sqlite::SqlitePool;
