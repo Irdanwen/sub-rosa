@@ -11,6 +11,7 @@ import {
   carriesMeetingSpec,
   isMeetingChatFirstMessage,
   isMeetingFirstTurn,
+  meetingBranchAllowed,
   meetingBranched,
 } from "./code/meeting-task";
 import { messageFromError } from "./errors";
@@ -71,7 +72,10 @@ export type TurnRewriteDeps = {
   runtimeModel: (modelId: string) => string;
   /** The sessions the list holds now, and a fresh read of them. */
   knownSessionIds: () => ReadonlySet<string>;
-  listSessions: () => Promise<HermesSessionInfo[]>;
+  /** The sessions as the window lists them; `branchesOf` asks for the branches
+   * of one chat, read where that chat lives (a chat in Code mode lives in its
+   * run's own home). */
+  listSessions: (branchesOf?: string) => Promise<HermesSessionInfo[]>;
   /** Puts a message back in the session's composer: a rewind went through
    * but the new send did not, and the text must not be lost with it. */
   restoreDraft: (storedSessionId: string, text: string) => void;
@@ -138,6 +142,9 @@ async function undoTurns(deps: TurnRewriteDeps, sessionId: string, turns: number
 /** Forks the session and rewinds the fork by `undoTurns` user turns, then
  * opens it. Returns the fork's stored id. */
 async function branchSession(deps: TurnRewriteDeps, sourceSessionId: string, undoCount: number) {
+  // Rust is asked first: the runtime makes the fork in its own home, and one
+  // that Rust then refuses would stay there with no owner.
+  await meetingBranchAllowed(sourceSessionId);
   const known = deps.knownSessionIds();
   const sourceModel = deps.sessionModel(sourceSessionId);
   // A fork starts on the profile default, not on its source's model.
@@ -167,7 +174,11 @@ async function branchSession(deps: TurnRewriteDeps, sourceSessionId: string, und
       return fork.sessionId;
     },
   );
-  const storedSessionId = findBranchStoredId(await deps.listSessions(), sourceSessionId, known);
+  const storedSessionId = findBranchStoredId(
+    await deps.listSessions(sourceSessionId),
+    sourceSessionId,
+    known,
+  );
   if (!storedSessionId) {
     throw new TurnRewriteError(t("Hermes did not return a branched session."));
   }

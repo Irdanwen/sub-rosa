@@ -1646,6 +1646,23 @@ plus a copy of files already changed, or a copy of the folder), and the
 (ADR-0090). Not the study **review**.
 _Avoid:_ "coding agent", "IDE mode".
 
+**Chat space, Code space** (lot X2, ADR-0153) — the two ways the desktop
+sidebar lists what a person did, chosen by a Chat | Code switch at its top
+(⌥⌘← and ⌥⌘→, Alt Shift ← and → elsewhere). The **Code space** lists the working
+folders and, under each, the chats whose Code mode is on (its runs); the
+**Chat space** lists the others. A space is a view kept on the device: it
+moves no data and converts no chat, a chat in Code mode stays an ordinary
+chat (ADR-0090). Not the **Code mode** itself, which is a chat's property.
+_Avoid:_ "workspace" (the app workspace is a folder), "tab" (the app's tabs
+are the strip above the page), "mode" for the space.
+
+**Fork of a chat in Code mode** (lot X2, second pass, ADR-0153 addendum) — a
+branch made from a message of a chat in Code mode. It lives in the run's home
+and is a chat of that run: its messages go to its source's runtime, it shows its
+source's mode and folder, and what it changes is the run's changes. The app
+keeps a record of it (`code-branches/`) only while its source is in Code mode on
+that run. Not a **run** (a fork has none of its own) and not a runtime of its own.
+
 **Keep / revert (a change)** — keeping makes a changed file's current state
 its new start, so it leaves the change review; reverting puts back the start (or
 removes a file that did not exist). Only a file listed as changed, inside

@@ -17,6 +17,8 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
+import { t } from "./i18n";
 
 const STORAGE_KEY = "june.agent.sessionWorkingDirs";
 const RECENTS_KEY = "june.agent.recentWorkingDirs";
@@ -123,4 +125,16 @@ export function workingDirDisplayName(workingDir: string): string {
   const separator = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   const name = separator >= 0 ? trimmed.slice(separator + 1) : trimmed;
   return name || workingDir;
+}
+
+/** The folder the person picks in the system's dialog, or `undefined` when
+ * they close it: the one picker of the composer's folder chip, the menu and
+ * the Code space's first-launch guide (it never opens a second one). */
+export async function chooseWorkingFolder(): Promise<string | undefined> {
+  const selected = await openFileDialog({
+    directory: true,
+    multiple: false,
+    title: t("Choose a working folder"),
+  });
+  return !selected || Array.isArray(selected) ? undefined : selected;
 }

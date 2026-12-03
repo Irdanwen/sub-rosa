@@ -7478,3 +7478,42 @@ l'étape de l'appel, comme des changements à relire.
 - **`secret_index`** : `secret_named_by(id, index, home)` (C8.3) est la primitive ; la version booléenne de C8.4/C8.5 s'appelle `file_is_secret(root, relative, home)`. **Sous Windows le compte de liens est réel** : `shared_id`, `file_id_at` et `links_at` demandent à un handle (`GetFileInformationByHandle`), `name_count` est public, `confined::Root::link_count` (version sans descripteurs) l'utilise. Un handle qu'on ne peut pas ouvrir compte pour un seul nom (échec ouvert, rare).
 - **`SetAside`** a deux champs de plus (`whole_file`, `line`) : les constructeurs de `learned/mod.rs` les écrivent.
 - **À la re-fusion** : un test dont la garde est « Windows ne compte pas les liens durs » est périmé ; `code::wiki::` est dans la liste des préfixes propres au bureau de `tests/shared_commands.rs`.
+
+## Les espaces Chat et Code de la barre latérale (lot X2, 2026-12-01, ADR-0153)
+
+- **Tout est côté fork** : `src/components/sidebar/{SpaceSwitch,SpaceStage,CodeSpace,code-space-team,use-code-chats}`,
+  `src/lib/code/space.ts`, `src/styles/code-space.css`, les jetons `--code-accent*` de `tokens.css`.
+- **Fichiers amont touchés** : `src/components/sidebar/Sidebar.tsx` (la bascule, `SpaceStage` autour des listes de chats,
+  une fonction `renderRow` qui remplace deux blocs identiques), `src/components/agent/AgentWorkspace.tsx` (UNE ligne :
+  `listSessions: (branchesOf) => listHermesSessions({ branchesOf })`), `src/lib/{tauri,hermes-adapter,hermes-turn-rewrite-actions}.ts`
+  (`branchesOf`), `src/components/shortcuts/ShortcutsSheet.tsx` (deux raccourcis), `src-tauri/src/hermes_bridge.rs`
+  (`branches_of` dans la requête des sessions ; les trois blocs `trim/filter` repliés en une fermeture pour tenir le plafond),
+  `src-tauri/src/hermes_bridge/{home_split,code_runtime}.rs`.
+- **À la re-fusion** : garder la ligne d'`AgentWorkspace`, le paramètre `branches_of` retiré avant la liste fusionnée, et le test
+  `the_list_of_chats_never_reads_a_runs_home` (la liste générale ne lit toujours pas le home d'un run).
+
+## La bifurcation d'un chat en mode Code suit le run de sa source (lot X2, passe 2, 2026-12-02, ADR-0153)
+
+- **Tout est côté fork** : `src-tauri/src/code_review/{branch,branch_tests}.rs`, `hermes_bridge/code_handoff_branch_tests.rs`,
+  `src/components/code/CodeSpaceMark.tsx`, `chooseWorkingFolder` dans `src/lib/agent-session-working-dir.ts`.
+- **Fichiers amont touchés** : `src/components/agent/AgentWorkspace.tsx` (le sélecteur de dossier passe par
+  `chooseWorkingFolder`, une ligne `pickFolder` ; le fichier n'a pas grossi), `src-tauri/src/code/service/mod.rs`
+  (`alias_branch`, `run_for` regarde la source d'une bifurcation), `hermes_bridge/{code_runtime,code_handoff,home_split}.rs`,
+  `code_review/mod.rs` (`store_in` résout la bifurcation vers sa source), `code/meeting/commands.rs` (`code_meeting_branched`
+  enregistre la bifurcation).
+- **À la re-fusion** : garder `store_raw` pour tout code qui écrit un enregistrement au nom d'un chat précis, et le test
+  `the_list_of_chats_never_reads_a_runs_home` (la fusion des deux homes ne lit toujours pas un run ; seule
+  `with_followed_branches` lit les ids que l'app a enregistrés).
+
+## X2, passe 3 : ce que l'audit indépendant a trouvé (2026-12-02, ADR-0153 et ADR-0090, addenda)
+
+- **Tout est côté fork** sauf : `src/components/sidebar/Sidebar.tsx` (une ligne : `useSpaceShortcut(!inSettings)`, le fichier
+  n'a pas grossi), `hermes_bridge/code_runtime.rs` (`connect` devient `connect_with` sur un `ConnectEnv`, `take_in_core`,
+  `give_back_core`, `settle_hand_back`), `code_review/mod.rs` (`start_on_record`), `code/meeting/commands.rs`
+  (`code_meeting_branched` appelée sans bifurcation nommée est le contrôle fait AVANT que le runtime bifurque ; `lib.rs`
+  n'a pas bougé : il est au plafond de 2000 lignes, une commande de plus l'aurait fait grossir).
+- **À la re-fusion** : `connect_with` est la seule porte de `code_runtime_connect` (un test lui fait demander au faux
+  environnement ce qu'elle demande, et il ne doit jamais nommer une bifurcation) ; le `forget_run` d'un home ne part que de
+  `settle_hand_back` (l'arrêt et le balayage de lancement y passent tous les deux) ; la liste des gestes qui démarrent ou
+  arrêtent un run est fermée à deux (`code_review_start`, `code_review_stop`) et un test la tient.
+- **Phrases** : une phrase de Rust de plus (`code_branch_meeting`), traduite dans les cinq langues.

@@ -2,7 +2,8 @@
 //! ADR-0142): the spawn's coordinates, the plugin's presentation
 //! (`/plugin/armed`) and the wait a session makes for it.
 
-use super::{lock, spawn_named, SPAWNS};
+use super::{http, lock, spawn_named, spawn_of, SPAWNS};
+use serde_json::json;
 
 /// Why a code run's runtime is not started: it was handed no coordinates,
 /// so its plugin could run no rule and keep no step. One sentence for the
@@ -82,4 +83,25 @@ pub(super) struct Armed {
     /// The step timeline's middleware is registered.
     #[serde(default)]
     pub(super) timeline: bool,
+}
+
+/// `POST /plugin/armed`: only a runtime's own token, and only with its rules
+/// and its timeline in place.
+pub(super) fn route(request: &http::Request, own_token: &str) -> (u16, serde_json::Value) {
+    let Some(Some(spawn)) = spawn_of(request, own_token) else {
+        return (
+            403,
+            json!({"error": "only a runtime's plugin presents itself"}),
+        );
+    };
+    let Ok(body) = serde_json::from_slice::<Armed>(&request.body) else {
+        return (
+            400,
+            json!({"error": "a plugin presents itself with what it holds"}),
+        );
+    };
+    if body.rules && body.timeline {
+        note_armed(&spawn);
+    }
+    (200, json!({"armed": body.rules && body.timeline}))
 }

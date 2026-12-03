@@ -1348,7 +1348,7 @@ export async function hermesBridgeSessions(
     minMessages?: number;
     order?: string;
     query?: string;
-  } = {},
+  } & { branchesOf?: string } = {},
 ) {
   return invoke<HermesSessionsResponse>("hermes_bridge_sessions", {
     request: input,

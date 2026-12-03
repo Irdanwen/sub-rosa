@@ -282,6 +282,24 @@ describe("the runs and the keys", () => {
     expect(await screen.findByText("Set up approvals on this phone")).toBeInTheDocument();
   });
 
+  it("names the Code space as the desktop does, and offers no switch (lot X2)", async () => {
+    mirrors = [mirror()];
+    const { container } = render(
+      <CodeRunsScreen onBack={() => {}} onOpenRun={() => {}} onOpenKeys={() => {}} />,
+    );
+    await screen.findByText("Fix the parser");
+    // The screen keeps its name for assistive technology, and shows the
+    // space's own icon and title (the component the sidebar draws).
+    const heading = screen.getByRole("heading", { name: "Code runs" });
+    const mark = heading.querySelector(".code-space-mark");
+    // The icon stands beside the title's own words: "Code runs" stays readable.
+    expect(mark?.textContent).toBe("Code runs");
+    expect(mark?.querySelector("svg")).not.toBeNull();
+    // The phone has no sidebar: no switch of spaces anywhere.
+    expect(container.querySelector(".space-switch")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Chat" })).toBeNull();
+  });
+
   it("shows this phone's fingerprint large, to compare with the Mac", async () => {
     keys = [
       {

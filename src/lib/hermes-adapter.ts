@@ -22,6 +22,8 @@ export type HermesSessionListOptions = {
   minMessages?: number;
   order?: "created" | "recent" | string;
   query?: string;
+  /** Only the branches of this chat, read where the chat lives. */
+  branchesOf?: string;
 };
 
 let temporarySessionsLoaded: Promise<void> | undefined;

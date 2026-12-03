@@ -217,7 +217,69 @@ pub async fn code_meeting_bind(app: AppHandle, request: BindRequest) -> Result<(
 #[serde(rename_all = "camelCase")]
 pub struct BranchedRequest {
     pub source_session_id: String,
-    pub branch_session_id: String,
+    /// The branch the runtime made: named when the window tells the app of
+    /// it, absent for the check made BEFORE the runtime makes one.
+    #[serde(default)]
+    pub branch_session_id: Option<String>,
+    /// The call is the check made before the runtime makes a branch
+    /// (`may_branch_check`). Said, never inferred from a missing branch: a
+    /// serialiser that drops an empty field would otherwise turn the
+    /// recording of a branch into a check that records nothing (X2, pass 4).
+    #[serde(default)]
+    pub check_only: bool,
+}
+
+/// What a request asks for: the check before a branch, or the recording of
+/// one. A request that is neither (no branch and no check) or both is
+/// refused, so a lost field never passes for the other call.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Branched<'a> {
+    Check,
+    Record(&'a str),
+}
+
+pub(crate) fn branched_kind(request: &BranchedRequest) -> Result<Branched<'_>, AppError> {
+    match (request.check_only, request.branch_session_id.as_deref()) {
+        (true, None) => Ok(Branched::Check),
+        (false, Some(branch)) if !branch.is_empty() => Ok(Branched::Record(branch)),
+        _ => Err(AppError::new(
+            "code_branch_failed",
+            "The branch was not opened: Sub Rosa could not keep it with its Code mode run. Your conversation is unchanged. Try again in a moment.",
+        )),
+    }
+}
+
+/// Asked before the runtime makes a branch of `source_session_id` (the call
+/// of `code_meeting_branched` that names no branch yet): whether Sub Rosa can
+/// keep it with its run (the limit of 16 per run) and, for a chat born of a
+/// meeting, whether it has a runtime of its own to follow. A refusal is a
+/// sentence for the person, and nothing was made yet, so no session is left
+/// behind. Every other chat is allowed.
+async fn may_branch_check(app: &AppHandle, source_session_id: &str) -> Result<(), AppError> {
+    may_branch_with(
+        &crate::hermes_bridge::code_runtime::Plain(app),
+        source_session_id,
+    )
+    .await
+}
+
+/// [`may_branch_check`] on the app's parts (a test gives its own).
+pub(crate) async fn may_branch_with<P: crate::hermes_bridge::code_runtime::AppParts>(
+    parts: &P,
+    source_session_id: &str,
+) -> Result<(), AppError> {
+    crate::hermes_bridge::session_owner::valid_session_id(source_session_id)?;
+    let data_dir = parts
+        .data_dir()
+        .map_err(|error| AppError::new("code_branch_failed", error.message))?;
+    let pool = parts.pool().await?;
+    let meeting = super::store::is_meeting_chat(&pool, source_session_id).await?;
+    crate::code_review::branch::may_branch(
+        &data_dir,
+        source_session_id,
+        meeting,
+        parts.own_runtime_possible(),
+    )
 }
 
 /// The window made `branch_session_id` a branch of `source_session_id`
@@ -228,13 +290,79 @@ pub async fn code_meeting_branched(
     app: AppHandle,
     request: BranchedRequest,
 ) -> Result<(), AppError> {
-    crate::hermes_bridge::session_owner::valid_session_id(&request.branch_session_id)?;
+    let branch_session_id = match branched_kind(&request)? {
+        Branched::Check => return may_branch_check(&app, &request.source_session_id).await,
+        Branched::Record(branch) => branch,
+    };
+    crate::hermes_bridge::session_owner::valid_session_id(branch_session_id)?;
     let pool = crate::commands::repositories(&app).await?.pool.clone();
-    super::branched_with(
-        &pool,
-        &request.source_session_id,
-        &request.branch_session_id,
-    )
-    .await
-    .map(|_| ())
+    super::branched_with(&pool, &request.source_session_id, branch_session_id).await?;
+    // A fork of a chat in Code mode follows that chat's run (ADR-0153
+    // addendum): its next messages go to the runtime that holds it.
+    let data_dir = crate::app_paths::app_data_dir(&app)
+        .map_err(|error| AppError::new("code_branch_failed", error.to_string()))?;
+    if crate::code_review::branch::adopt(&data_dir, &request.source_session_id, branch_session_id)?
+    {
+        let source = crate::code_review::branch::root_of(&data_dir, branch_session_id);
+        crate::code::service::alias_branch(branch_session_id, &source);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod branched_tests {
+    use super::*;
+
+    fn request(check_only: bool, branch: Option<&str>) -> BranchedRequest {
+        BranchedRequest {
+            source_session_id: "20261202_090000_bk0001".into(),
+            branch_session_id: branch.map(str::to_string),
+            check_only,
+        }
+    }
+
+    /// The check and the recording are told apart by what the window SAYS: a
+    /// recording that lost its branch (a serialiser that drops an empty
+    /// field, a renamed one) is refused, never a check that records nothing.
+    #[test]
+    fn a_request_is_a_check_or_a_recording_and_never_the_other_by_loss() {
+        assert_eq!(
+            branched_kind(&request(true, None)).unwrap(),
+            Branched::Check
+        );
+        assert_eq!(
+            branched_kind(&request(false, Some("20261202_090000_bk0002"))).unwrap(),
+            Branched::Record("20261202_090000_bk0002")
+        );
+        for lost in [
+            request(false, None),
+            request(false, Some("")),
+            request(true, Some("20261202_090000_bk0002")),
+        ] {
+            assert_eq!(
+                branched_kind(&lost).unwrap_err().code,
+                "code_branch_failed",
+                "{lost:?}"
+            );
+        }
+    }
+
+    /// What the window sends: `checkOnly` for the check, `branchSessionId`
+    /// for the recording, and a recording without its branch is refused
+    /// from the JSON itself.
+    #[test]
+    fn the_requests_of_the_window_are_read_as_they_are_sent() {
+        let check: BranchedRequest =
+            serde_json::from_str(r#"{"sourceSessionId":"s","checkOnly":true}"#).unwrap();
+        assert_eq!(branched_kind(&check).unwrap(), Branched::Check);
+        let record: BranchedRequest =
+            serde_json::from_str(r#"{"sourceSessionId":"s","branchSessionId":"b"}"#).unwrap();
+        assert_eq!(branched_kind(&record).unwrap(), Branched::Record("b"));
+        let lost: BranchedRequest = serde_json::from_str(r#"{"sourceSessionId":"s"}"#).unwrap();
+        assert!(branched_kind(&lost).is_err());
+        let null: BranchedRequest =
+            serde_json::from_str(r#"{"sourceSessionId":"s","branchSessionId":null}"#).unwrap();
+        assert!(branched_kind(&null).is_err());
+    }
 }

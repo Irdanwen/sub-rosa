@@ -811,6 +811,8 @@ pub struct HermesSessionsRequest {
     pub min_messages: Option<u32>,
     pub order: Option<String>,
     pub query: Option<String>,
+    /// The chat whose branches are asked for (lot X2).
+    pub branches_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2369,32 +2371,27 @@ pub async fn hermes_bridge_sessions(
         ("limit", request.limit.unwrap_or(100).to_string()),
         ("offset", request.offset.unwrap_or(0).to_string()),
     ];
-    if let Some(archived) = request
-        .archived
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        params.push(("archived", archived.to_string()));
+    let text = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(archived) = text(&request.archived) {
+        params.push(("archived", archived));
     }
     if let Some(min_messages) = request.min_messages {
         params.push(("min_messages", min_messages.to_string()));
     }
-    if let Some(order) = request
-        .order
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        params.push(("order", order.to_string()));
+    if let Some(order) = text(&request.order) {
+        params.push(("order", order));
     }
-    if let Some(query) = request
-        .query
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        params.push(("q", query.to_string()));
+    if let Some(query) = text(&request.query) {
+        params.push(("q", query));
+    }
+    if let Some(source) = text(&request.branches_of) {
+        params.push((home_split::BRANCHES_OF, source));
     }
     let query = params
         .into_iter()

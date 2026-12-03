@@ -26,6 +26,7 @@ import {
 import { AppearedRepositories } from "../code/review/AppearedRepositories";
 import { LearnedRules } from "../code/review/LearnedRules";
 import { ReviewSidePanel } from "../code/review/ReviewSidePanel";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
 
 function statusLabel(status: FileChange["status"]): string {
   switch (status) {
@@ -146,6 +147,9 @@ export function CodeReviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [busyPath, setBusyPath] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<string | null>(null);
+  // From a branch, turning the mode off stops the run of the chat it came
+  // from: asked first (ADR-0153).
+  const [confirmingStop, setConfirmingStop] = useState(false);
   const [open, setOpen] = useState<Set<string>>(new Set());
 
   const load = useCallback(() => {
@@ -192,6 +196,12 @@ export function CodeReviewPanel({
     load();
   };
 
+  const stop = () =>
+    stopCodeMode(sessionId)
+      .then(onClose)
+      .catch((cause) => setError(messageFromError(cause)));
+  const fromFork = review?.status.fromFork === true;
+
   const changes = review?.changes ?? [];
   const panel = useRef<HTMLElement>(null);
   // Hunk by hunk, from the keyboard (lot C2.2), while the focus is in the
@@ -214,227 +224,240 @@ export function CodeReviewPanel({
     });
 
   return (
-    <ReviewSidePanel
-      panelRef={panel}
-      onClose={onClose}
-      title={t("Changes in {folder}", { folder: workingDirDisplayName(folder) })}
-      description={
-        repositoryNoticeText(review?.status.repositoryNotice) ??
-        (review?.status.base === "git"
-          ? t("Compared with the folder as it was when Code mode started, using git.")
-          : t("Compared with a copy of the folder taken when Code mode started."))
-      }
-      footer={
-        <>
-          <button
-            type="button"
-            className="btn btn-ghost code-review-off"
-            onClick={() =>
-              void stopCodeMode(sessionId)
-                .then(onClose)
-                .catch((cause) => setError(messageFromError(cause)))
-            }
-          >
-            {t("Turn Code mode off")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={hunks.comments.size === 0}
-            title={t("Send your comments to the assistant as your next message")}
-            onClick={hunks.sendComments}
-          >
-            <IconBubbleText size={14} aria-hidden />
-            {hunks.comments.size === 0
-              ? t("Ask for a fix")
-              : t("Ask for a fix ({count})", { count: hunks.comments.size })}
-          </button>
-          <button type="button" className="btn btn-secondary" disabled={loading} onClick={load}>
-            <IconArrowRotateClockwise size={14} aria-hidden />
-            {t("Refresh")}
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={loading || busyPath !== null || changes.length === 0}
-            onClick={() => void keepAll()}
-          >
-            <IconCheckmark1Small size={14} aria-hidden />
-            {t("Keep all")}
-          </button>
-        </>
-      }
-    >
-      <div className="code-review-body">
-        {error ? (
-          <p className="code-review-error" role="alert">
-            {error}
-          </p>
-        ) : null}
-        {loading && !review ? <p className="code-review-note">{t("Reading the folder")}</p> : null}
-        {review ? (
-          <AppearedRepositories
-            sessionId={sessionId}
-            paths={review.appearedRepositories ?? []}
-            unchecked={review.repositoriesUnchecked ?? false}
-            onKept={load}
-          />
-        ) : null}
-        <LearnedRules sessionId={sessionId} />
-        {changes.length > 0 ? <HunkReviewBar review={hunks} /> : null}
-        {review && changes.length === 0 ? (
-          <p className="code-review-note">{t("No changes since Code mode started.")}</p>
-        ) : null}
-        {review?.attributesChanged ? (
-          <p className="code-review-note" role="note">
-            {t(
-              "The attributes files (.gitattributes) changed since Code mode started. Which files go through a filter is read from the commit it started on.",
-            )}
-          </p>
-        ) : null}
-        {review?.globalConfigUnread ? (
-          <p className="code-review-note" role="note">
-            {t(
-              "Some of your global git settings could not be read, so files you ignore everywhere may be listed here.",
-            )}
-          </p>
-        ) : null}
-        {review?.leftOut && review.leftOut.length > 0 ? (
-          <div className="code-review-note" role="note">
-            <p>{t("These are not in the comparison, so a change in them is not listed:")}</p>
-            <ul>
-              {review.leftOut.slice(0, LISTED_AT_MOST).map((left) => (
-                <li key={`${left.why}:${left.path}`}>
-                  <span className="code-review-path">{left.path}</span> {leftOutLabel(left.why)}
-                </li>
-              ))}
-            </ul>
-            {review.leftOut.length > LISTED_AT_MOST ? (
-              <p>
-                {t("And {count} more, not listed here.", {
-                  count: review.leftOut.length - LISTED_AT_MOST,
-                })}
-              </p>
-            ) : null}
-          </div>
-        ) : null}
-        {review?.nestedRepositories && review.nestedRepositories.length > 0 ? (
-          <div className="code-review-note" role="note">
-            <p>
+    <>
+      <ReviewSidePanel
+        panelRef={panel}
+        onClose={onClose}
+        title={t("Changes in {folder}", { folder: workingDirDisplayName(folder) })}
+        description={
+          repositoryNoticeText(review?.status.repositoryNotice) ??
+          (review?.status.base === "git"
+            ? t("Compared with the folder as it was when Code mode started, using git.")
+            : t("Compared with a copy of the folder taken when Code mode started."))
+        }
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost code-review-off"
+              onClick={() => (fromFork ? setConfirmingStop(true) : void stop())}
+            >
+              {t("Turn Code mode off")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={hunks.comments.size === 0}
+              title={t("Send your comments to the assistant as your next message")}
+              onClick={hunks.sendComments}
+            >
+              <IconBubbleText size={14} aria-hidden />
+              {hunks.comments.size === 0
+                ? t("Ask for a fix")
+                : t("Ask for a fix ({count})", { count: hunks.comments.size })}
+            </button>
+            <button type="button" className="btn btn-secondary" disabled={loading} onClick={load}>
+              <IconArrowRotateClockwise size={14} aria-hidden />
+              {t("Refresh")}
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={loading || busyPath !== null || changes.length === 0}
+              onClick={() => void keepAll()}
+            >
+              <IconCheckmark1Small size={14} aria-hidden />
+              {t("Keep all")}
+            </button>
+          </>
+        }
+      >
+        <div className="code-review-body">
+          {error ? (
+            <p className="code-review-error" role="alert">
+              {error}
+            </p>
+          ) : null}
+          {loading && !review ? (
+            <p className="code-review-note">{t("Reading the folder")}</p>
+          ) : null}
+          {review ? (
+            <AppearedRepositories
+              sessionId={sessionId}
+              paths={review.appearedRepositories ?? []}
+              unchecked={review.repositoriesUnchecked ?? false}
+              onKept={load}
+            />
+          ) : null}
+          <LearnedRules sessionId={sessionId} />
+          {changes.length > 0 ? <HunkReviewBar review={hunks} /> : null}
+          {review && changes.length === 0 ? (
+            <p className="code-review-note">{t("No changes since Code mode started.")}</p>
+          ) : null}
+          {review?.attributesChanged ? (
+            <p className="code-review-note" role="note">
               {t(
-                "These folders are git repositories of their own, so nothing inside them is compared:",
+                "The attributes files (.gitattributes) changed since Code mode started. Which files go through a filter is read from the commit it started on.",
               )}
             </p>
-            <ul>
-              {review.nestedRepositories.slice(0, LISTED_AT_MOST).map((path) => (
-                <li key={path}>
-                  <span className="code-review-path">{path}</span>
-                </li>
-              ))}
-            </ul>
-            {review.nestedRepositories.length > LISTED_AT_MOST ? (
+          ) : null}
+          {review?.globalConfigUnread ? (
+            <p className="code-review-note" role="note">
+              {t(
+                "Some of your global git settings could not be read, so files you ignore everywhere may be listed here.",
+              )}
+            </p>
+          ) : null}
+          {review?.leftOut && review.leftOut.length > 0 ? (
+            <div className="code-review-note" role="note">
+              <p>{t("These are not in the comparison, so a change in them is not listed:")}</p>
+              <ul>
+                {review.leftOut.slice(0, LISTED_AT_MOST).map((left) => (
+                  <li key={`${left.why}:${left.path}`}>
+                    <span className="code-review-path">{left.path}</span> {leftOutLabel(left.why)}
+                  </li>
+                ))}
+              </ul>
+              {review.leftOut.length > LISTED_AT_MOST ? (
+                <p>
+                  {t("And {count} more, not listed here.", {
+                    count: review.leftOut.length - LISTED_AT_MOST,
+                  })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {review?.nestedRepositories && review.nestedRepositories.length > 0 ? (
+            <div className="code-review-note" role="note">
               <p>
-                {t("And {count} more, not listed here.", {
-                  count: review.nestedRepositories.length - LISTED_AT_MOST,
-                })}
+                {t(
+                  "These folders are git repositories of their own, so nothing inside them is compared:",
+                )}
               </p>
-            ) : null}
-          </div>
-        ) : null}
-        {review?.truncated ? (
-          <p className="code-review-note">
-            {t("Only the first files are listed. Keep or revert some to see the rest.")}
-          </p>
-        ) : null}
-        <ul className="code-review-files">
-          {changes.map((change) => {
-            const expanded = open.has(change.path);
-            const busy = busyPath === change.path;
-            return (
-              <li key={change.path} className="code-review-file" data-status={change.status}>
-                <div className="code-review-file-head">
-                  <button
-                    type="button"
-                    className="code-review-file-name"
-                    aria-expanded={expanded}
-                    onClick={() => toggle(change.path)}
-                  >
-                    <span className="code-review-status">{statusLabel(change.status)}</span>
-                    <span className="code-review-path">{change.path}</span>
-                    {change.runs ? (
-                      <span
-                        className="code-hunk-risk"
-                        data-risk="high"
-                        title={t(
-                          "This file runs on your side, outside the sandbox: your shell runs it when you enter the folder, or git when you commit.",
-                        )}
-                      >
-                        {t("Runs on your side")}
-                      </span>
-                    ) : null}
-                    {!change.runs &&
-                    (hunks.byPath.get(change.path) ?? []).length > 0 &&
-                    (hunks.byPath.get(change.path) ?? []).every((hunk) => hunk.risk === "shape") ? (
-                      <span className="code-hunk-risk" data-risk="shape">
-                        {t("Shape only")}
-                      </span>
-                    ) : null}
-                    {change.binary ? null : (
-                      <span className="code-review-counts">
-                        <span data-kind="add">+{change.additions}</span>{" "}
-                        <span data-kind="remove">-{change.deletions}</span>
-                      </span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    disabled={busy}
-                    onClick={() => act(change.path, keepChange)}
-                  >
-                    <IconCheckmark1Small size={14} aria-hidden />
-                    {t("Keep")}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost code-review-revert"
-                    disabled={busy || !change.revertible}
-                    data-confirming={confirming === change.path ? "true" : undefined}
-                    title={
-                      change.revertible
-                        ? undefined
-                        : change.notRevertible === "filtered"
-                          ? t(
-                              "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
-                            )
-                          : change.notRevertible === "git_too_old"
+              <ul>
+                {review.nestedRepositories.slice(0, LISTED_AT_MOST).map((path) => (
+                  <li key={path}>
+                    <span className="code-review-path">{path}</span>
+                  </li>
+                ))}
+              </ul>
+              {review.nestedRepositories.length > LISTED_AT_MOST ? (
+                <p>
+                  {t("And {count} more, not listed here.", {
+                    count: review.nestedRepositories.length - LISTED_AT_MOST,
+                  })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {review?.truncated ? (
+            <p className="code-review-note">
+              {t("Only the first files are listed. Keep or revert some to see the rest.")}
+            </p>
+          ) : null}
+          <ul className="code-review-files">
+            {changes.map((change) => {
+              const expanded = open.has(change.path);
+              const busy = busyPath === change.path;
+              return (
+                <li key={change.path} className="code-review-file" data-status={change.status}>
+                  <div className="code-review-file-head">
+                    <button
+                      type="button"
+                      className="code-review-file-name"
+                      aria-expanded={expanded}
+                      onClick={() => toggle(change.path)}
+                    >
+                      <span className="code-review-status">{statusLabel(change.status)}</span>
+                      <span className="code-review-path">{change.path}</span>
+                      {change.runs ? (
+                        <span
+                          className="code-hunk-risk"
+                          data-risk="high"
+                          title={t(
+                            "This file runs on your side, outside the sandbox: your shell runs it when you enter the folder, or git when you commit.",
+                          )}
+                        >
+                          {t("Runs on your side")}
+                        </span>
+                      ) : null}
+                      {!change.runs &&
+                      (hunks.byPath.get(change.path) ?? []).length > 0 &&
+                      (hunks.byPath.get(change.path) ?? []).every(
+                        (hunk) => hunk.risk === "shape",
+                      ) ? (
+                        <span className="code-hunk-risk" data-risk="shape">
+                          {t("Shape only")}
+                        </span>
+                      ) : null}
+                      {change.binary ? null : (
+                        <span className="code-review-counts">
+                          <span data-kind="add">+{change.additions}</span>{" "}
+                          <span data-kind="remove">-{change.deletions}</span>
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={busy}
+                      onClick={() => act(change.path, keepChange)}
+                    >
+                      <IconCheckmark1Small size={14} aria-hidden />
+                      {t("Keep")}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost code-review-revert"
+                      disabled={busy || !change.revertible}
+                      data-confirming={confirming === change.path ? "true" : undefined}
+                      title={
+                        change.revertible
+                          ? undefined
+                          : change.notRevertible === "filtered"
                             ? t(
-                                "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
+                                "This file goes through a filter of the repository (Git LFS, for example). Put it back with git.",
                               )
-                            : t("No copy of this file was kept, so it cannot be reverted here.")
-                    }
-                    onClick={() =>
-                      confirming === change.path
-                        ? act(change.path, revertChange)
-                        : setConfirming(change.path)
-                    }
-                  >
-                    <IconArrowUndoUp size={14} aria-hidden />
-                    {confirming === change.path ? t("Revert this file?") : t("Revert")}
-                  </button>
-                </div>
-                {expanded ? (
-                  reviewableByHunk(change) ? (
-                    <FileHunks path={change.path} review={hunks} />
-                  ) : (
-                    <Diff change={change} />
-                  )
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
-      </div>
-    </ReviewSidePanel>
+                            : change.notRevertible === "git_too_old"
+                              ? t(
+                                  "Telling which files go through a filter needs git 2.40 or later. Update git to revert this file here.",
+                                )
+                              : t("No copy of this file was kept, so it cannot be reverted here.")
+                      }
+                      onClick={() =>
+                        confirming === change.path
+                          ? act(change.path, revertChange)
+                          : setConfirming(change.path)
+                      }
+                    >
+                      <IconArrowUndoUp size={14} aria-hidden />
+                      {confirming === change.path ? t("Revert this file?") : t("Revert")}
+                    </button>
+                  </div>
+                  {expanded ? (
+                    reviewableByHunk(change) ? (
+                      <FileHunks path={change.path} review={hunks} />
+                    ) : (
+                      <Diff change={change} />
+                    )
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      </ReviewSidePanel>
+      <ConfirmDialog
+        open={confirmingStop}
+        onClose={() => setConfirmingStop(false)}
+        onConfirm={stop}
+        destructive
+        title={t("Turn Code mode off for the chat this branch came from?")}
+        description={t(
+          "This branch shares the Code mode run of the chat it came from. Turning Code mode off stops that run, so the original chat leaves Code mode too. Its messages and your files stay as they are.",
+        )}
+        confirmLabel={t("Turn Code mode off")}
+      />
+    </>
   );
 }

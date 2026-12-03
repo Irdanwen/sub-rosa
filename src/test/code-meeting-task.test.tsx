@@ -485,7 +485,11 @@ describe("a fork of a chat (third pass, b2)", () => {
     expect(invokeMock).toHaveBeenCalledWith("code_meeting_branched", {
       request: { sourceSessionId: "session-m", branchSessionId: "session-fork" },
     });
-    const branched = log.indexOf("code_meeting_branched");
+    // Asked once before the runtime forks (no branch named yet), told once after.
+    const calls = log.filter((entry) => entry === "code_meeting_branched");
+    expect(calls).toHaveLength(2);
+    expect(log.indexOf("code_meeting_branched")).toBeLessThan(log.indexOf("session.branch"));
+    const branched = log.lastIndexOf("code_meeting_branched");
     expect(branched).toBeGreaterThan(log.indexOf("session.branch"));
     expect(branched).toBeLessThan(log.indexOf("openBranch"));
     expect(branched).toBeLessThan(log.indexOf("send"));

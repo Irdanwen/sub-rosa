@@ -8317,6 +8317,48 @@ describe("AgentWorkspace", () => {
     );
   });
 
+  it("opens the folder picker at once when a new chat is asked to (the Code space's first launch)", async () => {
+    window.sessionStorage.setItem(
+      AGENT_NEW_SESSION_PENDING_KEY,
+      JSON.stringify({ createdAt: Date.now() }),
+    );
+    mocks.openDialog.mockResolvedValue("/Users/me/Projects/demo-raw");
+    mocks.validateAgentWorkingDir.mockResolvedValue({
+      path: "/Users/me/Projects/demo",
+      displayName: "demo",
+      broad: false,
+    });
+    render(<AgentWorkspace />);
+    await screen.findByRole("button", { name: "App workspace" });
+    expect(mocks.openDialog).not.toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(AGENT_NEW_SESSION_EVENT, { detail: { pickFolder: true } }),
+      );
+    });
+    // The same picker, the same backend validation, the same chip.
+    await screen.findByRole("button", { name: "demo" });
+    expect(mocks.openDialog).toHaveBeenCalledTimes(1);
+    expect(mocks.openDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ directory: true, multiple: false }),
+    );
+    expect(mocks.validateAgentWorkingDir).toHaveBeenCalledWith("/Users/me/Projects/demo-raw");
+  });
+
+  it("opens no picker for an ordinary new chat", async () => {
+    window.sessionStorage.setItem(
+      AGENT_NEW_SESSION_PENDING_KEY,
+      JSON.stringify({ createdAt: Date.now() }),
+    );
+    render(<AgentWorkspace />);
+    await screen.findByRole("button", { name: "App workspace" });
+    act(() => {
+      window.dispatchEvent(new CustomEvent(AGENT_NEW_SESSION_EVENT));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mocks.openDialog).not.toHaveBeenCalled();
+  });
+
   it("confirms a broad folder before arming it", async () => {
     window.sessionStorage.setItem(
       AGENT_NEW_SESSION_PENDING_KEY,

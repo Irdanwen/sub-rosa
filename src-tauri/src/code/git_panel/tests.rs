@@ -211,6 +211,7 @@ fn review(appeared: &[&str], runs: &[&str], unchecked: bool, cut: bool) -> CodeR
             base: Some("git"),
             started_at: None,
             repository_notice: None,
+            from_fork: false,
         },
         changes: runs
             .iter()
