@@ -62,6 +62,9 @@ export type FileChange = {
   /** Code that runs on the person's side, outside the sandbox (`.envrc`, a
    * git hook, git's own folder): shown at the highest risk. */
   runs?: boolean;
+  /** Lines of each side inside a string literal that spans lines, read by
+   * Rust from the whole file. Absent: unknown, so never shape only. */
+  multilineStrings?: { old: [number, number][]; new: [number, number][] } | null;
 };
 
 export type CodeReviewChanges = {

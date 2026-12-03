@@ -228,6 +228,7 @@ fn review(appeared: &[&str], runs: &[&str], unchecked: bool, cut: bool) -> CodeR
                 not_revertible: None,
                 sensitive: false,
                 runs: *path != "src/lib.rs",
+                multiline_strings: None,
             })
             .collect(),
         truncated: cut,

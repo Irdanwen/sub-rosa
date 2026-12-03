@@ -6,14 +6,20 @@ import {
   isShapeOnly,
   LOW_AT_MOST,
   layoutOf,
+  type MultilineStrings,
   MEDIUM_AT_MOST,
   measureHunk,
   parseHunks,
   reviewHunks,
+  SHAPE_LANGUAGES,
   step,
   tokens,
+  touchesString,
   visibleHunks,
 } from "../lib/code/hunks";
+
+/** A file Rust read whole, with no string across lines in it. */
+const CLEAR: MultilineStrings = { old: [], new: [] };
 
 const DIFF = [
   "--- a/src/a.ts",
@@ -84,10 +90,10 @@ describe("a diff cut into hunks (lot C2.2)", () => {
 describe("what a hunk does to the code", () => {
   it("calls a reindentation, trailing spaces or blank lines shape where lines mean nothing", () => {
     const rust = "src/lib.rs";
-    expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]), rust)).toBe(true);
-    expect(isShapeOnly(single(["return 1;"], ["return 1;   "]), rust)).toBe(true);
-    expect(isShapeOnly(single([], ["", ""]), rust)).toBe(true);
-    expect(isShapeOnly(single(["a();", "b();"], ["a();", "", "  b();"]), rust)).toBe(true);
+    expect(isShapeOnly(single(["  return 1;"], ["    return 1;"]), rust, CLEAR)).toBe(true);
+    expect(isShapeOnly(single(["return 1;"], ["return 1;   "]), rust, CLEAR)).toBe(true);
+    expect(isShapeOnly(single([], ["", ""]), rust, CLEAR)).toBe(true);
+    expect(isShapeOnly(single(["a();", "b();"], ["a();", "", "  b();"]), rust, CLEAR)).toBe(true);
   });
 
   it("never calls a space inside a line, or a joined or cut line, shape", () => {
@@ -103,7 +109,7 @@ describe("what a hunk does to the code", () => {
 
   it("never calls an indentation inside a multi-line string literal shape (L31 to L33)", () => {
     const shape = (path: string, before: string, after: string) =>
-      isShapeOnly(single([before], [after]), path);
+      isShapeOnly(single([before], [after]), path, CLEAR);
     // The string opens inside the hunk: the quotes do not balance.
     const opened = single(
       ['const PY: &str = "def f():', "    return 1"],
@@ -143,22 +149,10 @@ describe("what a hunk does to the code", () => {
     expect(shape("src/lib.rs", '  say("a;b");', '    say("a;b");')).toBe(true);
     expect(shape("src/lib.rs", "  let c = '\"';", "    let c = '\"';")).toBe(true);
     expect(shape("src/lib.rs", "  // a note", "    // a note")).toBe(true);
-    // A language with no multi-line string keeps its rule, with the same check.
-    expect(shape("a.css", "  color: red;", "    color: red;")).toBe(true);
   });
 
   it("knows a closed list of languages, each in one of two lists", () => {
-    for (const path of [
-      "a.rs",
-      "a.c",
-      "a.h",
-      "a.cpp",
-      "a.java",
-      "a.cs",
-      "a.css",
-      "a.json",
-      "A.RS",
-    ]) {
+    for (const path of ["a.rs", "A.RS", "src/lib.rs"]) {
       expect(layoutOf(path)).toBe("free");
     }
     for (const path of [
@@ -184,6 +178,14 @@ describe("what a hunk does to the code", () => {
       "README",
       "a.md",
       "a.sh",
+      "a.c",
+      "a.h",
+      "a.cpp",
+      "a.m",
+      "a.java",
+      "a.cs",
+      "a.css",
+      "a.json",
       "a.rb",
       "a.hs",
       ".rs",
@@ -192,6 +194,54 @@ describe("what a hunk does to the code", () => {
       expect(layoutOf(path)).toBe("unknown");
     }
   });
+
+  it("freezes the closed list of languages that can be shape only", () => {
+    expect([...SHAPE_LANGUAGES]).toEqual(["rs"]);
+  });
+
+  // The 2026-12-03 decision: a language the lexer does not model entirely is
+  // never shape only, whatever the file holds. One test per language off the
+  // list, with a plain reindentation that is shape in Rust.
+  const offTheList = [
+    "a.c",
+    "a.h",
+    "a.cc",
+    "a.cpp",
+    "a.cxx",
+    "a.hpp",
+    "a.hh",
+    "a.m",
+    "a.mm",
+    "a.java",
+    "a.cs",
+    "a.css",
+    "a.json",
+    "a.kt",
+    "a.swift",
+    "a.sh",
+    "a.yaml",
+    "a.yml",
+    "a.py",
+    "a.go",
+    "a.js",
+    "a.jsx",
+    "a.ts",
+    "a.tsx",
+    "Makefile",
+    "a.rb",
+    "a.hs",
+  ];
+  for (const path of offTheList) {
+    it(`never calls a reindentation shape in ${path}`, () => {
+      const hunk = single(["  return 1;"], ["    return 1;"]);
+      expect(isShapeOnly(hunk, "a.rs", CLEAR)).toBe(true);
+      expect(isShapeOnly(hunk, path, CLEAR)).toBe(false);
+      expect(measureHunk(hunk, path, false, CLEAR).risk).not.toBe("shape");
+      expect(
+        visibleHunks(reviewHunks(path, `--- a\n+++ b\n${hunk.text}`, false, false, CLEAR), true),
+      ).toHaveLength(1);
+    });
+  }
 
   it("calls nothing shape where lines carry meaning", () => {
     expect(isShapeOnly(single(["x = f(a,b)"], ["x = f(a, b)"]), "a.py")).toBe(false);
@@ -269,7 +319,7 @@ describe("moving through the review", () => {
   });
 
   it("hides shape changes only when asked", () => {
-    const hunks = reviewHunks("src/a.rs", DIFF);
+    const hunks = reviewHunks("src/a.rs", DIFF, false, false, CLEAR);
     expect(visibleHunks(hunks, false)).toHaveLength(3);
     expect(visibleHunks(hunks, true).map((hunk) => hunk.index)).toEqual([1, 2]);
   });
@@ -293,6 +343,140 @@ describe("a comment for the assistant", () => {
     expect(message).toContain("- src/a.ts, lines 10 to 12: Use the constant instead.");
     expect(message).toContain("```diff\n@@ -10,2 +10,3 @@\n-const limit = 1;");
   });
+});
+
+/** A hunk at `start` (same line on both sides) with its context. */
+function hunkAt(start: number, removed: string[], added: string[], context: string[] = []) {
+  const text = [
+    `@@ -${start},${removed.length + context.length} +${start},${added.length + context.length} @@`,
+    ...removed.map((line) => `-${line}`),
+    ...added.map((line) => `+${line}`),
+    ...context.map((line) => ` ${line}`),
+    "",
+  ].join("\n");
+  const [hunk] = parseHunks(text);
+  if (!hunk) throw new Error("no hunk");
+  return hunk;
+}
+
+// The whole file decides (the review of 2026-12-02, point 4): a string that
+// spans lines and opened ABOVE the hunk, every line ending like code.
+describe("a string opened above the hunk (the file, not the hunk, knows)", () => {
+  // `strings` is what Rust reads from the whole file: lines 2 to 6 are the
+  // inside of a multi-line string, on both sides (the hunk changes 4).
+  const inside: MultilineStrings = { old: [[2, 6]], new: [[2, 6]] };
+  const cases: [string, string, string[], string[], string[]?][] = [
+    ["embedded Python, a line ending with )", "src/embed.rs", ["        run(x)"], ["    run(x)"]],
+    ["embedded JSON", "src/embed.rs", ['    "k": "v",'], ['  "k": "v",']],
+    [
+      "spaces at the end of a line",
+      "src/embed.rs",
+      ['let s = "abc;'],
+      ['let s = "abc;  '],
+      ['def";'],
+    ],
+    ["a Rust raw string", "src/a.rs", ["    echo (x)"], ["echo (x)"]],
+    ["a C++ raw string", "src/a.cpp", ["    call(x);"], ["call(x);"]],
+    ["a C# verbatim string", "src/a.cs", ["    select (x);"], ["select (x);"]],
+    ["a Java text block", "src/A.java", ["      f(x);"], ["f(x);"]],
+  ];
+  for (const [name, path, before, after, context] of cases) {
+    it(`is a real change: ${name}`, () => {
+      const hunk = hunkAt(4, before, after, context);
+      // Looks like code to the hunk alone, and so was hidden before.
+      expect(isShapeOnly(hunk, path, CLEAR)).toBe(path.endsWith(".rs"));
+      // The file says line 4 is inside a string: shown as a change.
+      expect(isShapeOnly(hunk, path, inside)).toBe(false);
+      expect(measureHunk(hunk, path, false, inside).risk).not.toBe("shape");
+      const hunks = reviewHunks(
+        path,
+        `--- a/${path}\n+++ b/${path}\n${hunk.text}`,
+        false,
+        false,
+        inside,
+      );
+      expect(visibleHunks(hunks, true)).toHaveLength(1);
+    });
+  }
+
+  it("counts the line a string opens on and the line it closes on", () => {
+    const opening: MultilineStrings = { old: [[4, 7]], new: [[4, 7]] };
+    expect(isShapeOnly(hunkAt(4, ['  let s = r#"a;'], ['let s = r#"a;']), "a.rs", opening)).toBe(
+      false,
+    );
+    const closing: MultilineStrings = { old: [[1, 4]], new: [[1, 4]] };
+    expect(isShapeOnly(hunkAt(4, ["  b();"], ["b();"]), "a.rs", closing)).toBe(false);
+    // One line past it, outside, is shape.
+    expect(isShapeOnly(hunkAt(5, ["  b();"], ["b();"]), "a.rs", closing)).toBe(true);
+  });
+
+  it("reads each side with its own line numbers", () => {
+    // Lines were added above: the old side's line 4 is the new side's 6.
+    const hunk = parseHunks("@@ -4 +6 @@\n-  b();\n+b();\n")[0];
+    if (!hunk) throw new Error("no hunk");
+    expect(touchesString(hunk, { old: [[4, 4]], new: [] })).toBe(true);
+    expect(touchesString(hunk, { old: [], new: [[6, 6]] })).toBe(true);
+    expect(touchesString(hunk, { old: [[6, 6]], new: [[4, 4]] })).toBe(false);
+  });
+
+  it("counts lines through leading context, removals before additions, and notes", () => {
+    // Two lines of context first: the change is at line 6, not 4.
+    const leading = parseHunks("@@ -4,3 +4,3 @@\n a\n b\n-  c();\n+c();\n")[0];
+    if (!leading) throw new Error("no hunk");
+    expect(touchesString(leading, { old: [[6, 6]], new: [[6, 6]] })).toBe(true);
+    expect(touchesString(leading, { old: [[4, 4]], new: [[4, 4]] })).toBe(false);
+    // Two removed lines, then two added: each side counts on its own.
+    const block = parseHunks("@@ -4,2 +4,2 @@\n-a\n-b\n+c\n+d\n")[0];
+    if (!block) throw new Error("no hunk");
+    expect(touchesString(block, { old: [[5, 5]], new: [] })).toBe(true);
+    expect(touchesString(block, { old: [[6, 6]], new: [] })).toBe(false);
+    expect(touchesString(block, { old: [], new: [[5, 5]] })).toBe(true);
+    expect(touchesString(block, { old: [], new: [[6, 6]] })).toBe(false);
+    // A "no newline" note is not a line of either side.
+    const noted = parseHunks("@@ -5,1 +5,2 @@\n-x\n\\ No newline at end of file\n+y\n+z\n")[0];
+    if (!noted) throw new Error("no hunk");
+    expect(touchesString(noted, { old: [], new: [[6, 6]] })).toBe(true);
+    expect(touchesString(noted, { old: [[6, 6]], new: [[7, 7]] })).toBe(false);
+  });
+
+  it("looks only at changed lines: a string in the context does not hide a real reindentation", () => {
+    const hunk = hunkAt(10, ["  f();"], ["f();"], ['let s = "a b";', "x();"]);
+    // Context lines follow the change, at 11 and 12 on both sides.
+    expect(isShapeOnly(hunk, "a.rs", { old: [[11, 12]], new: [[11, 12]] })).toBe(true);
+  });
+
+  it("is never shape for a language or a file the app could not read", () => {
+    const hunk = hunkAt(4, ["  f();"], ["f();"]);
+    for (const unknown of [undefined, null]) {
+      expect(isShapeOnly(hunk, "a.rs", unknown)).toBe(false);
+      expect(isShapeOnly(hunk, "a.hs", unknown)).toBe(false);
+      expect(measureHunk(hunk, "a.rs", false, unknown).risk).not.toBe("shape");
+      expect(visibleHunks(reviewHunks("a.rs", `--- a\n+++ b\n${hunk.text}`), true)).toHaveLength(1);
+    }
+  });
+
+  it("still calls a real reindentation outside any string shape only", () => {
+    const hunk = hunkAt(4, ["  return 1;"], ["    return 1;"], ["fn a() {"]);
+    expect(measureHunk(hunk, "a.rs", false, CLEAR).risk).toBe("shape");
+    expect(measureHunk(hunk, "a.rs", false, { old: [[20, 30]], new: [[20, 30]] }).risk).toBe(
+      "shape",
+    );
+  });
+
+  // The other families (Python triple quotes, JS template literals, shell
+  // here-docs, YAML blocks) are in files where lines carry meaning: the
+  // closed list never lets them be shape, string or not.
+  const others: [string, string, string[], string[]][] = [
+    ["a Python triple-quoted string", "a.py", ["    run(x)"], ["run(x)"]],
+    ["a JS template literal", "a.ts", ["    <b>x</b>;"], ["<b>x</b>;"]],
+    ["a shell here-doc", "a.sh", ["    echo (x)"], ["echo (x)"]],
+    ["a YAML block scalar", "a.yaml", ["    run: (x)"], ["run: (x)"]],
+  ];
+  for (const [name, path, before, after] of others) {
+    it(`is never shape: ${name}`, () => {
+      expect(isShapeOnly(hunkAt(4, before, after), path, CLEAR)).toBe(false);
+    });
+  }
 });
 
 describe("shape never hides a change of meaning (audit P2, E8)", () => {
@@ -380,8 +564,8 @@ describe("shape never hides a change of meaning (counter-verification)", () => {
 describe("a file that runs on the person's side", () => {
   it("is a high risk for every hunk, even a shape-only one", () => {
     const shape = single(["fn a() {", "x();", "}"], ["fn a() {", "    x();", "}"]);
-    expect(measureHunk(shape, "src/a.rs").risk).toBe("shape");
-    expect(measureHunk(shape, "src/a.rs", true)).toMatchObject({ risk: "high", runs: true });
+    expect(measureHunk(shape, "src/a.rs", false, CLEAR).risk).toBe("shape");
+    expect(measureHunk(shape, "src/a.rs", true, CLEAR)).toMatchObject({ risk: "high", runs: true });
     const small = single(["a"], ["b"]);
     expect(measureHunk(small, ".envrc", true).risk).toBe("high");
     expect(measureHunk(small, ".envrc").runs).toBe(false);
