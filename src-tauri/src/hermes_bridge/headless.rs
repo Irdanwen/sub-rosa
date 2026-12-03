@@ -262,6 +262,9 @@ pub(crate) struct HeadlessRuntime {
     /// The code service's name for this spawn: its plugin presents itself
     /// under it (`service::await_armed`).
     spawn: String,
+    /// The app's data folder, where a jailed run's kept tool outputs are
+    /// copied before its folders go (L307).
+    data_dir: PathBuf,
 }
 
 impl HeadlessRuntime {
@@ -368,6 +371,15 @@ impl HeadlessRuntime {
             // The run's temp and scratch folders go with it (lot C8.1, pass
             // 5), the proxy token its shell snapshot holds included.
             if self.sandboxed {
+                // What the run kept in files is the person's to read after
+                // it: copied out of the folder that is about to go (L307).
+                let name = super::sandbox_profile::cli_jail_tmp_name();
+                let tmp = super::sandbox_profile::runs_root_real().join(&name);
+                for sentence in
+                    crate::code::guard::output_keep::keep(&tmp, &self.data_dir).sentences()
+                {
+                    eprintln!("{sentence}");
+                }
                 super::sandbox_profile::remove_run_folders(
                     &super::sandbox_profile::cli_jail_tmp_name(),
                 );
@@ -812,6 +824,7 @@ pub(crate) async fn start_runtime(
         sandboxed,
         mark: jail_mark,
         spawn: spawn_name,
+        data_dir: options.data_dir.to_path_buf(),
     };
     // An ACP runtime is ready when it answers `initialize` on its pipes,
     // which its session's process asks.

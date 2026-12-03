@@ -46,6 +46,7 @@ mod tests;
 pub(crate) mod act;
 pub mod commands;
 pub mod output;
+pub mod output_keep;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
