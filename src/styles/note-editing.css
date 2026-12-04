@@ -29,6 +29,10 @@
   }
 }
 
+.note-block-handle[data-narrow] {
+  padding-right: 2px;
+}
+
 .note-block-handle[data-dragging] {
   opacity: 0;
 }

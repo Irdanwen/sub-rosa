@@ -2,7 +2,7 @@ import { t } from "../../lib/i18n";
 import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { ResolvedPos } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
+import { NodeSelection, type Transaction } from "@tiptap/pm/state";
 import type { JSONContent } from "@tiptap/react";
 import { useKeyboardInset } from "../../lib/keyboard-inset";
 import { useNoteRewrite, type StartRewrite } from "../../lib/note-rewrite";
@@ -394,6 +394,10 @@ function appendMarkdown(existing: string, addition: string) {
  * job, since only it knows how wide it currently is. */
 function getToolbarPosition(editor: Editor | null): Anchor | null {
   if (!editor || editor.state.selection.empty) return null;
+  // A picture, a card, a page break selected whole has no text to format: its
+  // own tools (a picture's widths) are what it offers.
+  const { selection } = editor.state;
+  if (selection instanceof NodeSelection && selection.node.isAtom) return null;
   try {
     const { from, to } = editor.state.selection;
     const start = editor.view.coordsAtPos(from);

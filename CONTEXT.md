@@ -173,7 +173,7 @@ acts on text that is already written. On a phone it is *docked* above the
 keyboard for as long as the editor has focus, because making a selection with
 a thumb is the hard part and a control that only exists afterwards is a control
 nobody finds.
-_Avoid_: format bar, ribbon (there is no ribbon, deliberately), bubble menu.
+_Avoid_: format bar (that is the **formatting bar**), ribbon, bubble menu.
 
 **Note palette**:
 The `/` menu in the note body, which inserts a block at the caret. Desktop
@@ -182,6 +182,24 @@ the keyboard. Distinct from the **selection toolbar**, which acts on text that
 is already written.
 _Avoid_: slash command (that is the composer's, and it does other things),
 block menu.
+
+**Formatting bar** (word processor mode):
+An optional fixed row of controls across the top of a note on the desktop,
+switched on and off by one toggle and remembered for every note. Off by
+default, because a permanent band costs a note its quiet. While it is on, the
+**selection toolbar** keeps only what the bar has not got (the rewrite and
+**ask about a selection**), so no control shows twice. Like every note control,
+it writes only what the markdown holds.
+_Avoid_: ribbon, toolbar alone (there are several), word processor (that is the
+mode's name, not the bar's).
+
+**Block handle**:
+The "+" and grip beside the block under the pointer, on the desktop: "+" opens
+the **note palette** on a new line below, the grip drags the block or opens what
+can be done to it (turn into, duplicate, delete, a table's rows and columns).
+The keyboard reaches the same moves with ⌥⇧↑/↓ and Escape.
+_Avoid_: drag handle (it does more than drag), block menu (that is what the
+grip opens).
 
 **Canvas**:
 A note opened beside the chat (a split view on the desktop, a screen of its

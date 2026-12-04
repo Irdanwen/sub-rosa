@@ -14,6 +14,7 @@ import { foldForSearch, searchBlockEntries } from "../components/note-editor/blo
 import { blockPaletteItems } from "../components/note-editor/blockPalette";
 import { noteEditorExtensions } from "../components/note-editor/extensions";
 import {
+  holdPosition,
   insertNoteImage,
   pendingImageCount,
   setNoteMediaHost,
@@ -349,6 +350,15 @@ describe("a picture going into a note", () => {
     editor.destroy();
   });
 
+  it("holds the spot beside a line of text, never inside it", () => {
+    const editor = headless("Top line\n\nBottom");
+    // Dropped in the middle of "Top line": the spot is after the paragraph.
+    expect(holdPosition(editor.state, 4)).toBe(10);
+    // At its very start: before it.
+    expect(holdPosition(editor.state, 1)).toBe(0);
+    editor.destroy();
+  });
+
   it("replaces the empty line it was asked for on", async () => {
     const editor = headless("Top\n\n/");
     caretAfter(editor, "/");
@@ -582,6 +592,20 @@ describe("word processor mode", () => {
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label"));
     expect(labels).toEqual(["Rewrite", "Ask Sub Rosa"]);
+  });
+
+  it("does not float the formatting toolbar over a picture selected whole", async () => {
+    const { view, editable } = mountPreview(`Top\n\n![Gate](note-asset:${PICTURE})`);
+    const editor = (editable as unknown as { editor: Editor }).editor;
+    editable.focus();
+    fireEvent.focus(editable);
+    act(() => {
+      editor.commands.setNodeSelection(5);
+    });
+    await screen.findByRole("toolbar", { name: "Image width" });
+    expect(
+      view.container.querySelector('.selection-toolbar[aria-label="Format selection"]'),
+    ).toBeNull();
   });
 
   it("adds and removes rows and columns when the caret is in a table", async () => {

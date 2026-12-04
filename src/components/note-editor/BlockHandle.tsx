@@ -44,9 +44,24 @@ const TEXT_BLOCKS = new Set([
 /** Width of the gutter the handle sits in, left of the block. It is also a
  * bridge: the pointer crosses it to reach the grip without leaving. */
 const GUTTER = 52;
+/** The grip alone, when the window leaves less margin than that. */
+const NARROW_GUTTER = 24;
 const HANDLE_HEIGHT = 24;
 
-type Hovered = { block: BlockRange; top: number; left: number };
+type Hovered = { block: BlockRange; top: number; left: number; narrow: boolean };
+
+const CLIPS = new Set(["auto", "scroll", "hidden", "clip"]);
+
+/** How much room there is left of `x` before the nearest box that clips. */
+function roomLeftOf(element: HTMLElement, x: number) {
+  for (let node = element.parentElement; node; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (CLIPS.has(style.overflowX) || CLIPS.has(style.overflowY)) {
+      return x - node.getBoundingClientRect().left;
+    }
+  }
+  return Number.POSITIVE_INFINITY;
+}
 
 /** Which entry of "Turn into" the block already is. */
 function currentKind(block: BlockRange): string {
@@ -95,10 +110,15 @@ export function BlockHandle({
       if (!(element instanceof HTMLElement)) return null;
       const rect = element.getBoundingClientRect();
       const box = container.getBoundingClientRect();
+      // A narrow window leaves the note little margin; the scroller would
+      // clip a full gutter, so the "+" steps into the grip's menu instead.
+      const narrow = roomLeftOf(container, rect.left) < GUTTER;
+      const gutter = narrow ? NARROW_GUTTER : GUTTER;
       return {
         block,
         top: rect.top - box.top + firstLineOffset(element),
-        left: rect.left - box.left - GUTTER,
+        left: rect.left - box.left - gutter,
+        narrow,
       };
     },
     [containerRef, editor],
@@ -218,6 +238,14 @@ export function BlockHandle({
     }
     entries.push({ kind: "separator", id: "after-table" });
   }
+  if (hovered.narrow) {
+    entries.push({
+      id: "add-below",
+      label: t("Add a block below"),
+      Icon: IconPlusSmall,
+      run: addBelow,
+    });
+  }
   entries.push(
     {
       id: "duplicate",
@@ -239,19 +267,26 @@ export function BlockHandle({
       ref={handleRef}
       className="note-block-handle"
       data-dragging={dragging || undefined}
-      style={{ top: hovered.top, left: hovered.left, width: GUTTER }}
+      data-narrow={hovered.narrow || undefined}
+      style={{
+        top: hovered.top,
+        left: hovered.left,
+        width: hovered.narrow ? NARROW_GUTTER : GUTTER,
+      }}
       contentEditable={false}
     >
-      <button
-        type="button"
-        className="note-block-handle-button"
-        aria-label={t("Add a block below")}
-        title={t("Add a block below")}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={addBelow}
-      >
-        <IconPlusSmall size={16} aria-hidden="true" />
-      </button>
+      {hovered.narrow ? null : (
+        <button
+          type="button"
+          className="note-block-handle-button"
+          aria-label={t("Add a block below")}
+          title={t("Add a block below")}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={addBelow}
+        >
+          <IconPlusSmall size={16} aria-hidden="true" />
+        </button>
+      )}
       <button
         ref={gripRef}
         type="button"

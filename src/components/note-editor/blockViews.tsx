@@ -93,14 +93,22 @@ export function NoteImageView({ node, updateAttributes, selected, editor }: Node
     const widthAt = (x: number) =>
       imageWidth(((Math.abs(x - middle) * 2) / Math.max(box.width, 1)) * 100) ?? 100;
     const move = (moved: PointerEvent) => setDraft(widthAt(moved.clientX));
-    const release = (released: PointerEvent) => {
+    const stop = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", cancel);
       setDraft(null);
+    };
+    const release = (released: PointerEvent) => {
+      stop();
       updateAttributes({ width: widthAttribute(widthAt(released.clientX)) });
     };
+    // A drag the system takes back (a gesture, a window change) writes
+    // nothing: the picture keeps the width it had.
+    const cancel = () => stop();
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", cancel);
   };
 
   return (

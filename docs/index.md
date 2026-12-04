@@ -143,6 +143,12 @@ to them can ever be ambiguous; the next ADR takes the next number after the
 highest one on disk. Addenda are dated sections headed
 `## Addendum YYYY-MM-DD: <subject>`.
 
+Number 0175 is reserved and unused: it was handed to the note block editor
+(the finishing plan's lot C2, 2026-12), whose choices (a handle and a
+palette over the markdown C1 writes, an optional fixed formatting bar, no
+control the file cannot hold) are reversible and follow ADR-0037 and
+`spec/note-controls-must-serialize.md` rather than deciding anything new.
+
 Migration 080 is reserved and unused: it was handed to a render-duration
 journal in the 2026-10-17 workflow parity plan, and the estimate on a step
 reads the durations `render-eta.ts` already learns per model instead. As with

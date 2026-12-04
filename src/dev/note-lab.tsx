@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { NotePreview } from "../components/note-editor/NotePreview";
+import { WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
 import "../styles/app.css";
 
 // A fake backend, so the revision surface can be driven without a sidecar and
@@ -19,6 +20,10 @@ function emit(eventName: string, payload: unknown) {
   }
 }
 
+// An unlisten that runs as a view goes away asks the event plugin for this.
+(
+  window as unknown as { __TAURI_EVENT_PLUGIN_INTERNALS__?: unknown }
+).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
 (window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {
   // The images of a note are served by the app's own scheme; here, from a
   // folder next to this file (`note-lab-assets/note-asset/<id>`). An id with
@@ -39,6 +44,17 @@ function emit(eventName: string, payload: unknown) {
       return handler;
     }
     if (cmd === "plugin:event|unlisten" || cmd === "cancel_note_rewrite") return;
+    // Pictures: every route keeps "the" lab picture, after a beat, so the
+    // placeholder can be seen.
+    if (
+      cmd === "note_asset_pick_file" ||
+      cmd === "note_asset_import_bytes" ||
+      cmd === "note_asset_import_artifact"
+    ) {
+      await new Promise((r) => setTimeout(r, 600));
+      return { id: "3f2b8c1e-7a4d-5e6f-9a0b-1c2d3e4f5a6b.jpg", width: 1200, height: 800 };
+    }
+    if (cmd === "list_artifacts" || cmd === "studio_list_artifacts") return [];
     if (cmd !== "note_rewrite") throw new Error(`unmocked command: ${cmd}`);
 
     const request = args.request as { requestId: string; kind: string; text: string };
@@ -135,10 +151,13 @@ function Lab() {
   const [reading, setReading] = useState(false);
   return (
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", height: "100vh" }}>
-      <div style={{ padding: "32px 40px", overflow: "auto" }}>
-        <button type="button" onClick={() => setReading((on) => !on)} style={{ marginBottom: 16 }}>
-          {reading ? "Back to writing" : "Read"}
-        </button>
+      <div style={{ padding: "32px 72px", overflow: "auto" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 16 }}>
+          <button type="button" onClick={() => setReading((on) => !on)}>
+            {reading ? "Back to writing" : "Read"}
+          </button>
+          <WordProcessorToggle reading={reading} />
+        </div>
         <div className="note-body-stack" data-reading={reading || undefined}>
           <NotePreview
             noteId="lab"

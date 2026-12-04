@@ -146,6 +146,19 @@ function placeImage(state: EditorState, pos: number, node: ProseMirrorNode) {
 }
 
 /**
+ * Where the spot is held, so the placeholder stands where the picture will:
+ * a line of text is never split around it. Inside an empty line it stays in
+ * the line (the picture replaces it); in a line of text it moves to the edge
+ * the picture will go to.
+ */
+export function holdPosition(state: EditorState, pos: number): number {
+  const $pos = state.doc.resolve(pos);
+  const parent = $pos.parent;
+  if ($pos.depth === 0 || !parent.isTextblock || parent.content.size === 0) return pos;
+  return $pos.parentOffset > 0 ? $pos.after() : $pos.before();
+}
+
+/**
  * Hold a spot at `pos` (the caret when omitted), keep the picture `load`
  * brings back, and put it on that spot. A picker closed without choosing
  * leaves nothing behind; a failure leaves nothing behind either, and says why.
@@ -157,9 +170,9 @@ export async function insertNoteImage(
 ): Promise<boolean> {
   if (editor.isDestroyed) return false;
   const id = `upload-${++nextUploadId}`;
-  const at = Math.min(
-    Math.max(pos ?? editor.state.selection.from, 0),
-    editor.state.doc.content.size,
+  const at = holdPosition(
+    editor.state,
+    Math.min(Math.max(pos ?? editor.state.selection.from, 0), editor.state.doc.content.size),
   );
   editor.view.dispatch(editor.state.tr.setMeta(noteImageUploadKey, { add: { id, pos: at } }));
   const clear = () => {
