@@ -518,11 +518,15 @@ async fn p6_an_unknown_cause_is_handed_again_later_each_time() {
         let fx = Script::default();
         mandate_with_cards(&pool, "p6u", &["red_green"]).await;
         started(&pool, "p6u", "/p6u").await;
+        // The wake is taken when it falls due, before the turn is handed again.
+        super::surface::WAKES.forget("p6u");
         drive::drive(&pool, &fx, "p6u").await;
         let said = "Something nobody foresaw.";
         refuse_once(&pool, &fx, said).await;
         let first = super::surface::WAKES.when("p6u").unwrap();
         assert!(first <= Instant::now() + Duration::from_secs(61));
+        // The wake is taken when it falls due, before the turn is handed again.
+        super::surface::WAKES.forget("p6u");
         drive::drive(&pool, &fx, "p6u").await;
         refuse_once(&pool, &fx, said).await;
         let second = super::surface::WAKES.when("p6u").unwrap();
@@ -530,6 +534,8 @@ async fn p6_an_unknown_cause_is_handed_again_later_each_time() {
             second >= Instant::now() + Duration::from_secs(100),
             "the second wait doubles"
         );
+        // The wake is taken when it falls due, before the turn is handed again.
+        super::surface::WAKES.forget("p6u");
         drive::drive(&pool, &fx, "p6u").await;
         refuse_once(&pool, &fx, said).await;
         let third = super::surface::WAKES.when("p6u").unwrap();
