@@ -366,15 +366,16 @@ async fn p6_a_lock_that_cannot_be_taken_stops_the_loop_at_its_third_try() {
         started(&pool, "p6l", "/p6l").await;
         drive::drive(&pool, &fx, "p6l").await;
         let id = fx.last().line_id;
-        for _ in 0..2 {
-            let drove = refuse(&pool, &fx, "p6l", LOCK_FAILED).await;
-            assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
-        }
+        let drove = refuse(&pool, &fx, "p6l", LOCK_FAILED).await;
+        assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
+        let drove = refuse_once(&pool, &fx, LOCK_FAILED).await;
+        assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
         // While it only waits, the phone is told nothing of a turn that did not start (D3, D4).
         let waiting = digest_outcomes(&pool, "p6l").await;
         assert!(!waiting.contains(&"unstarted".to_string()), "{waiting:?}");
         let view = reader::view(&pool, "p6l").await.unwrap();
         assert_eq!(view["waitsFor"]["kind"], "refused", "{view}");
+        drive::drive(&pool, &fx, "p6l").await;
         let drove = refuse(&pool, &fx, "p6l", LOCK_FAILED).await;
         let Drove::Stopped(said) = drove else {
             panic!("{drove:?}")
@@ -403,12 +404,13 @@ async fn p6_a_runtime_that_cannot_be_spawned_counts_with_one_that_is_not_ready()
         mandate_with_cards(&pool, "p6s", &["red_green"]).await;
         started(&pool, "p6s", "/p6s").await;
         drive::drive(&pool, &fx, "p6s").await;
-        for said in [SPAWN_FAILED, RUNTIME] {
-            let drove = refuse(&pool, &fx, "p6s", said).await;
-            assert!(matches!(drove, Drove::Later(_)), "{said}: {drove:?}");
-        }
+        let drove = refuse(&pool, &fx, "p6s", SPAWN_FAILED).await;
+        assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
+        let drove = refuse_once(&pool, &fx, RUNTIME).await;
+        assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
         let view = reader::view(&pool, "p6s").await.unwrap();
         assert_eq!(view["waitsFor"]["kind"], "runtime", "{view}");
+        drive::drive(&pool, &fx, "p6s").await;
         let drove = refuse(&pool, &fx, "p6s", SPAWN_FAILED).await;
         assert!(matches!(drove, Drove::Stopped(_)), "{drove:?}");
     })
