@@ -7528,12 +7528,24 @@ l'étape de l'appel, comme des changements à relire.
   gardait 492 cartes de conflit sur 496 lignes après une édition identique et simultanée.
   - **Décision (option 1, passe 3) : pendant la coexistence, la tête écrit les REAL comme 1.97.x** (`fifteen_digits_sql`
     dans `row_json`, `sync.rs` : `json(printf('%!.15g', col))` pour un REAL de moins de 1e308 ; un entier, un texte et
-    le reste passent tels quels). Mesure du même banc : cartes sur l'appareil 1.97.x **492 → 2** (1.97.x contre 1.97.x
-    en laisse 6), aucun renvoi (`reinstall` : 0 tour), aucun écho (une révision par ligne et par édition), aucune
+    le reste passent tels quels). Mesure du même banc : cartes sur l'appareil 1.97.x **492 → 2**, aucun renvoi (`reinstall` : 0 tour), aucun écho (une révision par ligne et par édition), aucune
     dérive après la première réception. Ce que cela perd, 1.97.2 le perdait déjà et à l'identique : deux appareils de la
     tête qui échangent des REAL finissent à moins de 1e-14 en relatif l'un de l'autre (468 lignes sur 496, 40 ulps au
     plus, exactement les chiffres de 1.97.x contre 1.97.x). Aucune colonne REAL du schéma ne porte une grandeur où cela
-    compte (pas, minutes, battements, kilos, crédits, dollars). **À retirer (`fifteen_digits_sql` devient l'identité)
+    compte (pas, minutes, battements, kilos, crédits, dollars).
+  - **Les 2 cartes résiduelles** viennent de deux valeurs proches de 1e23 (`1e23` et `2.9999999999999997e+23`), non d'un
+    défaut de la branche : au-delà de 1e22, le `printf('%!.15g')` de SQLite 3.54 ne rend pas la même chaîne que le rendu
+    JSON de SQLite 3.46 (3.54 garde `2.9999999999999997e+23`, 3.46 écrit `3e+23`). C'est une différence de moteur, propre
+    aux valeurs de 1e22 et plus ; les 6 cartes de 1.97.x contre 1.97.x ont une autre origine. Aucune colonne du schéma
+    n'approche cette grandeur.
+  - **Coût mesuré de l'option à quinze chiffres** : en tête contre tête, 468 lignes sur 496 finissent divergentes, à 40
+    ulps au plus entre deux appareils de la tête (0 sans l'option). C'est un déplacement unique à la première réception
+    (l'appareil récepteur stocke le nombre arrondi à quinze chiffres, non celui de l'émetteur), jamais cumulatif.
+  - **Règle pour tout REAL synchronisé, présent ou futur** : aucune valeur ne doit dépasser 1e15 en nombre entier (au-delà,
+    l'arrondi à quinze chiffres perd des unités : un identifiant ou un horodatage en ms ne se stocke pas en REAL) ni
+    atteindre 1e22 (au-delà, les deux moteurs ne rendent plus la même chaîne, voir ci-dessus). Un test épingle la garde
+    `abs < 1e308` (`a_real_number_of_1e308_or_more_leaves_the_outbox_unrounded`).
+  - **À retirer (`fifteen_digits_sql` devient l'identité)
     quand plus aucun appareil 1.97.x ne synchronise** : les REAL repartiront avec tous leurs chiffres, que
     `float_roundtrip` relit à l'identique.
   - **`serde_json` avec `float_roundtrip`** (`src-tauri` et `june-api`) : sans lui, 11,7 % des textes à dix-sept chiffres

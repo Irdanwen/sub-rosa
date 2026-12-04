@@ -2193,6 +2193,40 @@ async fn ten_thousand_real_numbers_cross_the_outbox_bit_for_bit() {
     assert_eq!(tricky["row"]["value"].as_f64().unwrap(), 0.21);
 }
 
+/// A REAL of 1e308 or more is not rounded to fifteen digits: the rounded text
+/// would overflow to `inf` and `json()` would refuse it. It leaves with every
+/// digit, bit for bit (pins the `abs < 1e308` guard of `fifteen_digits_sql`).
+#[tokio::test]
+async fn a_real_number_of_1e308_or_more_leaves_the_outbox_unrounded() {
+    let pool = health_device().await;
+    for (i, v) in [1e308_f64, 1.5e308, f64::MAX, -f64::MAX]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("big-{i}");
+        query("INSERT INTO health_days(id,metric,day,value,low,high,samples,source,updated_at) VALUES(?,?,?,?,?,?,1,'test','2026-12-04T08:00:00Z')")
+            .bind(&id)
+            .bind("weight")
+            .bind(format!("big-day-{i}"))
+            .bind(v)
+            .bind(v)
+            .bind(v)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rows = outbox_rows(&pool, &id).await;
+        assert_eq!(rows.len(), 1, "{v:e}");
+        let body: Value = serde_json::from_str(&rows[0].get::<String, _>("body")).unwrap();
+        for column in ["value", "low", "high"] {
+            assert_eq!(
+                body["row"][column].as_f64().unwrap().to_bits(),
+                v.to_bits(),
+                "{column} {v:e}"
+            );
+        }
+    }
+}
+
 /// The other direction: a body that carries every digit (what SQLite 3.54
 /// writes on its own, and what a later version will send once no 1.97.x
 /// device is left) is read back exactly.
