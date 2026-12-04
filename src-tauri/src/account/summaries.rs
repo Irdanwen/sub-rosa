@@ -15,7 +15,10 @@ const FIELDS: &[&str] = &[
     "updated_at",
 ];
 pub(super) fn snapshot(note_id: &str) -> String {
-    format!("(SELECT json_object({}) FROM note_summaries ns WHERE ns.note_id={note_id} AND ns.status='ready')",FIELDS.iter().map(|c|format!("'{c}',ns.{c}")).collect::<Vec<_>>().join(","))
+    // `json(...)` around the subquery: SQLite 3.54 (libsqlite3-sys 0.39) no
+    // longer carries the JSON subtype out of a scalar subquery, so without it
+    // the summary was embedded in the snapshot as a string, not an object.
+    format!("json((SELECT json_object({}) FROM note_summaries ns WHERE ns.note_id={note_id} AND ns.status='ready'))",FIELDS.iter().map(|c|format!("'{c}',ns.{c}")).collect::<Vec<_>>().join(","))
 }
 pub(super) async fn apply(
     conn: &mut SqliteConnection,
