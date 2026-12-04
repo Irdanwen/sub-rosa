@@ -122,6 +122,37 @@ pub fn try_now(dir: &Path) -> Result<FolderLock, AppError> {
     try_acquire(dir)
 }
 
+/// [`try_now`] for a pass that must not skip a store for nothing (the
+/// maintenance pass, which enforces a ceiling over every store together).
+///
+/// A lock another process holds is refused at once, as in [`try_now`]: it
+/// names its holder, and a holder writes its own pid once it has the lock.
+/// A lock that reads as held while it names THIS process, and this process
+/// does not hold it, can only be the copy of a descriptor in a child being
+/// spawned (see the module): that copy goes at the child's `exec`, so it is
+/// waited out for [`TRANSIENT`] rather than taken for a follower. Without
+/// this a pass skipped a store at random, and the ceiling was not global.
+pub fn try_settled(dir: &Path) -> Result<FolderLock, AppError> {
+    match try_acquire(dir) {
+        Err(error)
+            if error.code == "code_timeline_folder_busy"
+                && recorded_pid(dir) == Some(std::process::id()) =>
+        {
+            acquire_waiting(dir, TRANSIENT)
+        }
+        other => other,
+    }
+}
+
+/// The pid the lock file names: the process that took the lock last.
+fn recorded_pid(dir: &Path) -> Option<u32> {
+    fs::read_to_string(dir.join(LOCK_NAME))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 fn try_acquire(dir: &Path) -> Result<FolderLock, AppError> {
     let mut held = guard(&HELD);
     if let Some(entry) = held.get_mut(dir) {
