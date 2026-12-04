@@ -39,7 +39,11 @@ async fn add_message(pool: &SqlitePool, task_id: &str, role: &str, content: &str
 }
 
 async fn count(pool: &SqlitePool, sql: &str) -> i64 {
-    query(sql).fetch_one(pool).await.unwrap().get(0)
+    query(sqlx::sql_str::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+        .get(0)
 }
 
 #[tokio::test]

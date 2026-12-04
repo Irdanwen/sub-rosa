@@ -370,7 +370,7 @@ pub async fn list_shares(app: &AppHandle) -> Result<Vec<ShareSummary>, AppError>
             "DELETE FROM account_shares WHERE id NOT IN ({})",
             vec!["?"; known.len()].join(",")
         );
-        let mut statement = query(&prune);
+        let mut statement = query(sqlx::sql_str::AssertSqlSafe(prune.as_str()));
         for id in &known {
             statement = statement.bind(id);
         }

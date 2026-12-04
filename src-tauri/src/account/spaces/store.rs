@@ -86,9 +86,9 @@ fn space_row(row: &sqlx_sqlite::SqliteRow) -> SpaceRow {
 const SPACE_COLUMNS: &str = "id,name,owner_account_id,role,state,source_folder_id,anchor_json,cursor,unread,last_error,updated_at";
 
 pub async fn spaces(pool: &SqlitePool) -> Result<Vec<SpaceRow>, AppError> {
-    Ok(query(&format!(
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT {SPACE_COLUMNS} FROM spaces ORDER BY updated_at DESC"
-    ))
+    )))
     .fetch_all(pool)
     .await?
     .iter()
@@ -96,12 +96,14 @@ pub async fn spaces(pool: &SqlitePool) -> Result<Vec<SpaceRow>, AppError> {
     .collect())
 }
 pub async fn space(pool: &SqlitePool, id: &str) -> Result<SpaceRow, AppError> {
-    query(&format!("SELECT {SPACE_COLUMNS} FROM spaces WHERE id=?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .map(|row| space_row(&row))
-        .ok_or_else(super::not_found)
+    query(sqlx::sql_str::AssertSqlSafe(format!(
+        "SELECT {SPACE_COLUMNS} FROM spaces WHERE id=?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .map(|row| space_row(&row))
+    .ok_or_else(super::not_found)
 }
 pub struct NewSpace<'a> {
     pub id: &'a str,
@@ -186,10 +188,12 @@ pub async fn forget(pool: &SqlitePool, id: &str) -> Result<(), AppError> {
         "space_invitations",
         "space_turns",
     ] {
-        query(&format!("DELETE FROM {table} WHERE space_id=?"))
-            .bind(id)
-            .execute(pool)
-            .await?;
+        query(sqlx::sql_str::AssertSqlSafe(format!(
+            "DELETE FROM {table} WHERE space_id=?"
+        )))
+        .bind(id)
+        .execute(pool)
+        .await?;
     }
     query("DELETE FROM spaces WHERE id=?")
         .bind(id)

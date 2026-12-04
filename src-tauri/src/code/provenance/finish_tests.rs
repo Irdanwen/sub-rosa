@@ -335,7 +335,11 @@ async fn assert_whole_and_unwritten_over(pool: &SqlitePool, run: &str, fresh: &s
     };
     let exec = |sql: String| {
         let pool = pool.clone();
-        async move { sqlx::query::query(&sql).execute(&pool).await }
+        async move {
+            sqlx::query::query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
+                .execute(&pool)
+                .await
+        }
     };
     for refused in [
         format!("UPDATE code_run_event_losses SET lost = 'zéro' WHERE run_id = '{run}'"),
@@ -423,10 +427,12 @@ async fn a_library_with_an_earlier_086_replays_this_one_and_keeps_its_losses() {
         .unwrap();
         assert!(!triggers.is_empty());
         for trigger in triggers {
-            sqlx::query::query(&format!("DROP TRIGGER {trigger}"))
-                .execute(&pool)
-                .await
-                .unwrap();
+            sqlx::query::query(sqlx::sql_str::AssertSqlSafe(format!(
+                "DROP TRIGGER {trigger}"
+            )))
+            .execute(&pool)
+            .await
+            .unwrap();
         }
         for table in [
             "code_run_event_follows",
@@ -434,13 +440,13 @@ async fn a_library_with_an_earlier_086_replays_this_one_and_keeps_its_losses() {
             "code_run_event_keys",
             "code_run_events",
         ] {
-            sqlx::query::query(&format!("DROP TABLE {table}"))
+            sqlx::query::query(sqlx::sql_str::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&pool)
                 .await
                 .unwrap();
         }
         for statement in crate::db::migrations::split_sql_statements(sql) {
-            sqlx::query::query(&statement)
+            sqlx::query::query(sqlx::sql_str::AssertSqlSafe(statement.as_str()))
                 .execute(&pool)
                 .await
                 .unwrap_or_else(|error| panic!("{form}: {statement}: {error}"));

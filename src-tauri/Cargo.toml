@@ -72,7 +72,7 @@ base64 = "0.23"
 # The archive (Settings › Import / export): a tar stream, optionally wrapped
 # in age with a passphrase. Both are pure Rust and compile for iOS.
 tar = "0.4"
-age = { version = "0.12", default-features = false }
+age = { version = "0.13", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 cpal = "0.15"
 dotenvy = "0.15"
@@ -126,7 +126,7 @@ scrypt = { version = "0.12", default-features = false }
 subtle = "2.6"
 # Avoid the SQLx umbrella crate here. Its optional macro/database dependencies
 # put unused MySQL/Postgres packages into Cargo.lock and cargo-audit.
-# sqlx-sqlite does not expose a public runtime-tokio feature in SQLx 0.8.x, so
+# sqlx-sqlite does not expose a public runtime-tokio feature in SQLx 0.8 or 0.9, so
 # the direct sqlx-core dependency intentionally enables its runtime hook.
 # Decodes imported audio and video containers in-process (ADR-0026): pure
 # Rust, no subprocess, no bundled ffmpeg to sign or notarize, and it builds for
@@ -139,11 +139,11 @@ subtle = "2.6"
 # reader to the decoder (AudioDecoderOptions::gapless, on by default), so each
 # caller states it.
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "adpcm", "aiff", "alac", "all-meta", "caf", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
-sqlx = { package = "sqlx-core", version = "0.8", default-features = false, features = ["_rt-tokio", "chrono", "uuid"] }
-sqlx-sqlite = { version = "0.8", default-features = false, features = ["bundled", "chrono", "uuid"] }
+sqlx = { package = "sqlx-core", version = "0.9", default-features = false, features = ["_rt-tokio", "chrono", "uuid"] }
+sqlx-sqlite = { version = "0.9", default-features = false, features = ["bundled", "chrono", "uuid"] }
 # The same SQLite sqlx-sqlite links, for `sqlite3_db_config` (defensive
 # mode on a runtime's database, ADR-0140).
-libsqlite3-sys = { version = "0.30", default-features = false }
+libsqlite3-sys = { version = "0.39", default-features = false }
 tauri = { version = "2.8.0", features = ["protocol-asset", "macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-notification = "2"

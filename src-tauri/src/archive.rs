@@ -90,9 +90,11 @@ pub struct Manifest {
 pub type ArchiveRow = BTreeMap<String, serde_json::Value>;
 
 async fn columns(pool: &SqlitePool, table: &str) -> Result<Vec<String>, sqlx::error::Error> {
-    let rows = query(&format!("PRAGMA table_info({table})"))
-        .fetch_all(pool)
-        .await?;
+    let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
+        "PRAGMA table_info({table})"
+    )))
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .iter()
         .map(|row| row.get::<String, _>("name"))
@@ -105,10 +107,10 @@ pub async fn dump_table(
     table: &str,
 ) -> Result<Vec<ArchiveRow>, sqlx::error::Error> {
     let names = columns(pool, table).await?;
-    let rows = query(&format!(
+    let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT * FROM {table}{}",
         crate::temporary_chat::archive_filter(table)
-    ))
+    )))
     .fetch_all(pool)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -195,7 +197,7 @@ pub async fn restore_table(
         } else {
             format!("INSERT OR REPLACE INTO {table} ({names}) VALUES ({placeholders})")
         };
-        let mut statement = query(&sql);
+        let mut statement = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
         for col in &cols {
             statement = match &row[*col] {
                 serde_json::Value::Null => statement.bind(Option::<String>::None),

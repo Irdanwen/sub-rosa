@@ -136,7 +136,12 @@ async fn row_of(from: &SqlitePool, table: &str, id: &str) -> Map<String, Value> 
             .collect::<Vec<_>>()
             .join(",")
     );
-    let j: String = query(&sql).bind(id).fetch_one(from).await.unwrap().get("j");
+    let j: String = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
+        .bind(id)
+        .fetch_one(from)
+        .await
+        .unwrap()
+        .get("j");
     serde_json::from_str(&j).unwrap()
 }
 
@@ -150,7 +155,7 @@ async fn insert(to: &SqlitePool, table: &str, map: &Map<String, Value>) {
             .join(","),
         cols.iter().map(|_| "?").collect::<Vec<_>>().join(",")
     );
-    let mut q = query(&sql);
+    let mut q = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
     for c in &cols {
         q = match &map[*c] {
             Value::Null => q.bind(None::<String>),

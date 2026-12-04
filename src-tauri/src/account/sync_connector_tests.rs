@@ -231,7 +231,10 @@ async fn what_was_queued_under_the_old_id_is_queued_again_under_the_uuid() {
         "../../migrations/075_connector_object_ids.sql"
     )) {
         if statement.trim_start().starts_with("DELETE") {
-            query(&statement).execute(&pool).await.unwrap();
+            query(sqlx::sql_str::AssertSqlSafe(statement.as_str()))
+                .execute(&pool)
+                .await
+                .unwrap();
         }
     }
     assert_eq!(

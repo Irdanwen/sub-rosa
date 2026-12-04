@@ -410,7 +410,7 @@ const ASSISTANT_DOWNLOAD_ELIGIBLE: &str = "(m.source_kind<>'assistant' OR (m.art
 /// Keep the existing audio/studio count semantics; assistant rows use exactly
 /// the ownership and upload-suppression predicates used by their selectors.
 pub(super) async fn pending_transfers(pool: &SqlitePool) -> Result<i64, AppError> {
-    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT (SELECT count(*) FROM account_file_uploads u WHERE u.completed=0 AND {ASSISTANT_UPLOAD_ELIGIBLE})+(SELECT count(*) FROM account_file_downloads d LEFT JOIN account_file_manifests m ON m.id=d.manifest_id WHERE d.completed=0 AND (m.source_kind IS NULL OR {ASSISTANT_DOWNLOAD_ELIGIBLE})) AS n"))
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!("{ASSISTANT_OWNERS} SELECT (SELECT count(*) FROM account_file_uploads u WHERE u.completed=0 AND {ASSISTANT_UPLOAD_ELIGIBLE})+(SELECT count(*) FROM account_file_downloads d LEFT JOIN account_file_manifests m ON m.id=d.manifest_id WHERE d.completed=0 AND (m.source_kind IS NULL OR {ASSISTANT_DOWNLOAD_ELIGIBLE})) AS n")))
         .fetch_one(pool).await?.get("n"))
 }
 
@@ -446,11 +446,11 @@ pub(super) async fn pending_bytes(pool: &SqlitePool) -> Result<i64, AppError> {
 }
 
 async fn next_upload(pool: &SqlitePool) -> Result<Option<sqlx_sqlite::SqliteRow>, AppError> {
-    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT u.*,COALESCE(a.path,u.source_path) AS path,COALESCE(a.format,u.source_format) AS format FROM account_file_uploads u LEFT JOIN audio_artifacts a ON a.id=u.artifact_id WHERE u.completed=0 AND (a.id IS NOT NULL OR u.source_kind IN ('studio','assistant')) AND {ASSISTANT_UPLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='upload' AND i.item_id=u.artifact_id) ORDER BY u.rowid LIMIT 1"))
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!("{ASSISTANT_OWNERS} SELECT u.*,COALESCE(a.path,u.source_path) AS path,COALESCE(a.format,u.source_format) AS format FROM account_file_uploads u LEFT JOIN audio_artifacts a ON a.id=u.artifact_id WHERE u.completed=0 AND (a.id IS NOT NULL OR u.source_kind IN ('studio','assistant')) AND {ASSISTANT_UPLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='upload' AND i.item_id=u.artifact_id) ORDER BY u.rowid LIMIT 1")))
         .fetch_optional(pool).await?)
 }
 async fn next_download(pool: &SqlitePool) -> Result<Option<sqlx_sqlite::SqliteRow>, AppError> {
-    Ok(query(&format!("{ASSISTANT_OWNERS} SELECT m.*,COALESCE(d.next_chunk,0) AS next_chunk FROM account_file_manifests m LEFT JOIN audio_artifacts a ON a.id=m.artifact_id LEFT JOIN account_file_downloads d ON d.manifest_id=m.id WHERE ((m.source_kind='audio' AND a.path='') OR (m.source_kind IN ('studio','assistant') AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id))) AND COALESCE(d.completed,0)=0 AND {ASSISTANT_DOWNLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='download' AND i.item_id=m.id) ORDER BY (m.source_kind='audio') DESC,m.created_at DESC,m.rowid DESC LIMIT 1"))
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!("{ASSISTANT_OWNERS} SELECT m.*,COALESCE(d.next_chunk,0) AS next_chunk FROM account_file_manifests m LEFT JOIN audio_artifacts a ON a.id=m.artifact_id LEFT JOIN account_file_downloads d ON d.manifest_id=m.id WHERE ((m.source_kind='audio' AND a.path='') OR (m.source_kind IN ('studio','assistant') AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id))) AND COALESCE(d.completed,0)=0 AND {ASSISTANT_DOWNLOAD_ELIGIBLE} AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='download' AND i.item_id=m.id) ORDER BY (m.source_kind='audio') DESC,m.created_at DESC,m.rowid DESC LIMIT 1")))
         .fetch_optional(pool).await?)
 }
 

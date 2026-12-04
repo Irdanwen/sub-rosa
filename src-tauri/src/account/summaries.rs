@@ -47,7 +47,7 @@ pub(super) async fn apply(
     }
     let columns: Vec<_> = row.keys().cloned().collect();
     let sql=format!("INSERT INTO note_summaries(note_id,status,{}) VALUES(?,'ready',{}) ON CONFLICT(note_id) DO UPDATE SET status='ready',{}",columns.join(","),vec!["?";columns.len()].join(","),columns.iter().map(|c|format!("{c}=excluded.{c}")).collect::<Vec<_>>().join(","));
-    let mut q = query(&sql).bind(note_id);
+    let mut q = query(sqlx::sql_str::AssertSqlSafe(sql.as_str())).bind(note_id);
     for c in columns {
         q = match &row[&c] {
             Value::Null => q.bind(Option::<String>::None),

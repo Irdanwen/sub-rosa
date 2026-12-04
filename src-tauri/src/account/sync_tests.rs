@@ -93,10 +93,10 @@ async fn automatic_note_merge_applies_and_journals_a_new_revision() {
         .unwrap();
     let snapshot = || async {
         let notes = table("notes").unwrap();
-        let row = query(&format!(
+        let row = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {} AS body FROM notes WHERE id=?",
             snapshot_body(notes, "notes.")
-        ))
+        )))
         .bind(&id)
         .fetch_one(&pool)
         .await
@@ -799,10 +799,10 @@ async fn an_identical_sibling_resolves_itself_and_a_different_one_waits() {
         insert_note(&mut conn, &id, title).await;
         drop(conn);
         let notes = table("notes").unwrap();
-        let body = query(&format!(
+        let body = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {} AS body FROM notes WHERE id=?",
             snapshot_body(notes, "notes.")
-        ))
+        )))
         .bind(&id)
         .fetch_one(&pool)
         .await
@@ -893,7 +893,7 @@ async fn set_head(pool: &SqlitePool, id: &str, revision: &str, kind: &str) {
         .bind(id).bind(revision).bind(kind).execute(pool).await.unwrap();
 }
 async fn count(pool: &SqlitePool, sql: &str, id: &str) -> i64 {
-    query(sql)
+    query(sqlx::sql_str::AssertSqlSafe(sql))
         .bind(id)
         .fetch_one(pool)
         .await

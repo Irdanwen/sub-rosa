@@ -73,7 +73,10 @@ async fn replay_statements(
         return Ok(());
     }
     for statement in statements {
-        match query(&statement).execute(pool).await {
+        match query(sqlx::sql_str::AssertSqlSafe(statement.as_str()))
+            .execute(pool)
+            .await
+        {
             Ok(_) => {}
             // Two runners can both find a file not yet applied (the app and a
             // helper opening the same database at launch). The loser of an
@@ -816,14 +819,19 @@ async fn ensure_column(
     definition: &str,
 ) -> Result<(), sqlx::error::Error> {
     let pragma = format!("PRAGMA table_info({table})");
-    let rows = query(&pragma).fetch_all(pool).await?;
+    let rows = query(sqlx::sql_str::AssertSqlSafe(pragma.as_str()))
+        .fetch_all(pool)
+        .await?;
     let exists = rows.iter().any(|row| {
         use sqlx::row::Row;
         row.get::<String, _>("name") == column
     });
     if !exists {
         let alter = format!("ALTER TABLE {table} ADD COLUMN {column} {definition}");
-        match query(&alter).execute(pool).await {
+        match query(sqlx::sql_str::AssertSqlSafe(alter.as_str()))
+            .execute(pool)
+            .await
+        {
             Ok(_) => {}
             Err(error) if is_duplicate_column_error(&error, column) => {}
             Err(error) => return Err(error),
@@ -839,7 +847,9 @@ fn is_duplicate_column_error(error: &sqlx::error::Error, column: &str) -> bool {
 
 async fn drop_index_if_exists(pool: &SqlitePool, index: &str) -> Result<(), sqlx::error::Error> {
     let sql = format!("DROP INDEX IF EXISTS {}", quote_sqlite_identifier(index));
-    query(&sql).execute(pool).await?;
+    query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -901,7 +911,7 @@ mod split_tests {
             "{naming:?}"
         );
         for name in &naming {
-            query(&format!("DROP TRIGGER {name}"))
+            query(sqlx::sql_str::AssertSqlSafe(format!("DROP TRIGGER {name}")))
                 .execute(&pool)
                 .await
                 .expect(name);
@@ -911,10 +921,12 @@ mod split_tests {
             .await
             .expect("trigger ledger");
         for table in ["code_runs", "code_run_mirrors"] {
-            query(&format!("ALTER TABLE {table} DROP COLUMN sandboxed"))
-                .execute(&pool)
-                .await
-                .expect(table);
+            query(sqlx::sql_str::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP COLUMN sandboxed"
+            )))
+            .execute(&pool)
+            .await
+            .expect(table);
         }
         query("DELETE FROM schema_migrations WHERE name = '089_code_run_sandbox.sql'")
             .execute(&pool)
@@ -930,9 +942,9 @@ mod split_tests {
         .expect("a run of the 088 library");
         run_migrations(&pool).await.expect("the launch after");
         for table in ["code_runs", "code_run_mirrors"] {
-            let count: i64 = query(&format!(
+            let count: i64 = query(sqlx::sql_str::AssertSqlSafe(format!(
                 "SELECT count(*) AS n FROM pragma_table_info('{table}') WHERE name = 'sandboxed'"
-            ))
+            )))
             .fetch_one(&pool)
             .await
             .expect(table)
@@ -992,10 +1004,12 @@ mod split_tests {
             "code_run_events_kept",
             "code_run_events_run_never_replaced",
         ] {
-            query(&format!("DROP TRIGGER {trigger}"))
-                .execute(&pool)
-                .await
-                .expect(trigger);
+            query(sqlx::sql_str::AssertSqlSafe(format!(
+                "DROP TRIGGER {trigger}"
+            )))
+            .execute(&pool)
+            .await
+            .expect(trigger);
         }
         for table in [
             "code_run_events",
@@ -1003,7 +1017,7 @@ mod split_tests {
             "code_run_event_losses",
             "code_run_event_follows",
         ] {
-            query(&format!("DROP TABLE {table}"))
+            query(sqlx::sql_str::AssertSqlSafe(format!("DROP TABLE {table}")))
                 .execute(&pool)
                 .await
                 .expect(table);

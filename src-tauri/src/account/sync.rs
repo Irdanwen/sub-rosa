@@ -131,7 +131,7 @@ pub(crate) async fn enqueue_existing(
         return Ok(());
     }
     let object = object_column(t);
-    query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},{object},'{}',{},0 FROM {} WHERE {object} NOT IN (SELECT object_id FROM account_sync_outbox) AND {object} NOT IN (SELECT object_id FROM account_sync_heads) AND ({filter}){}",t.kind,snapshot_body(t,&format!("{}.",t.name)),t.name,stays_local(t,&format!("{}.",t.name)))).execute(pool).await?;
+    query(sqlx::sql_str::AssertSqlSafe(format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},{object},'{}',{},0 FROM {} WHERE {object} NOT IN (SELECT object_id FROM account_sync_outbox) AND {object} NOT IN (SELECT object_id FROM account_sync_heads) AND ({filter}){}",t.kind,snapshot_body(t,&format!("{}.",t.name)),t.name,stays_local(t,&format!("{}.",t.name))))).execute(pool).await?;
     Ok(())
 }
 /// Queues the mirror of every run this device holds that has no unsent row:
@@ -145,11 +145,11 @@ pub(super) async fn enqueue_own_mirrors(pool: &SqlitePool) -> Result<(), AppErro
     if !bound {
         return Ok(());
     }
-    query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_run_mirrors WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND EXISTS(SELECT 1 FROM code_runs r WHERE r.id=code_run_mirrors.run_id)",t.kind,snapshot_body(t,"code_run_mirrors."))).execute(pool).await?;
+    query(sqlx::sql_str::AssertSqlSafe(format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_run_mirrors WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND EXISTS(SELECT 1 FROM code_runs r WHERE r.id=code_run_mirrors.run_id)",t.kind,snapshot_body(t,"code_run_mirrors.")))).execute(pool).await?;
     // The approval keys this device enrolled while the gate was shut leave
     // with the mirrors (lot C6.2).
     let k = table("code_approval_keys")?;
-    query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_approval_keys WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND id NOT IN (SELECT object_id FROM account_sync_heads) AND device_id=(SELECT device_id FROM account_sync_control WHERE id=1)",k.kind,snapshot_body(k,"code_approval_keys."))).execute(pool).await?;
+    query(sqlx::sql_str::AssertSqlSafe(format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM code_approval_keys WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND id NOT IN (SELECT object_id FROM account_sync_heads) AND device_id=(SELECT device_id FROM account_sync_control WHERE id=1)",k.kind,snapshot_body(k,"code_approval_keys.")))).execute(pool).await?;
     Ok(())
 }
 /// For a row that belongs to a chat through its `task_id`.
@@ -231,10 +231,14 @@ async fn install_managed(
             .await?,
     ) {
         for (name, sql) in triggers {
-            query(&format!("DROP TRIGGER IF EXISTS {name}"))
+            query(sqlx::sql_str::AssertSqlSafe(format!(
+                "DROP TRIGGER IF EXISTS {name}"
+            )))
+            .execute(&mut *tx)
+            .await?;
+            query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
                 .execute(&mut *tx)
                 .await?;
-            query(sql).execute(&mut *tx).await?;
         }
         query("INSERT INTO schema_migrations(name,checksum,applied_at) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET checksum=excluded.checksum,applied_at=excluded.applied_at")
             .bind(LEDGER)
@@ -295,9 +299,9 @@ pub async fn install(pool: &SqlitePool) -> Result<(), sqlx::error::Error> {
     managed.extend(super::session_folders::triggers(UUID_SQL));
     managed.push(super::code_runs::forget_trigger());
     install_managed(pool, &managed).await?;
-    query(&format!("CREATE TRIGGER IF NOT EXISTS account_membership_insert AFTER INSERT ON note_folders WHEN (SELECT account_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN INSERT INTO account_note_folders(id,note_id,folder_id,assigned_at) SELECT {UUID_SQL},NEW.note_id,NEW.folder_id,NEW.assigned_at WHERE NOT EXISTS(SELECT 1 FROM account_note_folders WHERE note_id=NEW.note_id AND folder_id=NEW.folder_id); UPDATE account_note_folders SET deleted=0,assigned_at=NEW.assigned_at WHERE note_id=NEW.note_id AND folder_id=NEW.folder_id; END")).execute(pool).await?;
+    query(sqlx::sql_str::AssertSqlSafe(format!("CREATE TRIGGER IF NOT EXISTS account_membership_insert AFTER INSERT ON note_folders WHEN (SELECT account_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN INSERT INTO account_note_folders(id,note_id,folder_id,assigned_at) SELECT {UUID_SQL},NEW.note_id,NEW.folder_id,NEW.assigned_at WHERE NOT EXISTS(SELECT 1 FROM account_note_folders WHERE note_id=NEW.note_id AND folder_id=NEW.folder_id); UPDATE account_note_folders SET deleted=0,assigned_at=NEW.assigned_at WHERE note_id=NEW.note_id AND folder_id=NEW.folder_id; END"))).execute(pool).await?;
     query("CREATE TRIGGER IF NOT EXISTS account_membership_delete AFTER DELETE ON note_folders WHEN (SELECT account_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN UPDATE account_note_folders SET deleted=1 WHERE note_id=OLD.note_id AND folder_id=OLD.folder_id; END").execute(pool).await?;
-    query(&format!("CREATE TRIGGER IF NOT EXISTS account_usage_insert AFTER INSERT ON egress_ledger WHEN NEW.method='POST' AND NEW.purpose IN ('chat','transcription','embeddings','note generation','dictation','image','video','speech','music','ask') AND (SELECT account_id IS NOT NULL AND device_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN INSERT INTO account_usage(id,device_id,day,model,request_count,request_bytes,response_bytes) VALUES ({UUID_SQL},(SELECT device_id FROM account_sync_control WHERE id=1),substr(NEW.at,1,10),COALESCE(NEW.model,''),1,NEW.request_bytes,NEW.response_bytes) ON CONFLICT(device_id,day,model) DO UPDATE SET request_count=request_count+1,request_bytes=request_bytes+NEW.request_bytes,response_bytes=response_bytes+NEW.response_bytes; END")).execute(pool).await?;
+    query(sqlx::sql_str::AssertSqlSafe(format!("CREATE TRIGGER IF NOT EXISTS account_usage_insert AFTER INSERT ON egress_ledger WHEN NEW.method='POST' AND NEW.purpose IN ('chat','transcription','embeddings','note generation','dictation','image','video','speech','music','ask') AND (SELECT account_id IS NOT NULL AND device_id IS NOT NULL AND applying=0 FROM account_sync_control WHERE id=1) BEGIN INSERT INTO account_usage(id,device_id,day,model,request_count,request_bytes,response_bytes) VALUES ({UUID_SQL},(SELECT device_id FROM account_sync_control WHERE id=1),substr(NEW.at,1,10),COALESCE(NEW.model,''),1,NEW.request_bytes,NEW.response_bytes) ON CONFLICT(device_id,day,model) DO UPDATE SET request_count=request_count+1,request_bytes=request_bytes+NEW.request_bytes,response_bytes=response_bytes+NEW.response_bytes; END"))).execute(pool).await?;
     Ok(())
 }
 /// Tables added to the registry after accounts existed, inventoried again
@@ -311,7 +315,7 @@ const JOINED_LATE: [&str; 4] = [
 pub async fn set_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     if enabled {
-        query(&format!("INSERT INTO account_note_folders(id,note_id,folder_id,assigned_at) SELECT {UUID_SQL},nf.note_id,nf.folder_id,nf.assigned_at FROM note_folders nf WHERE NOT EXISTS(SELECT 1 FROM account_note_folders s WHERE s.note_id=nf.note_id AND s.folder_id=nf.folder_id)")).execute(&mut *tx).await?;
+        query(sqlx::sql_str::AssertSqlSafe(format!("INSERT INTO account_note_folders(id,note_id,folder_id,assigned_at) SELECT {UUID_SQL},nf.note_id,nf.folder_id,nf.assigned_at FROM note_folders nf WHERE NOT EXISTS(SELECT 1 FROM account_note_folders s WHERE s.note_id=nf.note_id AND s.folder_id=nf.folder_id)"))).execute(&mut *tx).await?;
         super::session_folders::backfill(&mut tx, UUID_SQL).await?;
         let count: i64 = query("SELECT count(*) AS n FROM account_sync_heads")
             .fetch_one(&mut *tx)
@@ -322,7 +326,9 @@ pub async fn set_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), AppErro
             for t in TABLES {
                 let object = object_column(t);
                 let sql=format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},{object},'{}',{},0 FROM {} WHERE {object} NOT IN (SELECT object_id FROM account_sync_outbox){}",t.kind,snapshot_body(t,&format!("{}.",t.name)),t.name,stays_local(t,&format!("{}.",t.name)));
-                query(&sql).execute(&mut *tx).await?;
+                query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
+                    .execute(&mut *tx)
+                    .await?;
             }
         }
         // Tables that joined the registry after most accounts took their
@@ -331,7 +337,7 @@ pub async fn set_enabled(pool: &SqlitePool, enabled: bool) -> Result<(), AppErro
         // (ADR-0130).
         for name in JOINED_LATE {
             let t = table(name)?;
-            query(&format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM {name} WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND id NOT IN (SELECT object_id FROM account_sync_heads){}",t.kind,snapshot_body(t,&format!("{name}.")),stays_local(t,&format!("{name}.")))).execute(&mut *tx).await?;
+            query(sqlx::sql_str::AssertSqlSafe(format!("INSERT INTO account_sync_outbox(operation_id,object_id,kind,body,deleted) SELECT {UUID_SQL},id,'{}',{},0 FROM {name} WHERE id NOT IN (SELECT object_id FROM account_sync_outbox) AND id NOT IN (SELECT object_id FROM account_sync_heads){}",t.kind,snapshot_body(t,&format!("{name}.")),stays_local(t,&format!("{name}."))))).execute(&mut *tx).await?;
         }
     }
     query("UPDATE account_sync_control SET enabled=? WHERE id=1")
@@ -793,11 +799,13 @@ async fn parent_object_deleted(
         if body["table"] == "assistant_references" {
             continue;
         }
-        let present = query(&format!("SELECT 1 FROM {parent} WHERE id=?"))
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await?
-            .is_some();
+        let present = query(sqlx::sql_str::AssertSqlSafe(format!(
+            "SELECT 1 FROM {parent} WHERE id=?"
+        )))
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?
+        .is_some();
         if present {
             continue;
         }
@@ -947,11 +955,11 @@ async fn conflict_matches_local(
         return Ok(false);
     }
     let t = table(name)?;
-    let local = query(&format!(
+    let local = query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT {} AS body FROM {} WHERE id=?",
         snapshot_body(t, &format!("{}.", t.name)),
         t.name
-    ))
+    )))
     .bind(&c.object_id)
     .fetch_optional(pool)
     .await?;
@@ -1272,11 +1280,13 @@ pub(super) async fn apply(
             continue;
         }
         if let Some(id) = row.get(field).and_then(Value::as_str) {
-            let mut found = query(&format!("SELECT 1 FROM {parent} WHERE id=?"))
-                .bind(id)
-                .fetch_optional(&mut *conn)
-                .await?
-                .is_some();
+            let mut found = query(sqlx::sql_str::AssertSqlSafe(format!(
+                "SELECT 1 FROM {parent} WHERE id=?"
+            )))
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?
+            .is_some();
             if !found && field == "artifact_id" && artifact_table == "assistant_references" {
                 found=query("SELECT 1 FROM assistant_conversations c,json_each(c.snapshot_json,'$.references') j WHERE json_extract(j.value,'$.id')=? UNION SELECT 1 FROM project_files WHERE id=? LIMIT 1").bind(id).bind(id).fetch_optional(&mut *conn).await?.is_some();
             }
@@ -1318,7 +1328,7 @@ pub(super) async fn apply(
             vec!["?"; columns.len()].join(","),
             assignments
         );
-        let mut q = query(&sql);
+        let mut q = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
         for column in &columns {
             let value = &row[column];
             q = match value {
@@ -1447,11 +1457,11 @@ pub async fn conflict_preview(app: &AppHandle, id: &str) -> Result<Value, AppErr
         Some(json!({"base_url":crate::carpe_diem::settings::base_url()}))
     } else {
         let t = table(name)?;
-        query(&format!(
+        query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {} AS body FROM {} WHERE id=?",
             row_json(t, ""),
             t.name
-        ))
+        )))
         .bind(&c.object_id)
         .fetch_optional(&pool)
         .await?
@@ -1579,10 +1589,10 @@ pub(super) async fn resolve_in_store(
         let base: Value =
             serde_json::from_slice(&clear).map_err(|_| error("sync_format_invalid"))?;
         let notes = table("notes")?;
-        let local = query(&format!(
+        let local = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {} AS body FROM notes WHERE id=?",
             snapshot_body(notes, "notes.")
-        ))
+        )))
         .bind(&c.object_id)
         .fetch_optional(&mut *tx)
         .await?
@@ -1609,12 +1619,12 @@ pub(super) async fn resolve_in_store(
                 .ok_or_else(|| error("sync_format_invalid"))?;
         } else {
             let t = table(name)?;
-            let local = query(&format!(
+            let local = query(sqlx::sql_str::AssertSqlSafe(format!(
                 "SELECT {} AS body FROM {} WHERE {}=?",
                 snapshot_body(t, &format!("{}.", t.name)),
                 t.name,
                 object_column(t)
-            ))
+            )))
             .bind(&c.object_id)
             .fetch_optional(&mut *tx)
             .await?;

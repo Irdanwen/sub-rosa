@@ -48,7 +48,7 @@ const IS_COMPACT: &str = "substr(json_extract(m.chunks_json,'$[0].id'),15,1)='5'
 
 /// Files still in the form they were first sent in.
 pub(super) async fn pending(pool: &SqlitePool) -> Result<i64, AppError> {
-    Ok(query(&format!("SELECT count(*) AS n FROM account_file_manifests m WHERE m.source_kind IN ('audio','studio') AND NOT {IS_COMPACT}"))
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!("SELECT count(*) AS n FROM account_file_manifests m WHERE m.source_kind IN ('audio','studio') AND NOT {IS_COMPACT}")))
         .fetch_one(pool)
         .await?
         .get("n"))
@@ -151,7 +151,7 @@ async fn begin(
             return current(pool).await;
         }
     }
-    let candidates = query(&format!("SELECT m.id,m.artifact_id,m.source_kind,m.format,a.path AS audio_path,f.file_name FROM account_file_manifests m LEFT JOIN audio_artifacts a ON a.id=m.artifact_id LEFT JOIN account_studio_files f ON f.id=m.artifact_id WHERE m.source_kind IN ('audio','studio') AND NOT {IS_COMPACT} AND NOT EXISTS(SELECT 1 FROM account_file_compactions c WHERE c.replaces=m.id) AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id AND u.completed=0) ORDER BY m.bytes DESC LIMIT 20"))
+    let candidates = query(sqlx::sql_str::AssertSqlSafe(format!("SELECT m.id,m.artifact_id,m.source_kind,m.format,a.path AS audio_path,f.file_name FROM account_file_manifests m LEFT JOIN audio_artifacts a ON a.id=m.artifact_id LEFT JOIN account_studio_files f ON f.id=m.artifact_id WHERE m.source_kind IN ('audio','studio') AND NOT {IS_COMPACT} AND NOT EXISTS(SELECT 1 FROM account_file_compactions c WHERE c.replaces=m.id) AND NOT EXISTS(SELECT 1 FROM account_file_uploads u WHERE u.artifact_id=m.artifact_id AND u.completed=0) ORDER BY m.bytes DESC LIMIT 20")))
         .fetch_all(pool)
         .await?;
     for m in candidates {

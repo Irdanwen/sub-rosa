@@ -96,7 +96,7 @@ pub(super) async fn deletion_applies(
         return Ok(false);
     }
     for (child, column) in children_of(table) {
-        let newer = query(&format!("SELECT 1 FROM {child} ch WHERE ch.{column}=? AND (EXISTS(SELECT 1 FROM account_sync_outbox o WHERE o.object_id=ch.id AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='outbox' AND i.item_id=o.operation_id)) OR EXISTS(SELECT 1 FROM account_sync_heads h WHERE h.object_id=ch.id AND h.revision>?)) LIMIT 1"))
+        let newer = query(sqlx::sql_str::AssertSqlSafe(format!("SELECT 1 FROM {child} ch WHERE ch.{column}=? AND (EXISTS(SELECT 1 FROM account_sync_outbox o WHERE o.object_id=ch.id AND NOT EXISTS(SELECT 1 FROM account_sync_issues i WHERE i.lane='outbox' AND i.item_id=o.operation_id)) OR EXISTS(SELECT 1 FROM account_sync_heads h WHERE h.object_id=ch.id AND h.revision>?)) LIMIT 1")))
             .bind(&c.object_id)
             .bind(&c.revision)
             .fetch_optional(&mut *conn)
@@ -119,10 +119,12 @@ pub(super) async fn apply_deletion(
 ) -> Result<(), AppError> {
     let mut children = Vec::new();
     for (child, column) in children_of(table) {
-        let rows = query(&format!("SELECT id FROM {child} WHERE {column}=?"))
-            .bind(object_id)
-            .fetch_all(&mut *conn)
-            .await?;
+        let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
+            "SELECT id FROM {child} WHERE {column}=?"
+        )))
+        .bind(object_id)
+        .fetch_all(&mut *conn)
+        .await?;
         children.extend(rows.into_iter().map(|r| r.get::<String, _>("id")));
     }
     delete_locally(conn, table, object_id).await?;
@@ -205,7 +207,7 @@ pub(super) async fn delete_locally(
             } else {
                 "assistant"
             };
-            let name: Option<String> = query(&format!("SELECT file_name FROM {table} WHERE id=?"))
+            let name: Option<String> = query(sqlx::sql_str::AssertSqlSafe(format!("SELECT file_name FROM {table} WHERE id=?")))
                 .bind(id)
                 .fetch_optional(&mut *conn)
                 .await?
@@ -244,7 +246,7 @@ pub(super) async fn delete_locally(
                 }
                 queue_removed_file(conn, lane, name, &now).await?;
             }
-            query(&format!("DELETE FROM {table} WHERE id=?"))
+            query(sqlx::sql_str::AssertSqlSafe(format!("DELETE FROM {table} WHERE id=?")))
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
@@ -274,7 +276,7 @@ pub(super) async fn delete_locally(
         }
         _ => {
             let t = self::table(table)?;
-            query(&format!("DELETE FROM {} WHERE id=?", t.name))
+            query(sqlx::sql_str::AssertSqlSafe(format!("DELETE FROM {} WHERE id=?", t.name)))
                 .bind(id)
                 .execute(&mut *conn)
                 .await?;
@@ -444,11 +446,13 @@ pub(super) async fn recently_deleted(
             continue;
         }
         let table = if kind == "note" { "notes" } else { "memories" };
-        let present = query(&format!("SELECT 1 FROM {table} WHERE id=?"))
-            .bind(&object_id)
-            .fetch_optional(pool)
-            .await?
-            .is_some();
+        let present = query(sqlx::sql_str::AssertSqlSafe(format!(
+            "SELECT 1 FROM {table} WHERE id=?"
+        )))
+        .bind(&object_id)
+        .fetch_optional(pool)
+        .await?
+        .is_some();
         if present {
             continue;
         }

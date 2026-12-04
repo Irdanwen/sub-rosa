@@ -56,12 +56,12 @@ pub(super) fn triggers(uuid_sql: &str) -> Vec<(String, String)> {
 /// What was filed before the account was bound, captured when sync turns on.
 pub(super) async fn backfill(conn: &mut SqliteConnection, uuid_sql: &str) -> Result<(), AppError> {
     let wire = wire_id("sf.session_id");
-    query(&format!(
+    query(sqlx::sql_str::AssertSqlSafe(format!(
         "INSERT INTO account_session_folders(id,session_id,folder_id,assigned_at) \
          SELECT {uuid_sql},w.sid,w.folder_id,w.assigned_at FROM \
          (SELECT {wire} AS sid,sf.folder_id AS folder_id,MIN(sf.assigned_at) AS assigned_at FROM session_folders sf GROUP BY sid,sf.folder_id) w \
          WHERE NOT EXISTS(SELECT 1 FROM account_session_folders s WHERE s.session_id=w.sid AND s.folder_id=w.folder_id)"
-    ))
+    )))
     .execute(conn)
     .await?;
     Ok(())
