@@ -190,7 +190,8 @@ fn a_verbatim_data_folder_still_gives_git_a_plain_git_dir() {
     assert!(listed.status.success());
     assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "a.txt");
 
-    let bare = std::fs::canonicalize(dir.path()).unwrap().join("bare");
+    // Git itself cannot create a folder by a verbatim path: made plainly.
+    let bare = dir.path().join("bare");
     assert!(git_in(
         dir.path(),
         &["init", "--bare", bare.to_str().unwrap()]
