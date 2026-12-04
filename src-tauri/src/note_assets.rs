@@ -12,8 +12,11 @@
 //!   two devices gives the same id, so nothing is copied twice and two
 //!   devices that imported it apart agree on its name.
 //! - **The notes say what is in use.** There is no reference count to drift:
-//!   a picture is kept for as long as a note on this device cites it, in its
-//!   body or in "Recently deleted", and the markdown is read to find out.
+//!   a picture is kept for as long as a note on this device cites it, and the
+//!   markdown is read to find out. A note in "Recently deleted" is no longer
+//!   on the device (its last revision is sealed in the journal), so an
+//!   uncited picture waits longer than that list keeps anything: restored
+//!   from there, a note finds its pictures where it left them.
 //!
 //! The webview reads a picture through the `subrosa-media:` scheme
 //! (`/note-asset/<id>`), which the CSP already allows and which serves
@@ -48,8 +51,12 @@ pub const FORMATS: [&str; 4] = ["png", "jpg", "webp", "gif"];
 /// give every existing picture a second name.
 const NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x6e6f_7465_6173_5365_8074_0000_0000_0171);
 
-/// How long a picture no note cites is kept before it is removed.
-const ORPHAN_GRACE_DAYS: i64 = 7;
+/// How long a picture no note cites is kept before it is removed: a day
+/// longer than "Recently deleted" lists a note, counted from the deletion,
+/// which is never later than the moment this device found the picture
+/// uncited. The list reads its notes from sealed journal revisions this pass
+/// cannot open, so the guarantee is held by time rather than by reading.
+const ORPHAN_GRACE_DAYS: i64 = crate::account::RECENTLY_DELETED_DAYS + 1;
 
 /// A partial write left by a crash is swept after this long.
 const STALE_PART_SECONDS: u64 = 24 * 3600;
@@ -167,8 +174,8 @@ pub fn cited_in(markdown: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-/// Every picture a note on this device cites, the notes in "Recently
-/// deleted" included: a note restored from there brings its pictures back.
+/// Every picture a note on this device cites. A note in "Recently deleted"
+/// is not here to read; [`ORPHAN_GRACE_DAYS`] covers it.
 pub(crate) async fn cited(pool: &SqlitePool) -> Result<HashSet<String>, AppError> {
     let rows = query(
         "SELECT generated_content, edited_content FROM notes \
@@ -199,12 +206,14 @@ async fn notes_in_doubt(pool: &SqlitePool) -> Result<bool, AppError> {
     )
 }
 
-/// Removes the pictures no note has cited for a week, and returns how many.
+/// Removes the pictures no note has cited for [`ORPHAN_GRACE_DAYS`], and
+/// returns how many.
 ///
 /// A picture is first marked when found uncited, and removed only when it is
-/// still uncited [`ORPHAN_GRACE_DAYS`] later: a note on its way from another
-/// device, an import whose note was not saved yet, or an undo after a delete
-/// all cite it again in that time, and a cited picture loses its mark.
+/// still uncited that long after: a note restored from "Recently deleted", a
+/// note on its way from another device, an import whose note was not saved
+/// yet, or an undo after a delete all cite it again in that time, and a cited
+/// picture loses its mark.
 /// Removing it here also takes its record out of the account, which other
 /// devices take as "no longer in the account", never as "delete your copy":
 /// each device removes a picture only by this same test, against its own
@@ -432,20 +441,21 @@ mod tests {
         pool
     }
 
-    async fn note(pool: &SqlitePool, id: &str, body: &str, deleted: bool) {
+    async fn note(pool: &SqlitePool, id: &str, body: &str) {
         query("INSERT INTO notes(id,title,edited_content,created_at,updated_at) VALUES(?,'t',?,'now','now')")
             .bind(id)
             .bind(body)
             .execute(pool)
             .await
             .unwrap();
-        if deleted {
-            query("UPDATE notes SET deleted_at='now' WHERE id=?")
-                .bind(id)
-                .execute(pool)
-                .await
-                .unwrap();
-        }
+    }
+
+    async fn delete(pool: &SqlitePool, id: &str) {
+        let mut tx = pool.begin().await.unwrap();
+        crate::db::repositories::delete_note_records(&mut tx, id)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
     }
 
     #[test]
@@ -518,44 +528,83 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_picture_a_note_cites_is_never_removed_even_from_recently_deleted() {
+    async fn a_picture_a_note_cites_is_never_removed() {
         let pool = pool().await;
         let dir = tempfile::tempdir().unwrap();
         let kept = store(dir.path(), PIXEL_PNG).unwrap().id;
-        let mut other = PIXEL_PNG.to_vec();
-        other.push(0);
-        let in_trash = store(dir.path(), &other).unwrap().id;
-        note(&pool, "n1", &format!("![](note-asset:{kept})"), false).await;
-        note(&pool, "n2", &format!("![](note-asset:{in_trash})"), true).await;
+        note(&pool, "n1", &format!("![](note-asset:{kept})")).await;
         let later = Utc::now() + chrono::Duration::days(400);
         for now in [Utc::now(), later] {
             assert_eq!(collect(&pool, dir.path(), now).await.unwrap(), 0);
         }
         assert!(dir.path().join(&kept).is_file());
-        assert!(dir.path().join(&in_trash).is_file());
+    }
+
+    /// "Recently deleted" lists a note for thirty days after its deletion,
+    /// and restores it from a sealed revision. The pictures it cited outlast
+    /// the list, so a restore never finds a hole.
+    #[tokio::test]
+    async fn a_picture_outlasts_the_recently_deleted_list_of_the_note_that_cited_it() {
+        const _: () = assert!(ORPHAN_GRACE_DAYS > crate::account::RECENTLY_DELETED_DAYS);
+        let pool = pool().await;
+        let dir = tempfile::tempdir().unwrap();
+        let id = store(dir.path(), PIXEL_PNG).unwrap().id;
+        let body = format!("![](note-asset:{id})");
+        note(&pool, "n1", &body).await;
+        let deleted = Utc::now();
+        delete(&pool, "n1").await;
+        // Every pass while the note can still be restored keeps the picture.
+        for day in [0, 1, 7, 29, crate::account::RECENTLY_DELETED_DAYS] {
+            let now = deleted + chrono::Duration::days(day);
+            assert_eq!(
+                collect(&pool, dir.path(), now).await.unwrap(),
+                0,
+                "day {day}"
+            );
+        }
+        assert!(dir.path().join(&id).is_file());
+        // Restored on the last day: cited again, the mark goes.
+        note(&pool, "n1", &body).await;
+        let restored = deleted + chrono::Duration::days(crate::account::RECENTLY_DELETED_DAYS);
+        collect(&pool, dir.path(), restored).await.unwrap();
+        let marks = query("SELECT count(*) AS n FROM note_asset_orphans")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get::<i64, _>("n");
+        assert_eq!(marks, 0);
+        assert!(dir.path().join(&id).is_file());
     }
 
     #[tokio::test]
-    async fn an_uncited_picture_goes_a_week_after_it_was_first_found_uncited() {
+    async fn an_uncited_picture_goes_once_the_grace_is_over() {
         let pool = pool().await;
         let dir = tempfile::tempdir().unwrap();
         let id = store(dir.path(), PIXEL_PNG).unwrap().id;
         let start = Utc::now();
         // Found uncited: marked, not removed.
         assert_eq!(collect(&pool, dir.path(), start).await.unwrap(), 0);
-        // Six days on, still kept.
+        // A day short of the grace, still kept.
         assert_eq!(
-            collect(&pool, dir.path(), start + chrono::Duration::days(6))
-                .await
-                .unwrap(),
+            collect(
+                &pool,
+                dir.path(),
+                start + chrono::Duration::days(ORPHAN_GRACE_DAYS - 1)
+            )
+            .await
+            .unwrap(),
             0
         );
         assert!(dir.path().join(&id).is_file());
-        // A week on, gone, and its mark with it.
+        // The grace over, gone, and its mark with it.
         assert_eq!(
-            collect(&pool, dir.path(), start + chrono::Duration::days(7))
-                .await
-                .unwrap(),
+            collect(
+                &pool,
+                dir.path(),
+                start + chrono::Duration::days(ORPHAN_GRACE_DAYS)
+            )
+            .await
+            .unwrap(),
             1
         );
         assert!(!dir.path().join(&id).exists());
@@ -575,13 +624,13 @@ mod tests {
         let start = Utc::now();
         collect(&pool, dir.path(), start).await.unwrap();
         // The undo, or the note arriving from another device.
-        note(&pool, "n1", &format!("![](note-asset:{id})"), false).await;
+        note(&pool, "n1", &format!("![](note-asset:{id})")).await;
         collect(&pool, dir.path(), start + chrono::Duration::days(3))
             .await
             .unwrap();
         query("DELETE FROM notes").execute(&pool).await.unwrap();
-        // Uncited again: the week starts over.
-        let again = start + chrono::Duration::days(8);
+        // Uncited again: the grace starts over.
+        let again = start + chrono::Duration::days(ORPHAN_GRACE_DAYS + 1);
         assert_eq!(collect(&pool, dir.path(), again).await.unwrap(), 0);
         assert!(dir.path().join(&id).is_file());
     }
@@ -598,7 +647,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            collect(&pool, dir.path(), start + chrono::Duration::days(30))
+            collect(&pool, dir.path(), start + chrono::Duration::days(400))
                 .await
                 .unwrap(),
             0

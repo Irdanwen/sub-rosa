@@ -208,8 +208,8 @@ _Avoid_: share selection, send to chat.
 **Note image** (image de note):
 A picture placed in a note body, written `![caption](note-asset:<id>)` with an
 optional `{width=N%}`. The **note asset** is its file, named by its content
-and kept for as long as a note on the device cites it, "Recently deleted"
-included (ADR-0171). A note image that has not reached this device yet says
+and kept for as long as a note on the device cites it, then a day longer
+than "Recently deleted" keeps a note (ADR-0171). A note image that has not reached this device yet says
 so; it is never a broken image.
 _Avoid_: attachment (that is a file given to the assistant), artifact (that is
 a Studio gallery file), media (that is Studio's generated media).

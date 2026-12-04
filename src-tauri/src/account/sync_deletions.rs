@@ -376,7 +376,7 @@ pub(super) async fn settle_clean_deletions(
     Ok(settled)
 }
 /// Days a deletion stays listed, and restorable, after it was decided.
-const RECENTLY_DELETED_DAYS: i64 = 30;
+pub(crate) const RECENTLY_DELETED_DAYS: i64 = 30;
 
 /// Something a deletion took, as the account panel lists it (ADR-0108).
 #[derive(Serialize, Clone, Debug)]

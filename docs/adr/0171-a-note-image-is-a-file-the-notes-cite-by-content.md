@@ -47,12 +47,17 @@ What the app already knows rules out the easy answers:
    handler serves nothing but a well-formed id from that one folder; anything
    else is a 404, as for the gallery.
 4. **The notes say what is in use.** A collection pass (in `background::sweep`,
-   at most hourly) reads the markdown of every note on this device, those in
-   "Recently deleted" included, and marks a picture no note cites
-   (`note_asset_orphans`). A picture still uncited seven days later is
-   removed. Citing it again clears the mark. Nothing is removed while a note
-   conflict waits unresolved, because the parked revision is sealed and what
-   it cites is unknown.
+   at most hourly) reads the markdown of every note on this device and marks
+   a picture no note cites (`note_asset_orphans`). A picture still uncited
+   31 days later is removed; citing it again clears the mark. The grace is
+   one day longer than "Recently deleted" lists a note: a deleted note is no
+   longer in `notes` (its last revision is sealed in the journal, which this
+   pass cannot open), and its deletion is never later than the moment its
+   pictures were found uncited, so whatever that list can restore finds its
+   pictures in place. The constant is derived from the list's, and a test
+   holds the inequality. Nothing is removed while a note conflict waits
+   unresolved, because the parked revision is sealed and what it cites is
+   unknown.
 5. **Sync is a record plus the existing file lane.** A cited picture gets a
    `note_assets` row (kind `artifact`) the first time a bound device sees it,
    and its bytes leave as a manifest with `source_kind: note`, chunked and
@@ -86,6 +91,9 @@ file picker, pasted or dropped bytes, and a file of the Studio gallery
   the markdown, an export) is not protected by the collection pass. Exports
   that need the picture must copy it, not cite it.
 
+- An uncited picture costs its bytes on the device for a month. That is the
+  price of a restore that never finds a hole.
+
 ## Alternatives considered
 
 - **Data URLs in the markdown.** Rejected: size of every revision, search
@@ -95,5 +103,9 @@ file picker, pasted or dropped bytes, and a file of the Studio gallery
   pictures are copied in by content instead.
 - **A reference-counted table.** Rejected for drift (see Context); reading
   the notes is slower but cannot disagree with them.
+- **Opening the journal to read what "Recently deleted" notes cite.**
+  Rejected: the pass would need the vault key in a background sweep, and an
+  account-less device has no journal at all. A grace longer than the list
+  gives the same guarantee with no key.
 - **Random ids.** Rejected: the same picture imported on two devices would
   become two files and travel twice, and dedup would need a second index.
