@@ -47,6 +47,19 @@ describe("where a portaled surface lands", () => {
     expect(document.querySelector('[data-portal-host="true"]')).toBeNull();
   });
 
+  it("gives a dialog open on the first render its focus, as it would have in the body", () => {
+    render(
+      <PortalHost className="studio-scope">
+        <Dialog open onClose={() => undefined} title="A dialog">
+          <p>in the dialog</p>
+        </Dialog>
+      </PortalHost>,
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(document.activeElement).not.toBe(document.body);
+    expect(dialog.contains(document.activeElement)).toBe(true);
+  });
+
   it("takes the tooltips along", () => {
     render(
       <PortalHost className="studio-scope">

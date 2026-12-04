@@ -17,17 +17,28 @@ export function usePortalHost(): HTMLElement {
 }
 
 export function PortalHost({ className, children }: { className: string; children: ReactNode }) {
-  // Created at once, so a surface open on the first render already has its
-  // home; attached before paint, removed with the view.
+  // The children wait for the host to be in the document: a surface open on
+  // the first render takes its focus in a layout effect, which runs before
+  // this one, and an element in a detached host cannot take focus. The second
+  // render is synchronous and lands before paint, so nothing flashes.
   const [host] = useState(() => {
     const element = document.createElement("div");
     element.dataset.portalHost = "true";
     return element;
   });
+  const [attached, setAttached] = useState(false);
   host.className = className;
   useLayoutEffect(() => {
     document.body.appendChild(host);
-    return () => host.remove();
+    setAttached(true);
+    return () => {
+      host.remove();
+      setAttached(false);
+    };
   }, [host]);
-  return <PortalHostContext.Provider value={host}>{children}</PortalHostContext.Provider>;
+  return (
+    <PortalHostContext.Provider value={host}>
+      {attached ? children : null}
+    </PortalHostContext.Provider>
+  );
 }

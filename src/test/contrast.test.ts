@@ -235,7 +235,7 @@ describe("charter contrast", () => {
     });
 
     it("the edge of a field can be found on the surfaces a field sits on", () => {
-      for (const ground of ["surface", "raised"]) {
+      for (const ground of ["bg", "surface", "raised"]) {
         expect(contrast(studio("line-strong"), studio(ground))).toBeGreaterThanOrEqual(3);
       }
     });

@@ -25,7 +25,7 @@ import {
 } from "./studio-place";
 import { StudioHome } from "./StudioHome";
 import { PortalHost } from "../ui/PortalHost";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { recoverableView } from "../../app/recoverable-view";
 import type { ChainShot } from "../../lib/studio/chain";
 import { supportsBackgroundRemoval } from "../../lib/studio/catalog";
@@ -112,7 +112,8 @@ export function StudioView() {
     setLocation(locationOf(place));
     if (place.place === "desk") {
       setDesk(place.desk);
-      if (place.desk === "image") setImageTool(place.tool ?? "create");
+      // A tool named is a tool opened; a desk named alone keeps the one in use.
+      if (place.desk === "image" && place.tool) setImageTool(place.tool);
     } else if (place.place === "home") {
       setDesk(undefined);
     } else if (place.place === "projects") {
@@ -209,6 +210,28 @@ export function StudioView() {
       // Place memory is a nicety, not state.
     }
   }, [savedName]);
+
+  // A tile, a shortcut or a crumb goes with the place it left, and the focus
+  // with it, back to the top of the document. Where it was lost, it lands on
+  // the bar's mark of where the person now is: the desk on a desk, the place
+  // elsewhere. Focus the person put somewhere still standing is left alone.
+  const bar = useRef<HTMLElement>(null);
+  const placeKey = location === "home" && desk ? `desk:${desk}` : location;
+  const firstPlace = useRef(true);
+  useEffect(() => {
+    if (firstPlace.current) {
+      firstPlace.current = false;
+      return;
+    }
+    const active = document.activeElement;
+    if (active && active !== document.body && active.isConnected) return;
+    const mark = bar.current?.querySelector<HTMLElement>(
+      placeKey.startsWith("desk:")
+        ? '.studio-breadcrumb [aria-pressed="true"]'
+        : '.studio-section-nav [aria-pressed="true"]',
+    );
+    mark?.focus();
+  }, [placeKey]);
 
   const cutoutAvailable = catalog ? supportsBackgroundRemoval(catalog) : false;
   useEffect(() => {
@@ -340,7 +363,7 @@ export function StudioView() {
   return (
     <PortalHost className="studio-scope studio-portal-host">
       <div className="studio-view studio-scope" data-desk={onDesk ? "true" : undefined}>
-        <header className="studio-bar">
+        <header className="studio-bar" ref={bar}>
           <nav className="studio-breadcrumb" aria-label={t("Breadcrumb")}>
             <ol>
               <li>
@@ -353,24 +376,14 @@ export function StudioView() {
                   {t("Studio")}
                 </button>
               </li>
-              {place.place === "home" ? null : (
+              {place.place === "home" || place.place === "desk" ? null : (
                 <li>
                   <span className="studio-breadcrumb-separator" aria-hidden>
                     /
                   </span>
-                  {place.place === "desk" ? (
-                    <button
-                      type="button"
-                      className="studio-breadcrumb-link"
-                      onClick={() => go(STUDIO_HOME)}
-                    >
-                      {placeLabels.home}
-                    </button>
-                  ) : (
-                    <span className="studio-breadcrumb-current" aria-current="page">
-                      {placeLabels[location]}
-                    </span>
-                  )}
+                  <span className="studio-breadcrumb-current" aria-current="page">
+                    {placeLabels[location]}
+                  </span>
                 </li>
               )}
               {place.place === "desk" ? (

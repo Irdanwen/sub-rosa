@@ -43,7 +43,8 @@ function declaredIn(body: string): Map<string, string> {
 const root = declaredIn(ruleBody(tokensCss, ":root"));
 // The dark palette is one rule with two selectors; the ambient scope is the
 // second, which is what makes this whole arrangement work.
-const DARK_SELECTOR = '[data-theme="dark"],\n.mobile-chat[data-ambient="true"],\n.studio-scope';
+const STUDIO_SELECTOR = '.studio-scope,\n.main-panel-body[data-active-view="studio"]';
+const DARK_SELECTOR = `[data-theme="dark"],\n.mobile-chat[data-ambient="true"],\n${STUDIO_SELECTOR}`;
 const dark = declaredIn(ruleBody(tokensCss, DARK_SELECTOR));
 const ambient = declaredIn(ruleBody(mobileCss, '.mobile-chat[data-ambient="true"]'));
 
@@ -117,7 +118,7 @@ describe("the Studio's dark room", () => {
     if (at < 0) throw new Error(`No rule for ${selector}`);
     return ruleBody(css.slice(at + 1), selector);
   }
-  const studio = declaredIn(lastRuleBody(tokensCss, ".studio-scope"));
+  const studio = declaredIn(lastRuleBody(tokensCss, STUDIO_SELECTOR));
 
   const DELIBERATE_OVERRIDES = new Map([
     ["--brand", "the charter's gold, fixed: six accents of seven fall under AA on the room"],
@@ -127,7 +128,13 @@ describe("the Studio's dark room", () => {
     ["--secondary", "fields and menus, one step up"],
     ["--muted", "fields and menus, one step up"],
     ["--accent", "fields and menus, one step up"],
+    ["--foreground", "the room's text, the tone the contrast gate measures"],
+    ["--card-foreground", "the room's text, the tone the contrast gate measures"],
+    ["--popover-foreground", "the room's text, the tone the contrast gate measures"],
+    ["--secondary-foreground", "the room's text, the tone the contrast gate measures"],
+    ["--accent-foreground", "the room's text, the tone the contrast gate measures"],
     ["--muted-foreground", "the room's secondary text tone"],
+    ["--input", "the edge of a field, 3:1 on every ground a field sits on"],
     ["--primary", "the primary action is gold in the room"],
     ["--primary-foreground", "its label, 7.3:1 on the gold"],
   ]);
@@ -150,7 +157,7 @@ describe("the Studio's dark room", () => {
 
   it("is listed with the dark palette rather than restating one", () => {
     expect(tokensCss).toContain(`${DARK_SELECTOR} {`);
-    expect(tokensCss.indexOf(`\n.studio-scope {`)).toBeGreaterThan(
+    expect(tokensCss.indexOf(`\n${STUDIO_SELECTOR} {`)).toBeGreaterThan(
       tokensCss.indexOf(`${DARK_SELECTOR} {`),
     );
   });

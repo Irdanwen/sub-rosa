@@ -13,25 +13,6 @@
   padding: var(--sp-8) var(--sp-8) var(--sp-12);
 }
 
-.studio-header {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: var(--sp-6);
-  flex-wrap: wrap;
-}
-
-.studio-header-copy h1 {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: var(--fs-display);
-  font-weight: var(--fw-medium);
-  color: var(--foreground);
-  /* Display type: size-derived negative tracking + tight leading. */
-  letter-spacing: var(--tracking-display);
-  line-height: var(--leading-display);
-}
-
 .studio-section-nav {
   max-width: 100%;
   overflow-x: auto;
@@ -2440,6 +2421,21 @@
 /* A selected step says so: the bar above it acts on what is ringed. */
 .studio-workflow-canvas .react-flow__node.selected > .studio-node {
   box-shadow: 0 0 0 2px color-mix(in oklch, var(--foreground) 40%, transparent);
+}
+
+/* The canvas library ships light defaults for its zoom buttons and the
+   overview's mask, and its buttons inherit the text colour: in the Studio's
+   dark room (ADR-0170) that drew a light icon on a light button. They take
+   the room's tokens instead. */
+.studio-workflow-canvas {
+  --xy-controls-button-background-color: var(--popover);
+  --xy-controls-button-background-color-hover: var(--muted);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-color-hover: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-box-shadow: var(--shadow-sm);
+  --xy-minimap-mask-background-color: color-mix(in oklch, var(--background) 60%, transparent);
+  --xy-background-pattern-dots-color: var(--border);
 }
 
 /* The overview: each step in the colour of where it stands. */

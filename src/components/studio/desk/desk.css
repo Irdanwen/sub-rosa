@@ -457,6 +457,13 @@ button.studio-filmstrip-tile:active {
   justify-content: flex-end;
 }
 
+/* A form that sticks beside its gallery (the bible, assembling) sticks under
+   the bar, not behind it, and is bounded by what the bar leaves. */
+.studio-view .studio-controls {
+  top: calc(var(--detail-bar-h) + var(--sp-4));
+  max-height: calc(100dvh - var(--studio-controls-viewport-offset) - var(--detail-bar-h));
+}
+
 /* --- the home (ADR-0170) --------------------------------------------------- */
 
 .studio-home {

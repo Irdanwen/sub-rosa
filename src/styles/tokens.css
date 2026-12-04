@@ -474,7 +474,8 @@
  * block below. */
 [data-theme="dark"],
 .mobile-chat[data-ambient="true"],
-.studio-scope {
+.studio-scope,
+.main-panel-body[data-active-view="studio"] {
   color-scheme: dark;
 
   /* Same hue, far less of it: a light wash over near-black reads as a block of
@@ -574,8 +575,12 @@
  * Every token set here is either a decision about this room (the first group,
  * named in src/test/chat-ambient-theme.test.ts) or a :root recipe run again
  * against it (the second group: a custom property computes where it is
- * declared, so without these the room would keep the light theme's tints). */
-.studio-scope {
+ * declared, so without these the room would keep the light theme's tints).
+ * The panel body that holds the Studio is listed too: what the shell shows
+ * there in the Studio's stead (a recovery screen, a failure banner) stands
+ * on the room's ground and has to read on it. */
+.studio-scope,
+.main-panel-body[data-active-view="studio"] {
   --brand: var(--studio-accent);
   --background: var(--studio-bg);
   --card: var(--studio-surface);
@@ -583,9 +588,15 @@
   --secondary: var(--studio-raised);
   --muted: var(--studio-raised);
   --accent: var(--studio-raised);
+  --foreground: var(--studio-text);
+  --card-foreground: var(--studio-text);
+  --popover-foreground: var(--studio-text);
+  --secondary-foreground: var(--studio-text);
+  --accent-foreground: var(--studio-text);
   --muted-foreground: var(--studio-text-muted);
   --primary: var(--studio-accent);
   --primary-foreground: var(--studio-on-accent);
+  --input: var(--studio-line-strong);
 
   /* Re-derived: the :root recipes, against the room. */
   --brand-tint: color-mix(in oklch, var(--brand) 12%, var(--card));

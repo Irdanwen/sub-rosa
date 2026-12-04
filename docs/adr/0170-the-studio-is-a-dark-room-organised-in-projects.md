@@ -33,7 +33,9 @@ and menu the room opened.
    are re-derived in the scope (`chat-ambient-theme.test.ts` follows the
    derivation to its end). Portals find the scope through `PortalHost`, a
    context the three portal primitives read; outside a host they land on the
-   body as before.
+   body as before. The panel body that holds the Studio is in the scope too,
+   so what the shell shows there in its stead (a recovery screen, a failure
+   banner) reads on the room's ground.
 2. **Four places: Home, Projects, Apps, Gallery,** under a thin bar with the
    breadcrumb and the balance. The bar's places are a `StudioPlace`; every
    value the Studio ever saved still opens where it did (`studio-place.ts`),
@@ -64,7 +66,11 @@ home's tiles and from the bar's breadcrumb until the project's creation panel
 - Within the room, `--primary` is the gold and the Appearance accent does not
   apply. The rest of the app is untouched.
 - A dialog opened from the Studio is dark; the same dialog opened elsewhere is
-  not. Any new portal primitive has to read `usePortalHost`.
+  not. Any new portal primitive has to read `usePortalHost`. One exception
+  stands on purpose: the add-credits dialog belongs to the shell, which
+  mounts it once outside every view, and it opens in the app's theme even
+  from the Studio's balance. A host's children wait for it to be in the
+  document, so a surface open on the first render takes its focus.
 - Projects is shown only inside the Studio, under its own breadcrumb, while
   the chat's projects keep that name in the sidebar (ADR-0085); anything
   outside the Studio that names one (⌘K, a search result) says "Studio

@@ -2,7 +2,7 @@ import { IconAudio } from "central-icons/IconAudio";
 import { IconImages1 } from "central-icons/IconImages1";
 import { IconScissors1 } from "central-icons/IconScissors1";
 import { IconVideo } from "central-icons/IconVideo";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { t } from "../../lib/i18n";
 import type { StudioPlace } from "./studio-place";
 
@@ -18,9 +18,10 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
   const tiles: Tile[] = [
     {
       label: t("Image"),
-      description: t("Draw from a prompt, then retouch, compose or enlarge it."),
+      description: t("Draw from a prompt, then retouch it, upscale it or use it in a composition."),
       icon: <IconImages1 size={22} aria-hidden />,
-      to: { place: "desk", desk: "image" },
+      // The tile starts the desk afresh; the bar's media switch keeps the tool.
+      to: { place: "desk", desk: "image", tool: "create" },
     },
     {
       label: t("Video"),
@@ -35,7 +36,7 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
       to: { place: "desk", desk: "audio" },
     },
     {
-      label: t("Timeline"),
+      label: t("Assemble"),
       description: t("Put clips in order and export the cut."),
       icon: <IconScissors1 size={22} aria-hidden />,
       to: { place: "projects", section: "assemble" },
@@ -47,6 +48,8 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
     { label: t("Film projects"), to: { place: "projects", section: "films" } },
     { label: t("Bible"), to: { place: "projects", section: "bible" } },
   ];
+  // A tile is named by its label; its line says what it does, once.
+  const describedBy = useId();
   return (
     <div className="studio-home">
       <header className="studio-home-header">
@@ -54,12 +57,20 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
         <p>{t("Everything you make lands in the gallery.")}</p>
       </header>
       <ul className="studio-home-tiles">
-        {tiles.map((tile) => (
+        {tiles.map((tile, index) => (
           <li key={tile.label}>
-            <button type="button" className="studio-home-tile" onClick={() => onOpen(tile.to)}>
+            <button
+              type="button"
+              className="studio-home-tile"
+              aria-label={tile.label}
+              aria-describedby={`${describedBy}-${index}`}
+              onClick={() => onOpen(tile.to)}
+            >
               <span className="studio-home-tile-icon">{tile.icon}</span>
               <span className="studio-home-tile-label">{tile.label}</span>
-              <span className="studio-home-tile-description">{tile.description}</span>
+              <span id={`${describedBy}-${index}`} className="studio-home-tile-description">
+                {tile.description}
+              </span>
             </button>
           </li>
         ))}
