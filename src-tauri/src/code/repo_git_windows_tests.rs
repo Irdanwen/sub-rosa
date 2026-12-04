@@ -174,3 +174,35 @@ fn a_configuration_file_is_given_to_git_by_its_plain_path() {
     );
     assert_eq!(String::from_utf8_lossy(&read.stdout).trim(), "Someone");
 }
+
+/// A data folder spelled verbatim (what `std::fs::canonicalize` gives, and
+/// what a caller that used it hands down) still gives git a plain `GIT_DIR`:
+/// the view of a repository opens and reads, and a bare store answers
+/// instead of "not in a git directory" (L362, review under Windows).
+#[test]
+fn a_verbatim_data_folder_still_gives_git_a_plain_git_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let (repo, _wt) = repository(dir.path());
+    let data = std::fs::canonicalize(dir.path()).unwrap().join("data");
+    assert!(!plain(&data), "the test needs a verbatim spelling");
+    let view = View::open(&repo, false, &data).expect("a view opens under a verbatim data folder");
+    let listed = output(view.command().args(["ls-files"])).unwrap();
+    assert!(listed.status.success());
+    assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "a.txt");
+
+    // Git itself cannot create a folder by a verbatim path: made plainly.
+    let bare = dir.path().join("bare");
+    assert!(git_in(
+        dir.path(),
+        &["init", "--bare", bare.to_str().unwrap()]
+    ));
+    let verbatim = std::fs::canonicalize(&bare).unwrap();
+    assert!(!plain(&verbatim));
+    let out =
+        output(bare_in(&verbatim, &[], Jail::none()).args(["rev-parse", "--git-dir"])).unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

@@ -518,3 +518,21 @@ mod by_hunk {
         .is_err());
     }
 }
+
+/// Under Windows `std::fs::canonicalize` answers a verbatim path, which git
+/// refuses as a `GIT_DIR` or a work tree ("not in a git directory"). A store
+/// opened on folders spelled so must work, and name them plainly.
+#[cfg(windows)]
+#[test]
+fn a_store_opens_on_verbatim_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    assert!(base.to_string_lossy().starts_with(r"\\?\"));
+    let folder = base.join("project");
+    std::fs::create_dir_all(&folder).unwrap();
+    write(&folder, "a.txt", b"one\n");
+    let store = Store::open(&base.join("data").join("code-timeline"), &folder).unwrap();
+    assert!(!store.folder().to_string_lossy().starts_with(r"\\?\"));
+    let run = RunTimeline::start("run_verbatim", store).unwrap();
+    assert!(!run.steps().is_empty());
+}

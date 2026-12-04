@@ -459,6 +459,12 @@ impl Store {
     /// Opens (creating it the first time) the store of `folder` under
     /// `root`. `folder` must already be validated and canonical.
     pub fn open(root: &Path, folder: &Path) -> Result<Self, AppError> {
+        // Git takes neither a verbatim `GIT_DIR` nor a verbatim work tree
+        // (`\\?\C:\...`, what `std::fs::canonicalize` answers under Windows):
+        // "not in a git directory". Plain where it names the same place.
+        let root = crate::code::repo_git::plain_path(root);
+        let folder = crate::code::repo_git::plain_path(folder);
+        let (root, folder) = (root.as_path(), folder.as_path());
         let id = sha_hex(folder.to_string_lossy().as_bytes());
         let dir = root.join(&id[..32]);
         let git_dir = dir.join("git");
@@ -498,6 +504,9 @@ impl Store {
     /// rewritten, and a folder that is gone (or no longer a repository)
     /// lends nothing.
     pub(super) fn open_existing(dir: &Path, folder: &Path) -> Result<Self, AppError> {
+        let dir = crate::code::repo_git::plain_path(dir);
+        let folder = crate::code::repo_git::plain_path(folder);
+        let (dir, folder) = (dir.as_path(), folder.as_path());
         let git_dir = dir.join("git");
         if !git_dir.join("HEAD").exists() {
             return Err(failed("no store there"));
