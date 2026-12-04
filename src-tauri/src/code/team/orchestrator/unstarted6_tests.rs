@@ -370,6 +370,9 @@ async fn p6_a_lock_that_cannot_be_taken_stops_the_loop_at_its_third_try() {
             let drove = refuse(&pool, &fx, "p6l", LOCK_FAILED).await;
             assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
         }
+        // While it only waits, the phone is told nothing of a turn that did not start (D3, D4).
+        let waiting = digest_outcomes(&pool, "p6l").await;
+        assert!(!waiting.contains(&"unstarted".to_string()), "{waiting:?}");
         let view = reader::view(&pool, "p6l").await.unwrap();
         assert_eq!(view["waitsFor"]["kind"], "refused", "{view}");
         let drove = refuse(&pool, &fx, "p6l", LOCK_FAILED).await;
@@ -382,6 +385,11 @@ async fn p6_a_lock_that_cannot_be_taken_stops_the_loop_at_its_third_try() {
         assert_eq!(line.state, State::Settled);
         assert_eq!(line.cost_usd, 0.0);
         assert_eq!(line.detail["tries_lock"], 3);
+        // The phone's digest says the same word as the desktop (D4), and is still a digest the phone reads.
+        assert_eq!(
+            digest_outcomes(&pool, "p6l").await,
+            vec!["unstarted".to_string()]
+        );
     })
     .await;
 }
@@ -418,9 +426,26 @@ fn p6_the_other_start_failures_are_never_bounded() {
         "The run's network filter is not open, so the run did not start.",
         "The team's guard could not be set on its runtime, so the run did not start.",
         "could not start the agent runtime. x",
+        "Error: Could not start the agent runtime. x",
+        " Could not start the agent runtime. x",
+        "Could not start the agent runtime.x",
     ] {
         let cause = causes::of(said);
         assert_eq!(cause.kind, Kind::Unknown, "{said}");
         assert!(!cause.kind.bounded() && !cause.permanent, "{said}");
     }
+}
+
+/// The outcomes of the digest's tasks, as the phone reads them (and the digest passes its own check).
+async fn digest_outcomes(pool: &sqlx_sqlite::SqlitePool, mandate: &str) -> Vec<String> {
+    use crate::code::mirror::{team, team_writer};
+    let text = team_writer::digest_of_mandate(pool, mandate).await.unwrap();
+    team::check(&text).unwrap();
+    let digest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    digest["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|task| task["outcome"].as_str().map(str::to_string))
+        .collect()
 }
