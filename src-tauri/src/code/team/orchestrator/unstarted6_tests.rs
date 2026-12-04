@@ -451,3 +451,96 @@ async fn digest_outcomes(pool: &sqlx_sqlite::SqlitePool, mandate: &str) -> Vec<S
         .filter_map(|task| task["outcome"].as_str().map(str::to_string))
         .collect()
 }
+
+/// U1 of the headless audit: the exact message the code produces for a runtime that is not installed is read
+/// as its own bounded, permanent cause, with a sentence of its own (and not as an unknown that loops).
+#[test]
+fn p6_the_message_of_a_runtime_that_is_not_installed_is_a_bounded_permanent_cause() {
+    if std::env::var_os("JUNE_HERMES_COMMAND").is_some() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let said = crate::hermes_bridge::headless::runtime_command(dir.path())
+        .unwrap_err()
+        .message;
+    let cause = causes::of(&said);
+    assert_eq!(cause.kind, Kind::NotInstalled, "{said}");
+    assert!(cause.kind.bounded() && cause.permanent, "{cause:?}");
+    assert!(cause.why.contains("not installed"), "{}", cause.why);
+    assert!(cause.stopped.contains("Waiting will not change that"));
+    // The row keeps 300 characters: a long folder name does not hide it.
+    let long = format!(
+        "The agent runtime is not installed in /{}, or it is not the version this build pins.",
+        "x".repeat(400)
+    );
+    assert_eq!(causes::kind_of(&kept(&long)), Kind::NotInstalled);
+}
+
+#[tokio::test]
+async fn p6_a_runtime_that_is_not_installed_stops_the_loop_at_its_third_try() {
+    quiet(async {
+        let pool = pool().await;
+        let fx = Script::default();
+        mandate_with_cards(&pool, "p6n", &["red_green"]).await;
+        started(&pool, "p6n", "/p6n").await;
+        drive::drive(&pool, &fx, "p6n").await;
+        let said = "The agent runtime is not installed in /d, or it is not the version this build pins. Open Sub Rosa once so it installs it, or point --data-dir at the app's data folder.";
+        let drove = refuse(&pool, &fx, "p6n", said).await;
+        assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
+        let drove = refuse_once(&pool, &fx, said).await;
+        assert!(matches!(drove, Drove::Later(_)), "{drove:?}");
+        let view = reader::view(&pool, "p6n").await.unwrap();
+        assert_eq!(view["waitsFor"]["kind"], "refused", "{view}");
+        drive::drive(&pool, &fx, "p6n").await;
+        let drove = refuse(&pool, &fx, "p6n", said).await;
+        assert!(matches!(drove, Drove::Stopped(_)), "{drove:?}");
+    })
+    .await;
+}
+
+/// D2: a cause the app does not know is never given up on, and waits longer at each try.
+#[test]
+fn p6_an_unknown_cause_waits_longer_at_each_try_up_to_an_hour() {
+    use std::time::Duration;
+    let base = Duration::from_secs(60);
+    let waits: Vec<u64> = (1..=8)
+        .map(|n| causes::unknown_wait(n, base).as_secs())
+        .collect();
+    assert_eq!(waits, vec![60, 120, 240, 480, 960, 1920, 3600, 3600]);
+    assert_eq!(causes::unknown_wait(0, base), base);
+    assert_eq!(causes::unknown_wait(u64::MAX, base).as_secs(), 3600);
+}
+
+#[tokio::test]
+async fn p6_an_unknown_cause_is_handed_again_later_each_time() {
+    use std::time::{Duration, Instant};
+    quiet(async {
+        let pool = pool().await;
+        let fx = Script::default();
+        mandate_with_cards(&pool, "p6u", &["red_green"]).await;
+        started(&pool, "p6u", "/p6u").await;
+        drive::drive(&pool, &fx, "p6u").await;
+        let said = "Something nobody foresaw.";
+        refuse_once(&pool, &fx, said).await;
+        let first = super::surface::WAKES.when("p6u").unwrap();
+        assert!(first <= Instant::now() + Duration::from_secs(61));
+        drive::drive(&pool, &fx, "p6u").await;
+        refuse_once(&pool, &fx, said).await;
+        let second = super::surface::WAKES.when("p6u").unwrap();
+        assert!(
+            second >= Instant::now() + Duration::from_secs(100),
+            "the second wait doubles"
+        );
+        drive::drive(&pool, &fx, "p6u").await;
+        refuse_once(&pool, &fx, said).await;
+        let third = super::surface::WAKES.when("p6u").unwrap();
+        assert!(
+            third >= Instant::now() + Duration::from_secs(200),
+            "the third wait doubles again"
+        );
+        // Still never given up on.
+        let status = ledger::load(&pool, "p6u").await.unwrap().row.status;
+        assert_eq!(status, Status::Running);
+    })
+    .await;
+}

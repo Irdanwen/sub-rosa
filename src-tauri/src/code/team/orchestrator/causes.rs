@@ -21,7 +21,7 @@
 //!
 //! The reading is anchored on the exact forms the app's own refusals begin
 //! with (`headless::checked_data_dir`, the run lock, the runtime's readiness
-//! error and its failure to spawn), never on a word met anywhere in a message: a runtime error that
+//! error, its failure to spawn and its absence), never on a word met anywhere in a message: a runtime error that
 //! happens to say "cannot be resolved" is not a refusal of the folder. It is
 //! closed on the cautious side: a reason it does not know is never bounded,
 //! so a turn is never given up on a guess.
@@ -46,6 +46,9 @@ pub enum Kind {
     Lock,
     /// The agent runtime did not become ready, or could not be spawned.
     Runtime,
+    /// There is no agent runtime of the pinned version in the data folder: no
+    /// wait installs one (pass 6, U1 of the headless audit).
+    NotInstalled,
     /// A reason the app does not know.
     Unknown,
 }
@@ -59,6 +62,7 @@ impl Kind {
             Self::Locked => "locked",
             Self::Lock => "lock",
             Self::Runtime => "runtime",
+            Self::NotInstalled => "not_installed",
             Self::Unknown => "other",
         }
     }
@@ -66,13 +70,16 @@ impl Kind {
     /// Waiting will not change it: the same refusal comes back every time.
     #[must_use]
     pub fn permanent(self) -> bool {
-        matches!(self, Self::Folder | Self::Lock)
+        matches!(self, Self::Folder | Self::Lock | Self::NotInstalled)
     }
 
     /// The loop stops after [`MAX_REFUSED_TRIES`] tries of this cause.
     #[must_use]
     pub fn bounded(self) -> bool {
-        matches!(self, Self::Folder | Self::Lock | Self::Runtime)
+        matches!(
+            self,
+            Self::Folder | Self::Lock | Self::NotInstalled | Self::Runtime
+        )
     }
 }
 
@@ -90,6 +97,20 @@ pub struct Cause {
     /// The sentence the loop stops with, when it gives up on this cause.
     pub stopped: String,
 }
+
+/// How long a turn of an UNKNOWN cause waits before it is handed again, by
+/// the number of tries already made for it: the base wait doubles at each try
+/// and stops growing at [`MAX_UNKNOWN_WAIT`]. A cause the app does not know is
+/// never given up on, so it must not be tried again at once for ever either
+/// (pass 6, D2).
+#[must_use]
+pub fn unknown_wait(tries: u64, base: std::time::Duration) -> std::time::Duration {
+    let doubled = base.saturating_mul(1u32 << tries.saturating_sub(1).min(16));
+    doubled.min(MAX_UNKNOWN_WAIT)
+}
+
+/// The longest an unknown cause waits between two tries.
+pub const MAX_UNKNOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(3_600);
 
 const DATA_FOLDER: &str = "The data folder ";
 
@@ -114,6 +135,8 @@ pub fn kind_of(said: &str) -> Kind {
         Kind::Locked
     } else if said.starts_with("The run lock could not be taken: ") {
         Kind::Lock
+    } else if said.starts_with("The agent runtime is not installed in ") {
+        Kind::NotInstalled
     } else if is_folder_refusal(said) {
         Kind::Folder
     } else {
@@ -151,6 +174,16 @@ pub fn of(said: &str) -> Cause {
             AppError::new(
                 "code_team_stop_lock",
                 "The team cannot take the lock of its data folder. Check that the folder can be written. Waiting will not change that.",
+            ),
+        )),
+        Kind::NotInstalled => Some((
+            AppError::new(
+                "code_team_start_not_installed",
+                "The agent runtime is not installed in the team's data folder. Open Sub Rosa once so it installs it.",
+            ),
+            AppError::new(
+                "code_team_stop_not_installed",
+                "The agent runtime is not installed in the team's data folder. Open Sub Rosa once so it installs it. Waiting will not change that.",
             ),
         )),
         Kind::Runtime => Some((

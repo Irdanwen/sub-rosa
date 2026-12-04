@@ -871,6 +871,17 @@ fn request_of(snapshot: &Snapshot, line: &ledger::Line) -> TurnRequest {
 /// the surface after this, never a clock of its own.
 pub const UNSTARTED_RETRY: Duration = Duration::from_secs(60);
 
+/// How long a turn that did not start waits before it is handed again. A
+/// cause the app does not know is never given up on, so its wait grows with its
+/// tries (pass 6, D2); a known one that passes keeps the plain wait.
+fn retry_wait(kind: super::causes::Kind, tries: u64) -> Duration {
+    if kind == super::causes::Kind::Unknown {
+        super::causes::unknown_wait(tries, UNSTARTED_RETRY)
+    } else {
+        UNSTARTED_RETRY
+    }
+}
+
 /// The longest reason a line keeps.
 const MAX_WHY_CHARS: usize = 300;
 
@@ -892,15 +903,15 @@ async fn kept_unstarted(
     };
     let cause = super::causes::of(&why);
     ledger::mark_unstarted(pool, &line.id, &why, cause.kind.key()).await?;
+    let tries = ledger::line(pool, &line.id)
+        .await?
+        .and_then(|line| line.detail[format!("tries_{}", cause.kind.key())].as_u64())
+        .unwrap_or(0);
     if cause.kind.bounded() {
         // The same refusal comes back every time, or the runtime never
         // launches: tried a few times FOR THIS CAUSE (B1), then said and
         // stopped, not retried every minute for ever (B2, B4). Nothing was
         // billed.
-        let tries = ledger::line(pool, &line.id)
-            .await?
-            .and_then(|line| line.detail[format!("tries_{}", cause.kind.key())].as_u64())
-            .unwrap_or(0);
         if tries >= super::causes::MAX_REFUSED_TRIES {
             give_up(pool, &line.id, &why).await;
             let drove = stop(pool, &line.mandate_id, cause.stopped).await;
@@ -918,7 +929,7 @@ async fn kept_unstarted(
         if place {
             Instant::now()
         } else {
-            Instant::now() + UNSTARTED_RETRY
+            Instant::now() + retry_wait(cause.kind, tries)
         },
     );
     note_place_wait(&line.mandate_id, place);

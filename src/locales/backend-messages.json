@@ -552,6 +552,8 @@
   "The agent reads a context file Sub Rosa does not write here, so the rule was not written. Add it to that file yourself.",
   "The agent runtime did not answer when it was started.",
   "The agent runtime does not start. The team stopped after a few tries, and nothing was billed.",
+  "The agent runtime is not installed in the team's data folder. Open Sub Rosa once so it installs it.",
+  "The agent runtime is not installed in the team's data folder. Open Sub Rosa once so it installs it. Waiting will not change that.",
   "The agent's runtime did not answer within 20 seconds. Nothing was written.",
   "The agent's runtime failed when Sub Rosa asked it. Nothing was written.",
   "The agent's runtime has no interpreter where its layout puts it. Nothing was written.",

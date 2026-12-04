@@ -634,7 +634,13 @@ What was decided:
    - the runtime: `Hermes backend did not become ready: ` (it never answered
      its readiness probe) and `Could not start the agent runtime. ` (its process
      could not be spawned). One counter, one sentence: a runtime that does not
-     answer when it is started.
+     answer when it is started;
+   - the runtime that is not installed (`The agent runtime is not installed in `,
+     the message of `headless::runtime_command`, found by the audit of the
+     headless pilot, where it was read as unknown and looped: 654 data folders in
+     five minutes). Its own cause (`not_installed`), permanent like the folder:
+     "The agent runtime is not installed in the team's data folder. Open Sub Rosa
+     once so it installs it. Waiting will not change that.", in six languages.
 
    Never bounded (read as unknown, tried again every minute, at no cost): the
    other failures of `start_runtime` (a configuration or a home that cannot be
@@ -644,6 +650,14 @@ What was decided:
    several origins, and a turn is never given up on a guess. If one of them is
    found to be permanent in practice, it joins the list by its own anchored form,
    with a test and a mutant, not by a wider rule.
+
+   What happens to a cause that is never bounded: it must not loop either. Its
+   wait doubles at each try (`causes::unknown_wait`: 1, 2, 4 minutes, up to one
+   hour), counted under `tries_other`. A cause that passes (a held lock, a place
+   taken) keeps the plain minute. Chosen over a hard stop because an unknown
+   cause may be a transient one, and over a fixed wait because a fixed minute is
+   still a thousand rows a day. No start error can therefore run without end at
+   speed: the known permanent ones stop, the unknown ones slow down.
 3. **`neverStarted` is a settled fact (D3).** It is true only for a line
    settled `silent` that carries the mark of a turn that did not start. A line
    that only waits for another try (still open, marked, no outcome) is false: its
