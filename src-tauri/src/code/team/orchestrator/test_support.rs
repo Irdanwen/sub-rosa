@@ -138,6 +138,8 @@ pub struct Script {
     pub private_cases: Mutex<Vec<bool>>,
     /// Makes `case` forget the confidential flag, as a careless implementation would.
     pub unflagged_cases: Mutex<bool>,
+    /// The confidential flag of the work each adoption was handed.
+    pub adopt_private: Mutex<Vec<bool>>,
 }
 
 impl Script {
@@ -174,8 +176,9 @@ impl Effects for Script {
         Ok("tree0".into())
     }
 
-    async fn adopt(&self, _work: &Work<'_>, _reply: &str) -> Adopted {
+    async fn adopt(&self, work: &Work<'_>, _reply: &str) -> Adopted {
         *self.adopt_calls.lock().unwrap() += 1;
+        self.adopt_private.lock().unwrap().push(work.private_only);
         let outcome = self
             .adopted
             .lock()

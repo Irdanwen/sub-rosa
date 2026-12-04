@@ -86,23 +86,48 @@ pub fn not_private_sentence(model: &str) -> String {
     format!("{model} is not declared private by the operator, and this team is confidential.")
 }
 
+/// The proof that the barrier of a confidential team let `model` through for
+/// one case (audit of 2026-12-04, C1 and C2). It is the first argument of the
+/// only paid call a team makes outside a session
+/// ([`crate::council::deliberate::completion_counted`]), and it names the
+/// model that call goes to: the call cannot be made to another model than the
+/// one the barrier cleared.
+///
+/// Only [`held_private`] makes one. The field is private to this module, the
+/// type has no `Default`, `Clone` or `Copy`, and a source test holds that no
+/// other line of this file writes it. A seat wired tomorrow, in a helper, a
+/// macro or an alias, cannot ask a model without going through the barrier,
+/// and does not compile if it tries.
+#[derive(Debug)]
+pub struct Cleared<'a> {
+    model: &'a str,
+}
+
+impl<'a> Cleared<'a> {
+    /// The model the barrier cleared.
+    #[must_use]
+    pub fn model(&self) -> &'a str {
+        self.model
+    }
+}
+
 /// Whether `model` may be asked `case`: any model, unless the team is
 /// confidential, then only one the operator declares private. Asked before
-/// each call, never once for all.
+/// each call, never once for all. The `Ok` is the token the call requires.
 ///
 /// # Errors
 ///
 /// The sentence of the refusal.
-pub fn held_private(
+pub fn held_private<'a>(
     case: &Case,
-    model: &str,
+    model: &'a str,
     privacy: &(dyn Fn(&str) -> Option<String> + Sync),
-) -> Result<(), String> {
+) -> Result<Cleared<'a>, String> {
     if case.private_only() && !crate::code::team::roles::declared_private(privacy(model).as_deref())
     {
         return Err(not_private_sentence(model));
     }
-    Ok(())
+    Ok(Cleared { model })
 }
 
 /// The most each seat may cost for this call, at its own price.

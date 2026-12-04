@@ -378,14 +378,17 @@ impl Effects for AppEffects {
             // Before every call: a confidential team never sends a seat's
             // question to a model the operator does not declare private,
             // whatever the roster said (audit of 2026-12-04, M1).
-            if let Err(sentence) = super::verdict::held_private(case, model, &|m| self.privacy(m)) {
-                if why.is_empty() {
-                    why = sentence;
+            let cleared = match super::verdict::held_private(case, model, &|m| self.privacy(m)) {
+                Ok(cleared) => cleared,
+                Err(sentence) => {
+                    if why.is_empty() {
+                        why = sentence;
+                    }
+                    break;
                 }
-                break;
-            }
+            };
             let (said, calls) = crate::council::deliberate::completion_counted(
-                model,
+                &cleared,
                 &case.system,
                 &case.user,
                 "code_team_verdict_failed",

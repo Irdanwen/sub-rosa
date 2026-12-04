@@ -23,16 +23,99 @@ fn a_case_says_whether_its_team_is_confidential_and_has_no_other_way_to_be_made(
     assert!(super::verdict::Case::new("s", "u", true).private_only());
     assert!(!super::verdict::Case::new("s", "u", false).private_only());
     // The field is private to `verdict`: a literal `Case { .. }` anywhere else does not compile.
-    // That is held by the source, not by the compiler's good will: no file builds one by hand.
+    // That is held by the source, not by the compiler's good will: no file builds one by hand,
+    // and `verdict.rs` itself writes one only in `Case::new` (audit of 2026-12-04, C2: the file
+    // is no longer exempt).
     for file in team_sources() {
         let text = code_of(&file);
-        let own = file.file_name().is_some_and(|name| name == "verdict.rs");
+        if file.file_name().is_some_and(|name| name == "verdict.rs") {
+            continue;
+        }
         assert!(
-            own || !text.contains("Case {"),
+            !text.contains("Case {"),
             "{} builds a Case by hand",
             file.display()
         );
     }
+}
+
+/// The text of `verdict.rs` without comments, and without the two bodies that may write the
+/// types by hand: `Case::new` and `held_private`.
+fn verdict_without_its_constructors() -> (String, String) {
+    let whole = code_of(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/code/team/orchestrator/verdict.rs"),
+    );
+    let cut = |text: &str, head: &str, close: &str| -> String {
+        let start = text.find(head).unwrap_or_else(|| panic!("no {head}"));
+        let rest = &text[start..];
+        // A method ends at its closing brace in column 4, a function at column 0.
+        let end = rest.find(close).expect("no end");
+        format!("{}{}", &text[..start], &rest[end..])
+    };
+    let rest = cut(&whole, "pub fn new(system", "\n    }\n");
+    let rest = cut(&rest, "pub fn held_private<", "\n}\n");
+    (whole, rest)
+}
+
+#[test]
+fn the_case_and_the_clearance_are_written_by_hand_only_where_they_are_made() {
+    let (whole, rest) = verdict_without_its_constructors();
+    // No literal of either type, nor a `Self {` (the file's only impls are theirs), outside the
+    // constructors. `struct Case {` and `impl Case {` are declarations, not literals.
+    for literal in [
+        "Case {",
+        "Cleared {",
+        "Cleared<'_> {",
+        "Cleared<'a> {",
+        "Self {",
+    ] {
+        let hand = rest
+            .match_indices(literal)
+            .filter(|(at, _)| {
+                let before = rest[..*at].trim_end();
+                !(before.ends_with("struct")
+                    || before.ends_with("impl")
+                    || before.ends_with("impl<'a>"))
+            })
+            .count();
+        assert_eq!(
+            hand, 0,
+            "verdict.rs writes `{literal}` outside its constructors"
+        );
+    }
+    assert_eq!(
+        whole.matches("Cleared { model }").count(),
+        1,
+        "one clearance, made once"
+    );
+    // Neither type can be made, copied or defaulted by a derive or an impl.
+    for name in ["Case", "Cleared"] {
+        let at = whole
+            .find(&format!("pub struct {name}"))
+            .unwrap_or_else(|| panic!("no {name}"));
+        let attributes = whole[..at]
+            .rsplit("\n\n")
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        for forbidden in ["Default", "Copy"] {
+            assert!(
+                !attributes.contains(forbidden),
+                "{name} derives {forbidden}"
+            );
+        }
+        for forbidden in [
+            format!("impl Default for {name}"),
+            format!("impl Clone for {name}"),
+            format!("impl Copy for {name}"),
+            "impl From<".to_string(),
+        ] {
+            assert!(!whole.contains(&forbidden), "{forbidden}");
+        }
+    }
+    // The clearance, unlike the case, is not even cloneable: one token, one call.
+    let at = whole.find("pub struct Cleared").unwrap();
+    assert!(!whole[..at].rsplit("\n\n").next().unwrap().contains("Clone"));
 }
 
 /// An implementation of `case` that forgets the flag is a bug the loop sees: nothing is reserved,
@@ -256,4 +339,114 @@ fn a_session_seat_is_run_only_after_the_turn_gate_and_the_seats_are_asked_only_b
         check < *at && flag < *at,
         "the seats are asked before their check"
     );
+}
+
+// --- C1: the paid call is named nowhere else, in any form -----------------------------------------
+
+/// Every non-test source of the crate.
+fn crate_sources() -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+                continue;
+            }
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let is_test = name.ends_with("_tests.rs")
+                || name.starts_with("tests")
+                || name == "test_support.rs"
+                || name == "bench.rs";
+            if name.ends_with(".rs") && !is_test {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
+    out.sort();
+    assert!(out.len() > 200, "the sources were not found");
+    out
+}
+
+/// The files that name `word` as an identifier, with how many times, comments left out. An
+/// import in braces, an alias, a helper and a macro body all have to write the name.
+fn named_in_crate(word: &str) -> Vec<(String, usize)> {
+    let pattern = regex::Regex::new(&format!(r"\b{word}\b")).unwrap();
+    let mut found = Vec::new();
+    for file in crate_sources() {
+        let count = pattern.find_iter(&code_of(&file)).count();
+        if count > 0 {
+            let name = file
+                .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("src"))
+                .unwrap()
+                .display()
+                .to_string();
+            found.push((name, count));
+        }
+    }
+    found
+}
+
+#[test]
+fn the_team_paid_call_is_named_in_two_places_and_nowhere_else_whatever_its_form() {
+    // The call needs a `Cleared` (a type only `held_private` makes), so a bypass written by hand
+    // does not compile. This test is the second layer: it holds even if someone widens the
+    // signature, because the NAME is what an alias, a braced import, a helper outside `team/` or
+    // a macro cannot do without.
+    assert_eq!(
+        named_in_crate("completion_counted"),
+        vec![
+            ("code/team/orchestrator/effects.rs".to_string(), 1),
+            ("council/deliberate.rs".to_string(), 1),
+        ]
+    );
+    // The two plain completions the council's own seats use: the one that counts and the one
+    // that sends. Neither may be called from anywhere but `deliberate.rs`.
+    assert_eq!(
+        named_in_crate("completion_once"),
+        vec![("council/deliberate.rs".to_string(), 3)]
+    );
+    // The same call without the proof is private to `deliberate.rs`: three mentions, its
+    // definition and its two uses (`completion` and `completion_counted`).
+    assert_eq!(
+        named_in_crate("completion_counted_unbarred"),
+        vec![("council/deliberate.rs".to_string(), 3)]
+    );
+}
+
+#[test]
+fn the_calls_the_team_may_not_name_are_not_named_in_its_sources() {
+    // `completion` (the council's own) is not the team's: the team never imports it.
+    for file in team_sources() {
+        let text = code_of(&file);
+        assert!(
+            !text.contains("deliberate::completion(")
+                && !text.contains("deliberate::{completion")
+                && !text.contains("deliberate::completion;"),
+            "{} reaches the plain completion",
+            file.display()
+        );
+    }
+}
+
+// --- C3: the app's case carries the work's flag --------------------------------------------------
+
+#[test]
+fn the_apps_case_is_made_with_the_flag_of_the_work() {
+    let text = code_of(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/code/team/orchestrator/effects.rs"),
+    );
+    let body = body_of_fn(&text, "case");
+    assert_eq!(body.matches("Case::new(").count(), 1, "{body}");
+    // The last argument of `Case::new` is the work's own flag, written once, not a constant.
+    let call = &body[body.find("Case::new(").unwrap()..];
+    let squeezed: String = call.split_whitespace().collect();
+    assert!(
+        squeezed.contains("evidence.text),work.private_only,))")
+            || squeezed.ends_with("work.private_only,))")
+            || squeezed.contains("work.private_only,))\n"),
+        "AppEffects::case does not pass work.private_only last: {call}"
+    );
+    assert!(!squeezed.contains("false,))") && !squeezed.contains("true,))"));
 }

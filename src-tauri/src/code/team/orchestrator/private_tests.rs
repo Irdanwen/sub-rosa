@@ -201,3 +201,32 @@ fn the_barrier_is_asked_before_each_call_and_only_of_a_confidential_case() {
         );
     }
 }
+
+/// Every step the loop hands to the app carries the team's flag, not only the case (audit of
+/// 2026-12-04, X7): the adoption of the checks is handed the work of a confidential team marked
+/// so, and the work of a power team marked not.
+#[tokio::test]
+async fn the_work_handed_to_the_adoption_carries_the_flag_of_its_team() {
+    let pool = pool().await;
+    mandate_with_cards(&pool, "m1", &["red_green"]).await;
+    let (seats, every) = confidential_seats();
+    started_confidential(&pool, &seats).await;
+    let fx = Script::default();
+    for model in &every {
+        fx.declared
+            .lock()
+            .unwrap()
+            .insert(model.clone(), "e2ee".into());
+    }
+    drive::drive(&pool, &fx, "m1").await;
+    answer(&pool, &fx, super::test_support::CHECKS).await;
+    assert_eq!(*fx.adopt_private.lock().unwrap(), vec![true]);
+
+    let other = super::test_support::pool().await;
+    mandate_with_cards(&other, "m1", &["red_green"]).await;
+    super::test_support::started(&other, "m1", "/t1").await;
+    let fx = Script::default();
+    drive::drive(&other, &fx, "m1").await;
+    answer(&other, &fx, super::test_support::CHECKS).await;
+    assert_eq!(*fx.adopt_private.lock().unwrap(), vec![false]);
+}

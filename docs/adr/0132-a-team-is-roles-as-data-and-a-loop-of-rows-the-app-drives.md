@@ -919,3 +919,49 @@ changes a decision above; each is closed with a test, and a mutant that the test
   `check_composition`; adding them is a decision on their family, left to the file's owner.
 - **Left to the merge with `feat/code-p7-headless` (B8).** `HeadlessEffects` must implement
   `Effects::privacy` from its own catalog and build its `Case` with `Case::new(.., work.private_only)`.
+
+## Addendum 2026-12-04: the barrier is a type, not a search (C7.7, last pass)
+
+The fifth audit closed the lot at 9.6 out of 10 and left four low defects. None changes a
+decision above; the sentence of the previous addendum that called the call-site test a
+guarantee is replaced by what follows. A search over text is a check against habit, never a
+proof, and the audit showed three ways round it.
+
+- **C1, the paid call needs a token only the barrier makes.**
+  `verdict::held_private` no longer returns `Ok(())`: it returns a `Cleared<'model>`, a type
+  whose only field is private to `verdict.rs`, with no `Default`, no `Clone` and no `Copy`.
+  `council::deliberate::completion_counted`, the one paid call a team makes outside a session,
+  takes `&Cleared` and sends to the model the token names, so it cannot be called without the
+  barrier and cannot be called for another model than the one the barrier cleared. The plain
+  council completion keeps its own private core (`completion_counted_unbarred`). A second
+  seat added tomorrow, through a braced import with an alias, a helper outside `team/` or a
+  macro, does not compile. The source test stays as a second layer, and now covers the whole
+  crate instead of `team/`: it counts, over every non-test source, the files that name
+  `completion_counted`, `completion_once` and `completion_counted_unbarred`, so an alias, a
+  helper or a macro body, which cannot do without the name, turns it red even if somebody
+  widens the signature.
+- **C2, `verdict.rs` is no longer exempt, and the flag has no default at the type.** The test
+  reads `verdict.rs` too: outside `Case::new` and `held_private` the file writes neither a
+  `Case { .. }`, a `Cleared { .. }` nor a `Self { .. }`, and neither type derives or
+  implements `Default` (nor `Copy`; `Cleared` is not `Clone` either).
+- **C3, `AppEffects::case` is read.** A test reads its body and holds that `Case::new`
+  receives `work.private_only` as its last argument, not a constant. Another gap of the same
+  kind, found while replaying the mutants (the flag of the `Work` handed to `adopt`, which the
+  app does not read yet), is closed by a test that makes the scripted effects record the flag
+  of every adoption in a confidential and in a power team.
+- **C4, the 25 models the family table keeps and the 24 it ignores are left as they are, and
+  that is safe.** `families.json` is a product decision and is not touched here.
+  - The 25 (`hy4-preview`, `inkling`, `kimi-k2-7-code` and the like, listed in `notServed` of
+    `privacy.json`) are models the operator's catalog no longer serves, mostly the
+    predecessors of the 24. A model that is not served is never seated (the roster takes only
+    served candidates), and `notServed` records that it carries no declaration, so a
+    confidential team cannot read one as private from the frozen table.
+  - The 24 (for example `hy4`, `minimax-m3-1-flash`, `deepseek-v4-1-flash-*`, the two
+    `e2ee-*`, `amazon-ergo-1-0`) are served but belong to no family. No shipped composition
+    names one (a test holds it for `power` and `confidential`), a pin on one is refused
+    (`code_team_model_unknown`, an unplaced family), and `Roles::clashes` treats an unplaced
+    family as a clash, so the rule "not the same family as the builder" never lets one through
+    by default. Both lists fail closed.
+  - What adding them would buy is only the right to pin them and the family rule with them.
+    It needs the family of the WEIGHTS (a model filed under the wrong family weakens the
+    separation rule), which is why it is left to the file's owner.

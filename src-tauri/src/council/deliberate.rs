@@ -708,13 +708,28 @@ pub async fn completion(
     user: &str,
     error_code: &str,
 ) -> Result<String, AppError> {
-    completion_counted(model, system, user, error_code).await.0
+    completion_counted_unbarred(model, system, user, error_code)
+        .await
+        .0
 }
 
 /// [`completion`], and how many calls it sent: two when the first answer was
 /// empty and was asked again (both are billed, which a caller that pays for
 /// them must count).
+///
+/// A team's paid call: it takes the proof that the barrier of a confidential
+/// team cleared this very model, so no call of a team's model can be made
+/// without the barrier (audit of 2026-12-04, C1).
 pub async fn completion_counted(
+    cleared: &crate::code::team::orchestrator::verdict::Cleared<'_>,
+    system: &str,
+    user: &str,
+    error_code: &str,
+) -> (Result<String, AppError>, u32) {
+    completion_counted_unbarred(cleared.model(), system, user, error_code).await
+}
+
+async fn completion_counted_unbarred(
     model: &str,
     system: &str,
     user: &str,
