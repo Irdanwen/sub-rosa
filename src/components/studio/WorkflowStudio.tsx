@@ -26,6 +26,7 @@ import {
 } from "@xyflow/react";
 import { IconCrossSmall } from "central-icons/IconCrossSmall";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePendingTemplate } from "./workflow/usePendingTemplate";
 import { useArtifactIndex } from "../../lib/artifact-media";
 import { rememberConstraintError } from "../../lib/studio/model-constraints";
 import type { MediaCatalog } from "../../lib/studio/types";
@@ -1155,20 +1156,8 @@ function WorkflowEditor({
     onPendingWorkflowOpened?.();
   }, [pendingWorkflowId, openWorkflow, onPendingWorkflowOpened]);
 
-  // Asked from the home's mosaic: copy that template, once. A copy is a new
-  // workflow in the library, so a second run of this effect for the same
-  // request (React's development double run) must not make a second one.
-  const appliedTemplate = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!pendingTemplateId) {
-      appliedTemplate.current = undefined;
-      return;
-    }
-    if (appliedTemplate.current === pendingTemplateId) return;
-    appliedTemplate.current = pendingTemplateId;
-    applyTemplate(pendingTemplateId);
-    onPendingTemplateApplied?.();
-  }, [pendingTemplateId, applyTemplate, onPendingTemplateApplied]);
+  // Asked from the home's mosaic: copy that template, once.
+  usePendingTemplate(pendingTemplateId, applyTemplate, onPendingTemplateApplied);
 
   /** A file read and, for a ComfyUI one, translated and reviewed. */
   const importWorkflow = useCallback(
