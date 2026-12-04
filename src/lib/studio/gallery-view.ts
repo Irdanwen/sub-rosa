@@ -84,13 +84,19 @@ export function pickableArtifacts(
     if (view === "video" && item.kind !== "video") return false;
     if (view === "audio" && !AUDIO_KINDS.includes(item.kind)) return false;
     if (view === "favorites" && !mark?.favorite) return false;
-    return (
-      !needle ||
-      [item.prompt, item.model, item.title].some((field) =>
-        (field ?? "").toLowerCase().includes(needle),
-      )
-    );
+    return matchesQuery(item, needle);
   });
+}
+
+/** Whether a file answers a search, already trimmed and lower-cased: by what
+ * made it (prompt, model) or by what it is called. An empty search keeps all. */
+export function matchesQuery(item: StudioArtifact, needle: string): boolean {
+  return (
+    !needle ||
+    [item.prompt, item.model, item.title].some((field) =>
+      (field ?? "").toLowerCase().includes(needle),
+    )
+  );
 }
 
 /** Filed in a folder that still exists. A folder deleted on another device

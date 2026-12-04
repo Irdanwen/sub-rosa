@@ -28,7 +28,7 @@ describe("the gallery picker's layout", () => {
     const scroll = rule(".studio-picker-scroll");
     expect(scroll).toContain("overflow-y: auto;");
     expect(scroll).toContain("min-height: 0;");
-    expect(scroll).toContain("flex: 1;");
+    expect(scroll).toContain("flex: 1 1 auto;");
   });
 
   it("covers the tile with the picture instead of squashing it", () => {

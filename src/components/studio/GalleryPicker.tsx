@@ -36,6 +36,7 @@ import {
 import {
   AUDIO_KINDS,
   dayLabel,
+  matchesQuery,
   type PickerView,
   pickableArtifacts,
   pickerViews,
@@ -43,7 +44,7 @@ import {
 import { EMPTY_LIBRARY, loadLibrary, type StudioLibrary } from "../../lib/studio/library";
 import type { ArtifactKind, StudioArtifact } from "../../lib/studio/types";
 import { Dialog } from "../ui/Dialog";
-import { EmptyState, NoMatches } from "../ui/EmptyState";
+import { EmptyState, LoadFailed, NoMatches } from "../ui/EmptyState";
 import { ErrorMessage } from "../ui/ErrorMessage";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { Spinner } from "../ui/Spinner";
@@ -70,6 +71,16 @@ export function pickLabel(artifact: StudioArtifact): string {
     artifact.prompt.trim() ||
     t("Untitled · {day}", { day: dayLabel(artifact.createdAt) })
   );
+}
+
+/** A tile's accessible name: what it is called, and what kind of file it is
+ * when that is not a picture, since the play mark and the sound mark are
+ * only drawn. */
+function tileLabel(artifact: StudioArtifact): string {
+  const name = pickLabel(artifact);
+  if (artifact.kind === "video") return t("{name} (video)", { name });
+  if (AUDIO_KINDS.includes(artifact.kind)) return t("{name} (sound)", { name });
+  return name;
 }
 
 type Tile = { key: string; artifact: StudioArtifact; entry?: BibleEntry; role?: string };
@@ -104,9 +115,12 @@ export function GalleryPicker({
    * a named character is the whole point of having named one. */
   offerBible?: boolean;
 }) {
-  const [artifacts, setArtifacts] = useState<StudioArtifact[] | undefined>(undefined);
+  // undefined while loading, null when the gallery could not be listed.
+  const [artifacts, setArtifacts] = useState<StudioArtifact[] | null | undefined>(undefined);
+  const [attempt, setAttempt] = useState(0);
   const [bible, setBible] = useState<BibleEntry[]>([]);
-  const [library, setLibrary] = useState<StudioLibrary>(EMPTY_LIBRARY);
+  // undefined while loading, null when it could not be read.
+  const [library, setLibrary] = useState<StudioLibrary | null | undefined>(undefined);
   const [view, setView] = useState<PickerView>("all");
   const [query, setQuery] = useState("");
   const [activeKey, setActiveKey] = useState<string | undefined>(undefined);
@@ -115,32 +129,47 @@ export function GalleryPicker({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // A value-stable key: callers pass fresh array literals on every render.
   const kindsKey = kinds.join(",");
-  const views = useMemo(() => pickerViews(kindsKey.split(",") as ArtifactKind[]), [kindsKey]);
+  // Without the library nothing can be said about favourites: no filter
+  // rather than a filter that wrongly says there are none.
+  const views = useMemo(
+    () =>
+      pickerViews(kindsKey.split(",") as ArtifactKind[]).filter(
+        (value) => value !== "favorites" || library !== null,
+      ),
+    [kindsKey, library],
+  );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` is how "Try again" asks for the listing once more
   useEffect(() => {
     let cancelled = false;
     const wanted = new Set(kindsKey.split(","));
+    setArtifacts(undefined);
     listArtifacts()
       .then((entries) => {
         if (!cancelled) setArtifacts(entries.filter((entry) => wanted.has(entry.kind)));
       })
       .catch(() => {
-        if (!cancelled) setArtifacts([]);
+        // A gallery that cannot be listed is a failure to say, not an empty
+        // gallery.
+        if (!cancelled) setArtifacts(null);
       });
     return () => {
       cancelled = true;
     };
-  }, [kindsKey]);
+  }, [kindsKey, attempt]);
 
-  // Favourites and hidden files. Without them the picker still works: it
-  // shows everything, and "Favorites" says there are none.
+  // Favourites and hidden files. The tiles wait for them, so a hidden file
+  // never shows for a moment and then goes. If they cannot be read, the
+  // picker shows everything, as it did before it knew about them.
   useEffect(() => {
     let cancelled = false;
     loadLibrary()
       .then((loaded) => {
         if (!cancelled) setLibrary(loaded);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!cancelled) setLibrary(null);
+      });
     return () => {
       cancelled = true;
     };
@@ -160,7 +189,10 @@ export function GalleryPicker({
   }, [offerBible]);
 
   const visible = useMemo(
-    () => (artifacts === undefined ? [] : pickableArtifacts(artifacts, library, { view, query })),
+    () =>
+      artifacts && library !== undefined
+        ? pickableArtifacts(artifacts, library ?? EMPTY_LIBRARY, { view, query })
+        : [],
     [artifacts, library, view, query],
   );
 
@@ -175,11 +207,10 @@ export function GalleryPicker({
    * name as well as by what its pictures were made from.
    */
   const bibleSections = useMemo(() => {
-    if (artifacts === undefined || view !== "all") return [];
-    const offered = new Map(
-      pickableArtifacts(artifacts, library, { view }).map((artifact) => [artifact.id, artifact]),
-    );
-    const matching = new Set(visible.map((artifact) => artifact.id));
+    if (!artifacts || library === undefined || view !== "all") return [];
+    // Every reference the slot can take, hidden or not: hiding a portrait to
+    // tidy the gallery must not take the character out of a shot.
+    const offered = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
     const needle = query.trim().toLowerCase();
     return bible
       .map((entry) => {
@@ -188,7 +219,7 @@ export function GalleryPicker({
           entry,
           tiles: entry.refs.flatMap((reference): Tile[] => {
             const artifact = offered.get(reference.artifactId);
-            if (!artifact || !(byName || matching.has(artifact.id))) return [];
+            if (!artifact || !(byName || matchesQuery(artifact, needle))) return [];
             return [
               {
                 key: `bible:${reference.id}`,
@@ -201,7 +232,7 @@ export function GalleryPicker({
         };
       })
       .filter((section) => section.tiles.length > 0);
-  }, [bible, artifacts, library, view, query, visible]);
+  }, [bible, artifacts, library, view, query]);
 
   const rest: Tile[] = useMemo(
     () => visible.map((artifact) => ({ key: `gallery:${artifact.id}`, artifact })),
@@ -279,7 +310,14 @@ export function GalleryPicker({
   );
 
   let content: ReactNode;
-  if (artifacts === undefined) {
+  if (artifacts === null) {
+    content = (
+      <LoadFailed
+        title={t("Couldn't open the gallery.")}
+        onRetry={() => setAttempt((count) => count + 1)}
+      />
+    );
+  } else if (artifacts === undefined || library === undefined) {
     content = (
       <div className="studio-picker-empty">
         <Spinner aria-label={t("Loading the gallery")} />
@@ -295,6 +333,15 @@ export function GalleryPicker({
   } else if (order.length === 0 && query.trim()) {
     content = (
       <NoMatches message={t("Nothing matches that search.")} onClear={() => setQuery("")} />
+    );
+  } else if (order.length === 0 && view === "all") {
+    // Something is in the gallery, and all of it is hidden there.
+    content = (
+      <EmptyState
+        size="compact"
+        title={t("Everything here is hidden in the gallery.")}
+        description={t("Show it again from the gallery's Hidden view to pick it.")}
+      />
     );
   } else if (order.length === 0) {
     content = (
@@ -322,7 +369,10 @@ export function GalleryPicker({
             </h3>
             <div className="studio-picker-grid">
               {section.tiles.map((item) =>
-                tile(item, `${section.entry.name}, ${item.role?.toLowerCase()}`),
+                tile(
+                  item,
+                  t("{name}, {role}", { name: section.entry.name, role: item.role ?? "" }),
+                ),
               )}
             </div>
           </section>
@@ -333,7 +383,7 @@ export function GalleryPicker({
               <h3 className="studio-picker-section-title">{t("Everything else")}</h3>
             ) : null}
             <div className="studio-picker-grid">
-              {rest.map((item) => tile(item, pickLabel(item.artifact)))}
+              {rest.map((item) => tile(item, tileLabel(item.artifact)))}
             </div>
           </section>
         ) : null}
@@ -351,7 +401,7 @@ export function GalleryPicker({
       // Many files: one height whatever the filter keeps, so a filter does not
       // make the dialog jump. A few: no tall empty sheet around them.
       className={
-        artifacts !== undefined && artifacts.length > ROOMY_AT
+        artifacts && artifacts.length > ROOMY_AT
           ? "studio-picker-dialog studio-picker-dialog-tall"
           : "studio-picker-dialog"
       }
@@ -431,7 +481,13 @@ export function nextCell(cells: HTMLElement[], index: number, key: string): numb
  * a sound shows what it is. */
 function PickerTile({ artifact }: { artifact: StudioArtifact }) {
   if (artifact.kind === "image") {
-    return <img src={artifactSrc(artifact)} alt="" loading="lazy" decoding="async" />;
+    // The phone's webview has no asset protocol (the phone's Retouch opens
+    // this picker): it shows the downscaled still read over IPC instead.
+    return isMobilePlatform() ? (
+      <PhoneImageTile artifact={artifact} />
+    ) : (
+      <img src={artifactSrc(artifact)} alt="" loading="lazy" decoding="async" />
+    );
   }
   if (AUDIO_KINDS.includes(artifact.kind)) {
     return (
@@ -441,6 +497,15 @@ function PickerTile({ artifact }: { artifact: StudioArtifact }) {
     );
   }
   return <ClipTile artifact={artifact} />;
+}
+
+function PhoneImageTile({ artifact }: { artifact: StudioArtifact }) {
+  const thumbnail = useArtifactThumbnail(artifact);
+  return thumbnail ? (
+    <img src={thumbnail.src} alt="" decoding="async" />
+  ) : (
+    <span className="studio-picker-sound" aria-hidden />
+  );
 }
 
 function ClipTile({ artifact }: { artifact: StudioArtifact }) {

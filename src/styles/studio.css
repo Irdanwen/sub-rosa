@@ -775,8 +775,15 @@
   height: min(680px, calc(100vh - var(--sp-12)));
 }
 
-.studio-picker {
-  flex: 1;
+/* The visible height on a phone, keyboard and bars excluded. */
+@supports (height: 100dvh) {
+  .studio-picker-dialog-tall {
+    height: min(680px, calc(100dvh - var(--sp-12)));
+  }
+}
+
+.studio-picker-dialog-tall .studio-picker {
+  flex: 1 1 auto;
 }
 
 .studio-picker-bar {
@@ -831,13 +838,14 @@
    Chromium alike). Here the grids are plain blocks that keep their height and
    the region around them scrolls. */
 .studio-picker-scroll {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  /* Room for the focus outline, which the scroller would otherwise clip. */
-  padding: 3px;
-  margin: -3px;
+  /* Room for the focus outline (2px out, 2px thick), which the scroller
+   * would otherwise clip. */
+  padding: var(--sp-1);
+  margin: calc(-1 * var(--sp-1));
 }
 
 .studio-picker-grid {
@@ -872,8 +880,10 @@
   object-fit: cover;
 }
 
+/* The ring has to read against the picture's own border and the card: the
+ * shared --ring is too pale on the light card for a 3:1 boundary. */
 .studio-picker-cell:focus-visible {
-  outline: 2px solid var(--ring);
+  outline: 2px solid var(--foreground);
   outline-offset: 2px;
 }
 

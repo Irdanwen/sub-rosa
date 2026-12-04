@@ -105,7 +105,7 @@ describe("picking from the gallery", () => {
     render(<GalleryPicker onPick={vi.fn()} onClose={vi.fn()} />);
 
     await screen.findByRole("button", { name: "A rainy platform at dusk" });
-    expect(screen.queryByRole("button", { name: "A tracking shot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /A tracking shot/ })).toBeNull();
   });
 
   it("says the gallery is empty rather than showing a blank sheet", async () => {
@@ -164,10 +164,11 @@ describe("choosing in the picker", () => {
     unmount();
 
     render(<GalleryPicker onPick={vi.fn()} onClose={vi.fn()} kinds={["image", "video"]} />);
-    await screen.findByRole("button", { name: "A tracking shot" });
+    // A clip says what it is: its play mark is only drawn.
+    await screen.findByRole("button", { name: "A tracking shot (video)" });
     await userEvent.click(screen.getByText("Videos"));
     expect(screen.queryByRole("button", { name: "A rainy platform at dusk" })).toBeNull();
-    expect(screen.getByRole("button", { name: "A tracking shot" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "A tracking shot (video)" })).toBeTruthy();
   });
 
   it("narrows to favourites and leaves hidden files out", async () => {
@@ -256,6 +257,35 @@ describe("choosing in the picker", () => {
     await waitFor(() =>
       expect(onPick).toHaveBeenCalledWith("data:image/webp;base64,bytes", items[5], undefined),
     );
+  });
+
+  it("says when the gallery cannot be listed, and tries again", async () => {
+    libraryWith([]);
+    artifacts.list.mockRejectedValueOnce(new Error("disk")).mockResolvedValue([IMAGE]);
+    render(<GalleryPicker onPick={vi.fn()} onClose={vi.fn()} />);
+    expect(await screen.findByText("Couldn't open the gallery.")).toBeTruthy();
+    expect(screen.queryByText(/Nothing here yet/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "A rainy platform at dusk" })).toBeTruthy();
+  });
+
+  it("shows everything, and offers no favourites, when the marks cannot be read", async () => {
+    native.invoke.mockImplementation(async (command: string) => {
+      if (command === "studio_library_list") throw new Error("db");
+      return [];
+    });
+    artifacts.list.mockResolvedValue([IMAGE]);
+    render(<GalleryPicker onPick={vi.fn()} onClose={vi.fn()} />);
+    await screen.findByRole("button", { name: "A rainy platform at dusk" });
+    expect(screen.queryByText("Favorites")).toBeNull();
+  });
+
+  it("says so when everything is hidden, rather than that the gallery is empty", async () => {
+    libraryWith([{ fileId: "shot", hidden: true }]);
+    artifacts.list.mockResolvedValue([IMAGE]);
+    render(<GalleryPicker onPick={vi.fn()} onClose={vi.fn()} />);
+    expect(await screen.findByText("Everything here is hidden in the gallery.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show all" })).toBeNull();
   });
 
   it("closes on Escape", async () => {
