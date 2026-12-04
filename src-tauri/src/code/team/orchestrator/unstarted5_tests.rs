@@ -61,6 +61,7 @@ fn a_word_met_anywhere_in_a_message_is_not_a_cause() {
         "The folder the agent's jail can write is another one.",
         "x cannot be resolved",
         "Retry: Another code run is in progress in this data folder",
+        "Retry: The run lock could not be taken: busy",
         "The data folder is fine. Hermes backend did not become ready: x",
         "Pass an absolute --data-dir: x cannot be resolved. Pass an absolute --data-dir.",
         "Nothing about the folder: it is inside x, a folder the agent's jail can write: the step timeline kept there.",
