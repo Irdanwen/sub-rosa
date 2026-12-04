@@ -1,82 +1,164 @@
 //! Why a team's turn did not start, in a sentence the catalog knows (lot
-//! C7.6, pass 4, B2 and B4).
+//! C7.6, pass 4 B2 and B4, pass 5 B1, B2 and B4).
 //!
 //! A turn refused before its run began, or whose run failed before any
 //! completion, says why in the words of whatever refused it: a path, a
 //! process number, a runtime's own error. Those words are English and, built
-//! with `format!`, are in no catalog. The surface needs two things from
-//! them, and this module reads both:
+//! with `format!`, are in no catalog. The surface needs three things from
+//! them, and this module reads all of them:
 //!
-//! - whether waiting can change anything. A data folder that lies where the
-//!   agent can write is refused again every time, and a team that tries it
-//!   every minute forever is not waiting for anything ([`Cause::permanent`]);
+//! - whether the loop gives up. A data folder that lies where the agent can
+//!   write is refused again every time, and a runtime that never launches is
+//!   not launched by trying it every minute: both are tried
+//!   [`MAX_REFUSED_TRIES`] times, counted for their own cause, and then the
+//!   loop stops and says why ([`Kind::bounded`]);
+//! - whether waiting can change anything at all ([`Kind::permanent`]: only a
+//!   folder the agent writes, which no wait ever makes admissible);
 //! - a sentence a person reads in their own language. The few causes the app
 //!   knows are said by a literal sentence that `pnpm i18n:extract` finds and
 //!   the six catalogs carry; any other keeps what the refusal said, as sent.
 //!
-//! The reading is closed on the cautious side: a reason it does not know is
-//! never permanent, so a turn is never given up on a guess.
+//! The reading is anchored on the exact forms the app's own refusals begin
+//! with (`headless::checked_data_dir`, the run lock, the runtime's readiness
+//! error), never on a word met anywhere in a message: a runtime error that
+//! happens to say "cannot be resolved" is not a refusal of the folder. It is
+//! closed on the cautious side: a reason it does not know is never bounded,
+//! so a turn is never given up on a guess.
 
 use crate::domain::types::AppError;
 
-/// A turn that was refused for a reason that does not pass is tried this many
-/// times, and then the loop stops and says why: nothing was billed, but it
-/// is not waiting for anything either.
+/// A turn refused for a reason that does not pass (or a runtime that does not
+/// start) is tried this many times FOR THAT CAUSE, and then the loop stops
+/// and says why: nothing was billed, but it is not waiting for anything
+/// either.
 pub const MAX_REFUSED_TRIES: u64 = 3;
+
+/// What a refusal came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The data folder lies where the agent writes, or cannot be resolved.
+    Folder,
+    /// Another run holds the data folder's lock: it passes.
+    Locked,
+    /// The agent runtime did not become ready.
+    Runtime,
+    /// A reason the app does not know.
+    Unknown,
+}
+
+impl Kind {
+    /// The key a line counts its tries under: one counter per cause.
+    #[must_use]
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Folder => "folder",
+            Self::Locked => "locked",
+            Self::Runtime => "runtime",
+            Self::Unknown => "other",
+        }
+    }
+
+    /// Waiting will not change it: the same refusal comes back every time.
+    #[must_use]
+    pub fn permanent(self) -> bool {
+        self == Self::Folder
+    }
+
+    /// The loop stops after [`MAX_REFUSED_TRIES`] tries of this cause.
+    #[must_use]
+    pub fn bounded(self) -> bool {
+        matches!(self, Self::Folder | Self::Runtime)
+    }
+}
 
 /// What a reason that did not start a turn means for the loop.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cause {
-    /// Waiting will not change it: the same refusal comes back every time.
+    pub kind: Kind,
+    /// Waiting will not change it ([`Kind::permanent`]).
     pub permanent: bool,
-    /// The sentence the surface says (a catalog sentence when the cause is
-    /// known, what the refusal said otherwise).
+    /// The sentence the surface says for the wait (a catalog sentence when
+    /// the cause is known, what the refusal said otherwise). It says the
+    /// cause only: what the wait means is the surface's own sentence.
     pub why: String,
+    /// The sentence the loop stops with, when it gives up on this cause.
+    pub stopped: String,
+}
+
+const DATA_FOLDER: &str = "The data folder ";
+
+/// A refusal of `headless::checked_data_dir`: it begins with the folder and
+/// carries one of its three fixed phrases.
+fn is_folder_refusal(said: &str) -> bool {
+    said.starts_with(DATA_FOLDER)
+        && (said.contains(" cannot be resolved. Pass an absolute --data-dir.")
+            || said.contains(", a folder the agent's jail can write: the step timeline kept there")
+            || said.contains(", which the agent writes: the step timeline kept there"))
+}
+
+/// The kind of cause a refusal says. The causes of the run come first and
+/// each begins the message; the folder is read last.
+#[must_use]
+pub fn kind_of(said: &str) -> Kind {
+    if said.starts_with("Hermes backend did not become ready: ") {
+        Kind::Runtime
+    } else if said.starts_with("Another code run is in progress in this data folder")
+        || said.starts_with("The run lock could not be taken: ")
+    {
+        Kind::Locked
+    } else if is_folder_refusal(said) {
+        Kind::Folder
+    } else {
+        Kind::Unknown
+    }
 }
 
 /// Reads what a refusal said.
 #[must_use]
 pub fn of(said: &str) -> Cause {
-    let known = if said.contains("a folder the agent's jail can write")
-        || said.contains("which the agent writes")
-        || said.contains("cannot be resolved")
-    {
-        Some((
-            true,
+    let kind = kind_of(said);
+    let known = match kind {
+        Kind::Folder => Some((
             AppError::new(
                 "code_team_start_folder",
+                "The team cannot keep its data in this folder, because the agent could rewrite what is kept there.",
+            ),
+            AppError::new(
+                "code_team_stop_folder",
                 "The team cannot keep its data in this folder, because the agent could rewrite what is kept there. Waiting will not change that.",
             ),
-        ))
-    } else if said.contains("Another code run is in progress in this data folder")
-        || said.contains("The run lock could not be taken")
-    {
-        Some((
-            false,
-            AppError::new(
+        )),
+        Kind::Locked => {
+            let said = AppError::new(
                 "code_team_start_locked",
-                "Another run is using the team's data folder. The turn is tried again when it ends.",
-            ),
-        ))
-    } else if said.contains("did not become ready") {
-        Some((
-            false,
+                "Another run is using the team's data folder.",
+            );
+            Some((said.clone(), said))
+        }
+        Kind::Runtime => Some((
             AppError::new(
                 "code_team_start_runtime",
-                "The agent runtime did not start. The turn is tried again.",
+                "The agent runtime did not answer when it was started.",
             ),
-        ))
-    } else {
-        None
+            AppError::new(
+                "code_team_stop_runtime",
+                "The agent runtime does not start. The team stopped after a few tries, and nothing was billed.",
+            ),
+        )),
+        Kind::Unknown => None,
     };
     match known {
-        Some((permanent, error)) => Cause {
-            permanent,
-            why: error.message,
+        Some((why, stopped)) => Cause {
+            kind,
+            permanent: kind.permanent(),
+            why: why.message,
+            stopped: stopped.message,
         },
         None => Cause {
+            kind,
             permanent: false,
             why: said.to_string(),
+            stopped: said.to_string(),
         },
     }
 }

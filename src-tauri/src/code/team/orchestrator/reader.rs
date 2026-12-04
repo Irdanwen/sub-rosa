@@ -91,6 +91,7 @@ pub async fn view(pool: &SqlitePool, mandate_id: &str) -> Result<Value, AppError
                 "reservedUsd": line.reserved_usd, "costUsd": line.cost_usd,
                 "model": line.detail["model"].as_str().unwrap_or_default(),
                 "batch": line.detail["batch"].as_str().unwrap_or_default(),
+                "neverStarted": never_started(&line),
             })
         })
         .collect();
@@ -134,7 +135,11 @@ fn waits_for(snapshot: &ledger::Snapshot, place_wait: bool) -> Value {
     match unstarted.first() {
         Some(said) => {
             let cause = super::causes::of(said);
-            let kind = if cause.permanent { "refused" } else { "start" };
+            let kind = match cause.kind {
+                super::causes::Kind::Folder => "refused",
+                super::causes::Kind::Runtime => "runtime",
+                _ => "start",
+            };
             json!({"kind": kind, "why": cut(&cause.why, 300)})
         }
         None => Value::Null,
@@ -189,7 +194,15 @@ pub async fn lane(pool: &SqlitePool, line_id: &str) -> Result<Value, AppError> {
         "reply": cut(&line.reply, LANE_MAX_BYTES),
         "failing": text("failing"), "reasons": text("reasons"), "why": text("why"),
         "batch": line.detail["batch"].as_str().unwrap_or_default(),
+        "neverStarted": never_started(&line),
     }))
+}
+
+/// A turn the loop gave up on without ever starting it (a refusal or a
+/// runtime that did not pass): its outcome is `silent` in the rows, but it
+/// is not an agent that said nothing (pass 5, B5).
+fn never_started(line: &ledger::Line) -> bool {
+    line.outcome == Some(Outcome::Silent) && line.detail["unstarted"].is_string()
 }
 
 /// Tells the window that the loop moved while no turn was asked of it.

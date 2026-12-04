@@ -15,7 +15,13 @@ import { TeamPhone } from "../components/mobile/screens/code/TeamPhone";
 import TeamPanel from "../components/code/team/TeamPanel";
 import { TeamSurface } from "../components/code/team/TeamSurface";
 import { applyLocale } from "../lib/i18n";
-import { parseTeamView, TEAM_CHANGED_EVENT, TEAM_EVENT, type TeamView } from "../lib/code/team";
+import {
+  outcomeLabel,
+  parseTeamView,
+  TEAM_CHANGED_EVENT,
+  TEAM_EVENT,
+  type TeamView,
+} from "../lib/code/team";
 import { registerTeamTurnExecutor, resetTeamTurns, teamTurnState } from "../lib/code/team-turns";
 
 // The team's surface on the real components and the real fake bridge (lot
@@ -339,12 +345,37 @@ describe("what the team waits for", () => {
     expect(screen.queryByText(/It will be tried again/)).toBeNull();
   });
 
+  it("says a runtime that does not start, and that the team stops after a few tries", async () => {
+    waiting({ kind: "runtime", why: "The agent runtime did not answer when it was started." });
+    expect(
+      await screen.findByText(
+        "The agent runtime does not start, so the team's next turn cannot begin. Nothing was billed. It is tried again a few times, then the team stops. Reason: The agent runtime did not answer when it was started.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/waiting will not change that/)).toBeNull();
+  });
+
+  it("does not repeat that waiting will not change a refusal that will not pass", async () => {
+    waiting({
+      kind: "refused",
+      why: "The team cannot keep its data in this folder, because the agent could rewrite what is kept there.",
+    });
+    const note = await screen.findByText(/cannot start, and waiting will not change that/);
+    expect(note.textContent?.match(/waiting will not change that/gi)).toHaveLength(1);
+  });
+
+  it("says a turn given up on did not start, not that the agent said nothing", () => {
+    expect(outcomeLabel("silent")).toBe("Nothing readable");
+    expect(outcomeLabel("silent", true)).toBe("Did not start");
+    expect(outcomeLabel("ok", true)).toBe("Done");
+  });
+
   it("says the cause in the person's language when the catalog knows the sentence", async () => {
     applyLocale("fr");
     try {
       waiting({
         kind: "start",
-        why: "Another run is using the team's data folder. The turn is tried again when it ends.",
+        why: "Another run is using the team's data folder.",
       });
       expect(
         await screen.findByText(/Un autre lancement utilise le dossier de données de l'équipe/),
@@ -360,7 +391,7 @@ describe("what the team waits for", () => {
     try {
       waiting({
         kind: "refused",
-        why: "The team cannot keep its data in this folder, because the agent could rewrite what is kept there. Waiting will not change that.",
+        why: "The team cannot keep its data in this folder, because the agent could rewrite what is kept there.",
       });
       expect(
         await screen.findByText(/L'équipe ne peut pas garder ses données dans ce dossier/),
@@ -377,12 +408,15 @@ describe("what the team waits for", () => {
       state.view = {
         ...labTeamView("working"),
         status: "failed",
-        waiting: "The agent runtime did not start. The turn is tried again.",
+        waiting:
+          "The agent runtime does not start. The team stopped after a few tries, and nothing was billed.",
         waitsFor: null,
       };
       lab = installLabBridge(teamHandlers(state));
       render(<TeamSurface mandateId={TEAM_MANDATE} />);
-      expect(await screen.findByText(/Le runtime de l'agent n'a pas démarré/)).toBeInTheDocument();
+      expect(
+        await screen.findByText(/Le runtime de l'agent ne démarre pas\. L'équipe s'est arrêtée/),
+      ).toBeInTheDocument();
     } finally {
       applyLocale("en");
     }
@@ -428,7 +462,7 @@ describe("what the team waits for", () => {
       parseTeamView({ ...base, waitsFor: { kind: "place", chats: "two", team: 0 } }),
     ).toBeNull();
     // A reason that is not a sentence is not a reason (the reading is closed).
-    for (const kind of ["start", "refused"]) {
+    for (const kind of ["start", "refused", "runtime"]) {
       expect(parseTeamView({ ...base, waitsFor: { kind, why: 5 } })).toBeNull();
       expect(parseTeamView({ ...base, waitsFor: { kind } })).toBeNull();
     }

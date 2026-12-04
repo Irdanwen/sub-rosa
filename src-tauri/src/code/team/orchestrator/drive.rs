@@ -890,19 +890,20 @@ async fn kept_unstarted(
     } else {
         why
     };
-    ledger::mark_unstarted(pool, &line.id, &why).await?;
     let cause = super::causes::of(&why);
-    if cause.permanent {
-        // The same refusal comes back every time: tried a few times, then
-        // said and stopped, not retried every minute for ever (B2). Nothing
-        // was billed.
+    ledger::mark_unstarted(pool, &line.id, &why, cause.kind.key()).await?;
+    if cause.kind.bounded() {
+        // The same refusal comes back every time, or the runtime never
+        // launches: tried a few times FOR THIS CAUSE (B1), then said and
+        // stopped, not retried every minute for ever (B2, B4). Nothing was
+        // billed.
         let tries = ledger::line(pool, &line.id)
             .await?
-            .and_then(|line| line.detail["unstartedTimes"].as_u64())
+            .and_then(|line| line.detail[format!("tries_{}", cause.kind.key())].as_u64())
             .unwrap_or(0);
         if tries >= super::causes::MAX_REFUSED_TRIES {
             give_up(pool, &line.id, &why).await;
-            let drove = stop(pool, &line.mandate_id, cause.why).await;
+            let drove = stop(pool, &line.mandate_id, cause.stopped).await;
             wake_after(&line.mandate_id, &drove);
             if matches!(drove, Drove::Stopped(_)) {
                 forget_roles_of(pool, &line.mandate_id).await;
@@ -929,8 +930,11 @@ async fn kept_unstarted(
 async fn give_up(pool: &SqlitePool, line_id: &str, why: &str) {
     unmark(line_id);
     unsent_set().remove(line_id);
-    let _ = ledger::answer(pool, line_id, "", 0.0, &json!({"error": why})).await;
-    let _ = ledger::settle(pool, line_id, Outcome::Silent, &json!({"error": why})).await;
+    // `unstarted` stays on the settled line: it is what tells a turn given up
+    // on from an agent that said nothing (pass 5, B5).
+    let detail = json!({"error": why, "unstarted": why});
+    let _ = ledger::answer(pool, line_id, "", 0.0, &detail).await;
+    let _ = ledger::settle(pool, line_id, Outcome::Silent, &detail).await;
 }
 
 /// Hands again the turns of `snapshot`'s loop that no window could take

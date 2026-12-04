@@ -419,13 +419,19 @@ const FOLDER_REFUSAL: &str = "The data folder /d is inside /tmp, a folder the ag
 fn the_causes_the_app_knows_are_catalog_sentences_and_only_the_folder_does_not_pass() {
     let folder = causes::of(FOLDER_REFUSAL);
     assert!(folder.permanent);
+    assert_eq!(folder.kind, causes::Kind::Folder);
     assert_eq!(
         folder.why,
+        "The team cannot keep its data in this folder, because the agent could rewrite what is kept there."
+    );
+    // What the loop stops with says what the wait does not (B5).
+    assert_eq!(
+        folder.stopped,
         "The team cannot keep its data in this folder, because the agent could rewrite what is kept there. Waiting will not change that."
     );
     assert!(
         causes::of(
-            "The data folder /d is inside the working folder /w, which the agent writes: x."
+            "The data folder /d is inside the working folder /w, which the agent writes: the step timeline kept there would be the agent's to rewrite. Pass a --data-dir outside it."
         )
         .permanent
     );
@@ -435,20 +441,26 @@ fn the_causes_the_app_knows_are_catalog_sentences_and_only_the_folder_does_not_p
     let locked =
         causes::of("Another code run is in progress in this data folder (process 4). Wait for it, or use another --data-dir.");
     assert!(!locked.permanent);
-    assert_eq!(
-        locked.why,
-        "Another run is using the team's data folder. The turn is tried again when it ends."
-    );
+    assert!(!locked.kind.bounded());
+    assert_eq!(locked.why, "Another run is using the team's data folder.");
     assert!(!causes::of("The run lock could not be taken: busy").permanent);
     let runtime = causes::of("Hermes backend did not become ready: refused");
     assert!(!runtime.permanent);
+    // B4: a runtime that never launches is bounded like a refusal.
+    assert_eq!(runtime.kind, causes::Kind::Runtime);
+    assert!(runtime.kind.bounded());
     assert_eq!(
         runtime.why,
-        "The agent runtime did not start. The turn is tried again."
+        "The agent runtime did not answer when it was started."
+    );
+    assert_eq!(
+        runtime.stopped,
+        "The agent runtime does not start. The team stopped after a few tries, and nothing was billed."
     );
     // What it does not know is not permanent, and is said as it came.
     let unknown = causes::of("Something nobody foresaw.");
     assert!(!unknown.permanent);
+    assert!(!unknown.kind.bounded());
     assert_eq!(unknown.why, "Something nobody foresaw.");
 }
 
@@ -527,7 +539,7 @@ async fn the_view_says_a_refusal_that_does_not_pass_as_refused_and_a_wait_as_a_s
         assert_eq!(wait["kind"], "refused", "{wait}");
         assert_eq!(
             wait["why"],
-            "The team cannot keep its data in this folder, because the agent could rewrite what is kept there. Waiting will not change that."
+            "The team cannot keep its data in this folder, because the agent could rewrite what is kept there."
         );
         // A refusal that passes, whose cause the app knows.
         mandate_with_cards(&pool, "b2w", &["red_green"]).await;
@@ -549,7 +561,7 @@ async fn the_view_says_a_refusal_that_does_not_pass_as_refused_and_a_wait_as_a_s
         assert_eq!(wait["kind"], "start", "{wait}");
         assert_eq!(
             wait["why"],
-            "Another run is using the team's data folder. The turn is tried again when it ends."
+            "Another run is using the team's data folder."
         );
     })
     .await;

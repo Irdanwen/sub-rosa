@@ -55,7 +55,8 @@ export function phaseLabel(phase: TeamPhase): string {
 
 /** The words a line ended with, as the person reads them. A word this build
  * does not know is shown as it is, never as a verdict. */
-export function outcomeLabel(outcome: string | null): string {
+export function outcomeLabel(outcome: string | null, neverStarted = false): string {
+  if (outcome === "silent" && neverStarted) return t("Did not start");
   switch (outcome) {
     case null:
       return t("In progress");

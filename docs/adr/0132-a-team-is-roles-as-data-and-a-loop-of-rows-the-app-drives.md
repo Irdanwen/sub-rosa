@@ -557,3 +557,54 @@ The audit gave 8,6 for one medium defect and its test holes. What was decided:
 7. **The process ledger is tested exactly (B5).** `count_on` takes the ledger
    it counts on, so a test reads a ledger of its own and no other test adds to
    it meanwhile (D3d was killed only at one thread).
+
+
+## Addendum 2026-12-04: the audit of pass 4, answered (C7.6 pass 5)
+
+The audit gave 9,3 with six low defects (B1 to B6) and no medium or high one.
+What was decided:
+
+1. **Tries are counted by cause (B1).** A line counts its tries under the
+   cause (`tries_folder`, `tries_locked`, `tries_runtime`, `tries_other` in
+   its row), not in one counter. Two refusals that pass followed by a refusal
+   that does not are one try of the latter: "after three tries" is exact.
+2. **The cause is read from exact forms (B2).** `causes::kind_of` reads what
+   each refusal begins with: the runtime's readiness error, the run lock's two
+   messages, and, for the folder, the message of `checked_data_dir` (it begins
+   with the folder and carries one of its three fixed phrases). A word met
+   anywhere in a message is no longer a cause, the causes of the run are read
+   before the folder, and a runtime error that says "cannot be resolved" is a
+   runtime error. A reason is classified on what the row keeps (300 characters):
+   a folder path so long that its fixed phrase falls after the cut is read as
+   unknown, which is never given up on (the cautious side).
+3. **Two turns that spent nothing may burn a reprise, and that stays (B3).**
+   - A run that hangs at launch until the 45 minute deadline, having sent
+     nothing, keeps the prudent reading (counted, cost unknown). Reading it as
+     "not started" would let a runtime that always hangs run forever, a turn of
+     45 minutes each, with no bound. The rule of M1 is tested on its whole
+     grid, the deadline included (`the_rule_of_m1_is_exactly_one_corner_of_its_grid`).
+   - A request the model rejects (a 401, a 429) was sent: it is counted. The
+     app cannot know that a rejection was not billed, and the rule is closed on
+     the side that pays.
+   The rule is therefore: a turn that sent nothing and did not hang does not
+   burn a reprise. The brief's wider wording ("a turn that consumed nothing")
+   is not kept, and this is why.
+4. **A runtime that never launches is bounded (B4).** It is a refusal that
+   does not pass in the way that matters: trying again changes nothing. It is
+   tried three times (its own counter), then the loop stops and says so
+   ("The agent runtime does not start"). The view carries it as `runtime`,
+   the surface says that the runtime does not start and that the team stops
+   after a few tries, in the six languages. It is not `permanent`: a runtime
+   may be repaired, but by the person, so the loop stops and waits for them.
+5. **Said once, and readable (B5).** The sentence of the wait says that
+   waiting will not change a refusal; the cause says only the cause; the
+   sentence the loop stops with says both. A turn the loop gave up on is
+   `silent` in the rows but its line carries `neverStarted`, and the surface
+   says "Did not start" for it, not "Nothing readable". The phone's digest
+   keeps the old word (not changed here).
+6. **The audit's tests are adopted (B6).** The defects' tests (B1, B2, no
+   longer ignored), the forgetting of the roles after a give-up, the grid of
+   M1 and the billed-then-failed run. The tests of the real runtime (a dropped
+   connection, a cut stream, a runtime that hangs) are not adopted: they need
+   fixture scenarios and a settable deadline in the operator, which this pass
+   did not add.

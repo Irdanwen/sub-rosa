@@ -761,10 +761,21 @@ pub async fn settle(
 /// says why (`unstarted`): the loop hands the same turn again, spends no
 /// attempt and counts nothing. One conditional write: `true` only for a line
 /// that is still open.
-pub async fn mark_unstarted(pool: &SqlitePool, id: &str, why: &str) -> Result<bool, AppError> {
+pub async fn mark_unstarted(
+    pool: &SqlitePool,
+    id: &str,
+    why: &str,
+    cause: &str,
+) -> Result<bool, AppError> {
+    // One counter per cause (`tries_<cause>`, C7.6 pass 5, B1): a refusal that
+    // passes is never counted against one that does not. `cause` is one of the
+    // closed keys of `causes::Kind`, bound as data and never built into SQL.
+    let counter = format!("$.tries_{cause}");
     retrying(|| async {
-        let done = query("UPDATE code_team_lines SET detail_json = json_set(detail_json, '$.unstarted', ?, '$.unstartedTimes', COALESCE(json_extract(detail_json, '$.unstartedTimes'), 0) + 1), updated_at = ? WHERE id = ? AND state = 'intended'")
+        let done = query("UPDATE code_team_lines SET detail_json = json_set(detail_json, '$.unstarted', ?, ?, COALESCE(json_extract(detail_json, ?), 0) + 1), updated_at = ? WHERE id = ? AND state = 'intended'")
             .bind(why)
+            .bind(&counter)
+            .bind(&counter)
             .bind(now())
             .bind(id)
             .execute(pool)

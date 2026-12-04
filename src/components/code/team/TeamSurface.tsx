@@ -52,6 +52,12 @@ function waitText(wait: TeamWait): string {
       { why: t(wait.why) },
     );
   }
+  if (wait.kind === "runtime") {
+    return t(
+      "The agent runtime does not start, so the team's next turn cannot begin. Nothing was billed. It is tried again a few times, then the team stops. Reason: {why}",
+      { why: t(wait.why) },
+    );
+  }
   if (wait.kind === "refused") {
     return t(
       "The team's next turn cannot start, and waiting will not change that. Nothing was billed. After a few tries the team stops. Reason: {why}",

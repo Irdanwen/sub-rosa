@@ -56,7 +56,8 @@ function Lane({ title, summary, lines }: { title: string; summary: string; lines
           {lanes?.map((lane) => (
             <div key={lane.id} className="team-lane-turn">
               <p className="team-note">
-                {roleLabel(lane.role)} · {phaseLabel(lane.phase)} · {outcomeLabel(lane.outcome)}
+                {roleLabel(lane.role)} · {phaseLabel(lane.phase)} ·{" "}
+                {outcomeLabel(lane.outcome, lane.neverStarted)}
               </p>
               {lane.reply ? <UntrustedText text={lane.reply} /> : null}
               {lane.failing ? <UntrustedText text={lane.failing} className="team-failing" /> : null}
@@ -87,14 +88,14 @@ export function TeamLanes({ view, taskId }: { view: TeamView; taskId: string }) 
       {lastCoder ? (
         <Lane
           title={t("Coder")}
-          summary={`${outcomeLabel(lastCoder.outcome)} · ${t("{n} turns", { n: coder.length })}`}
+          summary={`${outcomeLabel(lastCoder.outcome, lastCoder.neverStarted)} · ${t("{n} turns", { n: coder.length })}`}
           lines={coder.slice(-3)}
         />
       ) : null}
       {lastCheck ? (
         <Lane
           title={t("Checks")}
-          summary={`${outcomeLabel(lastCheck.outcome)}${
+          summary={`${outcomeLabel(lastCheck.outcome, lastCheck.neverStarted)}${
             adopted ? ` · ${t("print {print}", { print: shortPrint(adopted.batch) })}` : ""
           }`}
           lines={checks.slice(-4)}

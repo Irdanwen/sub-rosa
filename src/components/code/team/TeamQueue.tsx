@@ -65,7 +65,9 @@ export function TeamQueue({
               </span>
               <span className="team-task-state">
                 {statusLabel(card.status)}
-                {line ? ` · ${phaseLabel(line.phase)} · ${outcomeLabel(line.outcome)}` : ""}
+                {line
+                  ? ` · ${phaseLabel(line.phase)} · ${outcomeLabel(line.outcome, line.neverStarted)}`
+                  : ""}
               </span>
               <span className="team-task-meta">
                 {card.checkKind}

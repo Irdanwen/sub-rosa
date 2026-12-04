@@ -101,6 +101,8 @@ export type TeamLine = {
   costUsd: number;
   model: string;
   batch: string;
+  /** A turn the loop gave up on without ever starting it. */
+  neverStarted?: boolean;
 };
 
 export type TeamLogEntry = {
@@ -134,7 +136,8 @@ export type TeamSeat = { role: string; model: string };
 export type TeamWait =
   | { kind: "place"; chats: number; team: number }
   | { kind: "start"; why: string }
-  | { kind: "refused"; why: string };
+  | { kind: "refused"; why: string }
+  | { kind: "runtime"; why: string };
 
 export type TeamView = {
   mandateId: string;
@@ -185,6 +188,7 @@ export type TeamLane = {
   reasons: string;
   why: string;
   batch: string;
+  neverStarted?: boolean;
 };
 
 // --- Closed parsing ---------------------------------------------------------------
@@ -267,6 +271,7 @@ function parseWait(raw: unknown): TeamWait | null | undefined {
   }
   if (wait.kind === "start" && str(wait.why)) return { kind: "start", why: wait.why };
   if (wait.kind === "refused" && str(wait.why)) return { kind: "refused", why: wait.why };
+  if (wait.kind === "runtime" && str(wait.why)) return { kind: "runtime", why: wait.why };
   return undefined;
 }
 
