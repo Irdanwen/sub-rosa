@@ -776,3 +776,108 @@ async fn a_recording_past_the_chosen_age_leaves_every_device_and_the_account() {
     phone.room(&key, false).await;
     assert!(service.journal.lock().await.blobs.is_empty());
 }
+
+// --- Images of a note (ADR-0171) ---------------------------------------------
+
+impl Device {
+    /// A picture imported on this device and cited by a note of its own.
+    async fn note_with_picture(&self, place: &Place, bytes: &[u8]) -> (String, String) {
+        let dir = place.paths.data_dir.join(crate::note_assets::DIR);
+        let name = crate::note_assets::store(&dir, bytes).unwrap().id;
+        let id = note();
+        query("INSERT INTO notes(id,title,edited_content,created_at,updated_at) VALUES(?,?,?,?,?)")
+            .bind(&id)
+            .bind("Site visit")
+            .bind(format!("Gate\n\n![The north gate](note-asset:{name})"))
+            .bind("2026-12-04T09:00:00Z")
+            .bind("2026-12-04T09:00:00Z")
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        (id, name)
+    }
+}
+
+/// A picture in a note on the mac reaches the phone: the note, its record,
+/// then its bytes, under the same name, in the phone's own pictures folder.
+/// Taken out of the account by the mac afterwards, it stays on the phone,
+/// whose note still cites it.
+#[tokio::test]
+async fn a_picture_in_a_note_reaches_the_other_device_and_a_removal_elsewhere_keeps_it() {
+    let service = Service::start().await;
+    let key = crypto::random_key();
+    let (mac, phone) = (
+        device(&service, "mac").await,
+        device(&service, "phone").await,
+    );
+    let (here, there) = (place(), place());
+    let bytes = include_bytes!("../../icons/32x32.png").to_vec();
+    let (id, name) = mac.note_with_picture(&here, &bytes).await;
+
+    super::super::note_assets::inventory(
+        &mac.pool,
+        &here.paths.data_dir.join(crate::note_assets::DIR),
+    )
+    .await
+    .unwrap();
+    mac.upload_all(&key, &here).await;
+    mac.sync(&key).await.unwrap();
+    phone.sync(&key).await.unwrap();
+    assert!(phone.title(&id).await.is_some());
+    phone.download_all(&key, &there).await;
+
+    let landed = there
+        .paths
+        .data_dir
+        .join(crate::note_assets::DIR)
+        .join(&name);
+    assert_eq!(std::fs::read(&landed).unwrap(), bytes);
+    // The phone has the record already: its own inventory sends nothing.
+    super::super::note_assets::inventory(
+        &phone.pool,
+        &there.paths.data_dir.join(crate::note_assets::DIR),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        phone
+            .count(
+                "SELECT count(*) AS n FROM account_file_uploads WHERE source_kind=?",
+                "note"
+            )
+            .await,
+        0
+    );
+
+    // The mac takes it out of the account, as its collection pass does once
+    // none of its notes cites it; the phone keeps its copy.
+    crate::note_assets::forget(&mac.pool, &name).await.unwrap();
+    mac.sync(&key).await.unwrap();
+    phone.sync(&key).await.unwrap();
+    assert_eq!(
+        phone
+            .count(
+                "SELECT count(*) AS n FROM note_assets WHERE file_name=?",
+                &name
+            )
+            .await,
+        0
+    );
+    assert_eq!(std::fs::read(&landed).unwrap(), bytes);
+    // Still cited on the phone: its next pass puts the picture back.
+    super::super::note_assets::inventory(
+        &phone.pool,
+        &there.paths.data_dir.join(crate::note_assets::DIR),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        phone
+            .count(
+                "SELECT count(*) AS n FROM note_assets WHERE file_name=?",
+                &name
+            )
+            .await,
+        1
+    );
+}
