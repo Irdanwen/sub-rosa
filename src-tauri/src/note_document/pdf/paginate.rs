@@ -44,8 +44,7 @@ pub fn paginate(items: Vec<Item>, height: f32) -> (Vec<Page>, HashMap<usize, (us
         if y > 0.0 && y + needed > height {
             pages.push(Page::default());
             y = 0.0;
-            if let Some(header) = &item.header {
-                let page = pages.last_mut().expect("a page");
+            if let (Some(header), Some(page)) = (&item.header, pages.last_mut()) {
                 page.items.push(((**header).clone(), y));
                 y += header.height;
             }
@@ -54,11 +53,9 @@ pub fn paginate(items: Vec<Item>, height: f32) -> (Vec<Page>, HashMap<usize, (us
         for (anchor, offset) in &item.anchors {
             anchors.entry(*anchor).or_insert((page_number, y + offset));
         }
-        pages
-            .last_mut()
-            .expect("a page")
-            .items
-            .push((item.clone(), y));
+        if let Some(page) = pages.last_mut() {
+            page.items.push((item.clone(), y));
+        }
         y += item.height;
     }
     // A last page left with nothing on it (a trailing page break) goes.

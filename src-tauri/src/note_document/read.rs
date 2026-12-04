@@ -27,6 +27,9 @@ use super::{Block, CalloutKind, Cell, CellAlign, Inline, ListItem, Marks};
 /// JavaScript's `\s`, as a character class.
 const WS: &str = r"[[\s\x{FEFF}]--\x{85}]";
 
+// The patterns are constants of this file; one that did not compile would
+// fail every test of the module, never a person's export.
+#[allow(clippy::expect_used)]
 fn re(pattern: &str) -> Regex {
     Regex::new(&pattern.replace("\\s", WS)).expect("a fixed pattern compiles")
 }
@@ -273,7 +276,10 @@ fn parse_table(lines: &[&str], from: usize) -> (Block, usize) {
 }
 
 fn parse_list(lines: &[&str], from: usize) -> (Block, usize) {
-    let first = match_list_marker(lines[from]).expect("parse_list starts on a list line");
+    let Some(first) = match_list_marker(lines[from]) else {
+        // Callers only start a list on a marker; read anything else as text.
+        return (Block::Paragraph(parse_inline(lines[from].trim())), from + 1);
+    };
     let mut items = Vec::new();
     let mut index = from;
     while index < lines.len() {
@@ -301,7 +307,7 @@ fn parse_list(lines: &[&str], from: usize) -> (Block, usize) {
                     ahead += 1;
                 }
                 if ahead < lines.len() && leading_spaces(lines[ahead]) >= marker.content_indent {
-                    item_lines.extend(std::iter::repeat_n(String::new(), ahead - index));
+                    item_lines.extend(std::iter::repeat(String::new()).take(ahead - index));
                     index = ahead;
                     continue;
                 }

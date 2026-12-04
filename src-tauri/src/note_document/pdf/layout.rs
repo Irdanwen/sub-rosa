@@ -483,7 +483,7 @@ impl<'a> Layout<'a> {
         let colour = match level {
             1 => [0.067, 0.094, 0.153],
             2 => [0.122, 0.161, 0.216],
-            _ => [0.216, 0.255, 0.318],
+            _ => [0.216, 0.255, 0.32],
         };
         let base = Style::plain(Font::Bold, size, colour);
         let runs = self.runs(content, &base);
