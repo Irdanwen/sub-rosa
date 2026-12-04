@@ -281,6 +281,15 @@ export function StudioView() {
   );
 
   const tab = place.place === "desk" ? place.desk : place.place;
+  // A request from the mosaic is for the place it opened; left before it was
+  // taken up (the catalog still loading), it is dropped, not kept for later.
+  const onCompose = tab === "image" && imageTool === "compose";
+  useEffect(() => {
+    if (tab !== "apps") setPendingTemplate(undefined);
+  }, [tab]);
+  useEffect(() => {
+    if (!onCompose) setPendingRecipe(undefined);
+  }, [onCompose]);
   const onDesk = tab === "image" || tab === "video" || tab === "audio" || tab === "gallery";
 
   const body =

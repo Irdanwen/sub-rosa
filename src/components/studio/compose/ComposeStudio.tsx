@@ -39,6 +39,9 @@ export function ComposeStudio({
 
   useEffect(() => {
     if (!pendingArtifactId) return;
+    // An image handed over from elsewhere starts the composer afresh: a
+    // recipe picked on the home earlier does not ride along.
+    setRecipeId(undefined);
     let cancelled = false;
     void listArtifacts("image")
       .then((images) => {

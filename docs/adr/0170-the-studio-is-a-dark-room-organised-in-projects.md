@@ -103,14 +103,16 @@ B3's migration 111. B2 does not wait for it and does not fake it:
 - The box files from the webview, after the file is saved, through the
   native transaction every other filing uses (`studio_artifact_organize`,
   which writes `project_ids` and the project's `artifactIds` together).
-  The project is created only then, so a failed or abandoned render leaves
-  no empty project behind.
-- What this does not cover, said plainly: a render on the native queue
-  (the heavy models) that finishes while the webview is frozen or closed is
-  saved in the gallery but joins no project, because nothing natively knows
-  which project asked for it. The home then says "Saved in the gallery" if
-  it is still there to say anything. Migration 111 closes that gap; until
-  then the gallery is the floor, as it was before.
+  The project is created only then, and deleted again if the filing itself
+  fails, so a failed render or a failed filing leaves no empty project
+  behind.
+- What this does not cover, said plainly: the filing waits for the webview.
+  A render on the native queue (the heavy models) that finishes while the
+  webview is frozen is filed when it wakes and the queue reconciles; one
+  whose webview never comes back (the app quit, the home closed in the
+  meantime) is saved in the gallery and joins no project, because nothing
+  natively knows which project asked for it. Migration 111 closes that gap;
+  until then the gallery is the floor, as it was before.
 - The project last made into becomes the last project, so the projects list
   opens on it and the box offers it next time. Choosing "New project" makes
   another.
@@ -118,6 +120,6 @@ B3's migration 111. B2 does not wait for it and does not fake it:
 The send button is the room's gold on every desktop desk, not the screen's
 white: on the dark room a white disc was the loudest thing in sight. The
 phone's stage keeps its own. The quality the box offers is the model's
-published resolutions, the one setting that changes what is billed and
-made; `quality` itself is honoured only on multi-edit by the operator and is
-not offered.
+published resolutions, which change what is made; the price shown is the
+model's own estimate and does not follow them. `quality` itself is honoured
+only on multi-edit by the operator and is not offered.

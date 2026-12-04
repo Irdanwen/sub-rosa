@@ -126,6 +126,11 @@ export function HomeRequest({
       ? t("New project")
       : (projects.find((project) => project.id === id)?.name ?? t("Untitled project"));
 
+  // Read when the render returns: a project chosen meanwhile is kept.
+  const targetNow = useRef(target);
+  targetNow.current = target;
+  /** Where the render in flight goes: fixed when Generate is pressed. */
+  const [sendingTo, setSendingTo] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [landed, setLanded] = useState<Landed>();
@@ -156,6 +161,8 @@ export function HomeRequest({
   const send = useCallback(async () => {
     const text = prompt.trim();
     if (!model || !text || busy) return;
+    const sentTo = target;
+    setSendingTo(sentTo);
     setBusy(true);
     setError(undefined);
     setLanded(undefined);
@@ -177,23 +184,47 @@ export function HomeRequest({
     } catch (cause) {
       // Nothing was made, so nothing is filed and no project is created.
       setError(friendlyErrorMessage(cause, t("The generation failed.")));
+      setSendingTo(undefined);
       setBusy(false);
       return;
     }
     let project: Landed["project"];
     try {
-      project = await fileIntoProject(artifact.id, target, projects);
-      setTarget(project.id);
+      const filed = await fileIntoProject(artifact.id, sentTo, projects);
+      project = filed;
+      // The next picture follows into the same project, unless another one
+      // was chosen while this one was being made.
+      if (targetNow.current === sentTo) setTarget(filed.id);
       const listed = await listProjects().catch(() => undefined);
-      if (listed) setProjects(offeredProjects(listed));
+      setProjects((current) => {
+        if (listed) return offeredProjects(listed);
+        if (current.some((entry) => entry.id === filed.id)) return current;
+        const now = new Date().toISOString();
+        return [{ ...filed, archived: false, revision: 1, updatedAt: now }, ...current];
+      });
     } catch {
       project = undefined;
     }
     setLanded({ artifact, src: `data:image/png;base64,${base64}`, project });
     setPrompt("");
     setAttachment(undefined);
+    setSendingTo(undefined);
     setBusy(false);
   }, [prompt, model, busy, attachment, chosenQuality, target, projects]);
+
+  // One live region, always there, so a reader hears the render start and land.
+  const announcement = busy
+    ? t("Making your image. It will land in {project}.", {
+        project:
+          sendingTo === undefined || sendingTo === NEW_PROJECT
+            ? t("Untitled project")
+            : targetName(sendingTo),
+      })
+    : landed
+      ? landed.project
+        ? t("In {project}", { project: landed.project.name })
+        : t("Saved in the gallery. It could not be added to a project.")
+      : "";
 
   const blocker: DockBlocker | undefined = busy
     ? undefined
@@ -311,10 +342,8 @@ export function HomeRequest({
             </div>
           ) : null}
           {busy ? (
-            <p className="studio-home-status" aria-live="polite">
-              {t("Making your image. It will land in {project}.", {
-                project: target === NEW_PROJECT ? t("Untitled project") : targetName(target),
-              })}
+            <p className="studio-home-status" aria-hidden="true">
+              {announcement}
             </p>
           ) : null}
           {error ? (
@@ -324,8 +353,11 @@ export function HomeRequest({
           ) : null}
         </DockComposer>
       </Dock>
+      <p className="studio-home-announce" aria-live="polite">
+        {announcement}
+      </p>
       {landed ? (
-        <article className="studio-home-landed" aria-live="polite">
+        <article className="studio-home-landed">
           <img src={landed.src} alt={landed.artifact.prompt || t("Your image")} />
           <div className="studio-home-landed-body">
             <p className="studio-home-landed-where">

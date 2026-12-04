@@ -19,6 +19,8 @@ beforeEach(() => {
   vi.doUnmock("../components/studio/useMediaCatalog");
   vi.doUnmock("../components/studio/WorkflowStudio");
   vi.doUnmock("../components/studio/compose/ComposeStudio");
+  vi.doUnmock("../components/studio/retouch/RetouchPicker");
+  vi.doUnmock("../components/studio/compose/ComposeWorkspace");
   vi.resetModules();
   window.localStorage.clear();
   state.invoke.mockReset().mockImplementation(async () => []);
@@ -84,6 +86,49 @@ describe("the mosaic's cards", () => {
   });
 
   it("open Compose on the recipe, after the image is picked", async () => {
+    const picked = {
+      id: "street.png",
+      kind: "image",
+      path: "/gallery/street.png",
+      fileName: "street.png",
+      bytes: 1,
+      model: "",
+      prompt: "",
+      createdAt: 0,
+    };
+    vi.doMock("../components/studio/retouch/RetouchPicker", () => ({
+      RetouchPicker: ({
+        onOpen,
+        recipeName,
+      }: {
+        onOpen: (artifact: typeof picked) => void;
+        recipeName?: string;
+      }) => (
+        <button type="button" onClick={() => onOpen(picked)}>
+          {`pick for ${recipeName ?? "no recipe"}`}
+        </button>
+      ),
+    }));
+    vi.doMock("../components/studio/compose/ComposeWorkspace", () => ({
+      ComposeWorkspace: ({ initialPackId }: { initialPackId?: string }) => (
+        <p>{`composing on ${initialPackId ?? "the first pack"}`}</p>
+      ),
+    }));
+    const { ComposeStudio } = await import("../components/studio/compose/ComposeStudio");
+    const applied = vi.fn();
+    render(
+      <ComposeStudio
+        catalog={{ backend: "carpe-diem", models: [] }}
+        pendingRecipeId="light"
+        onPendingRecipeApplied={applied}
+      />,
+    );
+    act(() => screen.getByRole("button", { name: "pick for Light and seasons" }).click());
+    expect(await screen.findByText("composing on light")).toBeInTheDocument();
+    expect(applied).toHaveBeenCalledTimes(1);
+  });
+
+  it("say which recipe waits for the image", async () => {
     const { ComposeStudio } = await import("../components/studio/compose/ComposeStudio");
     const applied = vi.fn();
     render(

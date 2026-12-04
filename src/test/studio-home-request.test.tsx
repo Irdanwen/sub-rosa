@@ -127,7 +127,9 @@ describe("the home's request box", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
     await userEvent.click(screen.getByRole("button", { name: "Generate" }));
 
-    expect(await screen.findByText("In Untitled project")).toBeInTheDocument();
+    expect(
+      await screen.findByText("In Untitled project", { selector: ".studio-home-landed-where" }),
+    ).toBeInTheDocument();
     expect(mocks.generateImages).toHaveBeenCalledTimes(1);
     expect(mocks.generateImages).toHaveBeenCalledWith(
       "gpt-image-2-5-flare",
@@ -169,6 +171,64 @@ describe("the home's request box", () => {
     expect(mocks.saveArtifactFromBase64).not.toHaveBeenCalled();
   });
 
+  it("takes the new project away again when the filing fails", async () => {
+    const base = mocks.invoke.getMockImplementation();
+    mocks.invoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "studio_artifact_organize") throw new Error("conflict");
+      if (command === "studio_project_delete") return undefined;
+      return base?.(command, args);
+    });
+    renderHome();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(
+      await screen.findByText("Saved in the gallery. It could not be added to a project.", {
+        selector: ".studio-home-landed-where",
+      }),
+    ).toBeInTheDocument();
+    const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
+    expect(commands("studio_project_delete")).toEqual([
+      { request: { id: saves[0].request.id, expectedRevision: 1 } },
+    ]);
+    expect(screen.getByRole("button", { name: "Project, New project" })).toBeInTheDocument();
+  });
+
+  it("files where Generate was pressed, and keeps a project chosen meanwhile", async () => {
+    mocks.projects = [
+      { id: "p-film", name: "My film", archived: false, revision: 2, updatedAt: "2026-11-01" },
+    ];
+    let finish: (images: string[]) => void = () => undefined;
+    mocks.generateImages.mockImplementation(
+      () =>
+        new Promise<string[]>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    renderHome();
+    await screen.findByRole("button", { name: "Project, New project" });
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await userEvent.click(screen.getByRole("button", { name: "Project, New project" }));
+    await userEvent.click(screen.getByRole("option", { name: "My film" }));
+    // The render in flight still says where it goes.
+    expect(
+      screen.getByText("Making your image. It will land in Untitled project.", {
+        selector: ".studio-home-status",
+      }),
+    ).toBeInTheDocument();
+    finish(["UE5H"]);
+    expect(
+      await screen.findByText("In Untitled project", { selector: ".studio-home-landed-where" }),
+    ).toBeInTheDocument();
+    const saves = commands("studio_project_save") as Array<{ request: { id: string } }>;
+    expect(commands("studio_artifact_organize")).toEqual([
+      expect.objectContaining({
+        request: expect.objectContaining({ projectIds: [saves[0].request.id] }),
+      }),
+    ]);
+    expect(screen.getByRole("button", { name: "Project, My film" })).toBeInTheDocument();
+  });
+
   it("files into the last project when it still exists", async () => {
     mocks.projects = [
       { id: "p-old", name: "Old", archived: false, revision: 3, updatedAt: "2026-01-01" },
@@ -186,7 +246,9 @@ describe("the home's request box", () => {
 
     await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A harbour");
     await userEvent.click(screen.getByRole("button", { name: "Generate" }));
-    expect(await screen.findByText("In My film")).toBeInTheDocument();
+    expect(
+      await screen.findByText("In My film", { selector: ".studio-home-landed-where" }),
+    ).toBeInTheDocument();
     expect(commands("studio_project_save")).toHaveLength(0);
     expect(commands("studio_artifact_organize")).toEqual([
       expect.objectContaining({ request: expect.objectContaining({ projectIds: ["p-film"] }) }),
@@ -204,7 +266,7 @@ describe("the home's request box", () => {
     await userEvent.click(screen.getByRole("option", { name: "4K" }));
     await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A forest");
     await userEvent.click(screen.getByRole("button", { name: "Generate" }));
-    await screen.findByText("In Untitled project");
+    await screen.findByText("In Untitled project", { selector: ".studio-home-landed-where" });
     expect(mocks.generateImages.mock.calls[0][1]).toMatchObject({ resolution: "4K" });
   });
 
@@ -215,7 +277,7 @@ describe("the home's request box", () => {
     expect(screen.queryByRole("button", { name: /^Quality/ })).toBeNull();
     await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A forest");
     await userEvent.click(screen.getByRole("button", { name: "Generate" }));
-    await screen.findByText("In Untitled project");
+    await screen.findByText("In Untitled project", { selector: ".studio-home-landed-where" });
     expect(mocks.generateImages.mock.calls[0][1]).not.toHaveProperty("resolution");
   });
 
@@ -237,7 +299,7 @@ describe("the home's request box", () => {
     expect(screen.queryByRole("button", { name: /^Quality/ })).toBeNull();
     await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "Make it night");
     await userEvent.click(screen.getByRole("button", { name: "Generate" }));
-    await screen.findByText("In Untitled project");
+    await screen.findByText("In Untitled project", { selector: ".studio-home-landed-where" });
     expect(mocks.generateImages).not.toHaveBeenCalled();
     expect(mocks.editImage).toHaveBeenCalledWith(
       "qwen-image-2-edit",

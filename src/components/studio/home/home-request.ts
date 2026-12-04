@@ -6,6 +6,7 @@
 
 import { t } from "../../../lib/i18n";
 import {
+  deleteProject,
   LAST_PROJECT_KEY,
   newProject,
   organizeArtifact,
@@ -84,20 +85,29 @@ export async function fileIntoProject(
   projects: readonly ProjectSummary[],
 ): Promise<{ id: string; name: string }> {
   let project: { id: string; name: string };
+  let created: { id: string; revision: number } | undefined;
   if (target === NEW_PROJECT) {
     const saved = await saveProject(newProject(t("Untitled project")), null);
     project = { id: saved.id, name: saved.name };
+    created = { id: saved.id, revision: saved.revision };
   } else {
     const known = projects.find((entry) => entry.id === target);
     project = { id: target, name: known?.name ?? t("Untitled project") };
   }
-  await organizeArtifact({
-    id: artifactId,
-    title: "",
-    projectIds: [project.id],
-    expectedProjectIds: [],
-    expectedTitle: "",
-  });
+  try {
+    await organizeArtifact({
+      id: artifactId,
+      title: "",
+      projectIds: [project.id],
+      expectedProjectIds: [],
+      expectedTitle: "",
+    });
+  } catch (cause) {
+    // The project was made for this file alone: without it, it goes too,
+    // or every failed filing would leave an empty "Untitled project".
+    if (created) await deleteProject(created.id, created.revision).catch(() => undefined);
+    throw cause;
+  }
   try {
     window.localStorage.setItem(LAST_PROJECT_KEY, project.id);
   } catch {
