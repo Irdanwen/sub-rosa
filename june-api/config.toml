@@ -159,11 +159,11 @@ privacy = "private"
 context_tokens = 198000
 capabilities = ["supportsFunctionCalling"]
 
-[pricing."nvidia-nemotron-3-nano-30b-a3b"]
+[pricing."nvidia-nemotron-3-5-lightning-30b-a3b"]
 unit = "tokens"
-input_credits_per_million_tokens = 70
+input_credits_per_million_tokens = 75
 output_credits_per_million_tokens = 300
 provider = "venice"
 model_type = "text"
-display_name = "Nemotron Nano 30B (dictation cleanup)"
+display_name = "Nemotron Lightning 30B (dictation cleanup)"
 privacy = "private"

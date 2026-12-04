@@ -17,7 +17,10 @@ use std::{
     time::Duration,
 };
 
-const DEFAULT_DICTATION_CLEANUP_MODEL: &str = "nvidia-nemotron-3-nano-30b-a3b";
+// Carpe Diem stopped serving `nvidia-nemotron-3-nano-30b-a3b`, and a refused
+// cleanup is silent: dictation pastes the raw transcript. Its successor in the
+// same family is served private, like it, and cheaper.
+const DEFAULT_DICTATION_CLEANUP_MODEL: &str = "nvidia-nemotron-3-5-lightning-30b-a3b";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 const AGENT_HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 // The conversation window the proxy sends upstream. Two marks, not one, so the
@@ -1458,6 +1461,22 @@ fn network_error(error: reqwest::Error) -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dictation_cleanup_uses_the_served_nemotron_lightning_model() {
+        assert_eq!(
+            DEFAULT_DICTATION_CLEANUP_MODEL,
+            "nvidia-nemotron-3-5-lightning-30b-a3b"
+        );
+        assert_ne!(
+            DEFAULT_DICTATION_CLEANUP_MODEL, "nvidia-nemotron-3-nano-30b-a3b",
+            "the operator no longer serves nemotron nano: cleanup would fail and paste raw text"
+        );
+        assert!(
+            model_accepts_venice_api_key(DEFAULT_DICTATION_CLEANUP_MODEL),
+            "the cleanup model must route to the Venice upstream (Carpe Diem)"
+        );
+    }
 
     #[test]
     fn extracts_text_and_strips_inline_think_blocks() {
