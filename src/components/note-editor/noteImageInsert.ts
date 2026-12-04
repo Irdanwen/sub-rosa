@@ -1,0 +1,283 @@
+/**
+ * Getting a picture into a note: pasted, dropped, picked from a file or from
+ * the gallery.
+ *
+ * Every route ends the same way. The bytes go to Rust, which keeps them as a
+ * file of the note and answers with its id (ADR-0171); only then does the note
+ * gain an image node, and the node holds that id and nothing else. Nothing is
+ * inlined as a data URL, so the file the note is written to stays readable.
+ *
+ * Keeping a large picture takes a moment, and the person goes on typing. The
+ * spot the picture will land on is therefore a placeholder decoration, mapped
+ * through every edit that lands meanwhile, rather than a position remembered
+ * at the start: a remembered position would put the picture in the middle of
+ * whatever was typed above it. The placeholder is a decoration, never a node,
+ * so a note blurred while a picture is on its way writes nothing for it.
+ */
+
+import { Extension, type Editor } from "@tiptap/react";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { NodeSelection, Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
+import { insertPoint } from "@tiptap/pm/transform";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { friendlyErrorMessage } from "../../lib/errors";
+import { t } from "../../lib/i18n";
+import {
+  importNoteAssetBytes,
+  importNoteAssetFromGallery,
+  importNoteAssetFromPicker,
+  type NoteAsset,
+} from "../../lib/note-assets";
+
+/** The formats Rust keeps (`note_assets::FORMATS`); anything else is refused
+ * here, before a large file is read and encoded for nothing. */
+export const NOTE_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/** `note_assets::MAX_BYTES`. */
+export const NOTE_IMAGE_MAX_BYTES = 25 * 1024 * 1024;
+
+/** What the editor asks of whoever hosts it: where to say that a picture did
+ * not make it, and how to open the gallery. */
+export type NoteMediaHost = {
+  onError: (message: string) => void;
+  openGallery: (pos: number) => void;
+};
+
+const hosts = new WeakMap<Editor, NoteMediaHost>();
+
+export function setNoteMediaHost(editor: Editor, host: NoteMediaHost | null) {
+  if (host) hosts.set(editor, host);
+  else hosts.delete(editor);
+}
+
+function reportError(editor: Editor, message: string) {
+  hosts.get(editor)?.onError(message);
+}
+
+/* ---- The placeholder ------------------------------------------------- */
+
+type UploadMeta = { add: { id: string; pos: number } } | { remove: { id: string } };
+
+export const noteImageUploadKey = new PluginKey<DecorationSet>("noteImageUploads");
+
+let nextUploadId = 0;
+
+function placeholderElement() {
+  const element = document.createElement("span");
+  element.className = "note-image-pending";
+  element.setAttribute("role", "status");
+  element.setAttribute("aria-live", "polite");
+  element.setAttribute("contenteditable", "false");
+  element.textContent = t("Adding the image…");
+  return element;
+}
+
+const uploadPlugin = new Plugin<DecorationSet>({
+  key: noteImageUploadKey,
+  state: {
+    init: () => DecorationSet.empty,
+    apply(tr, set) {
+      let next = set.map(tr.mapping, tr.doc);
+      const meta = tr.getMeta(noteImageUploadKey) as UploadMeta | undefined;
+      if (meta && "add" in meta) {
+        const widget = Decoration.widget(meta.add.pos, placeholderElement, {
+          id: meta.add.id,
+          side: -1,
+        });
+        next = next.add(tr.doc, [widget]);
+      } else if (meta && "remove" in meta) {
+        next = next.remove(next.find(undefined, undefined, (spec) => spec.id === meta.remove.id));
+      }
+      return next;
+    },
+  },
+  props: {
+    decorations(state) {
+      return noteImageUploadKey.getState(state);
+    },
+  },
+});
+
+/** Where the placeholder with this id sits now, or null once it is gone. */
+export function placeholderPosition(state: EditorState, id: string): number | null {
+  const set = noteImageUploadKey.getState(state);
+  const found = set?.find(undefined, undefined, (spec) => spec.id === id) ?? [];
+  return found.length ? found[0].from : null;
+}
+
+/** The pictures on their way into this note. */
+export function pendingImageCount(state: EditorState): number {
+  return noteImageUploadKey.getState(state)?.find().length ?? 0;
+}
+
+/**
+ * Put `node` where the placeholder was. An empty paragraph is replaced (the
+ * line the person opened for the picture); otherwise the picture goes as near
+ * as the schema allows, which is after the paragraph rather than splitting it,
+ * and outside a table cell, which holds one line of text only.
+ */
+function placeImage(state: EditorState, pos: number, node: ProseMirrorNode) {
+  const tr = state.tr;
+  const $pos = state.doc.resolve(pos);
+  const parent = $pos.parent;
+  let at: number | null = null;
+  const emptyLine =
+    parent.type.name === "paragraph" &&
+    parent.content.size === 0 &&
+    $pos.depth > 0 &&
+    $pos.node(-1).canReplaceWith($pos.index(-1), $pos.index(-1) + 1, node.type);
+  if (emptyLine) {
+    tr.replaceWith($pos.before(), $pos.after(), node);
+    at = $pos.before();
+  } else {
+    const after = $pos.depth > 0 && parent.isTextblock && $pos.parentOffset > 0;
+    const wanted = after
+      ? $pos.after()
+      : $pos.depth > 0 && parent.isTextblock
+        ? $pos.before()
+        : pos;
+    const point = insertPoint(state.doc, wanted, node.type);
+    if (point === null) return null;
+    tr.insert(point, node);
+    at = point;
+  }
+  if (tr.doc.nodeAt(at)?.type === node.type) tr.setSelection(NodeSelection.create(tr.doc, at));
+  return tr;
+}
+
+/**
+ * Hold a spot at `pos` (the caret when omitted), keep the picture `load`
+ * brings back, and put it on that spot. A picker closed without choosing
+ * leaves nothing behind; a failure leaves nothing behind either, and says why.
+ */
+export async function insertNoteImage(
+  editor: Editor,
+  load: () => Promise<NoteAsset | null>,
+  pos?: number,
+): Promise<boolean> {
+  if (editor.isDestroyed) return false;
+  const id = `upload-${++nextUploadId}`;
+  const at = Math.min(
+    Math.max(pos ?? editor.state.selection.from, 0),
+    editor.state.doc.content.size,
+  );
+  editor.view.dispatch(editor.state.tr.setMeta(noteImageUploadKey, { add: { id, pos: at } }));
+  const clear = () => {
+    if (!editor.isDestroyed) {
+      editor.view.dispatch(editor.state.tr.setMeta(noteImageUploadKey, { remove: { id } }));
+    }
+  };
+  let asset: NoteAsset | null;
+  try {
+    asset = await load();
+  } catch (error) {
+    clear();
+    reportError(
+      editor,
+      friendlyErrorMessage(error, t("The picture could not be read. Try again.")),
+    );
+    return false;
+  }
+  if (editor.isDestroyed) return false;
+  const where = placeholderPosition(editor.state, id);
+  if (!asset || where === null) {
+    clear();
+    return false;
+  }
+  const image = editor.schema.nodes.noteImage.create({ asset: asset.id, alt: "", width: null });
+  const tr = placeImage(editor.state, where, image);
+  if (!tr) {
+    clear();
+    return false;
+  }
+  editor.view.dispatch(tr.setMeta(noteImageUploadKey, { remove: { id } }).scrollIntoView());
+  return true;
+}
+
+/* ---- Where the pictures come from ------------------------------------ */
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+/** The image files a paste or a drop carries. */
+export function imageFilesOf(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  return Array.from(data.files ?? []).filter((file) => file.type.startsWith("image/"));
+}
+
+/** Keep each picture, in order, at `pos` (the caret when omitted). A file in
+ * a format Rust would refuse is refused here, with the same sentence. */
+export function insertImageFiles(editor: Editor, files: File[], pos?: number) {
+  for (const file of files) {
+    if (!NOTE_IMAGE_TYPES.includes(file.type)) {
+      reportError(
+        editor,
+        t("This picture cannot go in a note. Use a PNG, JPEG, WebP or GIF image."),
+      );
+      continue;
+    }
+    if (file.size > NOTE_IMAGE_MAX_BYTES) {
+      reportError(editor, t("This picture is larger than 25 MB. Use a smaller one."));
+      continue;
+    }
+    void insertNoteImage(editor, async () => importNoteAssetBytes(await readAsDataUrl(file)), pos);
+  }
+}
+
+/** The system picker, then the picture chosen. */
+export function insertImageFromFile(editor: Editor, pos?: number) {
+  return insertNoteImage(editor, importNoteAssetFromPicker, pos);
+}
+
+/** A copy of a gallery picture, named by its file. */
+export function insertImageFromGallery(editor: Editor, fileName: string, pos?: number) {
+  return insertNoteImage(editor, () => importNoteAssetFromGallery(fileName), pos);
+}
+
+/** Ask the host to open the gallery for the spot at `pos`. */
+export function requestGalleryImage(editor: Editor, pos?: number) {
+  hosts.get(editor)?.openGallery(pos ?? editor.state.selection.from);
+}
+
+/**
+ * Pasting and dropping a picture file, plus the placeholder.
+ *
+ * A drop that is the editor moving its own content (`view.dragging`) is left
+ * to ProseMirror: that is a block being moved by its handle, not a file.
+ */
+export const NoteImageInsert = Extension.create({
+  name: "noteImageInsert",
+
+  addProseMirrorPlugins() {
+    const editor = this.editor;
+    return [
+      uploadPlugin,
+      new Plugin({
+        key: new PluginKey("noteImageFiles"),
+        props: {
+          handlePaste(_view, event) {
+            if (!editor.isEditable) return false;
+            const files = imageFilesOf(event.clipboardData);
+            if (!files.length) return false;
+            insertImageFiles(editor, files);
+            return true;
+          },
+          handleDrop(view, event, _slice, moved) {
+            if (!editor.isEditable || moved || view.dragging) return false;
+            const files = imageFilesOf(event.dataTransfer);
+            if (!files.length) return false;
+            const at = view.posAtCoords({ left: event.clientX, top: event.clientY });
+            insertImageFiles(editor, files, at?.pos);
+            return true;
+          },
+        },
+      }),
+    ];
+  },
+});

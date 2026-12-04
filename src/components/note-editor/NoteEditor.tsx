@@ -4,6 +4,7 @@ import { IconClapboard } from "central-icons/IconClapboard";
 import { requestFilmFromNote } from "../../lib/film-from-note";
 import { listFilms } from "../../lib/tauri";
 import { NoteExportMenu } from "./NoteExportMenu";
+import { WordProcessorToggle } from "./WordProcessorToggle";
 import { NoteSummaryPanel } from "./NoteSummaryPanel";
 import { IconClipboard } from "central-icons/IconClipboard";
 import { IconChevronRightSmall } from "central-icons/IconChevronRightSmall";
@@ -506,6 +507,7 @@ export function NoteEditor({
             >
               <IconBookSimple aria-hidden="true" />
             </button>
+            <WordProcessorToggle reading={reading} />
             {onAskNote ? (
               <button
                 type="button"
