@@ -1,0 +1,87 @@
+# ADR-0170: The Studio is a dark room organised in projects
+
+Date: 2026-12-04. Status: accepted. Supersedes decision 1 of
+[ADR-0111](0111-the-desktop-studio-renders-on-the-stage.md) and its addendum
+of 2026-10-19; its decisions 2 to 4 (stage, veil, shared pieces) stand.
+Builds on [ADR-0018](0018-ios-background-work-is-durable-rows.md),
+[ADR-0059](0059-film-projects-are-local-versioned-documents.md),
+[ADR-0061](0061-the-montage-document-is-independent-of-takes.md),
+[ADR-0073](0073-the-gallery-is-organised-in-synchronised-marks-apart-from-its-files.md)
+and [ADR-0119](0119-an-app-is-a-view-over-its-workflow.md).
+
+## Context
+
+ADR-0111 put a dark stage inside a light frame and gave the Studio six tabs,
+one per kind of media plus Apps, Films and Gallery. Testing showed three
+things. Nobody could say where a render went: it landed in the gallery, and a
+film's project held only what had been filed into it by hand. The montage was
+three levels down (Films, then Assemble, then a cut list), so a clip made on
+the Video tab was never one click from being cut. And the black room in the
+middle of a light page read as a hole rather than a place to work: a picture
+is judged on dark, and everything around it was light, including every dialog
+and menu the room opened.
+
+## Decision
+
+1. **The Studio is dark as a whole, whatever the app's theme.** Its view and
+   every surface it portals (dialogs, popovers, tooltips) carry the
+   `studio-scope` class, which joins the dark palette in `tokens.css` and then
+   places the room's own tokens on top: three surfaces (`--studio-bg`,
+   `--studio-surface`, `--studio-raised`), two lines, three text tones and
+   the charter's display gold, fixed. Every text pair holds AA on every
+   surface (`contrast.test.ts`). Tokens `:root` derives from a replaced base
+   are re-derived in the scope (`chat-ambient-theme.test.ts` follows the
+   derivation to its end). Portals find the scope through `PortalHost`, a
+   context the three portal primitives read; outside a host they land on the
+   body as before.
+2. **Four places: Home, Projects, Apps, Gallery,** under a thin bar with the
+   breadcrumb and the balance. The bar's places are a `StudioPlace`; every
+   value the Studio ever saved still opens where it did (`studio-place.ts`),
+   and only a Studio never opened starts on the home.
+3. **Every render belongs to a Studio project,** which is the film project
+   document of ADR-0059 with no new schema: a project without a script or
+   shots is a project of creation. An untitled project is born with the
+   first render made outside one.
+4. **A project has two spaces, Creation and Timeline;** script, shots, bible
+   and music are its sections, shown when it has them.
+5. **A file's membership lives in its native metadata**
+   (`studio_artifact_metadata.project_ids`), written where the render lands
+   natively, so a render finished while the webview sleeps still arrives in
+   its project (ADR-0018). `media_jobs` gains a `project_id` (migration 111).
+
+The change ships in six steps. B1 carries decisions 1 and 2: the room, the
+bar, the four places, the home's tiles and the version label of Retouch
+reduced to a pill. The desks Image, Video and Audio stay reachable from the
+home's tiles and from the bar's breadcrumb until the project's creation panel
+(B3) takes them over; the montage stays under Projects until the Timeline
+(B4) absorbs it.
+
+## Consequences
+
+- An old saved tab resolves to its place: the six tabs of ADR-0111 and the
+  eleven before it. The shell's `requestStudioTab`, the Retouch, Compose and
+  workflow hand-overs all go through the same resolver.
+- Within the room, `--primary` is the gold and the Appearance accent does not
+  apply. The rest of the app is untouched.
+- A dialog opened from the Studio is dark; the same dialog opened elsewhere is
+  not. Any new portal primitive has to read `usePortalHost`.
+- Projects is shown only inside the Studio, under its own breadcrumb, while
+  the chat's projects keep that name in the sidebar (ADR-0085); anything
+  outside the Studio that names one (⌘K, a search result) says "Studio
+  project". The collision ends when the chat's projects are renamed.
+- `AssembleStudio`, `GenerationLayout` and `Darkroom` leave with their last
+  caller; the phone adopts the home and the media library in B6.
+
+## Rejected
+
+- **Follow the app's theme.** A light room judges a picture badly, and it is
+  what made the dark stage look like a hole.
+- **Keep one tab per kind of media.** The render still would not say where it
+  went, and the montage would stay three levels down.
+- **A new "creation project" type beside the film project.** Two documents
+  for the same thing drift, and need a migration between them.
+- **Follow the accent the person picked.** Six of the seven presets fall
+  under AA on the room (`contrast.test.ts` keeps the measure).
+- **Set `data-theme="dark"` on the view.** It would have done the same in one
+  attribute, but the theme code owns that attribute on the root, and the
+  room needs its own surfaces and gold on top of the dark palette anyway.

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useModalFocus } from "../../lib/modal-focus";
+import { usePortalHost } from "./PortalHost";
 
 /**
  * A surface anchored to the control that opened it: a model list under a
@@ -48,6 +49,7 @@ export function Popover({
   initialFocusSelector?: string;
 }) {
   const surface = useRef<HTMLDivElement>(null);
+  const host = usePortalHost();
   const [position, setPosition] = useState<CSSProperties | undefined>(undefined);
   // Which side of the anchor it opened on, so it grows out of the control
   // that opened it rather than out of its own middle.
@@ -124,6 +126,6 @@ export function Popover({
     >
       {children}
     </div>,
-    document.body,
+    host,
   );
 }

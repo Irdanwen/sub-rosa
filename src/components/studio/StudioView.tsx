@@ -3,16 +3,28 @@
 // and prices all come from the merged catalog — nothing here hardcodes what
 // a backend can do today.
 //
-// Six tabs (ADR-0111 and its addendum of 2026-10-19). Image, Video and Audio
-// render on the desk: a dark room with the scene, the dock and an inspector.
-// Retouch, Compose, Upscale and Cutout are tools of Image; the Bible and the
-// montage live in Films. The workflows have their own tab, Apps: most of the
-// catalog's apps make a picture, a sound or a product shot, not a film. The
-// tab says Films, not Projects: a project is a chat project (ADR-0085), and
-// the sidebar lists those under that name.
+// A dark room in either theme, in four places (ADR-0170): Home, Projects,
+// Apps and Gallery, under a thin bar with the breadcrumb and the balance. The
+// Image, Video and Audio desks (ADR-0111) are reached from the home until the
+// project's creation panel takes them over; Retouch, Compose, Upscale and
+// Cutout are tools of Image; the films, the Bible and the montage are
+// Projects. "Projects" shows only under the Studio's own breadcrumb, because
+// the sidebar's projects are the chat's (ADR-0085).
 
 import { t } from "../../lib/i18n";
 import { OPEN_STUDIO_TAB_EVENT, STUDIO_TAB_STORAGE_KEY } from "./studio-keys";
+import {
+  locationOf,
+  type ProjectSection,
+  STUDIO_HOME,
+  type StudioDesk,
+  type StudioLocation,
+  type StudioPlace,
+  savedNameOf,
+  studioPlaceFor,
+} from "./studio-place";
+import { StudioHome } from "./StudioHome";
+import { PortalHost } from "../ui/PortalHost";
 import { useCallback, useEffect, useState } from "react";
 import { recoverableView } from "../../app/recoverable-view";
 import type { ChainShot } from "../../lib/studio/chain";
@@ -60,57 +72,18 @@ const RetouchStudio = recoverableView(async () => {
   return { default: module.RetouchStudio };
 });
 
-type StudioTab = "image" | "video" | "audio" | "workflows" | "projects" | "gallery";
-type ProjectSection = "films" | "bible" | "assemble";
-
 const TAB_STORAGE_KEY = STUDIO_TAB_STORAGE_KEY;
 
-type Place = { tab: StudioTab; tool?: ImageTool; section?: ProjectSection };
-
-/**
- * Where a saved tab opens now. The eleven tabs the Studio had before
- * ADR-0111 each still resolve to their new home, so nobody lands on nothing
- * after the update.
- */
-export function studioPlaceFor(saved: string | null): Place {
-  switch (saved) {
-    case "image":
-    case "video":
-    case "audio":
-    case "gallery":
-    // The workflows were a section of Films before their own tab (addendum
-    // to ADR-0111); the saved name is the same.
-    case "workflows":
-      return { tab: saved };
-    // "music" is the audio tab's old name.
-    case "music":
-      return { tab: "audio" };
-    case "start":
-      return { tab: "image" };
-    case "retouch":
-      return { tab: "image", tool: "retouch" };
-    case "compose":
-      return { tab: "image", tool: "compose" };
-    case "projects":
-    case "films":
-    case "film":
-      return { tab: "projects", section: "films" };
-    case "bible":
-      return { tab: "projects", section: "bible" };
-    case "assemble":
-      return { tab: "projects", section: "assemble" };
-    default:
-      return { tab: "image" };
-  }
-}
-
-function initialPlace(): Place {
+function initialPlace(): StudioPlace {
   try {
     return studioPlaceFor(window.localStorage.getItem(TAB_STORAGE_KEY));
   } catch {
-    return { tab: "image" };
+    return STUDIO_HOME;
   }
 }
+
+/** Studio places in the bar, in order. */
+const LOCATIONS: StudioLocation[] = ["home", "projects", "apps", "gallery"];
 
 export function StudioView() {
   useEffect(() => observeStandaloneImageJobs(), []);
@@ -121,23 +94,55 @@ export function StudioView() {
     return () => window.removeEventListener(STUDIO_IMAGE_FAILED_EVENT, refresh);
   }, []);
   const [initial] = useState(initialPlace);
-  const [tab, setTab] = useState<StudioTab>(initial.tab);
-  const [imageTool, setImageTool] = useState<ImageTool>(initial.tool ?? "create");
-  const [section, setSection] = useState<ProjectSection>(initial.section ?? "films");
+  // The place, kept as its parts so the projects keep their section while
+  // the person is elsewhere. Going home leaves the desk: the home is the way
+  // to every desk, and the bar's Home has to lead there from one.
+  const [location, setLocation] = useState<StudioLocation>(locationOf(initial));
+  const [desk, setDesk] = useState<StudioDesk | undefined>(
+    initial.place === "desk" ? initial.desk : undefined,
+  );
+  const [imageTool, setImageTool] = useState<ImageTool>(
+    initial.place === "desk" ? (initial.tool ?? "create") : "create",
+  );
+  const [section, setSection] = useState<ProjectSection>(
+    initial.place === "projects" ? initial.section : "films",
+  );
+  /** Go somewhere. A desk is under the home; the home itself leaves the desk. */
+  const go = useCallback((place: StudioPlace) => {
+    setLocation(locationOf(place));
+    if (place.place === "desk") {
+      setDesk(place.desk);
+      if (place.desk === "image") setImageTool(place.tool ?? "create");
+    } else if (place.place === "home") {
+      setDesk(undefined);
+    } else if (place.place === "projects") {
+      setSection(place.section);
+    }
+  }, []);
+  const place: StudioPlace =
+    location === "home"
+      ? desk
+        ? { place: "desk", desk, tool: desk === "image" ? imageTool : undefined }
+        : STUDIO_HOME
+      : location === "projects"
+        ? { place: "projects", section }
+        : { place: location };
   const { catalog, error, loading, retry } = useMediaCatalog();
   // Synchronous renders write no job row; the desk that runs one says so.
   const [localWorking, setLocalWorking] = useState(0);
   const running = useStudioRunningCount(localWorking);
-  const openGallery = useCallback(() => setTab("gallery"), []);
+  const openGallery = useCallback(() => go({ place: "gallery" }), [go]);
 
   // A shot chain on its way to the montage: the video studio hands over the
   // cut list, the section switches, and Assemble loads it once.
   const [pendingCuts, setPendingCuts] = useState<ChainShot[] | undefined>(undefined);
-  const assembleChain = useCallback((cuts: ChainShot[]) => {
-    setPendingCuts(cuts);
-    setTab("projects");
-    setSection("assemble");
-  }, []);
+  const assembleChain = useCallback(
+    (cuts: ChainShot[]) => {
+      setPendingCuts(cuts);
+      go({ place: "projects", section: "assemble" });
+    },
+    [go],
+  );
   const clearPendingCuts = useCallback(() => setPendingCuts(undefined), []);
 
   /** A finished film handed to the montage, which is where a cut gets
@@ -147,14 +152,10 @@ export function StudioView() {
 
   // The shell's "New image", "New video" and "New app" open the matching tab.
   useEffect(() => {
-    const onOpen = (event: Event) => {
-      const place = studioPlaceFor((event as CustomEvent<string>).detail);
-      setTab(place.tab);
-      if (place.tab === "image") setImageTool(place.tool ?? "create");
-    };
+    const onOpen = (event: Event) => go(studioPlaceFor((event as CustomEvent<string>).detail));
     window.addEventListener(OPEN_STUDIO_TAB_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_STUDIO_TAB_EVENT, onOpen);
-  }, []);
+  }, [go]);
 
   // Any surface showing an image can hand it to the Retouch tool.
   const [pendingRetouch, setPendingRetouch] = useState<string | undefined>(undefined);
@@ -164,12 +165,11 @@ export function StudioView() {
       const artifactId = (event as CustomEvent<string>).detail;
       if (typeof artifactId !== "string" || !artifactId) return;
       setPendingRetouch(artifactId);
-      setTab("image");
-      setImageTool("retouch");
+      go({ place: "desk", desk: "image", tool: "retouch" });
     };
     window.addEventListener(OPEN_RETOUCH_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_RETOUCH_EVENT, onOpen);
-  }, []);
+  }, [go]);
 
   // The gallery leads back to the workflow that made a file.
   const [pendingWorkflow, setPendingWorkflow] = useState<string | undefined>(undefined);
@@ -179,11 +179,11 @@ export function StudioView() {
       const workflowId = (event as CustomEvent<string>).detail;
       if (typeof workflowId !== "string" || !workflowId) return;
       setPendingWorkflow(workflowId);
-      setTab("workflows");
+      go({ place: "apps" });
     };
     window.addEventListener(OPEN_WORKFLOW_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_WORKFLOW_EVENT, onOpen);
-  }, []);
+  }, [go]);
 
   // And to the Compose tool.
   const [pendingCompose, setPendingCompose] = useState<string | undefined>(undefined);
@@ -193,28 +193,22 @@ export function StudioView() {
       const artifactId = (event as CustomEvent<string>).detail;
       if (typeof artifactId !== "string" || !artifactId) return;
       setPendingCompose(artifactId);
-      setTab("image");
-      setImageTool("compose");
+      go({ place: "desk", desk: "image", tool: "compose" });
     };
     window.addEventListener(OPEN_COMPOSE_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_COMPOSE_EVENT, onOpen);
-  }, []);
+  }, [go]);
 
   // What is remembered is the most specific place, so a reopened Studio comes
-  // back to the tool or section, not only the tab.
+  // back to the tool or section, not only the place.
+  const savedName = savedNameOf(place);
   useEffect(() => {
-    const saved =
-      tab === "image" && (imageTool === "retouch" || imageTool === "compose")
-        ? imageTool
-        : tab === "projects" && section !== "films"
-          ? section
-          : tab;
     try {
-      window.localStorage.setItem(TAB_STORAGE_KEY, saved);
+      window.localStorage.setItem(TAB_STORAGE_KEY, savedName);
     } catch {
-      // Tab memory is a nicety, not state.
+      // Place memory is a nicety, not state.
     }
-  }, [tab, imageTool, section]);
+  }, [savedName]);
 
   const cutoutAvailable = catalog ? supportsBackgroundRemoval(catalog) : false;
   useEffect(() => {
@@ -235,10 +229,13 @@ export function StudioView() {
     />
   );
 
+  const tab = place.place === "desk" ? place.desk : place.place;
   const onDesk = tab === "image" || tab === "video" || tab === "audio" || tab === "gallery";
 
   const body =
-    tab === "gallery" ? (
+    tab === "home" ? (
+      <StudioHome onOpen={go} />
+    ) : tab === "gallery" ? (
       // The gallery reads files on this device and needs no model catalog:
       // it stays open offline and when the catalog fails.
       <StudioGalleryDesktop />
@@ -287,7 +284,7 @@ export function StudioView() {
       <VideoStudio catalog={catalog} onAssembleChain={assembleChain} onOpenGallery={openGallery} />
     ) : tab === "audio" ? (
       <AudioStudio catalog={catalog} onOpenGallery={openGallery} />
-    ) : tab === "workflows" ? (
+    ) : tab === "apps" ? (
       // The apps take the whole room, like the Image tools: a library of
       // cards, then a canvas.
       <div className="studio-tool-room studio-apps-room">
@@ -301,7 +298,7 @@ export function StudioView() {
       <div className="studio-projects">
         <SegmentedControl
           value={section}
-          onValueChange={setSection}
+          onValueChange={(next) => go({ place: "projects", section: next })}
           aria-label={t("Projects section")}
           options={[
             { value: "films", label: t("Film projects") },
@@ -312,7 +309,10 @@ export function StudioView() {
         {section === "films" ? (
           <ProjectStudio catalog={catalog} />
         ) : section === "bible" ? (
-          <BibleStudio catalog={catalog} onMakeAFilm={() => setSection("films")} />
+          <BibleStudio
+            catalog={catalog}
+            onMakeAFilm={() => go({ place: "projects", section: "films" })}
+          />
         ) : (
           <AssembleStudio
             pendingCuts={pendingCuts}
@@ -325,42 +325,106 @@ export function StudioView() {
       </div>
     );
 
+  const placeLabels: Record<StudioLocation, string> = {
+    home: t("Home"),
+    projects: t("Projects"),
+    apps: t("Apps"),
+    gallery: t("Gallery"),
+  };
+  const deskLabels: Record<StudioDesk, string> = {
+    image: t("Image"),
+    video: t("Video"),
+    audio: t("Audio"),
+  };
+
   return (
-    <div className="studio-view" data-desk={onDesk ? "true" : undefined}>
-      <header className="studio-header">
-        <h1 className="studio-title">{t("Studio")}</h1>
-        <div className="studio-section-nav">
-          <SegmentedControl
-            value={tab}
-            onValueChange={setTab}
-            aria-label={t("Studio section")}
-            options={[
-              { value: "image", label: t("Image") },
-              { value: "video", label: t("Video") },
-              { value: "audio", label: t("Audio") },
-              { value: "workflows", label: t("Apps") },
-              { value: "projects", label: t("Films") },
-              { value: "gallery", label: t("Gallery") },
-            ]}
-          />
-        </div>
-        <StudioStatus running={running} />
-      </header>
-      {imageFailures[0] ? (
-        <div className="studio-error studio-image-failure" role="alert">
-          <span>
-            {t("An image could not be generated: {reason}", { reason: imageFailures[0].message })}
-          </span>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={() => dismissStandaloneImageFailure(imageFailures[0].id)}
-          >
-            {t("Dismiss")}
-          </button>
-        </div>
-      ) : null}
-      {onDesk ? <div className="studio-room stage stage-tokens">{body}</div> : body}
-    </div>
+    <PortalHost className="studio-scope studio-portal-host">
+      <div className="studio-view studio-scope" data-desk={onDesk ? "true" : undefined}>
+        <header className="studio-bar">
+          <nav className="studio-breadcrumb" aria-label={t("Breadcrumb")}>
+            <ol>
+              <li>
+                <button
+                  type="button"
+                  className="studio-breadcrumb-link"
+                  onClick={() => go(STUDIO_HOME)}
+                  aria-current={place.place === "home" ? "page" : undefined}
+                >
+                  {t("Studio")}
+                </button>
+              </li>
+              {place.place === "home" ? null : (
+                <li>
+                  <span className="studio-breadcrumb-separator" aria-hidden>
+                    /
+                  </span>
+                  {place.place === "desk" ? (
+                    <button
+                      type="button"
+                      className="studio-breadcrumb-link"
+                      onClick={() => go(STUDIO_HOME)}
+                    >
+                      {placeLabels.home}
+                    </button>
+                  ) : (
+                    <span className="studio-breadcrumb-current" aria-current="page">
+                      {placeLabels[location]}
+                    </span>
+                  )}
+                </li>
+              )}
+              {place.place === "desk" ? (
+                <li>
+                  <span className="studio-breadcrumb-separator" aria-hidden>
+                    /
+                  </span>
+                  {/* The desk is the current page; its neighbours are one click
+                   * away, as the tabs they used to be. */}
+                  <SegmentedControl
+                    value={place.desk}
+                    onValueChange={(next) => go({ place: "desk", desk: next })}
+                    aria-label={t("Kind of media")}
+                    options={(["image", "video", "audio"] as const).map((value) => ({
+                      value,
+                      label: deskLabels[value],
+                    }))}
+                  />
+                </li>
+              ) : null}
+            </ol>
+          </nav>
+          <div className="studio-section-nav">
+            <SegmentedControl
+              value={location}
+              onValueChange={(next) =>
+                go(
+                  next === "projects"
+                    ? { place: "projects", section }
+                    : ({ place: next } as StudioPlace),
+                )
+              }
+              aria-label={t("Studio places")}
+              options={LOCATIONS.map((value) => ({ value, label: placeLabels[value] }))}
+            />
+          </div>
+          <StudioStatus running={running} />
+        </header>
+        {imageFailures[0] ? (
+          <div className="studio-error studio-image-failure" role="alert">
+            <span>
+              {t("An image could not be generated: {reason}", { reason: imageFailures[0].message })}
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => dismissStandaloneImageFailure(imageFailures[0].id)}
+            >
+              {t("Dismiss")}
+            </button>
+          </div>
+        ) : null}
+        {onDesk ? <div className="studio-room stage stage-tokens">{body}</div> : body}
+      </div>
+    </PortalHost>
   );
 }
