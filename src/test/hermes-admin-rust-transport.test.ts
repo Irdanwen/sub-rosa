@@ -118,4 +118,28 @@ describe("createRustAdminFetch — routes through invoke, not webview fetch", ()
     expect(error?.kind).toBe("http");
     expect(error?.status).toBe(422);
   });
+
+  it("says a missing runtime Python is a reinstall, not a network failure to retry", async () => {
+    // `hermes_bridge/interpreter.rs`: a release never falls back to the
+    // system's Python, it fails closed with this code.
+    const invoke = vi.fn().mockRejectedValue({
+      code: "hermes_python_missing",
+      message:
+        "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.",
+    });
+    const client = createHermesAdminClient(target("sandboxed"), {
+      fetch: createRustAdminFetch("sandboxed", invoke),
+    });
+
+    const error = await client.skills.list().then(
+      () => null,
+      (e: { kind?: string; code?: string; safeMessage?: string; retryable?: boolean }) => e,
+    );
+    expect(error?.kind).toBe("http");
+    expect(error?.code).toBe("hermes_python_missing");
+    expect(error?.retryable).toBe(false);
+    expect(error?.safeMessage).toBe(
+      "Your assistant's tools cannot run because files they need are missing. Reinstall Sub Rosa, then open it again.",
+    );
+  });
 });
