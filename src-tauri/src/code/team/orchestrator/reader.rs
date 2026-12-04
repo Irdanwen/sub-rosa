@@ -91,7 +91,7 @@ pub async fn view(pool: &SqlitePool, mandate_id: &str) -> Result<Value, AppError
                 "reservedUsd": line.reserved_usd, "costUsd": line.cost_usd,
                 "model": line.detail["model"].as_str().unwrap_or_default(),
                 "batch": line.detail["batch"].as_str().unwrap_or_default(),
-                "neverStarted": never_started(&line),
+                "neverStarted": never_started(line),
             })
         })
         .collect();
