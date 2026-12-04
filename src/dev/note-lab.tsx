@@ -1,13 +1,14 @@
 /** Scratch harness: mounts the note editor on its own, with no Tauri bridge.
  * Not shipped — `note-lab.html` is not a build input. */
+// The app's own order (main.tsx): its global sheets first, then the shells'
+// chunks, whose sheets (the Studio stage's among them) win a tie.
+import "../styles/app.css";
+import "../styles/studio.css";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { NotePreview } from "../components/note-editor/NotePreview";
 import { WordProcessorToggle } from "../components/note-editor/WordProcessorToggle";
 import { observeNoteIllustrations } from "../lib/note-illustration";
-import "../styles/app.css";
-// The app loads it for every window (main.tsx): the Studio veil a note waits under.
-import "../styles/studio.css";
 
 // A fake backend, so the revision surface can be driven without a sidecar and
 // without a paid call. It speaks enough of the Tauri bridge for `listen` and
