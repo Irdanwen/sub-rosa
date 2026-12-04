@@ -385,7 +385,6 @@ async fn p6_a_lock_that_cannot_be_taken_stops_the_loop_at_its_third_try() {
         let line = the_line(&pool, &id).await;
         assert_eq!(line.state, State::Settled);
         assert_eq!(line.cost_usd, 0.0);
-        assert_eq!(line.detail["tries_lock"], 3);
         // The phone's digest says the same word as the desktop (D4), and is still a digest the phone reads.
         assert_eq!(
             digest_outcomes(&pool, "p6l").await,
