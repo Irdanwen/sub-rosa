@@ -428,6 +428,9 @@ fn p6_the_other_start_failures_are_never_bounded() {
         "The team's guard could not be set on its runtime, so the run did not start.",
         "could not start the agent runtime. x",
         "Error: Could not start the agent runtime. x",
+        "Error: The agent runtime is not installed in /d, or it is not the version this build pins.",
+        " The agent runtime is not installed in /d",
+        "the agent runtime is not installed in /d",
         " Could not start the agent runtime. x",
         "Could not start the agent runtime.x",
     ] {
@@ -548,4 +551,35 @@ async fn p6_an_unknown_cause_is_handed_again_later_each_time() {
         assert_eq!(status, Status::Running);
     })
     .await;
+}
+
+/// Each cause counts under its own key: a lock that cannot be taken is not a lock that is held, and the
+/// runtime that is absent is not the one that does not answer.
+#[test]
+fn p6_every_cause_counts_under_its_own_key() {
+    let keys: Vec<&str> = [
+        Kind::Folder,
+        Kind::Locked,
+        Kind::Lock,
+        Kind::Runtime,
+        Kind::NotInstalled,
+        Kind::Unknown,
+    ]
+    .into_iter()
+    .map(Kind::key)
+    .collect();
+    assert_eq!(
+        keys,
+        [
+            "folder",
+            "locked",
+            "lock",
+            "runtime",
+            "not_installed",
+            "other"
+        ]
+    );
+    // A runtime error that says the other cause's words stays a runtime error.
+    let said = "Hermes backend did not become ready: The agent runtime is not installed in /d";
+    assert_eq!(causes::kind_of(said), Kind::Runtime);
 }
