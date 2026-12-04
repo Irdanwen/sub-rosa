@@ -363,20 +363,27 @@ pub async fn list_shares(app: &AppHandle) -> Result<Vec<ShareSummary>, AppError>
     }
     // A name for a link that stopped answering is litter, and the service is
     // the only thing that knows which those are.
+    prune_unlisted(&pool, &known).await?;
+    Ok(summaries)
+}
+
+/// Forgets the names of the links the service no longer lists: the rows whose
+/// id is not in `known`, all of them when the service lists none.
+async fn prune_unlisted(pool: &SqlitePool, known: &[String]) -> Result<(), sqlx::error::Error> {
     if known.is_empty() {
-        query("DELETE FROM account_shares").execute(&pool).await?;
+        query("DELETE FROM account_shares").execute(pool).await?;
     } else {
         let prune = format!(
             "DELETE FROM account_shares WHERE id NOT IN ({})",
             vec!["?"; known.len()].join(",")
         );
         let mut statement = query(sqlx::sql_str::AssertSqlSafe(prune.as_str()));
-        for id in &known {
+        for id in known {
             statement = statement.bind(id);
         }
-        statement.execute(&pool).await?;
+        statement.execute(pool).await?;
     }
-    Ok(summaries)
+    Ok(())
 }
 
 pub async fn revoke_share(app: &AppHandle, id: &str) -> Result<(), AppError> {
@@ -503,6 +510,45 @@ mod tests {
             .unwrap();
         let refused = stored_turns(&pool, &task).await.err().unwrap();
         assert_eq!(refused.code, "share_temporary");
+    }
+
+    /// The list the service answers is the truth: a name kept for a link it
+    /// no longer lists is litter, and a name for a live link stays.
+    #[tokio::test]
+    async fn the_names_of_links_the_service_no_longer_lists_are_forgotten() {
+        let pool = sqlx_sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrations::run_migrations(&pool).await.unwrap();
+        for id in ["live-1", "live-2", "gone-1", "gone-2"] {
+            query("INSERT INTO account_shares(id,note_id,title,created_at,expires_at) VALUES(?,NULL,?,'2026-01-01','2026-02-01')")
+                .bind(id)
+                .bind(format!("title {id}"))
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let remaining = |pool: SqlitePool| async move {
+            query("SELECT id FROM account_shares ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| row.get::<String, _>("id"))
+                .collect::<Vec<_>>()
+        };
+        prune_unlisted(&pool, &["live-1".to_string(), "live-2".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(remaining(pool.clone()).await, ["live-1", "live-2"]);
+        prune_unlisted(&pool, &["live-2".to_string()])
+            .await
+            .unwrap();
+        assert_eq!(remaining(pool.clone()).await, ["live-2"]);
+        prune_unlisted(&pool, &[]).await.unwrap();
+        assert!(remaining(pool).await.is_empty());
     }
 
     /// A window is one of three, so a link cannot be made to outlive the

@@ -974,10 +974,35 @@ async fn conflict_matches_local(
     Ok(same_content(&local, &remote))
 }
 
+/// A fraction as a device on SQLite 3.46 or older writes it: fifteen
+/// significant digits, so `0.1+0.2` travels as `0.3`. From SQLite 3.54 a
+/// device writes every digit (`0.30000000000000004`). Neither form loses what
+/// a device reads back, but the same stored number is two different JSON
+/// numbers, so a comparison between a revision and a row reads both at the
+/// older precision, or two devices on two versions would hold an identical
+/// row in review forever.
+fn at_fifteen_digits(value: &Value) -> Value {
+    match value {
+        Value::Number(n) if n.is_f64() => n
+            .as_f64()
+            .and_then(|f| format!("{f:.14e}").parse::<f64>().ok())
+            .and_then(serde_json::Number::from_f64)
+            .map_or_else(|| value.clone(), Value::Number),
+        Value::Array(items) => Value::Array(items.iter().map(at_fifteen_digits).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, field)| (key.clone(), at_fifteen_digits(field)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 /// The envelope fields describe a revision, not what it says.
 fn same_content(local: &Value, remote: &Value) -> bool {
     let content = |body: &Value| {
-        let mut body = body.clone();
+        let mut body = at_fifteen_digits(body);
         if let Some(fields) = body.as_object_mut() {
             for envelope in [
                 "v",

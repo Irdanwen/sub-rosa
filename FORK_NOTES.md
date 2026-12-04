@@ -7517,3 +7517,18 @@ l'étape de l'appel, comme des changements à relire.
   `settle_hand_back` (l'arrêt et le balayage de lancement y passent tous les deux) ; la liste des gestes qui démarrent ou
   arrêtent un run est fermée à deux (`code_review_start`, `code_review_stop`) et un test la tient.
 - **Phrases** : une phrase de Rust de plus (`code_branch_meeting`), traduite dans les cinq langues.
+
+## Chaîne d'approvisionnement 1.98 : SQLite 3.54 et sqlx 0.9 (2026-12-04)
+
+- **Rendu des REAL dans les corps de la synchro.** SQLite 3.46 (1.97.x) écrit un REAL en JSON avec quinze chiffres
+  significatifs (`0.1+0.2` devient `0.3`), SQLite 3.54 les écrit tous (`0.30000000000000004`). Les corps de l'outbox des
+  tables à colonne REAL (`health_days`, `code_run_mirrors`, `account_*`) changent donc de forme pour les valeurs non
+  triviales. Mesuré : rien n'est renvoyé après la mise à jour (les déclencheurs ne partent que sur une écriture locale d'une
+  colonne qui voyage, une ligne reçue s'applique sous `applying=1`), pas de ping-pong entre deux versions, aucune perte. Le
+  seul effet était un faux conflit : `same_content` lit maintenant les deux côtés à quinze chiffres (`at_fifteen_digits`).
+  Tests : `a_real_number_leaves_the_outbox_with_every_digit`, `updating_to_the_new_engine_resends_no_row_already_sent`,
+  `two_devices_on_two_versions_do_not_send_a_row_back_and_forth`, `an_identical_row_in_two_forms_settles_without_review`
+  (`sync_tests.rs`). Ne pas normaliser les corps en `%.17g` : cela changerait la forme de valeurs triviales aussi.
+- **`archive.rs`** : `columns`, `dump_table` et `restore_table` refusent tout nom hors `ARCHIVED_TABLES` (garde locale) ;
+  `columns` et `restore_table` sont privées. Les colonnes d'un INSERT viennent du schéma vivant, jamais du fichier : deux tests
+  de `archive::tests` le tiennent.

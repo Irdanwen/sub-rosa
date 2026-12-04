@@ -283,6 +283,43 @@ mod tests {
         Repositories::new(pool)
     }
 
+    /// The memories that open a conversation: the most important first
+    /// (importance 1 beats 10), the newest first within a tier, and no more
+    /// than the limit.
+    #[tokio::test]
+    async fn the_injected_memories_are_the_most_important_then_the_newest() {
+        let repos = store().await;
+        for (text, importance) in [
+            ("minor", 8),
+            ("older tier three", 3),
+            ("vital", 1),
+            ("newer tier three", 3),
+            ("middle", 5),
+        ] {
+            repos
+                .insert_memory(text, MemorySource::Auto, importance)
+                .await
+                .unwrap();
+        }
+        let texts = |memories: Vec<MemoryDto>| -> Vec<String> {
+            memories.into_iter().map(|m| m.text).collect()
+        };
+        assert_eq!(
+            texts(repos.top_memories(20).await.unwrap()),
+            [
+                "vital",
+                "newer tier three",
+                "older tier three",
+                "middle",
+                "minor"
+            ]
+        );
+        assert_eq!(
+            texts(repos.top_memories(2).await.unwrap()),
+            ["vital", "newer tier three"]
+        );
+    }
+
     #[tokio::test]
     async fn a_project_memory_never_reaches_the_users_own_and_back() {
         let own = store().await;

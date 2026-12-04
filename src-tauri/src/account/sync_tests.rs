@@ -1994,3 +1994,228 @@ async fn a_browser_devices_writes_apply_as_ordinary_rows() {
         "the archive travels as the app's folder membership"
     );
 }
+
+// ---- REAL numbers across SQLite versions (SQLite 3.46 -> 3.54, sqlx 0.9) ----
+//
+// SQLite 3.46 (the engine of 1.97.x) renders a REAL in `json_object` with
+// fifteen significant digits (`0.1+0.2` -> `0.3`). SQLite 3.54 renders every
+// digit (`0.30000000000000004`). The outbox body of a row with a REAL column
+// therefore changes form for non-trivial values. These tests pin what that
+// does and does not do between a 1.97.x device and a current one: nothing is
+// sent twice, nothing echoes, and an identical row is still recognised.
+
+/// A body as a 1.97.x device writes it (SQLite 3.46, fifteen digits, checked
+/// against the 3.45 `json_object` of Python on the audit machine).
+fn as_written_by_1_97(body: &Value) -> Value {
+    fn walk(v: &Value) -> Value {
+        match v {
+            Value::Number(n) if n.is_f64() => {
+                let f: f64 = format!("{:.14e}", n.as_f64().unwrap()).parse().unwrap();
+                json!(f)
+            }
+            Value::Array(a) => Value::Array(a.iter().map(walk).collect()),
+            Value::Object(o) => {
+                Value::Object(o.iter().map(|(k, x)| (k.clone(), walk(x))).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    walk(body)
+}
+
+async fn health_device() -> SqlitePool {
+    let pool = database().await;
+    query("INSERT INTO health_metrics(metric,enabled,sync,updated_at) VALUES('weight',1,1,'now') ON CONFLICT(metric) DO UPDATE SET enabled=1,sync=1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool
+}
+
+const HID: &str = "0b9d5a52-3f0e-4c7a-9a55-2b6e2a1c8d11";
+const THIRD: f64 = 0.1 + 0.2;
+
+async fn insert_weight(pool: &SqlitePool, id: &str, value: f64) {
+    query("INSERT INTO health_days(id,metric,day,value,low,high,samples,source,updated_at) VALUES(?,'weight','2026-12-01',?,?,?,3,'test','2026-12-01T08:00:00Z')")
+        .bind(id)
+        .bind(value)
+        .bind(value / 3.0)
+        .bind(value * 3.0)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+fn health_change(s: &Session, key: &[u8; 32], row: Value, parent: Option<String>) -> Change {
+    let id = row["id"].as_str().unwrap().to_string();
+    let op = uuid::Uuid::new_v4().to_string();
+    let body = json!({"v":1,"operation_id":op,"parent_revision":parent,"deleted":false,"table":"health_days","row":row});
+    Change {
+        sequence: 1,
+        resolved_revisions: Vec::new(),
+        object_id: id.clone(),
+        revision: uuid::Uuid::now_v7().to_string(),
+        parent_revision: parent,
+        kind: "artifact".into(),
+        ciphertext: crypto::seal(
+            key,
+            &aad(s, "artifact", &id),
+            &serde_json::to_vec(&body).unwrap(),
+        )
+        .unwrap(),
+        deleted: false,
+        operation_id: Some(op),
+    }
+}
+
+#[tokio::test]
+async fn a_real_number_leaves_the_outbox_with_every_digit() {
+    let pool = health_device().await;
+    insert_weight(&pool, HID, THIRD).await;
+    let rows = outbox_rows(&pool, HID).await;
+    assert_eq!(rows.len(), 1);
+    let body: Value = serde_json::from_str(&rows[0].get::<String, _>("body")).unwrap();
+    // Not one digit lost: the number a peer reads is the number stored here.
+    assert_eq!(
+        body["row"]["value"].as_f64().unwrap().to_bits(),
+        THIRD.to_bits()
+    );
+    assert_eq!(
+        body["row"]["high"].as_f64().unwrap().to_bits(),
+        (THIRD * 3.0).to_bits()
+    );
+    // ...and the form older devices wrote is the same number to fifteen digits.
+    let old = as_written_by_1_97(&body);
+    assert_eq!(old["row"]["value"].as_f64().unwrap(), 0.3);
+}
+
+/// A row 1.97.x already sent, a trigger reinstalled by the new version, an
+/// update that changes nothing: no second revision leaves.
+#[tokio::test]
+async fn updating_to_the_new_engine_resends_no_row_already_sent() {
+    let pool = health_device().await;
+    insert_weight(&pool, HID, THIRD).await;
+    query("DELETE FROM account_sync_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    set_head(&pool, HID, &uuid::Uuid::new_v4().to_string(), "artifact").await;
+    // The version change replaces every trigger (their text changed).
+    query("DELETE FROM schema_migrations WHERE name='account_sync_triggers'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    install(&pool).await.unwrap();
+    // The sweep that queues what never left skips what has a head.
+    enqueue_existing(&pool, "health_days", "1=1").await.unwrap();
+    // A write that changes no column that travels.
+    query("UPDATE health_days SET value=value, source=source WHERE id=?")
+        .bind(HID)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(outbox_rows(&pool, HID).await.is_empty());
+}
+
+/// Two devices on two versions, the row travelling both ways: each applies
+/// the other's form, nothing echoes back, and the pair settles.
+#[tokio::test]
+async fn two_devices_on_two_versions_do_not_send_a_row_back_and_forth() {
+    let head = health_device().await;
+    let old = health_device().await;
+    let s = session_fixture();
+    let key = [9; 32];
+    insert_weight(&head, HID, THIRD).await;
+    let sent: Value =
+        serde_json::from_str(&outbox_rows(&head, HID).await[0].get::<String, _>("body")).unwrap();
+    // The head device's row reaches the 1.97.x device (whole digits).
+    let first = health_change(&s, &key, sent["row"].clone(), None);
+    apply_change(&old, &s, &key, &first).await;
+    // The 1.97.x device edits, and writes its own form: fifteen digits.
+    query("UPDATE health_days SET samples=4 WHERE id=?")
+        .bind(HID)
+        .execute(&old)
+        .await
+        .unwrap();
+    let answered: Value = serde_json::from_str(
+        &outbox_rows(&old, HID)
+            .await
+            .last()
+            .unwrap()
+            .get::<String, _>("body"),
+    )
+    .unwrap();
+    let answer = health_change(
+        &s,
+        &key,
+        as_written_by_1_97(&answered)["row"].clone(),
+        Some(first.revision.clone()),
+    );
+    query("DELETE FROM account_sync_outbox")
+        .execute(&head)
+        .await
+        .unwrap();
+    apply_change(&head, &s, &key, &answer).await;
+    // Nothing the head device applied queued itself again.
+    assert!(outbox_rows(&head, HID).await.is_empty());
+    let (value, samples): (f64, i64) = query("SELECT value,samples FROM health_days WHERE id=?")
+        .bind(HID)
+        .fetch_one(&head)
+        .await
+        .map(|r| (r.get("value"), r.get("samples")))
+        .unwrap();
+    assert_eq!(samples, 4);
+    assert!((value - THIRD).abs() < 1e-15);
+}
+
+/// The one place the form could matter: two devices changed the row at the
+/// same time to the same thing. The head device holds every digit, the other
+/// sent fifteen. It is one row, and it settles without a person.
+#[tokio::test]
+async fn an_identical_row_in_two_forms_settles_without_review() {
+    let pool = health_device().await;
+    let s = session_fixture();
+    let key = [5; 32];
+    insert_weight(&pool, HID, THIRD).await;
+    let local: Value =
+        serde_json::from_str(&outbox_rows(&pool, HID).await[0].get::<String, _>("body")).unwrap();
+    query("DELETE FROM account_sync_outbox")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let conflict = |row: Value| {
+        let change = health_change(&s, &key, row, None);
+        let pool = pool.clone();
+        async move {
+            query("INSERT INTO account_sync_conflicts(id,object_id,kind,ciphertext,parent_revision,operation_id,deleted,created_at) VALUES(?,?,?,?,NULL,?,0,'now')")
+                .bind(&change.revision)
+                .bind(&change.object_id)
+                .bind("artifact")
+                .bind(&change.ciphertext)
+                .bind(&change.operation_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            query("SELECT * FROM account_sync_conflicts WHERE id=?")
+                .bind(&change.revision)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let same_old_form = conflict(as_written_by_1_97(&local)["row"].clone()).await;
+    assert!(conflict_matches_local(&pool, &s, &key, &same_old_form)
+        .await
+        .unwrap());
+    let same_new_form = conflict(local["row"].clone()).await;
+    assert!(conflict_matches_local(&pool, &s, &key, &same_new_form)
+        .await
+        .unwrap());
+    // A real difference, even a small one, is still a conflict.
+    let mut other = local["row"].clone();
+    other["value"] = json!(0.3001);
+    let different = conflict(other).await;
+    assert!(!conflict_matches_local(&pool, &s, &key, &different)
+        .await
+        .unwrap());
+}
