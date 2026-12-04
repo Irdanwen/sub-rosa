@@ -249,6 +249,35 @@ pub(super) async fn delete_locally(
                 .execute(&mut *conn)
                 .await?;
         }
+        // An image of a note left the account. The file stays: whether this
+        // device still needs it is a question for its own notes, answered by
+        // `crate::note_assets::collect` (ADR-0171). A download of it under
+        // way stops, and a pending upload of the same record is moot.
+        "note_assets" => {
+            let manifests: Vec<String> =
+                query("SELECT id FROM account_file_manifests WHERE artifact_id=?")
+                    .bind(id)
+                    .fetch_all(&mut *conn)
+                    .await?
+                    .into_iter()
+                    .map(|row| row.get("id"))
+                    .collect();
+            for manifest in manifests {
+                query("DELETE FROM account_file_downloads WHERE manifest_id=?")
+                    .bind(&manifest)
+                    .execute(&mut *conn)
+                    .await?;
+                queue_removed_file(conn, "staging", format!("{manifest}.part"), &now).await?;
+            }
+            query("DELETE FROM account_file_uploads WHERE artifact_id=?")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+            query("DELETE FROM note_assets WHERE id=?")
+                .bind(id)
+                .execute(&mut *conn)
+                .await?;
+        }
         "account_session_folders" => super::session_folders::delete_locally(conn, id).await?,
         // A connector is deleted by its object, and what this device kept
         // about it goes with it, as its own removal would take it. Its

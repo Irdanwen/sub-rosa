@@ -6,6 +6,7 @@ pub mod conversations;
 pub mod crypto;
 mod files;
 pub mod login;
+mod note_assets;
 pub mod pairing;
 pub mod publications;
 mod saved_items;

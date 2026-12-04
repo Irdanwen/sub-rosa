@@ -205,6 +205,47 @@ chat composer as a markdown quote, taken once by whichever composer is on
 screen or mounts next. It changes nothing in the note.
 _Avoid_: share selection, send to chat.
 
+**Note image** (image de note):
+A picture placed in a note body, written `![caption](note-asset:<id>)` with an
+optional `{width=N%}`. The **note asset** is its file, named by its content
+and kept for as long as a note on the device cites it, "Recently deleted"
+included (ADR-0171). A note image that has not reached this device yet says
+so; it is never a broken image.
+_Avoid_: attachment (that is a file given to the assistant), artifact (that is
+a Studio gallery file), media (that is Studio's generated media).
+
+**Callout** (encadré):
+A quote that says what kind of thing it holds: info, tip, important, warning
+or caution, written `> [!NOTE]` and so on. The kind is carried by its label,
+never by colour alone.
+_Avoid_: alert, admonition, banner (that is the app's notice strip).
+
+**Collapsible** (dépliable):
+A summary line and the blocks it hides, written
+`<details><summary>…</summary> … </details>`. Open or closed is the reader's
+state and is not stored.
+_Avoid_: accordion, toggle (that is a switch in Settings).
+
+**Columns** (colonnes):
+Blocks side by side, written `:::columns`, one `:::column` per column, each
+closed by `:::`. On a phone they read one under the other.
+_Avoid_: layout, grid.
+
+**Page break** (saut de page):
+Where a printed or exported note starts a new page, written
+`<!-- pagebreak -->`. On screen it is a quiet line.
+_Avoid_: divider (that is the horizontal rule, `---`).
+
+**Table of contents** (sommaire):
+`[[toc]]` on a line of its own: the note's headings, read off the note each
+time it is shown. It stores nothing.
+_Avoid_: outline, index (that is search's).
+
+**Link card** (carte de lien):
+A link given a line of its own, `<https://…>`, shown as a card with its host.
+Nothing is fetched to fill it.
+_Avoid_: embed, preview, unfurl (all promise a fetch that does not happen).
+
 ### Imports (fork)
 
 **Import**:
