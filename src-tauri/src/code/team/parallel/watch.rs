@@ -152,13 +152,7 @@ pub struct Escape {
 impl Escape {
     #[must_use]
     pub fn sentence(&self) -> String {
-        let names = self
-            .names
-            .iter()
-            .take(10)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
+        let names = super::named::listed(&self.names, 10);
         match self.place.as_str() {
             "main" => crate::tr!(
                 "The turn wrote outside its tree, in your folder ({names}).",

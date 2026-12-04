@@ -136,6 +136,8 @@ pub struct Script {
     pub declared: Mutex<std::collections::HashMap<String, String>>,
     /// Whether each case the seats were asked was a confidential team's.
     pub private_cases: Mutex<Vec<bool>>,
+    /// Makes `case` forget the confidential flag, as a careless implementation would.
+    pub unflagged_cases: Mutex<bool>,
 }
 
 impl Script {
@@ -222,18 +224,20 @@ impl Effects for Script {
         !*self.no_runtime_place.lock().unwrap()
     }
 
-    async fn case(&self, _work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {
+    async fn case(&self, work: &Work<'_>, _control: &Controlled) -> Result<Case, String> {
         let extra = *self.evidence_chars.lock().unwrap();
-        Ok(Case {
-            system: "You judge.".into(),
-            user: format!("Evidence: {}", "e".repeat(extra)),
-            private_only: false,
-        })
+        // A faulty implementation that forgets the flag, for the loop's own check.
+        let private_only = work.private_only && !*self.unflagged_cases.lock().unwrap();
+        Ok(Case::new(
+            "You judge.",
+            format!("Evidence: {}", "e".repeat(extra)),
+            private_only,
+        ))
     }
 
     async fn judge(&self, models: &[String], case: &Case) -> Judged {
         *self.judge_calls.lock().unwrap() += 1;
-        self.private_cases.lock().unwrap().push(case.private_only);
+        self.private_cases.lock().unwrap().push(case.private_only());
         self.judge_models.lock().unwrap().push(models.to_vec());
         let held = self
             .judged

@@ -157,11 +157,7 @@ async fn the_other_team_is_not_held_to_it() {
 async fn the_apps_judge_sends_nothing_to_a_model_not_declared_private_in_a_confidential_case() {
     let fx = AppEffects::without_app();
     let models = vec!["deepseek-v4-pro".to_string(), "grok-4-7".to_string()];
-    let case = Case {
-        system: "You judge.".into(),
-        user: "Evidence.".into(),
-        private_only: true,
-    };
+    let case = Case::new("You judge.", "Evidence.", true);
     let judged = super::drive::Effects::judge(&fx, &models, &case).await;
     assert_eq!(judged.seats.len(), 2);
     assert!(
@@ -180,11 +176,7 @@ async fn the_apps_judge_sends_nothing_to_a_model_not_declared_private_in_a_confi
 
 #[test]
 fn the_barrier_is_asked_before_each_call_and_only_of_a_confidential_case() {
-    let case = |private_only| Case {
-        system: String::new(),
-        user: String::new(),
-        private_only,
-    };
+    let case = |private_only| Case::new("", "", private_only);
     let declares = |model: &str| match model {
         "a" => Some("private".to_string()),
         "b" => Some("e2ee".to_string()),

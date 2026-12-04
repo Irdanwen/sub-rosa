@@ -146,6 +146,9 @@ pub struct Work<'a> {
     pub base_tree: Option<&'a str>,
     /// The print of the adopted batch, once adopted.
     pub batch: Option<&'a str>,
+    /// The team is confidential: what `Effects::case` hands to
+    /// `Case::new`, which has no default (audit of 2026-12-04, B10).
+    pub private_only: bool,
 }
 
 /// What the check author's reply became.
@@ -628,6 +631,7 @@ async fn run_step<E: Effects>(pool: &SqlitePool, fx: &E, snapshot: &Snapshot, st
         builder_model: row.model_of("builder").unwrap_or_default(),
         base_tree: base_tree.as_deref(),
         batch: batch.as_deref(),
+        private_only: row.composition == roles::CONFIDENTIAL,
     };
     let note = |role: &'static str, outcome: Outcome, detail: Value| {
         let intent = Intent {
@@ -1156,11 +1160,18 @@ async fn seats<E: Effects>(
             failing: String::new(),
             report: Value::Null,
         });
-    let mut case = match fx.case(work, &controlled).await {
+    let case = match fx.case(work, &controlled).await {
         Ok(case) => case,
         Err(why) => return Flow::Stop(format!("The evidence could not be gathered: {why}")),
     };
-    case.private_only = private_only;
+    // The effects built the case with the flag the loop gave them. One that
+    // lowers it is a bug, and a confidential team never reserves on it.
+    if private_only && !case.private_only() {
+        return Flow::Stop(
+            "The evidence was made without the confidential flag of this team: nothing was asked."
+                .into(),
+        );
+    }
     let estimates = verdict::estimates(&prices, case.chars());
     let wanted = verdict::reservation(&estimates);
     let line = match ledger::intend(
@@ -1384,6 +1395,7 @@ async fn resume_line<E: Effects>(
                 builder_model: snapshot.row.model_of("builder").unwrap_or_default(),
                 base_tree: line.detail["baseTree"].as_str(),
                 batch: None,
+                private_only: snapshot.row.composition == roles::CONFIDENTIAL,
             };
             if line.reply.trim().is_empty() {
                 Outcome::Silent

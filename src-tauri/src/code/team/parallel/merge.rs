@@ -67,6 +67,9 @@ pub enum Sent {
     NotReady,
 }
 
+/// How many files a merge's sentence names before it counts the others.
+const SENTENCE_NAMES: usize = 20;
+
 impl Sent {
     #[must_use]
     pub fn code(&self) -> &'static str {
@@ -88,14 +91,7 @@ impl Sent {
     /// The sentence the pilot reads.
     #[must_use]
     pub fn sentence(&self) -> String {
-        let files = |names: &[String]| {
-            names
-                .iter()
-                .take(20)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ")
-        };
+        let files = |names: &[String]| super::named::listed(names, SENTENCE_NAMES);
         match self {
             Self::NotControlled => crate::tr!("The task's control is not over: nothing was merged."),
             Self::Conflict(names) => crate::tr!(

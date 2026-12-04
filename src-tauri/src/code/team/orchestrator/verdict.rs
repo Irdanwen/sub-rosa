@@ -41,17 +41,38 @@ pub struct Judged {
 
 /// The text each seat is sent: made once, from the evidence, BEFORE the
 /// reservation, so that what is reserved is the call's real length.
+///
+/// Whether the team is confidential is part of the case and has no default:
+/// the only way to make one is [`Case::new`], which asks for it (audit of
+/// 2026-12-04, B10). The field is private to this module, so a literal
+/// `Case { .. }` elsewhere does not compile and nobody can forget the flag.
 #[derive(Clone, Debug)]
 pub struct Case {
     pub system: String,
     pub user: String,
     /// The team is confidential: a seat is asked only if the operator
-    /// declares its model private (set by the loop, which knows the
-    /// composition).
-    pub private_only: bool,
+    /// declares its model private.
+    private_only: bool,
 }
 
 impl Case {
+    /// A case. `private_only` is what the loop knows of the composition
+    /// ([`super::drive::Work::private_only`]).
+    #[must_use]
+    pub fn new(system: impl Into<String>, user: impl Into<String>, private_only: bool) -> Self {
+        Self {
+            system: system.into(),
+            user: user.into(),
+            private_only,
+        }
+    }
+
+    /// Whether the team is confidential and the seats are held to private models.
+    #[must_use]
+    pub fn private_only(&self) -> bool {
+        self.private_only
+    }
+
     #[must_use]
     pub fn chars(&self) -> usize {
         self.system.len() + self.user.len()
@@ -77,7 +98,8 @@ pub fn held_private(
     model: &str,
     privacy: &(dyn Fn(&str) -> Option<String> + Sync),
 ) -> Result<(), String> {
-    if case.private_only && !crate::code::team::roles::declared_private(privacy(model).as_deref()) {
+    if case.private_only() && !crate::code::team::roles::declared_private(privacy(model).as_deref())
+    {
         return Err(not_private_sentence(model));
     }
     Ok(())

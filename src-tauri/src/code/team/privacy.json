@@ -551,5 +551,32 @@
    "privacy": "private",
    "code": true
   }
- }
+ },
+ "notServed": [
+  "claude-opus-4-8-fast",
+  "claude-sonnet-4-5",
+  "e2ee-deepseek-v4-flash",
+  "e2ee-glm-5-2-p",
+  "e2ee-gpt-oss-120b-p",
+  "e2ee-kimi-k2-6",
+  "e2ee-kimi-k3-p",
+  "gemma-4-uncensored",
+  "grok-build-0-1",
+  "hermes-3-llama-3.1-405b",
+  "hy4-preview",
+  "inkling",
+  "kimi-k2-5",
+  "kimi-k2-7-code",
+  "mercury-2",
+  "mercury-2-5",
+  "minimax-m25",
+  "minimax-m27",
+  "nvidia-nemotron-3-nano-30b-a3b",
+  "qwen3-235b-a22b-thinking-2507",
+  "qwen3-5-9b",
+  "xiaomi-mimo-v2-5",
+  "zai-org-glm-4.7-flash",
+  "zai-org-glm-5",
+  "zai-org-glm-5-1"
+ ]
 }

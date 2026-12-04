@@ -37,6 +37,7 @@
 pub mod clean;
 pub mod layout;
 pub mod merge;
+pub mod named;
 pub mod rows;
 pub mod schedule;
 pub mod trees;
@@ -56,6 +57,8 @@ mod tests_pass2;
 mod tests_pass3;
 #[cfg(test)]
 mod tests_pass4;
+#[cfg(test)]
+mod tests_pass5;
 #[cfg(test)]
 mod tests_support;
 

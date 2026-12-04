@@ -349,9 +349,9 @@ impl Effects for AppEffects {
         let evidence =
             crate::council::evidence::gather(work.tree, work.base_tree, work.mandate_id, &data)
                 .await;
-        Ok(Case {
-            system: "You judge one task of a team against its objective, on the evidence given and nothing else. A criterion with no evidence is not held.".into(),
-            user: format!(
+        Ok(Case::new(
+            "You judge one task of a team against its objective, on the evidence given and nothing else. A criterion with no evidence is not held.",
+            format!(
                 "Task: {}\nObjective: {}\nInterface: {}\nControl: {} {}\n\nEvidence ({}):\n{}\n\nAnswer with one JSON object {{\"held\": true or false, \"why\": \"one sentence\"}}.",
                 work.card.title,
                 work.card.objective,
@@ -361,8 +361,8 @@ impl Effects for AppEffects {
                 evidence.kind,
                 evidence.text
             ),
-            private_only: false,
-        })
+            work.private_only,
+        ))
     }
 
     async fn judge(&self, models: &[String], case: &Case) -> Judged {

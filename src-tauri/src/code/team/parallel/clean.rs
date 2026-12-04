@@ -127,30 +127,15 @@ pub fn ignored_files(data: &Path, row: &TreeRow) -> Vec<String> {
 /// How many ignored files the sentence names.
 const IGNORED_NAMED: usize = 10;
 
-/// The sentence the card's log keeps about ignored files the cleanup erases.
+/// The sentence the card's log keeps about ignored files the cleanup erases:
+/// ten named, then the others counted (audit of C7.7, pass 3, B2: the person
+/// is never told fewer than were erased).
 #[must_use]
 pub fn ignored_sentence(names: &[String]) -> String {
-    let files = names
-        .iter()
-        .take(IGNORED_NAMED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    // Past the ones named, the sentence says how many others went (audit of
-    // C7.7, pass 3, B2): the person is never told fewer than were erased.
-    let more = names.len().saturating_sub(IGNORED_NAMED);
-    if more == 0 {
-        crate::tr!(
-            "This task made files your repository ignores ({files}). They are not merged, and clearing its tree erased them: make them again in your folder if you need them.",
-            files = files
-        )
-    } else {
-        crate::tr!(
-            "This task made files your repository ignores ({files}, and {more} more). They are not merged, and clearing its tree erased them: make them again in your folder if you need them.",
-            files = files,
-            more = more
-        )
-    }
+    crate::tr!(
+        "This task made files your repository ignores ({files}). They are not merged, and clearing its tree erased them: make them again in your folder if you need them.",
+        files = super::named::listed(names, IGNORED_NAMED)
+    )
 }
 
 /// Says it in the card's log (best effort: a failure here never stops

@@ -840,8 +840,12 @@ session seats (lead, builder, check author) were held to it at each turn
   of a confidential team is not declared private by the effects
   (`Effects::privacy`, whose default declares nothing: an effect that says
   nothing is held closed). The case the seats are sent carries `private_only`,
-  and the app's `judge` asks `verdict::held_private` BEFORE EACH CALL, so a model
-  that lost its declaration between the reservation and the call is not asked. The
+  and the app's `judge` asks `verdict::held_private` BEFORE EACH CALL. What it
+  reads is `AppEffects.privacy`, taken once by `AppEffects::priced`, which each
+  report of a turn builds anew: the declaration is fresh per piloting, not per
+  call (corrected on 2026-12-04, pass 5, B11: the first wording claimed per call).
+  What the barrier at the call holds is the case itself: a model the loop never
+  checked, or a case flagged by another caller than the loop. The
   objection seat is not asked by the loop today (C7.3, pass 5): when it is, it
   goes through the same function.
 - **The surface says a seat was replaced (B5).** A `Seat` of the roster carries
@@ -872,3 +876,46 @@ session seats (lead, builder, check author) were held to it at each turn
   and a model added since is "unknown" to the file check. The objection seat has no
   call to hold. A pin that was saved before this change on a model that is not
   private is refused at the next roster, not erased.
+
+## Addendum 2026-12-04: the fifth pass (low defects of the fourth audit)
+
+The fourth audit (9.3 out of 10, no medium or high defect) left low ones. None
+changes a decision above; each is closed with a test, and a mutant that the test kills.
+
+- **B9, the property no longer reads the code it tests.** `roles_pass5_tests.rs`
+  seats a confidential roster over 40 000 random catalogs (absent models, hostile
+  declarations such as `Private`, `private `, `E2EE`, hostile pins) and reads each seated
+  model's declaration in the test's own table, never through `Catalog::is_private`.
+  A second test serves every candidate with no declaration and demands no roster:
+  a model the live catalog is silent about is never read as private from the frozen table.
+- **B10, the confidential flag has no open default.** `verdict::Case` keeps
+  `private_only` private to its module and is made by `Case::new(system, user,
+  private_only)`; `Work` carries the flag the loop knows of the composition, so
+  `Effects::case` passes it on rather than inventing one. A literal `Case { .. }`
+  elsewhere does not compile, a test reads the sources for one, and the loop still
+  stops, before any reservation, on a case whose flag is lower than its team's.
+- **B11, no model call outside the barrier.** `orchestrator/pass5_tests.rs` reads the
+  non-test sources of `code::team` and fails unless (a) the only call of a model that is
+  not a session is `completion_counted` in `AppEffects::judge`, after `held_private`;
+  (b) the only `operator.run(` is in `make_turn`, after the turn gate; (c) the only
+  `.judge(` is the loop's, after its seat and flag checks. An objection seat wired
+  tomorrow without the guard turns this red. The sentence above on the freshness of the
+  barrier is corrected.
+- **B7, no list is cut without its count.** `parallel/named.rs` is the one way a sentence
+  names files: the first N, then "and N more" (one other in the singular), in the six
+  languages. The merge sentences (`Conflict`, `Dirty`, `Driver`, and also `Changed` and
+  `RulesChanged`), the watch's escapes and the ignored files all use it.
+- **B12, "no longer declared private" is not "no longer served".** `Seat` carries
+  `plannedReason` (`not_served` or `not_private`) next to `planned`, and the start of a
+  team says each in the six languages. The singular of one other file is said as one
+  ("et 1 autre", "e un altro"), no longer "et 1 autres".
+- **B14, the privacy file is regenerated, not hand-kept.** `scripts/code-team-privacy.mjs`
+  rewrites `privacy.json` from the operator's public catalog (a GET, no key; `--check`
+  compares, `--from` reads a saved answer). The file now lists in `notServed` the 25 models
+  of the family table the catalog does not serve (none is, on 2026-12-04, so none can be
+  completed with a declaration), and `privacy_file_covers_every_family_model` holds the
+  two files together. The 24 models the catalog serves that the family table does not place
+  (for instance `e2ee-kimi-k3-1-pro-p`) are never seated: an unplaced family is refused by
+  `check_composition`; adding them is a decision on their family, left to the file's owner.
+- **Left to the merge with `feat/code-p7-headless` (B8).** `HeadlessEffects` must implement
+  `Effects::privacy` from its own catalog and build its `Case` with `Case::new(.., work.private_only)`.

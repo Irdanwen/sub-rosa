@@ -133,6 +133,10 @@ struct PrivacyFile {
     #[serde(rename = "source")]
     _source: String,
     models: BTreeMap<String, PrivacyEntry>,
+    /// The family table's models the catalog did not serve on `checkedAt`
+    /// (`scripts/code-team-privacy.mjs` writes them).
+    #[serde(rename = "notServed")]
+    _not_served: Vec<String>,
 }
 
 static PRIVACY: LazyLock<BTreeMap<String, PrivacyEntry>> = LazyLock::new(|| {
@@ -538,6 +542,14 @@ impl Roles {
             if let Some(first) = found.models.get(role).and_then(|seats| seats.get(index)) {
                 if *first != seat.model {
                     seat.planned = Some(first.clone());
+                    // Served but not declared private: the confidentiality, not the
+                    // catalog, is why the first model stands down.
+                    seat.planned_reason =
+                        Some(if catalog.serves(first) && !catalog.is_private(first) {
+                            "not_private"
+                        } else {
+                            "not_served"
+                        });
                 }
             }
         }
@@ -574,6 +586,12 @@ pub struct Seat {
     /// pinned one, which is never replaced.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub planned: Option<String>,
+    /// Why: `not_served` (the operator no longer serves the first model) or
+    /// `not_private` (it still serves it, but no longer declares it private,
+    /// and this team is confidential). Present exactly when `planned` is
+    /// (audit of 2026-12-04, B12).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub planned_reason: Option<&'static str>,
 }
 
 impl Roster {
@@ -590,6 +608,7 @@ impl Roster {
                     model: model.clone(),
                     family: family_of(model).unwrap_or(UNKNOWN_FAMILY).to_string(),
                     planned: None,
+                    planned_reason: None,
                 });
             }
         }
@@ -622,6 +641,7 @@ impl Roster {
                 model: model.clone(),
                 family: family_of(model).unwrap_or(UNKNOWN_FAMILY).to_string(),
                 planned: None,
+                planned_reason: None,
             })
             .collect();
         Self {
@@ -950,6 +970,9 @@ fn check_composition(roles: &Roles, composition: &Composition) -> Result<(), App
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "roles_pass5_tests.rs"]
+mod pass5_tests;
 #[cfg(test)]
 #[path = "roles_tests.rs"]
 mod tests;

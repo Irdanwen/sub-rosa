@@ -28,16 +28,19 @@ const state: {
   view: TeamView | null;
   quote?: typeof LAB_QUOTE;
   planned?: Record<string, string>;
+  plannedReason?: Record<string, string>;
 } = { view: null };
 
 function mount(
   scenario: TeamScenario | null,
   quote?: typeof LAB_QUOTE,
   planned?: Record<string, string>,
+  plannedReason?: Record<string, string>,
 ) {
   state.view = scenario ? labTeamView(scenario) : null;
   state.quote = quote;
   state.planned = planned;
+  state.plannedReason = plannedReason;
   lab = installLabBridge(teamHandlers(state));
   return render(<TeamSurface mandateId={TEAM_MANDATE} />);
 }
@@ -204,6 +207,41 @@ describe("the start", () => {
       "kimi-k2-7-code takes this seat: kimi-k3-1-pro is not served any more.",
     );
     expect(screen.getAllByRole("note")).toHaveLength(1);
+  });
+
+  it("says a first model that is still served but no longer declared private apart from one that is gone", async () => {
+    mount(null, undefined, { builder_1: "kimi-k3-1-pro" }, { builder_1: "not_private" });
+    const note = await screen.findByRole("note");
+    expect(note.textContent).toBe(
+      "kimi-k2-7-code takes this seat: kimi-k3-1-pro is no longer declared private by the operator.",
+    );
+    expect(note.textContent).not.toContain("not served");
+  });
+
+  it("says the replaced seat in every language, the confidentiality reason apart", async () => {
+    const sentences = new Set<string>();
+    try {
+      for (const [locale, reason, expected] of [
+        ["fr", "not_served", "n'est plus servi"],
+        ["fr", "not_private", "n'est plus déclaré privé"],
+        ["de", "not_private", "nicht mehr als privat"],
+        ["es", "not_private", "ya no está declarado privado"],
+        ["it", "not_private", "non è più dichiarato privato"],
+        ["pt-BR", "not_private", "não é mais declarado privado"],
+      ] as const) {
+        applyLocale(locale);
+        mount(null, undefined, { builder_1: "kimi-k3-1-pro" }, { builder_1: reason });
+        const note = await screen.findByRole("note");
+        expect(note.textContent, `${locale} ${reason}`).toContain(expected);
+        expect(note.textContent).toContain("kimi-k3-1-pro");
+        expect(note.textContent).not.toContain("{");
+        sentences.add(note.textContent ?? "");
+        cleanup();
+      }
+    } finally {
+      applyLocale("en");
+    }
+    expect(sentences.size).toBe(6);
   });
 
   it("says nothing of a seat that runs the model the team ships", async () => {
