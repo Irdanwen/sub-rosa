@@ -26,6 +26,7 @@ import {
 import { StudioHome } from "./home/StudioHome";
 import { PortalHost } from "../ui/PortalHost";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRendersInFlight } from "../../lib/studio/media-jobs-live";
 import { recoverableView } from "../../app/recoverable-view";
 import type { ChainShot } from "../../lib/studio/chain";
 import { supportsBackgroundRemoval } from "../../lib/studio/catalog";
@@ -130,8 +131,7 @@ export function StudioView() {
         : { place: location };
   const { catalog, error, loading, retry } = useMediaCatalog();
   // Synchronous renders write no job row; the desk that runs one says so.
-  const [localWorking, setLocalWorking] = useState(0);
-  const running = useStudioRunningCount(localWorking);
+  const running = useStudioRunningCount(useRendersInFlight());
   const openGallery = useCallback(() => go({ place: "gallery" }), [go]);
 
   // A shot chain on its way to the montage: the video studio hands over the
@@ -300,7 +300,6 @@ export function StudioView() {
         catalogLoading={loading}
         catalogError={error}
         onRetryCatalog={retry}
-        onWorking={setLocalWorking}
       />
     ) : tab === "gallery" ? (
       // The gallery reads files on this device and needs no model catalog:
@@ -345,7 +344,6 @@ export function StudioView() {
           catalog={catalog}
           tool={imageTool}
           tools={imageTools}
-          onWorking={setLocalWorking}
           onOpenGallery={openGallery}
         />
       )

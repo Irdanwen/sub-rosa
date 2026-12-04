@@ -8,6 +8,7 @@ import { t } from "../../../lib/i18n";
 import {
   deleteProject,
   LAST_PROJECT_KEY,
+  listArtifactMetadata,
   newProject,
   organizeArtifact,
   type ProjectSummary,
@@ -74,44 +75,71 @@ export function readLastProject(): string | null {
   }
 }
 
-/** Puts a file that was just saved into its project, creating "Untitled
- * project" when the box pointed at a new one, and remembers it as the last
- * project so the projects list opens on it. The membership is written by the
- * native transaction every other filing uses, on the file's metadata and the
- * project's document together. */
+/** The project a render is headed for: the one chosen, or "Untitled project"
+ * made for it. `created` marks one this request made, which goes away again
+ * if nothing ends up in it. */
+export interface FilingTarget {
+  id: string;
+  name: string;
+  created?: { revision: number };
+}
+
+/** The project of one request, made at most once and only when first asked
+ * for: when the render is handed to the queue (so the job row can name it
+ * and Rust can file the picture even if this webview never comes back,
+ * ADR-0170), or else when the picture lands. A render that fails before
+ * either makes no project. */
+export function projectResolver(target: string, projects: readonly ProjectSummary[]) {
+  let pending: Promise<FilingTarget> | undefined;
+  let made: FilingTarget | undefined;
+  return {
+    resolve(): Promise<FilingTarget> {
+      pending ??= (async () => {
+        if (target !== NEW_PROJECT) {
+          const known = projects.find((entry) => entry.id === target);
+          return { id: target, name: known?.name ?? t("Untitled project") };
+        }
+        const saved = await saveProject(newProject(t("Untitled project")), null);
+        made = { id: saved.id, name: saved.name, created: { revision: saved.revision } };
+        return made;
+      })();
+      return pending;
+    },
+    /** The project this request made, if it made one. */
+    made: () => made,
+  };
+}
+
+/** Takes away a project made for a render that never landed in it, or every
+ * failed request would leave an empty "Untitled project" behind. */
+export async function dropUnusedProject(project: FilingTarget | undefined): Promise<void> {
+  if (!project?.created) return;
+  await deleteProject(project.id, project.created.revision).catch(() => undefined);
+}
+
+/** Puts a file that was just saved into its project and remembers it as the
+ * last project, so the projects list opens on it. The membership is written
+ * by the native transaction every other filing uses, on the file's metadata
+ * and the project's document together, starting from what is already
+ * recorded: a queued render was filed by Rust the moment it landed, and the
+ * project's document still gains it here for the readers that look there. */
 export async function fileIntoProject(
   artifactId: string,
-  target: string,
-  projects: readonly ProjectSummary[],
+  project: FilingTarget,
 ): Promise<{ id: string; name: string }> {
-  let project: { id: string; name: string };
-  let created: { id: string; revision: number } | undefined;
-  if (target === NEW_PROJECT) {
-    const saved = await saveProject(newProject(t("Untitled project")), null);
-    project = { id: saved.id, name: saved.name };
-    created = { id: saved.id, revision: saved.revision };
-  } else {
-    const known = projects.find((entry) => entry.id === target);
-    project = { id: target, name: known?.name ?? t("Untitled project") };
-  }
-  try {
-    await organizeArtifact({
-      id: artifactId,
-      title: "",
-      projectIds: [project.id],
-      expectedProjectIds: [],
-      expectedTitle: "",
-    });
-  } catch (cause) {
-    // The project was made for this file alone: without it, it goes too,
-    // or every failed filing would leave an empty "Untitled project".
-    if (created) await deleteProject(created.id, created.revision).catch(() => undefined);
-    throw cause;
-  }
+  const current = (await listArtifactMetadata()).find((entry) => entry.id === artifactId);
+  const members = current?.projectIds ?? [];
+  await organizeArtifact({
+    id: artifactId,
+    title: current?.title ?? "",
+    projectIds: [...new Set([...members, project.id])],
+    expectedProjectIds: members,
+    expectedTitle: current?.title ?? "",
+  });
   try {
     window.localStorage.setItem(LAST_PROJECT_KEY, project.id);
   } catch {
     // Remembering the project is a nicety; the file is filed.
   }
-  return project;
+  return { id: project.id, name: project.name };
 }

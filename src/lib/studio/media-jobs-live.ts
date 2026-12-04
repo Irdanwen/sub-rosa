@@ -11,7 +11,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { MEDIA_JOB_EVENT, type MediaJob } from "./async-job";
 
 function running(job: MediaJob): boolean {
@@ -77,4 +77,45 @@ export function useRunningMediaJobs(): MediaJob[] {
   }, []);
 
   return [...jobs.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+// A synchronous render writes no job row: its only trace is the promise of
+// the surface that asked for it. That promise outlives the surface (the home
+// or the image desk can be left mid-render and the picture still lands), so
+// its count lives here, beside the rows, and not in the surface's state,
+// which went back to zero the moment the surface was left.
+let rendersInFlight = 0;
+const inFlightListeners = new Set<() => void>();
+
+function announceInFlight() {
+  for (const listener of inFlightListeners) listener();
+}
+
+/** Count `count` renders until the returned release is called, once. */
+export function beginRenders(count = 1): () => void {
+  rendersInFlight += count;
+  announceInFlight();
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    rendersInFlight -= count;
+    announceInFlight();
+  };
+}
+
+function subscribeInFlight(listener: () => void): () => void {
+  inFlightListeners.add(listener);
+  return () => {
+    inFlightListeners.delete(listener);
+  };
+}
+
+/** The synchronous renders still on their way, whichever surface asked. */
+export function useRendersInFlight(): number {
+  return useSyncExternalStore(
+    subscribeInFlight,
+    () => rendersInFlight,
+    () => 0,
+  );
 }

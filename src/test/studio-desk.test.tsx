@@ -16,7 +16,15 @@ import { locationOf, savedNameOf, studioPlaceFor } from "../components/studio/st
 import { DockSelectChip } from "../components/studio/stage/DockChip";
 import { ModelPickerChip } from "../components/studio/stage/ModelPicker";
 import { Popover } from "../components/ui/Popover";
+import { useRendersInFlight } from "../lib/studio/media-jobs-live";
 import type { MediaCatalog } from "../lib/studio/types";
+
+/** Records every count the header would read. */
+function InFlightProbe({ seen }: { seen: number[] }) {
+  const count = useRendersInFlight();
+  seen.push(count);
+  return null;
+}
 
 const tauri = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 const studio = vi.hoisted(() => ({
@@ -112,9 +120,12 @@ beforeEach(() => {
 
 describe("the image desk", () => {
   it("opens on the idle canvas, renders onto the scene, and fills the filmstrip", async () => {
-    const onWorking = vi.fn();
+    const counts: number[] = [];
     render(
-      <ImageStudio catalog={catalog()} tool="create" tools={<p>tools</p>} onWorking={onWorking} />,
+      <>
+        <InFlightProbe seen={counts} />
+        <ImageStudio catalog={catalog()} tool="create" tools={<p>tools</p>} />
+      </>,
     );
     expect(screen.getByText("Describe an image. It will appear here.")).toBeInTheDocument();
     expect(await screen.findByRole("region", { name: "Recent" })).toBeInTheDocument();
@@ -136,8 +147,32 @@ describe("the image desk", () => {
         `data:image/png;base64,${PNG}`,
       ),
     );
-    expect(onWorking).toHaveBeenCalledWith(1);
-    expect(onWorking).toHaveBeenLastCalledWith(0);
+    expect(counts).toContain(1);
+    await waitFor(() => expect(counts.at(-1)).toBe(0));
+  });
+
+  it("keeps counting a render after the desk is left, until the picture is in", async () => {
+    let finish: (images: string[]) => void = () => {};
+    studio.generate.mockReset().mockReturnValue(
+      new Promise<string[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const counts: number[] = [];
+    const view = render(
+      <>
+        <InFlightProbe seen={counts} />
+        <ImageStudio catalog={catalog()} tool="create" tools={null} />
+      </>,
+    );
+    await userEvent.type(screen.getByRole("textbox", { name: "Prompt" }), "A red door");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await waitFor(() => expect(counts.at(-1)).toBe(1));
+    // Leaving the desk used to send the bar back to 0 with the render still on its way.
+    view.rerender(<InFlightProbe seen={counts} />);
+    expect(counts.at(-1)).toBe(1);
+    finish([PNG]);
+    await waitFor(() => expect(counts.at(-1)).toBe(0));
   });
 
   it("folds the inspector away and remembers it", async () => {

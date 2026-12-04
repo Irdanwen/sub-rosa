@@ -44,6 +44,11 @@ interface NativeImageJob {
   artifactBytes?: number;
 }
 
+/** The Studio project a queued picture is filed into, asked for only when
+ * the picture is actually queued, so a render answered on the spot makes no
+ * project before it lands. */
+export type ProjectOfRender = () => Promise<string>;
+
 /** Native owns the request and durable polling. Subscribe before queueing so
  * an immediate completion cannot race the listener. On restart the ordinary
  * gallery job reconciliation recovers results without queueing a second edit. */
@@ -51,6 +56,9 @@ export async function nativeQueuedImage(
   base: string,
   body: Record<string, unknown>,
   source = "studio",
+  /** The Studio project the picture belongs to: Rust files it there when
+   * it lands, even if this webview never comes back (ADR-0170). */
+  projectId?: string,
 ): Promise<string> {
   const jobId = crypto.randomUUID();
   claimQueuedImageJob(jobId);
@@ -97,6 +105,7 @@ export async function nativeQueuedImage(
           retrievePath: `${base}/retrieve`,
           urlFields: ["image_url", "url"],
           source,
+          projectId,
         },
       });
     } catch (error) {
@@ -153,6 +162,7 @@ export async function editImage(
   modelId: string,
   prompt: string,
   imageDataUri: string,
+  project?: ProjectOfRender,
 ): Promise<string> {
   const body: Record<string, unknown> = {
     model: modelId,
@@ -161,7 +171,7 @@ export async function editImage(
     safe_mode: false,
   };
   if (isHeavyEditModel(modelId)) {
-    return nativeQueuedImage("/image/edit", body);
+    return nativeQueuedImage("/image/edit", body, "studio", await project?.());
   }
   try {
     const response = await mediaRaw("/image/edit", body);
@@ -172,7 +182,7 @@ export async function editImage(
     return image;
   } catch (syncError) {
     if (isAsyncRetrySignal(syncError)) {
-      return nativeQueuedImage("/image/edit", body);
+      return nativeQueuedImage("/image/edit", body, "studio", await project?.());
     }
     throw syncError;
   }

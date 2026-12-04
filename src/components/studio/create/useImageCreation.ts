@@ -17,6 +17,7 @@ import { MediaError, mediaGet, mediaRaw } from "../../../lib/studio/client";
 import { removeBackground } from "../../../lib/studio/edit-image";
 import { enhanceImagePrompt } from "../../../lib/studio/enhance-prompt";
 import { compareBodies, generateImages } from "../../../lib/studio/generate-image";
+import { beginRenders } from "../../../lib/studio/media-jobs-live";
 import { takeImagePrompt } from "../../../lib/studio/prompt-handoff";
 import { estimateRenderMs, rememberRenderMs, renderEtaKey } from "../../../lib/studio/render-eta";
 import type { MediaCatalog, StudioArtifact } from "../../../lib/studio/types";
@@ -29,13 +30,9 @@ export type ImageFormat = "png" | "webp" | "jpeg";
 export function useImageCreation({
   catalog,
   tool,
-  onWorking,
 }: {
   catalog: MediaCatalog;
   tool: "create" | "upscale" | "cutout";
-  /** How many renders this desk has in flight: a synchronous image writes no
-   * job row, so the header learns of it from here. */
-  onWorking?: (count: number) => void;
 }) {
   const generateModels = useMemo(() => imageGenerationModels(catalog), [catalog]);
   const [modelId, setModelId] = useState(() => defaultImageModel(catalog)?.id ?? "");
@@ -130,10 +127,6 @@ export function useImageCreation({
         : variants
       : 1
     : 0;
-  useEffect(() => {
-    onWorking?.(inFlight);
-  }, [inFlight, onWorking]);
-  useEffect(() => () => onWorking?.(0), [onWorking]);
 
   /** Start the clock: the veil shows it, and the estimate is this machine's
    * median for this kind of render. */
@@ -173,6 +166,9 @@ export function useImageCreation({
     if (!model || !prompt.trim() || busy) return;
     setBusy(true);
     setError(undefined);
+    // A synchronous image writes no job row: the header counts it from here,
+    // for as long as the request lives, even once the desk is left.
+    const release = beginRenders(comparing ? compareModels.length + 1 : variants);
     const timer = beginWait(renderEtaKey("image", model.id), `${model.id}${prompt}`);
     try {
       // Optional AI pass that expands the prompt before generation. Best
@@ -250,6 +246,7 @@ export function useImageCreation({
     } finally {
       setWait(undefined);
       setBusy(false);
+      release();
     }
   }, [
     model,
@@ -279,6 +276,7 @@ export function useImageCreation({
     if (!source || busy) return;
     setBusy(true);
     setError(undefined);
+    const release = beginRenders();
     const timer = beginWait(
       renderEtaKey("upscale", `x${upscaleScale}`),
       source.slice(-64),
@@ -305,6 +303,7 @@ export function useImageCreation({
     } finally {
       setWait(undefined);
       setBusy(false);
+      release();
     }
   }, [source, busy, upscaleScale, upscaleEnhance, registerResults, beginWait, landResult]);
 
@@ -312,6 +311,7 @@ export function useImageCreation({
     if (!source || busy) return;
     setBusy(true);
     setError(undefined);
+    const release = beginRenders();
     const timer = beginWait(
       renderEtaKey("cutout", "background-remover"),
       source.slice(-64),
@@ -327,6 +327,7 @@ export function useImageCreation({
     } finally {
       setWait(undefined);
       setBusy(false);
+      release();
     }
   }, [source, busy, registerResults, beginWait, landResult]);
 

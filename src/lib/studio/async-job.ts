@@ -228,6 +228,9 @@ export interface StartJobOptions {
   parentHandoffSeconds?: number;
   /** The quote accepted for this render, in credits, for chain totals. */
   costCredits?: number;
+  /** The Studio project the render belongs to: Rust files it there when it
+   * lands, even with the webview frozen (ADR-0170). */
+  projectId?: string;
 }
 
 function startedAtOf(job: MediaJob): number {
@@ -281,6 +284,7 @@ async function queueAndHandOff(options: StartJobOptions): Promise<MediaJob> {
       parentArtifactId: options.parentArtifactId,
       parentHandoffSeconds: options.parentHandoffSeconds,
       costCredits: options.costCredits,
+      projectId: options.projectId,
     },
   });
 }

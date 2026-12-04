@@ -32,16 +32,12 @@ export function ImageStudio({
   catalog,
   tool,
   tools,
-  onWorking,
   onOpenGallery,
 }: {
   catalog: MediaCatalog;
   tool: "create" | "upscale" | "cutout";
   /** The tool switch, drawn above the scene. */
   tools: React.ReactNode;
-  /** How many renders this desk has in flight: a synchronous image writes no
-   * job row, so the header learns of it from here. */
-  onWorking?: (count: number) => void;
   onOpenGallery?: () => void;
 }) {
   const {
@@ -111,7 +107,7 @@ export function ImageStudio({
     newestThumb,
     recallNewest,
     sceneResult,
-  } = useImageCreation({ catalog, tool, onWorking });
+  } = useImageCreation({ catalog, tool });
   const idle =
     tool === "create"
       ? {
