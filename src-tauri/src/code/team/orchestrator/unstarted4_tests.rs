@@ -443,7 +443,8 @@ fn the_causes_the_app_knows_are_catalog_sentences_and_only_the_folder_does_not_p
     assert!(!locked.permanent);
     assert!(!locked.kind.bounded());
     assert_eq!(locked.why, "Another run is using the team's data folder.");
-    assert!(!causes::of("The run lock could not be taken: busy").permanent);
+    // A lock that cannot be taken at all is no wait (pass 6, D1).
+    assert!(causes::of("The run lock could not be taken: busy").permanent);
     let runtime = causes::of("Hermes backend did not become ready: refused");
     assert!(!runtime.permanent);
     // B4: a runtime that never launches is bounded like a refusal.

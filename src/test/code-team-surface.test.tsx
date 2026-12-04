@@ -506,6 +506,22 @@ describe("on the phone", () => {
     expect(container.querySelector("button, textarea, input, a")).toBeNull();
   });
 
+  it("says a turn given up on did not start on the phone too, as the desktop does (pass 6, D4)", () => {
+    const digest = labTeamDigest("answer");
+    const task = { ...digest.tasks[0], phase: "code", outcome: "unstarted" };
+    const { container } = render(<TeamPhone team={{ ...digest, tasks: [task] }} />);
+    expect(container.textContent ?? "").toMatch(/Did not start/);
+    expect(container.textContent ?? "").not.toMatch(/Nothing readable/);
+    expect(outcomeLabel("unstarted")).toBe(outcomeLabel("silent", true));
+  });
+
+  it("reads a line only whole, with its neverStarted flag (pass 6, D3)", () => {
+    const view = labTeamView("working");
+    expect(parseTeamView(view)).not.toBeNull();
+    const { neverStarted: _flag, ...bare } = view.lines[0];
+    expect(parseTeamView({ ...view, lines: [bare, ...view.lines.slice(1)] })).toBeNull();
+  });
+
   it("shows nothing of a digest from a later build, and says so", () => {
     render(
       <TeamPhone

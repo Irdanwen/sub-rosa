@@ -608,3 +608,59 @@ What was decided:
    connection, a cut stream, a runtime that hangs) are not adopted: they need
    fixture scenarios and a settable deadline in the operator, which this pass
    did not add.
+
+## Addendum 2026-12-04: the audit of pass 5, answered (C7.6 pass 6)
+
+The audit gave 9,4 with five low defects (D1 to D5) and no medium or high one.
+What was decided:
+
+1. **A lock that cannot be taken is bounded, and says why (D1).** Every
+   refusal to TAKE the run lock (the lock's folder that cannot be made, the lock
+   file that cannot be opened, `flock` failing for any reason but "held") now
+   begins with one form (`RunLock`'s `LOCK_FAILED`), where only the last of them
+   did. The loop reads it as its own cause (`lock`, its own counter
+   `tries_lock`), permanent like a folder the agent writes: three tries, then it
+   stops with "The team cannot take the lock of its data folder. Check that the
+   folder can be written. Waiting will not change that.", in six languages. A
+   lock that another run HOLDS is unchanged: a wait, never given up on. The
+   stale lock of Windows ("or one crashed") stays a held lock: the team is
+   macOS only (`code_runtime::possible`), and the loop cannot judge a stale
+   file.
+2. **The exact list of what is bounded (D2).** The rows keep the message of a
+   refusal and not its code, so the loop can bound only what it recognizes by
+   the form of its message. Bounded, each under its own counter, three tries:
+   - the folder: the three phrases of `checked_data_dir`;
+   - the lock that cannot be taken (`The run lock could not be taken: `);
+   - the runtime: `Hermes backend did not become ready: ` (it never answered
+     its readiness probe) and `Could not start the agent runtime. ` (its process
+     could not be spawned). One counter, one sentence: a runtime that does not
+     answer when it is started.
+
+   Never bounded (read as unknown, tried again every minute, at no cost): the
+   other failures of `start_runtime` (a configuration or a home that cannot be
+   written, the folder's trust refused, a runtime folder that is not a runtime's,
+   the network filter not open, the team's guard not set, the jail's profile) and
+   everything the app does not recognize. Their messages are free text of
+   several origins, and a turn is never given up on a guess. If one of them is
+   found to be permanent in practice, it joins the list by its own anchored form,
+   with a test and a mutant, not by a wider rule.
+3. **`neverStarted` is a settled fact (D3).** It is true only for a line
+   settled `silent` that carries the mark of a turn that did not start. A line
+   that only waits for another try (still open, marked, no outcome) is false: its
+   wait is `waitsFor`. A turn that was handed again and then ran has had its mark
+   taken off. The contract is written on the Rust reader and the TypeScript
+   types, the flag is required (a line without it is not read), and the lab
+   fixture passes it.
+4. **The phone says the same (D4).** The digest's `outcome` of a task whose last
+   turn was given up on is the word `unstarted`, and the phone says "Did not
+   start" like the desktop. No key is added to the digest's closed list, so no
+   gate of the wire changes; a phone of an older build shows the word as it is.
+5. **Tests, the dead field, and the rejected alternative (D5).** The audit's
+   tests that kill Q1, Q9 and S2 to S6 are adopted. `Cause.permanent` serves: the
+   view's `refused` kind is read from it. The alternative of a ceiling of its own
+   for the turns that never started (one counter across all causes, or a maximum
+   age of the line) is rejected: a ceiling across causes counts a refusal that
+   passes against one that does not, which is what pass 5 (B1) removed, and an age
+   would give up on a turn while the person is away from the machine, when the
+   loop is not trying at all. A counter per cause is the finer measure, and an
+   unknown cause has none by design.

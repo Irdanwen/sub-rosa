@@ -6498,6 +6498,8 @@
   "The sync service refused one item from this version. Retry blocked items after updating your apps.": "Le service de synchronisation a refusé un élément de cette version. Réessayez les éléments bloqués après avoir mis vos apps à jour.",
   "The team cannot keep its data in this folder, because the agent could rewrite what is kept there.": "L'équipe ne peut pas garder ses données dans ce dossier, car l'agent pourrait réécrire ce qui y est conservé.",
   "The team cannot keep its data in this folder, because the agent could rewrite what is kept there. Waiting will not change that.": "L'équipe ne peut pas garder ses données dans ce dossier, car l'agent pourrait réécrire ce qui y est conservé. Attendre n'y changera rien.",
+  "The team cannot take the lock of its data folder. Check that the folder can be written.": "L'équipe ne peut pas prendre le verrou de son dossier de données. Vérifiez que le dossier est accessible en écriture.",
+  "The team cannot take the lock of its data folder. Check that the folder can be written. Waiting will not change that.": "L'équipe ne peut pas prendre le verrou de son dossier de données. Vérifiez que le dossier est accessible en écriture. Attendre n'y changera rien.",
   "The team finished.": "L'équipe a terminé.",
   "The team is not waiting for a decision.": "L'équipe n'attend aucune décision.",
   "The team is not waiting for an answer.": "L'équipe n'attend aucune réponse.",

@@ -16,6 +16,18 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
+/// The word a task's last turn ends with on the phone. A turn the loop gave up
+/// on without starting it is `unstarted`, not the `silent` of its rows: the
+/// phone reads the same thing as the desktop and not "nothing readable" (C7.6
+/// pass 6, D4). It is a word of the closed `outcome` key, so no digest key is
+/// added and an older phone shows the word as it is.
+fn digest_outcome(line: &Value) -> Option<&str> {
+    if line["neverStarted"] == true {
+        return Some("unstarted");
+    }
+    line["outcome"].as_str()
+}
+
 /// The digest of the loop of `mandate_id`, or `None` when it has none, or
 /// when what it would say fails its own check (nothing half-written).
 pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<String> {
@@ -53,7 +65,7 @@ pub async fn digest_of_mandate(pool: &SqlitePool, mandate_id: &str) -> Option<St
             "kind": text(&card["checkKind"]),
             "status": text(&card["status"]),
             "phase": last.map_or("", |line| text(&line["phase"])),
-            "outcome": last.and_then(|line| line["outcome"].as_str()),
+            "outcome": last.and_then(|line| digest_outcome(line)),
             "retry": retry.clamp(0, 10),
             "spent": card["spentUsd"].as_f64().unwrap_or(0.0),
             "budget": card["budgetUsd"].as_f64().unwrap_or(0.0),

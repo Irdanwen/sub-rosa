@@ -72,6 +72,10 @@ export function outcomeLabel(outcome: string | null, neverStarted = false): stri
       return t("Question for the pilot");
     case "silent":
       return t("Nothing readable");
+    case "unstarted":
+      // The phone's digest says it as a word of its own (the desktop's view
+      // carries `neverStarted` beside `silent`).
+      return t("Did not start");
     case "green":
       return t("Checks pass");
     case "green_unverified":

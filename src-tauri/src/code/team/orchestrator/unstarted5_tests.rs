@@ -79,7 +79,7 @@ fn a_word_met_anywhere_in_a_message_is_not_a_cause() {
     // The causes of the run come before the folder, whatever the path says.
     assert_eq!(
         causes::of("The run lock could not be taken: The data folder x cannot be resolved. Pass an absolute --data-dir.").kind,
-        causes::Kind::Locked
+        causes::Kind::Lock
     );
 }
 

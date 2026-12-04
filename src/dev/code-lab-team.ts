@@ -69,6 +69,7 @@ function line(
     costUsd: state === "intended" ? 0 : 0.06,
     model: "",
     batch: "",
+    neverStarted: false,
     ...extra,
   };
 }
@@ -320,6 +321,7 @@ export function teamHandlers(state: {
       reasons: "",
       why: "",
       batch: found?.batch ?? "",
+      neverStarted: found?.neverStarted ?? false,
     };
   };
   return {
@@ -382,7 +384,7 @@ export function labTeamDigest(scenario: TeamScenario = "working") {
         kind: card.checkKind,
         status: card.status,
         phase: last?.phase ?? "",
-        outcome: last?.outcome ?? null,
+        outcome: last?.neverStarted ? "unstarted" : (last?.outcome ?? null),
         retry: Math.max(0, ...lines.map((line) => line.attempt)),
         spent: card.spentUsd,
         budget: card.budgetUsd,

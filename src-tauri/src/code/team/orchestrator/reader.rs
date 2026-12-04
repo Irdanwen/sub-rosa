@@ -135,10 +135,12 @@ fn waits_for(snapshot: &ledger::Snapshot, place_wait: bool) -> Value {
     match unstarted.first() {
         Some(said) => {
             let cause = super::causes::of(said);
-            let kind = match cause.kind {
-                super::causes::Kind::Folder => "refused",
-                super::causes::Kind::Runtime => "runtime",
-                _ => "start",
+            let kind = if cause.permanent {
+                "refused"
+            } else if cause.kind == super::causes::Kind::Runtime {
+                "runtime"
+            } else {
+                "start"
             };
             json!({"kind": kind, "why": cut(&cause.why, 300)})
         }
@@ -201,6 +203,12 @@ pub async fn lane(pool: &SqlitePool, line_id: &str) -> Result<Value, AppError> {
 /// A turn the loop gave up on without ever starting it (a refusal or a
 /// runtime that did not pass): its outcome is `silent` in the rows, but it
 /// is not an agent that said nothing (pass 5, B5).
+///
+/// The contract of the view (pass 6, D3): true only for a line SETTLED
+/// `silent` that carries the mark of a turn that did not start. A line that
+/// is only waiting for another try (still `intended`, marked, no outcome) is
+/// false: its wait is told by `waitsFor`, and a turn that was handed again
+/// and then ran has had its mark taken off.
 fn never_started(line: &ledger::Line) -> bool {
     line.outcome == Some(Outcome::Silent) && line.detail["unstarted"].is_string()
 }

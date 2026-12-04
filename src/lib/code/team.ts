@@ -101,8 +101,10 @@ export type TeamLine = {
   costUsd: number;
   model: string;
   batch: string;
-  /** A turn the loop gave up on without ever starting it. */
-  neverStarted?: boolean;
+  /** True only for a line settled `silent` that the loop gave up on without
+   * ever starting it. A line that only waits for another try is false: its
+   * wait is `waitsFor`. */
+  neverStarted: boolean;
 };
 
 export type TeamLogEntry = {
@@ -188,7 +190,8 @@ export type TeamLane = {
   reasons: string;
   why: string;
   batch: string;
-  neverStarted?: boolean;
+  /** As on a line: a turn given up on, never one that only waits. */
+  neverStarted: boolean;
 };
 
 // --- Closed parsing ---------------------------------------------------------------
@@ -225,7 +228,8 @@ function parseLine(raw: unknown): TeamLine | null {
     !num(line.reservedUsd) ||
     !num(line.costUsd) ||
     !str(line.model) ||
-    !str(line.batch)
+    !str(line.batch) ||
+    typeof line.neverStarted !== "boolean"
   ) {
     return null;
   }

@@ -12,15 +12,16 @@
 //!   not launched by trying it every minute: both are tried
 //!   [`MAX_REFUSED_TRIES`] times, counted for their own cause, and then the
 //!   loop stops and says why ([`Kind::bounded`]);
-//! - whether waiting can change anything at all ([`Kind::permanent`]: only a
-//!   folder the agent writes, which no wait ever makes admissible);
+//! - whether waiting can change anything at all ([`Kind::permanent`]: a
+//!   folder the agent writes, or a lock that cannot be taken at all, which no
+//!   wait ever makes admissible);
 //! - a sentence a person reads in their own language. The few causes the app
 //!   knows are said by a literal sentence that `pnpm i18n:extract` finds and
 //!   the six catalogs carry; any other keeps what the refusal said, as sent.
 //!
 //! The reading is anchored on the exact forms the app's own refusals begin
 //! with (`headless::checked_data_dir`, the run lock, the runtime's readiness
-//! error), never on a word met anywhere in a message: a runtime error that
+//! error and its failure to spawn), never on a word met anywhere in a message: a runtime error that
 //! happens to say "cannot be resolved" is not a refusal of the folder. It is
 //! closed on the cautious side: a reason it does not know is never bounded,
 //! so a turn is never given up on a guess.
@@ -40,7 +41,10 @@ pub enum Kind {
     Folder,
     /// Another run holds the data folder's lock: it passes.
     Locked,
-    /// The agent runtime did not become ready.
+    /// The data folder's lock cannot be taken at all (no permission, no
+    /// room): no wait changes it (pass 6, D1).
+    Lock,
+    /// The agent runtime did not become ready, or could not be spawned.
     Runtime,
     /// A reason the app does not know.
     Unknown,
@@ -53,6 +57,7 @@ impl Kind {
         match self {
             Self::Folder => "folder",
             Self::Locked => "locked",
+            Self::Lock => "lock",
             Self::Runtime => "runtime",
             Self::Unknown => "other",
         }
@@ -61,13 +66,13 @@ impl Kind {
     /// Waiting will not change it: the same refusal comes back every time.
     #[must_use]
     pub fn permanent(self) -> bool {
-        self == Self::Folder
+        matches!(self, Self::Folder | Self::Lock)
     }
 
     /// The loop stops after [`MAX_REFUSED_TRIES`] tries of this cause.
     #[must_use]
     pub fn bounded(self) -> bool {
-        matches!(self, Self::Folder | Self::Runtime)
+        matches!(self, Self::Folder | Self::Lock | Self::Runtime)
     }
 }
 
@@ -75,7 +80,8 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cause {
     pub kind: Kind,
-    /// Waiting will not change it ([`Kind::permanent`]).
+    /// Waiting will not change it ([`Kind::permanent`]): the view says the
+    /// cause is a refusal, not a wait.
     pub permanent: bool,
     /// The sentence the surface says for the wait (a catalog sentence when
     /// the cause is known, what the refusal said otherwise). It says the
@@ -100,12 +106,14 @@ fn is_folder_refusal(said: &str) -> bool {
 /// each begins the message; the folder is read last.
 #[must_use]
 pub fn kind_of(said: &str) -> Kind {
-    if said.starts_with("Hermes backend did not become ready: ") {
-        Kind::Runtime
-    } else if said.starts_with("Another code run is in progress in this data folder")
-        || said.starts_with("The run lock could not be taken: ")
+    if said.starts_with("Hermes backend did not become ready: ")
+        || said.starts_with("Could not start the agent runtime. ")
     {
+        Kind::Runtime
+    } else if said.starts_with("Another code run is in progress in this data folder") {
         Kind::Locked
+    } else if said.starts_with("The run lock could not be taken: ") {
+        Kind::Lock
     } else if is_folder_refusal(said) {
         Kind::Folder
     } else {
@@ -135,6 +143,16 @@ pub fn of(said: &str) -> Cause {
             );
             Some((said.clone(), said))
         }
+        Kind::Lock => Some((
+            AppError::new(
+                "code_team_start_lock",
+                "The team cannot take the lock of its data folder. Check that the folder can be written.",
+            ),
+            AppError::new(
+                "code_team_stop_lock",
+                "The team cannot take the lock of its data folder. Check that the folder can be written. Waiting will not change that.",
+            ),
+        )),
         Kind::Runtime => Some((
             AppError::new(
                 "code_team_start_runtime",

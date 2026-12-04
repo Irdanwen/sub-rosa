@@ -150,6 +150,7 @@ describe("a mandate that moves two phases", () => {
           costUsd: 0.2,
           model: "",
           batch: "",
+          neverStarted: false,
         });
         lab.emit(events.changed, { mandateId: TEAM_MANDATE });
         return null;
