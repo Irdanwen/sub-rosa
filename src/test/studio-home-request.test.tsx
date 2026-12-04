@@ -1,0 +1,256 @@
+// The Studio home's request box (ADR-0170): a first picture in two gestures,
+// write and Generate, filed into "Untitled project" made only once there is
+// a picture to put in it; the quality the model accepts and nothing else; a
+// paperclip that turns the request into an edit of the attached image.
+
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { StudioHome } from "../components/studio/home/StudioHome";
+import { LAST_PROJECT_KEY } from "../lib/studio/projects";
+import type { MediaCatalog } from "../lib/studio/types";
+
+const IMAGE_MODEL_KEY = "subrosa:studio:image-model";
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  generateImages: vi.fn(),
+  editImage: vi.fn(),
+  saveArtifactFromBase64: vi.fn(),
+  projects: [] as Array<{
+    id: string;
+    name: string;
+    archived: boolean;
+    revision: number;
+    updatedAt: string;
+  }>,
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+  convertFileSrc: (path: string) => path,
+}));
+vi.mock("../lib/studio/generate-image", () => ({ generateImages: mocks.generateImages }));
+vi.mock("../lib/studio/edit-image", () => ({ editImage: mocks.editImage }));
+vi.mock("../lib/studio/downscale", () => ({
+  prepareEditReference: async (dataUrl: string) => dataUrl,
+}));
+vi.mock("../lib/studio/artifacts", () => ({
+  saveArtifactFromBase64: mocks.saveArtifactFromBase64,
+}));
+
+const flare = {
+  id: "gpt-image-2-5-flare",
+  mediaType: "image" as const,
+  name: "GPT Image 2.5 Flare",
+  offline: false,
+  costCredits: 3.85,
+  constraints: { resolutions: ["1K", "2K", "4K"], defaultResolution: "1K" },
+};
+const plain = {
+  id: "plain-image",
+  mediaType: "image" as const,
+  name: "Plain image",
+  offline: false,
+  costCredits: 1,
+};
+const editor = {
+  id: "qwen-image-2-edit",
+  mediaType: "imageEdit" as const,
+  name: "Qwen edit",
+  offline: false,
+  costCredits: 2,
+};
+const catalog: MediaCatalog = { backend: "carpe-diem", models: [flare, plain, editor] };
+
+function renderHome(onOpen = vi.fn()) {
+  render(
+    <StudioHome
+      onOpen={onOpen}
+      catalog={catalog}
+      catalogLoading={false}
+      onRetryCatalog={vi.fn()}
+    />,
+  );
+  return onOpen;
+}
+
+const commands = (name: string) =>
+  mocks.invoke.mock.calls.filter(([command]) => command === name).map(([, args]) => args);
+
+beforeEach(() => {
+  window.localStorage.clear();
+  mocks.projects = [];
+  mocks.invoke.mockReset().mockImplementation(async (command: string, args?: unknown) => {
+    if (command === "studio_project_list") return mocks.projects;
+    if (command === "studio_project_save") {
+      const request = (args as { request: { id: string; name: string } }).request;
+      const saved = {
+        id: request.id,
+        name: request.name,
+        archived: false,
+        revision: 1,
+        updatedAt: "2026-12-04T17:00:00Z",
+        document: {},
+      };
+      mocks.projects = [...mocks.projects, saved];
+      return saved;
+    }
+    if (command === "studio_artifact_organize") {
+      const request = (args as { request: { id: string; projectIds: string[] } }).request;
+      return { id: request.id, title: "", projectIds: request.projectIds };
+    }
+    return [];
+  });
+  mocks.generateImages.mockReset().mockResolvedValue(["UE5H"]);
+  mocks.editImage.mockReset().mockResolvedValue("RURJVA==");
+  mocks.saveArtifactFromBase64
+    .mockReset()
+    .mockImplementation(async (_base64: string, _extension: string, metadata: object) => ({
+      id: "render-1.png",
+      kind: "image",
+      path: "/gallery/render-1.png",
+      fileName: "render-1.png",
+      bytes: 4,
+      createdAt: 1,
+      ...metadata,
+    }));
+});
+
+describe("the home's request box", () => {
+  it("makes a first picture in two gestures and files it in a new Untitled project", async () => {
+    const onOpen = renderHome();
+    await waitFor(() => expect(commands("studio_project_list")).toHaveLength(1));
+    // Nothing is created before the picture exists.
+    expect(commands("studio_project_save")).toHaveLength(0);
+
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+
+    expect(await screen.findByText("In Untitled project")).toBeInTheDocument();
+    expect(mocks.generateImages).toHaveBeenCalledTimes(1);
+    expect(mocks.generateImages).toHaveBeenCalledWith(
+      "gpt-image-2-5-flare",
+      expect.objectContaining({ prompt: "A lighthouse", variants: 1, resolution: "1K" }),
+    );
+    const saves = commands("studio_project_save") as Array<{
+      request: { id: string; name: string; expectedRevision: number | null };
+    }>;
+    expect(saves).toHaveLength(1);
+    expect(saves[0].request).toMatchObject({ name: "Untitled project", expectedRevision: null });
+    expect(commands("studio_artifact_organize")).toEqual([
+      {
+        request: {
+          id: "render-1.png",
+          title: "",
+          projectIds: [saves[0].request.id],
+          expectedProjectIds: [],
+          expectedTitle: "",
+        },
+      },
+    ]);
+    // The projects list opens on it.
+    expect(window.localStorage.getItem(LAST_PROJECT_KEY)).toBe(saves[0].request.id);
+    expect(screen.getByRole("img", { name: "A lighthouse" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Open the project" }));
+    expect(onOpen).toHaveBeenCalledWith({ place: "projects", section: "films" });
+    // A second picture goes to the same project, not to a second new one.
+    expect(screen.getByRole("button", { name: "Project, Untitled project" })).toBeInTheDocument();
+  });
+
+  it("creates no project when the render fails", async () => {
+    mocks.generateImages.mockRejectedValue(new Error("Out of credits."));
+    renderHome();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A lighthouse");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Out of credits.");
+    expect(commands("studio_project_save")).toHaveLength(0);
+    expect(commands("studio_artifact_organize")).toHaveLength(0);
+    expect(mocks.saveArtifactFromBase64).not.toHaveBeenCalled();
+  });
+
+  it("files into the last project when it still exists", async () => {
+    mocks.projects = [
+      { id: "p-old", name: "Old", archived: false, revision: 3, updatedAt: "2026-01-01" },
+      { id: "p-film", name: "My film", archived: false, revision: 2, updatedAt: "2026-11-01" },
+      { id: "p-gone", name: "Shelved", archived: true, revision: 1, updatedAt: "2026-12-01" },
+    ];
+    window.localStorage.setItem(LAST_PROJECT_KEY, "p-film");
+    renderHome();
+    const chip = await screen.findByRole("button", { name: "Project, My film" });
+    // Newest first, archived ones left out.
+    await userEvent.click(chip);
+    const options = screen.getAllByRole("option").map((item) => item.textContent);
+    expect(options).toEqual(["New project", "My film", "Old"]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A harbour");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    expect(await screen.findByText("In My film")).toBeInTheDocument();
+    expect(commands("studio_project_save")).toHaveLength(0);
+    expect(commands("studio_artifact_organize")).toEqual([
+      expect.objectContaining({ request: expect.objectContaining({ projectIds: ["p-film"] }) }),
+    ]);
+  });
+
+  it("offers the qualities the model publishes, and none when it publishes none", async () => {
+    renderHome();
+    await userEvent.click(screen.getByRole("button", { name: "Quality, 1K" }));
+    expect(screen.getAllByRole("option").map((item) => item.textContent)).toEqual([
+      "1K",
+      "2K",
+      "4K",
+    ]);
+    await userEvent.click(screen.getByRole("option", { name: "4K" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A forest");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await screen.findByText("In Untitled project");
+    expect(mocks.generateImages.mock.calls[0][1]).toMatchObject({ resolution: "4K" });
+  });
+
+  it("draws no quality for a model that publishes none, and asks for none", async () => {
+    window.localStorage.setItem(IMAGE_MODEL_KEY, "plain-image");
+    renderHome();
+    expect(screen.getByRole("button", { name: "Image model, Plain image" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Quality/ })).toBeNull();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "A forest");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await screen.findByText("In Untitled project");
+    expect(mocks.generateImages.mock.calls[0][1]).not.toHaveProperty("resolution");
+  });
+
+  it("turns the request into an edit of the attached image", async () => {
+    const { container } = render(
+      <StudioHome
+        onOpen={vi.fn()}
+        catalog={catalog}
+        catalogLoading={false}
+        onRetryCatalog={vi.fn()}
+      />,
+    );
+    const input = container.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error("no file input");
+    const file = new File(["png"], "street.png", { type: "image/png" });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(await screen.findByText("street.png")).toBeInTheDocument();
+    // An edit keeps the picture's own size: no quality to choose.
+    expect(screen.queryByRole("button", { name: /^Quality/ })).toBeNull();
+    await userEvent.type(screen.getByRole("textbox", { name: "What to make" }), "Make it night");
+    await userEvent.click(screen.getByRole("button", { name: "Generate" }));
+    await screen.findByText("In Untitled project");
+    expect(mocks.generateImages).not.toHaveBeenCalled();
+    expect(mocks.editImage).toHaveBeenCalledWith(
+      "qwen-image-2-edit",
+      "Make it night",
+      expect.stringMatching(/^data:image\/png;base64,/),
+    );
+  });
+
+  it("says what is missing instead of a dead button", async () => {
+    renderHome();
+    expect(screen.getByText("Describe the image, then Generate.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Generate" })).toBeDisabled();
+    const dock = screen.getByRole("region", { name: "Make something" });
+    expect(within(dock).getByText("3.9 credits")).toBeInTheDocument();
+  });
+});

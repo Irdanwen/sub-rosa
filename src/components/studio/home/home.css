@@ -1,0 +1,448 @@
+/* The Studio's home (ADR-0170): the request box, the four desks, the
+ * shortcuts and the mosaic, on the room's ground. */
+
+.studio-home {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-8);
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: var(--sp-12) 0 var(--sp-12);
+}
+
+.studio-home-header {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: center;
+  text-align: center;
+}
+
+/* The one serif in the room: the home's title. */
+.studio-home-header h1 {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: calc(var(--fs-display) * 1.4);
+  font-weight: var(--fw-medium);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-display);
+}
+
+.studio-home-header p {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: var(--fs-lg);
+}
+
+/* --- the request box --------------------------------------------------- */
+
+/* The dock is the desks' own; on the home it stands on the room, not on a
+ * screen, and the card is the room's surface. */
+.studio-home-request.stage {
+  display: grid;
+  gap: var(--sp-4);
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  background: transparent;
+  color: var(--foreground);
+}
+
+.studio-home-request .stage-dock {
+  border-color: var(--studio-line-strong);
+  background: var(--studio-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+.studio-home-request :focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 2px;
+}
+
+.studio-home-attach {
+  padding: 0 var(--sp-2);
+}
+
+.studio-home-attach:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.studio-home-attachment {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2);
+  border: 1px solid var(--studio-line);
+  border-radius: var(--r-md);
+  background: var(--studio-raised);
+}
+
+.studio-home-attachment img {
+  width: 48px;
+  height: 48px;
+  border-radius: var(--r-sm);
+  object-fit: cover;
+}
+
+.studio-home-attachment-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-home-attachment-remove {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.studio-home-status,
+.studio-home-error {
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+
+.studio-home-status {
+  color: var(--muted-foreground);
+}
+
+.studio-home-error {
+  color: var(--destructive);
+}
+
+/* What the two gestures made, and where it went. */
+.studio-home-landed {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3);
+  border: 1px solid var(--studio-line);
+  border-radius: var(--r-xl);
+  background: var(--studio-surface);
+}
+
+.studio-home-landed img {
+  width: 132px;
+  height: 132px;
+  border-radius: var(--r-lg);
+  object-fit: cover;
+  background: var(--studio-bg);
+}
+
+.studio-home-landed-body {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.studio-home-landed-where {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-medium);
+}
+
+.studio-home-landed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.studio-home-landed-action {
+  height: var(--control-md);
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--studio-line-strong);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--fs-md);
+  cursor: pointer;
+}
+
+.studio-home-landed-action:first-child {
+  border-color: var(--studio-accent);
+  background: var(--studio-accent);
+  color: var(--studio-on-accent);
+}
+
+/* --- the four desks ------------------------------------------------------ */
+
+/* Four across, or two by two: never three and an orphan. */
+.studio-home-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studio-home-tile {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  align-content: start;
+  justify-items: start;
+  gap: var(--sp-1);
+  width: 100%;
+  height: 100%;
+  padding: 0 0 var(--sp-5);
+  overflow: hidden;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--r-xl);
+  background: var(--studio-surface);
+  /* The surface's own rim, not a shadow: depth comes from the surfaces. */
+  box-shadow: inset 0 1px 0 oklch(100% 0 none / 4%);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-out),
+    border-color var(--t-fast) var(--ease-out);
+}
+
+.studio-home-tile-cover,
+.studio-home-card-cover {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  background: var(--studio-raised);
+}
+
+.studio-home-tile-cover {
+  margin-bottom: var(--sp-3);
+}
+
+.studio-home-tile-cover img,
+.studio-home-card-cover img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.studio-home-tile-label,
+.studio-home-tile-description {
+  padding: 0 var(--sp-5);
+}
+
+.studio-home-tile-label {
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-medium);
+}
+
+.studio-home-tile-description {
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+  line-height: 1.45;
+}
+
+@media (max-width: 1180px) {
+  .studio-home-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  /* Two across, the covers would push the mosaic off the screen. */
+  .studio-home-tile-cover {
+    aspect-ratio: 16 / 7;
+  }
+}
+
+/* --- the shortcuts ------------------------------------------------------- */
+
+.studio-home-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+}
+
+.studio-home-shortcuts-label {
+  margin-right: var(--sp-2);
+  color: var(--studio-text-faint);
+  font-size: var(--fs-sm);
+}
+
+.studio-home-shortcut,
+.studio-home-filter {
+  height: var(--control-md);
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--studio-line);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(--fs-md);
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+/* --- the mosaic ---------------------------------------------------------- */
+
+.studio-home-mosaic {
+  display: grid;
+  gap: var(--sp-5);
+  padding-top: var(--sp-4);
+}
+
+.studio-home-mosaic-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+
+.studio-home-mosaic-head h2 {
+  margin: 0;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-medium);
+}
+
+.studio-home-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.studio-home-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+/* The filter in use: the room's raised surface with the gold edge, never a
+ * white pill on the dark room. */
+.studio-home-filter[aria-pressed="true"] {
+  border-color: var(--studio-accent);
+  background: var(--studio-raised);
+  color: var(--studio-text);
+}
+
+.studio-home-filter-count {
+  color: inherit;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.72;
+}
+
+.studio-home-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--sp-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studio-home-card {
+  display: grid;
+  grid-template-rows: auto auto auto 1fr;
+  align-content: start;
+  justify-items: start;
+  gap: var(--sp-1);
+  width: 100%;
+  height: 100%;
+  padding: 0 0 var(--sp-4);
+  overflow: hidden;
+  border: 1px solid var(--studio-line);
+  border-radius: var(--r-lg);
+  background: var(--studio-surface);
+  color: var(--foreground);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-out),
+    border-color var(--t-fast) var(--ease-out);
+}
+
+.studio-home-card-cover {
+  margin-bottom: var(--sp-2);
+}
+
+.studio-home-card-kind,
+.studio-home-card-name,
+.studio-home-card-description {
+  padding: 0 var(--sp-4);
+}
+
+.studio-home-card-kind {
+  color: var(--studio-accent);
+  font-size: var(--fs-xs);
+}
+
+.studio-home-card-name {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-medium);
+}
+
+.studio-home-card-description {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* --- states -------------------------------------------------------------- */
+
+.studio-home-tile:focus-visible,
+.studio-home-card:focus-visible,
+.studio-home-shortcut:focus-visible,
+.studio-home-filter:focus-visible,
+.studio-home-landed-action:focus-visible {
+  outline: 2px solid var(--studio-accent);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .studio-home-tile:hover,
+  .studio-home-card:hover {
+    border-color: var(--studio-line-strong);
+    background: var(--studio-raised);
+  }
+
+  .studio-home-shortcut:hover,
+  .studio-home-filter:not([aria-pressed="true"]):hover,
+  .studio-home-attachment-remove:hover {
+    background: var(--studio-raised);
+    color: var(--foreground);
+  }
+}
+
+.studio-home-tile:active,
+.studio-home-card:active {
+  transform: scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-home-tile,
+  .studio-home-card,
+  .studio-home-shortcut,
+  .studio-home-filter {
+    transition: none;
+  }
+
+  .studio-home-tile:active,
+  .studio-home-card:active {
+    transform: none;
+  }
+}

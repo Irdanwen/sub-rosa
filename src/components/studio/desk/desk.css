@@ -464,155 +464,25 @@ button.studio-filmstrip-tile:active {
   max-height: calc(100dvh - var(--studio-controls-viewport-offset) - var(--detail-bar-h));
 }
 
-/* --- the home (ADR-0170) --------------------------------------------------- */
+/* --- the breadcrumb's focus (the home's own rules are in home/home.css) --- */
 
-.studio-home {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-8);
-  width: 100%;
-  max-width: 1040px;
-  margin: 0 auto;
-  padding: var(--sp-12) 0 var(--sp-8);
-}
-
-.studio-home-header {
-  display: grid;
-  gap: var(--sp-3);
-  justify-items: center;
-  text-align: center;
-}
-
-/* The one serif in the room: the home's title. */
-.studio-home-header h1 {
-  margin: 0;
-  font-family: var(--font-serif);
-  font-size: calc(var(--fs-display) * 1.4);
-  font-weight: var(--fw-medium);
-  letter-spacing: var(--tracking-display);
-  line-height: var(--leading-display);
-}
-
-.studio-home-header p {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--fs-lg);
-}
-
-.studio-home-tiles {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: var(--sp-4);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.studio-home-tile {
-  display: grid;
-  align-content: start;
-  justify-items: start;
-  gap: var(--sp-2);
-  width: 100%;
-  height: 100%;
-  min-height: 156px;
-  padding: var(--sp-6);
-  border: 1px solid var(--studio-line);
-  border-radius: var(--r-xl);
-  background: var(--card);
-  /* The surface's own rim, not a shadow: depth comes from the surfaces. */
-  box-shadow: inset 0 1px 0 oklch(100% 0 none / 4%);
-  color: var(--foreground);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color var(--t-fast) var(--ease-out),
-    border-color var(--t-fast) var(--ease-out);
-}
-
-.studio-home-tile:focus-visible,
-.studio-home-shortcut:focus-visible,
 .studio-breadcrumb-link:focus-visible {
   outline: 2px solid var(--studio-accent);
   outline-offset: 2px;
 }
 
-@media (hover: hover) {
-  .studio-home-tile:hover {
-    border-color: var(--studio-line-strong);
-    background: var(--studio-raised);
-  }
-
-  .studio-home-shortcut:hover {
-    background: var(--studio-raised);
-    color: var(--foreground);
-  }
-}
-
-.studio-home-tile:active {
-  transform: scale(0.99);
-}
-
-.studio-home-tile-icon {
-  display: inline-grid;
-  place-items: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: var(--sp-2);
-  border-radius: var(--r-md);
-  background: var(--brand-tint);
-  color: var(--studio-accent);
-}
-
-.studio-home-tile-label {
-  font-size: var(--fs-xl);
-  font-weight: var(--fw-medium);
-}
-
-.studio-home-tile-description {
-  color: var(--muted-foreground);
-  font-size: var(--fs-md);
-  line-height: 1.45;
-}
-
-.studio-home-shortcuts {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-2);
-}
-
-.studio-home-shortcuts-label {
-  margin-right: var(--sp-2);
-  color: var(--studio-text-faint);
-  font-size: var(--fs-sm);
-}
-
-.studio-home-shortcut {
-  height: var(--control-md);
-  padding: 0 var(--sp-4);
-  border: 1px solid var(--studio-line);
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: var(--fs-md);
-  cursor: pointer;
-  transition:
-    background-color var(--t-fast) var(--ease-out),
-    color var(--t-fast) var(--ease-out);
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .studio-home-tile,
-  .studio-home-shortcut,
   .studio-breadcrumb-link {
     transition: none;
   }
+}
 
-  .studio-home-tile:active {
-    transform: none;
-  }
+/* The one button that spends is the room's gold, not the screen's white
+ * (ADR-0170): on the dark room a white disc was the loudest thing on every
+ * desk, louder than the picture. The phone's stage keeps its own. */
+.studio-scope .stage-send {
+  background: var(--studio-accent);
+  color: var(--studio-on-accent);
 }
 
 /* The room: one dark surface for every desk tab, rounded like the window's

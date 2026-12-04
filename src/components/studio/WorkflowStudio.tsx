@@ -166,11 +166,16 @@ export function WorkflowStudio({
   catalog,
   pendingWorkflowId,
   onPendingWorkflowOpened,
+  pendingTemplateId,
+  onPendingTemplateApplied,
 }: {
   catalog: MediaCatalog;
   /** A workflow to open, asked for from elsewhere (the gallery). */
   pendingWorkflowId?: string;
   onPendingWorkflowOpened?: () => void;
+  /** A template to start a workflow from, asked for from the home's mosaic. */
+  pendingTemplateId?: string;
+  onPendingTemplateApplied?: () => void;
 }) {
   const [ready, setReady] = useState(workflowLibraryLoaded);
   useEffect(() => {
@@ -195,6 +200,8 @@ export function WorkflowStudio({
       catalog={catalog}
       pendingWorkflowId={pendingWorkflowId}
       onPendingWorkflowOpened={onPendingWorkflowOpened}
+      pendingTemplateId={pendingTemplateId}
+      onPendingTemplateApplied={onPendingTemplateApplied}
     />
   );
 }
@@ -203,10 +210,14 @@ function WorkflowEditor({
   catalog,
   pendingWorkflowId,
   onPendingWorkflowOpened,
+  pendingTemplateId,
+  onPendingTemplateApplied,
 }: {
   catalog: MediaCatalog;
   pendingWorkflowId?: string;
   onPendingWorkflowOpened?: () => void;
+  pendingTemplateId?: string;
+  onPendingTemplateApplied?: () => void;
 }) {
   const [workflows, setWorkflows] = useState<Workflow[]>(() => listWorkflows());
   /** The library of cards, or the canvas of the workflow being edited. */
@@ -1143,6 +1154,21 @@ function WorkflowEditor({
     else setRunError(t("The workflow that made this file has been deleted."));
     onPendingWorkflowOpened?.();
   }, [pendingWorkflowId, openWorkflow, onPendingWorkflowOpened]);
+
+  // Asked from the home's mosaic: copy that template, once. A copy is a new
+  // workflow in the library, so a second run of this effect for the same
+  // request (React's development double run) must not make a second one.
+  const appliedTemplate = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!pendingTemplateId) {
+      appliedTemplate.current = undefined;
+      return;
+    }
+    if (appliedTemplate.current === pendingTemplateId) return;
+    appliedTemplate.current = pendingTemplateId;
+    applyTemplate(pendingTemplateId);
+    onPendingTemplateApplied?.();
+  }, [pendingTemplateId, applyTemplate, onPendingTemplateApplied]);
 
   /** A file read and, for a ComfyUI one, translated and reviewed. */
   const importWorkflow = useCallback(

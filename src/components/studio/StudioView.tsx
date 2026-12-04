@@ -23,7 +23,7 @@ import {
   savedNameOf,
   studioPlaceFor,
 } from "./studio-place";
-import { StudioHome } from "./StudioHome";
+import { StudioHome } from "./home/StudioHome";
 import { PortalHost } from "../ui/PortalHost";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recoverableView } from "../../app/recoverable-view";
@@ -48,9 +48,9 @@ import {
   readStandaloneImageFailures,
   STUDIO_IMAGE_FAILED_EVENT,
 } from "../../lib/studio/image-job-recovery";
-import { OPEN_COMPOSE_EVENT } from "../../lib/studio/compose/jobs";
+import { OPEN_COMPOSE_EVENT, OPEN_COMPOSE_RECIPE_EVENT } from "../../lib/studio/compose/jobs";
 import { OPEN_RETOUCH_EVENT } from "../../lib/studio/retouch/jobs";
-import { OPEN_WORKFLOW_EVENT } from "../../lib/studio/workflow/open";
+import { OPEN_TEMPLATE_EVENT, OPEN_WORKFLOW_EVENT } from "../../lib/studio/workflow/open";
 import "./stage/stage.css";
 import "./desk/desk.css";
 
@@ -200,6 +200,34 @@ export function StudioView() {
     return () => window.removeEventListener(OPEN_COMPOSE_EVENT, onOpen);
   }, [go]);
 
+  // The home's mosaic starts a workflow from a template, in Apps.
+  const [pendingTemplate, setPendingTemplate] = useState<string | undefined>(undefined);
+  const clearPendingTemplate = useCallback(() => setPendingTemplate(undefined), []);
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const templateId = (event as CustomEvent<string>).detail;
+      if (typeof templateId !== "string" || !templateId) return;
+      setPendingTemplate(templateId);
+      go({ place: "apps" });
+    };
+    window.addEventListener(OPEN_TEMPLATE_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_TEMPLATE_EVENT, onOpen);
+  }, [go]);
+
+  // And opens Compose on a recipe, before any image is chosen.
+  const [pendingRecipe, setPendingRecipe] = useState<string | undefined>(undefined);
+  const clearPendingRecipe = useCallback(() => setPendingRecipe(undefined), []);
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      const packId = (event as CustomEvent<string>).detail;
+      if (typeof packId !== "string" || !packId) return;
+      setPendingRecipe(packId);
+      go({ place: "desk", desk: "image", tool: "compose" });
+    };
+    window.addEventListener(OPEN_COMPOSE_RECIPE_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_COMPOSE_RECIPE_EVENT, onOpen);
+  }, [go]);
+
   // What is remembered is the most specific place, so a reopened Studio comes
   // back to the tool or section, not only the place.
   const savedName = savedNameOf(place);
@@ -257,7 +285,14 @@ export function StudioView() {
 
   const body =
     tab === "home" ? (
-      <StudioHome onOpen={go} />
+      <StudioHome
+        onOpen={go}
+        catalog={catalog}
+        catalogLoading={loading}
+        catalogError={error}
+        onRetryCatalog={retry}
+        onWorking={setLocalWorking}
+      />
     ) : tab === "gallery" ? (
       // The gallery reads files on this device and needs no model catalog:
       // it stays open offline and when the catalog fails.
@@ -291,6 +326,8 @@ export function StudioView() {
               catalog={catalog}
               pendingArtifactId={pendingCompose}
               onPendingApplied={clearPendingCompose}
+              pendingRecipeId={pendingRecipe}
+              onPendingRecipeApplied={clearPendingRecipe}
             />
           )}
         </div>
@@ -315,6 +352,8 @@ export function StudioView() {
           catalog={catalog}
           pendingWorkflowId={pendingWorkflow}
           onPendingWorkflowOpened={clearPendingWorkflow}
+          pendingTemplateId={pendingTemplate}
+          onPendingTemplateApplied={clearPendingTemplate}
         />
       </div>
     ) : (

@@ -1,44 +1,62 @@
-import { IconAudio } from "central-icons/IconAudio";
-import { IconImages1 } from "central-icons/IconImages1";
-import { IconScissors1 } from "central-icons/IconScissors1";
-import { IconVideo } from "central-icons/IconVideo";
 import { type ReactNode, useId } from "react";
-import { t } from "../../lib/i18n";
-import type { StudioPlace } from "./studio-place";
+import assembleCover from "../../../assets/studio-home/assemble.webp";
+import audioCover from "../../../assets/studio-home/audio.webp";
+import imageCover from "../../../assets/studio-home/image.webp";
+import videoCover from "../../../assets/studio-home/video.webp";
+import { t } from "../../../lib/i18n";
+import type { MediaCatalog } from "../../../lib/studio/types";
+import type { StudioPlace } from "../studio-place";
+import { HomeMosaic } from "./HomeMosaic";
+import { HomeRequest } from "./HomeRequest";
+import "./home.css";
 
-type Tile = { label: string; description: string; icon: ReactNode; to: StudioPlace };
+type Tile = { label: string; description: string; cover: string; to: StudioPlace };
 
 /**
- * The Studio's home (ADR-0170): where it opens, and the way to every desk and
- * tool until the project's creation panel takes them over. The request box and
- * the template mosaic come in their own change; this is the floor that keeps
- * every screen the six tabs reached one or two clicks away.
+ * The Studio's home (ADR-0170): "What are we making?". A request box that
+ * makes a first picture in two gestures and files it in a project, the four
+ * desks as tiles, the shortcuts to the tools, and every template and recipe
+ * to start from.
  */
-export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void }) {
+export function StudioHome({
+  onOpen,
+  catalog,
+  catalogLoading,
+  catalogError,
+  onRetryCatalog,
+  onWorking,
+}: {
+  onOpen: (place: StudioPlace) => void;
+  catalog: MediaCatalog | undefined;
+  catalogLoading: boolean;
+  catalogError?: string;
+  onRetryCatalog: () => void;
+  onWorking?: (count: number) => void;
+}) {
   const tiles: Tile[] = [
     {
       label: t("Image"),
       description: t("Draw from a prompt, then retouch it, upscale it or use it in a composition."),
-      icon: <IconImages1 size={22} aria-hidden />,
+      cover: imageCover,
       // The tile starts the desk afresh; the bar's media switch keeps the tool.
       to: { place: "desk", desk: "image", tool: "create" },
     },
     {
       label: t("Video"),
       description: t("Animate a picture or write a shot."),
-      icon: <IconVideo size={22} aria-hidden />,
+      cover: videoCover,
       to: { place: "desk", desk: "video" },
     },
     {
       label: t("Audio"),
       description: t("A voice, a sound effect or a piece of music."),
-      icon: <IconAudio size={22} aria-hidden />,
+      cover: audioCover,
       to: { place: "desk", desk: "audio" },
     },
     {
       label: t("Assemble"),
       description: t("Put clips in order and export the cut."),
-      icon: <IconScissors1 size={22} aria-hidden />,
+      cover: assembleCover,
       to: { place: "projects", section: "assemble" },
     },
   ];
@@ -54,8 +72,16 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
     <div className="studio-home">
       <header className="studio-home-header">
         <h1>{t("What are we making?")}</h1>
-        <p>{t("Everything you make lands in the gallery.")}</p>
+        <p>{t("Write it and generate: the picture lands in a project and in the gallery.")}</p>
       </header>
+      <HomeRequest
+        catalog={catalog}
+        catalogLoading={catalogLoading}
+        catalogError={catalogError}
+        onRetryCatalog={onRetryCatalog}
+        onOpen={onOpen}
+        onWorking={onWorking}
+      />
       <ul className="studio-home-tiles">
         {tiles.map((tile, index) => (
           <li key={tile.label}>
@@ -66,7 +92,7 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
               aria-describedby={`${describedBy}-${index}`}
               onClick={() => onOpen(tile.to)}
             >
-              <span className="studio-home-tile-icon">{tile.icon}</span>
+              <TileCover src={tile.cover} />
               <span className="studio-home-tile-label">{tile.label}</span>
               <span id={`${describedBy}-${index}`} className="studio-home-tile-description">
                 {tile.description}
@@ -88,6 +114,15 @@ export function StudioHome({ onOpen }: { onOpen: (place: StudioPlace) => void })
           </button>
         ))}
       </nav>
+      <HomeMosaic />
     </div>
+  );
+}
+
+function TileCover({ src }: { src: string }): ReactNode {
+  return (
+    <span className="studio-home-tile-cover">
+      <img src={src} alt="" decoding="async" />
+    </span>
   );
 }

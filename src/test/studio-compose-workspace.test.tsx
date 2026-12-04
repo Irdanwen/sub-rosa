@@ -71,6 +71,19 @@ describe("the composer", () => {
     ).toBeInTheDocument();
   });
 
+  it("opens on the recipe chosen before the image (the Studio home)", () => {
+    render(
+      <ComposeWorkspace
+        catalog={catalog}
+        source={source}
+        initialPackId="character"
+        layout="desktop"
+        onChangeSource={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/9 paid images · about 97.2 credits/)).toBeInTheDocument();
+  });
+
   it("waits for a written list before the free pack can be sent", async () => {
     render(
       <ComposeWorkspace

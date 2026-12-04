@@ -91,3 +91,33 @@ home's tiles and from the bar's breadcrumb until the project's creation panel
 - **Set `data-theme="dark"` on the view.** It would have done the same in one
   attribute, but the theme code owns that attribute on the root, and the
   room needs its own surfaces and gold on top of the dark palette anyway.
+
+## Addendum 2026-12-04: the home files its first render before migration 111
+
+B2 gives the home its request box, its covers and the mosaic of templates
+and recipes, and with them the first render that decision 3 says is born
+into "Untitled project". Decision 5 wants that membership written natively,
+where the render lands, and that needs `media_jobs.project_id`, which is
+B3's migration 111. B2 does not wait for it and does not fake it:
+
+- The box files from the webview, after the file is saved, through the
+  native transaction every other filing uses (`studio_artifact_organize`,
+  which writes `project_ids` and the project's `artifactIds` together).
+  The project is created only then, so a failed or abandoned render leaves
+  no empty project behind.
+- What this does not cover, said plainly: a render on the native queue
+  (the heavy models) that finishes while the webview is frozen or closed is
+  saved in the gallery but joins no project, because nothing natively knows
+  which project asked for it. The home then says "Saved in the gallery" if
+  it is still there to say anything. Migration 111 closes that gap; until
+  then the gallery is the floor, as it was before.
+- The project last made into becomes the last project, so the projects list
+  opens on it and the box offers it next time. Choosing "New project" makes
+  another.
+
+The send button is the room's gold on every desktop desk, not the screen's
+white: on the dark room a white disc was the loudest thing in sight. The
+phone's stage keeps its own. The quality the box offers is the model's
+published resolutions, the one setting that changes what is billed and
+made; `quality` itself is honoured only on multi-edit by the operator and is
+not offered.
