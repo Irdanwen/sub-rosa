@@ -768,16 +768,90 @@
 
 /* --- library picker --------------------------------------------------------- */
 
+/* With many files the dialog keeps one height whatever the filter shows, so
+   choosing a filter does not make it jump; the tiles scroll in one region
+   under the filters. */
+.studio-picker-dialog-tall {
+  height: min(680px, calc(100vh - var(--sp-12)));
+}
+
+.studio-picker {
+  flex: 1;
+}
+
+.studio-picker-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.studio-picker-search {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: 0 1 240px;
+  min-width: 160px;
+  padding: 0 var(--sp-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--background);
+  color: var(--muted-foreground);
+}
+
+.studio-picker-search:focus-within {
+  border-color: var(--border);
+}
+
+.studio-picker-search input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+/* The phone's Retouch opens this picker too, portalled outside the phone
+   shell and its 16px floor: under 16px, iOS zooms in on the field and never
+   zooms back. */
+@media (pointer: coarse) {
+  .studio-picker-search input {
+    font-size: max(16px, var(--fs-sm));
+  }
+}
+
+/* The only scroller. A grid that scrolls on its own inside this flex column
+   gets shrunk to whatever height is left, and its rows shrink with it: a cell
+   that clips its overflow has no minimum height, so its row can be thinner
+   than the cell, and the square cells overlap as thin bands (WebKit and
+   Chromium alike). Here the grids are plain blocks that keep their height and
+   the region around them scrolls. */
+.studio-picker-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Room for the focus outline, which the scroller would otherwise clip. */
+  padding: 3px;
+  margin: -3px;
+}
+
 .studio-picker-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  /* A row is as tall as its square tiles, never what is left of a box. */
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: var(--sp-2);
-  max-height: 420px;
-  overflow-y: auto;
 }
 
 .studio-picker-cell {
   position: relative;
+  display: block;
   padding: 0;
   aspect-ratio: 1;
   border-radius: var(--r-md);
@@ -787,41 +861,81 @@
   cursor: pointer;
 }
 
-.studio-picker-cell:hover:not(:disabled) {
-  border-color: var(--border);
+.studio-picker-cell:disabled {
+  cursor: progress;
 }
 
-.studio-picker-cell img,
-.studio-picker-cell video {
+.studio-picker-cell img {
+  display: block;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-.studio-picker-file {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: flex-end;
-  gap: var(--sp-1);
-  width: 100%;
-  height: 100%;
-  padding: var(--sp-3);
-  text-align: left;
+.studio-picker-cell:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
-.studio-picker-file-kind {
+/* The name, read on hover or on keyboard focus: a grid of pictures is chosen
+   by eye, and a caption on every tile would cover what is being judged. */
+.studio-picker-name {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  padding: var(--sp-6) var(--sp-3) var(--sp-2);
+  background: linear-gradient(to top, var(--screen-scrim), transparent);
+  color: var(--screen-foreground);
   font-size: var(--fs-xs);
+  line-height: 1.35;
+  text-align: start;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .studio-picker-cell:hover:not(:disabled) {
+    border-color: var(--border);
+  }
+
+  .studio-picker-cell:hover .studio-picker-name {
+    opacity: 1;
+  }
+}
+
+.studio-picker-cell:focus-visible .studio-picker-name {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-picker-name {
+    transition: none;
+  }
+}
+
+.studio-picker-sound {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
   color: var(--muted-foreground);
 }
 
-.studio-picker-file-name {
-  font-size: var(--fs-xs);
-  color: var(--foreground);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+.studio-picker-play {
+  position: absolute;
+  inset-block-start: var(--sp-2);
+  inset-inline-start: var(--sp-2);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--r-pill);
+  background: var(--screen-scrim);
+  color: var(--screen-foreground);
 }
 
 .studio-note-picker-list {
@@ -1529,8 +1643,8 @@
 
 /* Sections inside the shared gallery picker: the bible above the raw gallery,
    so a slot is filled from a named character rather than from a file name. */
-.studio-picker-section {
-  margin-bottom: var(--sp-4);
+.studio-picker-section + .studio-picker-section {
+  margin-top: var(--sp-5);
 }
 
 .studio-picker-section-title {
