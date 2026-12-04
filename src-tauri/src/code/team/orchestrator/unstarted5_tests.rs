@@ -68,10 +68,8 @@ fn a_word_met_anywhere_in_a_message_is_not_a_cause() {
         "The data folder /d cannot be resolved by anything.",
     ] {
         let cause = causes::of(said);
-        assert!(
-            !cause.kind.bounded() && !cause.permanent,
-            "{said}: {cause:?}"
-        );
+        assert_eq!(cause.kind, causes::Kind::Unknown, "{said}: {cause:?}");
+        assert!(!cause.kind.bounded() && !cause.permanent, "{said}");
     }
     // A folder refusal must say its own fixed phrase after the folder.
     assert_eq!(
@@ -115,6 +113,22 @@ async fn the_tries_of_a_refusal_that_does_not_pass_are_not_fed_by_refusals_that_
         assert!(matches!(drove, Drove::Stopped(_)), "{drove:?}");
     })
     .await;
+}
+
+#[test]
+fn each_cause_has_its_own_key() {
+    let keys = [
+        causes::Kind::Folder,
+        causes::Kind::Locked,
+        causes::Kind::Runtime,
+        causes::Kind::Unknown,
+    ]
+    .map(causes::Kind::key);
+    for (i, a) in keys.iter().enumerate() {
+        for b in &keys[i + 1..] {
+            assert_ne!(a, b);
+        }
+    }
 }
 
 // --- B4: a runtime that never launches is bounded ---------------------------------------
