@@ -134,11 +134,13 @@ fn objects(epoch: u64, key: &[u8; 32], signer: &IdentitySecret) -> Value {
 }
 
 async fn count(pool: &SqlitePool, table: &str) -> i64 {
-    query(&format!("SELECT COUNT(*) AS n FROM {table}"))
-        .fetch_one(pool)
-        .await
-        .unwrap()
-        .get::<i64, _>("n")
+    query(sqlx::sql_str::AssertSqlSafe(format!(
+        "SELECT COUNT(*) AS n FROM {table}"
+    )))
+    .fetch_one(pool)
+    .await
+    .unwrap()
+    .get::<i64, _>("n")
 }
 
 #[tokio::test]

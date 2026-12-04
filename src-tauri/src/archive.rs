@@ -89,10 +89,27 @@ pub struct Manifest {
 /// string, BLOB → {"$base64": "…"}.
 pub type ArchiveRow = BTreeMap<String, serde_json::Value>;
 
+/// The three functions below put a table name into SQL text. The name must
+/// be one of the archive's own tables, whoever the caller is: the guard sits
+/// here, not in the callers, so the `AssertSqlSafe` that follows it is true
+/// of the function and not of an habit of its callers.
+fn archived(table: &str) -> Result<(), sqlx::error::Error> {
+    if ARCHIVED_TABLES.contains(&table) {
+        Ok(())
+    } else {
+        Err(sqlx::error::Error::Protocol(format!(
+            "{table:?} is not an archived table"
+        )))
+    }
+}
+
 async fn columns(pool: &SqlitePool, table: &str) -> Result<Vec<String>, sqlx::error::Error> {
-    let rows = query(&format!("PRAGMA table_info({table})"))
-        .fetch_all(pool)
-        .await?;
+    archived(table)?;
+    let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
+        "PRAGMA table_info({table})"
+    )))
+    .fetch_all(pool)
+    .await?;
     Ok(rows
         .iter()
         .map(|row| row.get::<String, _>("name"))
@@ -100,15 +117,16 @@ async fn columns(pool: &SqlitePool, table: &str) -> Result<Vec<String>, sqlx::er
 }
 
 /// Every row of a table, column by column, in a form that survives JSON.
-pub async fn dump_table(
+pub(crate) async fn dump_table(
     pool: &SqlitePool,
     table: &str,
 ) -> Result<Vec<ArchiveRow>, sqlx::error::Error> {
+    archived(table)?;
     let names = columns(pool, table).await?;
-    let rows = query(&format!(
+    let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT * FROM {table}{}",
         crate::temporary_chat::archive_filter(table)
-    ))
+    )))
     .fetch_all(pool)
     .await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -154,11 +172,12 @@ pub async fn dump_table(
 
 /// Upsert rows into a table, keeping only the columns the table has today,
 /// so an archive from a newer or older version restores what it can.
-pub async fn restore_table(
+async fn restore_table(
     pool: &SqlitePool,
     table: &str,
     rows: &[ArchiveRow],
 ) -> Result<usize, sqlx::error::Error> {
+    archived(table)?;
     if rows.is_empty() {
         return Ok(0);
     }
@@ -195,7 +214,7 @@ pub async fn restore_table(
         } else {
             format!("INSERT OR REPLACE INTO {table} ({names}) VALUES ({placeholders})")
         };
-        let mut statement = query(&sql);
+        let mut statement = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
         for col in &cols {
             statement = match &row[*col] {
                 serde_json::Value::Null => statement.bind(Option::<String>::None),
@@ -730,4 +749,125 @@ pub async fn import_archive(
         summary: Some(summary),
         needs_passphrase: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use sqlx_sqlite::SqlitePoolOptions;
+    use std::collections::BTreeSet;
+
+    async fn database() -> SqlitePool {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        crate::db::migrations::run_migrations(&pool).await.unwrap();
+        pool
+    }
+
+    async fn schema(pool: &SqlitePool) -> BTreeSet<String> {
+        query("SELECT type||':'||name AS name FROM sqlite_master")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<String, _>("name"))
+            .collect()
+    }
+
+    fn note_row(extra: Option<(&str, serde_json::Value)>) -> ArchiveRow {
+        let mut row = ArchiveRow::new();
+        row.insert("id".into(), json!("a1"));
+        row.insert("title".into(), json!("T"));
+        row.insert("created_at".into(), json!("2026-01-01T00:00:00Z"));
+        row.insert("updated_at".into(), json!("2026-01-01T00:00:00Z"));
+        if let Some((key, value)) = extra {
+            row.insert(key.into(), value);
+        }
+        row
+    }
+
+    /// The columns of an INSERT come from the live schema, never from the
+    /// file: a key that is not a column is dropped, so a hostile archive
+    /// cannot write SQL through the name of a field.
+    #[tokio::test]
+    async fn a_key_that_is_not_a_column_never_reaches_the_sql() {
+        let pool = database().await;
+        let before = schema(&pool).await;
+        for hostile in [
+            "title) VALUES('a');DROP TABLE folders;--",
+            "id=excluded.id;DROP TABLE folders;--",
+            "nonexistent_column",
+            "TITLE) SELECT 1;--",
+        ] {
+            let restored = restore_table(&pool, "notes", &[note_row(Some((hostile, json!("v"))))])
+                .await
+                .unwrap_or_else(|error| panic!("{hostile:?} broke the restore: {error}"));
+            assert_eq!(restored, 1, "{hostile:?}: the real columns still restore");
+            assert_eq!(
+                schema(&pool).await,
+                before,
+                "{hostile:?} changed the schema"
+            );
+        }
+        let title: String = query("SELECT title FROM notes WHERE id='a1'")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("title");
+        assert_eq!(title, "T");
+        // A row made only of foreign keys writes nothing.
+        let mut alien = ArchiveRow::new();
+        alien.insert("x) VALUES(1);DROP TABLE notes;--".into(), json!(1));
+        assert_eq!(restore_table(&pool, "notes", &[alien]).await.unwrap(), 0);
+        assert_eq!(schema(&pool).await, before);
+    }
+
+    /// A table name is SQL text too. The three functions refuse anything the
+    /// archive does not own, before a statement is built.
+    #[tokio::test]
+    async fn a_table_name_the_archive_does_not_own_is_refused() {
+        let pool = database().await;
+        let before = schema(&pool).await;
+        for hostile in [
+            "x) ; DROP TABLE account_shares;--",
+            "notes; DROP TABLE folders;--",
+            "sqlite_master",
+            "account_sync_control",
+            "NOTES",
+            " notes",
+            "",
+            // Starts like a table the archive owns: a prefix is not a name.
+            "notes) ; DROP TABLE account_shares;--",
+            "notes_extra",
+            "notesx",
+        ] {
+            // Refused by the guard itself, not by a SQL error further on.
+            let by_the_guard = |e: Option<sqlx::error::Error>| matches!(e, Some(sqlx::error::Error::Protocol(m)) if m.contains("is not an archived table"));
+            assert!(
+                by_the_guard(restore_table(&pool, hostile, &[note_row(None)]).await.err()),
+                "restore_table took {hostile:?}"
+            );
+            assert!(
+                by_the_guard(dump_table(&pool, hostile).await.err()),
+                "dump_table took {hostile:?}"
+            );
+            assert!(
+                by_the_guard(columns(&pool, hostile).await.err()),
+                "columns took {hostile:?}"
+            );
+            assert_eq!(
+                schema(&pool).await,
+                before,
+                "{hostile:?} changed the schema"
+            );
+        }
+        // The guard does not turn the real tables away.
+        for table in ARCHIVED_TABLES {
+            assert!(dump_table(&pool, table).await.is_ok(), "{table}");
+        }
+    }
 }

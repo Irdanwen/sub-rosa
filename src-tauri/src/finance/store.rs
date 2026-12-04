@@ -88,7 +88,7 @@ pub(super) async fn unknown_keys(pool: &SqlitePool, keys: &[String]) -> Result<u
     for chunk in keys.chunks(400) {
         let marks = vec!["?"; chunk.len()].join(",");
         let sql = format!("SELECT count(*) AS n FROM transactions WHERE dedup_key IN ({marks})");
-        let mut statement = query(&sql);
+        let mut statement = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
         for key in chunk {
             statement = statement.bind(key);
         }
@@ -352,7 +352,7 @@ pub async fn search(
     let sql = format!(
         "SELECT {COLUMNS} FROM transactions {filter_sql} ORDER BY booked_on DESC, created_at DESC, id LIMIT {limit} OFFSET {offset}"
     );
-    let mut statement = query(&sql);
+    let mut statement = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
     for bind in &binds {
         statement = statement.bind(bind);
     }
@@ -373,7 +373,7 @@ pub async fn rows_between(
     let sql = format!(
         "SELECT {COLUMNS} FROM transactions WHERE booked_on >= ?1 AND booked_on <= ?2 ORDER BY booked_on, created_at, id"
     );
-    Ok(query(&sql)
+    Ok(query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
         .bind(from.to_string())
         .bind(to.to_string())
         .fetch_all(pool)
@@ -642,7 +642,7 @@ pub(super) async fn forget(pool: &SqlitePool, statement_id: Option<&str>) -> Res
         }
         None => {
             for table in ["transactions", "bank_statements", "finance_rules"] {
-                query(&format!("DELETE FROM {table}"))
+                query(sqlx::sql_str::AssertSqlSafe(format!("DELETE FROM {table}")))
                     .execute(&mut *tx)
                     .await?;
             }

@@ -34,9 +34,9 @@ impl Repositories {
     /// Every memory, newest first, for the management UI (disabled ones
     /// included so the user can re-enable them), whatever its scope.
     pub async fn list_memories(&self) -> Result<Vec<MemoryDto>, sqlx::error::Error> {
-        let rows = query(&format!(
+        let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {MEMORY_COLUMNS} FROM memories ORDER BY created_at DESC, rowid DESC"
-        ))
+        )))
         .fetch_all(&self.pool)
         .await?;
         Ok(rows.into_iter().map(memory_from_row).collect())
@@ -117,9 +117,9 @@ impl Repositories {
                 .execute(&self.pool)
                 .await?;
         }
-        let row = query(&format!(
+        let row = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {MEMORY_COLUMNS} FROM memories WHERE id = ?"
-        ))
+        )))
         .bind(memory_id)
         .fetch_optional(&self.pool)
         .await?
@@ -146,12 +146,12 @@ impl Repositories {
     /// The prompt-injection set: enabled memories of this scope, most
     /// important first (importance 1 beats 10), newest first within a tier.
     pub async fn top_memories(&self, limit: i64) -> Result<Vec<MemoryDto>, sqlx::error::Error> {
-        let rows = query(&format!(
+        let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {MEMORY_COLUMNS} FROM memories
              WHERE disabled = 0 AND scope IS ?
              ORDER BY importance ASC, created_at DESC, rowid DESC
              LIMIT ?"
-        ))
+        )))
         .bind(&self.memory_scope)
         .bind(limit.clamp(1, 200))
         .fetch_all(&self.pool)
@@ -175,12 +175,12 @@ impl Repositories {
                 .replace('%', "\\%")
                 .replace('_', "\\_")
         );
-        let rows = query(&format!(
+        let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {MEMORY_COLUMNS} FROM memories
              WHERE disabled = 0 AND scope IS ? AND text LIKE ? ESCAPE '\\'
              ORDER BY importance ASC, created_at DESC
              LIMIT ?"
-        ))
+        )))
         .bind(&self.memory_scope)
         .bind(&pattern)
         .bind(limit.clamp(1, 50))
@@ -195,12 +195,12 @@ impl Repositories {
         &self,
         limit: i64,
     ) -> Result<Vec<MemoryDto>, sqlx::error::Error> {
-        let rows = query(&format!(
+        let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {MEMORY_COLUMNS} FROM memories
              WHERE embedding IS NULL AND disabled = 0
              ORDER BY created_at ASC
              LIMIT ?"
-        ))
+        )))
         .bind(limit.clamp(1, 200))
         .fetch_all(&self.pool)
         .await?;
@@ -225,9 +225,9 @@ impl Repositories {
     pub async fn memories_with_embeddings(
         &self,
     ) -> Result<Vec<MemoryEmbeddingRow>, sqlx::error::Error> {
-        let rows = query(&format!(
+        let rows = query(sqlx::sql_str::AssertSqlSafe(format!(
             "SELECT {MEMORY_COLUMNS}, embedding FROM memories WHERE disabled = 0 AND scope IS ?"
-        ))
+        )))
         .bind(&self.memory_scope)
         .fetch_all(&self.pool)
         .await?;
@@ -281,6 +281,43 @@ mod tests {
             .unwrap();
         crate::db::migrations::run_migrations(&pool).await.unwrap();
         Repositories::new(pool)
+    }
+
+    /// The memories that open a conversation: the most important first
+    /// (importance 1 beats 10), the newest first within a tier, and no more
+    /// than the limit.
+    #[tokio::test]
+    async fn the_injected_memories_are_the_most_important_then_the_newest() {
+        let repos = store().await;
+        for (text, importance) in [
+            ("minor", 8),
+            ("older tier three", 3),
+            ("vital", 1),
+            ("newer tier three", 3),
+            ("middle", 5),
+        ] {
+            repos
+                .insert_memory(text, MemorySource::Auto, importance)
+                .await
+                .unwrap();
+        }
+        let texts = |memories: Vec<MemoryDto>| -> Vec<String> {
+            memories.into_iter().map(|m| m.text).collect()
+        };
+        assert_eq!(
+            texts(repos.top_memories(20).await.unwrap()),
+            [
+                "vital",
+                "newer tier three",
+                "older tier three",
+                "middle",
+                "minor"
+            ]
+        );
+        assert_eq!(
+            texts(repos.top_memories(2).await.unwrap()),
+            ["vital", "newer tier three"]
+        );
     }
 
     #[tokio::test]

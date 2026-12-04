@@ -767,7 +767,10 @@ async fn a_library_that_ran_the_first_085_is_completed() {
         .unwrap();
     let first = include_str!("../../../tests/fixtures/code-approvals/085_first_version.sql");
     for statement in crate::db::migrations::split_sql_statements(first) {
-        query(&statement).execute(&pool).await.unwrap();
+        query(sqlx::sql_str::AssertSqlSafe(statement.as_str()))
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     crate::db::migrations::run_migrations(&pool).await.unwrap();
     let columns: Vec<String> = query("SELECT name FROM pragma_table_info('code_approval_keys')")
@@ -1555,7 +1558,7 @@ mod desk_tests {
         let copy = |from: &SqlitePool, to: &SqlitePool, table: &'static str, id: String| {
             let (from, to) = (from.clone(), to.clone());
             async move {
-                let row = query(&format!(
+                let row = query(sqlx::sql_str::AssertSqlSafe(format!(
                     "SELECT json_object({}) AS j FROM {table} WHERE id=?1",
                     match table {
                         "code_approval_requests" => REQUEST_COLUMNS,
@@ -1566,7 +1569,7 @@ mod desk_tests {
                     .map(|c| format!("'{c}',{c}"))
                     .collect::<Vec<_>>()
                     .join(",")
-                ))
+                )))
                 .bind(&id)
                 .fetch_one(&from)
                 .await
@@ -1582,7 +1585,7 @@ mod desk_tests {
                         .join(","),
                     cols.iter().map(|_| "?").collect::<Vec<_>>().join(",")
                 );
-                let mut q = query(&sql);
+                let mut q = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
                 for c in &cols {
                     q = match &map[*c] {
                         Value::Null => q.bind(None::<String>),

@@ -22,9 +22,21 @@ yanked = "warn"
 # Tauri's GTK3 stack is upstream's to replace and ours to know about, not a
 # reason to fail every pull request.
 unmaintained = "workspace"
-# rsa via jsonwebtoken's pure-Rust backend, and crypto-bigint 0.5 via age and
-# jsonwebtoken (no secret reaches it); see .cargo/audit.toml for why.
-ignore = ["RUSTSEC-2023-0071", "RUSTSEC-2026-0387"]
+# The rsa and crypto-bigint exceptions were lifted by age 0.13 and jsonwebtoken
+# 12 (2026-12-04). One exception remains, and it is an `unmaintained` notice,
+# not a vulnerability:
+#
+# chrono (RUSTSEC-2026-0543: "unmaintained, all versions", no patched release,
+# no CVE). It is a direct dependency, and the date type of the whole app:
+# `Utc`, `DateTime`, `Duration` and `SecondsFormat` appear about 560 times in
+# `src-tauri/src`, and sqlx's `chrono` feature uses it to decode SQLite
+# timestamps. No advisory describes a flaw, so there is no code path to
+# defend; the cost is that nobody will ship a fix if one is found. The notice
+# names jiff and time as successors, and a migration of every timestamp column
+# and every `.to_rfc3339()` is a project of its own, not a dependency bump.
+# Review on 2027-03-01: drop this entry if chrono has a maintainer again, or
+# plan the migration if a vulnerability is filed against it.
+ignore = ["RUSTSEC-2026-0543"]
 
 [licenses]
 # Every licence below is one actually present in the tree today. The list is an

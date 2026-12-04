@@ -259,7 +259,10 @@ mod tests {
         for statement in crate::db::migrations::split_sql_statements(include_str!(
             "../migrations/040_studio_workflows.sql"
         )) {
-            query(&statement).execute(&pool).await.expect("migration");
+            query(sqlx::sql_str::AssertSqlSafe(statement.as_str()))
+                .execute(&pool)
+                .await
+                .expect("migration");
         }
         (dir, pool)
     }

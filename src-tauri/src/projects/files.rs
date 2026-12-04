@@ -67,9 +67,9 @@ fn too_large() -> AppError {
 }
 
 pub async fn list(pool: &SqlitePool, folder_id: &str) -> Result<Vec<ProjectFile>, AppError> {
-    Ok(query(&format!(
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM project_files WHERE folder_id = ? ORDER BY created_at, id"
-    ))
+    )))
     .bind(folder_id)
     .fetch_all(pool)
     .await?
@@ -79,17 +79,19 @@ pub async fn list(pool: &SqlitePool, folder_id: &str) -> Result<Vec<ProjectFile>
 }
 
 pub async fn get(pool: &SqlitePool, id: &str) -> Result<ProjectFile, AppError> {
-    query(&format!("SELECT {COLUMNS} FROM project_files WHERE id = ?"))
-        .bind(id)
-        .fetch_optional(pool)
-        .await?
-        .map(decode)
-        .ok_or_else(|| {
-            AppError::new(
-                "project_file_missing",
-                "This file is no longer in the project.",
-            )
-        })
+    query(sqlx::sql_str::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM project_files WHERE id = ?"
+    )))
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .map(decode)
+    .ok_or_else(|| {
+        AppError::new(
+            "project_file_missing",
+            "This file is no longer in the project.",
+        )
+    })
 }
 
 /// Stores a file for the project and queues it for reading.

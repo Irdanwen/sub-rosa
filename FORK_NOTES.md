@@ -7517,3 +7517,50 @@ l'étape de l'appel, comme des changements à relire.
   `settle_hand_back` (l'arrêt et le balayage de lancement y passent tous les deux) ; la liste des gestes qui démarrent ou
   arrêtent un run est fermée à deux (`code_review_start`, `code_review_stop`) et un test la tient.
 - **Phrases** : une phrase de Rust de plus (`code_branch_meeting`), traduite dans les cinq langues.
+
+## Chaîne d'approvisionnement 1.98 : SQLite 3.54 et sqlx 0.9 (2026-12-04)
+
+- **Rendu des REAL dans les corps de la synchro.** SQLite 3.46 (1.97.x) écrit un REAL en JSON avec quinze chiffres
+  significatifs (`0.1+0.2` devient `0.3`), SQLite 3.54 les écrit tous (`0.30000000000000004`). Mesuré (banc à deux
+  appareils, vrai code de synchro, 496 lignes `health_days` à 3 REAL) : rien n'est renvoyé après la mise à jour (les
+  déclencheurs ne partent que sur une écriture locale d'une colonne qui voyage, une ligne reçue s'applique sous
+  `applying=1`) et il n'y a pas de ping-pong. Le seul effet était un faux conflit : sans correctif, l'appareil 1.97.x
+  gardait 492 cartes de conflit sur 496 lignes après une édition identique et simultanée.
+  - **Décision (option 1, passe 3) : pendant la coexistence, la tête écrit les REAL comme 1.97.x** (`fifteen_digits_sql`
+    dans `row_json`, `sync.rs` : `json(printf('%!.15g', col))` pour un REAL de moins de 1e308 ; un entier, un texte et
+    le reste passent tels quels). Mesure du même banc : cartes sur l'appareil 1.97.x **492 → 2**, aucun renvoi (`reinstall` : 0 tour), aucun écho (une révision par ligne et par édition), aucune
+    dérive après la première réception. Ce que cela perd, 1.97.2 le perdait déjà et à l'identique : deux appareils de la
+    tête qui échangent des REAL finissent à moins de 1e-14 en relatif l'un de l'autre (468 lignes sur 496, 40 ulps au
+    plus, exactement les chiffres de 1.97.x contre 1.97.x). Aucune colonne REAL du schéma ne porte une grandeur où cela
+    compte (pas, minutes, battements, kilos, crédits, dollars).
+  - **Les 2 cartes résiduelles** viennent de deux valeurs proches de 1e23 (`1e23` et `2.9999999999999997e+23`), non d'un
+    défaut de la branche : au-delà de 1e22, le `printf('%!.15g')` de SQLite 3.54 ne rend pas la même chaîne que le rendu
+    JSON de SQLite 3.46 (3.54 garde `2.9999999999999997e+23`, 3.46 écrit `3e+23`). C'est une différence de moteur, propre
+    aux valeurs de 1e22 et plus ; les 6 cartes de 1.97.x contre 1.97.x ont une autre origine. Aucune colonne du schéma
+    n'approche cette grandeur.
+  - **Coût mesuré de l'option à quinze chiffres** : en tête contre tête, 468 lignes sur 496 finissent divergentes, à 40
+    ulps au plus entre deux appareils de la tête (0 sans l'option). C'est un déplacement unique à la première réception
+    (l'appareil récepteur stocke le nombre arrondi à quinze chiffres, non celui de l'émetteur), jamais cumulatif.
+  - **Règle pour tout REAL synchronisé, présent ou futur** : aucune valeur ne doit dépasser 1e15 en nombre entier (au-delà,
+    l'arrondi à quinze chiffres perd des unités : un identifiant ou un horodatage en ms ne se stocke pas en REAL) ni
+    atteindre 1e22 (au-delà, les deux moteurs ne rendent plus la même chaîne, voir ci-dessus). Un test épingle la garde
+    `abs < 1e308` (`a_real_number_of_1e308_or_more_leaves_the_outbox_unrounded`).
+  - **À retirer (`fifteen_digits_sql` devient l'identité)
+    quand plus aucun appareil 1.97.x ne synchronise** : les REAL repartiront avec tous leurs chiffres, que
+    `float_roundtrip` relit à l'identique.
+  - **`serde_json` avec `float_roundtrip`** (`src-tauri` et `june-api`) : sans lui, 11,7 % des textes à dix-sept chiffres
+    de SQLite 3.54 étaient relus à un ulp près. Test : `every_digit_sqlite_writes_is_read_back_exactly` (10 000 REAL
+    aléatoires, `0.21000000000000002`, bit à bit).
+  - **La comparaison « identique » d'un conflit se fait à quinze chiffres** (`at_fifteen_digits`), donc à environ 1e-14
+    près en relatif : une vraie modification qui ne diffère qu'au 16e chiffre est prise pour identique, sans carte. Les
+    entiers sont comparés exactement. Aucune colonne REAL du schéma n'y est sensible.
+  - Tests (`sync_tests.rs`) : `a_real_number_leaves_the_outbox_in_the_form_1_97_writes`,
+    `ten_thousand_real_numbers_cross_the_outbox_bit_for_bit` (10 000 REAL aléatoires à travers les vrais déclencheurs,
+    égalité bit à bit avec la forme à quinze chiffres de SQLite), `every_digit_sqlite_writes_is_read_back_exactly`,
+    `the_fifteen_digit_comparison_has_its_exact_shape`, `a_column_the_table_does_not_have_is_refused_with_its_code`,
+    `updating_to_the_new_engine_resends_no_row_already_sent`,
+    `two_devices_on_two_versions_do_not_send_a_row_back_and_forth`, `an_identical_row_in_two_forms_settles_without_review`.
+    Ne pas normaliser en `%.17g` : cela changerait aussi la forme de valeurs triviales (`0.1`).
+- **`archive.rs`** : `columns`, `dump_table` et `restore_table` refusent tout nom hors `ARCHIVED_TABLES` (garde locale) ;
+  `columns` et `restore_table` sont privées. Les colonnes d'un INSERT viennent du schéma vivant, jamais du fichier : deux tests
+  de `archive::tests` le tiennent.

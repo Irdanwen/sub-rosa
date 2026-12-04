@@ -824,10 +824,12 @@ async fn a_storage_failure_is_never_taken_for_a_refused_row() {
         .await
         .unwrap()
         .get(0);
-    query(&format!("PRAGMA max_page_count={pages}"))
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    query(sqlx::sql_str::AssertSqlSafe(format!(
+        "PRAGMA max_page_count={pages}"
+    )))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     let full = query("INSERT INTO t(id,v) VALUES('g',?)")
         .bind("x".repeat(200_000))
         .execute(&mut *conn)

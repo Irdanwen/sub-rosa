@@ -741,7 +741,7 @@ impl Device {
             .get("applying")
     }
     pub async fn count(&self, sql: &str, id: &str) -> i64 {
-        query(sql)
+        query(sqlx::sql_str::AssertSqlSafe(sql))
             .bind(id)
             .fetch_one(&self.pool)
             .await

@@ -53,9 +53,9 @@ pub(super) async fn files_held(pool: &SqlitePool) -> Result<bool, AppError> {
     held(pool, "files_held_until").await
 }
 async fn held(pool: &SqlitePool, column: &str) -> Result<bool, AppError> {
-    Ok(query(&format!(
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT 1 FROM account_storage_state WHERE id=1 AND {column}>?"
-    ))
+    )))
     .bind(now())
     .fetch_optional(pool)
     .await?
@@ -68,9 +68,9 @@ pub(super) async fn hold_files(pool: &SqlitePool) -> Result<(), AppError> {
     hold(pool, "files_held_until").await
 }
 async fn hold(pool: &SqlitePool, column: &str) -> Result<(), AppError> {
-    query(&format!(
+    query(sqlx::sql_str::AssertSqlSafe(format!(
         "UPDATE account_storage_state SET {column}=? WHERE id=1"
-    ))
+    )))
     .bind(now() + HOLD_SECONDS)
     .execute(pool)
     .await?;
@@ -758,9 +758,9 @@ pub(super) async fn set_sending(pool: &SqlitePool, kind: &str, on: bool) -> Resu
         "studio" => "send_studio",
         _ => return Err(error("account_invalid_request")),
     };
-    query(&format!(
+    query(sqlx::sql_str::AssertSqlSafe(format!(
         "UPDATE account_storage_state SET {column}=? WHERE id=1"
-    ))
+    )))
     .bind(on)
     .execute(pool)
     .await?;
@@ -772,9 +772,9 @@ pub(super) async fn sending(pool: &SqlitePool, kind: &str) -> Result<bool, AppEr
     } else {
         "send_studio"
     };
-    Ok(query(&format!(
+    Ok(query(sqlx::sql_str::AssertSqlSafe(format!(
         "SELECT {column} AS on_ FROM account_storage_state WHERE id=1"
-    ))
+    )))
     .fetch_optional(pool)
     .await?
     .is_none_or(|r| r.get::<i64, _>("on_") == 1))

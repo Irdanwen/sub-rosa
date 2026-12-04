@@ -681,6 +681,55 @@ fn a_repository_that_configures_programs_runs_none_of_them() {
     assert!(!witness.exists(), "a program of the repository ran");
 }
 
+/// A pass takes a store's lock twice (to pack it, then to prune it). A
+/// child another thread spawns between the two carries a copy of the first
+/// descriptor until its `exec`, and the lock reads as held, naming this
+/// process: it is waited out, and the pass still prunes the store. Stood in for here by a descriptor of its own
+/// that is let go after a moment, which the kernel reads the same way.
+#[cfg(unix)]
+#[test]
+fn a_store_held_for_an_instant_by_a_spawned_childs_copy_is_still_pruned() {
+    let bench = bench();
+    let one = bench.folder.join("one");
+    write(&one, "a.txt", b"one\n");
+    let store = Store::open(&bench.root, &one).unwrap();
+    RunTimeline::start("run_0001", store.clone()).unwrap();
+    RunTimeline::start("run_0002", store.clone()).unwrap();
+    let path = store.dir().join("live.lock");
+    // A pass takes the lock, works, lets go and takes it again for the
+    // prune: the first hold writes this process's pid in the file.
+    drop(super::lock::acquire(store.dir()).unwrap());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap().trim(),
+        std::process::id().to_string()
+    );
+    let copy = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    // Other tests spawn processes meanwhile, and one of them may carry a copy
+    // of the descriptor the hold above just let go: the very thing this test
+    // is about. Take the stand-in once it is gone.
+    let give_up = std::time::Instant::now() + Duration::from_secs(10);
+    while copy.try_lock().is_err() {
+        assert!(std::time::Instant::now() < give_up, "the lock never freed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(copy);
+    });
+    let started = std::time::Instant::now();
+    super::maintain::maintain_with(
+        &bench.root,
+        &["run_0002".to_string()].into(),
+        1,
+        Duration::from_secs(3600),
+    )
+    .unwrap();
+    release.join().unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(300), "it waited");
+    assert!(started.elapsed() < super::lock::TRANSIENT + Duration::from_secs(5));
+    assert_eq!(store.pinned_runs().unwrap(), vec!["run_0002"]);
+}
+
 /// The ceiling counts every store together, drops the oldest run wherever
 /// it is, and leaves alone a folder another process follows.
 #[test]
@@ -702,9 +751,12 @@ fn the_ceiling_is_global_and_spares_a_folder_another_process_follows() {
     let mut holder = Command::new("python3")
         .args([
             "-c",
-            "import fcntl, sys\n\
+            "import fcntl, os, sys\n\
              f = open(sys.argv[1], 'a')\n\
              fcntl.flock(f, fcntl.LOCK_EX)\n\
+             f.truncate(0)\n\
+             f.write(str(os.getpid()))\n\
+             f.flush()\n\
              print('held', flush=True)\n\
              sys.stdin.read()\n",
         ])
@@ -956,7 +1008,7 @@ fn an_untouchable_store_never_makes_the_others_pay() {
     let mut holder = Command::new("python3")
         .args([
             "-c",
-            "import fcntl, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\nsys.stdin.read()\n",
+            "import fcntl, os, sys\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nf.truncate(0)\nf.write(str(os.getpid()))\nf.flush()\nprint('held', flush=True)\nsys.stdin.read()\n",
         ])
         .arg(big_store.dir().join("live.lock"))
         .stdin(std::process::Stdio::piped())

@@ -15,7 +15,10 @@ const FIELDS: &[&str] = &[
     "updated_at",
 ];
 pub(super) fn snapshot(note_id: &str) -> String {
-    format!("(SELECT json_object({}) FROM note_summaries ns WHERE ns.note_id={note_id} AND ns.status='ready')",FIELDS.iter().map(|c|format!("'{c}',ns.{c}")).collect::<Vec<_>>().join(","))
+    // `json(...)` around the subquery: SQLite 3.54 (libsqlite3-sys 0.39) no
+    // longer carries the JSON subtype out of a scalar subquery, so without it
+    // the summary was embedded in the snapshot as a string, not an object.
+    format!("json((SELECT json_object({}) FROM note_summaries ns WHERE ns.note_id={note_id} AND ns.status='ready'))",FIELDS.iter().map(|c|format!("'{c}',ns.{c}")).collect::<Vec<_>>().join(","))
 }
 pub(super) async fn apply(
     conn: &mut SqliteConnection,
@@ -47,7 +50,7 @@ pub(super) async fn apply(
     }
     let columns: Vec<_> = row.keys().cloned().collect();
     let sql=format!("INSERT INTO note_summaries(note_id,status,{}) VALUES(?,'ready',{}) ON CONFLICT(note_id) DO UPDATE SET status='ready',{}",columns.join(","),vec!["?";columns.len()].join(","),columns.iter().map(|c|format!("{c}=excluded.{c}")).collect::<Vec<_>>().join(","));
-    let mut q = query(&sql).bind(note_id);
+    let mut q = query(sqlx::sql_str::AssertSqlSafe(sql.as_str())).bind(note_id);
     for c in columns {
         q = match &row[&c] {
             Value::Null => q.bind(Option::<String>::None),

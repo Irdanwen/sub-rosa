@@ -1315,7 +1315,7 @@ impl Repositories {
                  completed_at = COALESCE(?, completed_at)
              WHERE id = ? AND status IN ({placeholders})"
         );
-        let mut query = query(&sql)
+        let mut query = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()))
             .bind(status.as_db())
             .bind(progress_summary)
             .bind(last_error)

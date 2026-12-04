@@ -370,7 +370,7 @@ async fn write(
         COLUMNS.join(","),
         vec!["?"; COLUMNS.len()].join(","),
     );
-    let mut q = query(&sql);
+    let mut q = query(sqlx::sql_str::AssertSqlSafe(sql.as_str()));
     for column in COLUMNS {
         q = match &row[*column] {
             Value::String(s) => q.bind(s.clone()),
