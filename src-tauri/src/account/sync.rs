@@ -38,13 +38,26 @@ pub(super) fn table(name: &str) -> Result<&'static Table, AppError> {
         .find(|t| t.name == name)
         .ok_or_else(|| error("sync_format_invalid"))
 }
+/// A REAL column as SQLite 3.46 (the engine of 1.97.x) writes it into a JSON
+/// object: fifteen significant digits, `0.1+0.2` as `0.3` and `3.0` as `3.0`.
+/// SQLite 3.54 writes every digit. A 1.97.x device compares a revision to its
+/// own row byte for byte, so an edit made identically on both devices stayed a
+/// conflict card there when the other body had seventeen digits (492 cards in
+/// 496 rows, measured). While 1.97.x devices sync, the body keeps the form
+/// they write. It loses nothing 1.97.x did not already lose: what a peer reads
+/// differs from the stored number by less than 1e-14 relative. A number of
+/// `abs >= 1e308`, an integer and a text pass unchanged. Remove this once no
+/// 1.97.x device syncs.
+fn fifteen_digits_sql(value: &str) -> String {
+    format!("CASE WHEN typeof({value})='real' AND abs({value})<1e308 THEN json(printf('%!.15g',{value})) ELSE {value} END")
+}
 fn row_json(t: &Table, prefix: &str) -> String {
     let object = format!(
         "json_object({})",
         t.columns
             .iter()
             .filter(|c| !(t.name == "memories" && **c == "scope"))
-            .map(|c| format!("'{c}',{prefix}{c}"))
+            .map(|c| format!("'{c}',{}", fifteen_digits_sql(&format!("{prefix}{c}"))))
             .collect::<Vec<_>>()
             .join(",")
     );

@@ -840,19 +840,23 @@ mod tests {
             "NOTES",
             " notes",
             "",
+            // Starts like a table the archive owns: a prefix is not a name.
+            "notes) ; DROP TABLE account_shares;--",
+            "notes_extra",
+            "notesx",
         ] {
+            // Refused by the guard itself, not by a SQL error further on.
+            let by_the_guard = |e: Option<sqlx::error::Error>| matches!(e, Some(sqlx::error::Error::Protocol(m)) if m.contains("is not an archived table"));
             assert!(
-                restore_table(&pool, hostile, &[note_row(None)])
-                    .await
-                    .is_err(),
+                by_the_guard(restore_table(&pool, hostile, &[note_row(None)]).await.err()),
                 "restore_table took {hostile:?}"
             );
             assert!(
-                dump_table(&pool, hostile).await.is_err(),
+                by_the_guard(dump_table(&pool, hostile).await.err()),
                 "dump_table took {hostile:?}"
             );
             assert!(
-                columns(&pool, hostile).await.is_err(),
+                by_the_guard(columns(&pool, hostile).await.err()),
                 "columns took {hostile:?}"
             );
             assert_eq!(

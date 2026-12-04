@@ -113,7 +113,7 @@ rustfft = "6.2"
 # closure can name the same `semver::Version` the updater hands it.
 semver = "1"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.11"
 # SHA-1, to check a git object of the person's repository against its name
 # before the legacy review writes it back (git does not on reading). Already

@@ -2068,25 +2068,226 @@ fn health_change(s: &Session, key: &[u8; 32], row: Value, parent: Option<String>
     }
 }
 
+/// A REAL number a person's device holds, in the ranges a library really has
+/// (credits, weights, durations, tiny and huge ones), from a fixed seed.
+fn random_reals(count: usize) -> Vec<f64> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    (0..count)
+        .map(|_| {
+            let bits = next();
+            let exponent = 1023 - 100 + (next() % 200);
+            let sign = (next() & 1) << 63;
+            f64::from_bits(sign | (exponent << 52) | (bits & 0x000F_FFFF_FFFF_FFFF))
+        })
+        .collect()
+}
+
+/// What a 1.97.x device writes and reads: fifteen significant digits.
+fn at_fifteen(value: f64) -> f64 {
+    format!("{value:.14e}").parse().unwrap()
+}
+
+/// The same, as SQLite rounds it: an exact tie (`1141824462465.625`) goes away
+/// from zero, where Rust rounds it to even.
+fn sqlite_fifteen(value: f64) -> f64 {
+    let exact = format!("{value:.30e}");
+    let mantissa: String = exact
+        .split_once('e')
+        .unwrap()
+        .0
+        .chars()
+        .filter(char::is_ascii_digit)
+        .collect();
+    let tail = &mantissa[15..];
+    if tail.starts_with('5') && tail[1..].chars().all(|c| c == '0') {
+        at_fifteen(f64::from_bits(value.to_bits() + 1))
+    } else {
+        at_fifteen(value)
+    }
+}
+
+/// While 1.97.x devices sync, a REAL leaves in the form they write
+/// (`fifteen_digits_sql`): the same bytes, so the older device never sees a
+/// body it holds as a conflict.
 #[tokio::test]
-async fn a_real_number_leaves_the_outbox_with_every_digit() {
+async fn a_real_number_leaves_the_outbox_in_the_form_1_97_writes() {
     let pool = health_device().await;
     insert_weight(&pool, HID, THIRD).await;
     let rows = outbox_rows(&pool, HID).await;
     assert_eq!(rows.len(), 1);
-    let body: Value = serde_json::from_str(&rows[0].get::<String, _>("body")).unwrap();
-    // Not one digit lost: the number a peer reads is the number stored here.
+    let text: String = rows[0].get("body");
+    assert!(text.contains("\"value\":0.3,"), "{text}");
+    let body: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         body["row"]["value"].as_f64().unwrap().to_bits(),
-        THIRD.to_bits()
+        0.3f64.to_bits()
     );
     assert_eq!(
         body["row"]["high"].as_f64().unwrap().to_bits(),
-        (THIRD * 3.0).to_bits()
+        at_fifteen(THIRD * 3.0).to_bits()
     );
-    // ...and the form older devices wrote is the same number to fifteen digits.
-    let old = as_written_by_1_97(&body);
-    assert_eq!(old["row"]["value"].as_f64().unwrap(), 0.3);
+    // A whole number stays a REAL, as both engines write it.
+    query("INSERT INTO health_days(id,metric,day,value,low,high,samples,source,updated_at) VALUES('0b9d5a52-3f0e-4c7a-9a55-2b6e2a1c8d12','weight','2026-12-02',2.0,2.0,2.0,1,'test','2026-12-02T08:00:00Z')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let whole: String =
+        outbox_rows(&pool, "0b9d5a52-3f0e-4c7a-9a55-2b6e2a1c8d12").await[0].get("body");
+    assert!(whole.contains("\"value\":2.0,"), "{whole}");
+}
+
+/// 10 000 random REAL numbers and the worst-formed one, through the real
+/// triggers and the real outbox: what leaves is, bit for bit, the number a
+/// 1.97.x device writes and a current one reads back. `float_roundtrip` is
+/// what makes the reading exact (without it `serde_json` is off by an ulp).
+#[tokio::test]
+async fn ten_thousand_real_numbers_cross_the_outbox_bit_for_bit() {
+    let pool = health_device().await;
+    let mut values = random_reals(10_000);
+    values.push(0.210_000_000_000_000_02);
+    values.push(3_859.577_166_952_984_5);
+    query("INSERT INTO health_days(id,metric,day,value,low,high,samples,source,updated_at) VALUES(?,?,?,?,?,?,1,'test','2026-12-01T08:00:00Z')")
+        .bind("seed")
+        .bind("weight")
+        .bind("seed")
+        .bind(1.0)
+        .bind(1.0)
+        .bind(1.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (i, v) in values.iter().enumerate() {
+        query("INSERT INTO health_days(id,metric,day,value,low,high,samples,source,updated_at) VALUES(?,?,?,?,?,?,1,'test','2026-12-01T08:00:00Z')")
+            .bind(format!("id-{i}"))
+            .bind("weight")
+            .bind(format!("day-{i}"))
+            .bind(*v)
+            .bind(*v / 3.0)
+            .bind(*v * 3.0)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    for (i, v) in values.iter().enumerate() {
+        let rows = outbox_rows(&pool, &format!("id-{i}")).await;
+        assert_eq!(rows.len(), 1, "row {i}");
+        let body: Value = serde_json::from_str(&rows[0].get::<String, _>("body")).unwrap();
+        for (column, stored) in [("value", *v), ("low", *v / 3.0), ("high", *v * 3.0)] {
+            assert_eq!(
+                body["row"][column].as_f64().unwrap().to_bits(),
+                sqlite_fifteen(stored).to_bits(),
+                "row {i} {column} {stored:e}"
+            );
+        }
+    }
+    let tricky: Value = serde_json::from_str(
+        &outbox_rows(&pool, &format!("id-{}", values.len() - 2)).await[0].get::<String, _>("body"),
+    )
+    .unwrap();
+    assert_eq!(tricky["row"]["value"].as_f64().unwrap(), 0.21);
+}
+
+/// The other direction: a body that carries every digit (what SQLite 3.54
+/// writes on its own, and what a later version will send once no 1.97.x
+/// device is left) is read back exactly.
+#[tokio::test]
+async fn every_digit_sqlite_writes_is_read_back_exactly() {
+    let pool = database().await;
+    let mut values = random_reals(10_000);
+    values.extend([
+        0.210_000_000_000_000_02,
+        3_859.577_166_952_984_5,
+        THIRD,
+        5e-324,
+        1e23,
+    ]);
+    for v in values {
+        let text: String = query("SELECT json_object('x',?) AS j")
+            .bind(v)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("j");
+        let read: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(read["x"].as_f64().unwrap().to_bits(), v.to_bits(), "{text}");
+    }
+}
+
+/// The exact shape of the fifteen-digit comparison, one assertion per way it
+/// could be loosened or tightened.
+#[test]
+fn the_fifteen_digit_comparison_has_its_exact_shape() {
+    let same = |a: Value, b: Value| same_content(&a, &b);
+    // Fifteen digits, not thirteen and not sixteen: 14 and 15 digits tell
+    // two numbers apart, the 16th does not.
+    assert!(!same(json!({"x":1.0}), json!({"x":1.000_000_000_000_01})));
+    assert!(!same(json!({"x":1.0}), json!({"x":1.000_000_000_000_1})));
+    assert!(!same(json!({"x":1.5}), json!({"x":1.500_000_000_000_01})));
+    assert!(same(json!({"x":1.0}), json!({"x":1.000_000_000_000_001})));
+    assert!(same(json!({"x":THIRD}), json!({"x":0.3})));
+    // A number inside an array is read the same way.
+    assert!(same(json!({"x":[THIRD, 1.0]}), json!({"x":[0.3, 1.0]})));
+    assert!(!same(json!({"x":[THIRD, 1.0]}), json!({"x":[0.31, 1.0]})));
+    // And inside nested objects.
+    assert!(same(
+        json!({"a":{"b":[{"c":THIRD}]}}),
+        json!({"a":{"b":[{"c":0.3}]}})
+    ));
+    // An integer is never rounded through a float: two ids beyond 2^53 differ.
+    assert!(!same(
+        json!({"x": 9_007_199_254_740_993_i64}),
+        json!({"x": 9_007_199_254_740_992_i64})
+    ));
+    assert!(!same(
+        json!({"x": 1_234_567_890_123_456_789_i64}),
+        json!({"x": 1_234_567_890_123_456_790_i64})
+    ));
+    assert!(same(json!({"x": 7}), json!({"x": 7})));
+    // The envelope never counts.
+    assert!(same(
+        json!({"v":1,"operation_id":"a","deleted":false,"x":1}),
+        json!({"v":2,"operation_id":"b","deleted":false,"x":1})
+    ));
+}
+
+/// A column the table does not have is refused with its own code, not with
+/// whatever the SQL would have said, and never reaches a statement. A name
+/// that only starts like a column, or differs by case, is not a column.
+#[tokio::test]
+async fn a_column_the_table_does_not_have_is_refused_with_its_code() {
+    let pool = health_device().await;
+    let s = session_fixture();
+    let key = [3; 32];
+    for hostile in [
+        "VALUE",
+        "Value",
+        "value_extra",
+        "valuex",
+        "value) VALUES(1);--",
+        "id ,x",
+        "",
+    ] {
+        let mut row = json!({"id":HID,"metric":"weight","day":"2026-12-01","value":1.5});
+        row[hostile] = json!(2.5);
+        let change = health_change(&s, &key, row.clone(), None);
+        let body = json!({"v":1,"table":"health_days","row":row});
+        let mut tx = pool.begin().await.unwrap();
+        let refused = apply(&mut tx, &change, &body).await.unwrap_err();
+        assert_eq!(refused.code, "sync_format_invalid", "{hostile:?}");
+        tx.rollback().await.unwrap();
+        let held: i64 = query("SELECT count(*) AS n FROM health_days")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+            .get("n");
+        assert_eq!(held, 0, "{hostile:?} reached the table");
+    }
 }
 
 /// A row 1.97.x already sent, a trigger reinstalled by the new version, an
