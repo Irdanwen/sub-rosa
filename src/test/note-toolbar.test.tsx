@@ -84,7 +84,11 @@ describe("the selection toolbar", () => {
       .getAllByRole("button")
       .map((button) => button.getAttribute("aria-label"));
 
+    // Docked on a phone, the bar is also where a picture and a callout come
+    // from: there is no palette above a keyboard.
     expect(labels).toEqual([
+      "Insert an image",
+      "Callout",
       "Heading 1",
       "Heading 2",
       "Heading 3",
@@ -242,23 +246,39 @@ describe("asking about a selection", () => {
 });
 
 describe("the block palette", () => {
-  it("lists every block, each labelled with the shortcut that also makes it", () => {
+  it("lists every block in its group, each labelled with the shortcut that also makes it", () => {
     const items = blockPaletteItems("");
-    expect(items.map((item) => item.label)).toEqual([
-      "Text",
-      "Heading 1",
-      "Heading 2",
-      "Heading 3",
-      "Bullet list",
-      "Numbered list",
-      "Task list",
-      "Quote",
-      "Code block",
-      "Table",
-      "Divider",
+    expect(items.map((item) => [item.section, item.label])).toEqual([
+      ["Text", "Text"],
+      ["Text", "Heading 1"],
+      ["Text", "Heading 2"],
+      ["Text", "Heading 3"],
+      ["Text", "Bullet list"],
+      ["Text", "Numbered list"],
+      ["Text", "Task list"],
+      ["Text", "Quote"],
+      ["Text", "Code block"],
+      ["Images and links", "Image"],
+      ["Images and links", "Image from the gallery"],
+      ["Images and links", "Generate an image"],
+      ["Images and links", "Link card"],
+      ["Layout", "Info callout"],
+      ["Layout", "Tip callout"],
+      ["Layout", "Important callout"],
+      ["Layout", "Warning callout"],
+      ["Layout", "Caution callout"],
+      ["Layout", "Two columns"],
+      ["Layout", "Three columns"],
+      ["Layout", "Collapsible"],
+      ["Layout", "Table"],
+      ["Layout", "Contents"],
+      ["Layout", "Page break"],
+      ["Layout", "Divider"],
     ]);
     expect(items.find((item) => item.label === "Task list")?.hint).toBe("[] ");
     expect(items.find((item) => item.label === "Quote")?.hint).toBe("> ");
+    // Only the palette makes these: a hint would teach a shortcut that does nothing.
+    expect(items.find((item) => item.label === "Two columns")?.hint).toBe("");
   });
 
   it("matches on the label and on words a person would reach for instead", () => {

@@ -42,7 +42,10 @@
  * - an **image of the note** (`noteImage`), on a line of its own:
  *   `![caption](note-asset:<id>){width=60%}`. The id names a file the app
  *   keeps, never a path; the width is optional. An image pointing anywhere
- *   else (`x.png`, `https://…`) is not an image of the note and stays text;
+ *   else (`x.png`, `https://…`) is not an image of the note and stays text.
+ *   A picture still being made is `![prompt](note-job:<id>)`, the id naming
+ *   the durable generation that will become its file (ADR-0177); a node with
+ *   both keeps the file and drops the job;
  * - a **callout**, as a GFM alert: a quote whose first line is `[!NOTE]`,
  *   `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`;
  * - a **collapsible** (`details`), in exactly this shape and no other:
@@ -584,6 +587,9 @@ export function calloutKind(value: unknown): CalloutKind {
 /** How a note names one of its images in the file. */
 export const NOTE_ASSET_SCHEME = "note-asset:";
 
+/** How a note names a picture still being made (ADR-0177). */
+export const NOTE_JOB_SCHEME = "note-job:";
+
 /** The characters an image id may hold: what the app writes is a UUID and an
  * extension, and nothing that could leave the folder it names. */
 const ASSET_ID_CHARS = /[^A-Za-z0-9._-]/g;
@@ -614,11 +620,13 @@ function unescapeCaption(caption: string) {
 }
 
 function renderNoteImage(node: ProseMirrorNode) {
-  const id = cleanAssetId(node.attrs.asset);
-  if (!id) return "";
+  const asset = cleanAssetId(node.attrs.asset);
+  const job = asset ? "" : cleanAssetId(node.attrs.job);
+  if (!asset && !job) return "";
+  const target = asset ? `${NOTE_ASSET_SCHEME}${asset}` : `${NOTE_JOB_SCHEME}${job}`;
   const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
   const width = imageWidth(node.attrs.width);
-  return `![${escapeCaption(alt)}](${NOTE_ASSET_SCHEME}${id})${width === null ? "" : `{width=${width}%}`}`;
+  return `![${escapeCaption(alt)}](${target})${width === null ? "" : `{width=${width}%}`}`;
 }
 
 /** A summary is the text of an HTML element, so it is written with entities. */
@@ -713,7 +721,7 @@ const LIST_ITEM = /^(\s*)(?:([-*+])|(\d{1,9})([.)]))(\s+)(.*)$/;
 const TABLE_ROW = /^ {0,3}\|/;
 const TABLE_DELIMITER_CELL = /^:?-+:?$/;
 const NOTE_IMAGE =
-  /^ {0,3}!\[((?:\\.|[^\\\]])*)\]\(note-asset:([A-Za-z0-9._-]+)\)(?:\{width=(\d{1,3})%\})?\s*$/;
+  /^ {0,3}!\[((?:\\.|[^\\\]])*)\]\(note-(asset|job):([A-Za-z0-9._-]+)\)(?:\{width=(\d{1,3})%\})?\s*$/;
 const CALLOUT_MARKER = /^\s*\[!(note|tip|important|warning|caution)\]\s*$/i;
 const DETAILS_OPEN = /^ {0,3}<details>\s*$/i;
 const DETAILS_SUMMARY = /^ {0,3}<summary>(.*)<\/summary>\s*$/i;
@@ -1121,11 +1129,17 @@ function parseExtendedBlock(
 
   const image = NOTE_IMAGE.exec(line);
   if (image) {
-    const width = image[3] === undefined ? null : imageWidth(Number(image[3]));
+    const width = image[4] === undefined ? null : imageWidth(Number(image[4]));
+    const pending = image[2] === "job";
     return {
       node: {
         type: "noteImage",
-        attrs: { asset: image[2], alt: unescapeCaption(image[1]), width },
+        attrs: {
+          asset: pending ? "" : image[3],
+          job: pending ? image[3] : "",
+          alt: unescapeCaption(image[1]),
+          width,
+        },
       },
       next: index + 1,
     };

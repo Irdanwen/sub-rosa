@@ -1,10 +1,12 @@
 import { t } from "../../lib/i18n";
 import type { Editor } from "@tiptap/react";
+import { IconAddImage } from "central-icons/IconAddImage";
 import { IconBold } from "central-icons/IconBold";
 import { IconBubbleSparkle } from "central-icons/IconBubbleSparkle";
 import { IconBulletList } from "central-icons/IconBulletList";
 import { IconChainLink1 } from "central-icons/IconChainLink1";
 import { IconChecklist } from "central-icons/IconChecklist";
+import { IconCircleInfo } from "central-icons/IconCircleInfo";
 import { IconCode } from "central-icons/IconCode";
 import { IconH1 } from "central-icons/IconH1";
 import { IconH2 } from "central-icons/IconH2";
@@ -20,15 +22,25 @@ import { type Anchor, useAnchoredPanel } from "./useAnchoredPanel";
 import type { RewriteKind } from "../../lib/tauri";
 import { askAboutSelection } from "../../lib/ask-selection";
 import { docToMarkdown } from "../../lib/note-markdown";
+import { normalizeHref } from "./links";
+import {
+  insertImageFromFile,
+  passageAtSelection,
+  requestGalleryImage,
+  requestIllustration,
+} from "./noteImageInsert";
 
 /**
  * The toolbar that follows a selection.
  *
- * It is the whole formatting surface: this app has no ribbon, and adding one
- * would be borrowing a document processor's furniture for something that is
- * closer to a page of paper. What a ribbon buys is discoverability, and the
- * markdown input rules (`# `, `- `, `1. `, `[] `, `> `) plus this toolbar buy
- * the same thing without a permanent band across the top of the note.
+ * By default it is the whole formatting surface: a note is closer to a page
+ * of paper than to a document processor, and the markdown input rules
+ * (`# `, `- `, `1. `, `[] `, `> `) plus this toolbar buy discoverability
+ * without a permanent band across the top of the note. Someone who wants the
+ * band turns on "word processor mode" (`FormattingBar`); this toolbar then
+ * keeps only the rewrite and "Ask Sub Rosa", so nothing is offered twice. On
+ * a phone, docked above the keyboard, it also inserts a picture or a callout:
+ * there is no `/` palette there.
  *
  * Everything here is a **toggle over the current selection**, grouped the way
  * the hand reaches for them: what the block is, what kind of list it is, and
@@ -199,6 +211,10 @@ export type SelectionToolbarProps = {
   onFieldOpenChange: (open: boolean) => void;
   /** Start a rewrite of the current selection. The toolbar never applies one. */
   onRewrite: (input: { kind: RewriteKind; targetLanguage?: string; instruction?: string }) => void;
+  /** False while the fixed formatting bar is shown ("word processor mode"):
+   * the bar already has every format and the link, so this keeps only what
+   * the bar has not got, the rewrite and "Ask Sub Rosa". */
+  formatting?: boolean;
 };
 
 /** Height of the docked bar, so the menu can sit on top of it rather than
@@ -216,9 +232,12 @@ export function SelectionToolbar({
   onAfterCommand,
   onFieldOpenChange,
   onRewrite,
+  formatting = true,
 }: SelectionToolbarProps) {
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  // Docked only: where a new picture comes from.
+  const [imageMenuOpen, setImageMenuOpen] = useState(false);
   const [pending, setPending] = useState<(typeof REWRITES)[number] | null>(null);
   const [pendingValue, setPendingValue] = useState("");
   const linkInputRef = useRef<HTMLInputElement>(null);
@@ -391,32 +410,83 @@ export function SelectionToolbar({
         style={placement.style}
         onMouseDown={(event) => event.preventDefault()}
       >
-        {GROUPS.map((group, index) => (
-          <ToolbarGroup
-            // The groups are a fixed literal, so the index is a stable identity.
-            key={group[0].id}
-            actions={group}
-            editor={editor}
-            onRun={run}
-            leadingDivider={index > 0}
-            firstIndex={GROUP_FIRST_INDEX[index]}
-          />
-        ))}
-        <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX)} />
-        <button
-          type="button"
-          data-tool="link"
-          data-active={editor.isActive("link") || undefined}
-          style={toolIndex(TRAILING_INDEX + 1)}
-          onPointerDown={(event) => event.preventDefault()}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setLinkDraft(currentHref(editor))}
-          title={t("Link")}
-          aria-label={t("Link")}
-        >
-          <IconChainLink1 size={16} />
-        </button>
-        <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX + 2)} />
+        {docked ? (
+          // On a phone this bar is the only way to a picture or a callout:
+          // there is no palette above a keyboard.
+          <>
+            <button
+              type="button"
+              data-tool="image"
+              data-active={imageMenuOpen || undefined}
+              style={toolIndex(0)}
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setMenuOpen(false);
+                setImageMenuOpen((open) => !open);
+              }}
+              title={t("Insert an image")}
+              aria-label={t("Insert an image")}
+              aria-expanded={imageMenuOpen}
+            >
+              <IconAddImage size={16} />
+            </button>
+            <button
+              type="button"
+              data-tool="callout"
+              data-active={editor.isActive("callout") || undefined}
+              style={toolIndex(0)}
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                const chain = editor.chain().focus();
+                if (editor.isActive("callout")) chain.lift("callout").run();
+                else chain.wrapIn("callout", { kind: "note" }).run();
+                onAfterCommand();
+              }}
+              title={t("Callout")}
+              aria-label={t("Callout")}
+              aria-pressed={editor.isActive("callout")}
+            >
+              <IconCircleInfo size={16} />
+            </button>
+            <span className="divider" aria-hidden style={toolIndex(0)} />
+          </>
+        ) : null}
+        {formatting
+          ? GROUPS.map((group, index) => (
+              <ToolbarGroup
+                // The groups are a fixed literal, so the index is a stable identity.
+                key={group[0].id}
+                actions={group}
+                editor={editor}
+                onRun={run}
+                leadingDivider={index > 0}
+                firstIndex={GROUP_FIRST_INDEX[index]}
+              />
+            ))
+          : null}
+        {formatting ? (
+          <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX)} />
+        ) : null}
+        {formatting ? (
+          <button
+            type="button"
+            data-tool="link"
+            data-active={editor.isActive("link") || undefined}
+            style={toolIndex(TRAILING_INDEX + 1)}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => setLinkDraft(currentHref(editor))}
+            title={t("Link")}
+            aria-label={t("Link")}
+          >
+            <IconChainLink1 size={16} />
+          </button>
+        ) : null}
+        {formatting ? (
+          <span className="divider" aria-hidden style={toolIndex(TRAILING_INDEX + 2)} />
+        ) : null}
         <button
           type="button"
           className="selection-toolbar-ai"
@@ -425,7 +495,10 @@ export function SelectionToolbar({
           style={toolIndex(TRAILING_INDEX + 3)}
           onPointerDown={(event) => event.preventDefault()}
           onMouseDown={(event) => event.preventDefault()}
-          onClick={() => setMenuOpen((open) => !open)}
+          onClick={() => {
+            setImageMenuOpen(false);
+            setMenuOpen((open) => !open);
+          }}
           title={t("Rewrite")}
           aria-label={t("Rewrite")}
           aria-expanded={menuOpen}
@@ -450,6 +523,47 @@ export function SelectionToolbar({
       </div>
       {/* A sibling, not a child: the docked toolbar scrolls sideways, and a
           menu inside a scroll container is a menu with its corner cut off. */}
+      {imageMenuOpen && docked ? (
+        <div
+          className="rewrite-menu rewrite-menu-docked"
+          role="menu"
+          aria-label={t("Insert an image")}
+          style={{ bottom: keyboardInset + DOCKED_BAR_HEIGHT }}
+          onPointerDown={(event) => event.preventDefault()}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setImageMenuOpen(false);
+              void insertImageFromFile(editor);
+            }}
+          >
+            {t("From a file")}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setImageMenuOpen(false);
+              requestGalleryImage(editor);
+            }}
+          >
+            {t("From the gallery")}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setImageMenuOpen(false);
+              requestIllustration(editor, { kind: "prompt", pos: editor.state.selection.from });
+            }}
+          >
+            {t("Generate an image")}
+          </button>
+        </div>
+      ) : null}
       {menuOpen ? (
         <div
           ref={menu.ref}
@@ -474,6 +588,23 @@ export function SelectionToolbar({
               {entry.needsInput ? <span aria-hidden>…</span> : null}
             </button>
           ))}
+          {/* Not a rewrite: it adds a picture after the passage, made from a
+              prompt the person reads first (ADR-0177). */}
+          <span className="rewrite-menu-divider" aria-hidden />
+          <button
+            type="button"
+            role="menuitem"
+            style={{ "--item-index": REWRITES.length } as CSSProperties}
+            onPointerDown={(event) => event.preventDefault()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setMenuOpen(false);
+              const { passage, pos } = passageAtSelection(editor);
+              requestIllustration(editor, { kind: "passage", passage, pos });
+            }}
+          >
+            {t("Illustrate this passage")}
+          </button>
         </div>
       ) : null}
     </>
@@ -528,19 +659,4 @@ function ToolbarGroup({
 function currentHref(editor: Editor): string {
   const href = editor.getAttributes("link").href;
   return typeof href === "string" ? href : "";
-}
-
-/**
- * What a person pastes is `example.com` more often than `https://example.com`.
- * A bare host is given https; anything already carrying a scheme the schema
- * allows is left alone, and anything else is refused rather than written as a
- * link the app would not open.
- */
-function normalizeHref(raw: string): string | null {
-  const value = raw.trim();
-  if (!value) return null;
-  if (/^(https?:\/\/|mailto:)/i.test(value)) return value;
-  if (/^[^\s:]+@[^\s:]+\.[^\s:]+$/.test(value)) return `mailto:${value}`;
-  if (/^[a-z][a-z\d+.-]*:/i.test(value)) return null;
-  return `https://${value}`;
 }

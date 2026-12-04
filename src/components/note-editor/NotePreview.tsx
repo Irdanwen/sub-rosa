@@ -2,7 +2,7 @@ import { t } from "../../lib/i18n";
 import Placeholder from "@tiptap/extension-placeholder";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import type { ResolvedPos } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
+import { NodeSelection, type Transaction } from "@tiptap/pm/state";
 import type { JSONContent } from "@tiptap/react";
 import { useKeyboardInset } from "../../lib/keyboard-inset";
 import { useNoteRewrite, type StartRewrite } from "../../lib/note-rewrite";
@@ -12,7 +12,29 @@ import { isMobilePlatform } from "../../lib/mobile";
 import { docToMarkdown, markdownToDoc } from "../../lib/note-markdown";
 import { noteEditorExtensions } from "./extensions";
 import { SelectionToolbar } from "./SelectionToolbar";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BlockHandle } from "./BlockHandle";
+import { FormattingBar } from "./FormattingBar";
+import {
+  ILLUSTRATION_META,
+  type IllustrateRequest,
+  insertImageFromGallery,
+  insertPendingImage,
+  landPendingImages,
+  setNoteMediaHost,
+  swapPendingJob,
+} from "./noteImageInsert";
+import { registerIllustrationTarget } from "../../lib/note-illustration";
+import { GalleryPicker } from "../studio/GalleryPicker";
+import { InlineNotice } from "../ui/InlineNotice";
+import { useWordProcessor } from "../../lib/note-word-processor";
+import "../../styles/note-editing.css";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+// The window that makes a picture carries the Studio's model picker: loaded
+// the first time someone asks for a picture, not with every note.
+const IllustrateDialog = lazy(() =>
+  import("./IllustrateDialog").then((module) => ({ default: module.IllustrateDialog })),
+);
 
 type NotePreviewProps = {
   noteId: string;
@@ -49,6 +71,18 @@ export function NotePreview({
   // is a control nobody finds.
   const [focused, setFocused] = useState(false);
   const docked = useMemo(() => isMobilePlatform(), []);
+  const [wordProcessor] = useWordProcessor();
+  // The fixed bar is a desktop surface, and a writing one: a phone has its
+  // docked bar, and reading has nothing to format.
+  const barShown = wordProcessor && !docked && editable;
+  // Where a gallery picture will land, while the gallery is open.
+  const [galleryAt, setGalleryAt] = useState<number | null>(null);
+  const [illustrate, setIllustrate] = useState<IllustrateRequest | null>(null);
+  // The latest onChange, for writes that do not come from a blur.
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  // Why the last picture did not make it into the note.
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const keyboardInset = useKeyboardInset();
   const {
     run: rewriteRun,
@@ -126,6 +160,41 @@ export function NotePreview({
     },
     [noteId],
   );
+
+  useEffect(() => {
+    if (!editor) return;
+    setNoteMediaHost(editor, {
+      onError: setMediaNotice,
+      openGallery: setGalleryAt,
+      noteId,
+      openIllustrate: setIllustrate,
+    });
+    // A picture made for this note lands here while it is open (ADR-0177).
+    const unregister = registerIllustrationTarget(noteId, {
+      land: (job, asset) => landPendingImages(editor, job, asset),
+    });
+    // Its wait, its arrival and its removal are written at once unless the
+    // note is being typed in (then the blur writes them): a wait that is not
+    // in the file is a picture the note never gets.
+    const persist = ({ transaction }: { transaction: Transaction }) => {
+      if (!transaction.getMeta(ILLUSTRATION_META) || editor.isFocused) return;
+      onChangeRef.current(noteId, docToMarkdown(editor.state.doc));
+    };
+    editor.on("transaction", persist);
+    return () => {
+      editor.off("transaction", persist);
+      setNoteMediaHost(editor, null);
+      unregister();
+    };
+  }, [editor, noteId]);
+
+  // A notice about a picture is about the gesture just made; it goes once it
+  // has been read.
+  useEffect(() => {
+    if (!mediaNotice) return;
+    const timer = window.setTimeout(() => setMediaNotice(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [mediaNotice]);
 
   // The editor is created once per note, so a mode change after that has to be
   // pushed in rather than waiting for a rebuild -- rebuilding would throw away
@@ -252,8 +321,51 @@ export function NotePreview({
   }, [editor]);
 
   return (
-    <div ref={wrapRef} className="note-preview-wrap">
+    <div ref={wrapRef} className="note-preview-wrap" data-word-processor={barShown || undefined}>
+      {editor && barShown ? (
+        <FormattingBar editor={editor} onRequestLink={() => setLinkRequested(true)} />
+      ) : null}
+      {mediaNotice ? (
+        <InlineNotice
+          className="note-media-notice"
+          role="alert"
+          body={mediaNotice}
+          actions={
+            <button type="button" className="ghost-button" onClick={() => setMediaNotice(null)}>
+              {t("Dismiss")}
+            </button>
+          }
+        />
+      ) : null}
       <EditorContent editor={editor} />
+      {editor && !docked && editable ? (
+        <BlockHandle editor={editor} containerRef={wrapRef} />
+      ) : null}
+      {editor && galleryAt !== null ? (
+        <GalleryPicker
+          title={t("Insert an image")}
+          description={t("Pick a picture from the gallery. The note keeps its own copy.")}
+          resolveData={false}
+          offerBible={false}
+          onClose={() => setGalleryAt(null)}
+          onPick={(_dataUri, artifact) => {
+            void insertImageFromGallery(editor, artifact.fileName, galleryAt);
+          }}
+        />
+      ) : null}
+      {editor && illustrate ? (
+        <Suspense fallback={null}>
+          <IllustrateDialog
+            request={illustrate}
+            noteId={noteId}
+            onClose={() => setIllustrate(null)}
+            onQueued={(job, request) => {
+              if (request.swapJob) swapPendingJob(editor, request.swapJob, job);
+              else if (!request.replace) insertPendingImage(editor, request.pos, job);
+            }}
+          />
+        </Suspense>
+      ) : null}
       {editor && rewriteRun ? (
         <RewritePanel
           run={rewriteRun}
@@ -290,6 +402,7 @@ export function NotePreview({
           onLinkRequestHandled={() => setLinkRequested(false)}
           onAfterCommand={refreshToolbar}
           onFieldOpenChange={setFieldOpen}
+          formatting={!barShown}
         />
       ) : null}
     </div>
@@ -334,6 +447,10 @@ function appendMarkdown(existing: string, addition: string) {
  * job, since only it knows how wide it currently is. */
 function getToolbarPosition(editor: Editor | null): Anchor | null {
   if (!editor || editor.state.selection.empty) return null;
+  // A picture, a card, a page break selected whole has no text to format: its
+  // own tools (a picture's widths) are what it offers.
+  const { selection } = editor.state;
+  if (selection instanceof NodeSelection && selection.node.isAtom) return null;
   try {
     const { from, to } = editor.state.selection;
     const start = editor.view.coordsAtPos(from);

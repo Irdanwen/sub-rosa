@@ -1,0 +1,113 @@
+/* The window that makes a picture for a note (ADR-0177). It wears the
+ * Studio's stage, so the prompt, the model chip and the price read the same
+ * here as where pictures are usually made. */
+
+.note-illustrate-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: grid;
+  place-items: center;
+  padding: var(--sp-6);
+  background: var(--scrim);
+  animation: fade-in var(--t-fast) var(--ease-out);
+}
+
+.note-illustrate {
+  display: grid;
+  gap: var(--sp-4);
+  box-sizing: border-box;
+  width: min(640px, 100%);
+  max-height: calc(100dvh - var(--sp-12));
+  overflow: auto;
+  padding: var(--sp-5);
+  border: 1px solid var(--stage-edge);
+  border-radius: var(--r-2xl);
+  box-shadow: var(--shadow-lg);
+  outline: none;
+  animation: note-illustrate-in var(--t-med) var(--ease-out) both;
+}
+
+@keyframes note-illustrate-in {
+  from {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+.note-illustrate-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+}
+
+.note-illustrate-head h2 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-medium);
+}
+
+.note-illustrate-close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-pill);
+  background: var(--stage-soft);
+  color: var(--screen-foreground);
+}
+
+.note-illustrate-close:hover {
+  background: var(--stage-softer);
+}
+
+/* The passage the prompt was written from, so the draft can be checked
+ * against it. A few lines; the rest scrolls. */
+.note-illustrate-passage {
+  max-height: 7.5em;
+  margin: 0;
+  overflow: auto;
+  padding: var(--sp-2) var(--sp-3);
+  border-left: 2px solid var(--stage-softer);
+  color: var(--screen-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.note-illustrate-note {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: 0;
+  color: var(--screen-muted);
+  font-size: var(--fs-sm);
+}
+
+/* On the phone it is a sheet that rides above the keyboard. */
+[data-shell="mobile"] .note-illustrate-backdrop {
+  place-items: end stretch;
+  padding: 0 0 var(--keyboard-inset, 0px);
+}
+
+[data-shell="mobile"] .note-illustrate {
+  width: 100%;
+  max-height: calc(100dvh - env(safe-area-inset-top) - var(--sp-6) - var(--keyboard-inset, 0px));
+  padding-bottom: calc(var(--sp-4) + env(safe-area-inset-bottom));
+  border-bottom: 0;
+  border-radius: var(--r-2xl) var(--r-2xl) 0 0;
+}
+
+[data-shell="mobile"] .note-illustrate .stage-dock-field {
+  /* 16px or more, or iOS zooms the page when the field takes focus. */
+  font-size: max(16px, var(--fs-md));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .note-illustrate {
+    animation-name: fade-in;
+  }
+}

@@ -35,6 +35,8 @@ import { Table, TableCell, TableHeader, TableRow } from "@tiptap/extension-table
 import StarterKit from "@tiptap/starter-kit";
 import { MAX_HEADING_LEVEL } from "../../lib/note-markdown";
 import { BlockPalette } from "./blockPalette";
+import { NoteEditing } from "./noteEditing";
+import { NoteImageInsert } from "./noteImageInsert";
 import { noteBlockExtensions } from "./blocks";
 import { NoteCodeBlock } from "./codeHighlight";
 
@@ -50,6 +52,9 @@ export function noteStarterKit() {
   return StarterKit.configure({
     heading: { levels: NOTE_HEADING_LEVELS },
     underline: false,
+    // The insertion line a dragged block lands on. Its look is the
+    // stylesheet's (`note-editing.css`), so it follows the theme.
+    dropcursor: { class: "note-drop-cursor", color: false, width: 2 },
     // Replaced by the same node with syntax colour (`NoteCodeBlock`).
     codeBlock: false,
     link: {
@@ -95,12 +100,14 @@ export function noteSchemaExtensions() {
  * round-trip test derives its schema from {@link noteSchemaExtensions} alone,
  * so a palette cannot quietly widen what a note can hold.
  *
- * The `/` palette is desktop-only, and that is a decision rather than an
- * omission: it is a popover anchored to the caret, and on a phone the caret
- * sits just above a keyboard covering half the screen, which is exactly where
- * the popover would open. The docked toolbar offers the same blocks somewhere
- * the thumb can actually reach.
+ * The editing keys (moving a block, leaving a callout) and the picture paste
+ * and drop run everywhere. The `/` palette is desktop-only, and that is a
+ * decision rather than an omission: it is a popover anchored to the caret,
+ * and on a phone the caret sits just above a keyboard covering half the
+ * screen, which is exactly where the popover would open. The docked toolbar
+ * offers the blocks a phone needs somewhere the thumb can actually reach.
  */
 export function noteEditorExtensions({ palette }: { palette: boolean }) {
-  return palette ? [...noteSchemaExtensions(), BlockPalette] : noteSchemaExtensions();
+  const editing = [...noteSchemaExtensions(), NoteEditing, NoteImageInsert];
+  return palette ? [...editing, BlockPalette] : editing;
 }

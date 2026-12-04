@@ -146,6 +146,10 @@ describe("the blocks past CommonMark, as the file spells them", () => {
       `![The site, from the north](note-asset:${ASSET_A}){width=60%}`,
     ],
     ["an image with neither", `![](note-asset:${ASSET_B})`],
+    [
+      "a picture still being made (ADR-0177)",
+      "![A lighthouse at dusk](note-job:8d0f6c2a-4b1e-4c3d-9e8f-0a1b2c3d4e5f){width=50%}",
+    ],
     ["a callout", "> [!WARNING]\n> The armoire is not ours to move.\n>\n> - ask first"],
     [
       "a collapsible",
@@ -170,6 +174,7 @@ describe("the blocks past CommonMark, as the file spells them", () => {
       ([, markdown]) => (markdownToDoc(markdown).content ?? []).map((node) => node.type)[0],
     );
     expect(types).toEqual([
+      "noteImage",
       "noteImage",
       "noteImage",
       "callout",
@@ -889,14 +894,20 @@ function singleLine(value: unknown) {
 
 /** The image rules: a clean id or no image, a whole width from 10 to 100. */
 function normalizeImage(node: J): J | null {
-  const asset = String(node.attrs?.asset ?? "").replace(/[^A-Za-z0-9._-]/g, "");
-  if (!asset) return null;
+  const clean = (value: unknown) => String(value ?? "").replace(/[^A-Za-z0-9._-]/g, "");
+  // A file wins over a job; a node with neither is not written at all.
+  const asset = clean(node.attrs?.asset);
+  const job = asset ? "" : clean(node.attrs?.job);
+  if (!asset && !job) return null;
   const raw = node.attrs?.width;
   const width =
     typeof raw === "number" && Number.isFinite(raw)
       ? Math.min(100, Math.max(10, Math.round(raw)))
       : null;
-  return { ...node, attrs: { ...node.attrs, asset, alt: singleLine(node.attrs?.alt), width } };
+  return {
+    ...node,
+    attrs: { ...node.attrs, asset, job, alt: singleLine(node.attrs?.alt), width },
+  };
 }
 
 /** A card's address, percent-encoded where it would end early; anything that
@@ -1079,6 +1090,15 @@ describe("the states markdown cannot hold, one by one", () => {
     expect(json).toEqual(
       docFrom(doc(image(ASSET_A, "one two"), details("three four", paragraph(text("x"))))).toJSON(),
     );
+  });
+
+  it("keeps the file and drops the job when a picture has both", () => {
+    const both = {
+      type: "noteImage",
+      attrs: { asset: ASSET_A, job: "8d0f6c2a-4b1e-4c3d-9e8f-0a1b2c3d4e5f", alt: "", width: null },
+    };
+    const { markdown } = roundTripJson(doc(both as ReturnType<typeof image>));
+    expect(markdown).toBe(`![](note-asset:${ASSET_A})`);
   });
 
   it("rounds and clamps an image's width", () => {
@@ -1282,7 +1302,9 @@ const CAPTIONS = [
   "line\nbreak",
   "  spaced  ",
 ];
-const ASSETS = [ASSET_A, ASSET_B, "../bad id/x.png", " / "];
+const ASSETS = [ASSET_A, ASSET_B, "../bad id/x.png", " / ", ""];
+/** Pending generations (ADR-0177): an id, nothing, or one that cleans away. */
+const JOBS = ["", "", "8d0f6c2a-4b1e-4c3d-9e8f-0a1b2c3d4e5f", "../job id"];
 const WIDTHS = [null, 10, 33, 60, 100, 4.6, 250];
 const SUMMARIES = ["", "More", "a <b> & c", "</details>", "&lt; already", "line\nbreak", "  pad  "];
 const CARD_HREFS = [
@@ -1348,6 +1370,7 @@ function randomExtendedBlock(random: () => number, depth: number): unknown {
     type: "noteImage",
     attrs: {
       asset: pick(random, ASSETS),
+      job: pick(random, JOBS),
       alt: pick(random, CAPTIONS),
       width: pick(random, WIDTHS),
     },

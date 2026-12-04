@@ -131,6 +131,7 @@ decision. See "When to add an ADR" in [AGENTS.md](../AGENTS.md).
 - [adr/0140](adr/0140-the-jail-writes-nothing-read-outside-it.md) — one home per runtime mode: the sandboxed runtime lives in `hermes-sandboxed/`, which no process outside the jail runs or resumes anything from, and cannot write the shared home of the unrestricted runtime and the gateway at all; inside its own home it writes only its working state (no link, pipe or socket, no signal out); every command names `--profile default`; `.env` from the app's allowlisted record; Settings changes run outside the jail on the shared home; what could be planted before is set aside once; conversations from before are copied once and both homes are listed as one; the app's own git on a folder the jail writes is neutralized, checked and jailed (deny by default); the reaper signals behind a production belt and, in tests, a barrier; the app reads what the jail writes without following a link, takes the reaper's mark only from a jailed process, and bounds every git in time (addenda 2026-11-03); no migration. Proposed release notes (FR/EN): [release-notes/0140-jail](release-notes/0140-jail.md); 1.97.2: [release-notes/0140-jail-1.97.2](release-notes/0140-jail-1.97.2.md)
 - [adr/0171](adr/0171-a-note-image-is-a-file-the-notes-cite-by-content.md) — a picture in a note is `![caption](note-asset:<id>){width=N%}`, the id a UUID v5 of its bytes; the file lives in `note-assets/` under the data folder, is read through `subrosa-media:`, and is removed only after 31 days uncited by any note on the device (one day past what "Recently deleted" can restore, never while a note conflict waits); synced as a `note_assets` record plus a `source_kind: note` manifest, an incoming deletion never deleting the file; migration 110
 - [adr/0176](adr/0176-a-note-is-printed-by-the-app-not-by-the-webview.md) — a note exports as PDF, Word or Markdown through one command on both shells; Rust reads the markdown with a port of `markdownToDoc` held to it by a fixture the TypeScript test writes, lays the PDF out itself (A4 or Letter, running title, page numbers, a contents list with pages, outline, links, pictures; standard fonts for Western text, and since its addendum the system's fonts, subset and embedded, for every other script and emoji; a character no font holds prints as a counted box and the menu offers Word) and writes Word's own structure (styles, numbering, tables, pictures, a contents field); `crate::docx` stays the assistant's writer; no migration
+- [adr/0177](adr/0177-a-picture-being-made-is-written-in-the-note.md) — a picture asked for from a note is a `media_jobs` row (`source: note:<id>`, always the queue path) and its wait is written in the note as `![caption](note-job:<id>)`; one observer per window copies the render into the note's assets and the gallery, swaps the wait in an open editor (out of undo) or rewrites the stored body, and keeps a job-to-file ledger for older copies; a failure stays in place with its next step; replacing a picture is an offer the person picks (ADR-0038); the prompt from a passage is drafted by a private text model and edited before anything is spent; no migration
 
 Numbers 0122 to 0139 belong to two plans in progress on other branches
 (the code plan and the community apps plan); ADR-0140 is a security fix to
@@ -143,6 +144,12 @@ made no decision that met the ADR bar. They stay empty so that no reference
 to them can ever be ambiguous; the next ADR takes the next number after the
 highest one on disk. Addenda are dated sections headed
 `## Addendum YYYY-MM-DD: <subject>`.
+
+Number 0175 is reserved and unused: it was handed to the note block editor
+(the finishing plan's lot C2, 2026-12), whose choices (a handle and a
+palette over the markdown C1 writes, an optional fixed formatting bar, no
+control the file cannot hold) are reversible and follow ADR-0037 and
+`spec/note-controls-must-serialize.md` rather than deciding anything new.
 
 Migration 080 is reserved and unused: it was handed to a render-duration
 journal in the 2026-10-17 workflow parity plan, and the estimate on a step

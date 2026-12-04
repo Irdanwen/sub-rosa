@@ -818,12 +818,22 @@ section « Writing a note (fork) » de [CONTEXT.md](CONTEXT.md).
 | `note-lab.html`, `src/dev/note-lab.tsx` | banc d'essai : monte l'éditeur seul, sans sidecar, avec un faux pont Tauri. **Pas une entrée de build** (`vite.config.ts` liste 4 HTML, celui-ci n'y est pas) |
 | `src/test/note-markdown.test.ts` | la propriété : un document survit à l'aller-retour (corpus + 1000 docs générés) |
 | `src/test/note-{preview,toolbar,rewrite}.test.tsx` | le câblage, la surface d'écriture, la révision |
+| `src/components/note-editor/{BlockHandle,FormattingBar,NoteMenu,NoteImageViewer,WordProcessorToggle}.tsx` | (2026-12, lot C2) la poignée de bloc, la barre fixe facultative, leurs menus, la visionneuse d'image, la bascule |
+| `src/components/note-editor/{blockOps,blockCatalog,noteEditing,noteImageInsert,tableActions,links}.ts` | (C2) déplacer/dupliquer/supprimer un bloc, le catalogue de la palette et de « Transformer en », Entrée/Retour arrière dans les encadrés, dépliables et colonnes, l'arrivée d'une image (collage, dépôt, fichier, galerie), les actions de tableau |
+| `src/lib/note-word-processor.ts`, `src/styles/note-editing.css` | (C2) le réglage mémorisé de la barre fixe ; les styles de l'édition par blocs |
+| `src/test/note-block-editor.test.tsx` | (C2) les interactions de l'éditeur par blocs |
+| `src/lib/note-illustration.ts` | (2026-12, lot C3, ADR-0177) illustrer une note : le prompt écrit depuis un passage par un modèle texte privé, la ligne `media_jobs` (`source: note:<id>`, file `/image/generate/queue`), l'observateur unique qui copie l'image dans la note, la classe dans la galerie, échange l'attente (éditeur ouvert) ou réécrit le corps stocké, le registre des échanges, les propositions de remplacement en mémoire |
+| `src/components/note-editor/{IllustrateDialog,IllustrationViews}.tsx`, `src/styles/note-illustrate.css` | (C3) la fenêtre (Dock et sélecteur de modèles du Studio, format, prix) ; l'attente sous le voile du Studio, l'échec et son geste suivant, « sur un autre appareil », l'offre de remplacement |
+| `src/test/note-illustration.test.tsx` | (C3) la file, l'arrivée note ouverte et fermée, l'échec, l'annulation, la proposition |
 
 ### Fichiers upstream modifiés
 
 | Fichier | Modification |
 | --- | --- |
 | `src/components/note-editor/NotePreview.tsx` | passe par `note-markdown` et `noteEditorExtensions`, porte la barre, la palette et le panneau ; l'ancien convertisseur est supprimé |
+| `src/components/note-editor/NoteEditor.tsx` | (C2) la bascule de la barre fixe après « Lire » (+2 lignes) |
+| `src/main.tsx` | (C3) démarre `observeNoteIllustrations()` pour les deux coques (App.tsx est au plafond de taille) |
+| `src-tauri/src/carpe_diem/jobs.rs` | (C3) la notification d'une image faite pour une note ouvre la note |
 | `src-tauri/src/lib.rs` | `note_ai` + `note_rewrite` / `cancel_note_rewrite`, puis `rewrite_stream`, `studio_ai` + `studio_rewrite` / `cancel_studio_rewrite`, dans les **deux** listes |
 | `src/lib/tauri.ts` | `NOTE_REWRITE_EVENT`, `RewriteKind`, `noteRewrite`, `cancelNoteRewrite`, `MAX_REWRITE_CHARS` |
 | `src/styles/app.css` | hiérarchie des titres, listes numérotées, cases à cocher, surlignage, citation, code, filet, liens ; barre, palette, menu, panneau |

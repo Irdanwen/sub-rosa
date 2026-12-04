@@ -426,3 +426,104 @@
     display: block;
   }
 }
+
+/* ---- A picture being made for the note (ADR-0177) ----------------------- */
+
+/* The wait has the picture's shape and its width (a new picture is as wide
+ * as the page), so nothing moves when it lands. */
+.note-preview .note-image-wait {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.note-preview .note-image-failed {
+  display: flex;
+  box-sizing: border-box;
+  width: 100%;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-6) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.note-preview .note-image-failed > svg {
+  width: 22px;
+  height: 22px;
+  color: var(--warning);
+}
+
+.note-preview .note-image-failed-title {
+  color: var(--foreground);
+  font-weight: var(--fw-medium);
+}
+
+.note-preview .note-image-failed-hint {
+  max-width: 46ch;
+}
+
+.note-preview .note-image-failed-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}
+
+.note-preview .note-image[data-selected] .note-image-wait,
+.note-preview .note-image[data-selected] .note-image-failed {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+/* Offered beside the picture it would replace, and only offered. */
+.note-preview .note-image-offer {
+  display: grid;
+  grid-template-columns: minmax(0, 200px) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-4);
+  width: 100%;
+  box-sizing: border-box;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+
+.note-preview .note-image-offer[data-status="failed"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.note-preview .note-image-offer > img {
+  width: 100%;
+  border-radius: var(--r-sm);
+}
+
+.note-preview .note-image-offer .note-image-failed-actions {
+  justify-content: flex-start;
+}
+
+.note-preview .note-image-offer-body {
+  display: grid;
+  gap: var(--sp-1);
+  color: var(--muted-foreground);
+}
+
+.note-preview .note-image-offer-title {
+  color: var(--foreground);
+  font-weight: var(--fw-medium);
+}
+
+[data-shell="mobile"] .note-preview .note-image-offer {
+  grid-template-columns: minmax(0, 1fr);
+}

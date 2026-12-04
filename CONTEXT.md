@@ -173,7 +173,7 @@ acts on text that is already written. On a phone it is *docked* above the
 keyboard for as long as the editor has focus, because making a selection with
 a thumb is the hard part and a control that only exists afterwards is a control
 nobody finds.
-_Avoid_: format bar, ribbon (there is no ribbon, deliberately), bubble menu.
+_Avoid_: format bar (that is the **formatting bar**), ribbon, bubble menu.
 
 **Note palette**:
 The `/` menu in the note body, which inserts a block at the caret. Desktop
@@ -182,6 +182,24 @@ the keyboard. Distinct from the **selection toolbar**, which acts on text that
 is already written.
 _Avoid_: slash command (that is the composer's, and it does other things),
 block menu.
+
+**Formatting bar** (word processor mode):
+An optional fixed row of controls across the top of a note on the desktop,
+switched on and off by one toggle and remembered for every note. Off by
+default, because a permanent band costs a note its quiet. While it is on, the
+**selection toolbar** keeps only what the bar has not got (the rewrite and
+**ask about a selection**), so no control shows twice. Like every note control,
+it writes only what the markdown holds.
+_Avoid_: ribbon, toolbar alone (there are several), word processor (that is the
+mode's name, not the bar's).
+
+**Block handle**:
+The "+" and grip beside the block under the pointer, on the desktop: "+" opens
+the **note palette** on a new line below, the grip drags the block or opens what
+can be done to it (turn into, duplicate, delete, a table's rows and columns).
+The keyboard reaches the same moves with ⌥⇧↑/↓ and Escape.
+_Avoid_: drag handle (it does more than drag), block menu (that is what the
+grip opens).
 
 **Canvas**:
 A note opened beside the chat (a split view on the desktop, a screen of its
@@ -213,6 +231,18 @@ than "Recently deleted" keeps a note (ADR-0171). A note image that has not reach
 so; it is never a broken image.
 _Avoid_: attachment (that is a file given to the assistant), artifact (that is
 a Studio gallery file), media (that is Studio's generated media).
+
+**Pending image** (image en cours):
+A note image still being generated, written `![caption](note-job:<id>)`: the
+id is the durable render (`media_jobs`) that will become its file (ADR-0177).
+The note shows the Studio's veil in its place, then the picture, wherever the
+note is when it lands; a failure stays in place with the next thing to do.
+**Illustrate** (illustrer) is the gesture that asks for one: from `/`, from a
+passage (a private text model drafts the prompt, which the person edits
+before anything is spent), or in place of a picture, where the result is a
+**replacement offer** that changes nothing until it is picked (ADR-0038).
+_Avoid_: placeholder (that is the upload marker of a file being copied in),
+generation (too vague: say pending image or render).
 
 **Callout** (encadré):
 A quote that says what kind of thing it holds: info, tip, important, warning

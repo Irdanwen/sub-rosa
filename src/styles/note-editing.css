@@ -1,0 +1,417 @@
+/* Editing the note's blocks: the handle in the margin, the line a dragged
+ * block lands on, the palette's groups, the block and bar menus, the fixed
+ * formatting bar, and a picture's width tools.
+ *
+ * Motion, by the `animate` gate: the handle is met dozens of times a minute,
+ * so it only fades in, briefly, and moves from block to block without
+ * travelling; the drop line follows the pointer and must never lag behind
+ * it, so it does not animate at all. */
+
+/* ---- Handle -------------------------------------------------------------- */
+
+.note-block-handle {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  box-sizing: border-box;
+  height: 24px;
+  padding-right: var(--sp-2);
+  opacity: 1;
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+
+@starting-style {
+  .note-block-handle {
+    opacity: 0;
+  }
+}
+
+.note-block-handle[data-narrow] {
+  padding-right: 2px;
+}
+
+.note-block-handle[data-dragging] {
+  opacity: 0;
+}
+
+.note-block-handle-button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+.note-block-handle-button:hover,
+.note-block-handle-button[aria-expanded="true"] {
+  background: color-mix(in oklch, var(--muted) 60%, transparent);
+  color: var(--foreground);
+}
+
+.note-block-handle-button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.note-block-grip {
+  cursor: grab;
+}
+
+.note-block-grip:active {
+  cursor: grabbing;
+}
+
+/* ---- Where a dragged block lands ----------------------------------------- */
+
+.note-drop-cursor {
+  border-radius: 1px;
+  background: var(--brand);
+  pointer-events: none;
+}
+
+/* ---- Palette groups ------------------------------------------------------ */
+
+.note-block-menu {
+  /* Twenty-odd entries in three groups now: a scroll is better than a list
+   * taller than the window. */
+  max-height: min(420px, calc(100vh - 24px));
+}
+
+.note-block-menu-section {
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+
+.note-block-menu-section:first-child {
+  padding-top: var(--sp-1);
+}
+
+/* ---- Menus (block handle, bar) ------------------------------------------- */
+
+.note-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: var(--sp-1);
+}
+
+.note-menu-heading {
+  padding: var(--sp-2) var(--sp-2) var(--sp-1);
+  color: var(--muted-foreground);
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-medium);
+}
+
+.note-menu-separator {
+  width: 100%;
+  height: 1px;
+  margin: var(--sp-1) 0;
+  border: 0;
+  background: var(--border-subtle);
+}
+
+.note-menu-item {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  padding: 6px var(--sp-2);
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.note-menu-item:hover,
+.note-menu-item:focus-visible {
+  outline: none;
+  background: color-mix(in oklch, var(--muted) 45%, transparent);
+}
+
+.note-menu-item[data-active] {
+  color: var(--warm-strong);
+  font-weight: var(--fw-medium);
+}
+
+.note-menu-item[data-danger] {
+  color: var(--destructive);
+}
+
+.note-menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- Fixed formatting bar ("word processor mode") ------------------------ */
+
+.note-format-bar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin: 0 0 var(--sp-3);
+  padding: var(--sp-1) var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  /* Solid, not frosted: the words scrolling under it would only be noise,
+   * and there is then no glass to answer under reduced transparency. */
+  background: var(--background);
+  box-shadow: var(--shadow-md);
+}
+
+.note-format-bar button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    background-color var(--t-fast) var(--ease-out),
+    color var(--t-fast) var(--ease-out);
+}
+
+.note-format-bar button:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--brand) 16%, transparent);
+  color: var(--warm-strong);
+}
+
+.note-format-bar button[data-active] {
+  background: color-mix(in oklch, var(--brand) 24%, transparent);
+  color: var(--warm-strong);
+}
+
+.note-format-bar button[data-tool="highlight"][data-active] {
+  background: var(--note-highlight);
+  color: var(--foreground);
+}
+
+.note-format-bar button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.note-format-bar button:focus-visible,
+.note-format-style:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.note-format-bar .divider {
+  width: 1px;
+  height: 18px;
+  margin: 0 var(--sp-1);
+  background: var(--border);
+}
+
+.note-format-group {
+  display: contents;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.note-format-spacer {
+  flex: 1 1 auto;
+}
+
+.note-format-style {
+  height: 30px;
+  min-width: 118px;
+  padding: 0 var(--sp-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+
+/* ---- A picture's width --------------------------------------------------- */
+
+.note-preview .note-image-row {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+.note-preview .note-image-frame {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+}
+
+.note-preview .note-image-edge {
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--background);
+  box-shadow: var(--shadow-md);
+  cursor: ew-resize;
+  opacity: 0;
+  transform: translateY(-50%);
+  transition: opacity var(--t-fast) var(--ease-out);
+  touch-action: none;
+}
+
+.note-preview .note-image-edge[data-side="left"] {
+  left: -3px;
+}
+
+.note-preview .note-image-edge[data-side="right"] {
+  right: -3px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .note-preview[contenteditable="true"] .note-image-frame:hover .note-image-edge {
+    opacity: 1;
+  }
+}
+
+.note-preview[contenteditable="true"] .note-image[data-selected] .note-image-edge,
+.note-preview .note-image[data-resizing] .note-image-edge {
+  opacity: 1;
+}
+
+.note-preview[contenteditable="false"] .note-image img {
+  cursor: zoom-in;
+}
+
+.note-preview .note-image-width-readout {
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-2);
+  padding: 2px var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--popover);
+  color: var(--foreground);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--shadow-md);
+}
+
+.note-preview .note-image-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--popover-border);
+  border-radius: var(--r-pill);
+  background: var(--popover);
+  box-shadow: var(--shadow-md);
+}
+
+.note-preview .note-image-tools button {
+  display: grid;
+  place-items: center;
+  min-width: 40px;
+  height: 26px;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted-foreground);
+  font-family: var(--font-sans);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.note-preview .note-image-tools button:hover {
+  color: var(--foreground);
+}
+
+.note-preview .note-image-tools button[data-active] {
+  background: color-mix(in oklch, var(--brand) 24%, transparent);
+  color: var(--warm-strong);
+}
+
+.note-preview .note-image-tools button:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.note-preview .note-image-tools .divider {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+}
+
+/* Reading: a picture is looked at, not resized. */
+.note-preview[contenteditable="false"] .note-image-edge,
+.note-preview[contenteditable="false"] .note-image-tools {
+  display: none;
+}
+
+/* ---- A picture on its way ------------------------------------------------ */
+
+.note-image-pending {
+  display: block;
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-6) var(--sp-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-subtle);
+  color: var(--muted-foreground);
+  font-size: var(--fs-sm);
+  text-align: center;
+}
+
+.note-media-notice {
+  margin: 0 0 var(--sp-3);
+}
+
+/* ---- A card asking for its address --------------------------------------- */
+
+.note-preview .note-link-card-field input {
+  width: 100%;
+  min-width: 0;
+  padding: var(--sp-1) 0;
+  border: 0;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--fs-sm);
+  outline: none;
+}
+
+.note-preview .note-link-card-refused {
+  color: var(--destructive);
+  font-size: var(--fs-xs);
+}
+
+/* Between the rewrites and what is not one: a picture of the passage. */
+.rewrite-menu-divider {
+  height: 1px;
+  margin: var(--sp-1) var(--sp-2);
+  background: var(--border);
+}
