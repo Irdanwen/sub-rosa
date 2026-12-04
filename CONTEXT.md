@@ -276,6 +276,17 @@ A link given a line of its own, `<https://…>`, shown as a card with its host.
 Nothing is fetched to fill it.
 _Avoid_: embed, preview, unfurl (all promise a fetch that does not happen).
 
+**Page view** (vue Page):
+The note shown on the paper its PDF export prints it on, A4 or US Letter,
+sheet after sheet on a desk: the same margins and type, the title at the top
+of the first page, the running header from the second, "page / pages" at each
+foot, and every break the file will have, written (**page break**) or
+computed. It stays a note that can be edited, and nothing it draws enters the
+markdown. Turned on or off for every note at once, from the note's header; the
+paper is the export's own choice; never on a phone.
+_Avoid_: print preview (nothing is printed), page layout (the note has none of
+its own: the page is the export's), reading mode (that is "Read").
+
 ### Imports (fork)
 
 **Import**:

@@ -28,6 +28,7 @@ import {
   type ComponentType,
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -43,6 +44,7 @@ import {
 } from "../../lib/note-markdown";
 import { openExternalUrl } from "../../lib/tauri";
 import { EmptyState } from "../ui/EmptyState";
+import { type PageBreakSpec, pageGapElement, useContentsPages } from "./page/pageBreaks";
 import { normalizeHref } from "./links";
 import { acceptReplacement } from "./noteImageInsert";
 import { PendingIllustration, ReplacementOffer } from "./IllustrationViews";
@@ -373,8 +375,19 @@ function sameEntries(a: TocEntry[], b: TocEntry[]) {
   );
 }
 
-export function TableOfContentsView({ editor, selected }: NodeViewProps) {
+/** In the page view, a page ending between two entries of the list. */
+function ContentsPageGap({ spec }: { spec: PageBreakSpec }) {
+  const ref = useRef<HTMLLIElement>(null);
+  useLayoutEffect(() => {
+    ref.current?.replaceChildren(pageGapElement(spec));
+  }, [spec]);
+  return <li ref={ref} className="note-page-gap-entry" aria-hidden="true" />;
+}
+
+export function TableOfContentsView({ editor, selected, getPos }: NodeViewProps) {
   const [entries, setEntries] = useState(() => headingsOf(editor.state.doc));
+  // The page view's numbers and breaks; none outside it.
+  const paged = useContentsPages(editor, getPos());
   useEffect(() => {
     const refresh = () =>
       setEntries((current) => {
@@ -400,19 +413,30 @@ export function TableOfContentsView({ editor, selected }: NodeViewProps) {
       </div>
       {entries.length ? (
         <ol className="note-toc-list" contentEditable={false}>
-          {entries.map((entry) => (
-            <li key={`${entry.pos}-${entry.text}`} data-level={entry.level}>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = editor.view.nodeDOM(entry.pos);
-                  if (target instanceof HTMLElement) target.scrollIntoView({ block: "start" });
-                }}
-              >
-                {entry.text}
-              </button>
-            </li>
-          ))}
+          {entries.flatMap((entry, index) => {
+            const gap = paged.breaks.get(index);
+            const page = paged.pages?.get(entry.pos);
+            const item = (
+              <li key={`${entry.pos}-${entry.text}`} data-level={entry.level}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = editor.view.nodeDOM(entry.pos);
+                    if (target instanceof HTMLElement) target.scrollIntoView({ block: "start" });
+                  }}
+                >
+                  <span className="note-toc-text">{entry.text}</span>
+                  {page !== undefined ? (
+                    <>
+                      <span className="note-toc-leader" aria-hidden="true" />
+                      <span className="note-toc-page">{page}</span>
+                    </>
+                  ) : null}
+                </button>
+              </li>
+            );
+            return gap ? [<ContentsPageGap key={`gap-${gap.page}`} spec={gap} />, item] : [item];
+          })}
         </ol>
       ) : (
         <div contentEditable={false}>

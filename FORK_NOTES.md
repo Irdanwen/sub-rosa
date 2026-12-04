@@ -825,13 +825,19 @@ section « Writing a note (fork) » de [CONTEXT.md](CONTEXT.md).
 | `src/lib/note-illustration.ts` | (2026-12, lot C3, ADR-0177) illustrer une note : le prompt écrit depuis un passage par un modèle texte privé, la ligne `media_jobs` (`source: note:<id>`, file `/image/generate/queue`), l'observateur unique qui copie l'image dans la note, la classe dans la galerie, échange l'attente (éditeur ouvert) ou réécrit le corps stocké, le registre des échanges, les propositions de remplacement en mémoire |
 | `src/components/note-editor/{IllustrateDialog,IllustrationViews}.tsx`, `src/styles/note-illustrate.css` | (C3) la fenêtre (Dock et sélecteur de modèles du Studio, format, prix) ; l'attente sous le voile du Studio, l'échec et son geste suivant, « sur un autre appareil », l'offre de remplacement |
 | `src/test/note-illustration.test.tsx` | (C3) la file, l'arrivée note ouverte et fermée, l'échec, l'annulation, la proposition |
+| `src/lib/note-page/geometry.json`, `geometry.ts` | (2026-12, lot C4b) **la page du PDF en chiffres** : formats, marges, en-tête, pied, corps, titres, code, listes, citation, encadrés, dépliables, tableaux, images, colonnes, sommaire, couleurs. La vue Page en tire ses variables CSS (`pageVariables`, tout en points × `--pt`) ; voir « La vue Page et le PDF » plus bas |
+| `src/lib/note-page/paginate.ts` | (C4b) le portage du paginateur du rédacteur PDF (`pdf/paginate.rs` de C4a) : mêmes règles, mêmes cas de test |
+| `src/lib/note-page/preference.ts` | (C4b) la vue Page allumée ou non (pour toutes les notes), le zoom, et le format **partagé avec l'export** (`os-june:note-export-paper`) |
+| `src/components/note-editor/page/{PageSheet.tsx,measure.ts,plan.ts,pageBreaks.ts}`, `src/styles/note-page.css` | (C4b) la feuille, la mesure de la note relue comme les éléments du rédacteur, le plan des pages, les sauts dessinés en décorations (jamais dans le markdown, jamais dans l'historique) |
+| `src/test/note-page-{paginate,geometry,view}.test.*` | (C4b) le paginateur contre les cas du rédacteur, la géométrie contre ses constantes (dès qu'il est dans l'arbre), la vue |
 
 ### Fichiers upstream modifiés
 
 | Fichier | Modification |
 | --- | --- |
 | `src/components/note-editor/NotePreview.tsx` | passe par `note-markdown` et `noteEditorExtensions`, porte la barre, la palette et le panneau ; l'ancien convertisseur est supprimé |
-| `src/components/note-editor/NoteEditor.tsx` | (C2) la bascule de la barre fixe après « Lire » (+2 lignes) |
+| `src/components/note-editor/NoteEditor.tsx` | (C2) la bascule de la barre fixe après « Lire » (+2 lignes) ; (C4b) la bascule de la vue Page à côté, et le titre passé à `NotePreview` (+3 lignes) |
+| `src/components/note-editor/blockViews.tsx` | (C4b) le sommaire dessine, en vue Page, les sauts entre ses entrées et le numéro de page de chaque titre |
 | `src/main.tsx` | (C3) démarre `observeNoteIllustrations()` pour les deux coques (App.tsx est au plafond de taille) |
 | `src-tauri/src/carpe_diem/jobs.rs` | (C3) la notification d'une image faite pour une note ouvre la note |
 | `src-tauri/src/lib.rs` | `note_ai` + `note_rewrite` / `cancel_note_rewrite`, puis `rewrite_stream`, `studio_ai` + `studio_rewrite` / `cancel_studio_rewrite`, dans les **deux** listes |
@@ -878,6 +884,76 @@ section « Writing a note (fork) » de [CONTEXT.md](CONTEXT.md).
   produit ; c'est eux qu'on change quand une réécriture déçoit.
 - **Une seule réécriture peut changer la structure** : `restructure`. Un test
   vérifie que la dérogation n'apparaît que dans ce prompt.
+
+### La vue Page et le PDF (lot C4b, 2026-12)
+
+La vue Page annonce ce que donnera l'export PDF de C4a (ADR-0176) : même
+papier, mêmes marges, même typographie (Helvetica sans crénage, Courier pour
+le code), mêmes règles de coupe. Elle est faite **avant la fusion** des deux
+branches, donc elle ne peut pas encore lire les constantes du rédacteur : elle
+les porte dans `src/lib/note-page/geometry.json`, recopiées de C4a au commit
+19d7711d7, et `src/test/note-page-geometry.test.ts` relit les sources Rust
+dès que `src-tauri/src/note_document/` existe dans l'arbre et **échoue** sur
+tout écart.
+
+**Ce que la fusion doit unir** (à faire dans le commit de fusion, ou juste
+après, avant toute autre retouche de mise en page) :
+
+1. Le rédacteur lit `geometry.json` (`include_str!` + `serde`) au lieu de ses
+   constantes : `MARGIN_X`, `MARGIN_TOP`, `MARGIN_BOTTOM` (`pdf/mod.rs`),
+   `BODY`, `LEADING`, `TABLE_TEXT`, `CELL_PAD`, `LIST_INDENT`, les tailles et
+   espaces des titres, des listes, du code, des citations, des encadrés, des
+   dépliables, des images, des colonnes, du sommaire (`pdf/layout.rs`), la
+   taille de l'en-tête et du folio, et les points de `Paper` (`mod.rs`). Le
+   test de géométrie devient alors une simple lecture du même fichier.
+2. `setPaperPreference` / `pageSettings().paper` de `preference.ts` cèdent la
+   place à `preferredPaper` / `setPreferredPaper` de l'export : même clé
+   (`os-june:note-export-paper`), même choix par région (`LETTER_REGIONS`),
+   donc rien ne change pour la personne. Garder l'abonnement
+   (`usePageSettings`), que l'export n'a pas.
+3. Les libellés « A4 », « US Letter », « Paper size » sont déjà les mêmes
+   clés de catalogue des deux côtés : une seule entrée par langue.
+4. `paginate.ts` et `pdf/paginate.rs` répondent aux mêmes cas (les trois
+   premiers tests de `note-page-paginate.test.ts` sont ceux du Rust) : toute
+   règle changée d'un côté se change de l'autre, test compris.
+
+**Vérifié contre un vrai PDF** : la note d'échantillon de C4a
+(`sample.rs`, 38 pages, sommaire de 60 titres, tableaux, images, encadrés,
+colonnes, dépliables, code, sauts écrits) chargée dans la vue Page
+(`note-lab.html?md=…&assets=…`), A4 et Lettre, Chromium et WebKit, 100 % et
+ajusté : même nombre de pages, chaque page s'ouvre sur les mêmes mots, chaque
+titre sur la même page ; les lignes tombent à moins de 1,5 pt de celles du
+PDF.
+
+**Écarts connus**, qui ne déplacent pas une coupe sur l'échantillon :
+
+- L'en-tête d'un tableau coupé n'est pas répété en haut de la page suivante
+  (le PDF le répète) ; la vue le dit par la place qu'elle garde, pas par la
+  ligne.
+- Des colonnes plus hautes que 90 % d'une page s'empilent dans le PDF ; la
+  vue les garde côte à côte (et les mesure d'un bloc).
+- Le sommaire de la vue garde ses entrées sur une ligne chacune comme le
+  PDF, mais ses points de conduite sont un pointillé, pas des points espacés.
+- Les hauteurs de ligne viennent du navigateur : à moins d'un point près,
+  pas au millième.
+
+### Pièges de la vue Page
+
+- **Les sauts sont des décorations**, jamais des nœuds : rien n'entre dans le
+  markdown ni dans l'historique (`addToHistory: false`). Le sommaire est un
+  atome sans position intérieure : ses sauts et ses numéros de page passent
+  par l'état du plugin (`useContentsPages`), pas par un widget.
+- **La mesure ôte les sauts déjà dessinés** avant de mesurer, sinon elle
+  poursuit ses propres décorations ; elle s'arrête quand un plan ne change
+  rien (au quart de point) et au bout de `SETTLE_LIMIT` passes sans édition.
+- **Un paragraphe vide est de l'espace** pour le rédacteur, pas une ligne : il
+  n'ouvre jamais de page, et celui qui ferme la note n'en ajoute pas.
+- **Ce qui ouvre une page n'a pas de marge au-dessus** (`.note-page-gap + *`),
+  sinon l'en-tête courant remonte de l'espace avant le titre.
+- **Les règles de liste excluent `.note-toc-list`** : le sommaire est un `ol`,
+  et la vue Page lui donnerait des numéros et un retrait.
+- **Les filets des tableaux sont peints** (`box-shadow`), pas des bordures :
+  une bordure ajoute son épaisseur à chaque rangée, ce que le PDF ne fait pas.
 
 ## Interroger ses notes (2026-09-04)
 

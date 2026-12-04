@@ -6700,5 +6700,13 @@
   "The prompt could not be written from the passage, so the passage itself is the prompt.": "Der Prompt konnte nicht aus der Passage geschrieben werden, daher ist die Passage selbst der Prompt.",
   "This image is being made on another device": "Dieses Bild wird auf einem anderen Gerät erstellt",
   "Writing a prompt from the passage…": "Prompt wird aus der Passage geschrieben…",
-  "Written from the passage by a private model. Edit it as you like.": "Von einem privaten Modell aus der Passage geschrieben. Bearbeiten Sie ihn nach Belieben."
+  "Written from the passage by a private model. Edit it as you like.": "Von einem privaten Modell aus der Passage geschrieben. Bearbeiten Sie ihn nach Belieben.",
+  "1 page": "1 Seite",
+  "100%": "100 %",
+  "A4": "A4",
+  "Fit": "Einpassen",
+  "Leave the page view": "Seitenansicht verlassen",
+  "Paper size": "Papierformat",
+  "Show as pages": "Als Seiten anzeigen",
+  "US Letter": "US Letter"
 }

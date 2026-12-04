@@ -6700,5 +6700,13 @@
   "The prompt could not be written from the passage, so the passage itself is the prompt.": "The prompt could not be written from the passage, so the passage itself is the prompt.",
   "This image is being made on another device": "This image is being made on another device",
   "Writing a prompt from the passage…": "Writing a prompt from the passage…",
-  "Written from the passage by a private model. Edit it as you like.": "Written from the passage by a private model. Edit it as you like."
+  "Written from the passage by a private model. Edit it as you like.": "Written from the passage by a private model. Edit it as you like.",
+  "1 page": "1 page",
+  "100%": "100%",
+  "A4": "A4",
+  "Fit": "Fit",
+  "Leave the page view": "Leave the page view",
+  "Paper size": "Paper size",
+  "Show as pages": "Show as pages",
+  "US Letter": "US Letter"
 }
